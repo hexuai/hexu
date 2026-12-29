@@ -3265,11 +3265,14 @@ pub fn paint_path(
 /// Longest one-line summary kept for a tool call.
 pub const SUMMARY_LENGTH: usize = 240;
 
-/// Collapses newlines and runs of whitespace into a clean single-line summary capped at `max_chars`.
+/// Collapses newlines and runs of whitespace into a clean single-line summary of about
+/// `max_chars` bytes. It ends with an ellipsis when text was left out.
 pub fn single_line_summary(input: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(input.len().min(max_chars));
     let mut prev_ws = true;
-    for ch in input.chars() {
+    let mut is_cut = false;
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
         if ch.is_whitespace() {
             if !prev_ws {
                 out.push(' ');
@@ -3280,13 +3283,25 @@ pub fn single_line_summary(input: &str, max_chars: usize) -> String {
             prev_ws = false;
         }
         if out.len() >= max_chars {
+            is_cut = chars.any(|ch| !ch.is_whitespace());
             break;
         }
     }
     if out.ends_with(' ') {
         out.pop();
     }
+    if is_cut {
+        out.push('…');
+    }
     out
+}
+
+/// The first `max` characters, with an ellipsis when there are more.
+pub fn head(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
 }
 
 /// `text` as a `RichText` at an interface size.
@@ -3808,6 +3823,21 @@ mod tests {
                 assert!(baselines.iter().all(|y| *y == baselines[0]), "{baselines:?} at {ppp}, {top}");
             }
         }
+    }
+
+    #[test]
+    fn a_summary_that_was_cut_ends_with_an_ellipsis() {
+        for (text, expected) in [
+            ("ls  a\n-1", "ls a -1"),
+            ("12345678", "12345678"),
+            ("12345678 \n", "12345678"),
+            ("123456789", "12345678…"),
+            ("1234567 89", "1234567…"),
+        ] {
+            assert_eq!(single_line_summary(text, 8), expected, "{text:?}");
+        }
+        assert_eq!(head("rm -rf build", 12), "rm -rf build");
+        assert_eq!(head("rm -rf build/", 12), "rm -rf build…");
     }
 
     #[test]

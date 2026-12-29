@@ -21,7 +21,7 @@ use crate::theme::{Palette, identity_color, ui_font};
 use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, dialog_buttons, menu_separator, paint_icon, paint_status_indicator, pulse_phase,
+    head, ButtonKind, IconButton, TextButton, dialog_buttons, menu_separator, paint_icon, paint_status_indicator, pulse_phase,
     toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
@@ -1536,14 +1536,6 @@ fn activity(state: &AppState, agent_id: &str) -> String {
         }
     }
     "working".to_owned()
-}
-
-/// The first `max` characters.
-fn head(text: &str, max: usize) -> String {
-    match text.char_indices().nth(max) {
-        Some((end, _)) => format!("{}…", text[..end].trim_end()),
-        None => text.to_owned(),
-    }
 }
 
 /// The last `max` characters, from the start of a word.

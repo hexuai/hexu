@@ -2566,8 +2566,8 @@ pub struct AppState {
     pub cursor_to_end: bool,
     pub new_workspace: NewWorkspaceDraft,
     pub new_workspace_images: Vec<PastedImage>,
-    /// The trimmed/expanded prompt sent in the in-flight `create_new_agent` request.
-    new_workspace_sent_prompt: Option<String>,
+    /// The trimmed/expanded prompt sent in the in-flight `create_new_agent` request, and its message id.
+    new_workspace_sent_prompt: Option<(String, String)>,
     /// Uploaded image bytes fetched from a remote daemon, keyed by daemon path.
     pub remote_images: HashMap<String, RemoteImageState>,
 
@@ -3094,7 +3094,7 @@ impl AppState {
                     }
                 }
                 crate::browser::BrowserEvent::Alert(message) => {
-                    let message: String = message.chars().take(300).collect();
+                    let message = crate::ui::widgets::head(&message, 300);
                     self.show_toast(format!("The page says: {message}"));
                 }
                 crate::browser::BrowserEvent::Frame(frame) => {
@@ -9943,6 +9943,13 @@ impl AppState {
         self.staged_switches.remove(agent_id);
     }
 
+    /// The id of the first message of a new agent, unlike that of any other message.
+    fn new_message_id(&mut self) -> String {
+        let id = format!("ui-new-{}", self.client_msg_seq);
+        self.client_msg_seq += 1;
+        id
+    }
+
     /// If only the first message failed, keep it in the new agent's chat for retry.
     fn accept_new_agent(&mut self, agent: AgentSnapshot, error: Option<String>) -> String {
         let id = agent.id.clone();
@@ -9964,10 +9971,10 @@ impl AppState {
             self.show_toast(format!("The message was not sent: {error}"));
             self.drafts.insert(id.clone(), message);
         } else {
-            let text = sent_prompt.unwrap_or_else(|| message.text.trim().to_owned());
-            if !text.is_empty() || !message.images.is_empty() {
-                let sent_id = format!("ui-new-{}", self.client_msg_seq);
-                self.client_msg_seq += 1;
+            let (text, sent_id) = sent_prompt.unwrap_or_else(|| (message.text.trim().to_owned(), self.new_message_id()));
+            // The history may have come before this answer, with the message in it.
+            let is_shown = self.timelines.get(&id).is_some_and(|tl| tl.last_user_row.is_some());
+            if !is_shown && (!text.is_empty() || !message.images.is_empty()) {
                 let tl = self
                     .timelines
                     .entry(id.clone())
@@ -10028,7 +10035,8 @@ impl AppState {
                     })
         });
         let initial_prompt = Some(prompt.clone()).filter(|prompt| !prompt.is_empty());
-        self.new_workspace_sent_prompt = Some(prompt);
+        let client_message_id = self.new_message_id();
+        self.new_workspace_sent_prompt = Some((prompt, client_message_id.clone()));
         let params = CreateAgentParams {
             provider: self.new_workspace.provider.clone(),
             cwd: cwd.clone(),
@@ -10038,6 +10046,7 @@ impl AppState {
             thinking_option_id: self.new_workspace.thinking_option_id.clone(),
             subscription_account_id,
             initial_prompt,
+            client_message_id: Some(client_message_id),
             images: self.new_workspace_images.iter()
                 .map(|image| (image.base64_png.clone(), "image/png".to_owned()))
                 .collect(),
@@ -14041,6 +14050,72 @@ mod tests {
         assert!(!tl2.fetching);
         assert_eq!(tl2.rows[0].last_height, 123.5);
         assert_eq!(texts(&tl2), ["1", "2", "3"]);
+    }
+
+    /// The daemon names a message itself when the client sends no id.
+    #[test]
+    fn the_first_message_of_a_new_agent_is_shown_once() {
+        let mut wrong = Vec::new();
+        for in_workspace in [true, false] {
+            for history_first in [true, false] {
+                let ctx = egui::Context::default();
+                let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+                let (events, event_rx) = crossbeam_channel::unbounded();
+                let mut state = AppState::new(
+                    String::new(),
+                    None,
+                    ThemeKind::PaseoDark,
+                    fastframe_text::detect(),
+                    Some(DaemonClientHandle { cmd_tx, event_rx }),
+                    AppConfig::default(),
+                );
+                state.connection = ConnectionState::Connected(crate::protocol::ServerInfo::default());
+                state.active_view = ActiveView::NewWorkspace;
+                state.new_workspace.cwd = "/work/demo".into();
+                let workspace = crate::protocol::WorkspaceDescriptor {
+                    id: "w".into(),
+                    workspace_directory: Some("/work/demo".into()),
+                    ..Default::default()
+                };
+                state.workspaces.insert("w".into(), workspace);
+                state.new_workspace.workspace_id = in_workspace.then(|| "w".to_owned());
+                state.new_workspace.prompt = "zen mode button is gone".into();
+                state.create_new_agent(&ctx);
+                let params = std::iter::from_fn(|| sent.try_recv().ok())
+                    .find_map(|command| match command {
+                        UiCommand::CreateAgent(params) => Some(params),
+                        UiCommand::CreateWorkspace(params) => params.agent,
+                        _ => None,
+                    })
+                    .expect("a request for the agent");
+                let id = params.client_message_id.unwrap_or_else(|| "picked by the daemon".into());
+
+                let mut history = page(1, 1, false);
+                history.entries[0].item = TimelineItem::UserMessage {
+                    text: "zen mode button is gone".into(),
+                    message_id: Some("of the provider".into()),
+                    client_message_id: Some(id),
+                    images: Vec::new(),
+                };
+                let snapshot = || AgentSnapshot { id: "new".into(), cwd: "/work/demo".into(), ..Default::default() };
+                let created = DaemonEvent::AgentCreated { agent: snapshot(), error: None };
+                let loaded = DaemonEvent::TimelineLoaded { agent_id: "new".into(), page: history };
+                let order = if history_first { [loaded, created] } else { [created, loaded] };
+                events.send(DaemonEvent::AgentUpsert(snapshot(), None)).unwrap();
+                if history_first {
+                    state.timelines.insert("new".into(), AgentTimeline::new("new"));
+                }
+                for event in order {
+                    events.send(event).unwrap();
+                    state.drain_daemon_events(&ctx);
+                }
+                let shown = texts(&state.timelines["new"]);
+                if shown != ["zen mode button is gone"] {
+                    wrong.push((in_workspace, history_first, shown));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "(in a workspace, history first, rows): {wrong:?}");
     }
 
     #[test]

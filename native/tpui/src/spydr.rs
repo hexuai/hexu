@@ -884,6 +884,7 @@ impl Spydr {
                     thinking_option_id: None,
                     subscription_account_id: None,
                     initial_prompt: Some(call.input.clone()),
+                    client_message_id: None,
                     images: Vec::new(),
                     agent_id: Some(call.key.clone()),
                     title: Some(title),

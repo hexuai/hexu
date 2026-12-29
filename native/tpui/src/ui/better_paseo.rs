@@ -26,7 +26,7 @@ use crate::ui::timeline::{
 };
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
+    head, ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
     context_menu, copy_button, elided_galley, first_baseline,
     empty_state, hairline, hover_fill, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
@@ -2044,7 +2044,7 @@ fn task_card(
     });
     let command = command.map(|command| {
         // A very long command is cut before it is laid out.
-        let text: String = command.chars().take(400).collect();
+        let text = head(command, 400);
         lines_galley(ui, &text, ui_mono(11.5), p.foreground, text_w - 2.0 * COMMAND_PAD, 3)
     });
 

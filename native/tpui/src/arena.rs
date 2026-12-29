@@ -546,6 +546,7 @@ fn launch(round: &mut Round, index: usize, now: Instant) -> UiCommand {
             thinking_option_id: None,
             subscription_account_id: None,
             initial_prompt: Some(role.input.clone()),
+            client_message_id: None,
             images: Vec::new(),
             agent_id: None,
             // Three chats with the same first words are hard to tell apart.

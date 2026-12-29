@@ -2791,6 +2791,8 @@ pub struct CreateAgentParams {
     pub thinking_option_id: Option<String>,
     pub subscription_account_id: Option<String>,
     pub initial_prompt: Option<String>,
+    /// The id the first message gets in the history. The daemon picks one otherwise.
+    pub client_message_id: Option<String>,
     pub images: Vec<(String, String)>,
     /// The id the agent gets. The daemon picks one otherwise.
     pub agent_id: Option<String>,
@@ -2851,6 +2853,9 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
         && !prompt.trim().is_empty()
     {
         msg["initialPrompt"] = json!(prompt);
+    }
+    if let Some(ref id) = params.client_message_id {
+        msg["clientMessageId"] = json!(id);
     }
     if let Some(sandbox) = params.sandbox.as_ref().filter(|sandbox| !sandbox.env.is_empty()) {
         msg["env"] = json!(sandbox.env);
@@ -3019,6 +3024,9 @@ pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) 
         {
             agent_obj["initialPrompt"] = json!(prompt);
             msg["firstAgentContext"] = json!({ "prompt": prompt });
+        }
+        if let Some(ref id) = ag.client_message_id {
+            agent_obj["clientMessageId"] = json!(id);
         }
         add_images(&mut agent_obj, &ag.images);
         msg["agent"] = agent_obj;
@@ -3766,6 +3774,7 @@ mod tests {
                 thinking_option_id: Some("high".into()),
                 subscription_account_id: Some("work".into()),
                 initial_prompt: Some("Hi".into()),
+                client_message_id: Some("m1".into()),
                 images: vec![("YWJj".into(), "image/png".into())],
                 agent_id: Some("id".into()),
                 title: Some("Greeting".into()),
@@ -3778,6 +3787,7 @@ mod tests {
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         let msg = &parsed["message"];
         assert_eq!(msg["agentId"], "id");
+        assert_eq!(msg["clientMessageId"], "m1");
         assert_eq!(msg["config"]["title"], "Kept in", "the options of the sandbox count");
         assert_eq!(msg["config"]["toolPolicy"], json!({ "unmatched": "deny" }));
         assert_eq!(msg["env"], json!({ "A": "b" }));
@@ -3796,6 +3806,7 @@ mod tests {
                 thinking_option_id: None,
                 subscription_account_id: None,
                 initial_prompt: None,
+                client_message_id: None,
                 images: Vec::new(),
                 agent_id: None,
                 title: None,
@@ -3804,6 +3815,7 @@ mod tests {
         ))
         .unwrap();
         assert!(bare["message"].get("agentId").is_none());
+        assert!(bare["message"].get("clientMessageId").is_none());
         assert!(bare["message"]["config"].get("title").is_none());
         assert!(bare["message"]["config"].get("thinkingOptionId").is_none());
         assert!(bare["message"].get("metadata").is_none());

@@ -2072,6 +2072,7 @@ fn create(title: &str, place: &Path, run: &Run, images: Vec<(String, String)>) -
             thinking_option_id: run.choice.thinking.clone(),
             subscription_account_id: None,
             initial_prompt: Some(run.prompt.clone()),
+            client_message_id: None,
             images,
             agent_id: Some(run.agent.clone()),
             title: Some(one_line(&format!("Bug: {title}"), 80)),

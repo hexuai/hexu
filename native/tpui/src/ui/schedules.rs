@@ -15,7 +15,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SUMMARY_LENGTH, SelectStyle, growing_field, menu_row, select,
+    head, ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, MenuRow, SUMMARY_LENGTH, SelectStyle, growing_field, menu_row, select,
     text_field, TextButton, Tone, badge, cached_no_wrap_galley,
     confirm_removal, copy_icon, empty_state, hairline, mark_copied, muted, notice, page,
     page_header, paint_cached_text, paint_hover, paint_icon, paint_spinner, paint_truncated_text,
@@ -1434,10 +1434,10 @@ fn show_run_row(
     if let Some(text) = error.or_else(|| said(&run.output)) {
         let line = single_line_summary(&text, SUMMARY_LENGTH);
         let width = paint_truncated_text(ui.painter(), left, cy, (right - left).max(0.0), &line, small, color);
-        if width >= right - left - 2.0 || line.len() < text.len() {
+        if width >= right - left - 2.0 || line != text {
             let over = Rect::from_x_y_ranges(left..=left + width, rect.y_range());
             let over = ui.interact(over, resp.id.with("text"), Sense::hover());
-            tooltip(over, p, &text.chars().take(600).collect::<String>(), None);
+            tooltip(over, p, &head(&text, 600), None);
         }
     }
     action
