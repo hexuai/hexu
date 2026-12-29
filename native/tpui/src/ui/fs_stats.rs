@@ -2040,7 +2040,7 @@ fn show_worktrees_card(
                         slice_clicked = true;
                     }
                     let fill = if active {
-                        p.accent.gamma_multiply(0.18)
+                        p.accent_tint(0.18)
                     } else if resp.hovered() {
                         hover_fill(p)
                     } else {
@@ -2050,7 +2050,7 @@ fn show_worktrees_card(
                         srect,
                         CornerRadius::same(4),
                         fill,
-                        Stroke::new(1.0, if active { p.accent.gamma_multiply(0.55) } else { p.border }),
+                        Stroke::new(1.0, if active { p.accent_tint(0.55) } else { p.border }),
                         egui::StrokeKind::Inside,
                     );
                     ui.painter().galley(

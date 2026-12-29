@@ -855,6 +855,9 @@ pub fn selected_fill(p: &Palette) -> Color32 {
     if p.win2k {
         return win2k::SELECTION;
     }
+    if p.has_two_accents() && p.glass.is_none() {
+        return p.accent_tint(0.13);
+    }
     p.foreground.gamma_multiply(if p.dark { 0.085 } else { 0.11 })
 }
 

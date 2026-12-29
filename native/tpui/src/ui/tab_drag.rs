@@ -495,7 +495,7 @@ fn paint_drop_preview(
     painter.rect_filled(
         preview,
         CornerRadius::same(8),
-        p.accent.gamma_multiply(fill_alpha),
+        p.accent_tint(fill_alpha),
     );
     painter.rect_stroke(
         preview,

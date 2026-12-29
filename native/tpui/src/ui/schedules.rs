@@ -1535,7 +1535,7 @@ fn show_upcoming_timeline(
                     .map(|c| if c == "now" { "firing now".to_owned() } else { format!("in {c}") })
                     .unwrap_or_default();
                 let pill_font = ui_mono(11.5);
-                let pill_fill = p.accent.gamma_multiply(0.14);
+                let pill_fill = p.accent_tint(0.14);
                 let pill_color = p.status_text(p.accent_bright, p.surface1.blend(pill_fill));
                 let pill_galley = cached_no_wrap_galley(
                     ui.painter(),
@@ -1623,7 +1623,7 @@ fn show_upcoming_timeline(
                     ui.painter().rect_filled(
                         lead,
                         CornerRadius::same(2),
-                        p.accent.gamma_multiply(0.35),
+                        p.accent_tint(0.35),
                     );
                 }
 

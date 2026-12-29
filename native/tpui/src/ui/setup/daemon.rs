@@ -445,7 +445,7 @@ fn compare(ui: &mut Ui, p: &Palette, chosen: Choice, runs: Option<Choice>) -> Op
         let resp = ui.interact(button, ui.scope_id().with(("daemon", choice.name())), Sense::click());
         if is_chosen {
             let radius = CornerRadius::same(7);
-            painter.rect_filled(area.shrink2(Vec2::new(4.0, 4.0)), radius, p.accent.gamma_multiply(if p.dark { 0.12 } else { 0.07 }));
+            painter.rect_filled(area.shrink2(Vec2::new(4.0, 4.0)), radius, p.accent_tint(if p.dark { 0.12 } else { 0.07 }));
         }
         let stroke = if is_chosen {
             Stroke::new(2.0, p.accent_bright)

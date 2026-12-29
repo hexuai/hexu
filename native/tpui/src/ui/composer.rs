@@ -1035,7 +1035,7 @@ fn show_broadcast_picker(
 
     if active {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.18));
+            .rect_filled(rect, CornerRadius::same(6), p.accent_tint(0.18));
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
@@ -2175,11 +2175,11 @@ pub(super) fn daybreak_pill(
     let hot = interactive && (resp.hovered() || resp.has_focus());
     if active {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.16));
+            .rect_filled(rect, CornerRadius::same(6), p.accent_tint(0.16));
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(1.0, if hot { p.border_focus } else { p.accent.gamma_multiply(0.5) }),
+            Stroke::new(1.0, if hot { p.border_focus } else { p.accent_tint(0.5) }),
             StrokeKind::Inside,
         );
     } else {
@@ -2247,7 +2247,7 @@ fn show_api_session_summary(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(height)), Sense::hover());
     let painter = ui.painter();
     let card = rect.shrink2(Vec2::new(2.0, 3.0));
-    painter.rect_filled(card, CornerRadius::same(7), p.accent.gamma_multiply(0.09));
+    painter.rect_filled(card, CornerRadius::same(7), p.accent_tint(0.09));
     painter.rect_stroke(
         card,
         CornerRadius::same(7),

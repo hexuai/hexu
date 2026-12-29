@@ -113,7 +113,7 @@ pub fn show_preset_strip(ui: &mut Ui, p: &Palette, id_salt: impl egui::AsIdSalt)
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, 34.0), Sense::click());
                 let hot = resp.hovered() || resp.has_focus();
                 let bg = if hot {
-                    p.accent.gamma_multiply(0.16)
+                    p.accent_tint(0.16)
                 } else {
                     p.surface2.gamma_multiply(0.75)
                 };
@@ -127,7 +127,7 @@ pub fn show_preset_strip(ui: &mut Ui, p: &Palette, id_salt: impl egui::AsIdSalt)
                 );
                 let inner = rect.shrink2(Vec2::new(7.0, 6.0));
                 let cell_fill = if hot {
-                    p.accent.gamma_multiply(0.28)
+                    p.accent_tint(0.28)
                 } else {
                     p.foreground_muted.gamma_multiply(0.12)
                 };

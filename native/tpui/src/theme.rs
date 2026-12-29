@@ -586,6 +586,19 @@ impl Palette {
         }
     }
 
+    /// Whether buttons and thin marks have different hues, as the amber and blue of Afterburner.
+    pub const fn has_two_accents(&self) -> bool {
+        let [r, _, b, _] = self.accent.to_array();
+        let [bright_r, _, bright_b, _] = self.accent_bright.to_array();
+        (r > b) != (bright_r > bright_b)
+    }
+
+    /// A faint fill of the accent, in the hue of the marks drawn on it.
+    pub fn accent_tint(&self, share: f32) -> Color32 {
+        let ink = if self.has_two_accents() { self.accent_bright } else { self.accent };
+        ink.gamma_multiply(share)
+    }
+
     /// Link/text accent (bright accent is too pale on white).
     pub fn accent_text(&self) -> Color32 {
         if contrast(self.accent_bright, self.surface1) >= 4.5 { self.accent_bright } else { self.accent }
@@ -1282,13 +1295,14 @@ pub fn apply_palette(
         v.widgets.active.corner_radius = CornerRadius::same(6);
 
         // An accent as bright as the text needs a fainter tint behind it.
-        let tint = match (p.dark, contrast(p.accent, p.foreground) < 2.0) {
+        let accent = p.accent_tint(1.0);
+        let tint = match (p.dark, contrast(accent, p.foreground) < 2.0) {
             (true, true) => 48,
             (true, false) => 105,
             (false, _) => 64,
         };
         v.selection.bg_fill =
-            Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), tint);
+            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), tint);
         // The colour of selected text.
         v.selection.stroke = Stroke::new(1.0, p.foreground);
         v.text_cursor.stroke = Stroke::new(1.0, p.foreground);
@@ -1588,6 +1602,16 @@ mod tests {
             .filter(|kind| Palette::for_theme(*kind).underlines_links())
             .collect();
         assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000]);
+    }
+
+    #[test]
+    fn faint_accents_have_the_hue_of_the_marks_on_them() {
+        for theme in ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            assert_eq!(p.has_two_accents(), theme == ThemeKind::Afterburner, "{theme:?}");
+            let is_warm = |color: Color32| color.r() > color.b();
+            assert_eq!(is_warm(p.accent_tint(1.0)), is_warm(p.accent_bright), "{theme:?}");
+        }
     }
 
     #[test]

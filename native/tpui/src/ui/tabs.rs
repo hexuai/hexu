@@ -2832,7 +2832,7 @@ fn show_tab(
     let classic = p.win2k && !tab.vertical;
     let bare = !active || (!classic && pill.select(ui, Id::unique(("tab", id)), rect));
     let marked = if tab.in_broadcast {
-        p.accent.gamma_multiply(0.14)
+        p.accent_tint(0.14)
     } else {
         tab.group_color.map_or(Color32::TRANSPARENT, |gc| gc.gamma_multiply(if p.dark { 0.07 } else { 0.06 }))
     };

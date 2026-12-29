@@ -2757,8 +2757,8 @@ fn measure_count_pill(ui: &Ui, p: &Palette, text: &str) -> f32 {
 
 fn paint_count_pill(ui: &Ui, p: &Palette, left: f32, cy: f32, text: &str, emphasized: bool) {
     let (fill, color) = if emphasized {
-        let fill = p.accent.gamma_multiply(if p.dark { 0.22 } else { 0.14 });
-        let color = p.status_text(p.accent, p.surface_sidebar.blend(fill));
+        let fill = p.accent_tint(if p.dark { 0.22 } else { 0.14 });
+        let color = p.status_text(p.accent_text(), p.surface_sidebar.blend(fill));
         (fill, color)
     } else {
         (neutral_fill(p), p.foreground_muted)
