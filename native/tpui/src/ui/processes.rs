@@ -10,6 +10,8 @@ use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::gpu::{GpuInfo, summary_utilization, summary_vram};
 use crate::icons::Icon;
+#[cfg(target_os = "linux")]
+use crate::io_throttle::{IoThrottleMode, IoThrottler, ThrottleLevel};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::processes::ProcessPriority;
 use crate::processes::{
@@ -974,11 +976,68 @@ fn cpu_limit_menu(
     picked
 }
 
+#[cfg(target_os = "linux")]
+fn io_throttle_menu(ui: &mut Ui, p: &Palette, limit: &CpuLimit, control: &IoThrottler) -> Option<IoThrottleMode> {
+    let style = SelectStyle {
+        icon: Some(Icon::HardDrive),
+        tooltip: "Limit local disk I/O when storage is busy",
+        max_text_width: 210.0,
+        menu_width: 300.0,
+        ..Default::default()
+    };
+    let text = if ui.available_width() < ui_row(200.0) {
+        String::new()
+    } else if control.pending {
+        "I/O · Applying…".to_owned()
+    } else {
+        match control.mode {
+            IoThrottleMode::Off => "Auto I/O · Off".to_owned(),
+            IoThrottleMode::Auto => format!("Auto I/O · {}", control.level.short_cap()),
+            IoThrottleMode::Manual(level) => format!("I/O · {}", level.short_cap()),
+        }
+    };
+    let mut picked = None;
+    select(ui, p, "io_throttle", &text, style, |ui| {
+        if limit.group.is_none() {
+            menu_note(ui, p, "Start the local daemon with tp start in a delegated systemd scope to limit its disk I/O.");
+            return;
+        }
+        let automatic = if control.mode == IoThrottleMode::Auto {
+            control.assessment.label.as_str()
+        } else {
+            "Follow storage pressure"
+        };
+        let mut row = |ui: &mut Ui, mode, label: &str, detail: &str| {
+            let row = MenuRow { label, detail, selected: control.mode == mode, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                picked = Some(mode);
+                ui.close();
+            }
+        };
+        row(ui, IoThrottleMode::Auto, "Auto", automatic);
+        row(ui, IoThrottleMode::Off, "Off", "Remove these limits");
+        menu_separator(ui, p);
+        for level in [ThrottleLevel::Elevated, ThrottleLevel::Heavy, ThrottleLevel::Severe] {
+            row(ui, IoThrottleMode::Manual(level), level.label(), level.cap_summary());
+        }
+        menu_separator(ui, p);
+        if control.is_active() {
+            menu_note(ui, p, &control.assessment.reason);
+            menu_note(ui, p, &control.target);
+        } else {
+            menu_note(ui, p, "Auto follows Btrfs commits, metadata pressure, disk load and I/O stalls.");
+        }
+    });
+    picked
+}
+
 pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut view = std::mem::take(&mut state.process_page);
     let mut action = None;
     let mut new_limit = None;
+    #[cfg(target_os = "linux")]
+    let mut new_io_mode = None;
     let mut refresh = false;
 
     page(ui, "paseo_processes_screen", PAGE_WIDTH, |ui| {
@@ -1014,6 +1073,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             if here && fits && let Some(limit) = state.cpu_limit() {
                 let pending = state.processes.limiter.pending();
                 new_limit = cpu_limit_menu(ui, &p, limit, pending, snapshot.cores);
+                #[cfg(target_os = "linux")]
+                if ui.available_width() >= ui_row(36.0) {
+                    new_io_mode = io_throttle_menu(ui, &p, limit, &state.processes.io_throttler);
+                }
             }
         });
         let modes = [
@@ -1298,6 +1361,14 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
+    #[cfg(target_os = "linux")]
+    if let Some(mode) = new_io_mode {
+        let group = state.cpu_limit().and_then(|limit| limit.group.clone());
+        if let Err(error) = state.processes.io_throttler.set_mode(mode, group, &state.fs_stats.snapshot, ui.ctx()) {
+            state.show_toast(error.to_string());
+        }
+        view.ui_rev = view.ui_rev.wrapping_add(1);
+    }
     if let Some((group, percent)) = new_limit {
         let cores = state.processes.snapshot.cores;
         state.processes.limiter.set(group, percent, cores, ui.ctx());
@@ -4363,6 +4434,61 @@ mod tests {
         at(&menu, "No CPU limit");
         assert!(menu.iter().all(|(text, _)| text != "50%"), "{menu:?}");
         assert!(menu.iter().any(|(text, _)| text.contains("tp start")), "{menu:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn disk_limits_are_only_offered_for_the_local_daemon_group() {
+        let p = Palette::for_theme(ThemeKind::Light);
+        let ctx = egui::Context::default();
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
+        let control = IoThrottler::default();
+        let run = |limit: &CpuLimit, click: Option<Pos2>| {
+            let mut picked = None;
+            let mut texts = Vec::new();
+            // Down, up, and one frame in which an opened menu has its size.
+            for pressed in [Some(true), Some(false), None] {
+                let events = click.zip(pressed).map_or_else(Vec::new, |(pos, pressed)| {
+                    let button = egui::PointerButton::Primary;
+                    let modifiers = egui::Modifiers::NONE;
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton { pos, button, pressed, modifiers },
+                    ]
+                });
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 500.0))),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    if let Some(mode) = io_throttle_menu(ui, &p, limit, &control) {
+                        picked = Some(mode);
+                    }
+                });
+                texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+                    _ => None,
+                }).collect();
+                output.drop_without_applying_deltas();
+            }
+            (picked, texts)
+        };
+        let at = |texts: &[(String, Pos2)], label: &str| {
+            let found = texts.iter().find(|(text, _)| text == label);
+            found.unwrap_or_else(|| panic!("{label} is not in {texts:?}")).1
+        };
+
+        let own = cpu_limit::limit(&[6768], None, Some("test.scope"));
+        let (_, texts) = run(&own, None);
+        let open = at(&texts, "Auto I/O · Off");
+        let (_, menu) = run(&own, Some(open));
+        assert_eq!(run(&own, Some(at(&menu, "Auto"))).0, Some(IoThrottleMode::Auto));
+        let shared = cpu_limit::limit(&[6768], None, None);
+        let (_, menu) = run(&shared, Some(open));
+        assert!(menu.iter().all(|(text, _)| text != "Auto"));
+        assert!(menu.iter().any(|(text, _)| text.contains("tp start")));
     }
 
     #[test]

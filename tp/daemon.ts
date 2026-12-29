@@ -16,7 +16,7 @@ const DELEGATED_TRAMPOLINE = [
   'cg="/sys/fs/cgroup$(sed -n \'s/^0:://p\' /proc/self/cgroup)"',
   'mkdir -p "$cg/daemon" "$cg/workspaces"',
   'printf "0\\n" > "$cg/daemon/cgroup.procs"',
-  'for c in memory cpu pids; do',
+  'for c in memory cpu io pids; do',
   '  grep -qw "$c" "$cg/cgroup.controllers" 2>/dev/null && printf "+%s\\n" "$c" > "$cg/cgroup.subtree_control" 2>/dev/null || true',
   '  grep -qw "$c" "$cg/workspaces/cgroup.controllers" 2>/dev/null && printf "+%s\\n" "$c" > "$cg/workspaces/cgroup.subtree_control" 2>/dev/null || true',
   'done',
@@ -84,7 +84,7 @@ function systemdScope(limits: Limits, requireDelegated = false): Sandbox | undef
       ...delegatedCommand.slice(1),
       "/bin/sh",
       "-c",
-      'val=$(cat "$PASEO_DAEMON_CGROUP_ROOT/memory.max") && test -d "$PASEO_WORKSPACE_CGROUP_ROOT" && test -w "$PASEO_WORKSPACE_CGROUP_ROOT" && rmdir "$PASEO_WORKSPACE_CGROUP_ROOT" 2>/dev/null || true; printf "%s\\n" "$val"; cat "$PASEO_DAEMON_CGROUP_ROOT/cpu.max" 2>/dev/null || echo max',
+      'mem=$(cat "$PASEO_DAEMON_CGROUP_ROOT/memory.max") && cpu=$(cat "$PASEO_DAEMON_CGROUP_ROOT/cpu.max" 2>/dev/null || echo max) && test -d "$PASEO_WORKSPACE_CGROUP_ROOT" && test -w "$PASEO_WORKSPACE_CGROUP_ROOT" && { rmdir "$PASEO_WORKSPACE_CGROUP_ROOT" 2>/dev/null || true; } && printf "%s\\n%s\\n" "$mem" "$cpu"',
     ],
     { encoding: "utf8" },
   );
@@ -122,6 +122,11 @@ function cgroup(limits: Limits): Sandbox | undefined {
     } catch {
       // Refused in a container, where they may be on already. Setting a limit fails if not.
     }
+    try {
+      writeFileSync(join(CGROUPS, "cgroup.subtree_control"), "+io");
+    } catch {
+      // Storage control is optional and must not prevent other limits.
+    }
     mkdirSync(group);
     set(group, "memory.max", String(limits.memory ?? "max"));
     if (limits.swap !== undefined) set(group, "memory.swap.max", String(limits.swap));
@@ -134,7 +139,7 @@ function cgroup(limits: Limits): Sandbox | undefined {
     mkdirSync(daemonDir);
     mkdirSync(workspacesDir);
     const available = (read(join(group, "cgroup.controllers")) ?? "").trim().split(/\s+/).filter(Boolean);
-    for (const controller of ["memory", "cpu", "pids"]) {
+    for (const controller of ["memory", "cpu", "io", "pids"]) {
       if (!available.includes(controller)) continue;
       try {
         set(group, "cgroup.subtree_control", `+${controller}`);

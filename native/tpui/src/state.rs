@@ -4710,12 +4710,19 @@ impl AppState {
         let shown = matches!(self.active_view, ActiveView::Processes | ActiveView::Cleanup)
             || self.config.show_cpu_use
             || self.vibe.tracks_resources()
-            || explorer_procs;
+            || explorer_procs
+            || self.processes.controls_io();
         let active = shown && self.sees_processes();
         self.processes.set_active(active, active && self.active_view == ActiveView::Processes, ctx);
 
         // Remote host Resources: poll on-demand while Resources screen or explorer Processes tab is open.
         if !self.sees_processes() {
+            #[cfg(target_os = "linux")]
+            if self.processes.controls_io()
+                && let Err(error) = self.processes.io_throttler.sample(None, &self.fs_stats.snapshot, ctx)
+            {
+                self.show_toast(error.to_string());
+            }
             let mut fs_stats = std::mem::take(&mut self.fs_stats);
             fs_stats.set_mode(SampleMode::Idle, self, ctx);
             self.fs_stats = fs_stats;
@@ -4755,7 +4762,8 @@ impl AppState {
             Some(ProcessView::Suggestions) => SampleMode::Slow,
             Some(ProcessView::Filesystem) => SampleMode::Live,
             Some(_) => SampleMode::Summary,
-            _ => SampleMode::Idle,
+            None if self.processes.controls_io() => SampleMode::Summary,
+            None => SampleMode::Idle,
         };
         let mut fs_stats = std::mem::take(&mut self.fs_stats);
         fs_stats.set_mode(fs_mode, self, ctx);
@@ -4763,6 +4771,13 @@ impl AppState {
         let prune_done = fs_stats.poll_prune();
         let gc_done = fs_stats.poll_gc();
         self.fs_stats = fs_stats;
+        #[cfg(target_os = "linux")]
+        if fs_changed && self.processes.controls_io() {
+            let group = self.cpu_limit().and_then(|limit| limit.group.clone());
+            if let Err(error) = self.processes.io_throttler.sample(group.as_ref(), &self.fs_stats.snapshot, ctx) {
+                self.show_toast(error.to_string());
+            }
+        }
         if let Some(res) = prune_done {
             let msg = if !res.errors.is_empty() {
                 format!("Pruned {}, {}", plural(res.pruned, "ghost worktree"), plural(res.errors.len(), "error"))

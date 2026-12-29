@@ -1230,6 +1230,8 @@ pub struct ProcessMonitor {
     collect_history: bool,
     hostname: String,
     pub limiter: Limiter,
+    #[cfg(target_os = "linux")]
+    pub io_throttler: crate::io_throttle::IoThrottler,
 }
 
 impl Default for ProcessMonitor {
@@ -1253,6 +1255,8 @@ impl Default for ProcessMonitor {
             collect_history: false,
             hostname: hostname.trim().to_owned(),
             limiter: Limiter::default(),
+            #[cfg(target_os = "linux")]
+            io_throttler: crate::io_throttle::IoThrottler::default(),
         }
     }
 }
@@ -1345,9 +1349,20 @@ impl ProcessMonitor {
         self.revision += 1;
     }
 
-    /// Returns whether a new background process sample is queued.
+    pub fn controls_io(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.io_throttler.is_active();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Returns whether a process sample or disk limit update is queued.
     #[inline]
     pub fn has_pending(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.io_throttler.has_pending() {
+            return true;
+        }
         self.samples.as_ref().is_some_and(|rx| !rx.is_empty())
     }
 

@@ -202,6 +202,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(update) = state.processes.io_throttler.poll() {
+        if let Some(message) = update {
+            state.show_toast(message);
+        }
+        state.processes.revision += 1;
+        had_events = true;
+        state.changes.everything();
+    }
     if let Some(message) = state.processes.poll_cpu_limit() {
         state.show_toast(message);
         had_events = true;
@@ -214,6 +223,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if matches!(state.active_view, ActiveView::Processes | ActiveView::Cleanup)
         || (!phone && state.explorer_shows_processes())
         || state.fs_stats.is_active()
+        || state.processes.controls_io()
         || (!defer_bg
             && (state.config.show_cpu_use || state.processes.is_active() || state.shows_disk_tab())
             && ctx.cumulative_pass_nr() > 0)
