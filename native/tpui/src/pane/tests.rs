@@ -168,7 +168,7 @@ fn a_thread_that_asks_for_a_frame_has_everything_painted() {
         });
     };
     window.settle(body);
-    let event = || crate::client::DaemonEvent::RttMs(1);
+    let event = || crate::client::DaemonEvent::Rtt(std::time::Duration::from_millis(1));
     for (events, expected) in [(vec![event()], 0), (vec![event(), event()], 0), (Vec::new(), 1)] {
         painted.set(0);
         let (ctx, sent) = (window.ctx.clone(), events.len());

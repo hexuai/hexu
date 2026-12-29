@@ -1126,7 +1126,8 @@ pub fn compute_frame_key(
         ConnectionState::Connecting(_) => 2,
         ConnectionState::Disconnected(_) => 3,
     };
-    h = hash_u64(h, conn_tag | (u64::from(state.rtt_ms.unwrap_or(0)) << 4));
+    h = hash_u64(h, conn_tag);
+    h = hash_u64(h, state.rtt.map_or(u64::MAX, |rtt| rtt.as_nanos() as u64));
     if state.show_left_sidebar && !state.focus_mode && conn_tag == 1 {
         let wire = crate::turbopaseo::wire_telemetry_snapshot();
         h = hash_u64(h, wire.rx_frames);

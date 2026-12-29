@@ -52,7 +52,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -496,6 +496,8 @@ fn is_subscriptions_usage_refresh(plugin_id: &str, method: &str, input: &Value) 
 /// In-flight connection requests.
 #[derive(Default)]
 struct Requests {
+    /// `clientSentAt` of the newest ping, and when it left.
+    ping: Option<(u64, Instant)>,
     asks: HashMap<String, Ask>,
     detaches: HashMap<String, (String, tokio::time::Instant)>,
     archives: HashMap<String, (ArchiveTarget, tokio::time::Instant)>,
@@ -623,6 +625,14 @@ impl TerminalObservation {
 }
 
 impl Requests {
+    /// The wall clock counts whole milliseconds, so it only times answers to older pings.
+    fn round_trip(&self, client_sent_at: u64) -> Duration {
+        match self.ping {
+            Some((sent_at, left)) if sent_at == client_sent_at => left.elapsed(),
+            _ => Duration::from_millis(now_millis().saturating_sub(client_sent_at)),
+        }
+    }
+
     /// Forgets a compiled plugin's subscription. Returns the message that ends it on the daemon.
     fn release_plugin_sub(&mut self, plugin_id: &str, sub: u64) -> Option<String> {
         let is_it = |(plugin, id): &(String, u64)| *id == sub && plugin == plugin_id;
@@ -977,7 +987,8 @@ pub enum DaemonEvent {
     Disconnected {
         reason: String,
     },
-    RttMs(u32),
+    /// The time a ping took to the daemon and back.
+    Rtt(Duration),
     /// The daemon answered a [`UiCommand::Ask`].
     Answered {
         ask: Ask,
@@ -1775,6 +1786,9 @@ async fn run_client_loop(
                 let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
                 ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 ping_interval.tick().await; // skip immediate first tick
+                let mut latency_interval = tokio::time::interval(Duration::from_secs(1));
+                latency_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                latency_interval.tick().await;
 
                 let mut reconnect_requested = false;
                 requests.forget_requests();
@@ -2513,6 +2527,23 @@ async fn run_client_loop(
                                 }
                             }
                         }
+                        _ = latency_interval.tick() => {
+                            let ping_req = next_req_id("ping");
+                            let sent_at = now_millis();
+                            requests.ping = Some((sent_at, Instant::now()));
+                            let sent = if let Some(tp) = socket.tp_mut() {
+                                let bytes = tp.encode_ping(&ping_req, sent_at);
+                                socket.send(Message::Binary(bytes.into())).await
+                            } else {
+                                socket.send_json(build_session_ping(&ping_req, sent_at)).await
+                            };
+                            if let Err(err) = sent {
+                                let reason = error_text(&err);
+                                log::warn!("daemon latency ping failed: {reason}");
+                                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
+                                break;
+                            }
+                        }
                         _ = ping_interval.tick() => {
                             let now = tokio::time::Instant::now();
                             requests.detaches.retain(|_, (agent_id, deadline)| {
@@ -2536,6 +2567,7 @@ async fn run_client_loop(
                             // A failure shows up at the ping; TP3/TP1 combines heartbeat + ping into 1 frame.
                             let ping_req = next_req_id("ping");
                             let sent_at = now_millis();
+                            requests.ping = Some((sent_at, Instant::now()));
                             let ping_res = if requests.presence.terminal_id.is_none()
                                 && let Some(tp) = socket.tp_mut()
                             {
@@ -3071,8 +3103,7 @@ fn handle_inbound_tp_ref(
 ) -> Option<Vec<String>> {
     match msg {
         TpInboundRef::Pong { client_sent_at, .. } => {
-            let rtt = now_millis().saturating_sub(client_sent_at) as u32;
-            batch.push(DaemonEvent::RttMs(rtt));
+            batch.push(DaemonEvent::Rtt(requests.round_trip(client_sent_at)));
             None
         }
         TpInboundRef::JournalSync(seq) => {
@@ -3189,8 +3220,7 @@ fn handle_inbound_tp_message(
 ) -> Option<Vec<String>> {
     match msg {
         TpInboundMessage::Pong { client_sent_at, .. } => {
-            let rtt = now_millis().saturating_sub(client_sent_at) as u32;
-            emit(tx, ctx, DaemonEvent::RttMs(rtt));
+            emit(tx, ctx, DaemonEvent::Rtt(requests.round_trip(client_sent_at)));
             None
         }
         TpInboundMessage::AgentStreamText {
@@ -4120,8 +4150,7 @@ fn handle_inbound_session_value(
         }
         "pong" => {
             if let Some(sent) = payload.get("clientSentAt").and_then(Value::as_u64) {
-                let rtt = now_millis().saturating_sub(sent) as u32;
-                emit(tx, ctx, DaemonEvent::RttMs(rtt));
+                emit(tx, ctx, DaemonEvent::Rtt(requests.round_trip(sent)));
             }
         }
         "daemon.get_status.response" => {
@@ -5608,6 +5637,23 @@ async fn run_add_relay_to_remote(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_a_pong_more_finely_than_the_wall_clock() {
+        let sent_at = now_millis();
+        let left = Instant::now().checked_sub(Duration::from_micros(300)).unwrap();
+        let mut requests = Requests { ping: Some((sent_at, left)), ..Requests::default() };
+        let mut rtt = |client_sent_at: u64| {
+            let pong = json!({ "type": "pong", "payload": { "requestId": "ping-1", "clientSentAt": client_sent_at } });
+            match receive(&mut requests, &pong).0.as_slice() {
+                [DaemonEvent::Rtt(rtt)] => *rtt,
+                events => panic!("{events:?}"),
+            }
+        };
+        let newest = rtt(sent_at);
+        assert!(newest >= Duration::from_micros(300) && newest.subsec_nanos() % 1_000_000 != 0, "{newest:?}");
+        assert!(rtt(sent_at - 5_000) >= Duration::from_secs(5), "an answer to an older ping");
+    }
 
     #[test]
     fn project_icon_color_uses_visible_pixels() {
