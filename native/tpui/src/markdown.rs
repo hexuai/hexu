@@ -655,7 +655,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
         let document = match &mut document {
             Ok(document) => document,
             Err(error) => {
-                empty_state(ui, p, Icon::CircleAlert, "Cannot show this file", error, None);
+                empty_state(ui, p, Icon::CircleAlert, "No preview", error, None);
                 return;
             }
         };
@@ -721,6 +721,9 @@ fn read_file_preview(path: &std::path::Path) -> Result<String, String> {
     use std::io::Read as _;
     const MAX_BYTES: u64 = 2 * 1024 * 1024;
     let metadata = std::fs::metadata(path).map_err(|err| error_text(&err))?;
+    if metadata.is_dir() {
+        return Err("It is a folder. The button at the top right opens it".into());
+    }
     if !metadata.is_file() {
         return Err("The link does not lead to a file".into());
     }
