@@ -861,10 +861,12 @@ pub(super) fn theme_card(
         .rect_stroke(rect, radius, stroke, StrokeKind::Inside);
 
     let cy = preview.bottom() + label_h * 0.5;
-    paint_cached_text(
+    let label_max_w = (rect.width() - if selected { 40.0 } else { 24.0 }).max(1.0);
+    paint_truncated_text(
         ui.painter(),
-        Pos2::new(rect.left() + 12.0, cy),
-        Align2::LEFT_CENTER,
+        rect.left() + 12.0,
+        cy,
+        label_max_w,
         name,
         ui_font(Weight::Medium, 13.0),
         if selected {
@@ -958,7 +960,12 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
         Vec2::new(row_w + 8.0, 10.0),
     );
     if let Some(g) = t.glass {
-        painter.add(crate::ui::glass::glass_pill_shape(sel_rect, 3.0, t.surface_sidebar_selected, g));
+        let pill_r = if g.kind == crate::theme::GlassKind::LiquidGlass {
+            5.0
+        } else {
+            3.0
+        };
+        painter.add(crate::ui::glass::glass_pill_shape(sel_rect, pill_r, t.surface_sidebar_selected, g));
     } else {
         painter.rect_filled(sel_rect, CornerRadius::same(3), t.surface_sidebar_selected);
     }

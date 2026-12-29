@@ -959,17 +959,31 @@ fn liquid_glass_controls_stay_retained_and_material_switch_invalidates_panes() {
         }
     };
 
-    let glass_p = window.state.palette;
-    window.settle(paint_panel(glass_p));
+    // Steady frames MUST retain all glass meshes without repainting.
+    for kind in [crate::theme::ThemeKind::VistaAero, crate::theme::ThemeKind::LiquidGlass] {
+        let glass_p = crate::theme::Palette::for_theme(kind);
+        window.state.palette = glass_p;
+        window.settle(paint_panel(glass_p));
+        painted.set(0);
+        window.frame(Vec::new(), paint_panel(glass_p));
+        assert_eq!(painted.get(), 0, "{kind:?} controls must remain retained");
+    }
+
+    // Switching glass style (VistaAero -> LiquidGlass), even if surface colors matched, invalidates Look.
+    let mut switched_style = crate::theme::Palette::for_theme(crate::theme::ThemeKind::VistaAero);
+    window.state.palette = switched_style;
+    window.settle(paint_panel(switched_style));
     painted.set(0);
-    // Steady frames MUST retain all Liquid Glass meshes without repainting.
-    window.frame(Vec::new(), paint_panel(glass_p));
-    assert_eq!(painted.get(), 0, "Liquid Glass controls must remain retained");
+    switched_style.glass = Some(crate::theme::GlassMaterial::liquid_glass());
+    window.state.palette = switched_style;
+    window.frame(Vec::new(), paint_panel(switched_style));
+    assert_eq!(painted.get(), 1, "switching glass style must invalidate retained panes");
 
     // Switching from glass to flat (even if surface colors matched) invalidates Look.
-    let mut flat_same_colors = glass_p;
+    let mut flat_same_colors = switched_style;
     flat_same_colors.glass = None;
     window.state.palette = flat_same_colors;
+    painted.set(0);
     window.frame(Vec::new(), paint_panel(flat_same_colors));
     assert_eq!(painted.get(), 1, "toggling glass material must invalidate retained panes");
 }
