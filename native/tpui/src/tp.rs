@@ -226,6 +226,23 @@ fn format_cores(cores: f64) -> String {
     }
 }
 
+/// Format uptime in seconds into a compact human string (`45s`, `12m 5s`, `3h 42m 10s`, `2d 4h 15m`).
+pub fn format_uptime_seconds(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    let secs = seconds % 60;
+    if days > 0 {
+        format!("{days}d {hours}h {minutes}m")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m {secs}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {secs}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
 /// Daemon status object returned inside `tp status --json`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct DaemonStatus {
@@ -237,6 +254,32 @@ pub struct DaemonStatus {
     pub listen: Option<String>,
     #[serde(default)]
     pub limits: Option<DaemonLimits>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub executable: Option<String>,
+    #[serde(default)]
+    pub worker_pid: Option<u32>,
+    #[serde(default, alias = "uptimeSeconds")]
+    pub uptime_seconds: Option<u64>,
+    #[serde(default, alias = "startedAt")]
+    pub started_at: Option<String>,
+    #[serde(default, alias = "rssBytes")]
+    pub rss_bytes: Option<u64>,
+    #[serde(default)]
+    pub swap_bytes: Option<u64>,
+    #[serde(default)]
+    pub cpu_seconds: Option<f64>,
+    #[serde(default)]
+    pub threads: Option<u64>,
+    #[serde(default)]
+    pub open_fds: Option<u64>,
+    #[serde(default)]
+    pub health_latency_ms: Option<u64>,
+    #[serde(default)]
+    pub health_error: Option<String>,
 }
 
 /// Output of `tp status --json`.
@@ -1453,6 +1496,56 @@ mod tests {
         let minimal: StatusReport = parse_json(r#"{}"#, "tp status").unwrap();
         assert!(!minimal.is_installed());
         assert!(!minimal.is_running());
+
+        // New rich `tp status --json` telemetry fields parse cleanly alongside legacy fields.
+        let rich: StatusReport = parse_json(
+            r#"{
+                "tp_version": "v0.23.0-tp-12",
+                "tag": "v0.23.0-tp-12",
+                "version": "0.23.0",
+                "path": "/home/me/.local/opt/turbopaseo/paseo-0.23.0",
+                "link": "/home/me/.local/bin/paseo-tp",
+                "link_target": "/home/me/.local/opt/turbopaseo/current/paseo-tp",
+                "tpui": null,
+                "home": "/home/me/.paseo",
+                "configured_endpoint": "127.0.0.1:6767",
+                "daemon": {
+                    "running": true,
+                    "pid": 4242,
+                    "worker_pid": 4243,
+                    "listen": "127.0.0.1:6767",
+                    "status": "healthy",
+                    "version": "0.23.0",
+                    "executable": "/home/me/.local/opt/turbopaseo/paseo-0.23.0/paseo-daemon",
+                    "uptime_seconds": 13330,
+                    "started_at": "2026-12-29T15:30:00.000Z",
+                    "rss_bytes": 152043520,
+                    "swap_bytes": 0,
+                    "cpu_seconds": 18.5,
+                    "threads": 14,
+                    "open_fds": 64,
+                    "health_latency_ms": 3,
+                    "health_error": null,
+                    "limits": null
+                }
+            }"#,
+            "tp status",
+        )
+        .unwrap();
+        let d = rich.daemon.as_ref().unwrap();
+        assert_eq!(d.status.as_deref(), Some("healthy"));
+        assert_eq!(d.worker_pid, Some(4243));
+        assert_eq!(d.uptime_seconds, Some(13330));
+        assert_eq!(d.started_at.as_deref(), Some("2026-12-29T15:30:00.000Z"));
+        assert_eq!(d.rss_bytes, Some(152043520));
+        assert_eq!(d.threads, Some(14));
+        assert_eq!(d.open_fds, Some(64));
+        assert_eq!(d.health_latency_ms, Some(3));
+        assert_eq!(format_uptime_seconds(0), "0s");
+        assert_eq!(format_uptime_seconds(45), "45s");
+        assert_eq!(format_uptime_seconds(125), "2m 5s");
+        assert_eq!(format_uptime_seconds(13330), "3h 42m 10s");
+        assert_eq!(format_uptime_seconds(90061), "1d 1h 1m");
 
         let config: ConfigList = parse_json(
             r#"{
