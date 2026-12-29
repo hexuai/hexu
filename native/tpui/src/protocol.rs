@@ -319,14 +319,28 @@ impl ProjectDescriptor {
             .unwrap_or(&self.project_display_name)
     }
 
-    pub fn has_icon(&self) -> bool {
-        self.project_icon_revision
+    pub fn icon_revision_key(&self) -> Option<String> {
+        if let Some(rev) = self
+            .project_icon_revision
             .as_deref()
-            .is_some_and(|r| !r.is_empty() && r != "none")
-            || self
-                .project_custom_icon_revision
-                .as_deref()
-                .is_some_and(|r| !r.is_empty())
+            .filter(|r| !r.is_empty())
+        {
+            if rev == "none"
+                || rev.starts_with("automatic:none:")
+                || rev.starts_with("custom:none:")
+            {
+                return None;
+            }
+            return Some(rev.to_owned());
+        }
+        self.project_custom_icon_revision
+            .as_deref()
+            .filter(|r| !r.is_empty())
+            .map(|r| format!("custom:{r}"))
+    }
+
+    pub fn has_icon(&self) -> bool {
+        self.icon_revision_key().is_some()
     }
 }
 
@@ -2754,6 +2768,7 @@ pub fn build_set_event_subscriptions(request_id: &str, alerts: bool) -> String {
         "requestId": request_id,
         "notifications": alerts,
         "events": [
+            "project.update",
             "providers_snapshot_update",
             "agent_attention_required",
             "agent_permission_request",
@@ -4621,5 +4636,43 @@ mod tests {
         assert_eq!(uncommitted["message"]["base"], json!({ "kind": "rev", "rev": "HEAD" }));
         assert_eq!(uncommitted["message"]["head"], json!({ "kind": "worktree" }));
         assert!(uncommitted["message"].get("mergeBase").is_none());
+    }
+
+    #[test]
+    fn project_icon_revision_key_distinguishes_icons_and_none_sentinels() {
+        let custom = ProjectDescriptor {
+            project_icon_revision: Some("custom:deadbeef".into()),
+            project_custom_icon_revision: Some("uuid-1".into()),
+            ..Default::default()
+        };
+        assert_eq!(custom.icon_revision_key().as_deref(), Some("custom:deadbeef"));
+        assert!(custom.has_icon());
+
+        let auto_none = ProjectDescriptor {
+            project_icon_revision: Some("automatic:none:v1".into()),
+            ..Default::default()
+        };
+        assert_eq!(auto_none.icon_revision_key(), None);
+        assert!(!auto_none.has_icon());
+
+        let custom_none = ProjectDescriptor {
+            project_icon_revision: Some("custom:none:uuid-2".into()),
+            project_custom_icon_revision: Some("uuid-2".into()),
+            ..Default::default()
+        };
+        assert_eq!(custom_none.icon_revision_key(), None);
+        assert!(!custom_none.has_icon());
+
+        let legacy_custom = ProjectDescriptor {
+            project_icon_revision: None,
+            project_custom_icon_revision: Some("uuid-legacy".into()),
+            ..Default::default()
+        };
+        assert_eq!(legacy_custom.icon_revision_key().as_deref(), Some("custom:uuid-legacy"));
+        assert!(legacy_custom.has_icon());
+
+        let subs: Value = serde_json::from_str(&build_set_event_subscriptions("sub-1", true)).unwrap();
+        let events = subs["message"]["events"].as_array().unwrap();
+        assert!(events.iter().any(|v| v.as_str() == Some("project.update")));
     }
 }

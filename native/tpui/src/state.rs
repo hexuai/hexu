@@ -2733,6 +2733,7 @@ pub struct AppState {
     pub projects: HashMap<String, ProjectDescriptor>,
     pub project_by_root: HashMap<String, String>,
     pub project_icons: HashMap<String, (String, Arc<[u8]>)>,
+    pub project_icons_version: u64,
     project_icon_colors: HashMap<String, egui::Color32>,
     pub workspaces: HashMap<String, WorkspaceDescriptor>,
     /// Pre-parsed Unix seconds for each workspace's own timestamp (rebuilt in `rebuild_sorted_workspaces`).
@@ -3112,6 +3113,7 @@ impl AppState {
             projects: HashMap::new(),
             project_by_root: HashMap::new(),
             project_icons: HashMap::new(),
+            project_icons_version: 0,
             project_icon_colors: HashMap::new(),
             workspaces: HashMap::new(),
             workspace_own_updated_secs: HashMap::new(),
@@ -6837,6 +6839,36 @@ impl AppState {
                     self.graph.invalidate_projects();
                     self.sidebar_tree.mark_dirty();
                 }
+                DaemonEvent::ProjectUpsert(prj) => {
+                    let pid = prj.project_id.clone();
+                    self.project_by_root.retain(|_, existing| existing != &pid);
+                    let root = prj.project_root_path.trim_end_matches('/').to_owned();
+                    if !root.is_empty() {
+                        self.project_by_root.insert(root.clone(), pid.clone());
+                    }
+                    let label = prj.effective_name().to_owned();
+                    self.projects.insert(pid.clone(), prj);
+                    if !root.is_empty() {
+                        for entry in self.agents.values_mut().chain(self.graph.archived.values_mut()) {
+                            if entry.snapshot.cwd.trim_end_matches('/') == root {
+                                entry.project_label.clone_from(&label);
+                            }
+                        }
+                    }
+                    self.graph.invalidate_projects();
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::ProjectRemoved(project_id) => {
+                    self.projects.remove(&project_id);
+                    self.project_by_root.retain(|_, existing| existing != &project_id);
+                    if let Some((old_uri, _)) = self.project_icons.remove(&project_id) {
+                        ctx.forget_image(&old_uri);
+                        self.project_icons_version = self.project_icons_version.wrapping_add(1);
+                    }
+                    self.project_icon_colors.remove(&project_id);
+                    self.graph.invalidate_projects();
+                    self.sidebar_tree.mark_dirty();
+                }
                 DaemonEvent::ProjectIconLoaded {
                     project_id,
                     mime_type,
@@ -6852,13 +6884,28 @@ impl AppState {
                     } else {
                         "png"
                     };
-                    let uri = format!("bytes://paseo-prj-icon-{project_id}.{ext}");
+                    self.project_icons_version = self.project_icons_version.wrapping_add(1);
+                    let uri = format!(
+                        "bytes://paseo-prj-icon-{project_id}-{}.{ext}",
+                        self.project_icons_version
+                    );
                     if let Some(color) = color {
                         self.project_icon_colors.insert(project_id.clone(), color);
                     } else {
                         self.project_icon_colors.remove(&project_id);
                     }
-                    self.project_icons.insert(project_id, (uri, bytes));
+                    if let Some((old_uri, _)) = self.project_icons.insert(project_id, (uri, bytes)) {
+                        ctx.forget_image(&old_uri);
+                    }
+                    self.graph.invalidate_projects();
+                    self.sidebar_tree.mark_dirty();
+                }
+                DaemonEvent::ProjectIconCleared(project_id) => {
+                    if let Some((old_uri, _)) = self.project_icons.remove(&project_id) {
+                        ctx.forget_image(&old_uri);
+                        self.project_icons_version = self.project_icons_version.wrapping_add(1);
+                    }
+                    self.project_icon_colors.remove(&project_id);
                     self.graph.invalidate_projects();
                     self.sidebar_tree.mark_dirty();
                 }
@@ -9265,6 +9312,7 @@ impl AppState {
         self.projects.clear();
         self.project_by_root.clear();
         self.project_icons.clear();
+        self.project_icons_version = self.project_icons_version.wrapping_add(1);
         self.project_icon_colors.clear();
         self.graph.invalidate_projects();
         self.plugins.clear();
