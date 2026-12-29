@@ -39,19 +39,19 @@ struct RecommendedSetup {
 const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     RecommendedSetup {
         scenario: "Best overall (GPU)",
-        summary: "Cohere 2.0 Nano · 14 languages, no errors in noise, 225x real time on Vulkan/Metal/CUDA.",
+        summary: "Cohere 2.0 Nano · 14 languages, no errors in noise, ~225x real time on Vulkan/Metal/CUDA.",
         model_id: "gguf-cohere-transcribe-2.0-nano-q8",
         device: "gpu",
     },
     RecommendedSetup {
         scenario: "Fastest English (GPU)",
-        summary: "Parakeet v2 (GGUF) · English, no word errors to -5 dB, 245x real time, least RAM.",
+        summary: "Parakeet v2 (GGUF) · English, no word errors to -5 dB, ~245x real time, least RAM.",
         model_id: "gguf-parakeet-tdt-0.6b-v2-q8",
         device: "gpu",
     },
     RecommendedSetup {
         scenario: "Best English (CPU only)",
-        summary: "Parakeet v2 (sherpa-onnx) · no word errors in noise, 11–14x real time without a GPU.",
+        summary: "Parakeet v2 (sherpa-onnx) · no word errors in noise, ~11–14x real time without a GPU.",
         model_id: "parakeet-tdt-0.6b-v2-int8",
         device: "cpu",
     },
@@ -63,7 +63,7 @@ const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     },
     RecommendedSetup {
         scenario: "European multilingual (CPU)",
-        summary: "Parakeet v3 (sherpa-onnx) · 25 European languages, auto-detected, 18x real time on CPU.",
+        summary: "Parakeet v3 (sherpa-onnx) · 25 European languages, auto-detected, ~18x real time on CPU.",
         model_id: "parakeet-tdt-0.6b-v3-int8",
         device: "cpu",
     },
