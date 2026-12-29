@@ -464,8 +464,8 @@ impl Palette {
         if self.win2k { Self::windows_2000() } else { self }
     }
 
-    /// The palette for Markdown on a card. In Windows 2000 the card is as gray as the fill behind
-    /// inline code, so that fill is white there.
+    /// The palette for Markdown and code on a card. In Windows 2000 the card is as gray as the fill
+    /// behind code, so that fill is white there.
     pub const fn on_card(self) -> Self {
         if self.win2k { Self { surface2: win2k::WINDOW, ..self } } else { self }
     }

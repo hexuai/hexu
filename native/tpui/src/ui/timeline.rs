@@ -2720,13 +2720,15 @@ fn show_message_footer(
         parts.push((None, format!("{} reported", format_cost(cost))));
     }
     let color = p.foreground_extra_muted;
+    // The icons of Windows 2000 have 16 pixels.
+    let mark = if p.win2k { 16.0 } else { 12.0 };
     let mut x = child.cursor().left();
     let line = Rect::from_x_y_ranges(x..=row.right(), row.y_range());
     for (i, (icon, text)) in parts.into_iter().enumerate() {
         let font = ui_font(Weight::Regular, 12.0);
         let dot = if i > 0 { 12.0 } else { 0.0 };
         let galley = cached_no_wrap_galley(ui.painter(), &text, font, color);
-        let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+        let icon_w = if icon.is_some() { mark + 6.0 } else { 0.0 };
         if x + dot + icon_w + galley.size().x > row.right() {
             break;
         }
@@ -2735,7 +2737,7 @@ fn show_message_footer(
             x += dot - 2.0;
         }
         if let Some(icon) = icon {
-            paint_icon(ui, icon, Pos2::new(x + 7.0, row.center().y), 12.0, color);
+            paint_icon(ui, icon, Pos2::new(x + 1.0 + mark / 2.0, row.center().y), mark, color);
             x += icon_w;
         }
         let at = Pos2::new(x, row_galley_top(ui.painter(), row.center().y, &galley));
@@ -4285,7 +4287,17 @@ pub(super) fn show_known_detail(
             if drew.replace(true) {
                 show_rule(ui, style);
             }
-            show_diff(ui, d, style);
+            if p.win2k && style.wrap {
+                // A sunken field, like the code in the other parts of the card.
+                egui::Frame::new()
+                    .outer_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 })
+                    .fill(p.on_card().surface2)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(Margin::same(1))
+                    .show(ui, |ui| show_diff(ui, d, style));
+            } else {
+                show_diff(ui, d, style);
+            }
         }
         if let Some(body) = detail_body(d).filter(|s| !s.trim().is_empty()) {
             let allow_md = !is_code_or_shell_tool(d);

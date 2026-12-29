@@ -1245,7 +1245,7 @@ pub fn show_json_block(ui: &mut Ui, text: &str, style: DetailStyle<'_>, max_line
 }
 
 fn show_json_well_inner(ui: &mut Ui, text: &str, style: DetailStyle<'_>, max_lines: usize) {
-    let p = style.p;
+    let p = &style.p.on_card();
     let avail = ui.available_width();
     code_well_frame(p).show(ui, |ui| {
         let inner_w = (avail - 22.0).max(24.0);
@@ -1388,7 +1388,7 @@ fn show_plain_well_inner(
     style: DetailStyle<'_>,
     max_lines: usize,
 ) {
-    let p = style.p;
+    let p = &style.p.on_card();
     let avail = ui.available_width();
     code_well_frame(p).show(ui, |ui| {
         let inner_w = (avail - 22.0).max(24.0);
@@ -1442,7 +1442,7 @@ pub fn show_code_well(
 
 /// Renders a shell command inside a `surface2` code well with an accent `$` prompt.
 pub fn show_command_well(ui: &mut Ui, command: &str, style: DetailStyle<'_>, max_lines: usize) {
-    let p = style.p;
+    let p = &style.p.on_card();
     egui::Frame::new()
         .inner_margin(Margin {
             left: 12,
@@ -1675,7 +1675,7 @@ mod tests {
             JsonToken::Punct,
         ];
         for kind in ThemeKind::ALL {
-            let p = Palette::for_theme(kind);
+            let p = Palette::for_theme(kind).on_card();
             let bg = p.surface2;
             for tok in JsonToken::ALL {
                 let c = json_token_color(tok, &p, bg);
