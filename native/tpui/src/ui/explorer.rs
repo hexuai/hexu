@@ -1873,7 +1873,7 @@ fn show_diff_tree_row(
             } else {
                 Icon::ChevronDown
             };
-            paint_icon(ui, chevron, icon_center, 14.0, p.foreground_extra_muted);
+            paint_icon(ui, chevron, icon_center, 14.0, p.foreground_muted);
 
             let mut right = slot.right() - 10.0;
             if slot.width() >= 330.0 && (*additions > 0 || *deletions > 0) {

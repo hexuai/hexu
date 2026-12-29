@@ -2797,7 +2797,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         (true, false) => Icon::ChevronRight,
         (true, true) => Icon::ChevronDown,
     };
-    let mark_tint = if hovered { p.foreground } else { p.foreground_extra_muted };
+    let mark_tint = if hovered { p.foreground } else { p.foreground_muted };
     paint_icon(ui, mark_icon, mark, 14.0, mark_tint);
 
     let mut right = mark.x - 16.0;

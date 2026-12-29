@@ -1401,7 +1401,7 @@ pub fn select(
             Icon::ChevronDown,
             Pos2::new(rect.right() - pad - 5.0, cy),
             12.0,
-            p.foreground_extra_muted,
+            p.foreground_muted,
         );
     }
     let name = if icon_only { style.tooltip } else { text };

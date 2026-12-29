@@ -1273,7 +1273,7 @@ fn draw_row(
                     Icon::ChevronDown
                 };
                 let center = Pos2::new(left + label_w + 10.0, cy);
-                paint_icon(ui, chevron, center, 12.0, p.foreground_extra_muted);
+                paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
             }
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(
