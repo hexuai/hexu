@@ -13,10 +13,10 @@ use crate::pane::{self, Pane, Part};
 use crate::plugin_aot;
 use crate::icons::Icon;
 use crate::session::{kept_scroll, list_id, recall, remember};
-use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree};
+use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree, identity_initial};
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, relative_time};
-use crate::theme::{Palette, ui_font, ui_row};
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, home_relative, relative_time};
+use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::help;
@@ -27,7 +27,7 @@ use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu,
     hairline,
-    has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
+    has_open_menu, hover_fill, lines_tooltip, menu_row, menu_separator, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
     paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, search_field,
     select, menu_caption,
 };
@@ -103,7 +103,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let pill = Pill::new(ui, egui::Id::unique("sidebar_pill"));
         let part = |name: &str| Part::new(Pane::Sidebar, egui::Id::unique(("sidebar_part", name)));
         if !full_width {
-            pane::row(ui, part("header"), |ui| {
+            let key = header_part_key(state);
+            pane::row(ui, Part { key, ..part("header") }, |ui| {
                 show_header(ui, state, &p);
                 0.0
             });
@@ -328,6 +329,193 @@ fn show_tasks_card_menu(resp: &egui::Response, p: &Palette, shown: bool) -> bool
     toggle
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct HeaderIdentity<'a> {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub project_name: Option<String>,
+    pub icon: Option<&'a (String, std::sync::Arc<[u8]>)>,
+    pub tooltip_lines: Vec<(String, bool)>,
+    pub accessible_name: String,
+    pub is_worktree: bool,
+    pub has_workspace: bool,
+}
+
+pub(super) fn resolve_header_identity(state: &AppState) -> HeaderIdentity<'_> {
+    if let Some(ws) = super::active_workspace(state) {
+        let project = super::workspace_project_name(state, ws).trim();
+        let ws_name = ws.sidebar_name(state.config.workspace_names).trim();
+        let branch = ws.branch.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let slug = ws.worktree_slug.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let is_worktree = ws.is_worktree();
+        let icon = super::workspace_project_icon(state, ws);
+
+        let (title, subtitle) = if is_worktree {
+            let primary = if !ws_name.is_empty() && !ws_name.eq_ignore_ascii_case(project) {
+                ws_name
+            } else {
+                branch.or(slug).unwrap_or(ws_name)
+            };
+            let title = if primary.is_empty() {
+                project.to_owned()
+            } else {
+                primary.to_owned()
+            };
+            let mut parts: Vec<&str> = Vec::new();
+            if !project.is_empty() && !project.eq_ignore_ascii_case(&title) {
+                parts.push(project);
+            }
+            if let Some(b) = branch
+                && !b.eq_ignore_ascii_case(&title)
+                && !b.eq_ignore_ascii_case(project)
+                && !crate::protocol::is_main_name(b)
+            {
+                parts.push(b);
+            }
+            (title, (!parts.is_empty()).then(|| parts.join(" · ")))
+        } else if crate::protocol::is_main_name(ws_name) {
+            let title = if project.is_empty() {
+                ws_name.to_owned()
+            } else {
+                project.to_owned()
+            };
+            let subtitle = ws
+                .telling_branch()
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    (!ws_name.is_empty() && !ws_name.eq_ignore_ascii_case(&title))
+                        .then(|| ws_name.to_owned())
+                });
+            (title, subtitle)
+        } else {
+            let title = if ws_name.is_empty() {
+                project.to_owned()
+            } else {
+                ws_name.to_owned()
+            };
+            let mut parts: Vec<&str> = Vec::new();
+            if !project.is_empty() && !project.eq_ignore_ascii_case(&title) {
+                parts.push(project);
+            }
+            if let Some(b) = ws.telling_branch()
+                && !b.eq_ignore_ascii_case(&title)
+                && !b.eq_ignore_ascii_case(project)
+            {
+                parts.push(b);
+            }
+            (title, (!parts.is_empty()).then(|| parts.join(" · ")))
+        };
+
+        let display = ws.display_name().trim();
+        let heading = if display.is_empty() { title.as_str() } else { display };
+        let mut tooltip_lines = vec![(heading.to_owned(), false)];
+        let kind = if is_worktree { "Worktree" } else { "Workspace" };
+        if !project.is_empty() && !project.eq_ignore_ascii_case(heading) {
+            tooltip_lines.push((format!("{kind} · {project}"), false));
+        } else {
+            tooltip_lines.push((kind.to_owned(), false));
+        }
+        if let Some(b) = branch {
+            tooltip_lines.push((format!("Branch: {b}"), false));
+        }
+        let dir = ws.directory().trim();
+        if !dir.is_empty() {
+            tooltip_lines.push((home_relative(std::path::Path::new(dir)), true));
+        }
+
+        let accessible_name = if is_worktree {
+            if !project.is_empty() && !project.eq_ignore_ascii_case(&title) {
+                format!("{title}, worktree in {project}, switch workspace")
+            } else {
+                format!("{title}, worktree, switch workspace")
+            }
+        } else if let Some(sub) = &subtitle {
+            format!("{title}, {sub}, switch workspace")
+        } else {
+            format!("{title}, switch workspace")
+        };
+
+        return HeaderIdentity {
+            title,
+            subtitle,
+            project_name: (!project.is_empty()).then(|| project.to_owned()),
+            icon,
+            tooltip_lines,
+            accessible_name,
+            is_worktree,
+            has_workspace: true,
+        };
+    }
+
+    if let Some(agent) = state
+        .selected_agent_id
+        .as_deref()
+        .and_then(|id| state.agents.get(id))
+        .filter(|agent| agent.project.is_some() || !agent.snapshot.cwd.trim().is_empty())
+    {
+        let label = agent.project_label.trim();
+        let project = if !label.is_empty() {
+            label
+        } else {
+            agent
+                .snapshot
+                .cwd
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .find(|s| !s.is_empty())
+                .unwrap_or("")
+        };
+        if !project.is_empty() {
+            let icon = state.project_icon_for_cwd(&agent.snapshot.cwd);
+            let mut tooltip_lines = vec![(project.to_owned(), false)];
+            let cwd = agent.snapshot.cwd.trim();
+            if !cwd.is_empty() {
+                tooltip_lines.push((home_relative(std::path::Path::new(cwd)), true));
+            }
+            return HeaderIdentity {
+                title: project.to_owned(),
+                subtitle: None,
+                project_name: Some(project.to_owned()),
+                icon,
+                tooltip_lines,
+                accessible_name: format!("{project}, switch workspace"),
+                is_worktree: false,
+                has_workspace: true,
+            };
+        }
+    }
+
+    let label = super::view_label(state).unwrap_or(super::APP_TITLE);
+    HeaderIdentity {
+        title: label.to_owned(),
+        subtitle: None,
+        project_name: None,
+        icon: None,
+        tooltip_lines: vec![("Switch workspace".to_owned(), false)],
+        accessible_name: format!("{label}, switch workspace"),
+        is_worktree: false,
+        has_workspace: false,
+    }
+}
+
+fn header_part_key(state: &AppState) -> u64 {
+    let header = resolve_header_identity(state);
+    let mut hasher = FxHasher::default();
+    header.title.hash(&mut hasher);
+    header.subtitle.hash(&mut hasher);
+    header.project_name.hash(&mut hasher);
+    header.icon.map(|(uri, _)| uri.as_str()).hash(&mut hasher);
+    header.is_worktree.hash(&mut hasher);
+    header.has_workspace.hash(&mut hasher);
+    (state.active_view == ActiveView::NewWorkspace && state.starts_agent_in().is_none()).hash(&mut hasher);
+    state.command_center.open.hash(&mut hasher);
+    tasks_card_menu_state(state).hash(&mut hasher);
+    state.config.ui_font_size.to_bits().hash(&mut hasher);
+    (state.config.workspace_names as u8).hash(&mut hasher);
+    state.workspaces_version.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let tasks_card = tasks_card_menu_state(state);
     let sense = if tasks_card.is_some() { Sense::CLICK } else { Sense::hover() };
@@ -351,15 +539,135 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     {
         state.show_left_sidebar = false;
     }
-    paint_cached_text(
-        ui.painter(),
-        Pos2::new(bar.left() + TEXT_COLUMN_X + 2.0, cy),
-        Align2::LEFT_CENTER,
-        "Paseo",
-        ui_font(Weight::SemiBold, 14.0),
-        p.foreground,
-    );
+
     let right = bar.right() - ROW_INSET_X - 14.0;
+    let search_center_x = right - 30.0;
+    let slot_left = (bar.left() + TEXT_COLUMN_X + 2.0).round();
+    let slot_right = (search_center_x - CONTROL_HEIGHT * 0.5 - 6.0).floor();
+    let (header_clicked, header_has_workspace, toggle_card_from_header) = if slot_right > slot_left + 12.0 {
+        let header = resolve_header_identity(state);
+        let badge_rect = Rect::from_min_max(
+            Pos2::new((slot_left - 4.0).round(), (bar.top() + 4.0).round()),
+            Pos2::new(slot_right, (bar.bottom() - 5.0).round()),
+        );
+        let resp = ui.interact(badge_rect, id.with("active_workspace"), Sense::click());
+        crate::render_cache::record_widget(&resp);
+        if !header.tooltip_lines.is_empty() {
+            crate::render_cache::record_tooltip_rect(badge_rect);
+        }
+        let radius = CornerRadius::same(if p.win2k { 0 } else { 6 });
+        if resp.hovered() {
+            ui.painter().rect_filled(badge_rect, radius, hover_fill(p));
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(
+                badge_rect,
+                radius,
+                Stroke::new(1.0, p.border_focus),
+                StrokeKind::Inside,
+            );
+        }
+
+        let text_left = if let Some(project) = header.project_name.as_deref() {
+            let icon_center = Pos2::new((slot_left + 8.0).round(), cy);
+            let fallback = (identity_color(project), identity_initial(project));
+            paint_project_icon(ui, icon_center, 16.0, header.icon, fallback);
+            (slot_left + 22.0).round()
+        } else {
+            slot_left
+        };
+        let text_room = (slot_right - 4.0 - text_left).max(0.0);
+        if text_room > 0.0 {
+            let can_two_line = ui_row(28.0) <= BAR_HEIGHT - 4.0;
+            if let Some(sub) = header.subtitle.as_deref() {
+                if can_two_line {
+                    let title_y = (cy - 6.0).round();
+                    let sub_y = (cy + 7.0).round();
+                    fit::paint_text(
+                        ui.painter(),
+                        text_left,
+                        title_y,
+                        text_room,
+                        &header.title,
+                        ui_font(Weight::SemiBold, 12.5),
+                        p.foreground,
+                    );
+                    let (sub_left, sub_room) = if header.is_worktree && text_room > 44.0 {
+                        paint_icon(
+                            ui,
+                            Icon::GitBranch,
+                            Pos2::new((text_left + 5.0).round(), sub_y),
+                            10.0,
+                            p.foreground_muted,
+                        );
+                        ((text_left + 13.0).round(), (text_room - 13.0).max(0.0))
+                    } else {
+                        (text_left, text_room)
+                    };
+                    if sub_room > 0.0 {
+                        fit::paint_text(
+                            ui.painter(),
+                            sub_left,
+                            sub_y,
+                            sub_room,
+                            sub,
+                            ui_font(Weight::Regular, 10.5),
+                            p.foreground_muted,
+                        );
+                    }
+                } else {
+                    let combined = format!("{} · {sub}", header.title);
+                    fit::paint_text(
+                        ui.painter(),
+                        text_left,
+                        cy,
+                        text_room,
+                        &combined,
+                        ui_font(Weight::SemiBold, 13.5),
+                        p.foreground,
+                    );
+                }
+            } else {
+                let size = if header.has_workspace { 13.5 } else { 14.0 };
+                fit::paint_text(
+                    ui.painter(),
+                    text_left,
+                    cy,
+                    text_room,
+                    &header.title,
+                    ui_font(Weight::SemiBold, size),
+                    p.foreground,
+                );
+            }
+        }
+
+        let accessible = header.accessible_name.clone();
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), accessible.as_str())
+        });
+        let toggle_card = tasks_card.is_some_and(|shown| show_tasks_card_menu(&resp, p, shown));
+        let clicked = lines_tooltip(resp, p, &header.tooltip_lines).clicked();
+        (clicked, header.has_workspace, toggle_card)
+    } else {
+        (false, false, false)
+    };
+
+    if toggle_card_from_header {
+        toggle_sidebar_tasks_card(ui.ctx(), state);
+    }
+    if header_clicked {
+        if header_has_workspace && state.active_view != ActiveView::Conversation {
+            state.open_view(ActiveView::Conversation);
+        } else {
+            let scope = if state.workspaces.is_empty() {
+                CommandScope::All
+            } else {
+                CommandScope::Workspaces
+            };
+            state.command_center.open_with_scope(scope);
+        }
+    }
+
     let new = IconButton::new(Icon::SquarePen, "New workspace")
         .shortcut("Ctrl+N")
         .active(state.active_view == ActiveView::NewWorkspace && state.starts_agent_in().is_none());
@@ -373,7 +681,7 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .shortcut(super::palette_keys(state))
         .active(state.command_center.open);
     if search
-        .show_at(ui, p, Pos2::new(right - 30.0, cy), id.with("search"))
+        .show_at(ui, p, Pos2::new(search_center_x, cy), id.with("search"))
         .clicked()
     {
         state.command_center.open_with_scope(CommandScope::All);
@@ -2993,5 +3301,372 @@ mod tests {
         }
         frame(&mut state, Vec::new());
         assert!(!egui::Popup::is_any_open(&ctx));
+    }
+
+    #[test]
+    fn header_identity_resolves_regular_worktree_agent_and_fallback() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.selected_agent_id = None;
+        state.selected_workspace_id = None;
+        state.agents.clear();
+        state.workspaces.clear();
+
+        // 1. No workspace or agent active -> clean fallback without "Paseo".
+        let empty = resolve_header_identity(&state);
+        assert_eq!(empty.title, "TurboPaseo");
+        assert_eq!(empty.subtitle, None);
+        assert!(empty.icon.is_none());
+        assert!(!empty.has_workspace);
+        assert_ne!(empty.title, "Paseo");
+
+        // Non-workspace global view when no workspace is active.
+        state.active_view = ActiveView::Settings;
+        let settings = resolve_header_identity(&state);
+        assert_eq!(settings.title, "Settings");
+        assert!(!settings.has_workspace);
+        state.active_view = ActiveView::Conversation;
+
+        // Register a project icon by project_id and root path.
+        let icon_bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(b"<svg/>".as_slice());
+        state
+            .project_icons
+            .insert("prj-tp".into(), ("bytes://prj-tp.svg".into(), std::sync::Arc::clone(&icon_bytes)));
+        state
+            .project_by_root
+            .insert("/home/user/projects/turbopaseo".into(), "prj-tp".into());
+
+        // 2. Regular main workspace.
+        let main_ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-main",
+            "projectId": "prj-tp",
+            "projectDisplayName": "turbopaseo",
+            "projectRootPath": "/home/user/projects/turbopaseo",
+            "workspaceDirectory": "/home/user/projects/turbopaseo",
+            "workspaceKind": "main",
+            "name": "main",
+            "branch": "main"
+        }))
+        .expect("main workspace");
+        state.workspaces.insert("ws-main".into(), main_ws);
+        state.selected_workspace_id = Some("ws-main".into());
+
+        let main_header = resolve_header_identity(&state);
+        assert_eq!(main_header.title, "turbopaseo");
+        assert_eq!(main_header.subtitle.as_deref(), Some("main"));
+        assert!(!main_header.is_worktree);
+        assert_eq!(main_header.icon.map(|(uri, _)| uri.as_str()), Some("bytes://prj-tp.svg"));
+
+        // 3. Git worktree (icon resolved via project_root_path even when projectId is absent).
+        let wt_ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-wt",
+            "projectDisplayName": "turbopaseo",
+            "projectRootPath": "/home/user/projects/turbopaseo",
+            "workspaceDirectory": "/home/user/.paseo/worktrees/turbopaseo/fix-inbox",
+            "worktreeSlug": "fix-inbox",
+            "workspaceKind": "worktree",
+            "name": "fix-inbox",
+            "title": "Fix inbox",
+            "branch": "feat/fix-inbox"
+        }))
+        .expect("worktree workspace");
+        state.workspaces.insert("ws-wt".into(), wt_ws);
+        state.selected_workspace_id = Some("ws-wt".into());
+
+        let wt_header = resolve_header_identity(&state);
+        assert_eq!(wt_header.title, "Fix inbox");
+        assert_eq!(wt_header.subtitle.as_deref(), Some("turbopaseo · feat/fix-inbox"));
+        assert!(wt_header.is_worktree);
+        assert_eq!(wt_header.icon.map(|(uri, _)| uri.as_str()), Some("bytes://prj-tp.svg"));
+        assert!(wt_header.tooltip_lines.iter().any(|(line, _)| line == "Worktree · turbopaseo"));
+        assert!(wt_header.tooltip_lines.iter().any(|(line, _)| line == "Branch: feat/fix-inbox"));
+        assert!(wt_header.tooltip_lines.iter().any(|(line, is_code)| *is_code && line.contains("fix-inbox")));
+
+        // 4. Fallback via selected_agent_id when selected_workspace_id is None.
+        let inbox_agent = crate::state::AgentEntry::from_snapshot(
+            crate::protocol::AgentSnapshot {
+                id: "red-agent".into(),
+                workspace_id: Some("ws-wt".into()),
+                cwd: "/home/user/.paseo/worktrees/turbopaseo/fix-inbox".into(),
+                status: "error".into(),
+                title: Some("Red alert".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        state.agents.insert("red-agent".into(), inbox_agent);
+        state.selected_workspace_id = None;
+        state.selected_agent_id = Some("red-agent".into());
+
+        let from_agent = resolve_header_identity(&state);
+        assert_eq!(from_agent.title, "Fix inbox");
+        assert!(from_agent.is_worktree);
+        assert_eq!(from_agent.icon.map(|(uri, _)| uri.as_str()), Some("bytes://prj-tp.svg"));
+    }
+
+    #[test]
+    fn clicking_inbox_item_updates_sidebar_header_to_active_worktree_immediately() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.agents.clear();
+        state.workspaces.clear();
+        state.selected_agent_id = None;
+        state.selected_workspace_id = None;
+
+        let main_ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-main",
+            "projectDisplayName": "turbopaseo",
+            "projectRootPath": "/tmp/turbopaseo",
+            "workspaceDirectory": "/tmp/turbopaseo",
+            "workspaceKind": "main",
+            "name": "main",
+            "branch": "main"
+        }))
+        .expect("main workspace");
+        let wt_ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-wt",
+            "projectDisplayName": "turbopaseo",
+            "projectRootPath": "/tmp/turbopaseo",
+            "workspaceDirectory": "/tmp/worktrees/fix-inbox",
+            "worktreeSlug": "fix-inbox",
+            "workspaceKind": "worktree",
+            "name": "fix-inbox",
+            "branch": "fix-inbox"
+        }))
+        .expect("worktree workspace");
+        state.workspaces.insert("ws-main".into(), main_ws);
+        state.workspaces.insert("ws-wt".into(), wt_ws);
+
+        let main_agent = crate::state::AgentEntry::from_snapshot(
+            crate::protocol::AgentSnapshot {
+                id: "main-agent".into(),
+                workspace_id: Some("ws-main".into()),
+                cwd: "/tmp/turbopaseo".into(),
+                status: "idle".into(),
+                title: Some("Main chat".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        let failed_agent = crate::state::AgentEntry::from_snapshot(
+            crate::protocol::AgentSnapshot {
+                id: "red-agent".into(),
+                workspace_id: Some("ws-wt".into()),
+                cwd: "/tmp/worktrees/fix-inbox".into(),
+                status: "error".into(),
+                title: Some("Broken build".into()),
+                last_error: Some("tests failed".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        state.agents.insert("main-agent".into(), main_agent);
+        state.agents.insert("red-agent".into(), failed_agent);
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.select_workspace("ws-main".into());
+        state.inbox_open = true;
+
+        let mut time = 0.0;
+        let mut run = |state: &mut AppState, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            let texts: Vec<(String, Rect)> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let titles: Vec<String> = out
+                .viewport_output
+                .values()
+                .flat_map(|vp| vp.commands.iter())
+                .filter_map(|cmd| match cmd {
+                    egui::ViewportCommand::Title(title) => Some(title.clone()),
+                    _ => None,
+                })
+                .collect();
+            (texts, titles)
+        };
+
+        let (texts, _) = run(&mut state, Vec::new());
+        let header_texts: Vec<&str> = texts
+            .iter()
+            .filter(|(_, rect)| rect.center().y < BAR_HEIGHT && rect.left() < state.left_sidebar_width)
+            .map(|(text, _)| text.as_str())
+            .collect();
+        assert!(header_texts.contains(&"turbopaseo"), "expected active project in header: {header_texts:?}");
+        assert!(!header_texts.contains(&"Paseo"), "static Paseo label must not render: {header_texts:?}");
+
+        // Click the red failed item in Inbox.
+        let red_pos = texts
+            .iter()
+            .find_map(|(text, rect)| (text == "Broken build" && rect.center().y > BAR_HEIGHT).then(|| rect.center()))
+            .expect("Broken build row in Inbox");
+        let click = [
+            egui::Event::PointerMoved(red_pos),
+            egui::Event::PointerButton {
+                pos: red_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: red_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ];
+        let mut last_texts = Vec::new();
+        let mut emitted_titles = Vec::new();
+        for event in click {
+            let (t, titles) = run(&mut state, vec![event]);
+            last_texts = t;
+            emitted_titles.extend(titles);
+        }
+
+        assert_eq!(state.selected_agent_id.as_deref(), Some("red-agent"));
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("ws-wt"));
+        let header_texts: Vec<&str> = last_texts
+            .iter()
+            .filter(|(_, rect)| rect.center().y < BAR_HEIGHT && rect.left() < state.left_sidebar_width)
+            .map(|(text, _)| text.as_str())
+            .collect();
+        assert!(
+            header_texts.contains(&"fix-inbox"),
+            "sidebar header must immediately switch to clicked Inbox worktree: {header_texts:?}"
+        );
+        assert!(
+            header_texts.contains(&"turbopaseo"),
+            "sidebar header should keep owning project visible: {header_texts:?}"
+        );
+        assert!(!header_texts.contains(&"Paseo"));
+        assert_eq!(
+            emitted_titles.last().map(String::as_str),
+            Some("Broken build · turbopaseo/fix-inbox - TurboPaseo")
+        );
+    }
+
+    #[test]
+    fn sidebar_header_truncates_long_worktree_name_without_overlapping_right_buttons() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.left_sidebar_width = 220.0;
+        let ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-long",
+            "projectDisplayName": "extremely-long-project-repository-name-for-truncation",
+            "workspaceDirectory": "/tmp/worktrees/very-long-worktree-branch-name",
+            "workspaceKind": "worktree",
+            "name": "very-long-worktree-branch-name-that-must-truncate-cleanly",
+            "branch": "feat/very-long-worktree-branch-name-that-must-truncate-cleanly"
+        }))
+        .expect("long worktree");
+        state.workspaces.insert("ws-long".into(), ws);
+        state.selected_workspace_id = Some("ws-long".into());
+        state.rebuild_sorted_workspaces();
+        state.changes.everything();
+
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, &mut state));
+        let update = out.platform_output.accesskit_update.take().expect("accesskit update");
+        out.textures_delta.clear();
+
+        // Command palette button sits at `bar.right() - ROW_INSET_X - 14.0 - 30.0`, width `CONTROL_HEIGHT`.
+        let bar_right = state.left_sidebar_width - 1.0;
+        let search_left = bar_right - ROW_INSET_X - 14.0 - 30.0 - CONTROL_HEIGHT * 0.5;
+        let header_texts: Vec<(String, Rect)> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text)
+                    if text.visual_bounding_rect().center().y < BAR_HEIGHT
+                        && text.visual_bounding_rect().left() < bar_right =>
+                {
+                    Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!header_texts.is_empty(), "header should paint text");
+        for (text, rect) in &header_texts {
+            assert_ne!(text, "Paseo");
+            assert!(
+                rect.right() <= search_left,
+                "header text {text:?} right edge {} overlaps search button at {search_left}",
+                rect.right()
+            );
+        }
+        assert!(
+            update.nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|label| {
+                    label.contains("very-long-worktree-branch-name")
+                        && label.contains("worktree")
+                })
+            }),
+            "accessible name should identify active worktree"
+        );
+    }
+
+    #[test]
+    fn header_part_key_changes_when_any_header_input_changes() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.agents.clear();
+        state.workspaces.clear();
+        state.selected_agent_id = None;
+        state.selected_workspace_id = None;
+
+        let base = header_part_key(&state);
+
+        // Changing fallback view changes key.
+        state.active_view = ActiveView::Settings;
+        let view_key = header_part_key(&state);
+        assert_ne!(base, view_key);
+        state.active_view = ActiveView::Conversation;
+
+        // Selecting a workspace changes key.
+        let ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-1",
+            "projectId": "p1",
+            "projectDisplayName": "alpha",
+            "workspaceDirectory": "/tmp/alpha",
+            "workspaceKind": "worktree",
+            "name": "wt-a",
+            "branch": "wt-a"
+        }))
+        .expect("workspace");
+        state.workspaces.insert("ws-1".into(), ws);
+        state.selected_workspace_id = Some("ws-1".into());
+        let ws_key = header_part_key(&state);
+        assert_ne!(base, ws_key);
+
+        // Loading a project icon changes key.
+        state
+            .project_icons
+            .insert("p1".into(), ("bytes://p1.png".into(), std::sync::Arc::from(b"png".as_slice())));
+        let icon_key = header_part_key(&state);
+        assert_ne!(ws_key, icon_key);
+
+        // Renaming the workspace changes key.
+        state.workspaces.get_mut("ws-1").unwrap().title = Some("Renamed worktree".into());
+        let renamed_key = header_part_key(&state);
+        assert_ne!(icon_key, renamed_key);
+
+        // Opening command palette changes key (updates button active state).
+        state.command_center.open = true;
+        let palette_key = header_part_key(&state);
+        assert_ne!(renamed_key, palette_key);
     }
 }

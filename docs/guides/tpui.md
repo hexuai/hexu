@@ -113,6 +113,9 @@ On Linux and macOS, you can also install the TPUI skills with
 excludes finished work. When only unread results remain, **Finished** shows their count.
 **Working** lists running agents. Expand **Tools** for tasks, schedules, resources and statistics.
 Turn off pages you do not use in **Settings → Plugins**. Schedules still run while their page is off.
+The sidebar header shows the active workspace or worktree with its project icon; hover for its
+branch and path, or click to switch workspaces. The window title follows the active workspace,
+agent, or view.
 
 ### Workspace board
 
