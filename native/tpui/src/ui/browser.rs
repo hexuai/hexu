@@ -102,6 +102,11 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
+/// Whether the page in view waits for an answer of the user.
+pub fn is_dialog_open(state: &AppState) -> bool {
+    state.active_view == ActiveView::Browser && active_tab(state).is_some_and(|tab| tab.dialog.is_some())
+}
+
 /// Asks the user what the page asks. The page stands still until the answer.
 fn show_page_dialog(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTabSummary, dialog: &PageDialog) {
     const WIDTH: f32 = 420.0;
@@ -642,7 +647,7 @@ fn map_egui_key(
 mod tests {
     use super::*;
     use crate::client::DaemonClientHandle;
-    use crate::ui::tests::test_ctx_and_state;
+    use crate::ui::tests::{key_press, run_pass, test_ctx_and_state};
     use serde_json::json;
 
     /// Draws the pane for some input and returns the texts in it, with their places.
@@ -706,6 +711,33 @@ mod tests {
         assert!(answers[0].0);
         assert!(answers[0].1.contains("da"), "{answers:?}");
         assert_eq!(state.browser.tabs[0].dialog, None);
+    }
+
+    #[test]
+    fn escape_answers_a_page_with_no_and_stays_there() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let (handle, mut commands) = crate::browser::BrowserHandle::for_tests();
+        state.browser.handle = Some(handle);
+        state.active_view = ActiveView::Browser;
+        let dialog = PageDialog { kind: "confirm".into(), message: "Sure?".into(), ..PageDialog::default() };
+        state.browser.tabs = vec![BrowserTabSummary {
+            browser_id: "tab".into(),
+            url: "http://localhost:3000/".into(),
+            dialog: Some(dialog),
+            ..BrowserTabSummary::default()
+        }];
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Browser);
+        let mut answers = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            if let BrowserCommand::AnswerDialog { accept, .. } = command {
+                answers.push(accept);
+            }
+        }
+        assert_eq!(answers, [false]);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Conversation, "without a question it leaves the page");
     }
 
     #[test]

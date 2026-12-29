@@ -189,6 +189,7 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         || state.yolo_confirm_open
         || state.loss_question.is_some()
         || crate::ui::bug_reports::is_question_open(state)
+        || crate::ui::browser::is_dialog_open(state)
         || egui::Popup::is_any_open(ctx)
     {
         return;
