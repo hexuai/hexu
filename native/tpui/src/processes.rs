@@ -65,6 +65,9 @@ impl PerfSample {
 const INTERVAL: Duration = Duration::from_secs(2);
 /// CPU use needs two samples. The second one follows the first after this long.
 const WARM_UP: Duration = Duration::from_millis(500);
+/// The open files of an idle process are read again after this many samples. Reading them all takes
+/// longer than the rest of a sample.
+const OPEN_FILES_EVERY: u32 = 5;
 const MAX_ARGS_CHARS: usize = 400;
 const LONG_RUNNING_SECS: i64 = 60 * 60;
 /// What starts within this many seconds of an agent's program is its helper, such as an MCP server.
@@ -453,6 +456,9 @@ struct Sampler {
     home: Option<PathBuf>,
     gpu: GpuSampler,
     known: HashMap<u32, Known>,
+    /// The open files of the processes with an owner, and when each process started.
+    open_files: HashMap<u32, (u64, TrackedFdMeta)>,
+    samples: u32,
     /// The cgroups of the daemons, by their path.
     groups: HashMap<String, Option<Group>>,
     sampled_at: Option<Instant>,
@@ -482,6 +488,8 @@ impl Sampler {
             home: std::env::home_dir(),
             gpu,
             known: HashMap::new(),
+            open_files: HashMap::new(),
+            samples: 0,
             groups: HashMap::new(),
             sampled_at: None,
         }
@@ -605,6 +613,9 @@ impl Sampler {
             .collect();
         let gpu_snapshot = self.gpu.sample(&tracked, elapsed);
         let listen_inodes = read_listening_tcp_inodes(&self.root);
+        let mut read_before = std::mem::take(&mut self.open_files);
+        let mut open_files = HashMap::with_capacity(read_before.len());
+        self.samples = self.samples.wrapping_add(1);
         let mut total_inotify_instances = 0u64;
         let mut total_inotify_watches = 0u64;
         let mut processes: Vec<ProcessInfo> = self
@@ -641,7 +652,12 @@ impl Sampler {
                     100.0 * used as f64 / self.ticks_per_second / seconds
                 });
                 let gpu_use = gpu_snapshot.processes.get(pid).copied().unwrap_or_default();
-                let fd_meta = inspect_tracked_pid_fds(&self.root, *pid, &listen_inodes);
+                let is_due = used > 0 || pid.wrapping_add(self.samples).is_multiple_of(OPEN_FILES_EVERY);
+                let fd_meta = match read_before.remove(pid) {
+                    Some((started, before)) if !is_due && started == now.stat.started => before,
+                    _ => inspect_tracked_pid_fds(&self.root, *pid, &listen_inodes),
+                };
+                open_files.insert(*pid, (now.stat.started, fd_meta.clone()));
                 total_inotify_instances = total_inotify_instances.saturating_add(fd_meta.inotify_instances);
                 total_inotify_watches = total_inotify_watches.saturating_add(fd_meta.inotify_watches);
                 Some(ProcessInfo {
@@ -665,6 +681,7 @@ impl Sampler {
                 })
             })
             .collect();
+        self.open_files = open_files;
         processes.sort_by_key(|p| p.pid);
         ProcessSnapshot {
             processes,
@@ -714,7 +731,7 @@ fn parse_listening_tcp(text: &str, out: &mut HashMap<u64, u16>) {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct TrackedFdMeta {
     listening_ports: Vec<u16>,
     live_cwd: Option<String>,
@@ -1555,6 +1572,33 @@ mod tests {
     ) -> ProcessSnapshot {
         let owners = find_owners(&current);
         sampler.advance(current, &owners, seconds.map(Duration::from_secs))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_open_files_of_idle_processes_are_read_in_turns() {
+        let root = std::env::temp_dir().join(format!("tpui-open-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let watch = |pid: u32, fd: u32| {
+            let dir = root.join(format!("{pid}/fd"));
+            std::fs::create_dir_all(&dir).expect("a folder");
+            std::os::unix::fs::symlink("anon_inode:inotify", dir.join(fd.to_string())).expect("a file");
+        };
+        let mut sampler = Sampler::new(root.clone());
+        let mut sample = |busy: u64| {
+            let idle = process(1, 5, 0, "PASEO_AGENT_ID=a", "claude");
+            let busy = process(1, busy, 0, "PASEO_AGENT_ID=a", "claude");
+            advance(&mut sampler, HashMap::from([(10, idle), (11, busy)]), Some(2)).inotify_instances
+        };
+        watch(10, 3);
+        watch(11, 3);
+        assert_eq!(sample(5), 2, "a new process is read at once");
+        watch(11, 4);
+        assert_eq!(sample(6), 3, "and so is a busy one");
+        watch(10, 4);
+        let seen: Vec<u64> = (0..OPEN_FILES_EVERY).map(|_| sample(6)).collect();
+        assert_eq!(seen, [3, 3, 4, 4, 4], "an idle one when its turn comes");
+        std::fs::remove_dir_all(&root).expect("the folder goes");
     }
 
     #[test]
