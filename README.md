@@ -61,6 +61,9 @@ curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | 
 If `~/.local/bin/paseo` was not already taken, the default `install.sh` puts `tpui` on your `PATH`;
 run `tpui` directly (or pass `--url ws://<host>:<port>/ws` for another host or port).
 
+Without `tp`, download `tpui-linux-x64` from the
+[latest release](https://github.com/maci0/turbopaseo/releases/latest), make it executable and run it.
+
 ### Migrate fully from Paseo or Paseo Bun
 
 TurboPaseo shares `~/.paseo` and port `6767`, and imports agents and workspaces from previous Paseo
