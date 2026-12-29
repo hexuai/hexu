@@ -1,0 +1,18 @@
+[Unit]
+Description=On-demand MCP proxy for Blender and SolidCraft
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/node %h/.local/share/mcp-on-demand/proxy.mjs serve
+ExecReload=/usr/bin/kill -HUP $MAINPID
+WorkingDirectory=%h/.local/state/mcp-on-demand/work
+UMask=0077
+Restart=on-failure
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=40
+NoNewPrivileges=yes
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

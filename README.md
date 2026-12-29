@@ -223,6 +223,9 @@ Keep `AssertPathIsMountPoint=` even if only redirecting worktrees (prevents star
 
 ### Scripts and agents
 
+On Linux, the optional [on-demand MCP proxy](scripts/mcp-on-demand/README.md) lets agents discover
+Blender and SolidCraft without starting a copy of each server in every session.
+
 `tp` prints text in a terminal and JSON otherwise; `-o text` or `-o json` chooses. Results go to
 stdout, progress, hints and errors to stderr. `tp` never asks questions, and each kind of error has
 its own exit code. `tp schema` describes all commands, fields and codes in the format of
