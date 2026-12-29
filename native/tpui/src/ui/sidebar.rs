@@ -2,6 +2,7 @@ mod themes;
 
 use super::command_center::Page;
 
+use crate::ask::RenameTarget;
 use crate::config::{AlertMode, DensityPreset, SavedHost, SidebarSort, SidebarTrailing};
 use crate::diff_cache::format_file_size;
 use crate::flow;
@@ -57,6 +58,7 @@ const INDENT_STEP: f32 = 16.0;
 /// What a click in the workspace list asks for, applied after the list is drawn.
 #[derive(Default)]
 struct ListActions {
+    rename: Option<(RenameTarget, String)>,
     open_workspace: Option<String>,
     open_agent: Option<String>,
     beside: Option<String>,
@@ -1441,6 +1443,9 @@ fn apply_actions(
     tree: &mut SidebarTree,
     actions: ListActions,
 ) {
+    if let Some((target, name)) = actions.rename {
+        state.rename(target, name);
+    }
     if let Some(id) = actions.open_workspace {
         state.select_workspace(id);
     }
@@ -1964,6 +1969,8 @@ fn draw_workspace_row(
     });
     let ws_dir = ws.directory();
     context_menu(&resp, |ui| {
+        let target = RenameTarget::Workspace(workspace_id.clone());
+        actions.rename = super::workspace_tab::rename_menu(ui, state, &resp, target, ws.display_name());
         let new_row = MenuRow {
             icon: Some(Icon::Plus),
             label: "New agent in workspace",
@@ -2252,6 +2259,8 @@ fn draw_agent_row(
     });
     let cwd = entry.snapshot.cwd.as_str();
     context_menu(&resp, |ui| {
+        let target = RenameTarget::Agent(agent_id.clone());
+        actions.rename = super::workspace_tab::rename_menu(ui, state, &resp, target, entry.snapshot.display_title());
         let open_row = MenuRow {
             icon: Some(Icon::MessageSquare),
             label: "Open in tab",

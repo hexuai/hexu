@@ -1,7 +1,7 @@
 //! What the app asks the daemon for the agent on screen, and what it does with the answers.
 
 use crate::alerts::{self, Alert, AlertTarget};
-use crate::ask::{Ask, CommandTarget};
+use crate::ask::{Ask, CommandTarget, RenameTarget};
 use crate::client::{Presence, UiCommand};
 use crate::config::{AlertMode, SendBehavior};
 use crate::protocol::{AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget};
@@ -206,6 +206,18 @@ impl AppState {
                 self.stopping_work.remove(&item_id);
                 self.take_stop(&agent_id, &item_id, output.err());
             }
+            Ask::Rename { target, name } => {
+                if self.rename_drafts.get(&target) != Some(&name) {
+                    return;
+                }
+                match output {
+                    Ok(reply) if reply["accepted"] == true => {
+                        self.rename_drafts.remove(&target);
+                    }
+                    Ok(_) => self.show_toast("The daemon declined the rename"),
+                    Err(reason) => self.show_toast(format!("Rename failed: {reason}")),
+                }
+            }
             // The daemon sends the list with the new name.
             Ask::RenameTerminal { .. } => {
                 if let Err(reason) = output {
@@ -214,6 +226,14 @@ impl AppState {
             }
             Ask::ImportableSessions { provider, generation, .. } => self.take_importable(&provider, generation, output),
             Ask::ImportSession { key, .. } => self.take_import(&key, output),
+        }
+    }
+
+    pub fn rename(&mut self, target: RenameTarget, name: String) {
+        self.rename_drafts.insert(target.clone(), name.clone());
+        let cmd = UiCommand::Ask(Ask::Rename { target, name });
+        if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(cmd).is_ok()) {
+            self.show_toast("Rename failed: the daemon is not connected");
         }
     }
 
@@ -622,6 +642,28 @@ mod tests {
         std::iter::from_fn(|| sent.try_recv().ok())
             .filter_map(|cmd| if let UiCommand::ShowAlert(alert) = cmd { Some(alert) } else { None })
             .collect()
+    }
+
+    #[test]
+    fn rename_keeps_the_latest_draft_and_follows_the_daemon_title() {
+        let (mut state, _sent, events) = state();
+        let target = RenameTarget::Agent("a1".into());
+        let ask = |name: &str| Ask::Rename { target: target.clone(), name: name.into() };
+        state.rename(target.clone(), "Old".into());
+        state.rename(target.clone(), "Review".into());
+        let accepted = || Ok(serde_json::json!({"accepted": true}));
+        state.take_answer(ask("Old"), accepted());
+        assert_eq!(state.rename_drafts[&target], "Review");
+        state.take_answer(ask("Review"), accepted());
+        assert!(state.rename_drafts.is_empty());
+        let delta = crate::turbopaseo::AgentDelta {
+            id: "a1".into(),
+            title: Some("Review".into()),
+            ..Default::default()
+        };
+        events.send(DaemonEvent::AgentDelta(Box::new(delta))).unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+        assert!(state.agents["a1"].matches("review"));
     }
 
     #[test]
