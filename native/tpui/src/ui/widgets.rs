@@ -429,6 +429,7 @@ pub struct IconButton<'a> {
     warning: bool,
     pulse: bool,
     danger: bool,
+    strong: bool,
 }
 
 impl<'a> IconButton<'a> {
@@ -445,6 +446,7 @@ impl<'a> IconButton<'a> {
             warning: false,
             pulse: false,
             danger: false,
+            strong: false,
         }
     }
 
@@ -500,6 +502,11 @@ impl<'a> IconButton<'a> {
     /// A 14 pt icon in a button of the usual size.
     pub const fn small_icon(mut self) -> Self {
         self.icon_size = 14.0;
+        self
+    }
+
+    pub const fn strong(mut self) -> Self {
+        self.strong = true;
         self
     }
 
@@ -561,7 +568,7 @@ impl<'a> IconButton<'a> {
             p.status_warning
         } else if self.accent {
             p.accent_bright
-        } else if self.active || hot {
+        } else if self.active || hot || self.strong {
             p.foreground
         } else {
             p.foreground_muted

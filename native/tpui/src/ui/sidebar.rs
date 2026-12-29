@@ -777,7 +777,7 @@ fn paint_row_fill(
 }
 
 fn row_action_button<'a>(icon: Icon, tooltip: &'a str, compact: bool) -> IconButton<'a> {
-    let button = IconButton::new(icon, tooltip);
+    let button = IconButton::new(icon, tooltip).strong();
     if compact { button.tiny() } else { button.small() }
 }
 
@@ -837,7 +837,7 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
     );
 
     let filter_x = rect.right() - ROW_INSET_X - if compact { 10.0 } else { 12.0 };
-    let add_proj_center = Pos2::new(filter_x - if compact { 20.0 } else { 26.0 }, cy);
+    let add_proj_center = Pos2::new(filter_x - if compact { 20.0 } else { 24.0 }, cy);
     if row_action_button(Icon::Plus, "Add project", compact)
         .show_at(ui, p, add_proj_center, ui.scope_id().with("add_project"))
         .clicked()
