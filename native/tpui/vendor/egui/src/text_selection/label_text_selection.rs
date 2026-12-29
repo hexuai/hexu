@@ -641,11 +641,9 @@ impl ViewportLabelSelectionState {
         let galley_from_global = galley_from_layer * layer_from_global;
         let global_from_galley = global_from_layer * layer_from_galley;
 
-        if response.hovered() {
-            ui.set_cursor_icon(CursorIcon::Text);
-        }
+        response.hover_cursor(CursorIcon::Text);
 
-        self.any_hovered |= response.hovered();
+        self.any_hovered |= response.is_hovered();
         self.is_dragging |= response.is_pointer_button_down_on(); // we don't want the initial latency of drag vs click decision
 
         let old_selection = self.selection;
@@ -655,7 +653,7 @@ impl ViewportLabelSelectionState {
         let old_range = cursor_state.range(galley);
 
         if let Some(pointer_pos) = ui.ctx().pointer_interact_pos()
-            && response.contains_pointer()
+            && response.has_pointer()
         {
             let cursor_at_pointer =
                 galley.cursor_from_pos((galley_from_global * pointer_pos).to_vec2());
