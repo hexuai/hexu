@@ -1522,6 +1522,10 @@ async fn run_client_loop(
                     let _ = socket.send_json(message.payload.clone()).await;
                 }
 
+                let mut rx_scratch: Vec<u8> = Vec::with_capacity(16384);
+                let mut cmd_burst: Vec<UiCommand> = Vec::with_capacity(16);
+                let mut pending_ops: Vec<TpC2sOp> = Vec::with_capacity(16);
+
                 loop {
                     tokio::select! {
                         biased;
@@ -1530,47 +1534,54 @@ async fn run_client_loop(
                                 return; // UI dropped
                             };
                             // Drain all immediately queued commands and coalesce bursts into one batch frame.
-                            let mut burst = vec![cmd];
+                            cmd_burst.clear();
+                            cmd_burst.push(cmd);
                             while let Ok(mut next) = cmd_rx.try_recv() {
                                 if let (
                                     Some(UiCommand::SendTerminalInput { terminal_id: prev_tid, data: prev_data }),
                                     UiCommand::SendTerminalInput { terminal_id: next_tid, data: next_data },
-                                ) = (burst.last_mut(), &next)
+                                ) = (cmd_burst.last_mut(), &next)
                                     && prev_tid == next_tid
                                 {
                                     prev_data.push_str(next_data);
                                     continue;
                                 }
-                                if matches!(burst.last(), Some(UiCommand::Presence(_)))
+                                if matches!(cmd_burst.last(), Some(UiCommand::Presence(_)))
                                     && matches!(next, UiCommand::Presence(_))
                                 {
-                                    *burst.last_mut().unwrap() = next;
+                                    *cmd_burst.last_mut().unwrap() = next;
                                     continue;
                                 }
-                                if matches!(burst.last(), Some(UiCommand::SubscribeTimelines { .. }))
+                                if matches!(cmd_burst.last(), Some(UiCommand::SetActiveWorkspace(_)))
+                                    && matches!(next, UiCommand::SetActiveWorkspace(_))
+                                {
+                                    *cmd_burst.last_mut().unwrap() = next;
+                                    continue;
+                                }
+                                if matches!(cmd_burst.last(), Some(UiCommand::SubscribeTimelines { .. }))
                                     && matches!(next, UiCommand::SubscribeTimelines { .. })
                                 {
-                                    *burst.last_mut().unwrap() = next;
+                                    *cmd_burst.last_mut().unwrap() = next;
                                     continue;
                                 }
                                 if let (
                                     Some(UiCommand::ResizeTerminal { terminal_id: prev_tid, claim: claimed, .. }),
                                     UiCommand::ResizeTerminal { terminal_id: next_tid, claim, .. },
-                                ) = (burst.last(), &mut next)
+                                ) = (cmd_burst.last(), &mut next)
                                     && prev_tid == next_tid
                                 {
                                     *claim |= claimed;
-                                    *burst.last_mut().unwrap() = next;
+                                    *cmd_burst.last_mut().unwrap() = next;
                                     continue;
                                 }
-                                burst.push(next);
-                                if burst.len() >= 128 {
+                                cmd_burst.push(next);
+                                if cmd_burst.len() >= 128 {
                                     break;
                                 }
                             }
                             let mut send_failed = false;
-                            let mut pending_ops: Vec<TpC2sOp> = Vec::with_capacity(burst.len());
-                            for cmd in burst {
+                            pending_ops.clear();
+                            for cmd in cmd_burst.drain(..) {
                             match cmd {
                                 UiCommand::Reconnect { url: new_url, password: new_pw } => {
                                     url = new_url;
@@ -2005,9 +2016,31 @@ async fn run_client_loop(
                                 break;
                             }
                         }
-                        maybe_msg = socket.next() => {
+                        maybe_msg = socket.next_into(&mut rx_scratch) => {
+                            use crate::daemon_socket::InboundMsg;
                             match maybe_msg {
-                                Some(Ok(Message::Text(text))) => {
+                                Some(Ok(InboundMsg::ScratchText)) => {
+                                    let Ok(text) = std::str::from_utf8(&rx_scratch) else {
+                                        log::warn!("invalid UTF-8 in TP3 text frame");
+                                        break;
+                                    };
+                                    let follow_ups = handle_inbound_text(text, &event_tx, &egui_ctx, &mut requests);
+                                    if requests.turbopaseo_version > 0 && !socket.is_turbopaseo() {
+                                        socket.enable_turbopaseo(requests.turbopaseo_version);
+                                    }
+                                    if requests.pending_shm_fd_pass {
+                                        requests.pending_shm_fd_pass = false;
+                                        let _ = socket.upgrade_to_shm_fd().await;
+                                    } else if let Some(shm_path) = requests.pending_shm_path.take() {
+                                        let _ = socket.upgrade_to_shm(&shm_path).await;
+                                    }
+                                    if let Some(follow_ups) = follow_ups
+                                        && socket.send_json_batch(&follow_ups).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(InboundMsg::Ws(Message::Text(text)))) => {
                                     let follow_ups = handle_inbound_text(&text, &event_tx, &egui_ctx, &mut requests);
                                     if requests.turbopaseo_version > 0 && !socket.is_turbopaseo() {
                                         socket.enable_turbopaseo(requests.turbopaseo_version);
@@ -2024,7 +2057,66 @@ async fn run_client_loop(
                                         break;
                                     }
                                 }
-                                Some(Ok(Message::Binary(frame))) => {
+                                Some(Ok(InboundMsg::ScratchBinary)) => {
+                                    let mut follow_ups = Vec::new();
+                                    let mut batch: Vec<DaemonEvent> = Vec::new();
+                                    let mut direct_emitted = false;
+                                    let mut proto_err: Option<&'static str> = None;
+                                    let mut drained = 0usize;
+                                    loop {
+                                        let frame: &[u8] = &rx_scratch;
+                                        if socket.is_turbopaseo() && TurbopaseoClientSession::is_tp_frame(frame) {
+                                            if let Err(err) = socket.decode_tp_frame_ref(frame, |msg| {
+                                                if let Some(mut more) = handle_inbound_tp_ref(
+                                                    msg,
+                                                    &mut batch,
+                                                    &mut direct_emitted,
+                                                    &event_tx,
+                                                    &egui_ctx,
+                                                    &mut requests,
+                                                ) {
+                                                    follow_ups.append(&mut more);
+                                                }
+                                            }) {
+                                                proto_err = Some(err);
+                                                break;
+                                            }
+                                        } else if let Some(release) = handle_inbound_frame(frame, &event_tx, &egui_ctx, &mut requests) {
+                                            follow_ups.push(release);
+                                        }
+                                        drained += 1;
+                                        if drained >= 64 {
+                                            break;
+                                        }
+                                        match socket.try_next_binary_into(&mut rx_scratch) {
+                                            Some(Ok(())) => continue,
+                                            Some(Err(_)) | None => break,
+                                        }
+                                    }
+                                    // Deliver all burst-drained frames in 1 channel send + 1 repaint wake
+                                    let sent_batch = !batch.is_empty();
+                                    if batch.len() == 1 {
+                                        let _ = event_tx.send(batch.pop().unwrap());
+                                    } else if batch.len() > 1 {
+                                        let _ = event_tx.send(DaemonEvent::Batch(batch));
+                                    }
+                                    if sent_batch || direct_emitted {
+                                        egui_ctx.request_repaint();
+                                    }
+                                    if let Some(err) = proto_err {
+                                        log::warn!("turbopaseo decode failed: {err}");
+                                        emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected {
+                                            reason: format!("Turbopaseo protocol error: {err}"),
+                                        });
+                                        break;
+                                    }
+                                    if !follow_ups.is_empty()
+                                        && socket.send_json_batch(&follow_ups).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(InboundMsg::Ws(Message::Binary(frame)))) => {
                                     if socket.is_turbopaseo() && TurbopaseoClientSession::is_tp_frame(&frame) {
                                         let mut follow_ups = Vec::new();
                                         let mut batch: Vec<DaemonEvent> = Vec::new();
@@ -2070,10 +2162,10 @@ async fn run_client_loop(
                                         let _ = socket.send_json(release).await;
                                     }
                                 }
-                                Some(Ok(Message::Ping(data))) => {
+                                Some(Ok(InboundMsg::Ws(Message::Ping(data)))) => {
                                     let _ = socket.send(Message::Pong(data)).await;
                                 }
-                                Some(Ok(Message::Close(frame))) => {
+                                Some(Ok(InboundMsg::Ws(Message::Close(frame)))) => {
                                     save_sqlite_snapshot_async(
                                         url.clone(),
                                         requests.resume_epoch.clone(),
@@ -2831,6 +2923,10 @@ fn handle_inbound_tp_message(
         }
         TpInboundMessage::DiffChunk { path, hunks, done } => {
             emit(tx, ctx, DaemonEvent::DiffChunk { path, hunks, done });
+            None
+        }
+        TpInboundMessage::QueueUpdate(payload) => {
+            emit(tx, ctx, DaemonEvent::QueueUpdate(payload));
             None
         }
         TpInboundMessage::AgentUpsert { agent, project, is_status } => {

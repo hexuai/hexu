@@ -2163,6 +2163,10 @@ pub fn build_hello_with_options(
             capabilities["tp3_shm_fd"] = json!(true);
         }
     }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        capabilities["tp3_zstd"] = json!(true);
+    }
     if let Some((label, instance_id)) = browser_host {
         capabilities["browser_host"] = json!({
             "hostKind": "desktop app",

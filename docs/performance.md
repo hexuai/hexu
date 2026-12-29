@@ -869,3 +869,52 @@ values are medians of five runs. Both daemons loaded their bundled plugins.
 | Brotli asset median wall per request | 3.83 ms | 5.41 ms |
 
 [Verification and benchmark artifacts](https://github.com/maci0/turbopaseo/actions/runs/47859872088)
+
+---
+
+## Turbopaseo Binary Wire v3 (TP3) & 2-stage PGO (`tpui` + `tp3_native.node`)
+
+2026-12-29. Verified on Linux `7.4.0-6-cachyos` x86-64 (AMD Ryzen 9 9950X, `perf_event_paranoid = 1`) and macOS 27.3.1 arm64 (Apple M4 Pro).
+
+### Wire & transport reductions (Legacy JSON -> TP3)
+
+| Workload | Legacy JSON | TP3 | Reduction |
+| --- | ---: | ---: | ---: |
+| Full session packets | 769 | 30 | 96.10% fewer packets |
+| Full session wire bytes | 377,452 B | 7,842 B | 97.92% fewer bytes |
+| Live session packets | 764 | 29 | 96.20% fewer packets |
+| Medium WAN frame (3,638 B JSON) | 3,638 B | 230 B (Dict-Zstd) / 311 B (Zstd) / 391 B (LZ4) | 93.68% cut |
+| Cold-bootstrap 180-entry timeline (57,676 B JSON) | 57,676 B | 2,228 B (Zstd) / 2,519 B (DictDeflate) / 4,593 B (LZ4) | 96.14% cut |
+| Dict-Zstd encode (4,125 B frame, 1,000 iters) | 42.97 µs (`node:zlib`) | 1.12 µs (C persistent `ZSTD_CCtx`/`ZSTD_CDict`) | 38.35x faster |
+| Batched SQLite WAL journal commit (200 entries) | n/a | 1,466.9 µs / 1 txn (7.33 µs/entry) | Single WAL txn per flush |
+
+- Live cross-process Node <-> Rust test (`daemon_socket::tests::live_cross_process_memfd_shm_io_uring_and_zstd_e2e`): verified `tp3.sock` -> `server_info` -> `flushThenSendFds(SCM_RIGHTS)` -> anonymous `memfd` + Tokio `AsyncFd` + multishot `io_uring` (`IORING_POLL_ADD_MULTI`) + zero-alloc `next_into()` + dict-Zstd (`libzstd` -> `ruzstd::FrameDecoder`) + native `DIFF_CHUNK (0x27)` / `QUEUE_UPDATE (0x28)` / `FS_FILE_UPDATE (0x29)` + bidirectional `PING`/`PONG` in 0.01 s.
+
+### 2-stage LLVM PGO + `target-cpu=native` (`scripts/build-tpui-pgo.ts`, `scripts/build-tp3-native.mjs`)
+
+**Linux x86-64 (AMD Ryzen 9 9950X, `bench-fast`, alternating `perf stat` runs of `tpui --bench`):**
+
+| Run | `instructions:u` | `cycles:u` | Default eframe (µs/frame) | Heavy 120-agent retained (µs/frame) | Interactive moving slide (µs/frame) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BASE-1` | 61,786,629,488 | 39,590,683,256 | 68.77 | 167.08 | 283.38 |
+| `PGO -1` | 55,974,070,929 (-9.41%) | 26,484,830,987 (-33.10%) | 81.29 | 118.43 | 128.75 |
+| `BASE-2` | 61,811,920,216 | 31,481,081,200 | 70.57 | 118.37 | 382.53 |
+| `PGO -2` | 56,071,961,335 (-9.29%) | 27,811,744,682 (-11.66%) | 61.38 | 94.83 | 152.94 |
+
+**macOS arm64 (Apple M4 Pro, `bench-fast`, medians of 7 alternating `tpui --bench` runs; 925/925 `--bench-digest` frames byte-identical, sha256 `ad2c9e1a...`):**
+
+| Scene | Baseline (µs/frame) | PGO (µs/frame) | Change |
+| --- | ---: | ---: | ---: |
+| Default, retained path | 68.15 | 59.71 | -12.4% |
+| Default, eframe path | 65.95 | 58.08 | -11.9% |
+| Default, HUD | 23.34 | 19.19 | -17.8% |
+| Heavy (120 agents), retained | 98.36 | 87.00 | -11.6% |
+| Heavy Kanban, retained | 136.78 | 117.44 | -14.1% |
+| Interactive timeline, cache-bypassed | 114.62 | 102.57 | -10.5% |
+| Panel slide (still / moving) | 132.94 / 142.41 | 114.73 / 124.44 | -13.7% / -12.6% |
+| Theme change (pooled) | 187.24 | 163.60 | -12.6% |
+
+**`tp3_native.node` PGO + ThinLTO (`scripts/build-tp3-native.mjs`):**
+
+- Apple M4 Pro (Apple Clang PGO + ThinLTO + `-mcpu=native`, 5 alternating pairs, identical digests): median `8,353.9 ms -> 8,024.6 ms` (-3.9%, no overlap).
+- Linux x86-64 (Clang PGO + ThinLTO + `-march=native` vs GCC `-O3` baseline): cycles `905.6 M / 733.7 M -> 760.7 M / 722.3 M`, p50 `4.34 / 3.32 µs -> 3.16 / 3.33 µs`. GCC PGO on Linux was tried and rejected (+1.8% instructions and higher cycle variance vs Clang PGO).

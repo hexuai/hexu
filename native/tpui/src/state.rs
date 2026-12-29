@@ -4558,7 +4558,55 @@ impl AppState {
             match ev {
                 DaemonEvent::Batch(_) => {}
                 DaemonEvent::DiffChunk { path, hunks, done } => {
-                    log::debug!("tp3 diff chunk: path={path} bytes={} done={done}", hunks.len());
+                    let (parsed_hunks, is_binary) = match std::str::from_utf8(&hunks) {
+                        Ok(text) if !text.is_empty() => crate::local_diff::parse_unified_patch(text),
+                        _ => (Vec::new(), false),
+                    };
+                    let mut additions = 0u32;
+                    let mut deletions = 0u32;
+                    for hunk in &parsed_hunks {
+                        for line in &hunk.lines {
+                            match line.kind.as_ref() {
+                                "add" => additions = additions.saturating_add(1),
+                                "remove" => deletions = deletions.saturating_add(1),
+                                _ => {}
+                            }
+                        }
+                    }
+                    self.explorer.daemon_diff_answered = true;
+                    if let Some(&idx) = self.explorer.diff_index.get(&path)
+                        && let Some(file) = self.explorer.diff_files.get_mut(idx)
+                    {
+                        if !parsed_hunks.is_empty() {
+                            file.hunks.extend(parsed_hunks);
+                            file.additions = file.additions.saturating_add(additions);
+                            file.deletions = file.deletions.saturating_add(deletions);
+                        }
+                        if is_binary {
+                            file.is_binary = true;
+                        }
+                        if done && file.is_loading() {
+                            file.status = None;
+                        }
+                    } else {
+                        let idx = self.explorer.diff_files.len();
+                        self.explorer.diff_index.insert(path.clone(), idx);
+                        self.explorer.diff_files.push(ParsedDiffFile {
+                            path,
+                            old_path: None,
+                            status: (!done).then(|| ParsedDiffFile::LOADING.to_owned()),
+                            is_new: false,
+                            is_deleted: false,
+                            additions,
+                            deletions,
+                            is_binary,
+                            hunks: parsed_hunks,
+                        });
+                    }
+                    if done {
+                        self.explorer.diff_loaded = true;
+                    }
+                    self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                 }
                 DaemonEvent::Connecting { url } => {
                     // A retry keeps the reason of the last failure on screen.
@@ -12229,6 +12277,40 @@ mod tests {
         // Restored from the LRU cache, without an empty loading state.
         assert_eq!(state.explorer.diff_files.len(), 2);
         assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+    }
+
+    #[test]
+    fn tp3_diff_chunk_streams_hunks_directly_into_explorer() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        let v0 = state.explorer.diff_version;
+        let patch = b"@@ -1,2 +1,3 @@\n line1\n-old\n+new1\n+new2\n";
+        events
+            .send(DaemonEvent::DiffChunk {
+                path: "src/main.rs".into(),
+                hunks: patch.to_vec(),
+                done: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        assert_eq!(state.explorer.diff_files.len(), 1);
+        assert_eq!(state.explorer.diff_files[0].path, "src/main.rs");
+        assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+        assert_eq!(state.explorer.diff_files[0].additions, 2);
+        assert_eq!(state.explorer.diff_files[0].deletions, 1);
+        assert!(!state.explorer.diff_files[0].is_loading());
+        assert!(state.explorer.diff_loaded);
+        assert!(state.explorer.diff_version > v0);
     }
 
     #[test]
