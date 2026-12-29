@@ -105,8 +105,8 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-cleanup",
         name: "Cleanup",
-        summary: "Scan for stuck subagents and review stalled work.",
-        adds: &[(Place::Page, "Page with the scan for stuck subagents")],
+        summary: "End stuck subagents and archive what was quiet for a week.",
+        adds: &[(Place::Page, "Page with stuck subagents and stale agents, workspaces and projects")],
         page: Some(ActiveView::Cleanup),
         standalone: false,
     },

@@ -77,6 +77,7 @@ mod sound;
 #[cfg(any(target_os = "macos", windows))]
 mod sound_device;
 mod spydr;
+mod stale;
 mod startup_perf;
 mod statistics;
 mod skills;

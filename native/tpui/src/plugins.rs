@@ -424,7 +424,8 @@ pub struct StuckAgent {
 pub struct CleanupState {
     pub stuck_agents: Vec<StuckAgent>,
     pub unresolved: u32,
-    pub missing_paths: Vec<String>,
+    /// Folders of quiet workspaces and unused projects that the daemon did not find.
+    pub missing_paths: HashSet<String>,
     pub provider_pending: HashSet<String>,
     pub provider_checked: HashSet<String>,
     pub provider_failed: usize,
@@ -432,6 +433,11 @@ pub struct CleanupState {
     pub claude_scan_failed: bool,
     pub scanning: bool,
     pub last_message: Option<String>,
+    pub error: Option<String>,
+    /// What `stuck.purge` was asked to end, until it answers.
+    pub purging: Option<StuckAgent>,
+    /// For the agents and workspaces of these versions, in this minute.
+    pub stale: ((u64, u64, i64), crate::stale::Stale),
     /// Of the process sample with this revision, in this minute.
     pub long_running: ((u64, i64), Vec<LongRunning>),
 }

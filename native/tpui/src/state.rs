@@ -4217,7 +4217,86 @@ impl AppState {
             });
         }
 
+        self.cleanup.last_message = None;
+        self.cleanup.error = None;
+        self.cleanup.missing_paths.clear();
+        let stale = self.find_stale();
+        let folders = stale.workspaces.iter().chain(&stale.kept).chain(&stale.projects).map(|item| item.folder.clone());
+        let folders: std::collections::BTreeSet<String> = folders.filter(|folder| !folder.is_empty()).collect();
+        if !folders.is_empty() {
+            self.send_cmd(UiCommand::PluginRpc {
+                plugin_id: "paseo-cleanup".into(),
+                method: "cleanup.missing_paths".into(),
+                input: json!({ "paths": folders }),
+            });
+        }
         self.trigger_claude_cleanup_scan();
+    }
+
+    /// The call by which the answer to a reload for the Cleanup page is known.
+    const CLEANUP_RELOAD: u64 = u64::MAX;
+
+    pub fn find_stale(&self) -> crate::stale::Stale {
+        let mut in_use: HashSet<&str> = self.pinned_ids.iter().map(String::as_str).collect();
+        in_use.extend(self.selected_agent_id.as_deref());
+        in_use.extend(self.selected_workspace_id.as_deref());
+        let opened = |id: &'_ String| self.visits.last(id);
+        crate::stale::find(&crate::stale::Facts {
+            agents: self.agents.values().map(|entry| &entry.snapshot).collect(),
+            workspaces: self.workspaces.values().collect(),
+            empty_projects: self.empty_projects.iter().collect(),
+            in_use,
+            opened: self.workspaces.keys().filter_map(|id| Some((id.as_str(), opened(id)?))).collect(),
+            missing: &self.cleanup.missing_paths,
+            now: self.frame_now_secs,
+        })
+    }
+
+    /// Archives agents that are still stale. A list can be older than what its agents do now.
+    pub fn archive_stale_agents(&mut self, ids: &[String]) {
+        let stale = self.find_stale().agents;
+        let targets = stale.into_iter().filter(|item| ids.contains(&item.id));
+        let targets: Vec<_> = targets.map(|item| ArchiveTarget::Agent(item.id)).collect();
+        if targets.is_empty() {
+            self.show_toast("Not archived: something happened there in the meantime");
+            return;
+        }
+        self.request_archives(targets, "agent");
+    }
+
+    /// Archives workspaces that are still stale. The daemon refuses one that would lose work.
+    pub fn archive_stale_workspaces(&mut self, ids: &[String]) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.show_toast("Not archived: the daemon is not connected");
+            return;
+        }
+        let stale = self.find_stale().workspaces;
+        for item in stale.into_iter().filter(|item| ids.contains(&item.id)) {
+            self.archive_workspace(item.id, false);
+        }
+    }
+
+    /// Removes projects that are still without workspaces. This app does not list background
+    /// workspaces, so the daemon has to refuse a removal that would lose their work.
+    pub fn remove_stale_projects(&mut self, ids: &[String]) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.show_toast("Not removed: the daemon is not connected");
+            return;
+        }
+        for item in self.find_stale().projects.into_iter().filter(|item| ids.contains(&item.id)) {
+            self.ask(Ask::RemoveProject { project_id: item.id, force: false });
+        }
+    }
+
+    /// Puts back the subagents that `stuck.purge` did not end.
+    fn restore_purged(&mut self, reason: &str) {
+        if let Some(agent) = self.cleanup.purging.take() {
+            self.cleanup.last_message = None;
+            self.cleanup.error = Some(format!("Could not end the subagents: {reason}"));
+            if !self.cleanup.stuck_agents.iter().any(|listed| listed.agent_id == agent.agent_id) {
+                self.cleanup.stuck_agents.push(agent);
+            }
+        }
     }
 
     fn trigger_claude_cleanup_scan(&mut self) {
@@ -5283,6 +5362,7 @@ impl AppState {
                     self.cleanup.provider_failed += self.cleanup.provider_pending.len();
                     self.cleanup.provider_pending.clear();
                     self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
+                    self.restore_purged("the connection dropped. Rescan to see whether they ended.");
                     self.remote_resources.in_flight = false;
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
@@ -5316,6 +5396,11 @@ impl AppState {
                 } => {
                     if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
+                    } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
+                        if let Err(reason) = output {
+                            self.cleanup.error =
+                                Some(format!("The subagents ended, but their agent did not reload: {reason}"));
+                        }
                     } else if self.aot_calls.remove(&call).is_some() {
                         if let Ok(output) = &output {
                             self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
@@ -6511,6 +6596,18 @@ impl AppState {
                         {
                             self.show_toast(format!("Could not load accounts: {reason}"));
                         }
+                    } else if method == "stuck.purge" {
+                        self.restore_purged(&reason);
+                    } else if method == "stuck.list" {
+                        self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
+                        if self.active_view == ActiveView::Cleanup {
+                            self.show_toast(format!("Could not scan the transcripts: {reason}"));
+                        } else {
+                            log::warn!("could not scan for stuck subagents: {reason}");
+                        }
+                    } else if method == "cleanup.missing_paths" {
+                        // Older plugins lack it. The lists only leave out that a folder is missing.
+                        log::info!("could not look for missing folders: {reason}");
                     } else if method == "settings.aliases.read" && self.active_view != ActiveView::Aliases {
                         // Every connection asks for them, also where the plugin is not installed.
                         log::info!("could not read the aliases: {reason}");
@@ -6930,10 +7027,39 @@ impl AppState {
                     .get("purged")
                     .and_then(|v| v.as_array())
                     .map_or(0, Vec::len);
-                self.cleanup.last_message = Some(match count {
-                    1 => "Ended 1 subagent.".to_owned(),
-                    count => format!("Ended {count} subagents."),
-                });
+                let purged = self.cleanup.purging.take();
+                self.cleanup.error = None;
+                self.cleanup.last_message = None;
+                if count == 0 {
+                    self.cleanup.error = Some("No subagent was ended. It may have finished by itself. Rescan to check.".to_owned());
+                    return;
+                }
+                let ended = format!("Ended {}.", plural(count, "subagent"));
+                // A reload would interrupt a turn that runs.
+                let agent = purged.filter(|agent| self.agents.contains_key(&agent.agent_id));
+                let runs = |agent: &StuckAgent| {
+                    agent.running || self.agents.get(&agent.agent_id).is_some_and(|entry| entry.snapshot.is_running())
+                };
+                match agent {
+                    Some(agent) if !runs(&agent) => {
+                        self.send_cmd(UiCommand::PluginReloadAgent {
+                            plugin_id: "paseo-cleanup".into(),
+                            agent_id: agent.agent_id,
+                            call: Self::CLEANUP_RELOAD,
+                        });
+                        self.cleanup.last_message = Some(ended);
+                    }
+                    Some(_) => {
+                        self.cleanup.last_message =
+                            Some(format!("{ended} The agent is running, so its list changes at its next reload."));
+                    }
+                    None => self.cleanup.last_message = Some(ended),
+                }
+            }
+            ("paseo-cleanup", "cleanup.missing_paths") => {
+                let missing = output.get("missing").cloned().unwrap_or_default();
+                self.cleanup.missing_paths = serde_json::from_value(missing).unwrap_or_default();
+                self.cleanup.stale.0 = Default::default();
             }
             ("paseo-daybreak", "daybreak.toggle") => {
                 self.show_toast("Daybreak updated");

@@ -1424,10 +1424,15 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut scan = false;
     let mut action = None;
+    let mut clean = None;
     let now = state.frame_now_secs;
     let sample = (state.processes.revision, now.div_euclid(60));
     if state.cleanup.long_running.0 != sample {
         state.cleanup.long_running = (sample, state.processes.snapshot.long_running(now));
+    }
+    let versions = (state.agents_version, state.workspaces_version, now.div_euclid(60));
+    if state.cleanup.stale.0 != versions {
+        state.cleanup.stale = (versions, state.find_stale());
     }
     let cleanup = &mut state.cleanup;
     if let Some(deadline) = cleanup.scan_deadline
@@ -1470,7 +1475,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     };
 
     page(ui, "paseo_cleanup_screen", PAGE_WIDTH, |ui| {
-        let subtitle = "Scan for stuck agents and review stalled work.";
+        let subtitle = "End stuck subagents, and archive what was quiet for a week.";
         page_header(ui, &p, "Cleanup", subtitle, |ui| {
             let label = if scanning { "Scanning" } else { "Rescan" };
             ui.add_enabled_ui(!scanning, |ui| {
@@ -1480,6 +1485,10 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
                     .clicked();
             });
         });
+        if let Some(error) = &cleanup.error {
+            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, error);
+            ui.add_space(16.0);
+        }
         if let Some(message) = &cleanup.last_message {
             notice(ui, &p, Icon::CircleCheck, Tone::Success, message);
             ui.add_space(16.0);
@@ -1525,12 +1534,14 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         }
         ui.add_space(20.0);
         let long_running = &cleanup.long_running.1;
-        if cleanup.stuck_agents.is_empty() && provider_candidates.is_empty() && long_running.is_empty() {
+        let stale = &cleanup.stale.1;
+        let is_stuck = !cleanup.stuck_agents.is_empty() || !provider_candidates.is_empty() || !long_running.is_empty();
+        if !is_stuck && stale.is_empty() {
             let sampling = state.sees_processes() && state.processes.snapshot.cores == 0;
             let (title, detail) = if scanning || sampling {
                 ("Scanning", "Checking transcripts, provider subagent status and subprocesses.")
             } else {
-                ("Nothing is stuck", "Silent subagents and subprocesses older than an hour show up here.")
+                ("Nothing to clean up", "Stuck subagents, subprocesses older than an hour and what was quiet for a week show up here.")
             };
             empty_state(ui, &p, Icon::BrushCleaning, title, detail, None);
             return;
@@ -1538,7 +1549,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         if !provider_candidates.is_empty() {
             section_title(ui, &p, "Still reported running after an hour", None);
             for agent in cleanup_oldest_first(&provider_candidates) {
-                action = stuck_agent_card(ui, &p, agent, true, None).or(action.take());
+                action = stuck_agent_card(ui, &p, agent, true, true, None).or(action.take());
                 ui.add_space(8.0);
             }
         }
@@ -1548,7 +1559,8 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             }
             section_title(ui, &p, "Stuck Claude subagents", None);
             for agent in cleanup_oldest_first(&cleanup.stuck_agents) {
-                action = stuck_agent_card(ui, &p, agent, false, cleanup.scan_deadline).or(action.take());
+                let can_end = cleanup.purging.is_none();
+                action = stuck_agent_card(ui, &p, agent, false, can_end, cleanup.scan_deadline).or(action.take());
                 ui.add_space(8.0);
             }
         }
@@ -1569,8 +1581,12 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
                 ui.add_space(8.0);
             }
         }
+        clean = super::stale::show(ui, &p, stale);
     });
 
+    if let Some(clean) = clean {
+        super::stale::apply(state, clean);
+    }
     if scan {
         state.trigger_cleanup_scan();
     }
@@ -1657,10 +1673,10 @@ fn cleanup_oldest_first(agents: &[StuckAgent]) -> Vec<&StuckAgent> {
 }
 
 /// Room for the chevron at the end of a row that opens a chat.
-const OPENS_W: f32 = 30.0;
+pub(super) const OPENS_W: f32 = 30.0;
 
 /// Makes `row` a button that opens a chat, with a chevron at its end.
-fn opening_row(ui: &Ui, p: &Palette, row: Rect, id: egui::Id, label: &str, radius: CornerRadius) -> egui::Response {
+pub(super) fn opening_row(ui: &Ui, p: &Palette, row: Rect, id: egui::Id, label: &str, radius: CornerRadius) -> egui::Response {
     let resp = ui.interact(row, id, Sense::click());
     crate::render_cache::record_widget(&resp);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
@@ -1782,6 +1798,7 @@ fn stuck_agent_card(
     p: &Palette,
     agent: &StuckAgent,
     review: bool,
+    can_end: bool,
     scan: Option<std::time::Instant>,
 ) -> Option<CleanupAction> {
     let mut action = None;
@@ -1794,7 +1811,7 @@ fn stuck_agent_card(
             count => format!("End {count} subagents"),
         };
         let names = (title, agent.cwd.as_deref());
-        let (open, ended) = cleanup_card_head(ui, p, names, true, (!review).then_some(end.as_str()));
+        let (open, ended) = cleanup_card_head(ui, p, names, true, (!review && can_end).then_some(end.as_str()));
         confirming |= ended;
         if open {
             action = Some(CleanupAction::Open(agent.agent_id.clone(), None));
@@ -1864,11 +1881,16 @@ fn stuck_agent_card(
 
 /// Drops the agent from the list at once and asks the plugin to end its subagents.
 fn purge_agent(state: &mut AppState, agent_id: &str) {
+    // One at a time, as an answer does not say which agent it is about.
+    if state.cleanup.purging.is_some() {
+        return;
+    }
     let stuck = &mut state.cleanup.stuck_agents;
     let Some(index) = stuck.iter().position(|a| a.agent_id == agent_id) else {
         return;
     };
     let agent = stuck.remove(index);
+    state.cleanup.purging = Some(agent.clone());
     let task_ids: Vec<String> = agent.subagents.into_iter().map(|s| s.task_id).collect();
     let scan = ScanAgent {
         agent_id: agent.agent_id,

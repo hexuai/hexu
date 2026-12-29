@@ -271,6 +271,12 @@ clean up. The menu beside **Refresh** limits the CPU of the daemon and its agent
 started over an hour ago and still runs on this computer, without their MCP servers. Click a
 subagent or an agent to open its chat.
 
+The page also lists agents and workspaces without activity for seven days, and projects without
+workspaces. Archive or remove them one at a time or all at once. Pinned, open and busy ones are left
+out. A worktree with uncommitted changes or commits that are not on its base branch is listed
+separately with the reason and cannot be archived there. After the subagents of an idle agent
+ended, that agent reloads. If ending them fails, they stay in the list with the error.
+
 ## Statistics
 
 **Statistics** counts the tokens that Claude Code, Codex, OpenCode, Antigravity and microagent
