@@ -111,7 +111,7 @@ porffor-latest:
 	$(MAKE) porffor-smoke
 
 porffor-smoke: porffor-regexp-check porffor-event-loop-delay-check porffor-signal-check \
-  porffor-async-return-check porffor-sqlite-check porffor-web-stream-check porffor-stdio-check \
+  porffor-async-return-check porffor-call-return-type-check porffor-sqlite-check porffor-web-stream-check porffor-stdio-check \
   porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check \
   porffor-gc-pause-check porffor-node-parity-check
 
@@ -459,7 +459,7 @@ PORFFOR_TEST_RUNTIME_PATH ?= $(if $(EXE),$(PATH),/usr/bin:/bin)
 PORFFOR_DAEMON_TEST_FLAGS ?= --terminal-restart
 PORFFOR_TEST_SPEECH_WORKER ?= $(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)
 
-.PHONY: porffor-parity-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check porffor-gc-pause-check
+.PHONY: porffor-parity-check porffor-standard-client-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-call-return-type-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check porffor-gc-pause-check
 porffor-web-stream-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-web-stream-check.mjs" -o "$(BUILD_DIR)/porffor/web-stream-check$(EXE)"
@@ -507,11 +507,21 @@ porffor-async-return-check: porffor-compiler
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-async-return-check.ts" -o "$(BUILD_DIR)/porffor/async-return-check$(EXE)"
 	"$(BUILD_DIR)/porffor/async-return-check$(EXE)"
 
+porffor-call-return-type-check: porffor-compiler
+	mkdir -p "$(BUILD_DIR)/porffor"
+	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-call-return-type-check.ts" -o "$(BUILD_DIR)/porffor/call-return-type-check$(EXE)"
+	"$(BUILD_DIR)/porffor/call-return-type-check$(EXE)"
+
 porffor-sqlite-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-sqlite-check.mjs" -o "$(BUILD_DIR)/porffor/sqlite-check$(EXE)"
 	@set -eu; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	  PATH="$(PORFFOR_TEST_RUNTIME_PATH)" "$(BUILD_DIR)/porffor/sqlite-check$(EXE)" "$$dir/database.db"
+
+porffor-standard-client-check:
+	@test -x "$(PORFFOR_TEST_CLI)"
+	cd "$(PASEO)" && $(NPM) run build --workspace=@getpaseo/cli
+	cd "$(PASEO)" && $(NODE) --import tsx "$(ROOT)/scripts/porffor-standard-client-check.ts" "$(abspath $(PORFFOR_TEST_CLI))"
 
 porffor-parity-check:
 	@test -x "$(PORFFOR_TEST_CLI)"
@@ -521,6 +531,7 @@ porffor-parity-check:
 	  $(PYTHON) scripts/porffor-replay.py replay "$$recording" "$(PORFFOR_TEST_CLI)"
 	@python=$$(command -v "$(PYTHON)"); \
 	  PATH="$(PORFFOR_TEST_RUNTIME_PATH)" "$$python" scripts/porffor-daemon-check.py "$(PORFFOR_TEST_CLI)" $(PORFFOR_DAEMON_TEST_FLAGS)
+	cd "$(PASEO)" && $(NODE) --import tsx "$(ROOT)/scripts/porffor-standard-client-check.ts" "$(abspath $(PORFFOR_TEST_CLI))"
 	cd "$(PASEO)" && PASEO_TEST_CLI="$(PORFFOR_TEST_CLI)" $(NODE) --import tsx packages/cli/tests/24-daemon-stop-ownership.test.ts
 	cd "$(PASEO)" && PASEO_TEST_CLI="$(PORFFOR_TEST_CLI)" $(NODE) --import tsx packages/cli/tests/48-cursor-inspect.test.ts
 
