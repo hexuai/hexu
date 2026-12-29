@@ -26,7 +26,7 @@ Run `bun native/tpui/assets/icons/export.ts` from the repo root with
 | `brands/muse.svg` | `plugins/muse-provider/icon.svg` in Paseo | Apache-2.0 | White fill |
 | `brands-color/` | Same paths as `brands/` | Same licences as `brands/` | Brand colours; darkened on light themes |
 | `files/` | `material-icon-theme` 5.32.0 | MIT, `files/LICENSE` | Colours at 65% OKLab chroma |
-| `win2k/` | [`win2kcss`](https://github.com/maci0/win2kcss) `src/icons` at a23a604, `properties.svg` at cbaf447 | MIT, `win2k/LICENSE` | None |
+| `win2k/` | [`win2kcss`](https://github.com/maci0/win2kcss) `src/icons` at 173d40b, `properties.svg` at cbaf447 | MIT, `win2k/LICENSE` | None |
 
 `src/icons.rs` embeds the icons. White icons take the theme colour at paint time. `FileIcon::image_on` darkens pale `files/` colours on light themes. Use `widgets::paint_icon` at an even size for whole-pixel alignment.
 
