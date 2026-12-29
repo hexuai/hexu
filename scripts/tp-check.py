@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Checks that a built tp keeps to clig.dev and clispec.dev, with a home and prefix of its own."""
 
+import functools
 import hashlib
+import http.server
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -120,6 +123,45 @@ def check_install(tp: str) -> None:
         assert os.listdir(links) == ["paseo"], "a draft stays"
         assert sorted(os.listdir(opt)) == ["current", *kept, "previous", "release"]
     server.shutdown()
+
+
+
+
+def check_transcribe(folder: Path, run) -> None:
+    """A release's transcribe.json makes tp fetch that library, only with its checksum, and do without it."""
+    library = folder / "upstream" / "libtranscribe.so"
+    library.parent.mkdir(parents=True)
+    library.write_text("library", encoding="utf-8")
+    served = folder / "served"
+    served.mkdir()
+    with tarfile.open(served / "library.tar.gz", "w:gz") as archive:
+        archive.add(library.parent, arcname="build")
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(served))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/library.tar.gz"
+        digest = hashlib.sha256((served / "library.tar.gz").read_bytes()).hexdigest()
+
+        def release(name: str, sha256: str) -> str:
+            """A paseo-tp stand-in whose files hold a manifest."""
+            manifest = json.dumps({"version": "1", "url": url, "sha256": sha256})
+            program = folder / name
+            program.write_text(f"{PASEO % name}printf '%s' '{manifest}' > transcribe.json\n", encoding="utf-8")
+            line = f"{hashlib.sha256(program.read_bytes()).hexdigest()}  {name}\n"
+            Path(f"{program}.sha256").write_text(line, encoding="utf-8")
+            return str(program)
+
+        current = folder.parent / "opt" / "turbopaseo" / "current"
+        installed = current / "transcribe"
+        done = run("install", release("bad-library", "0" * 64))
+        assert done.returncode == 0 and "checksum mismatch for transcribe.cpp" in done.stderr, done
+        assert current.exists() and not installed.exists()
+        assert sorted(path.name for path in current.resolve().glob("transcribe*")) == ["transcribe.json"]
+        done = run("install", release("good-library", digest))
+        assert done.returncode == 0, done
+        assert (installed / "libtranscribe.so").read_text(encoding="utf-8") == "library"
+        assert run("remove").returncode == 0
+        server.shutdown()
 
 
 def main() -> None:
@@ -248,6 +290,9 @@ def main() -> None:
         assert os.listdir(Path(root) / "turbopaseo") == ["config.json"], "a draft stays"
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")
+
+        if os.name == "posix":
+            check_transcribe(Path(root) / "transcribe", run)
     print("tp-check: passed")
 
 

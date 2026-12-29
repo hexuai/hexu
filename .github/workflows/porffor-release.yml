@@ -401,6 +401,7 @@ jobs:
         shell: bash
         env:
           NODE_OPTIONS: --max-old-space-size=6144
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           make porffor-smoke
           make porffor-pty-check
@@ -479,6 +480,7 @@ jobs:
             make porffor-parity-check PORFFOR_TEST_CLI="$candidate" \
               PORFFOR_DAEMON_TEST_FLAGS="--terminal-restart --web-ui"
             make porffor-speech-check PORFFOR_TEST_SPEECH_WORKER="$(dirname "$candidate")/paseo-speech-worker$exe"
+            make porffor-transcribe-check PORFFOR_TEST_RELEASE="$(dirname "$candidate")"
           }
           set +e
           (set -e; verify_archive) 2>&1 | tee "$verification_log"
