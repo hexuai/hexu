@@ -1328,7 +1328,7 @@ fn tell(look: &Look, event: &Event) -> (Icon, Color32, String) {
     let text = &event.text;
     match event.what {
         What::Submitted => (Icon::Plus, look.p.foreground_muted, "New task".to_owned()),
-        What::Split => (Icon::GitFork, look.role(Role::Decomposer), format!("Split into {text}")),
+        What::Split => (Icon::GitFork, look.role(Role::Decomposer), format!("Split. {text}")),
         What::Answered => (Icon::Zap, look.role(Role::Worker), "Finished, up for review".to_owned()),
         What::Accepted => (Icon::CircleCheck, look.done, "Accepted".to_owned()),
         What::Rejected => (Icon::RotateCcw, look.asks, format!("Sent back. {text}")),
