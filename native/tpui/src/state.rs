@@ -862,6 +862,27 @@ impl AgentTimeline {
         true
     }
 
+    /// Returns whether `page` matches the tail currently loaded in this timeline.
+    fn matches_loaded(&self, page: &TimelinePage) -> bool {
+        !page.is_older
+            && self.loaded
+            && self.unconfirmed_sent == 0
+            && self.meanwhile.is_empty()
+            && page.end.is_some()
+            && self.end == page.end
+            && self.loaded_start == page.start
+            && self.loaded_has_older == page.has_older
+            && self.loaded_entry_count == page.entries.len()
+            && self.loaded_fingerprint == page_fingerprint(page)
+    }
+
+    fn mark_loaded_unchanged(&mut self) {
+        self.error = None;
+        self.fetching = false;
+        self.fetching_since = None;
+        self.fetching_older = false;
+    }
+
     /// Replaces the rows with `page`, or puts it above them. Rows that stay keep what was worked
     /// out for them.
     fn load(&mut self, agent_id: &str, page: TimelinePage) {
@@ -881,10 +902,7 @@ impl AgentTimeline {
             && self.loaded_entry_count == entry_count
             && self.loaded_fingerprint == fp
         {
-            self.error = None;
-            self.fetching = false;
-            self.fetching_since = None;
-            self.fetching_older = false;
+            self.mark_loaded_unchanged();
             return;
         }
         let mut old = std::mem::take(&mut self.rows);
@@ -5112,11 +5130,20 @@ impl AppState {
                             compaction::note_past(&entry.snapshot, &row.provider, &row.item, &row.timestamp);
                         }
                     }
-                    if !page.is_older && !page.entries.is_empty() {
+                    let unchanged = !page.is_older
+                        && self
+                            .timelines
+                            .get(&agent_id)
+                            .is_some_and(|tl| tl.matches_loaded(&page));
+                    if !page.is_older && !page.entries.is_empty() && !unchanged {
                         self.persist_cached_timeline(&agent_id, &page);
                     }
                     if let Some(tl) = self.timelines.get_mut(&agent_id) {
-                        tl.load(&agent_id, page);
+                        if unchanged {
+                            tl.mark_loaded_unchanged();
+                        } else {
+                            tl.load(&agent_id, page);
+                        }
                         tl.current = is_open;
                     }
                     self.load_next_timeline();
@@ -8469,7 +8496,7 @@ impl AppState {
     fn persist_cached_timeline(&mut self, agent_id: &str, page: &TimelinePage) {
         let url = self.daemon_url.clone();
         if let Some(worker) = self.ensure_timeline_cache() {
-            worker.persist_page(url, agent_id.to_owned(), page.clone());
+            worker.persist_page(&url, agent_id, page);
         }
     }
 
