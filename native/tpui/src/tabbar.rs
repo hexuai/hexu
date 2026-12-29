@@ -287,10 +287,18 @@ fn connect(instance: Option<u32>) -> io::Result<UnixStream> {
 }
 
 /// The files of the bundled skills, by their path in a skills directory.
-const SKILL_FILES: [(&str, &[u8]); 3] = [
+const SKILL_FILES: [(&str, &[u8]); 5] = [
     (
         "tpui-tabbar/SKILL.md",
         include_bytes!("../skills/tpui-tabbar/SKILL.md"),
+    ),
+    (
+        "tpui-plugin/SKILL.md",
+        include_bytes!("../skills/tpui-plugin/SKILL.md"),
+    ),
+    (
+        "tpui-plugin/scripts/preview.ts",
+        include_bytes!("../skills/tpui-plugin/scripts/preview.ts"),
     ),
     (
         "paseo-tidy/SKILL.md",

@@ -984,7 +984,7 @@ fn show_skills_section(
                 skill_card_heading(ui, p, "tpui skills", Icon::Monitor, p.accent_bright);
                 ui.label(muted(
                     p,
-                    "Let agents group open tabs, and tidy names and project icons.",
+                    "Let agents group open tabs, write plugins for tpui, and tidy names and project icons.",
                 ));
                 skill_card_footer(ui, p, "This computer", p.accent_bright);
                 action.install_tpui_skills |=

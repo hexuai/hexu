@@ -310,6 +310,8 @@ In **Settings → Skills**, use **Install TPUI skills** to install these skills 
 **Install Paseo skills** to install the selected Paseo skills on the connected daemon:
 
 - [tpui-tabbar](native/tpui/skills/tpui-tabbar/SKILL.md) organizes the open tabs in groups.
+- [tpui-plugin](native/tpui/skills/tpui-plugin/SKILL.md) makes the UI of Paseo plugins work in TPUI. It
+  needs Bun, Node.js and a checkout of this repository.
 - [paseo-tidy](native/tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
   online hosts clear names, and adds missing project icons. It needs Bun.
 
