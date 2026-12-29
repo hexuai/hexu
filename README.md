@@ -404,6 +404,13 @@ exact phrases, so tpui drops words such as "the one where" and searches for the 
 
 #### Importing sessions
 
+In the setup wizard, pick **Choose sessions** to open the list after **Finish**.
+**Start fresh** leaves your previous conversations in place. You can import them later.
+
+On Windows, run `tp start` from the PowerShell or MSYS shell where your agent command works.
+The daemon inherits that shell’s search path and provider settings. For MSYS installs, use a
+Windows executable or npm `.cmd` shim. Shell aliases and functions are local to the shell.
+
 **Tools → Import sessions** lists the conversations that Claude Code, Codex, OpenCode, Pi, Copilot and
 other agents kept on the daemon's host and Paseo does not have, latest first. Search them, or limit
 them to one agent or to the open workspace.
