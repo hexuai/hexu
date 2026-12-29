@@ -831,6 +831,7 @@ fn default_daemon_url() -> String {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppConfig {
+    pub setup_pending: bool,
     pub theme: ThemeKind,
     /// Optional active theme ID contributed by a loaded AOT plugin (e.g. `"windows-2000"`).
     #[serde(default)]
@@ -968,6 +969,7 @@ impl SavedHost {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            setup_pending: false,
             theme: ThemeKind::PaseoDark,
             active_plugin_theme: None,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
@@ -1198,6 +1200,7 @@ impl AppConfig {
         let mut cfg = Self::read(&path, Self::save_path().is_some()).unwrap_or_else(|| {
             let mut imported = Self::default();
             imported.import_official_paseo_settings();
+            imported.setup_pending = true;
             imported
         });
         if cfg.hosts.is_empty() {

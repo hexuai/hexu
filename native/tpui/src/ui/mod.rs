@@ -36,6 +36,7 @@ pub mod schedules;
 pub mod scratch;
 pub mod session_import;
 pub mod settings;
+pub(crate) mod setup;
 pub mod sidebar;
 pub mod split;
 pub mod spydr;
@@ -161,6 +162,16 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // 2b. Poll regular voice dictation when active (no-op when idle).
     if state.dictation.is_active() {
         state.poll_dictation(&ctx);
+    }
+
+    if let Some(mut wizard) = state.setup.take() {
+        let _frame_guard = widgets::begin_frame_guard(&ctx);
+        state.apply_next_look(&ctx);
+        if !wizard.show(ui, state) {
+            state.setup = Some(wizard);
+        }
+        show_toast(&ctx, state, ctx.content_rect().center_top() + Vec2::new(0.0, 12.0));
+        return;
     }
 
     let vibe_cover = state.vibe.exit_cover(input_snap.now_time, motion::is_on());
@@ -702,6 +713,25 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
     toast_anchor
 }
 
+fn dispatch_settings(state: &mut AppState, patch: Option<serde_json::Value>, voice: Option<voice_settings::VoiceAction>) {
+    if let Some(patch) = patch {
+        state.send_cmd(UiCommand::SetDaemonConfig(patch));
+    }
+    if let Some(va) = voice {
+        match va {
+            voice_settings::VoiceAction::RefreshModels => {
+                state.send_cmd(UiCommand::ListLocalSpeechModels);
+            }
+            voice_settings::VoiceAction::DownloadModel(model_id) => {
+                state.send_cmd(UiCommand::DownloadLocalSpeechModel { model_id });
+            }
+            voice_settings::VoiceAction::DeleteModel(model_id) => {
+                state.send_cmd(UiCommand::DeleteLocalSpeechModel { model_id });
+            }
+        }
+    }
+}
+
 fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let (tone, status) = match &state.connection {
         ConnectionState::Connected(info) => {
@@ -780,23 +810,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.bug_reports.act(action);
         ui.ctx().request_repaint();
     }
+    if action.start_setup {
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        ui.ctx().request_repaint();
+    }
     state.restart_requested |= action.restart;
-    if let Some(patch) = action.daemon_patch {
-        state.send_cmd(UiCommand::SetDaemonConfig(patch));
-    }
-    if let Some(va) = action.voice_action {
-        match va {
-            voice_settings::VoiceAction::RefreshModels => {
-                state.send_cmd(UiCommand::ListLocalSpeechModels);
-            }
-            voice_settings::VoiceAction::DownloadModel(model_id) => {
-                state.send_cmd(UiCommand::DownloadLocalSpeechModel { model_id });
-            }
-            voice_settings::VoiceAction::DeleteModel(model_id) => {
-                state.send_cmd(UiCommand::DeleteLocalSpeechModel { model_id });
-            }
-        }
-    }
+    dispatch_settings(state, action.daemon_patch, action.voice_action);
     if action.test_alert {
         state.test_alert();
     }
@@ -2699,6 +2718,35 @@ mod tests {
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert!(!state.yolo_confirm_open);
         assert!(!state.yolo_mode);
+    }
+
+    #[test]
+    fn setup_wizard_click_through_and_discard() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        let original = state.config.clone();
+        let click = |label: &str, state: &mut AppState| {
+            let mut output = ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, state));
+            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label}"));
+            output.textures_delta.clear();
+            click_at(&ctx, state, pos);
+        };
+        state.config.setup_pending = true;
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        for name in ["Focus", "Discard desktop changes"] {
+            click(name, &mut state);
+        }
+        assert!(state.setup.is_none());
+        assert_eq!(state.config, original);
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        for name in ["Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+            click(name, &mut state);
+        }
+        assert!(state.setup.is_none());
+        assert!(state.config.sidebar_show_agents && state.config.list_subagents);
     }
 
     fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {

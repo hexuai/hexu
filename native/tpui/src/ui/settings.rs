@@ -160,6 +160,7 @@ pub struct VoiceParams<'a> {
 /// Actions emitted by `show_settings_screen` for the host shell to apply.
 #[derive(Clone, Debug, Default)]
 pub struct SettingsAction {
+    pub start_setup: bool,
     pub theme_changed: Option<ThemeKind>,
     pub plugin_theme_changed: Option<AotPluginTheme>,
     pub reconnect: Option<(String, Option<String>)>,
@@ -240,7 +241,10 @@ pub fn show_settings_screen(
             &p,
             "Settings",
             &format!("Saved to {}", home_relative(&AppConfig::config_path())),
-            |_| {},
+            |ui| {
+                action.start_setup = TextButton::new(ButtonKind::Secondary, "Setup wizard")
+                    .show(ui, &p).clicked();
+            },
         );
         let width = ui.available_width();
         if width < STACK_WIDTH {
@@ -567,7 +571,7 @@ fn show_appearance_section(
 
 /// A miniature of the app in the colours of a theme above its name. A theme that is light or dark
 /// has both side by side.
-fn theme_card(
+pub(super) fn theme_card(
     ui: &mut Ui,
     name: &str,
     colors: &[Palette],

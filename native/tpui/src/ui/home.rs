@@ -228,7 +228,7 @@ fn show_starters(
     picked
 }
 
-fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate: bool) {
+pub(super) fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate: bool) {
     let id = egui::Id::unique("home_motion");
     let ctx = ui.ctx();
     let focused = ctx.input(|i| i.focused);

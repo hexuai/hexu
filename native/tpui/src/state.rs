@@ -2579,6 +2579,7 @@ pub struct AppState {
     pub add_project: AddProjectState,
     /// The daemon is making what the New workspace page asked for.
     pub creating: bool,
+    pub(crate) setup: Option<Box<crate::ui::setup::Wizard>>,
     pub settings_url_draft: String,
     pub settings_password_draft: String,
 
@@ -2759,6 +2760,7 @@ impl AppState {
         let default_cwd = started_in.map_or_else(String::new, |dir| dir.to_string_lossy().into_owned());
         Self {
             client,
+            setup: config.setup_pending.then(|| Box::new(crate::ui::setup::Wizard::new(&config))),
             settings_url_draft: daemon_url.clone(),
             settings_password_draft: daemon_password.clone().unwrap_or_default(),
             connection: ConnectionState::Connecting(daemon_url.clone()),
