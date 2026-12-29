@@ -6,7 +6,7 @@
 use crate::compaction;
 use crate::flow;
 use crate::icons::Icon;
-use crate::markdown::{InlineSpan, preview_job};
+use crate::markdown::{CachedMarkdown, InlineSpan, preview_job};
 use crate::motion::{self, Pill};
 use crate::protocol::{AgentStatus, AgentUsage, WorkspaceDescriptor};
 use crate::session::{kept_scroll, recall, remember};
@@ -1593,16 +1593,16 @@ struct TabSnippet {
     tone: SnippetTone,
 }
 
-fn clean_snippet(raw: &str, max_chars: usize) -> String {
+pub fn clean_snippet(raw: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(max_chars + 4));
     let mut prev_space = true;
     let mut count = 0usize;
-    for ch in raw.chars() {
-        let ch = match ch {
-            '\n' | '\r' | '\t' => ' ',
-            '`' | '#' => continue,
-            other => other,
-        };
+    // The marks of headings go, but not the one of "#42".
+    let lines = raw.split_inclusive('\n').map(|line| {
+        let text = line.trim_start_matches('#');
+        if text.starts_with(' ') { text } else { line }
+    });
+    for ch in lines.flat_map(str::chars).filter(|ch| *ch != '`') {
         if ch.is_whitespace() {
             if !prev_space {
                 out.push(' ');
@@ -1622,6 +1622,17 @@ fn clean_snippet(raw: &str, max_chars: usize) -> String {
         }
     }
     out.trim().to_owned()
+}
+
+/// The start of an agent's message on one line, with its inline styles.
+pub fn message_snippet(md: &CachedMarkdown, max_chars: usize) -> Vec<InlineSpan> {
+    let spans = md.preview_spans(max_chars);
+    if !spans.is_empty() {
+        return spans;
+    }
+    // Only code, a table or an image.
+    let text = clean_snippet(&md.source, max_chars);
+    if text.is_empty() { Vec::new() } else { vec![InlineSpan::Text(text)] }
 }
 
 fn latest_tab_snippet(state: &AppState, id: &str) -> Option<TabSnippet> {
@@ -1671,11 +1682,7 @@ fn latest_tab_snippet(state: &AppState, id: &str) -> Option<TabSnippet> {
                 });
             }
             TimelineRowKind::Assistant { md, .. } => {
-                let mut body = md.preview_spans(170);
-                if body.is_empty() {
-                    // Only code, a table or an image.
-                    body = plain(clean_snippet(&md.source, 170));
-                }
+                let body = message_snippet(md, 170);
                 if !body.is_empty() {
                     return Some(TabSnippet {
                         prefix: None,
@@ -3386,5 +3393,6 @@ mod tests {
             "Summary Fixed tab_drag handling in tabs.rs."
         );
         assert_eq!(clean_snippet("abcdefghij", 5), "abcde…");
+        assert_eq!(clean_snippet("Fix #42\n#43 too", 120), "Fix #42 #43 too");
     }
 }

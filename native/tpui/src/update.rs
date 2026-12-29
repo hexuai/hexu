@@ -219,16 +219,20 @@ fn watch(exe: &Path, running: Stamp, ready: &Sender<()>, ctx: &egui::Context) {
 /// Runs `exe --version`. Without a display, a build that does not know the option cannot open a
 /// window.
 pub fn probe(exe: &Path) -> io::Result<()> {
-    let mut child = Command::new(exe)
-        .arg("--version")
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("WAYLAND_SOCKET")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut command = Command::new(exe);
+    command.arg("--version").env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("WAYLAND_SOCKET");
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let deadline = Instant::now() + PROBE_TIMEOUT;
+    let mut child = loop {
+        match command.spawn() {
+            // A process that another thread is starting has every open file until it runs its program,
+            // so also the one that was just written.
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            child => break child?,
+        }
+    };
     loop {
         if let Some(status) = child.try_wait()? {
             return if status.success() {
@@ -282,5 +286,23 @@ mod tests {
         assert!(probe(Path::new("/bin/true")).is_ok());
         assert!(probe(Path::new("/bin/false")).is_err());
         assert!(probe(Path::new("/nonexistent/tpui")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_build_that_is_still_open_elsewhere_is_waited_for() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = std::env::temp_dir().join(format!("tpui-busy-{}", std::process::id()));
+        std::fs::write(&path, "#!/bin/sh\n").expect("the program");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("its mode");
+        let open = std::fs::File::options().append(true).open(&path).expect("the program");
+        let closes = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(open);
+        });
+        let started = probe(&path);
+        closes.join().expect("a thread");
+        std::fs::remove_file(&path).expect("the program");
+        started.expect("a start");
     }
 }

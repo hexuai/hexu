@@ -11,7 +11,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, cached_no_wrap_galley, empty_state,
     icon_line, key_hints, lines_tooltip, muted, notice, page, page_header, paint_brand_icon,
     paint_cached_text, paint_checkbox, paint_hairline, paint_hover, paint_icon, paint_spinner,
-    paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, truncated_galley,
+    paint_path, paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, truncated_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Modifiers, Pos2, Rect, Role, Sense, Stroke, StrokeKind,
@@ -510,9 +510,11 @@ fn show_row(
     } else {
         // A long path leaves room for the message.
         let room = if session.preview.is_empty() { right - left } else { (right - left) * 0.5 };
-        let folder = write(Pos2::new(left, lower), room, &session.folder, small.clone(), p.foreground_muted);
-        let from = left + folder + 10.0;
+        let (width, is_folder_cut) =
+            paint_path(ui.painter(), left, lower, room, &session.folder, small.clone(), p.foreground_muted);
+        let from = left + width + 10.0;
         write(Pos2::new(from, lower), right - from, &session.preview, small, p.foreground_extra_muted);
+        is_cut |= is_folder_cut;
     }
     response.widget_info(|| {
         let provider = provider_name_cow(&state.providers, &session.provider);

@@ -21,7 +21,7 @@ use crate::ui::processes::{end_button, paint_cpu_use, paint_name};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, elided_galley,
     empty_state, growing_field, hairline, hover_fill, muted, notice, page, page_column, page_header,
-    paint_cached_text, paint_hover, paint_icon, paint_meter, paint_status_indicator, paint_truncated_text,
+    paint_cached_text, paint_hover, paint_icon, paint_meter, paint_path, paint_status_indicator, paint_truncated_text,
     pointer_in, row_galley_top, search_field, text_field, text_tooltip, toggle_switch, tooltip,
     wrapped_galley,
 };
@@ -1703,7 +1703,7 @@ fn cleanup_card_head(
     paint_truncated_text(ui.painter(), left, cy - line, width, title, font, p.foreground);
     let folder = home_relative(cwd.unwrap_or_default().as_ref());
     let font = ui_font(Weight::Regular, 12.0);
-    paint_truncated_text(ui.painter(), left, cy + line, width, &folder, font, p.foreground_muted);
+    paint_path(ui.painter(), left, cy + line, width, &folder, font, p.foreground_muted);
     (open, ended)
 }
 

@@ -3015,6 +3015,26 @@ pub fn paint_truncated_text(
     size.x
 }
 
+/// Like [`paint_truncated_text`], but cut in the middle: the end of a path says the most. Returns
+/// the width it took and whether it was cut.
+pub fn paint_path(
+    painter: &egui::Painter,
+    left_x: f32,
+    center_y: f32,
+    max_width: f32,
+    path: &str,
+    font_id: FontId,
+    color: Color32,
+) -> (f32, bool) {
+    if max_width <= 8.0 || path.is_empty() {
+        return (0.0, !path.is_empty());
+    }
+    let galley = middle_elided_galley(painter, path, font_id.clone(), color, max_width);
+    let (size, is_cut) = (galley.size(), galley.text() != path);
+    painter.galley(Pos2::new(left_x, row_text_top(painter, center_y, &font_id, size.y)), galley, color);
+    (size.x, is_cut)
+}
+
 /// Longest one-line summary kept for a tool call.
 pub const SUMMARY_LENGTH: usize = 240;
 

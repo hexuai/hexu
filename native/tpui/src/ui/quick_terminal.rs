@@ -13,7 +13,7 @@ const SLIDE_TIME: f64 = 0.2;
 const HEIGHT: f32 = 0.55;
 /// How much it hides of the page behind it.
 #[cfg(tpui_ghostty)]
-const OPACITY: f32 = 0.9;
+const OPACITY: f32 = 0.96;
 const ID_PREFIX: &str = "tpui-quick-";
 /// The name that the daemon gets for one.
 pub const NAME: &str = "Quick Terminal";
@@ -189,6 +189,7 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         || state.yolo_confirm_open
         || state.loss_question.is_some()
         || crate::ui::bug_reports::is_question_open(state)
+        || crate::ui::browser::is_dialog_open(state)
         || egui::Popup::is_any_open(ctx)
     {
         return;

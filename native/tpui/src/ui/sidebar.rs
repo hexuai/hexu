@@ -1041,7 +1041,7 @@ fn show_focus_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, label: Rect, 
             let filter = state.sidebar_filter.trim();
             if filter.is_empty() {
                 super::widgets::menu_note(
-                    ui, p, "Filter the list to make a set of what it finds, or right-click a row to add it to one.",
+                    ui, p, "Filter the list to make a set of what it finds, or right-click a row.",
                 );
             } else {
                 let label = format!("New set from “{filter}”");

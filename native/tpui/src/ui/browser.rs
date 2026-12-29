@@ -3,13 +3,15 @@
 use super::workspace_tab::{Action, Rail, Tab};
 use crate::browser::{
     BrowserCommand, BrowserKeyKind, BrowserMouseButton, BrowserMouseKind, BrowserTabSummary,
-    normalize_browser_url, open_external_url,
+    PageDialog, normalize_browser_url, open_external_url,
 };
 use crate::icons::Icon;
+use crate::protocol::browser_tools_patch;
+use crate::client::UiCommand;
 use crate::state::{ActiveView, AppState};
 use crate::theme::{Palette, ui_row};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, empty_state, hairline,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, confirm_dialog, empty_state, hairline,
     muted, notice, paint_spinner, text_field,
 };
 use egui::{
@@ -79,6 +81,9 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
             });
     }
 
+    if !active_tab.as_ref().is_some_and(|tab| tab.dialog.is_some()) {
+        state.browser.prompt_draft = None;
+    }
     let Some(tab) = active_tab else {
         state.sync_browser_screencast(false);
         show_empty_browser(ui, state, &p);
@@ -92,6 +97,88 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
     }
     state.sync_browser_screencast(true);
     show_viewport(ui, state, &p, &tab);
+    if let Some(dialog) = &tab.dialog {
+        show_page_dialog(ui, state, &p, &tab, dialog);
+    }
+}
+
+/// Whether the page in view waits for an answer of the user.
+pub fn is_dialog_open(state: &AppState) -> bool {
+    state.active_view == ActiveView::Browser && active_tab(state).is_some_and(|tab| tab.dialog.is_some())
+}
+
+/// Asks the user what the page asks. The page stands still until the answer.
+fn show_page_dialog(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTabSummary, dialog: &PageDialog) {
+    const WIDTH: f32 = 420.0;
+    let is_leaving = dialog.kind == "beforeunload";
+    let (title, message, confirm) = if is_leaving {
+        ("Leave this page?".to_owned(), "Your changes may not be saved.", "Leave")
+    } else {
+        (format!("{} asks", site(&tab.url)), dialog.message.as_str(), "OK")
+    };
+    let mut entered = false;
+    let content = |ui: &mut Ui| {
+        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            ui.add(egui::Label::new(muted(p, message)).wrap());
+        });
+        if dialog.kind != "prompt" {
+            return;
+        }
+        let is_new = state.browser.prompt_draft.as_ref().is_none_or(|(id, _)| *id != tab.browser_id);
+        if is_new {
+            state.browser.prompt_draft = Some((tab.browser_id.clone(), dialog.default_text.clone()));
+        }
+        if let Some((_, draft)) = &mut state.browser.prompt_draft {
+            ui.add_space(8.0);
+            let width = ui.available_width();
+            let field = text_field(ui, p, "page_prompt", draft, "Your answer", width, FieldStyle::default());
+            if is_new {
+                field.request_focus();
+            }
+            entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        }
+    };
+    let confirm = TextButton::new(ButtonKind::Primary, confirm);
+    let answer = confirm_dialog(ui.ctx(), p, "page_dialog", WIDTH, &title, content, confirm);
+    let Some(accept) = answer.or(entered.then_some(true)) else { return };
+    let text = state.browser.prompt_draft.take().map_or(String::new(), |(_, text)| text);
+    if let Some(shown) = state.browser.tabs.iter_mut().find(|shown| shown.browser_id == tab.browser_id) {
+        shown.dialog = None;
+    }
+    if let Some(handle) = &state.browser.handle {
+        handle.send(BrowserCommand::AnswerDialog { browser_id: tab.browser_id.clone(), accept, text });
+    }
+    ui.ctx().request_repaint();
+}
+
+/// The host and port of an address.
+fn site(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    if host.is_empty() { "The page" } else { host }
+}
+
+/// Tells that agents have no browser tools, which is how a daemon starts out, and offers to change it.
+fn show_agent_access(ui: &mut Ui, state: &AppState, p: &Palette) {
+    let Some(config) = &state.daemon_config else { return };
+    let Some(tools) = config.tools else { return };
+    let without_tools = tools.enabled == Some(false);
+    if !without_tools && tools.groups.browser != Some(false) {
+        return;
+    }
+    ui.vertical_centered(|ui| {
+        ui.add_space(24.0);
+        if without_tools {
+            ui.label(muted(p, "Agents cannot use these tabs. Their tools are off in the daemon settings."));
+            return;
+        }
+        ui.label(muted(p, "Agents cannot use these tabs. If you let them, they act with your logins."));
+        ui.add_space(8.0);
+        if TextButton::new(ButtonKind::Secondary, "Let agents use the browser").show(ui, p).clicked() {
+            state.send_cmd(UiCommand::SetDaemonConfig(browser_tools_patch(true, config.browser_tools.is_some())));
+        }
+    });
 }
 
 fn is_blank(tab: &BrowserTabSummary) -> bool {
@@ -107,6 +194,7 @@ fn show_blank_tab(ui: &mut Ui, state: &AppState, p: &Palette, tab: &BrowserTabSu
         let url = "http://localhost:3000".to_owned();
         handle.send(BrowserCommand::Navigate { browser_id: tab.browser_id.clone(), url });
     }
+    show_agent_access(ui, state, p);
 }
 
 pub fn rail(ui: &Ui, state: &AppState, available: f32, others: impl FnOnce() -> f32) -> Rail {
@@ -288,15 +376,13 @@ fn show_navigation_bar(
 
 fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let hint = if let Some(ref label) = state.browser.registered_host_label {
-        format!(
+        &format!(
             "Browse local or web pages inside tpui with persistent logins.\nConnected as Paseo MCP browser host: {label}"
         )
     } else if state.browser.binary_path.is_some() {
-        "Browse local or web pages inside tpui with persistent logins.\nAgents can also open tabs here via browser_* tools."
-            .to_owned()
+        "Browse local or web pages inside tpui with persistent logins."
     } else {
         "Install Chromium or Google Chrome (or set PASEO_BROWSER_BIN) to enable the embedded browser."
-            .to_owned()
     };
 
     let open_web = empty_state(
@@ -304,7 +390,7 @@ fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         p,
         Icon::Globe,
         "No page open",
-        &hint,
+        hint,
         Some(TextButton::new(ButtonKind::Primary, "New tab")),
     );
     let open_local = ui
@@ -320,6 +406,7 @@ fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             clicked
         })
         .inner;
+    show_agent_access(ui, state, p);
     if open_web {
         open_blank_tab(state);
     } else if open_local {
@@ -383,6 +470,10 @@ fn show_viewport(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTa
         )
     };
 
+    // The dialog lies above the page, and what is typed belongs to it.
+    if tab.dialog.is_some() {
+        return;
+    }
     let events = ui.input(|i| i.events.clone());
     let pointer_pos = ui.input(|i| i.pointer.hover_pos());
     let pointer_in = pointer_pos.is_some_and(|pos| rect.contains(pos));
@@ -555,7 +646,121 @@ fn map_egui_key(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::tests::test_ctx_and_state;
+    use crate::client::DaemonClientHandle;
+    use crate::ui::tests::{key_press, run_pass, test_ctx_and_state};
+    use serde_json::json;
+
+    /// Draws the pane for some input and returns the texts in it, with their places.
+    fn show(ctx: &egui::Context, state: &mut AppState, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0)));
+        let input = egui::RawInput { screen_rect, events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| show_browser_tab(ui, state));
+        out.textures_delta.clear();
+        let texts = out.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect())),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    fn click(ctx: &egui::Context, state: &mut AppState, label: &str) {
+        show(ctx, state, Vec::new());
+        let texts = show(ctx, state, Vec::new());
+        let at = texts.iter().find(|(text, _)| text == label).expect(label).1.center();
+        for pressed in [true, false] {
+            let button = Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            show(ctx, state, vec![Event::PointerMoved(at), button]);
+        }
+    }
+
+    #[test]
+    fn a_page_asks_the_user_and_gets_the_typed_answer() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let (handle, mut commands) = crate::browser::BrowserHandle::for_tests();
+        state.browser.handle = Some(handle);
+        let dialog = PageDialog { kind: "prompt".into(), message: "Your name?".into(), default_text: "A".into() };
+        state.browser.tabs = vec![BrowserTabSummary {
+            browser_id: "tab".into(),
+            url: "http://user@localhost:3000/page".into(),
+            dialog: Some(dialog),
+            ..BrowserTabSummary::default()
+        }];
+        // The dialog is measured in its first frame and drawn from the second.
+        show(&ctx, &mut state, Vec::new());
+        let texts = show(&ctx, &mut state, Vec::new());
+        assert!(texts.iter().any(|(text, _)| text == "localhost:3000 asks"), "{texts:?}");
+        assert!(texts.iter().any(|(text, _)| text == "Your name?"), "{texts:?}");
+        show(&ctx, &mut state, vec![Event::Text("da".into())]);
+        click(&ctx, &mut state, "OK");
+        let mut answers = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            match command {
+                BrowserCommand::AnswerDialog { accept, text, .. } => answers.push((accept, text)),
+                BrowserCommand::Mouse { .. } | BrowserCommand::Key { .. } | BrowserCommand::InsertText { .. } => {
+                    panic!("the page got input meant for the dialog")
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(answers.len(), 1);
+        assert!(answers[0].0);
+        assert!(answers[0].1.contains("da"), "{answers:?}");
+        assert_eq!(state.browser.tabs[0].dialog, None);
+    }
+
+    #[test]
+    fn escape_answers_a_page_with_no_and_stays_there() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let (handle, mut commands) = crate::browser::BrowserHandle::for_tests();
+        state.browser.handle = Some(handle);
+        state.active_view = ActiveView::Browser;
+        let dialog = PageDialog { kind: "confirm".into(), message: "Sure?".into(), ..PageDialog::default() };
+        state.browser.tabs = vec![BrowserTabSummary {
+            browser_id: "tab".into(),
+            url: "http://localhost:3000/".into(),
+            dialog: Some(dialog),
+            ..BrowserTabSummary::default()
+        }];
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Browser);
+        let mut answers = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            if let BrowserCommand::AnswerDialog { accept, .. } = command {
+                answers.push(accept);
+            }
+        }
+        assert_eq!(answers, [false]);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Conversation, "without a question it leaves the page");
+    }
+
+    #[test]
+    fn agents_without_browser_tools_get_them_with_one_click() {
+        let (ctx, mut state) = test_ctx_and_state();
+        const LET: &str = "Let agents use the browser";
+        for (groups, offered) in [(json!({ "browser": true }), false), (json!({}), false), (json!({ "browser": false }), true)] {
+            let config = json!({ "tools": { "enabled": true, "groups": groups } });
+            state.daemon_config = Some(serde_json::from_value(config).unwrap());
+            let texts = show(&ctx, &mut state, Vec::new());
+            assert_eq!(texts.iter().any(|(text, _)| text == LET), offered, "{groups}");
+        }
+        let (cmd_tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        state.client = Some(DaemonClientHandle { cmd_tx, event_rx: crossbeam_channel::never() });
+        click(&ctx, &mut state, LET);
+        let mut patches = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            if let UiCommand::SetDaemonConfig(patch) = command {
+                patches.push(patch);
+            }
+        }
+        assert_eq!(patches, [json!({ "tools": { "groups": { "browser": true } } })]);
+    }
 
     #[test]
     fn a_failed_navigation_shows_only_in_its_own_tab() {
