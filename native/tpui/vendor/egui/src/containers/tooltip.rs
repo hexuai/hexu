@@ -260,6 +260,8 @@ impl Tooltip<'_> {
         if response.ctx.memory(|mem| mem.everything_is_visible()) {
             return true;
         }
+        // Also where something else keeps it from being shown for now.
+        crate::PointerReads::widget(response.id);
 
         if response.ctx.is_inspecting_widgets() && response.is_tooltip_open() {
             // Keep the tooltip open so the user can move the pointer over it to inspect it.

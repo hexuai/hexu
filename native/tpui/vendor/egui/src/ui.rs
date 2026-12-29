@@ -1096,20 +1096,21 @@ impl Ui {
         )
     }
 
-    /// [`Self::interact`] for each of `widgets`, for callers that need no [`Response`].
+    /// [`Self::interact`] for each of `widgets`, for callers that need no [`Response`]. The last value tells
+    /// whether the widget is enabled.
     /// `widgets` must not use the context, which is locked while they are read.
-    pub fn interact_many(&self, widgets: impl IntoIterator<Item = (Rect, Id, Sense)>) {
+    pub fn interact_many(&self, widgets: impl IntoIterator<Item = (Rect, Id, Sense, bool)>) {
         let clip_rect = self.clip_rect();
         let (parent_id, layer_id) = (self.unique_id, self.layer_id());
-        let (enabled, visible) = (self.enabled, self.is_visible());
-        let widgets = widgets.into_iter().map(|(rect, id, sense)| WidgetRect {
+        let (all_enabled, visible) = (self.enabled, self.is_visible());
+        let widgets = widgets.into_iter().map(|(rect, id, sense, enabled)| WidgetRect {
             id,
             parent_id,
             layer_id,
             rect,
             interact_rect: clip_rect.intersect(rect),
             sense,
-            enabled,
+            enabled: enabled && all_enabled,
             visible,
         });
         self.ctx().create_widgets(layer_id, widgets);

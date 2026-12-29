@@ -21,6 +21,7 @@ struct Window {
     delay: Duration,
     /// The colors of the filled rectangles under the texts of the last frame.
     fills: Vec<Color32>,
+    cursor: CursorIcon,
 }
 
 impl Window {
@@ -31,7 +32,8 @@ impl Window {
         state.selected_agent_id = Some("agent".into());
         let (panes, changes) = Default::default();
         let (texts, images, rects, shapes, fills) = Default::default();
-        Self { ctx, state, panes, changes, time: 0.0, texts, images, rects, shapes, delay: Duration::ZERO, fills }
+        let (delay, cursor) = (Duration::ZERO, CursorIcon::Default);
+        Self { ctx, state, panes, changes, time: 0.0, texts, images, rects, shapes, delay, fills, cursor }
     }
 
     fn frame(&mut self, events: Vec<Event>, mut body: impl FnMut(&mut Ui)) {
@@ -56,6 +58,7 @@ impl Window {
             _ => None,
         };
         self.texts = out.shapes.iter().filter_map(text).collect();
+        self.cursor = out.platform_output.cursor_icon;
         let fill = |s: &ClippedShape| if let Shape::Rect(rect) = &s.shape { Some(rect.fill) } else { None };
         let texts = out.shapes.iter().rposition(|s| matches!(s.shape, Shape::Text(_))).unwrap_or(0);
         self.fills = out.shapes[..texts].iter().filter_map(fill).collect();
@@ -515,6 +518,129 @@ fn a_panel_is_kept_under_a_resting_pointer() {
     assert_eq!(painted.get(), 0);
 }
 
+#[test]
+fn a_text_under_the_pointer_changes_the_cursor_without_being_painted() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            (0..5).for_each(|i| drop(ui.add(egui::Label::new(format!("Text {i}")).selectable(true))));
+            0.0
+        });
+    };
+    window.settle(body);
+    painted.set(0);
+    let mut cursors = Vec::new();
+    for at in [pos2(10.0, 8.0), pos2(10.0, 30.0), pos2(300.0, 200.0), pos2(10.0, 8.0)] {
+        window.frame(vec![Event::PointerMoved(at)], body);
+        window.settle(body);
+        cursors.push(window.cursor);
+    }
+    assert_eq!(cursors, [CursorIcon::Text, CursorIcon::Text, CursorIcon::Default, CursorIcon::Text]);
+    assert_eq!(painted.get(), 0);
+}
+
+#[test]
+fn a_widget_over_a_row_does_not_have_it_painted() {
+    let mut window = Window::new();
+    let (row_painted, lit) = (Cell::new(0), Cell::new(false));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            row(ui, row_part("row"), |ui| {
+                row_painted.set(row_painted.get() + 1);
+                let (_, own) = ui.allocate_exact_size(vec2(60.0, 40.0), Sense::click());
+                lit.set(own.hovered());
+                0.0
+            });
+            let over = Rect::from_min_size(pos2(120.0, 0.0), vec2(80.0, 40.0));
+            let _ = ui.interact(over, ui.id().with("over"), Sense::click()).hovered();
+            0.0
+        });
+    };
+    let mut moves = |x| {
+        row_painted.set(0);
+        window.frame(vec![Event::PointerMoved(pos2(x, 20.0))], body);
+        window.settle(body);
+        (row_painted.get(), lit.get())
+    };
+    moves(90.0);
+    // Over the other widget, which is inside of the row's rectangle, and back.
+    assert_eq!([moves(150.0), moves(90.0)], [(0, false); 2]);
+    assert_eq!([moves(20.0), moves(90.0)], [(1, true), (1, false)]);
+}
+
+/// Whatever asks for the pointer looks the same as in a window that keeps nothing.
+#[test]
+fn what_is_kept_follows_the_pointer() {
+    let widgets = |ui: &mut Ui, i: usize| {
+        let row = ui.interact(ui.max_rect().with_max_y(ui.max_rect().top() + 50.0), ui.id().with("row"), Sense::hover());
+        if row.hovered() {
+            ui.set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter().rect_filled(row.rect, 0, Color32::RED);
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new("Text").selectable(true));
+            let _ = ui.button("Button").on_hover_cursor(CursorIcon::Help);
+            let (plain, _) = ui.allocate_exact_size(vec2(40.0, 20.0), Sense::hover());
+            if ui.rect_contains_pointer(plain) {
+                ui.painter().rect_filled(plain, 0, Color32::GREEN);
+            }
+            let (off, both) = (ui.add_enabled(false, egui::Button::new("Off")), ui.label("A") | ui.label("B"));
+            ui.painter().rect_filled(off.rect, 0, if off.contains_pointer() { Color32::BLUE } else { Color32::BLACK });
+            ui.painter().rect_filled(both.rect, 0, if both.hovered() { Color32::GOLD } else { Color32::BLACK });
+            write(ui, pos2(300.0, row.rect.top()), i);
+        });
+    };
+    let run = |kept: bool| {
+        let mut window = Window::new();
+        let painted = Cell::new(0);
+        let body = |ui: &mut Ui| {
+            let rows = |ui: &mut Ui| {
+                for i in 0..5 {
+                    let place = Rect::from_min_size(pos2(0.0, 50.0 * i as f32), vec2(400.0, 50.0));
+                    let mut child = ui.new_child(UiBuilder::new().id_salt(i).max_rect(place));
+                    let mut paint = || {
+                        painted.set(painted.get() + 1);
+                        widgets(&mut child, i);
+                    };
+                    if kept {
+                        slot(ui, Part { place, ..row_part(&format!("row {i}")) }, paint);
+                    } else {
+                        paint();
+                    }
+                }
+            };
+            if kept {
+                show(ui, Pane::Conversation, VIEW, |ui| {
+                    rows(ui);
+                    0.0
+                });
+            } else {
+                rows(ui);
+            }
+        };
+        window.settle(body);
+        painted.set(0);
+        let mut seen = Vec::new();
+        for step in 0..400 {
+            // Goes over all of it, without a period that is as long as a widget.
+            let at = pos2((step * 37 % 211) as f32 * 1.9, (step * 53 % 263) as f32);
+            window.frame(vec![Event::PointerMoved(at)], body);
+            window.settle(body);
+            seen.push((at, window.cursor, window.fills.clone(), window.texts.clone()));
+        }
+        (seen, painted.get())
+    };
+    let ((kept, painted), (plain, _)) = (run(true), run(false));
+    for (kept, plain) in kept.iter().zip(&plain) {
+        assert_eq!(kept, plain);
+    }
+    let cursors = [CursorIcon::Default, CursorIcon::Text, CursorIcon::PointingHand, CursorIcon::Help];
+    assert!(cursors.iter().all(|cursor| plain.iter().any(|(_, seen, ..)| seen == cursor)), "not all of it was reached");
+    assert!(painted < 2000, "painted {painted} rows");
+}
+
 /// The surface around a button must not lie on top of it once the panel is kept.
 #[test]
 fn a_panel_is_kept_while_the_pointer_moves_over_a_button() {
@@ -772,12 +898,12 @@ fn widgets_registered_together_are_known_as_if_one_by_one() {
                 // The last has the id of the third one, far from it.
                 let widgets = ids.into_iter().zip(senses).enumerate().map(|(n, (id, sense))| {
                     let rect = Rect::from_min_size(pos2(10.0, 20.0 + 60.0 * n as f32), vec2(40.0, 20.0));
-                    (rect, id, sense)
+                    (rect, id, sense, true)
                 });
                 if together {
                     ui.interact_many(widgets);
                 } else {
-                    widgets.for_each(|(rect, id, sense)| drop(ui.interact(rect, id, sense)));
+                    widgets.for_each(|(rect, id, sense, _)| drop(ui.interact(rect, id, sense)));
                 }
                 clicked = ui.ctx().read_response(ids[0]).is_some_and(|r| r.clicked());
             });

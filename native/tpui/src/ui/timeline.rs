@@ -112,7 +112,8 @@ impl AssistantQuote {
     fn observe_row(ui: &Ui, row: egui::Id, body: Rect) {
         let ctx = ui.ctx();
         let id = Self::id(ctx);
-        let under_pointer = ui.rect_contains_pointer(body);
+        // Only counts in a frame with a click, which paints everything.
+        let under_pointer = crate::pane::aside(|| ui.rect_contains_pointer(body));
         let active = ui.data_mut(|data| {
             let selection = data.get_temp_mut_or_default::<Self>(id);
             if under_pointer {

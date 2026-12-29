@@ -159,7 +159,7 @@ impl TextCursorState {
             self.set_char_range(Some(ccursor_range));
             true
         } else if response.sense.senses_drag() {
-            if response.hovered() && ui.input(|i| i.pointer.any_pressed()) {
+            if response.is_hovered() && ui.input(|i| i.pointer.any_pressed()) {
                 // The start of a drag (or a click).
                 // Clicks are counted on release, but for double-click-and-drag
                 // we need to select the word (or line) already on the second (or third) press:
