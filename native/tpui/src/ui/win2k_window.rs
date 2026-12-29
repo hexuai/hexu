@@ -243,7 +243,19 @@ fn caption_button(ui: &Ui, rect: Rect, id: egui::Id, glyph: Glyph, name: &str) -
     let held = resp.is_pointer_button_down_on() && resp.hovered();
     let edge = if held { Edge::Pressed } else { Edge::Raised };
     win2k::paint_bevel(ui.painter(), rect, win2k::FACE, edge);
-    let shift = if held { win2k::line(ui.pixels_per_point()) } else { 0.0 };
+    let pixel = win2k::line(ui.pixels_per_point());
+    let shift = if held { pixel } else { 0.0 };
+    if resp.hovered() && !held {
+        ui.painter().rect_stroke(
+            rect.shrink(pixel),
+            0.0,
+            egui::Stroke::new(pixel, win2k::HILIGHT),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if resp.has_focus() {
+        win2k::paint_focus(ui.painter(), rect.shrink(2.0 * pixel), win2k::PEN_FOCUS);
+    }
     let at = rect.center() + Vec2::splat(shift);
     win2k::paint_glyph(ui.painter(), glyph, at, Color32::BLACK);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
