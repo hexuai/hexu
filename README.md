@@ -1,5 +1,5 @@
 <p align="center"><img src="docs/images/logo.png" alt="" width="36" height="36"></p>
-<h1 align="center">TurboPaseo</h1>
+<h1 align="center">TurboPaseo (UI)</h1>
 
 <p align="center"><strong>TPUI, a full, fresh native Rust rewrite of the Paseo UI</strong><br>built from scratch without Electron or a WebView, plus an experimental daemon that runs without Node.js</p>
 
