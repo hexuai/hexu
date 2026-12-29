@@ -14,10 +14,10 @@ use crate::state::{
     AgentEntry, AppState, TimelineRow, TimelineRowKind, error_text,
     home_relative, model_name, plural, provider_name, relative_time,
 };
-use crate::theme::{Palette, ui_font, ui_row};
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::explorer::show_source;
 use crate::ui::processes::paint_cpu_use;
-use crate::ui::question::asked;
+use crate::ui::question::{asked, short_title, subject};
 use crate::ui::timeline::{
     DetailStyle, has_known_detail, linked_subagent_description, linked_subagents, paint_call_icon,
     paint_diff_stats, relative_path, shorten_path, show_diff, show_known_detail, show_linked_subagents,
@@ -1702,6 +1702,23 @@ fn task_place(state: &AppState, entry: &AgentEntry) -> String {
     }
 }
 
+/// The space around the command on a task card.
+const COMMAND_PAD: f32 = 6.0;
+
+/// Text wrapped at `width` and cut after `lines` lines.
+fn lines_galley(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+    lines: usize,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+    job.wrap.max_rows = lines;
+    elided_galley(ui.painter(), job)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn task_card(
     ui: &mut Ui,
@@ -1746,23 +1763,38 @@ fn task_card(
     let title_row = title.rows.first().map_or(16.0, |row| row.size.y);
     let request = snap.pending_permissions.as_deref().and_then(<[_]>::first);
     let request = request.filter(|_| lane == KanbanLane::Waiting);
+    // The command that Allow and Deny decide about.
+    let command = request.filter(|request| !matches!(request.kind.as_str(), "question" | "plan"));
+    let command = command.and_then(subject);
     let note = match (request, &snap.last_error) {
         (Some(request), _) => {
-            Some((single_line_summary(&asked(request), 120), p.status_warning))
+            let asks = if command.is_some() { short_title(request) } else { asked(request) };
+            Some((single_line_summary(&asks, 120), p.status_warning))
         }
         (None, Some(error)) if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited) && !error.is_empty() => {
             Some((single_line_summary(error, 120), p.status_danger))
         }
         _ => None,
     };
+    let note = note.map(|(text, color)| {
+        lines_galley(ui, &text, ui_font(Weight::Regular, 12.0), color, text_w, 1)
+    });
+    let command = command.map(|command| {
+        // A very long command is cut before it is laid out.
+        let text: String = command.chars().take(400).collect();
+        lines_galley(ui, &text, ui_mono(11.5), p.foreground, text_w - 2.0 * COMMAND_PAD, 3)
+    });
 
     let context_fill = snap.last_usage.as_ref().and_then(context_window_ratio);
 
     let line = ui_row(18.0);
     let foot = ui_row(24.0);
     let mut height = 10.0 + title.size().y + 2.0 + line + foot + 6.0;
-    if note.is_some() {
-        height += line;
+    if let Some(note) = &note {
+        height += note.size().y.max(line);
+    }
+    if let Some(command) = &command {
+        height += 4.0 + command.size().y + 2.0 * COMMAND_PAD;
     }
     if request.is_some() {
         height += 6.0 + ui_row(CONTROL_HEIGHT) + 4.0;
@@ -1813,10 +1845,20 @@ fn task_card(
     let cy = y + line * 0.5;
     paint_truncated_text(ui.painter(), left, cy, text_w, &place, small.clone(), p.foreground_muted);
     y += line;
-    if let Some((note, color)) = &note {
-        let cy = y + line * 0.5;
-        paint_truncated_text(ui.painter(), left, cy, text_w, note, small.clone(), *color);
-        y += line;
+    if let Some(note) = note {
+        let height = note.size().y.max(line);
+        let at = Pos2::new(left, y + (line - note.rows.first().map_or(line, |row| row.size.y)) * 0.5);
+        ui.painter().galley(at, note, p.foreground);
+        y += height;
+    }
+    if let Some(command) = command {
+        y += 4.0;
+        let size = Vec2::new(text_w, command.size().y + 2.0 * COMMAND_PAD);
+        let well = Rect::from_min_size(Pos2::new(left, y), size);
+        let edge = Stroke::new(1.0, p.border);
+        ui.painter().rect(well, CornerRadius::same(6), p.surface1, edge, StrokeKind::Inside);
+        ui.painter().galley(well.min + Vec2::splat(COMMAND_PAD), command, p.foreground);
+        y += size.y;
     }
     if let Some(request) = request {
         y += 6.0;
@@ -2502,6 +2544,38 @@ mod tests {
         assert_eq!(context_bar_color(0.4, &p), p.accent_bright.gamma_multiply(0.85));
         assert_eq!(context_bar_color(0.75, &p), p.status_warning);
         assert_eq!(context_bar_color(0.95, &p), p.status_danger);
+    }
+
+    #[test]
+    fn cards_show_the_command_they_ask_about() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let entry = state.agents.get_mut("agent-0").expect("agent");
+        entry.snapshot.status = "idle".into();
+        entry.snapshot.pending_permissions = Some(vec![serde_json::from_value(serde_json::json!({
+            "id": "p", "name": "Bash", "kind": "tool", "title": "Run database migration",
+            "detail": { "type": "shell", "command": "psql -f migrations/042.sql" },
+        }))
+        .expect("request")]);
+        state.rebuild_sorted_agents();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))),
+            ..Default::default()
+        };
+        let mut galleys = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input.clone(), |ui| show_kanban_tasks_board(ui, &mut state));
+            out.textures_delta.clear();
+            galleys = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        let find = |text: &str| galleys.iter().find(|galley| galley.text() == text);
+        assert!(find("psql -f migrations/042.sql").is_some(), "no command");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use crate::icons::Icon;
 use crate::markdown::{CachedMarkdown, MdStyle, first_text, line_height};
-use crate::protocol::{AgentPermissionRequest, PermissionAnswer, Question};
+use crate::protocol::{ToolCallDetail, AgentPermissionRequest, PermissionAnswer, Question};
 use crate::state::tool_label;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
@@ -136,6 +136,21 @@ pub fn asked(request: &AgentPermissionRequest) -> String {
 pub fn title(request: &AgentPermissionRequest) -> String {
     let own = request.title.clone().filter(|title| !title.is_empty() && *title != request.name);
     own.unwrap_or_else(|| tool_label(&request.name, request.detail.as_ref()))
+}
+
+/// The title of `request` without the command or path at its end, which the card shows below it.
+pub fn short_title(request: &AgentPermissionRequest) -> String {
+    let title = title(request);
+    let below = request.detail.as_ref().and_then(ToolCallDetail::primary_summary);
+    let short = below.and_then(|below| title.strip_suffix(below)?.strip_suffix(": "));
+    short.unwrap_or(&title).to_owned()
+}
+
+/// The command, file or address that a request is about.
+pub fn subject(request: &AgentPermissionRequest) -> Option<&str> {
+    let detail = request.detail.as_ref().and_then(ToolCallDetail::primary_summary);
+    let input = || request.input.as_ref()?.get("command")?.as_str();
+    detail.or_else(input).map(str::trim).filter(|subject| !subject.is_empty())
 }
 
 /// Shows the form when `request` holds questions this version can read. The outer `None` means it

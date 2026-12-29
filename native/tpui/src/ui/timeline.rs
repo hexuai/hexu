@@ -22,7 +22,7 @@ use crate::ui::better_paseo::{
 use crate::ui::composer::SIDE_MARGIN;
 use crate::ui::execution_timeline;
 use crate::ui::find;
-use crate::ui::question::{show_question, title};
+use crate::ui::question::{short_title, show_question, title};
 use crate::ui::settings;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{
@@ -4040,14 +4040,6 @@ fn action_kind(actions: &[PermissionAction], index: usize) -> ButtonKind {
     } else {
         ButtonKind::Secondary
     }
-}
-
-/// The title of `request` without the command or path at its end, which the card shows below it.
-fn short_title(request: &AgentPermissionRequest) -> String {
-    let title = title(request);
-    let below = request.detail.as_ref().and_then(ToolCallDetail::primary_summary);
-    let short = below.and_then(|below| title.strip_suffix(below)?.strip_suffix(": "));
-    short.unwrap_or(&title).to_owned()
 }
 
 /// How many of `rows` to show. The calls at the end that wait for one of `requests` are in its card.
