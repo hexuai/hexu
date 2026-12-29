@@ -496,21 +496,12 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
 
 /// Radio button (single-select) or checkbox (multi-select).
 fn paint_mark(ui: &Ui, p: &Palette, center: Pos2, picked: bool, multi: bool) {
-    if p.win2k {
-        if multi {
-            let rect = Rect::from_center_size(center, Vec2::splat(13.0));
-            let rect = Rect::from_min_size(rect.min.round(), rect.size());
-            win2k::paint_bevel(ui.painter(), rect, win2k::WINDOW, win2k::Edge::Sunken);
-            if picked {
-                win2k::paint_glyph(ui.painter(), win2k::Glyph::Tick, rect.center(), Color32::BLACK);
-            }
-        } else {
-            win2k::paint_radio(ui.painter(), center, picked);
-        }
-        return;
-    }
     if multi {
         paint_checkbox(ui, p, center, picked);
+        return;
+    }
+    if p.win2k {
+        win2k::paint_radio(ui.painter(), center, picked);
         return;
     }
     let edge = if picked { p.accent_bright } else { p.foreground_extra_muted };

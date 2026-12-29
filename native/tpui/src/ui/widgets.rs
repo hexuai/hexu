@@ -1275,6 +1275,10 @@ impl Tone {
 
 /// The box of a checkbox, 14 px wide.
 pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
+    if p.win2k {
+        paint_classic_box(ui, center, win2k::WINDOW, checked);
+        return;
+    }
     let rect = Rect::from_center_size(center, Vec2::splat(14.0));
     let (fill, edge) =
         if checked { (p.accent, p.accent) } else { (Color32::TRANSPARENT, p.foreground_extra_muted) };
@@ -3149,17 +3153,25 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
 
 /// A check box at the right end of `rect`.
 fn paint_check_box(ui: &Ui, rect: Rect, resp: &Response, on: bool) {
-    const SIZE: f32 = 13.0;
-    let center = Pos2::new(rect.right() - SIZE * 0.5 - 1.0, rect.center().y);
-    let square = snapped_square(ui, center, SIZE);
+    let center = Pos2::new(rect.right() - CLASSIC_BOX * 0.5 - 1.0, rect.center().y);
     let fill = if resp.is_pointer_button_down_on() { win2k::FACE } else { win2k::WINDOW };
+    let square = paint_classic_box(ui, center, fill, on);
+    if resp.has_focus() {
+        win2k::paint_focus(ui.painter(), square.expand(2.0), Color32::BLACK);
+    }
+}
+
+/// The width of a checkbox in the Windows 2000 theme.
+const CLASSIC_BOX: f32 = 13.0;
+
+/// Paints that checkbox. Returns its place, which is on whole pixels.
+fn paint_classic_box(ui: &Ui, center: Pos2, fill: Color32, on: bool) -> Rect {
+    let square = snapped_square(ui, center, CLASSIC_BOX);
     win2k::paint_bevel(ui.painter(), square, fill, Edge::Sunken);
     if on {
         win2k::paint_glyph(ui.painter(), Glyph::Tick, square.center(), Color32::BLACK);
     }
-    if resp.has_focus() {
-        win2k::paint_focus(ui.painter(), square.expand(2.0), Color32::BLACK);
-    }
+    square
 }
 
 /// A bordered surface that spans the available width.
