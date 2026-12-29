@@ -208,13 +208,6 @@ async function unpack(tag: string, put: (folder: string) => Promise<void>): Prom
   const stage = join(OPT, ".stage");
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(stage, { recursive: true });
-  // tar(1), for the transcribe.cpp archive: the runtime has no tar or gzip reader. On Windows prefer System32 bsdtar over MSYS GNU tar.
-  const winTar = IS_WIN ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "";
-  const tarBin = IS_WIN && existsSync(winTar) ? winTar : "tar";
-  const extract = (file: string, into: string, ...flags: string[]) => {
-    const tar = spawnSync(tarBin, ["-xzf", file, "-C", into, ...flags], { stdio: ["ignore", "ignore", "inherit"] });
-    if (tar.status !== 0) fail("io", `tar failed on ${file}`);
-  };
   await put(stage);
   const file = join(stage, PASEO_FILE);
   const files = join(stage, "files");
@@ -226,7 +219,7 @@ async function unpack(tag: string, put: (folder: string) => Promise<void>): Prom
   if (UI_FILE !== undefined && existsSync(join(stage, UI_FILE))) unpackUi(join(stage, UI_FILE), files);
   const { version } = JSON.parse(readFileSync(join(files, "package.json"), "utf8")) as { version: string };
   if (!/^[\w.-]+$/.test(version)) fail("parse", `${PASEO_FILE} has no usable version`);
-  await fetchTranscribe(files, extract);
+  await fetchTranscribe(files);
   // Running daemons can still load files from their original release directory.
   const name = `paseo-${version}-porffor-${HOST}`;
   let release = name;
@@ -238,16 +231,37 @@ async function unpack(tag: string, put: (folder: string) => Promise<void>): Prom
   activateRelease(release);
 }
 
+function extract(file: string, into: string, ...flags: string[]): void {
+  // tar(1): the runtime has no tar or gzip reader. On Windows prefer System32 bsdtar over MSYS GNU tar.
+  const winTar = IS_WIN ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "";
+  const tarBin = IS_WIN && existsSync(winTar) ? winTar : "tar";
+  const tar = spawnSync(tarBin, ["-xzf", file, "-C", into, ...flags], { stdio: ["ignore", "ignore", "inherit"] });
+  if (tar.status !== 0) fail("io", `tar failed on ${file}`);
+}
+
 /** The precompiled transcribe.cpp library that the release names for this platform. */
-async function fetchTranscribe(release: string, extract: (file: string, into: string, ...flags: string[]) => void): Promise<void> {
+async function fetchTranscribe(release: string): Promise<void> {
   const manifest = join(release, "transcribe.json");
-  if (!existsSync(manifest)) return;
-  const { version, url, sha256: expected } = JSON.parse(readFileSync(manifest, "utf8"));
+  const folder = join(release, "transcribe");
+  if (!existsSync(manifest) || existsSync(folder)) return;
   const archive = join(release, "transcribe.tar.gz");
-  writeFileSync(archive, await fetchChecked(url, `transcribe.cpp ${version}`, expected));
-  mkdirSync(join(release, "transcribe"));
-  extract(archive, join(release, "transcribe"), "--strip-components=1");
-  rmSync(archive);
+  // Filled under another name, as a folder that is there counts as complete.
+  const partial = `${folder}.partial`;
+  try {
+    const { version, url, sha256: expected } = JSON.parse(readFileSync(manifest, "utf8"));
+    writeFileSync(archive, await fetchChecked(url, `transcribe.cpp ${version}`, expected));
+    rmSync(partial, { recursive: true, force: true });
+    mkdirSync(partial);
+    extract(archive, partial, "--strip-components=1");
+    flushTree(partial);
+    renameSync(partial, folder);
+  } catch (error) {
+    // Only the GGUF speech models need it, so the rest of the release is installed without it.
+    warn(`${(error as Error).message}. GGUF speech models will not work until "tp install" fetches transcribe.cpp`);
+    rmSync(partial, { recursive: true, force: true });
+  } finally {
+    rmSync(archive, { force: true });
+  }
 }
 
 /** Puts tpui, its menu entry, icon and licenses among the files. Paseo works without them. */
@@ -320,6 +334,7 @@ function isRunning(pid: number): boolean {
 async function install(tag: string): Promise<boolean> {
   checkPaseoLink();
   if (installedTag() === tag && installedPaseo() !== undefined && readLink(PASEO_LINK) !== undefined) {
+    await fetchTranscribe(join(OPT, currentRelease()!));
     // A tp from before tpui unpacked it without linking it.
     return !IS_WIN && linkUi();
   }

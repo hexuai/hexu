@@ -128,7 +128,7 @@ def check_install(tp: str) -> None:
 
 
 def check_transcribe(folder: Path, run) -> None:
-    """A release's transcribe.json makes tp fetch that library, and only with its checksum."""
+    """A release's transcribe.json makes tp fetch that library, only with its checksum, and do without it."""
     library = folder / "upstream" / "libtranscribe.so"
     library.parent.mkdir(parents=True)
     library.write_text("library", encoding="utf-8")
@@ -151,11 +151,14 @@ def check_transcribe(folder: Path, run) -> None:
             Path(f"{program}.sha256").write_text(line, encoding="utf-8")
             return str(program)
 
+        current = folder.parent / "opt" / "turbopaseo" / "current"
+        installed = current / "transcribe"
         done = run("install", release("bad-library", "0" * 64))
-        assert done.returncode != 0 and "checksum mismatch for transcribe.cpp" in done.stderr, done
+        assert done.returncode == 0 and "checksum mismatch for transcribe.cpp" in done.stderr, done
+        assert current.exists() and not installed.exists()
+        assert sorted(path.name for path in current.resolve().glob("transcribe*")) == ["transcribe.json"]
         done = run("install", release("good-library", digest))
         assert done.returncode == 0, done
-        installed = folder.parent / "opt" / "turbopaseo" / "current" / "transcribe"
         assert (installed / "libtranscribe.so").read_text(encoding="utf-8") == "library"
         assert run("remove").returncode == 0
         server.shutdown()
