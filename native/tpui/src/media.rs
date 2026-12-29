@@ -19,7 +19,7 @@ use egui::{
 };
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -287,6 +287,7 @@ pub fn install_fast_image_loaders(ctx: &egui::Context) {
 const MAX_INLINE_PREVIEW_ENTRIES: usize = 64;
 const MAX_INLINE_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
 const MAX_INLINE_NATURAL_SIZES: usize = 1024;
+const MAX_INLINE_OUTCOMES: usize = 512;
 /// Distance outside viewport clip at which inline raster images prefetch previews off-thread.
 const INLINE_PREVIEW_PREFETCH_MARGIN: f32 = 800.0;
 
@@ -341,12 +342,17 @@ impl InlinePreviewEntry {
     }
 }
 
+enum PreviewOutcome {
+    Error(String),
+    Fallback,
+}
+
 #[derive(Default)]
 struct InlineRasterState {
     entries: HashMap<InlinePreviewKey, InlinePreviewEntry>,
     natural_sizes: HashMap<String, Vec2>,
-    errors: HashMap<String, String>,
-    fallbacks: HashSet<String>,
+    outcomes: HashMap<Arc<str>, PreviewOutcome>,
+    outcome_order: VecDeque<Arc<str>>,
     pending_probes: HashSet<String>,
     pending_decodes: HashSet<InlinePreviewKey>,
     last_upload_pass: HashMap<u64, u64>,
@@ -359,6 +365,21 @@ struct InlineRasterState {
 }
 
 impl InlineRasterState {
+    // Dropping the newest result makes the next repaint queue the same job again.
+    fn remember_outcome(&mut self, uri: String, outcome: PreviewOutcome) {
+        if let Some(old) = self.outcomes.get_mut(uri.as_str()) {
+            *old = outcome;
+            return;
+        }
+        if self.outcomes.len() == MAX_INLINE_OUTCOMES {
+            let oldest = self.outcome_order.pop_front().unwrap();
+            self.outcomes.remove(&oldest);
+        }
+        let uri: Arc<str> = uri.into();
+        self.outcome_order.push_back(Arc::clone(&uri));
+        self.outcomes.insert(uri, outcome);
+    }
+
     fn insert_natural(&mut self, uri: String, size: Vec2) {
         if self.natural_sizes.len() >= MAX_INLINE_NATURAL_SIZES
             && !self.natural_sizes.contains_key(&uri)
@@ -605,11 +626,7 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
                 Ok(size) => {
                     guard.insert_natural(uri, size);
                 }
-                Err(err) => {
-                    if guard.errors.len() < 256 {
-                        guard.errors.insert(uri, err);
-                    }
-                }
+                Err(err) => guard.remember_outcome(uri, PreviewOutcome::Error(err)),
             }
             drop(guard);
             wake_preview_panes(&ctx);
@@ -647,16 +664,8 @@ fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRaste
                         InlinePreviewEntry::Decoded { natural, image, bytes: bytes_len, last_used: tick },
                     );
                 }
-                DecodedInlineRaster::Fallback => {
-                    if guard.fallbacks.len() < 256 {
-                        guard.fallbacks.insert(key.uri);
-                    }
-                }
-                DecodedInlineRaster::Err(err) => {
-                    if guard.errors.len() < 256 {
-                        guard.errors.insert(key.uri, err);
-                    }
-                }
+                DecodedInlineRaster::Fallback => guard.remember_outcome(key.uri, PreviewOutcome::Fallback),
+                DecodedInlineRaster::Err(err) => guard.remember_outcome(key.uri, PreviewOutcome::Error(err)),
             }
             drop(guard);
             wake_preview_panes(&ctx);
@@ -696,7 +705,7 @@ fn prefetch_inline_raster(
     let key = InlinePreviewKey { ctx_id, uri: uri.to_owned(), max_w, max_h };
     let mut guard = loader.state.lock().unwrap_or_else(|e| e.into_inner());
     let natural = guard.natural_sizes.get(uri).copied();
-    if guard.fallbacks.contains(uri) || guard.errors.contains_key(uri) {
+    if guard.outcomes.contains_key(uri) {
         return natural;
     }
     if want_decode {
@@ -752,11 +761,11 @@ fn poll_inline_raster(
     let to_upload: Option<(Vec2, Arc<egui::ColorImage>, usize)>;
     {
         let mut guard = loader.state.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.fallbacks.contains(uri) {
-            return InlineRasterPoll::Fallback;
-        }
-        if let Some(err) = guard.errors.get(uri) {
-            return InlineRasterPoll::Error(err.clone());
+        if let Some(outcome) = guard.outcomes.get(uri) {
+            return match outcome {
+                PreviewOutcome::Fallback => InlineRasterPoll::Fallback,
+                PreviewOutcome::Error(err) => InlineRasterPoll::Error(err.clone()),
+            };
         }
         guard.clock += 1;
         let tick = guard.clock;
@@ -3727,6 +3736,26 @@ mod tests {
 
         press(Key::Escape);
         assert!(!is_lightbox_open(&ctx));
+    }
+
+    #[test]
+    fn preview_outcomes_keep_recent_errors_and_fallbacks_at_capacity() {
+        let mut state = InlineRasterState::default();
+        for i in 0..MAX_INLINE_OUTCOMES {
+            state.remember_outcome(i.to_string(), PreviewOutcome::Fallback);
+        }
+        state.remember_outcome("1".into(), PreviewOutcome::Error("invalid".into()));
+        assert_eq!(state.outcome_order.len(), MAX_INLINE_OUTCOMES);
+
+        state.remember_outcome("missing".into(), PreviewOutcome::Error("missing file".into()));
+        assert!(!state.outcomes.contains_key("0"));
+        assert!(matches!(state.outcomes.get("1"), Some(PreviewOutcome::Error(_))));
+        state.remember_outcome("animated".into(), PreviewOutcome::Fallback);
+        assert!(!state.outcomes.contains_key("1"));
+        assert!(matches!(state.outcomes.get("missing"), Some(PreviewOutcome::Error(e)) if e == "missing file"));
+        assert!(matches!(state.outcomes.get("animated"), Some(PreviewOutcome::Fallback)));
+        assert_eq!(state.outcomes.len(), MAX_INLINE_OUTCOMES);
+        assert_eq!(state.outcome_order.len(), MAX_INLINE_OUTCOMES);
     }
 
     #[test]
