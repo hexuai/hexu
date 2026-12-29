@@ -23,7 +23,7 @@ use crate::redact::Rules;
 use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
 use github::{Change, Found, Link, LinkState, Looked, PullStatus, Repository};
 use needs::{AgentChoice, Check, Need};
-use prompts::{Confidence, Facts, Fix, FollowUp, Triage, Verdict, one_line};
+use prompts::{Confidence, Facts, Fix, FollowUp, Task, Triage, Verdict, one_line};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -330,8 +330,8 @@ pub struct Case {
     /// The Bug ID, such as `tpui-0123456789abcdef`.
     pub id: String,
     pub is_crash: bool,
-    /// The Paseo daemon crashed and not the app. Its source is a repository of its own, so the work ends
-    /// with an issue.
+    /// The Paseo daemon crashed and not the app. A fix can change only what this repository has of it, and
+    /// begins only when the user says so.
     pub of_daemon: bool,
     pub title: String,
     /// What the user wrote.
@@ -426,8 +426,27 @@ impl Case {
         match step {
             Step::Cause => true,
             Step::Issue => triage.is_some(),
-            Step::Fix => !self.of_daemon && triage.is_some_and(|triage| triage.fixable),
-            Step::Pull => self.change.is_some() && self.fix.as_ref().is_some_and(|fix| fix.fixed),
+            Step::Fix => triage.is_some_and(|triage| triage.fixable),
+            Step::Pull => self.has_fix(),
+        }
+    }
+
+    fn has_fix(&self) -> bool {
+        self.change.is_some() && self.fix.as_ref().is_some_and(|fix| fix.fixed)
+    }
+
+    /// What is missing before the user can take `step`. A fix can be tried also if the diagnosis does not
+    /// call for one.
+    pub fn lacks(&self, step: Step) -> Option<Lack> {
+        let Some(triage) = self.triage.as_ref() else {
+            return (step != Step::Cause).then_some(Lack::Cause);
+        };
+        match step {
+            Step::Cause => None,
+            _ if triage.verdict != Verdict::Bug => Some(Lack::Bug),
+            Step::Fix if self.place.as_os_str().is_empty() => Some(Lack::Checkout),
+            Step::Pull if !self.has_fix() => Some(Lack::Fix),
+            _ => None,
         }
     }
 
@@ -444,15 +463,50 @@ impl Case {
         }
         let file = self.change.as_ref().and_then(Change::sensitive_file);
         let fix = self.fix.as_ref().and_then(Fix::doubt);
+        let is_hard = self.triage.as_ref().is_some_and(|triage| !triage.fixable);
         fix.map(|doubt| format!("{doubt}, so have a look"))
             .or_else(|| file.map(|file| format!("The change touches {file}, which can run on other computers")))
+            .or_else(|| self.of_daemon.then(|| "The change is for the Paseo daemon, so have a look".to_owned()))
+            .or_else(|| is_hard.then(|| "The diagnosis saw no simple fix, so have a look".to_owned()))
     }
 
-    /// Steps that the user can take now although the settings leave them out.
-    pub fn extra_steps(&self) -> impl Iterator<Item = Step> {
-        let is_open = matches!(self.stage, Stage::Done | Stage::Stopped);
-        let later = [Step::Issue, Step::Fix, Step::Pull];
-        later.into_iter().filter(move |step| is_open && self.progress(*step) != Progress::Done && self.calls_for(*step))
+    /// The repository that the work is published to.
+    pub fn repository<'a>(&'a self, settings: &'a Settings) -> &'a str {
+        if self.repository.is_empty() { &settings.repository } else { &self.repository }
+    }
+}
+
+/// Why a step cannot be taken yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lack {
+    Cause,
+    Bug,
+    Checkout,
+    Fix,
+    /// The crash was a test.
+    Test,
+}
+
+impl Lack {
+    /// In two or three words.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Cause => "Needs the cause",
+            Self::Bug => "Not needed",
+            Self::Checkout => "No checkout",
+            Self::Fix => "Needs a fix",
+            Self::Test => "Not for a test",
+        }
+    }
+
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Cause => "The cause has to be known first",
+            Self::Bug => "The diagnosis found no bug here",
+            Self::Checkout => "The checkout was deleted. A fix needs a new one, so start over",
+            Self::Fix => "A pull request needs a fix first",
+            Self::Test => "A test is never published",
+        }
     }
 }
 
@@ -641,8 +695,7 @@ impl Desk {
     }
 
     fn repository(&self, case: &Case) -> Result<Repository, String> {
-        let name = if case.repository.is_empty() { &self.settings.repository } else { &case.repository };
-        Repository::new(name, &self.dir())
+        Repository::new(case.repository(&self.settings), &self.dir())
     }
 
     /// A text without what is private and what does something on GitHub.
@@ -800,6 +853,9 @@ impl Desk {
 
     /// Makes the folder for the results of a fix and says what the agent has to do.
     fn ask_for_fix(&self, case: &Case, what: Option<FollowUp>, wish: &str) -> Result<(String, Option<Sandbox>), String> {
+        if case.place.as_os_str().is_empty() {
+            return Err("The checkout was deleted".into());
+        }
         self.begin()?;
         let text = match what {
             Some(FollowUp::Checks) => {
@@ -818,9 +874,18 @@ impl Desk {
             std::fs::write(case.place.join("follow-up.md"), self.rules.clean(&text).text).map_err(failed)?;
         }
         let (confined, refused) = case.run.as_ref().map_or((false, false), |run| (run.confined, run.alone));
+        let task = Task {
+            attempt: case.attempt,
+            alone: case.alone,
+            refused,
+            confined,
+            daemon_in: case.of_daemon.then(|| case.repository(&self.settings)),
+            is_hard: case.triage.as_ref().is_some_and(|triage| !triage.fixable),
+            wish,
+        };
         let prompt = match what {
-            Some(what) => prompts::follow_up_prompt(what, case.attempt, refused, confined, wish),
-            None => prompts::fix_prompt(case.diagnosis, case.attempt, case.alone, refused, confined, wish),
+            Some(what) => prompts::follow_up_prompt(what, &task),
+            None => prompts::fix_prompt(case.diagnosis, &task),
         };
         let is_new = case.run.as_ref().is_some_and(|run| !run.created);
         Ok((prompt, if is_new { self.sandbox(case, &case.place) } else { None }))
@@ -1015,6 +1080,27 @@ impl BugReports {
     /// The answer to [`Self::asks_to_stop`]. The next [`tick`] stops the work.
     pub const fn stop_all(&mut self) {
         self.may_stop = true;
+    }
+
+    /// What is missing before the user can take `step`.
+    pub fn lacks(&self, case: &Case, step: Step) -> Option<Lack> {
+        let is_test = step != Step::Cause && self.crashes.get(&case.id).is_some_and(CrashLog::is_test);
+        if is_test { Some(Lack::Test) } else { case.lacks(step) }
+    }
+
+    /// The steps that the user can take now although nothing goes on by itself. The first one is what
+    /// suggests itself, and those that the user skipped come last.
+    pub fn next_steps(&self, case: &Case) -> Vec<Step> {
+        if !matches!(case.stage, Stage::Done | Stage::Stopped) {
+            return Vec::new();
+        }
+        let is_open = |step: &Step| {
+            let is_published = *step == Step::Pull && case.pull_link.is_some();
+            case.progress(*step) != Progress::Done && !is_published && self.lacks(case, *step).is_none()
+        };
+        let mut steps: Vec<Step> = [Step::Pull, Step::Issue, Step::Fix].into_iter().filter(is_open).collect();
+        steps.sort_by_key(|step| case.progress(*step) == Progress::Skipped);
+        steps
     }
 
     /// How many cases wait for the user.
@@ -1452,8 +1538,14 @@ impl BugReports {
         case.updated = now();
         let is_automatic = settings.consent(next) == Consent::Automatic;
         let is_loose = settings.sandbox && !case.run.as_ref().is_some_and(|run| run.confined);
-        let is_held = is_automatic && next == Step::Fix && is_loose;
-        let doubt = case.doubt(next).or_else(|| is_held.then(|| "The agent is not in a sandbox, so it goes on only when you say so".to_owned()));
+        let held = if !is_automatic || next != Step::Fix {
+            None
+        } else if case.of_daemon {
+            Some("The crash is in the Paseo daemon, so the agent goes on only when you say so")
+        } else {
+            is_loose.then_some("The agent is not in a sandbox, so it goes on only when you say so")
+        };
+        let doubt = case.doubt(next).or_else(|| held.map(str::to_owned));
         case.note = doubt.clone().unwrap_or_default();
         if is_automatic && doubt.is_none() {
             return self.begin(id, next, "", false, settings, state, ctx);
@@ -1821,7 +1913,8 @@ impl BugReports {
                 self.begin(&id, Step::Cause, "", true, settings, state, ctx);
             }
             Action::Review { id, step } => {
-                if let Some(case) = self.case_mut(&id).filter(|case| !case.is_under_way() && case.calls_for(step)) {
+                let is_ready = self.case(&id).is_some_and(|case| !case.is_under_way() && self.lacks(case, step).is_none());
+                if let Some(case) = self.case_mut(&id).filter(|_| is_ready) {
                     case.step = step;
                     case.stage = Stage::Ready;
                     case.progress[step as usize] = Progress::Open;
