@@ -3600,19 +3600,7 @@ pub(crate) fn format_uptime(started_at: i64) -> Option<String> {
         return None;
     }
     let now = jiff::Timestamp::now().as_second();
-    let secs = (now - started_at).max(0) as u64;
-    let mins = secs / 60;
-    let hours = mins / 60;
-    let days = hours / 24;
-    Some(if days > 0 {
-        format!("{days}d {}h", hours % 24)
-    } else if hours > 0 {
-        format!("{hours}h {}m", mins % 60)
-    } else if mins > 0 {
-        format!("{mins}m {}s", secs % 60)
-    } else {
-        format!("{secs}s")
-    })
+    Some(crate::state::format_duration_secs(now - started_at))
 }
 
 /// The details of a process under its row.

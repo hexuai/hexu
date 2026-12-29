@@ -12156,13 +12156,21 @@ pub fn format_duration_secs(secs: i64) -> String {
         } else {
             format!("{m}m {s}s")
         }
-    } else {
+    } else if secs < 86_400 {
         let h = secs / 3600;
         let m = (secs % 3600) / 60;
         if m == 0 {
             format!("{h}h")
         } else {
             format!("{h}h {m}m")
+        }
+    } else {
+        let d = secs / 86_400;
+        let h = (secs % 86_400) / 3600;
+        if h == 0 {
+            format!("{d}d")
+        } else {
+            format!("{d}d {h}h")
         }
     }
 }
@@ -14084,6 +14092,9 @@ mod tests {
         assert_eq!(format_duration_secs(84), "1m 24s");
         assert_eq!(format_duration_secs(120), "2m");
         assert_eq!(format_duration_secs(3_660), "1h 1m");
+        assert_eq!(format_duration_secs(86_399), "23h 59m");
+        assert_eq!(format_duration_secs(172_859), "2d");
+        assert_eq!(format_duration_secs(265_200), "3d 1h");
         assert_eq!(format_compact_count(107), "107");
         assert_eq!(format_compact_count(45_400), "45.4k");
     }
