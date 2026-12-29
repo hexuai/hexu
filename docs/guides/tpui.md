@@ -6,7 +6,7 @@ TPUI is a native Rust rewrite of the Paseo desktop interface (`egui`/`wgpu`, no 
 
 ## Install or build
 
-On Linux x64, [`tp`](daemon.md#installation) installs TPUI with the native daemon. Linux needs Vulkan or OpenGL, and Wayland or X11. For TPUI alone, pick a [release](https://github.com/maci0/turbopaseo/releases):
+On Linux x64 and macOS, the [install script](daemon.md#installation) installs TPUI with the native daemon. Linux needs Vulkan or OpenGL, and Wayland or X11. For TPUI alone, pick a [release](https://github.com/maci0/turbopaseo/releases):
 
 - `tpui-linux-x64` and `tpui-linux-x64.AppImage` need glibc 2.28 or newer. Make the file executable and run it.
 - `tpui-linux-x64.flatpak`: `flatpak install --user <file>`, then
@@ -106,6 +106,9 @@ Linux and macOS can also use
 excludes finished work; when only unread results remain, **Finished** counts them.
 **Working** lists running agents. **Tools** has tasks, schedules, resources and statistics.
 Unused pages can be turned off in **Settings → Plugins**; schedules still run without theirs.
+The sidebar header shows the active workspace or worktree with its project icon; hover for its
+branch and path, or click to switch workspaces. The window title follows the active workspace,
+agent, or view.
 
 ### Workspace board
 
@@ -119,6 +122,22 @@ workspace.
 **Install Paseo skills** includes its companion [paseo-board](https://github.com/maci0/paseo/blob/0.23.0-tp/skills/paseo-board/SKILL.md).
 
 ![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](../images/screenshots/tpui-board.png)
+
+### Computer use (CUA)
+
+Install the [CUA driver plugin](../../plugins/cua-driver/README.md) on the daemon host to show the
+**CUA** tab in the right pane, the **CUA** pill above the composer, and the **Explorer: CUA computer use**
+palette command.
+
+- Choose **Off**, **Let it choose**, **This computer**, or **Its own desktop** for the current agent
+  or as a workspace default.
+- **This computer** uses the host `cua-driver` binary and starts with **Enable local control** off.
+  Use **Take control** to pause agent input immediately and **Hand back** to resume.
+- **Its own desktop** runs an isolated Linux desktop container on Podman or Docker with **Shared**
+  or **Per-agent** isolation, optional read-only or read-write workspace mounts, and confirmed
+  **Reset desktop** cleanup.
+- Use **Screen preview** to capture an on-demand screenshot and **Diagnostics** to inspect
+  `cua-driver` health, permissions, or a custom socket override.
 
 ### Finding a workspace
 

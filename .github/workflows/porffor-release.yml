@@ -6,6 +6,7 @@ on:
       - '.github/workflows/porffor-release.yml'
       - '.gitmodules'
       - 'Makefile'
+      - 'install.sh'
       - 'native/**'
       - 'porffor-revision'
       - 'patches/**'
@@ -65,6 +66,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.3'
+      - name: Test install.sh
+        if: runner.os != 'Windows'
+        run: node --test scripts/install.test.ts
       - name: Install Rust and Zig
         shell: bash
         env:
@@ -385,7 +389,7 @@ jobs:
         if: runner.os == 'Linux'
         with:
           path: builds/static
-          key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
+          key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'native/static/*.patch', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
       - name: Install what records the profile of tpui (Linux)
         if: runner.os == 'Linux'
         run: |

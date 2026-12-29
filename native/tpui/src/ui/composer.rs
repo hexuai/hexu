@@ -582,6 +582,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             state.sync_explorer_for_selected();
         }
         Some(PillAction::Sortie) => state.open_sortie_explorer(),
+        Some(PillAction::Cua) => state.open_cua_explorer(),
         Some(PillAction::ListBackgroundWork) => state.list_background_work(&agent_id),
         Some(PillAction::StopBackgroundWork(item)) => state.stop_background_work(&agent_id, &item),
         None => {}
@@ -784,6 +785,7 @@ enum PillAction {
     Steps(AgentStepsLevel),
     Changes,
     Sortie,
+    Cua,
     ListBackgroundWork,
     StopBackgroundWork(BackgroundWorkItem),
 }
@@ -1405,6 +1407,27 @@ fn show_status_pills(
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, &label));
         if tooltip(resp, p, &label, None).clicked() {
             action = Some(PillAction::Sortie);
+        }
+    }
+    if state.cua_available() {
+        let open = state.show_right_explorer && !state.focus_mode
+            && state.explorer.active_tab == ExplorerTab::Cua;
+        let text = match state.cua.status.as_ref() {
+            Some(status) if status.takeover.paused => "CUA · Paused".to_owned(),
+            Some(status) => match status.resolution.effective {
+                crate::cua::EffectiveTarget::ThisComputer => "CUA · Local".to_owned(),
+                crate::cua::EffectiveTarget::PrivateDesktop => "CUA · Desktop".to_owned(),
+                crate::cua::EffectiveTarget::Off
+                | crate::cua::EffectiveTarget::Unavailable
+                | crate::cua::EffectiveTarget::Unknown => "CUA".to_owned(),
+            },
+            None => "CUA".to_owned(),
+        };
+        let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Monitor), text)], open);
+        let label = "Open CUA computer-use panel";
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
+        if tooltip(resp, p, label, None).clicked() {
+            action = Some(PillAction::Cua);
         }
     }
     pull_request::show_pill(ui, state, p);
