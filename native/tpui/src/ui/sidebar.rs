@@ -2721,7 +2721,7 @@ mod tests {
         let p = Palette::for_theme(crate::theme::ThemeKind::Windows2000);
         let slot = Rect::from_min_size(Pos2::new(15.0, 20.0), Vec2::new(150.0, 22.0));
         let id = egui::Id::new("classic_row");
-        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let pill = Pill::new(ui, id);
             crate::win2k::paint_bevel(
                 ui.painter(),
@@ -2732,6 +2732,7 @@ mod tests {
             paint_row_fill(ui, &p.on_selection(), &pill, id, slot, true, false, false);
             pill.paint_styled(ui, &p, 0, p.surface_sidebar_selected);
         });
+        out.textures_delta.clear();
         let row_fill = |shape: &egui::Shape| match shape {
             egui::Shape::Rect(rect) if rect.rect.contains(slot.center()) => Some(rect.fill),
             egui::Shape::Mesh(mesh) => {
