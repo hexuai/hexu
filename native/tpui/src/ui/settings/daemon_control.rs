@@ -1411,7 +1411,7 @@ fn show_confirm_dialog(
         ),
         ConfirmAction::MigrateFix { .. } => (
             "tp_confirm_migrate_fix",
-            "Apply safe migration fixes?".to_owned(),
+            "Apply safe fixes?".to_owned(),
             TextButton::new(ButtonKind::Primary, "Apply fixes"),
         ),
     };
@@ -1468,7 +1468,7 @@ fn show_confirm_dialog(
                     egui::Label::new(muted(
                         p,
                         format!(
-                            "Runs tp migrate --fix --yes for {}. Running daemons are not restarted (--include-daemon is not passed).",
+                            "tp makes {}. A running daemon is not restarted.",
                             plural(*fixable_count, "reversible fix")
                         ),
                     ))
