@@ -775,7 +775,7 @@ fn search_result<T: DeserializeOwned>(payload: &Value, key: &str) -> Result<Vec<
     Ok(payload.get(key).and_then(readable).unwrap_or_default())
 }
 
-/// The items of a list that can be read. One that cannot does not take the others with it.
+/// The mean colour of an icon, in which strong colours count more than greys.
 fn project_icon_color(bytes: &[u8], svg: bool) -> Option<egui::Color32> {
     let mut total = 0u64;
     let mut sum = [0u64; 3];
@@ -819,6 +819,7 @@ fn project_icon_color(bytes: &[u8], svg: bool) -> Option<egui::Color32> {
     })
 }
 
+/// The items of a list that can be read. One that cannot does not take the others with it.
 fn readable<T: DeserializeOwned>(list: &Value) -> Option<Vec<T>> {
     let read = |item: &Value| {
         T::deserialize(item)

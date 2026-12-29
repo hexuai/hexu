@@ -1755,11 +1755,6 @@ mod tests {
             assert_eq!(config.user_bubble_percent, used);
         }
     }
-}
-
-#[cfg(test)]
-mod hint_tests {
-    use super::*;
 
     #[test]
     fn the_tool_calls_hint_says_when_agent_steps_win() {

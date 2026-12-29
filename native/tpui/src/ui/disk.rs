@@ -90,7 +90,7 @@ pub fn show_disk_tab(ui: &mut Ui, state: &mut AppState) {
         return;
     }
     if !state.sees_processes() {
-        let hint = "Disk use is shown when the daemon runs on this computer.";
+        let hint = "Shown when the daemon runs on this computer.";
         empty_state(ui, &p, Icon::HardDrive, "Not on this computer", hint, None);
         return;
     }

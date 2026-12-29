@@ -4067,7 +4067,7 @@ mod tests {
     use super::*;
     use crate::protocol::AgentSnapshot;
     use crate::state::AgentEntry;
-    use crate::theme::ThemeKind;
+    use crate::theme::{ThemeKind, contrast};
     use crate::ui::widgets::text_baselines;
 
     fn process(pid: u32, parent: u32, agent: &str, name: &str, cpu: f32) -> ProcessInfo {
@@ -4592,12 +4592,6 @@ mod tests {
         assert!(with.gpu.is_some() && with.vram.is_some() && with.disk.is_some() && with.pid.is_some());
         assert!(with.name > 250.0);
     }
-}
-
-#[cfg(test)]
-mod share_bar_tests {
-    use super::*;
-    use crate::theme::{ThemeKind, contrast};
 
     #[test]
     fn share_bar_labels_meet_aa_in_every_theme() {

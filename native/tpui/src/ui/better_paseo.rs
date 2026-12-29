@@ -3019,9 +3019,20 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
     }
 }
 
+/// The surface of a task card.
+fn card_fill(p: &Palette) -> Color32 {
+    if p.dark { p.surface2 } else { p.surface0 }
+}
+
+/// Quiet text on a task card: time, provider, model and context.
+fn card_faint(p: &Palette) -> Color32 {
+    p.status_text(p.foreground_extra_muted, card_fill(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{ThemeKind, contrast};
     use crate::ui::tests::test_ctx_and_state;
 
     #[test]
@@ -3347,22 +3358,6 @@ mod tests {
             egui::Shape::Text(t) if t.galley.text() == "Archived task"
         )));
     }
-}
-
-/// The surface of a task card.
-fn card_fill(p: &Palette) -> Color32 {
-    if p.dark { p.surface2 } else { p.surface0 }
-}
-
-/// Quiet text on a task card: time, provider, model and context.
-fn card_faint(p: &Palette) -> Color32 {
-    p.status_text(p.foreground_extra_muted, card_fill(p))
-}
-
-#[cfg(test)]
-mod card_tests {
-    use super::*;
-    use crate::theme::{ThemeKind, contrast};
 
     #[test]
     fn quiet_card_text_meets_aa_in_every_theme() {
