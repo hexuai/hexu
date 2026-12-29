@@ -3984,4 +3984,178 @@ mod tests {
         let palette_key = header_part_key(&state);
         assert_ne!(renamed_key, palette_key);
     }
+
+    #[test]
+    fn loaded_custom_project_icon_invalidates_sidebar_and_renders_texture_instead_of_letter_badge() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        crate::media::install_fast_image_loaders(&ctx);
+        state.agents.clear();
+        state.workspaces.clear();
+        state.projects.clear();
+        state.project_by_root.clear();
+        state.project_icons.clear();
+        state.selected_agent_id = None;
+        state.selected_workspace_id = None;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        state.client = Some(crate::client::DaemonClientHandle { cmd_tx, event_rx: rx });
+
+        let ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-tp",
+            "projectId": "prj-tp",
+            "projectDisplayName": "TurboPaseo",
+            "workspaceDirectory": "/tmp/turbopaseo",
+            "workspaceKind": "main",
+            "name": "main",
+            "branch": "main"
+        }))
+        .expect("workspace");
+        state.workspaces.insert("ws-tp".into(), ws);
+        state.selected_workspace_id = Some("ws-tp".into());
+
+        // Before the icon arrives, paint_project_icon paints the fallback letter badge ("T").
+        fn count_shape_images(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Mesh(m) => usize::from(m.texture_id != egui::TextureId::Managed(0)),
+                egui::Shape::Rect(r) => {
+                    usize::from(r.brush.as_ref().is_some_and(|b| b.fill_texture_id != egui::TextureId::Managed(0)))
+                }
+                egui::Shape::Vec(v) => v.iter().map(count_shape_images).sum(),
+                _ => 0,
+            }
+        }
+        fn shape_has_letter_t(shape: &egui::Shape) -> bool {
+            match shape {
+                egui::Shape::Text(t) => t.galley.text() == "T",
+                egui::Shape::Vec(v) => v.iter().any(shape_has_letter_t),
+                _ => false,
+            }
+        }
+        let render_icon = |ctx: &egui::Context, state: &AppState| -> (usize, bool) {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260.0, 80.0)));
+            let mut out = ctx.run_ui(input, |ui| {
+                let header = resolve_header_identity(state);
+                let fallback = (egui::Color32::from_rgb(80, 120, 200), 'T');
+                paint_project_icon(ui, egui::pos2(24.0, 24.0), 16.0, header.icon, fallback);
+            });
+            out.textures_delta.clear();
+            let images: usize = out.shapes.iter().map(|cs| count_shape_images(&cs.shape)).sum();
+            let letter_t = out.shapes.iter().any(|cs| shape_has_letter_t(&cs.shape));
+            (images, letter_t)
+        };
+
+        let (before_images, before_letter_t) = render_icon(&ctx, &state);
+        assert_eq!(before_images, 0);
+        assert!(before_letter_t);
+        let key_before = header_part_key(&state);
+        let cache_before = state.project_icons_version;
+
+        // Deliver ProjectsListed + ProjectIconLoaded with a real 2x2 PNG icon.
+        let png_bytes: Vec<u8> = {
+            let mut buf = Vec::new();
+            let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([0x20, 0x80, 0xe0, 0xff]));
+            img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .expect("encode png");
+            buf
+        };
+        tx.send(crate::client::DaemonEvent::ProjectsListed(vec![
+            crate::protocol::ProjectDescriptor {
+                project_id: "prj-tp".into(),
+                project_display_name: "TurboPaseo".into(),
+                project_icon_revision: Some("custom:v1".into()),
+                project_root_path: "/tmp/turbopaseo".into(),
+                ..Default::default()
+            },
+        ]))
+        .unwrap();
+        tx.send(crate::client::DaemonEvent::ProjectIconLoaded {
+            project_id: "prj-tp".into(),
+            mime_type: "image/png".into(),
+            bytes: std::sync::Arc::from(png_bytes.clone()),
+            color: Some(egui::Color32::from_rgb(0x20, 0x80, 0xe0)),
+        })
+        .unwrap();
+        state.changes = crate::pane::Changes::default();
+        assert!(state.drain_daemon_events(&ctx));
+        assert_ne!(
+            state.changes,
+            crate::pane::Changes::default(),
+            "ProjectIconLoaded must invalidate retained panes"
+        );
+        assert!(state.project_icons_version > cache_before);
+        let key_v1 = header_part_key(&state);
+        assert_ne!(key_before, key_v1);
+
+        let render_settled = |ctx: &egui::Context, state: &AppState| -> (usize, bool) {
+            let mut last = render_icon(ctx, state);
+            for _ in 0..200 {
+                if last.0 >= 1 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                last = render_icon(ctx, state);
+            }
+            last
+        };
+
+        let (v1_images, v1_letter_t) = render_settled(&ctx, &state);
+        assert!(
+            v1_images >= 1,
+            "loaded custom PNG icon must paint a real image texture"
+        );
+        assert!(
+            !v1_letter_t,
+            "loaded custom PNG icon must replace the fallback letter badge"
+        );
+
+        // Replacing the custom icon with a new PNG bumps version and URI so retained headers update.
+        let png_v2: Vec<u8> = {
+            let mut buf = Vec::new();
+            let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([0x10, 0xb9, 0x81, 0xff]));
+            img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .expect("encode png v2");
+            buf
+        };
+        let uri_v1 = state.project_icons["prj-tp"].0.clone();
+        tx.send(crate::client::DaemonEvent::ProjectIconLoaded {
+            project_id: "prj-tp".into(),
+            mime_type: "image/png".into(),
+            bytes: std::sync::Arc::from(png_v2),
+            color: Some(egui::Color32::from_rgb(0x10, 0xb9, 0x81)),
+        })
+        .unwrap();
+        assert!(state.drain_daemon_events(&ctx));
+        let uri_v2 = state.project_icons["prj-tp"].0.clone();
+        assert_ne!(uri_v1, uri_v2);
+        assert_ne!(key_v1, header_part_key(&state));
+
+        // Replacing with an SVG icon also decodes, invalidates, and paints a texture.
+        let svg_bytes: Vec<u8> = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#f59e0b"/></svg>"##.to_vec();
+        tx.send(crate::client::DaemonEvent::ProjectIconLoaded {
+            project_id: "prj-tp".into(),
+            mime_type: "image/svg+xml".into(),
+            bytes: std::sync::Arc::from(svg_bytes),
+            color: Some(egui::Color32::from_rgb(0xf5, 0x9e, 0x0b)),
+        })
+        .unwrap();
+        assert!(state.drain_daemon_events(&ctx));
+        let (svg_images, svg_letter_t) = render_settled(&ctx, &state);
+        assert!(
+            svg_images >= 1,
+            "loaded custom SVG icon must paint a real image texture"
+        );
+        assert!(
+            !svg_letter_t,
+            "loaded custom SVG icon must replace the fallback letter badge"
+        );
+
+        // Clearing the icon restores the fallback cleanly.
+        tx.send(crate::client::DaemonEvent::ProjectIconCleared("prj-tp".into()))
+            .unwrap();
+        assert!(state.drain_daemon_events(&ctx));
+        let (clear_images, clear_letter_t) = render_icon(&ctx, &state);
+        assert_eq!(clear_images, 0);
+        assert!(clear_letter_t);
+    }
 }

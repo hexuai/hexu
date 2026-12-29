@@ -267,7 +267,7 @@ jobs:
   build:
     if: ${{ !inputs.tpui_only }}
     name: Build and verify ${{ matrix.label }}
-    runs-on: ${{ matrix.host == 'linux-x64' && vars.TURBOPASEO_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
+    runs-on: ${{ matrix.host == 'linux-x64' && github.ref_type != 'tag' && vars.TURBOPASEO_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
