@@ -58,7 +58,7 @@ impl Report {
     }
 }
 
-/// Where `tp` is installed next to another Paseo, as the README says.
+/// Older installers used this prefix to keep the existing Paseo command.
 const APART: &str = ".local/turbopaseo";
 
 /// Where `tp` is, or its name if it can only be on the PATH. An installation next to another Paseo
@@ -172,7 +172,7 @@ pub fn switch(local: &Local) -> Result<(), String> {
         return wait_until_ready(Report::runs_turbopaseo);
     };
     let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
-    let paseo = Path::new(&local.report.prefix).join("bin").join("paseo");
+    let paseo = service_cli(Path::new(&local.report.prefix))?;
     let text = service_override(&shell(), &paseo.to_string_lossy(), &local.report.home);
     let folder = file.parent().ok_or("There is no folder for the settings of the service")?;
     std::fs::create_dir_all(folder)
@@ -267,7 +267,20 @@ fn in_shell(program: &OsStr, set: &str, words: &[&str]) -> Command {
     command
 }
 
-/// Settings of a systemd service with which it runs `paseo` instead of its own daemon.
+/// Only switch a service to a launcher managed by tp. A rollback can pair the new name with the old binary.
+fn service_cli(prefix: &Path) -> Result<PathBuf, String> {
+    let current = prefix.join("opt/turbopaseo/current");
+    for name in ["paseo-tp", "paseo"] {
+        let link = prefix.join("bin").join(name);
+        let Ok(target) = link.read_link() else { continue };
+        if (target == current.join(name) || target == current.join("paseo")) && target.is_file() {
+            return Ok(link);
+        }
+    }
+    Err("No native CLI launcher found. Run tp install before switching the service.".to_owned())
+}
+
+/// Run the selected native launcher from the user's systemd service.
 fn service_override(shell: &str, paseo: &str, home: &str) -> String {
     // systemd reads quotes, backslashes, variables and `%` itself.
     let quote = |word: &str| {
@@ -311,6 +324,36 @@ mod tests {
         );
         // Without an empty one before it, systemd would add the command to the earlier one.
         assert!(text.contains("\nExecStart=\nExecStart="), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn service_uses_only_the_native_launcher_across_upgrades_and_rollbacks() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("tpui-service-cli-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let current = root.join("opt/turbopaseo/current");
+        fs::create_dir_all(&current).unwrap();
+        fs::create_dir(root.join("bin")).unwrap();
+        let old = root.join("bin/paseo");
+        let new = root.join("bin/paseo-tp");
+        fs::write(current.join("paseo"), "").unwrap();
+        fs::write(current.join("paseo-tp"), "").unwrap();
+        symlink(current.join("paseo"), &old).unwrap();
+        assert_eq!(service_cli(&root).unwrap(), old);
+        symlink(current.join("paseo-tp"), &new).unwrap();
+        assert_eq!(service_cli(&root).unwrap(), new);
+        fs::remove_file(&old).unwrap();
+        fs::write(&old, "another installation").unwrap();
+        fs::remove_file(&new).unwrap();
+        symlink(current.join("paseo"), &new).unwrap();
+        assert_eq!(service_cli(&root).unwrap(), new);
+        fs::remove_file(&new).unwrap();
+        symlink(&old, &new).unwrap();
+        assert!(service_cli(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
