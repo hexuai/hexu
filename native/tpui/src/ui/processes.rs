@@ -1040,6 +1040,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     let mut new_limit = None;
     #[cfg(target_os = "linux")]
     let mut new_io_mode = None;
+    let mut daemon_compact = None;
     let mut refresh = false;
 
     page(ui, "paseo_processes_screen", PAGE_WIDTH, |ui| {
@@ -1117,7 +1118,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         view.storage
             .poll(ui.ctx(), state, refresh, view.is_database_open());
         if !available {
-            show_database_summary_only(
+            daemon_compact = show_database_summary_only(
                 ui,
                 state,
                 &p,
@@ -1166,7 +1167,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 });
                 ui.add_space(6.0);
             }
-            show_summary(
+            daemon_compact = show_summary(
                 ui,
                 state,
                 &p,
@@ -1368,6 +1369,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             view.confirming = None;
         }
     });
+
+    if let Some(mode) = daemon_compact {
+        state.request_daemon_db_compact(mode);
+        view.ui_rev = view.ui_rev.wrapping_add(1);
+    }
 
     #[cfg(target_os = "linux")]
     if let Some(mode) = new_io_mode {
@@ -1831,7 +1837,7 @@ fn show_database_summary_only(
     selection: &mut Option<&'static str>,
     mode: ResourceMode,
     storage: &mut super::storage::StoragePage,
-) {
+) -> Option<crate::ask::DatabaseCompactMode> {
     let tile = database_tile(p, state, window, mode, storage);
     let height = ui_row(if tile.graph.is_some() { 110.0 } else { 84.0 });
     let width = ui.available_width().min(ui_row(300.0));
@@ -1865,11 +1871,14 @@ fn show_database_summary_only(
     }
     if selected {
         ui.add_space(8.0);
-        if storage.show_detail(ui, p, state, window) {
+        let outcome = storage.show_detail(ui, p, state, window);
+        if outcome.close {
             *selection = None;
             ui.ctx().request_repaint();
         }
+        return outcome.daemon_compact;
     }
+    None
 }
 
 fn process_io_label(state: &AppState) -> &'static str {
@@ -1889,7 +1898,7 @@ fn show_summary(
     selection: &mut Option<&'static str>,
     mode: ResourceMode,
     storage: &mut super::storage::StoragePage,
-) {
+) -> Option<crate::ask::DatabaseCompactMode> {
     let snapshot = &state.processes.snapshot;
     let cpu: f32 = snapshot.processes.iter().map(|p| p.cpu).sum();
     let memory: u64 = snapshot.processes.iter().map(|p| p.memory).sum();
@@ -2356,10 +2365,13 @@ fn show_summary(
         }
     }
 
+    let mut daemon_compact = None;
     if let Some(tile) = tiles.iter().find(|tile| *selection == Some(tile.label)) {
         ui.add_space(8.0);
         let close = if tile.label == DATABASE_TILE {
-            storage.show_detail(ui, p, state, window)
+            let outcome = storage.show_detail(ui, p, state, window);
+            daemon_compact = outcome.daemon_compact;
+            outcome.close
         } else {
             show_summary_detail(ui, state, p, tile, history)
         };
@@ -2368,6 +2380,7 @@ fn show_summary(
             ui.ctx().request_repaint();
         }
     }
+    daemon_compact
 }
 
 fn disk_samples(

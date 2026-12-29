@@ -232,6 +232,29 @@ pub struct RemoteResourcesState {
     pub received_any: bool,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DaemonDbCompactReply {
+    pub mode: String,
+    pub wal_truncated: bool,
+    pub wal_busy: bool,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub wal_before_bytes: u64,
+    pub wal_after_bytes: u64,
+    pub free_before_bytes: u64,
+    pub free_after_bytes: u64,
+    pub duration_ms: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DaemonDbCompactState {
+    pub in_flight: bool,
+    pub mode: Option<crate::ask::DatabaseCompactMode>,
+    pub seq: u64,
+    pub last_result: Option<Result<DaemonDbCompactReply, String>>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExplorerTab {
     #[default]
@@ -2966,6 +2989,7 @@ pub struct AppState {
     pub scratch: Scratch,
     pub fs_stats: FsMonitor,
     pub remote_resources: RemoteResourcesState,
+    pub daemon_db_compact: DaemonDbCompactState,
     pub process_page: ProcessPage,
     pub skills: crate::skills::Library,
     pub compacting: compaction::Compacting,
@@ -3287,6 +3311,7 @@ impl AppState {
             scratch: Scratch::default(),
             fs_stats: FsMonitor::default(),
             remote_resources: RemoteResourcesState::default(),
+            daemon_db_compact: DaemonDbCompactState::default(),
             process_page: ProcessPage::default(),
             skills: crate::skills::Library::default(),
             compacting: compaction::Compacting::default(),
