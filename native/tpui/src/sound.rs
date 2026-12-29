@@ -948,6 +948,12 @@ impl Player {
         Self { stop, failed }
     }
 
+    /// A player that found nothing to play with.
+    #[cfg(test)]
+    pub fn broken() -> Self {
+        Self { stop: Arc::default(), failed: Arc::new(AtomicBool::new(true)) }
+    }
+
     /// Whether nothing on this machine could play it.
     pub fn has_failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
