@@ -62,7 +62,7 @@ impl Step {
             Self::Daemon => {
                 let folder = daemon::data_folder();
                 let hint = format!(
-                    "Your projects and conversations are in {folder}. Either daemon can run your agents with them, and you can change back."
+                    "Your projects and conversations are in {folder}. Either daemon works with them, and you can change back."
                 );
                 return (daemon.question(), hint);
             }

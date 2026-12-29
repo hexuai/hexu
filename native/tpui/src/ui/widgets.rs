@@ -1338,7 +1338,9 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     if p.win2k {
         let fill = if tone == Tone::Neutral { win2k::FACE } else { win2k::WINDOW.blend(fill) };
-        win2k::paint_bevel(ui.painter(), rect, fill, Edge::SunkenThin);
+        // A bevel would lose its white half on a white page.
+        let frame = Stroke::new(1.0, win2k::SHADOW);
+        ui.painter().rect(rect, CornerRadius::ZERO, fill, frame, StrokeKind::Inside);
     } else {
         ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     }
