@@ -68,6 +68,9 @@ const WARM_UP: Duration = Duration::from_millis(500);
 /// The open files of an idle process are read again after this many samples. Reading them all takes
 /// longer than the rest of a sample.
 const OPEN_FILES_EVERY: u32 = 5;
+/// The watches of a process are counted again after this many samples. The kernel writes a line for
+/// each, and a daemon can have hundreds of thousands.
+const WATCHES_EVERY: u32 = 15;
 const MAX_ARGS_CHARS: usize = 400;
 const LONG_RUNNING_SECS: i64 = 60 * 60;
 /// What starts within this many seconds of an agent's program is its helper, such as an MCP server.
@@ -652,10 +655,15 @@ impl Sampler {
                     100.0 * used as f64 / self.ticks_per_second / seconds
                 });
                 let gpu_use = gpu_snapshot.processes.get(pid).copied().unwrap_or_default();
-                let is_due = used > 0 || pid.wrapping_add(self.samples).is_multiple_of(OPEN_FILES_EVERY);
-                let fd_meta = match read_before.remove(pid) {
-                    Some((started, before)) if !is_due && started == now.stat.started => before,
-                    _ => inspect_tracked_pid_fds(&self.root, *pid, &listen_inodes),
+                let turn = pid.wrapping_add(self.samples);
+                let before = read_before.remove(pid).filter(|(started, _)| *started == now.stat.started);
+                let fd_meta = match before {
+                    Some((_, before)) if used == 0 && !turn.is_multiple_of(OPEN_FILES_EVERY) => before,
+                    before => {
+                        let counted = before.filter(|_| !turn.is_multiple_of(WATCHES_EVERY));
+                        let counted = counted.map(|(_, before)| (before.inotify_instances, before.inotify_watches));
+                        inspect_tracked_pid_fds(&self.root, *pid, &listen_inodes, counted)
+                    }
                 };
                 open_files.insert(*pid, (now.stat.started, fd_meta.clone()));
                 total_inotify_instances = total_inotify_instances.saturating_add(fd_meta.inotify_instances);
@@ -741,10 +749,13 @@ struct TrackedFdMeta {
 }
 
 /// Inspects cwd + open fds for a single tracked agent/terminal/script PID (bounded to 512 fds).
+/// `counted` holds the inotify instances and watches of an earlier look. The watches are taken from
+/// there while the process has as many instances as then.
 fn inspect_tracked_pid_fds(
     proc_root: &Path,
     pid: u32,
     listen_inodes: &HashMap<u64, u16>,
+    counted: Option<(u64, u64)>,
 ) -> TrackedFdMeta {
     let mut meta = TrackedFdMeta::default();
     let pid_dir = proc_root.join(pid.to_string());
@@ -759,6 +770,7 @@ fn inspect_tracked_pid_fds(
     };
     let mut ports = HashSet::new();
     let mut scratch_seen = HashSet::new();
+    let mut inotify = Vec::new();
     for entry in entries.flatten().take(512) {
         let Ok(target) = std::fs::read_link(entry.path()) else { continue };
         let Some(text) = target.to_str() else { continue };
@@ -769,15 +781,7 @@ fn inspect_tracked_pid_fds(
         {
             ports.insert(port);
         } else if text == "anon_inode:inotify" {
-            meta.inotify_instances += 1;
-            if let Some(fd_name) = entry.file_name().to_str()
-                && let Ok(info) = std::fs::read_to_string(pid_dir.join("fdinfo").join(fd_name))
-            {
-                meta.inotify_watches += info
-                    .lines()
-                    .filter(|l| l.starts_with("inotify wd:"))
-                    .count() as u64;
-            }
+            inotify.push(entry.file_name());
         } else if crate::scratch::can_be_entry(text)
             && meta.open_scratch_paths.len() < 32
             && !text.ends_with(" (deleted)")
@@ -786,6 +790,14 @@ fn inspect_tracked_pid_fds(
             meta.open_scratch_paths.push(text.to_owned());
         }
     }
+    meta.inotify_instances = inotify.len() as u64;
+    meta.inotify_watches = match counted {
+        Some((instances, watches)) if instances == meta.inotify_instances => watches,
+        _ => {
+            let infos = inotify.iter().filter_map(|fd| std::fs::read_to_string(pid_dir.join("fdinfo").join(fd)).ok());
+            infos.map(|info| info.lines().filter(|l| l.starts_with("inotify wd:")).count() as u64).sum()
+        }
+    };
     if !ports.is_empty() {
         let mut sorted: Vec<u16> = ports.into_iter().collect();
         sorted.sort_unstable();
@@ -1598,6 +1610,36 @@ mod tests {
         watch(10, 4);
         let seen: Vec<u64> = (0..OPEN_FILES_EVERY).map(|_| sample(6)).collect();
         assert_eq!(seen, [3, 3, 4, 4, 4], "an idle one when its turn comes");
+        std::fs::remove_dir_all(&root).expect("the folder goes");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn watches_are_counted_when_their_turn_comes_or_files_are_opened() {
+        let root = std::env::temp_dir().join(format!("tpui-watches-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (fd, info) = (root.join("10/fd"), root.join("10/fdinfo"));
+        for dir in [&fd, &info] {
+            std::fs::create_dir_all(dir).expect("a folder");
+        }
+        let watch = |name: &str, watches: usize| {
+            let _ = std::os::unix::fs::symlink("anon_inode:inotify", fd.join(name));
+            std::fs::write(info.join(name), "pos:\t0\n".to_owned() + &"inotify wd:1\n".repeat(watches)).expect("a file");
+        };
+        let mut sampler = Sampler::new(root.clone());
+        let mut time = 0;
+        let mut sample = || {
+            time += 1;
+            let busy = process(1, time, 0, "PASEO_AGENT_ID=a", "claude");
+            advance(&mut sampler, HashMap::from([(10, busy)]), Some(2)).inotify_watches
+        };
+        watch("3", 2);
+        assert_eq!(sample(), 2);
+        watch("3", 5);
+        // Process 10 has its turn in the fifth sample.
+        assert_eq!([sample(), sample(), sample(), sample()], [2, 2, 2, 5]);
+        watch("4", 1);
+        assert_eq!(sample(), 6, "a new instance is counted at once");
         std::fs::remove_dir_all(&root).expect("the folder goes");
     }
 
