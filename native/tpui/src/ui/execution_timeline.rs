@@ -966,7 +966,7 @@ fn paint_ruler_header(
         for (i, frac) in [0.0_f32, 0.25, 0.5, 0.75, 1.0].into_iter().enumerate() {
             let ms = (frac as f64 * total_ms as f64).round() as i64;
             let txt = if i == 0 {
-                "0ms".to_owned()
+                "0 ms".to_owned()
             } else {
                 duration(ms)
             };
@@ -1545,7 +1545,7 @@ fn rich_tooltip(
 
 fn duration(ms: i64) -> String {
     match ms {
-        0..1000 => format!("{ms}ms"),
+        0..1000 => format!("{ms} ms"),
         1000..60_000 => format!("{:.1}s", ms as f64 / 1000.0),
         _ => format_duration_secs(ms / 1000),
     }

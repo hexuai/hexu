@@ -1765,7 +1765,7 @@ fn show_worktrees_card(
             p.foreground,
         );
         let sub = format!(
-            "{} linked · {} · {}ms scan",
+            "{} linked · {} · {} ms scan",
             wt.linked,
             plural(wt.repos_count, "repo"),
             wt.duration_ms,

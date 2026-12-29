@@ -2679,7 +2679,7 @@ impl Engine {
                     if tokio::time::Instant::now() >= deadline {
                         return Err((
                             "browser_timeout",
-                            format!("Timed out after {timeout_ms}ms waiting for condition."),
+                            format!("Timed out after {timeout_ms} ms waiting for condition."),
                             true,
                         ));
                     }

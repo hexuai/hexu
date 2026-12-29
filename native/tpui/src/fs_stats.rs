@@ -2378,7 +2378,7 @@ pub fn classify_fs_health(
                 return FsHealth::crit("FS errors", format!("{} ext4 errors recorded", e.errors_count));
             }
             if let Some(j) = &e.jbd2 && j.avg_commit_ms >= 500 {
-                return FsHealth::crit("Slow journal", format!("JBD2 avg commit {}ms", j.avg_commit_ms));
+                return FsHealth::crit("Slow journal", format!("JBD2 avg commit {} ms", j.avg_commit_ms));
             }
             if let Some(h) = classify_space_health(space) {
                 return h;
@@ -2387,7 +2387,7 @@ pub fn classify_fs_health(
                 return FsHealth::warn("Warnings", format!("{} ext4 warnings", e.warning_count));
             }
             if let Some(j) = &e.jbd2 && j.avg_commit_ms >= 150 {
-                return FsHealth::warn("Journal busy", format!("JBD2 avg commit {}ms", j.avg_commit_ms));
+                return FsHealth::warn("Journal busy", format!("JBD2 avg commit {} ms", j.avg_commit_ms));
             }
             FsHealth::ok("Calm", "ext4 nominal")
         }
@@ -2396,7 +2396,7 @@ pub fn classify_fs_health(
                 return FsHealth::crit(&z.state, format!("ZFS pool {} is {}", z.pool, z.state));
             }
             if let Some(ms) = z.last_txg_ms && ms >= 500 {
-                return FsHealth::crit("TXG stall", format!("Last TXG sync {ms}ms"));
+                return FsHealth::crit("TXG stall", format!("Last TXG sync {ms} ms"));
             }
             if let Some(h) = classify_space_health(space) {
                 return h;
@@ -4172,7 +4172,7 @@ pub fn format_duration_ms(ms: u64) -> String {
     } else if ms >= 1_000 {
         format!("{:.2}s", ms as f64 / 1000.0)
     } else {
-        format!("{ms}ms")
+        format!("{ms} ms")
     }
 }
 
