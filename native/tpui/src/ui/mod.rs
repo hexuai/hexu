@@ -1533,10 +1533,12 @@ fn show_tab_rail(
             state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
         }
     }
+    let overview_view_width =
+        bar.width() - if sidebar_hidden && !tabs_on_left { 2.0 * CARD_MARGIN } else { CARD_MARGIN };
     if in_conversation
         && !state.is_split()
         && state.block_details.is_none()
-        && overview::fits(state, bar.width() - CARD_MARGIN)
+        && overview::fits(overview_view_width)
     {
         right -= 30.0;
         let shown = state.config.show_overview;
@@ -3940,6 +3942,51 @@ mod tests {
         state.enter_vibe_mode(&ctx);
         run_pass(&ctx, &mut state, keys());
         assert!(!state.config.zen_mode && state.vibe.active, "it works in Vibe mode too");
+    }
+
+    #[test]
+    fn top_bar_overview_toggle_works_with_wide_content_width() {
+        let (ctx, mut state) = quiet();
+        state.config.content_width = crate::config::ContentWidthPreset::Wide;
+        state.config.show_overview = true;
+        state.show_right_explorer = true;
+        ctx.enable_accesskit();
+
+        let find_top_bar_button = |state: &mut AppState, width: f32, name: &str| {
+            state.changes.everything();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 820.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.take().expect("accessible names");
+            update.nodes.iter().find_map(|(_, node)| {
+                let matches = node.label().is_some_and(|label| label == name);
+                let rect = node.bounds()?;
+                (matches && rect.y1 as f32 <= BAR_HEIGHT + 4.0)
+                    .then(|| Pos2::new((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5))
+            })
+        };
+
+        let hide_pos = find_top_bar_button(&mut state, 1280.0, "Hide overview")
+            .expect("top-bar Hide overview button should render with Wide content width");
+        click_at(&ctx, &mut state, hide_pos);
+        assert!(!state.config.show_overview, "clicking Hide overview should disable show_overview");
+
+        let show_pos = find_top_bar_button(&mut state, 1280.0, "Show overview")
+            .expect("top-bar Show overview button should render when overview is hidden");
+        assert_eq!(hide_pos, show_pos, "overview toggle button should stay in place");
+        click_at(&ctx, &mut state, show_pos);
+        assert!(state.config.show_overview, "clicking Show overview should re-enable show_overview");
+
+        // On tiny viewports below the minimum width, the top-bar button hides cleanly.
+        state.show_left_sidebar = false;
+        state.show_right_explorer = false;
+        assert!(
+            find_top_bar_button(&mut state, 340.0, "Hide overview").is_none(),
+            "overview toggle button should hide below minimum viewport width"
+        );
     }
 
     fn card_left(out: &egui::FullOutput, state: &AppState) -> f32 {
