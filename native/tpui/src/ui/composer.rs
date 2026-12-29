@@ -1431,12 +1431,14 @@ fn show_background_work(ui: &mut Ui, state: &AppState, p: &Palette, agent_id: &s
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let mark = Mark::Tinted(Icon::SquareTerminal, p.dot_running);
     let resp = pill(ui, state, p, &[(mark, label.clone())], open);
-    ui.painter().rect_stroke(
-        resp.rect,
-        CornerRadius::same((resp.rect.height() * 0.5) as u8),
-        Stroke::new(1.0, p.dot_running.gamma_multiply(0.65)),
-        StrokeKind::Inside,
-    );
+    if !p.win2k {
+        ui.painter().rect_stroke(
+            resp.rect,
+            CornerRadius::same((resp.rect.height() * 0.5) as u8),
+            Stroke::new(1.0, p.dot_running.gamma_multiply(0.65)),
+            StrokeKind::Inside,
+        );
+    }
     let features = state.features();
     if !features.agent_background_work {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));

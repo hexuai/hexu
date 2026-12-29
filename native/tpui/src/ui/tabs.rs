@@ -2750,8 +2750,10 @@ fn tab_trailing_width(state: &AppState, id: &str) -> f32 {
 }
 
 fn paint_background_badge(ctx: &egui::Context, painter: &egui::Painter, p: &Palette, center: Pos2) {
-    let badge = Rect::from_center_size(center, Vec2::splat(20.0));
-    painter.rect_filled(badge, CornerRadius::same(5), p.dot_running.gamma_multiply(0.18));
+    if !p.win2k {
+        let badge = Rect::from_center_size(center, Vec2::splat(20.0));
+        painter.rect_filled(badge, CornerRadius::same(5), p.dot_running.gamma_multiply(0.18));
+    }
     paint_icon_at(ctx, painter, Icon::SquareTerminal, center, 15.0, p.dot_running);
 }
 

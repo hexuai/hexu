@@ -1070,11 +1070,13 @@ fn show_waterfall_row(
 
     // 1. Semantic icon inside a subtle tinted badge.
     let icon_center = pos2(rect.left() + 14.0, cy);
-    painter.rect_filled(
-        Rect::from_center_size(icon_center, vec2(18.0, 18.0)),
-        CornerRadius::same(5),
-        accent.gamma_multiply(if p.dark { 0.16 } else { 0.12 } + 0.08 * glow),
-    );
+    if !p.win2k {
+        painter.rect_filled(
+            Rect::from_center_size(icon_center, vec2(18.0, 18.0)),
+            CornerRadius::same(5),
+            accent.gamma_multiply(if p.dark { 0.16 } else { 0.12 } + 0.08 * glow),
+        );
+    }
     paint_icon_at(ui.ctx(), painter, event.icon(), icon_center, 11.5, accent);
 
     // 2. Right-hand micro badge inside the label column (Retry / Failed / Running).

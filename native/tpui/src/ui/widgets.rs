@@ -243,12 +243,8 @@ fn frame_ppp_and_ctx_uid(ctx: &egui::Context) -> (f32, u64) {
 /// Paints an icon on whole pixels. Even sizes stay sharp inside even-sized controls. All icons
 /// share one GPU sprite atlas, so they batch into one `TextureId`.
 pub fn paint_icon(ui: &Ui, icon: Icon, center: Pos2, size: f32, tint: Color32) {
-    if win2k::is_active() {
-        match win2k::drawing_in(icon, tint) {
-            Drawing::Art(art) => return paint_win2k_icon(ui.painter(), art, center, size, tint.a()),
-            Drawing::Glyph(glyph) => return win2k::paint_glyph(ui.painter(), glyph, center, tint),
-            Drawing::Tinted => {}
-        }
+    if paint_classic_icon(ui.painter(), icon, center, size, tint) {
+        return;
     }
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ui.ctx());
@@ -258,6 +254,19 @@ pub fn paint_icon(ui: &Ui, icon: Icon, center: Pos2, size: f32, tint: Color32) {
         return;
     }
     icon.image(tint, size).paint_at(ui, rect);
+}
+
+/// Paints the drawing that the Windows 2000 theme has for an icon. Returns whether it has one.
+fn paint_classic_icon(painter: &egui::Painter, icon: Icon, center: Pos2, size: f32, tint: Color32) -> bool {
+    if !win2k::is_active() {
+        return false;
+    }
+    match win2k::drawing_in(icon, tint) {
+        Drawing::Art(art) => paint_win2k_icon(painter, art, center, size, tint.a()),
+        Drawing::Glyph(glyph) => win2k::paint_glyph(painter, glyph, center, tint),
+        Drawing::Tinted => return false,
+    }
+    true
 }
 
 /// The chevron of an [`egui::CollapsingHeader`], as on all other rows that fold.
@@ -278,6 +287,9 @@ pub fn paint_icon_at(
     size: f32,
     tint: Color32,
 ) {
+    if paint_classic_icon(painter, icon, center, size, tint) {
+        return;
+    }
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ctx);
     let rect = snapped_square_ppp(ppp, center, size);

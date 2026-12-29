@@ -149,11 +149,6 @@ fn faded(painter: &Painter, part: f32) -> Painter {
 }
 
 fn icon(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Color32) {
-    if win2k::is_active()
-        && let win2k::Drawing::Glyph(glyph) = win2k::drawing(icon)
-    {
-        return win2k::paint_glyph(painter, glyph, center, color);
-    }
     paint_icon_at(painter.ctx(), painter, icon, center, size, color);
 }
 

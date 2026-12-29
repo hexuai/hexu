@@ -2910,6 +2910,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
             let shown = home_relative(Path::new(relative_path(path, ctx.cwd)));
             let file_key = work_card_file_key(id, path);
             let mut file_open = recall::<bool>(&file_key).unwrap_or(false);
+            let mut to_panel = false;
             let resp = work_card_row(ui, p, widget.with(path), &shown, file_open, |ui, inner, hot| {
                 let cy = inner.center().y;
                 let name = path.rsplit('/').next().unwrap_or(path);
@@ -2920,7 +2921,14 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
                 } else {
                     paint_file_icon(ui, FileIcon::for_name(name), slot, 16.0);
                 }
-                let mut right = inner.right() - paint_diff_stats(ui, p, inner.right(), cy, file.stats);
+                let mut right = inner.right();
+                if file_open && !inline {
+                    let button = IconButton::new(Icon::PanelRight, "Open in the details panel").small();
+                    let at = Pos2::new(right - 8.0, cy);
+                    to_panel = button.show_at(ui, p, at, widget.with((path, "panel"))).clicked();
+                    right -= 24.0;
+                }
+                right -= paint_diff_stats(ui, p, right, cy, file.stats);
                 if file.edits > 1 {
                     let at = Pos2::new(right, cy);
                     let font = ui_font(Weight::Regular, 12.0);
@@ -2956,13 +2964,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
                     menu_row(ui, p, row).clicked()
                 };
                 if !inline && item(Icon::PanelRight, "Open in the details panel") {
-                    let target = BlockDetailsTarget::EditedFile {
-                        agent_id: ctx.agent_id.to_owned(),
-                        path: path.clone(),
-                        row_ids: file.row_ids.clone(),
-                        show_full_file: false,
-                    };
-                    *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
+                    to_panel = true;
                 } else if item(Icon::Copy, "Copy path") {
                     copied_path = true;
                     *ctx.action.borrow_mut() = Some(TimelineAction::Toast("Copied".to_owned()));
@@ -2971,8 +2973,17 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
             if copied_path {
                 ui.ctx().copy_text(path.clone());
             }
+            if to_panel {
+                let target = BlockDetailsTarget::EditedFile {
+                    agent_id: ctx.agent_id.to_owned(),
+                    path: path.clone(),
+                    row_ids: file.row_ids.clone(),
+                    show_full_file: false,
+                };
+                *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
+            }
             if file_open {
-                show_work_card_file_diff(ui, group, ctx, id, path, &file.row_ids, !inline);
+                show_work_card_file_diff(ui, group, ctx, id, path, &file.row_ids);
             }
         }
         ui.add_space(4.0);
@@ -3021,7 +3032,6 @@ fn show_work_card_file_diff(
     card_id: u64,
     path: &str,
     row_ids: &[u64],
-    can_open_panel: bool,
 ) {
     let p = ctx.p;
     let style = ctx.detail_style();
@@ -3033,28 +3043,6 @@ fn show_work_card_file_diff(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            if can_open_panel {
-                let size = Vec2::new(ui.available_width(), ui_row(28.0));
-                let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
-                let mut buttons = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(bar.shrink2(Vec2::new(8.0, 0.0)))
-                        .layout(Layout::right_to_left(Align::Center)),
-                );
-                buttons.spacing_mut().item_spacing.x = 2.0;
-                let open_btn = IconButton::new(Icon::PanelRight, "Open in the details panel").small();
-                if open_btn.show(&mut buttons, p).clicked() {
-                    let target = BlockDetailsTarget::EditedFile {
-                        agent_id: ctx.agent_id.to_owned(),
-                        path: path.to_owned(),
-                        row_ids: row_ids.to_vec(),
-                        show_full_file: false,
-                    };
-                    *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
-                }
-                copy_button(&mut buttons, p, "Copy path", path);
-                hairline(ui, p);
-            }
             scrolling_body(ui, &format!("work_file/{card_id:016x}/{path}"), |ui| {
                 let edits = group.iter().filter(|row| row_ids.contains(&row.id));
                 for (i, row) in edits.enumerate() {
