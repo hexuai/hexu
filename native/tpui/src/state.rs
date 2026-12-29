@@ -1,6 +1,8 @@
 use crate::agent_data::AgentData;
 use crate::ask::Ask;
-use crate::client::{ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand};
+use crate::client::{
+    ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand, shown_address,
+};
 use crate::clipboard::PastedImage;
 use crate::compaction;
 use crate::config::{AppConfig, SendBehavior, SidebarSort, WorkspaceIsolation};
@@ -9,6 +11,7 @@ use crate::diff_cache::{FNV_OFFSET, fnv_bytes, with_explorer_state};
 use crate::folder_sizes::FolderSizes;
 use crate::frame_stats::FrameStats;
 use crate::fs_stats::{FsMonitor, SampleMode};
+use crate::host_layout::HostLayout;
 use crate::icons::Icon;
 use crate::markdown::{CachedMarkdown, first_text};
 use crate::plugin_facts;
@@ -2446,6 +2449,11 @@ pub struct AppState {
     pub closed_tabs: HashSet<String>,
     pub tab_groups: TabGroupsState,
     pub split_layout: Option<SplitLayout>,
+    /// The layouts of the daemons that are not shown, by `host_key`.
+    pub host_layouts: BTreeMap<String, HostLayout>,
+    /// The address that the client was told to move to. What arrives before the client starts on it
+    /// is from the previous daemon.
+    moving_to: Option<String>,
     pub broadcast: BroadcastState,
     pub active_view: ActiveView,
 
@@ -2728,6 +2736,8 @@ impl AppState {
             closed_tabs: HashSet::new(),
             tab_groups: TabGroupsState::default(),
             split_layout: None,
+            host_layouts: BTreeMap::new(),
+            moving_to: None,
             broadcast: BroadcastState::default(),
             active_view: ActiveView::Conversation,
             composer_text: String::new(),
@@ -3982,10 +3992,18 @@ impl AppState {
         }
     }
 
-    /// Drops what the current daemon reported, remembers `url` and connects to it.
+    /// Drops what the current daemon reported, remembers `url` and connects to it. The tabs, groups
+    /// and splits of each daemon are kept for when it is shown again.
     pub fn connect_to(&mut self, url: String, password: Option<String>) {
+        self.keep_layout();
+        let shown = self.selected_agent_id.clone();
+        self.swap_draft(shown.as_deref(), None);
         self.clear_host_state();
         self.daemon_url.clone_from(&url);
+        self.restore_layout();
+        let shown = self.selected_agent_id.clone();
+        self.swap_draft(None, shown.as_deref());
+        self.moving_to = self.client.is_some().then(|| url.clone());
         self.daemon_password.clone_from(&password);
         self.settings_url_draft.clone_from(&url);
         if crate::connection::Connection::parse(&url).is_ok_and(|target| target.rememberable()) {
@@ -4400,6 +4418,13 @@ impl AppState {
                 batch_iter = items.into_iter();
                 next = batch_iter.next().or_else(|| rx.try_recv().ok());
                 continue;
+            }
+            if let Some(url) = &self.moving_to {
+                if !matches!(&ev, DaemonEvent::Connecting { url: now } if *now == shown_address(url)) {
+                    next = batch_iter.next().or_else(|| rx.try_recv().ok());
+                    continue;
+                }
+                self.moving_to = None;
             }
             processed += 1;
             let updated = match &ev {

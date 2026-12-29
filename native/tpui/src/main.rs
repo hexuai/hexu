@@ -27,6 +27,7 @@ mod frame_stats;
 mod fs_stats;
 mod gpu;
 mod highlight;
+mod host_layout;
 mod icon_atlas;
 mod icon_data;
 mod icons;

@@ -275,7 +275,8 @@ Launch the client to connect to the local daemon on port 6767:
 ```
 
 Use `tpui` in place of `./builds/tpui/tpui` if the binary is on your PATH. For a daemon on
-another host or port, pass its WebSocket URL to `--url`.
+another host or port, pass its WebSocket URL to `--url`. `tpui` keeps the tabs, tab groups and splits
+of each daemon and shows them again when you switch back.
 
 The **+** menu of the workspace tab bar opens a libghostty-vt terminal or an embedded browser tab.
 Terminals are shared with other Paseo clients on the same daemon, such as the mobile app: each one
