@@ -2124,8 +2124,9 @@ fn card_accent_color(status: AgentStatus, p: &Palette, anim_time: f64) -> Option
             let pulse = 0.55 + 0.45 * ((anim_time * 2.6).sin() * 0.5 + 0.5) as f32;
             Some(p.dot_running.gamma_multiply(pulse))
         }
-        AgentStatus::Failed | AgentStatus::RateLimited => Some(p.status_danger),
-        AgentStatus::Unread => Some(p.dot_success.gamma_multiply(0.85)),
+        AgentStatus::Failed => Some(p.dot_danger),
+        AgentStatus::RateLimited => Some(p.dot_rate_limit),
+        AgentStatus::Unread => Some(p.dot_success),
         AgentStatus::Idle => None,
     }
 }
