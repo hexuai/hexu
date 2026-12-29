@@ -23,10 +23,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 const TEXT_X: f32 = 24.0;
 /// How far the fill of an option reaches past its content.
 const OPTION_PAD: Vec2 = Vec2::new(8.0, 7.0);
-/// Space between the edge of a preview and its text, as for the command of a permission request.
+/// Inner padding of preview box (e.g. permission command).
 const PREVIEW_PAD: Vec2 = Vec2::new(13.0, 9.0);
 
-/// The questions of a request and what is filled in so far.
+/// Request questions and in-progress answers.
 struct Form {
     entries: Vec<Entry>,
     active: usize,
@@ -72,7 +72,7 @@ impl Entry {
         }
     }
 
-    /// Whether the user picked or typed something. An optional question has an answer without it.
+    /// True if answered (optional questions don't require input).
     fn is_filled(&self) -> bool {
         !self.picked.is_empty() || self.takes_text() && !self.other.trim().is_empty()
     }
@@ -132,7 +132,7 @@ pub fn asked(request: &AgentPermissionRequest) -> String {
     question.or_else(plan).unwrap_or_else(|| title(request))
 }
 
-/// The title of `request`. Without one of its own it is called like the tool call it is about.
+/// `request` title (defaults to its tool-call name).
 pub fn title(request: &AgentPermissionRequest) -> String {
     let own = request.title.clone().filter(|title| !title.is_empty() && *title != request.name);
     let network = || Some(format!("Network access to {}", host(request)?));
@@ -350,7 +350,7 @@ fn show_form(
     answer
 }
 
-/// The tab of one of several questions. As wide with an answer as without, and active or not.
+/// Question tab (fixed width regardless of answered/active state).
 fn show_tab(ui: &mut Ui, p: &Palette, label: &str, filled: bool, active: bool) -> Response {
     let font = ui_font(Weight::Medium, 13.0);
     let galley = cached_no_wrap_galley(ui.painter(), label, font, Color32::PLACEHOLDER);
@@ -491,7 +491,7 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     resp.clicked()
 }
 
-/// A radio button, or a checkbox when more than one option can be picked.
+/// Radio button (single-select) or checkbox (multi-select).
 fn paint_mark(ui: &Ui, p: &Palette, center: Pos2, picked: bool, multi: bool) {
     if multi {
         paint_checkbox(ui, p, center, picked);

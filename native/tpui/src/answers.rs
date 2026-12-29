@@ -1,7 +1,7 @@
-//! What the app asks the daemon for the agent on screen, and what it does with the answers.
+//! Daemon queries and replies for the active agent.
 
 use crate::alerts::{self, Alert, AlertTarget};
-use crate::ask::{Ask, CommandTarget};
+use crate::ask::{Ask, CommandTarget, RenameTarget};
 use crate::client::{Presence, UiCommand};
 use crate::config::{AlertMode, SendBehavior};
 use crate::protocol::{AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget};
@@ -14,9 +14,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long the slash commands of an agent are taken for current.
+/// Cache lifetime for agent slash commands.
 const COMMANDS_KEPT: Duration = Duration::from_secs(300);
-/// How often the daemon hears that the user still does something in this window.
+/// Client activity heartbeat interval.
 const PRESENCE_INTERVAL: Duration = Duration::from_secs(15);
 
 /// A slash command of an agent.
@@ -48,17 +48,17 @@ impl FileHit {
     }
 }
 
-/// The files that match what is typed after an `@`.
+/// `@`-mention file search results.
 #[derive(Default)]
 pub struct FileHits {
-    /// Folder and text of the search that `items` are for.
+    /// `(cwd, query)` that produced `items`.
     found: Option<(String, String)>,
     /// The search that has no answer yet.
     asked: Option<(String, String)>,
     pub items: Arc<[FileHit]>,
 }
 
-/// Which parts of the window the user looks at, as the daemon last heard.
+/// Last focus and view state reported to the daemon.
 #[derive(Default)]
 pub struct PresenceReport {
     sent: Option<(Presence, Instant)>,
@@ -206,6 +206,18 @@ impl AppState {
                 self.stopping_work.remove(&item_id);
                 self.take_stop(&agent_id, &item_id, output.err());
             }
+            Ask::Rename { target, name } => {
+                if self.rename_drafts.get(&target) != Some(&name) {
+                    return;
+                }
+                match output {
+                    Ok(reply) if reply["accepted"] == true => {
+                        self.rename_drafts.remove(&target);
+                    }
+                    Ok(_) => self.show_toast("The daemon declined the rename"),
+                    Err(reason) => self.show_toast(format!("Rename failed: {reason}")),
+                }
+            }
             // The daemon sends the list with the new name.
             Ask::RenameTerminal { .. } => {
                 if let Err(reason) = output {
@@ -214,6 +226,14 @@ impl AppState {
             }
             Ask::ImportableSessions { provider, generation, .. } => self.take_importable(&provider, generation, output),
             Ask::ImportSession { key, .. } => self.take_import(&key, output),
+        }
+    }
+
+    pub fn rename(&mut self, target: RenameTarget, name: String) {
+        self.rename_drafts.insert(target.clone(), name.clone());
+        let cmd = UiCommand::Ask(Ask::Rename { target, name });
+        if !self.client.as_ref().is_some_and(|client| client.cmd_tx.send(cmd).is_ok()) {
+            self.show_toast("Rename failed: the daemon is not connected");
         }
     }
 
@@ -284,6 +304,11 @@ impl AppState {
             Some(value.to_owned())
         };
         if let (Some(provider), Some(agent_id)) = (setting("provider"), self.selected_agent_id.clone()) {
+            let provider_options = item
+                .pointer("/providerSwitch/providerOptions")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
             self.staged_switches.insert(
                 agent_id,
                 StagedProviderSwitch {
@@ -291,6 +316,7 @@ impl AppState {
                     model: setting("model"),
                     mode_id: setting("modeId"),
                     thinking_option_id: setting("thinkingOptionId"),
+                    provider_options,
                 },
             );
         }
@@ -305,7 +331,7 @@ impl AppState {
         }
     }
 
-    /// Who a waiting message is from, `None` for the user.
+    /// Queued message sender (`None` = user).
     pub fn queued_sender(&self, sender: &Sender) -> Option<String> {
         let name = |id: &str, title: &Option<String>| {
             let known = self.agents.get(id).map(|a| a.snapshot.display_title().to_owned());
@@ -395,7 +421,7 @@ impl AppState {
         })
     }
 
-    /// The compiled plugin that takes `/name args`, with the command for it.
+    /// Compiled plugin matching `/name args` and its command.
     pub(crate) fn plugin_command_in(&self, text: &str) -> Option<(String, PluginUiEvent)> {
         let (word, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
         let (plugin_id, command) = self.compiled_slash_commands().find(|(_, c)| c.id == word)?;
@@ -422,7 +448,7 @@ impl AppState {
         self.ask(Ask::UndoArchive { workspace_id });
     }
 
-    /// What an agent left running, asked for when its list opens. Updates come by themselves then.
+    /// Fetches background tasks on opening the list. Updates arrive automatically.
     pub fn list_background_work(&mut self, agent_id: &str) {
         self.background_work.remove(agent_id);
         self.ask(Ask::BackgroundWork { agent_id: agent_id.to_owned() });
@@ -521,7 +547,7 @@ impl AppState {
         }
     }
 
-    /// Opens what a notification that was clicked is about.
+    /// Opens the target of a clicked notification.
     pub(crate) fn open_alert(&mut self, target: AlertTarget, token: Option<String>, ctx: &egui::Context) {
         match token {
             Some(token) => crate::wayland_dnd::activate_window(token),
@@ -548,7 +574,7 @@ impl AppState {
         }
     }
 
-    /// Takes what the daemon sent while nothing is shown, and goes on counting what agents use.
+    /// Processes daemon events and tracks usage while hidden.
     pub fn work_while_hidden(&mut self, ctx: &egui::Context) {
         self.changed_while_hidden |= self.drain_daemon_events(ctx);
         crate::spydr::tick(self, ctx);
@@ -616,6 +642,28 @@ mod tests {
         std::iter::from_fn(|| sent.try_recv().ok())
             .filter_map(|cmd| if let UiCommand::ShowAlert(alert) = cmd { Some(alert) } else { None })
             .collect()
+    }
+
+    #[test]
+    fn rename_keeps_the_latest_draft_and_follows_the_daemon_title() {
+        let (mut state, _sent, events) = state();
+        let target = RenameTarget::Agent("a1".into());
+        let ask = |name: &str| Ask::Rename { target: target.clone(), name: name.into() };
+        state.rename(target.clone(), "Old".into());
+        state.rename(target.clone(), "Review".into());
+        let accepted = || Ok(serde_json::json!({"accepted": true}));
+        state.take_answer(ask("Old"), accepted());
+        assert_eq!(state.rename_drafts[&target], "Review");
+        state.take_answer(ask("Review"), accepted());
+        assert!(state.rename_drafts.is_empty());
+        let delta = crate::turbopaseo::AgentDelta {
+            id: "a1".into(),
+            title: Some("Review".into()),
+            ..Default::default()
+        };
+        events.send(DaemonEvent::AgentDelta(Box::new(delta))).unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+        assert!(state.agents["a1"].matches("review"));
     }
 
     #[test]

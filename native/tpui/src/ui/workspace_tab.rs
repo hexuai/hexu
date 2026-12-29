@@ -1,7 +1,9 @@
 use super::tabs::{
     CLOSE_W, CONTROL, GAP, HEIGHT, MARK_W, PIECE, PIN_W, WIDEST, cover_title_end, fade_ends, fit_widths, title_tail,
 };
+use crate::ask::RenameTarget;
 use crate::icons::Icon;
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     FieldStyle, IconButton, MenuRow, cached_no_wrap_galley, context_menu, has_open_menu, hover_fill, menu_row,
@@ -120,7 +122,9 @@ impl Rail {
             return shown.inner;
         }
         let hidden = shown.state.clamped_offset().x;
-        fade_ends(ui, shown.inner_rect, hidden, self.tabs.iter().copied(), palette.surface_sidebar);
+        if palette.glass.is_none() {
+            fade_ends(ui, shown.inner_rect, hidden, self.tabs.iter().copied(), palette.surface_sidebar);
+        }
         let center = Pos2::new(end - CONTROL / 2.0, cy);
         let picked = show_menu(ui, palette, id_salt, center, &tabs);
         shown.inner.or(picked.map(|i| (i, Action::Select)))
@@ -192,7 +196,16 @@ impl Tab<'_> {
         let hot = self.selected || lit;
         let fill = if self.selected { palette.surface_sidebar_selected } else { hover_fill(palette) };
         if hot {
-            ui.painter().rect_filled(rect, radius, fill);
+            if let Some(g) = palette.glass {
+                let style = if self.selected {
+                    super::glass::GlassStyle::Pill
+                } else {
+                    super::glass::GlassStyle::Hover
+                };
+                super::glass::paint_glass_control(ui.painter(), rect, 6.0, palette, g, style, fill, 1.0);
+            } else {
+                ui.painter().rect_filled(rect, radius, fill);
+            }
         }
 
         let color = if hot { palette.foreground } else { palette.foreground_muted };
@@ -233,17 +246,17 @@ impl Tab<'_> {
             action = Some(Action::Close);
         }
         context_menu(&tab, |ui| {
-            if let Some(name) = self.name.and_then(|name| name_field(ui, palette, id, name)) {
-                action = Some(Action::Rename(name));
+            if let Some(name) = self.name {
+                ui.set_width(218.0);
+                if let Some(name) = name_field(ui, palette, &tab, name, None) {
+                    action = Some(Action::Rename(name));
+                }
             }
             let row = MenuRow { icon: Some(Icon::X), label: self.close_label, ..Default::default() };
             if menu_row(ui, palette, row).clicked() {
                 action = Some(Action::Close);
             }
         });
-        if self.name.is_some() && !has_open_menu(ui, &tab) {
-            ui.data_mut(|data| data.remove::<String>(draft_id(id)));
-        }
         if self.selected {
             reveal_selection(ui, ui.scope_id().with("revealed_tab"), self.id, rect);
         }
@@ -254,17 +267,33 @@ impl Tab<'_> {
     }
 }
 
-fn draft_id(tab: Id) -> Id {
-    tab.with("new_name")
+pub(super) fn rename_menu(
+    ui: &mut Ui,
+    state: &AppState,
+    row: &egui::Response,
+    target: RenameTarget,
+    name: &str,
+) -> Option<(RenameTarget, String)> {
+    ui.set_width(260.0);
+    let retry = state.rename_drafts.get(&target).map(String::as_str);
+    name_field(ui, &state.palette, row, name, retry).map(|new| (target, new))
 }
 
-/// The top of a tab's menu, where it can be given another name. Returns the name once it is entered.
-fn name_field(ui: &mut Ui, palette: &Palette, tab: Id, name: &str) -> Option<String> {
-    // The field takes all the width it is offered.
-    ui.set_width(218.0);
-    let kept = ui.data(|data| data.get_temp::<String>(draft_id(tab)));
-    let opened = kept.is_none();
-    let mut draft = kept.unwrap_or_else(|| name.to_owned());
+fn name_field(
+    ui: &mut Ui,
+    palette: &Palette,
+    row: &egui::Response,
+    name: &str,
+    retry: Option<&str>,
+) -> Option<String> {
+    // Only one context menu can be open. Start fresh on each right-click.
+    let key = Id::unique("rename_menu_draft");
+    let opened = row.secondary_clicked();
+    let mut draft = if opened {
+        retry.unwrap_or(name).to_owned()
+    } else {
+        ui.data(|data| data.get_temp::<String>(key)).unwrap_or_else(|| name.to_owned())
+    };
     let field = text_field(ui, palette, "tab_name", &mut draft, "Name", ui.available_width(), FieldStyle::default());
     if opened {
         field.request_focus();
@@ -284,7 +313,7 @@ fn name_field(ui: &mut Ui, palette: &Palette, tab: Id, name: &str) -> Option<Str
     if entered {
         ui.close();
     }
-    ui.data_mut(|data| data.insert_temp(draft_id(tab), draft));
+    ui.data_mut(|data| data.insert_temp(key, draft));
     done
 }
 

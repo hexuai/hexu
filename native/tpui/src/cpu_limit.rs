@@ -25,6 +25,26 @@ pub struct Group {
     from_tp: bool,
 }
 
+impl Group {
+    /// The service of this user that the group belongs to.
+    pub fn service(&self) -> Option<&str> {
+        service_in(&self.path)
+    }
+}
+
+/// The service of this user whose cgroup is at `path`.
+pub fn service_in(path: &str) -> Option<&str> {
+    let name = unit_name(path);
+    (name.ends_with(".service") && path.contains("/user@")).then_some(name)
+}
+
+#[cfg(target_os = "linux")]
+impl Group {
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CpuLimit {
     /// Where the daemon listens.
@@ -35,10 +55,22 @@ pub struct CpuLimit {
     pub group: Option<Group>,
 }
 
+/// Strips a delegated `/daemon` leaf so a `tp`-started scope is attributed to its parent unit.
+fn normalize_daemon_cgroup(path: &str) -> &str {
+    if let Some(parent) = path.strip_suffix("/daemon") {
+        let parent_unit = unit_name(parent);
+        if parent_unit.ends_with(".scope") || parent_unit.ends_with(".service") {
+            return parent;
+        }
+    }
+    path
+}
+
 /// The cgroup of a process and the cores it may use.
 pub fn read(proc: &Path, pid: u32) -> Option<(String, Option<f32>)> {
     let text = std::fs::read_to_string(proc.join(pid.to_string()).join("cgroup")).ok()?;
-    let path = text.lines().find_map(|line| line.strip_prefix("0::"))?.to_owned();
+    let raw = text.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let path = normalize_daemon_cgroup(raw).to_owned();
     let cores = cores_of(&path);
     Some((path, cores))
 }
@@ -87,11 +119,16 @@ fn unit_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or_default()
 }
 
-/// What a command prints, which must fit in a pipe. Its error output is the error if it fails.
 fn run(command: &mut Command) -> io::Result<String> {
+    run_within(command, TIMEOUT)
+}
+
+/// What a command prints, which must fit in a pipe. If it fails, the error is its error output, or how
+/// it ended if it has none.
+pub fn run_within(command: &mut Command, time: Duration) -> io::Result<String> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + time;
     while child.try_wait()?.is_none() {
         if Instant::now() >= deadline {
             child.kill()?;
@@ -104,7 +141,8 @@ fn run(command: &mut Command) -> io::Result<String> {
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+    let error = String::from_utf8_lossy(&output.stderr);
+    Err(io::Error::other(if error.trim().is_empty() { output.status.to_string() } else { error.trim().to_owned() }))
 }
 
 /// A share of all cores as cores.
@@ -277,6 +315,15 @@ mod tests {
         assert_eq!(group(service, shown), None);
         assert_eq!(group(service, "MainPID=0\nDescription=paseo.service\nControlGroup=\n"), None);
         assert!(find_group("/", |_| true).is_ok_and(|group| group.is_none()));
+        assert_eq!(
+            normalize_daemon_cgroup("/user.slice/user@1000.service/app.slice/run-r1.scope/daemon"),
+            "/user.slice/user@1000.service/app.slice/run-r1.scope"
+        );
+        assert_eq!(
+            normalize_daemon_cgroup("/user.slice/user@1000.service/app.slice/paseo.service/daemon"),
+            "/user.slice/user@1000.service/app.slice/paseo.service"
+        );
+        assert_eq!(normalize_daemon_cgroup("/turbopaseo-123/daemon"), "/turbopaseo-123/daemon");
     }
 
     #[cfg(unix)]

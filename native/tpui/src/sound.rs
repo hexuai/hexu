@@ -20,9 +20,9 @@ const RATE: usize = 48_000;
 const DT: f32 = 1.0 / RATE as f32;
 /// Frames made at a time, 10 ms.
 const BLOCK: usize = 480;
-/// Seconds of sound the player gets in advance.
+/// Audio lookahead buffer (s).
 const AHEAD: f64 = 0.12;
-/// Behind by more seconds than this, the music leaves out what it missed.
+/// Maximum lag (s) before skipping missed music.
 const MAX_LATE: f64 = 0.25;
 const MAX_VOICES: usize = 96;
 const CROSSFADE: usize = RATE * 2;
@@ -173,7 +173,7 @@ impl Voice {
         self.slow *= self.slow_fall;
         self.fast *= self.fast_fall;
         let rise = |seconds: f32| (t / seconds).min(1.0);
-        // The ratio of the second oscillator, how far the pitch is off, and the sound.
+        // Second-oscillator ratio, detune, and timbre.
         let (ratio, bend, out) = match self.tone {
             Tone::Note(Touch::Look) => {
                 let body = sine(self.phase + 0.26 * self.fast * sine(self.second));
@@ -368,7 +368,7 @@ impl Hall {
     }
 }
 
-/// An echo that goes from side to side.
+/// Ping-pong stereo delay.
 struct Echo {
     left: Vec<f32>,
     right: Vec<f32>,
@@ -438,7 +438,7 @@ pub struct Synth {
     last_swell: Option<f64>,
     load: Load,
     gain: f32,
-    /// The level of the chord, which follows how many agents are at work.
+    /// Chord volume scaling with active agent count.
     pads: f32,
     level: f32,
 }
@@ -514,7 +514,7 @@ impl Synth {
             let n = beat % 16;
             let pitch = |i: usize| hz(f32::from(chord[i]));
             let pan = if (beat / 2).is_multiple_of(2) { -0.48 } else { 0.48 };
-            // Extra accents fall on the same grid as the agents' notes.
+            // Accents align to agent note grid.
             if matches!(n, 3 | 11) {
                 let gain = if score.style == SoundStyle::Focus { 0.024 } else { 0.082 };
                 if self.load.cpu > 0.02 && score.style != SoundStyle::Chiptune {
@@ -745,7 +745,7 @@ impl Synth {
         self.load.disk += (target.disk - self.load.disk) * follow;
         let end = clock + out.len() as f64 / RATE as f64;
         self.sequence(clock, end, &score);
-        // Notes from before the sound was on are too old to play.
+        // Skip notes predating audio start.
         self.upcoming.extend(score.notes.into_iter().filter(|note| note.at > clock - MAX_LATE));
         let crowd = 1.0 / (score.working.clamp(1, 10) as f32).powf(0.3);
         let (due, later) = std::mem::take(&mut self.upcoming).into_iter().partition(|note| note.at < end);

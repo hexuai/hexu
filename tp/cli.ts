@@ -76,6 +76,8 @@ const DAEMON: Field[] = [
       { name: "cpu_cores", type: "number", nullable: true },
       integer("tasks", "processes and threads of the group"),
       integer("process_memory_bytes", "for each process, set by ulimit"),
+      integer("workspaces_active", "active per-workspace child cgroups under the daemon cgroup"),
+      integer("workspaces_memory_bytes", "combined memory in use across active workspace cgroups"),
     ],
   },
 ];
@@ -87,13 +89,14 @@ const RELEASE: Field[] = [
   { name: "rollback", type: "boolean" },
 ];
 const RELEASES: Field = { name: "items", type: "array", items: { type: "object", fields: RELEASE } };
+const ALL_SETTING_NAMES = [...Object.keys(SETTINGS), ...Object.keys(DAEMON_SETTINGS)];
 const SETTING: Field[] = [
-  { name: "name", type: "string", enum: Object.keys(SETTINGS) },
+  { name: "name", type: "string", enum: ALL_SETTING_NAMES },
   { name: "value", type: "string" },
   { name: "default", type: "string" },
   { name: "description", type: "string" },
 ];
-const NAME: Arg = { name: "name", type: "string", required: true, enum: Object.keys(SETTINGS), description: "setting to use" };
+const NAME: Arg = { name: "name", type: "string", required: true, enum: ALL_SETTING_NAMES, description: "setting to use" };
 const NETWORK: ErrorKind[] = ["not_found", "unavailable", "timeout", "checksum"];
 const INSTALL: ErrorKind[] = [...NETWORK, "conflict", "io", "locked"];
 const START: ErrorKind[] = ["not_found", "parse", "unsupported", "daemon", "io"];
@@ -102,7 +105,7 @@ export const COMMANDS: Command[] = [
   {
     name: "install",
     description: "Install the latest release, or a local build",
-    notes: "On Linux this includes tpui, the desktop client. Does nothing if the latest release is installed. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
+    notes: "Installs the native CLI as paseo-tp and, on Linux x64, the tpui desktop client. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
     examples: ["tp install", "tp install dist/paseo-tp-linux-x64"],
     effects: "idempotent",
     args: [{ name: "file", type: "path", description: "paseo-tp from make dist" }],
@@ -199,7 +202,7 @@ export const COMMANDS: Command[] = [
     name: "rollback",
     description: "Switch to a retained Paseo release",
     notes: "Defaults to the previous release. Run tp restart to switch the daemon.",
-    examples: ["tp rollback", "tp rollback v0.22.4-14"],
+    examples: ["tp rollback", "tp rollback v0.23.0-tp-1"],
     effects: "non_idempotent",
     args: [{ name: "tag", type: "string", description: "release tag or directory from tp releases" }],
     errors: ["not_found", "conflict", "io", "locked"],
@@ -494,7 +497,7 @@ export function parse(argv: string[]): Invocation {
   // `tp config memory`: the bare group is a command only without more words.
   if (rest.length > 0 && command.aliases?.includes(words[0]) && COMMANDS.some(({ name }) => name.startsWith(`${words[0]} `))) {
     const [group, name, value] = words;
-    if (SETTINGS[name] !== undefined) {
+    if (SETTINGS[name] !== undefined || Object.hasOwn(DAEMON_SETTINGS, name)) {
       fail("usage", `unknown command "${group} ${name}"`, `did you mean: tp config ${value === undefined ? `get ${name}` : `set ${name} ${value}`}`);
     }
     unknownCommand(`${group} ${name}`);

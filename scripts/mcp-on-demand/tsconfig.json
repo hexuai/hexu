@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "paths": {
+      "@modelcontextprotocol/sdk/*": ["../../paseo/node_modules/@modelcontextprotocol/sdk/dist/esm/*"]
+    }
+  }
+}

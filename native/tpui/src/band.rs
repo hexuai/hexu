@@ -13,7 +13,7 @@ use std::time::Instant;
 
 /// Seconds the record takes for one turn, and so how long a note stays on it.
 pub const TURN: f64 = 32.0;
-/// How long before it sounds a note is known, so that the sound thread has not passed it yet.
+/// Lookahead so the audio thread never passes a note before it is scheduled.
 const LEAD: f64 = 0.2;
 /// An agent that is this many seconds ahead of the music leaves notes out.
 const MAX_AHEAD: f64 = 2.0;
@@ -21,7 +21,7 @@ const MAX_AHEAD: f64 = 2.0;
 const ASK_AFTER: f64 = 1.0;
 /// Notes kept for a sound thread that does not take them.
 const MAX_UNPLAYED: usize = 256;
-/// Recent tool calls remembered per groove.
+/// Maximum number of recent tool calls tracked per groove.
 const MAX_CALLS: usize = 32;
 /// Beats a chord lasts.
 const CHORD_BEATS: f64 = 8.0;
@@ -48,7 +48,7 @@ impl Load {
     }
 }
 
-/// Each style sets the instruments and scales the mood's tempo.
+/// Style selects instruments and scales mood tempo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SoundStyle {
     #[default]
@@ -212,7 +212,7 @@ impl Key {
         60.0 / self.bpm * CHORD_BEATS
     }
 
-    /// The number of the chord at `secs`, counted from the start.
+    /// Chord index at `secs` from the start.
     pub fn chord_index(&self, secs: f64) -> u64 {
         (secs.max(0.0) / self.chord_secs()) as u64
     }
@@ -231,7 +231,7 @@ pub fn hz(midi: f32) -> f32 {
     440.0 * 2f32.powf((midi - 69.0) / 12.0)
 }
 
-/// What an agent did. Each has a sound and a mark on the record.
+/// Agent event with sound and record mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Touch {
     /// Reads, searches or fetches.
@@ -315,7 +315,7 @@ impl Seat {
         }
     }
 
-    /// The next note of its melody, a step or two from the last one.
+    /// Next melody note, 1–2 steps from the previous note.
     fn wander(&mut self) -> i32 {
         self.dice ^= self.dice << 13;
         self.dice ^= self.dice >> 7;
@@ -336,7 +336,7 @@ impl Seat {
     }
 }
 
-/// What the sound thread needs for the next moment.
+/// Audio-thread snapshot for next slice.
 pub struct Score {
     pub mood: Mood,
     pub style: SoundStyle,
@@ -500,7 +500,7 @@ impl Stage {
             let seat = &mut self.seats[at];
             if seat.status == AgentStatus::NeedsInput && now >= seat.next_ask {
                 seat.next_ask = now + key.chord_secs();
-                // Rises to a note that wants to go on.
+                // Rising unresolved note.
                 self.play(at, now, 2.0, Touch::Ask, 0.8, key.degree(3));
                 self.play(at, now, 2.0, Touch::Ask, 1.0, key.degree(6));
             }
@@ -533,7 +533,7 @@ pub struct Band {
     /// Quieter while the user speaks.
     hushed: AtomicBool,
     volume: AtomicU8,
-    /// How loud it is right now, as the bits of an `f32`.
+    /// Current loudness as the bits of an `f32`.
     level: AtomicU32,
 }
 

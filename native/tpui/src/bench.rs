@@ -1,8 +1,6 @@
-//! Scaling benchmarks: each case at powers of ten, with hardware counters and allocations.
-//!
-//! Counts instead of times, because they repeat on a busy host. Each sample runs on a new thread and
-//! only that thread is counted. Build with `--features bench`, run `--bench-scale`.
-//! `--bench-digest` prints a hash of each frame of some scenes, to compare what two builds paint.
+//! Build with `--features bench`. Run `--bench-scale` at powers of ten. Each sample counts hardware events
+//! and allocations on its fresh thread alone. Counts are more repeatable than timings on a busy host.
+//! Compare paint across builds with per-frame hashes from `--bench-digest` for selected scenes.
 
 use crate::client::{DaemonClientHandle, Replay};
 use crate::config::AppConfig;
@@ -25,7 +23,7 @@ const MIN_SAMPLES: usize = 3;
 /// Live heap that ends a sweep.
 const HEAP_LIMIT: u64 = 3 << 30;
 const STAMP: &str = "2026-12-27T02:50:00Z";
-/// Keeps agents idle, as the spinner of a running one is never painted the same twice.
+/// Keeps agents idle so running spinners don't break determinism.
 static NONE_RUNS: AtomicBool = AtomicBool::new(false);
 
 /// Counts what the system allocator hands out.
@@ -219,8 +217,8 @@ impl Bench {
         self.only.is_empty() || self.only.iter().any(|(only, _)| case.starts_with(only.as_str()))
     }
 
-    /// Measures `run` at each size. It gets fresh input from `setup`, which is not measured, and
-    /// does its work `ops` times, so results are per operation.
+    /// At each size, prepare fresh input with unmeasured `setup`, measure `run` over `ops` repetitions and
+    /// report per operation.
     fn sweep<S>(
         &mut self,
         case: &str,
@@ -501,7 +499,7 @@ impl Script {
         {
             self.gaps.push((now - before).as_secs_f32() * 1e3);
         }
-        // The first frames of a part still belong to the one before.
+        // The first frames still belong to the previous part.
         if self.step > 3 && let Some(last) = last {
             let [a, b, c, d] = events.map(|n| n as f64);
             self.frames.push([f64::from(last.layout_us), f64::from(last.total_us), cpu_us - self.cpu_us, a, b, c, d, f64::from(last.drawing_us)]);
@@ -768,7 +766,7 @@ impl App {
         frame.textures_delta.clear();
     }
 
-    /// The state, to change it without an event of the daemon or the user.
+    /// Mutable state for setup without daemon or user events.
     fn state(&mut self) -> &mut AppState {
         crate::pane::changed();
         &mut self.state
@@ -876,8 +874,7 @@ const TABLE: &str = "| `name` | a value that is **bold** | 12,345 |\n";
 /// Size of a streamed delta. Providers send a few words at a time.
 const DELTA: usize = 48;
 
-/// Runs every case, or those that start with one of the comma-separated names in `only`. A name can
-/// have a size, as in `frame.hover=100`.
+/// Runs all cases or comma-separated prefixes in `only`, optionally with a size as in `frame.hover=100`.
 pub fn run(only: &str) {
     const TO_100K: [usize; 6] = [1, 10, 100, 1_000, 10_000, 100_000];
     const TO_10K: [usize; 5] = [1, 10, 100, 1_000, 10_000];
@@ -931,7 +928,7 @@ pub fn run(only: &str) {
         }
         std::hint::black_box(timeline.rows.len());
     });
-    // An agent writes at the end of a conversation of n rows.
+    // Agent streams at end of `n`-row conversation.
     bench.sweep("stream.after_history", "rows", &TO_100K, |_| 16, App::with_history, |app, n| {
         for i in 0..16 {
             let item = json!({ "type": "assistant_message", "messageId": "live", "text": "a few more words " });
@@ -984,7 +981,7 @@ pub fn run(only: &str) {
             app.frame(vec![egui::Event::PointerMoved(egui::pos2(500.0, 200.0 + 24.0 * i as f32))]);
         }
     });
-    // A turn that has been running for n rows, seen at its end.
+    // Live `n`-row turn viewed at bottom.
     bench.sweep("frame.long_turn", "rows", &[1, 10, 100, 1_000, 10_000], |_| 16, |n| {
         let mut app = App::with_workspaces(4);
         app.state().select_agent("ag-0".into());
@@ -1153,7 +1150,7 @@ pub fn is_digest() -> bool {
     NONE_RUNS.load(Relaxed)
 }
 
-/// Waits for the thread that loads the colours of the code in the cases.
+/// Waits for the syntax-highlighting loader thread.
 fn load_grammar() {
     while !crate::highlight::prepare("rust", CODE, None) {
         std::thread::sleep(std::time::Duration::from_millis(5));

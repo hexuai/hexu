@@ -13,7 +13,7 @@ use std::ops::AddAssign;
 type HashMap<K, V> = std::collections::HashMap<K, V, FxBuildHasher>;
 type HashSet<K> = std::collections::HashSet<K, FxBuildHasher>;
 
-/// How many weeks the calendar shows, of which the last one is this week.
+/// Calendar week count ending with the current week.
 pub const WEEKS: usize = 53;
 /// What is known about by its own column in the chart, the first at the bottom. Others follow.
 pub const PROVIDERS: [&str; 5] = ["codex", "claude", "opencode", "antigravity", "microagent"];
@@ -115,7 +115,7 @@ pub struct Filter {
 pub struct Sum {
     pub amount: Amount,
     pub dollars: Dollars,
-    /// Requests to models that have no price and whose agent named none.
+    /// Requests to unpriced models without agent-reported cost.
     pub unpriced: u64,
 }
 
@@ -142,7 +142,7 @@ impl AddAssign for Sum {
     }
 }
 
-/// How long a bar of the chart stands for.
+/// Time span per chart bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Step {
     Hour,
@@ -167,13 +167,13 @@ impl Bar {
     }
 }
 
-/// What was used by one model, project or whatever else the usage is broken down by.
+/// Usage row for one model, project, or dimension.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// Empty when it is not known.
     pub key: String,
     pub sum: Sum,
-    /// The provider and the project that used the most.
+    /// Top provider and project by usage.
     pub provider: String,
     pub project: String,
     pub sessions: usize,
@@ -181,7 +181,7 @@ pub struct Line {
     pub last: i64,
 }
 
-/// Days on which something was used, over all time.
+/// All-time active usage days.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Streaks {
     /// Up to today, or to yesterday when nothing was used today yet.
@@ -218,22 +218,22 @@ pub struct Favorites {
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     pub total: Sum,
-    /// The same time span before, when there was usage in it.
+    /// Preceding equal-length period if non-empty.
     pub before: Option<Sum>,
     pub sessions: usize,
     pub step: Step,
     pub bars: Vec<Bar>,
     pub providers: Vec<String>,
-    /// The first day of the calendar, which is a Monday, and the sum of each day up to today.
+    /// Calendar start Monday and daily sums through today.
     pub calendar_start: Option<Date>,
     pub calendar: Vec<Sum>,
     pub streaks: Streaks,
     pub favorites: Favorites,
-    /// For the part that was asked for, the largest first.
+    /// Requested breakdown, largest first.
     pub lines: Vec<Line>,
-    /// Models that have no price, with their requests.
+    /// Unpriced models and request counts.
     pub unpriced: Vec<(String, u64)>,
-    /// What agents themselves say it cost, in dollars.
+    /// Agent-reported cost (USD).
     pub reported: f64,
     pub first_day: Option<Date>,
 }
@@ -284,7 +284,7 @@ impl Days {
         usize::try_from(zone.to_datetime(time).hour()).unwrap_or(0)
     }
 
-    /// The position of a day, or the nearest one that there is.
+    /// Day index (clamped to nearest).
     fn position(&self, day: Date) -> usize {
         let days = self.first.until(day).map_or(0, |span| span.get_days());
         usize::try_from(days).unwrap_or(0).min(self.count() - 1)
@@ -464,7 +464,7 @@ impl Report {
         self.calendar_start = Some(start);
     }
 
-    /// Breaks the sums of contexts down by `part`.
+    /// Groups context sums by `part`.
     fn add_up(&mut self, data: &Data, by_context: &[(Sum, i64)], metric: Metric, part: Part) {
         #[derive(Default)]
         struct Group<'a> {

@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 
 /// Motion starts this far in, so that the frame that starts it already moves.
 pub const LEAD: f64 = 1.0 / 60.0;
-/// The most that motion goes on in one frame.
+/// Maximum animation step per frame.
 const LONGEST_STEP: f64 = 1.0 / 40.0;
 /// The time between two frames of what moves by itself in a window that the user is not at.
 const AWAY_STEP: f64 = 1.0 / 30.0;
-/// How long a hover takes to fade once the pointer has left.
+/// Hover fade duration after the pointer leaves.
 const AFTERGLOW: f32 = 0.22;
 const SPARKS: usize = 12;
 const DONE_TIME: f32 = 0.65;
@@ -37,14 +37,14 @@ const SENT_TRAVEL: f32 = 64.0;
 thread_local! {
     static MOTION: RefCell<Motion> = RefCell::default();
     static CALM: Cell<bool> = const { Cell::new(false) };
-    /// Whether something painted in the last full frame still moves.
+    /// True if last full frame still animates.
     static MOVING: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Default)]
 struct Motion {
     on: bool,
-    /// The time of motion. It takes a slow frame for a short one, so that nothing skips ahead.
+    /// Clamped animation clock so slow frames never skip ahead.
     now: f64,
     /// The time of the frame, and when that was.
     clock: f64,
@@ -68,11 +68,11 @@ struct Glide {
     shown: Rect,
     from: Option<(Rect, f64)>,
     target: Rect,
-    /// What the edges still have to go when it does not stretch.
+    /// Remaining edge offsets when not stretching.
     slack: [Slack; 4],
 }
 
-/// A widget under the pointer, or one the pointer has left at `since`.
+/// Hovered widget or one left at `since`.
 struct Touch {
     id: Id,
     held: bool,
@@ -115,7 +115,7 @@ impl What {
     }
 }
 
-/// Something that happened to an agent and shows at its status mark.
+/// Agent outcome effect shown at its status mark.
 struct Moment {
     agent: String,
     workspace: Option<String>,
@@ -280,7 +280,7 @@ impl Motion {
     }
 }
 
-/// Where `id` is in `touches`, unless it was not drawn for a while. Also returns the pass.
+/// Recent `touches` entry for `id` (if not stale) and current pass.
 fn find(touches: &mut Vec<Touch>, id: Id) -> (Option<usize>, u64) {
     let (pass, since) = flow::pass();
     let at = touches.iter().position(|t| t.id == id);
@@ -381,7 +381,7 @@ pub fn begin_pass() {
         m.pops.retain_mut(|pop| std::mem::take(&mut pop.seen));
         let (now, on) = (m.now, m.on);
         m.moments.retain(|moment| on && now - moment.since < f64::from(moment.what.time()));
-        // Its mark may be out of view, but a frame at the end has to paint over the last sparks.
+        // Request cleanup frame even if offscreen so sparks clear.
         if !m.moments.is_empty() {
             MOVING.set(true);
         }
@@ -407,13 +407,13 @@ pub fn is_on() -> bool {
     MOTION.with_borrow(|m| m.on)
 }
 
-/// Where to paint a rectangle that belongs at `target`. It starts to move when `key` changes, and
-/// otherwise stays on `target`, so that scrolling and resizing carry it along.
+/// Glide to `target` only when `key` changes. Otherwise follow `target` exactly through scrolling and
+/// resizing.
 pub fn settle(id: Id, key: u64, target: Rect) -> Rect {
     MOTION.with_borrow_mut(|m| m.glide(id, key, target, false))
 }
 
-/// How strongly the hover fill of a widget shows.
+/// Current widget hover-fill intensity.
 pub fn hover(id: Id, hot: bool) -> f32 {
     MOTION.with_borrow_mut(|m| m.hover(id, hot))
 }
@@ -428,7 +428,7 @@ pub fn afterglow(since: f64) -> f32 {
     MOTION.with_borrow(|m| m.afterglow(since))
 }
 
-/// The place in the paint order where what comes next begins.
+/// Current paint-order index for subsequent shapes.
 pub fn mark(ui: &Ui) -> ShapeIdx {
     let layer = ui.layer_id();
     ui.ctx().graphics(|g| g.get(layer).map_or(ShapeIdx(0), |list| list.next_idx()))
@@ -470,8 +470,7 @@ pub fn pressable(ui: &Ui, resp: &egui::Response, paint: impl FnOnce()) {
     shift(ui, from, scale_around(resp.rect.center(), scale), Rect::EVERYTHING);
 }
 
-/// The fill behind the selected one of several rows or tabs. Its place in the paint order is taken
-/// before they are drawn, and the selected one reports where it is.
+/// Reserve a paint slot before drawing the rows or tabs. The selected item reports where to paint its fill.
 pub struct Pill {
     id: Id,
     at: ShapeIdx,
@@ -511,8 +510,17 @@ impl Pill {
         self.target.set(self.target.get().map(|(key, rect, old)| (key, rect.translate(by), old.intersect(clip))));
     }
 
-    /// Paints the fill, on its way from the last selection when that was another one.
+    /// Glides the fill from the previous selection when it changes.
     pub fn paint(self, ui: &Ui, radius: u8, fill: Color32) {
+        self.paint_inner(ui, None, radius, fill);
+    }
+
+    /// Paints selection pill with theme material (Liquid Glass gel capsule when enabled).
+    pub fn paint_styled(self, ui: &Ui, p: &Palette, radius: u8, fill: Color32) {
+        self.paint_inner(ui, p.glass, radius, fill);
+    }
+
+    fn paint_inner(self, ui: &Ui, glass: Option<crate::theme::GlassMaterial>, radius: u8, fill: Color32) {
         let Some((key, target, clip)) = self.target.get() else {
             // With nothing selected in view the next selection appears in place.
             MOTION.with_borrow_mut(|m| m.glides.retain(|g| g.id != self.id));
@@ -520,7 +528,10 @@ impl Pill {
         };
         let shown = MOTION.with_borrow_mut(|m| m.glide(self.id, key.value(), target, true));
         let clip = if shown == target { clip } else { self.clip };
-        let shape = Shape::rect_filled(shown, CornerRadius::same(radius), fill);
+        let shape = match glass {
+            Some(g) => crate::ui::glass::glass_pill_shape(shown, f32::from(radius), fill, g),
+            None => Shape::rect_filled(shown, CornerRadius::same(radius), fill),
+        };
         ui.painter().with_clip_rect(clip).set(self.at, shape);
     }
 }
@@ -673,7 +684,7 @@ pub fn agent_stopped(agent: &str) {
     });
 }
 
-/// Notes a change of an agent's status, for its marks in the sidebar and the tabs.
+/// Records agent status change for sidebar/tab indicators.
 pub fn status_changed(agent: &str, workspace: Option<&str>, before: AgentStatus, after: AgentStatus) {
     let what = match (before, after) {
         (AgentStatus::Running, AgentStatus::Idle | AgentStatus::Unread) => What::Done,

@@ -1,8 +1,8 @@
 //! How the daemon runs agents. These settings apply to every window and phone connected to it.
 
 use crate::icons::{BrandIcon, Icon};
-use crate::protocol::{DaemonConfig, ProviderSnapshotEntry, browser_tools_patch};
-use crate::state::plural;
+use crate::protocol::{DaemonConfig, ProviderSnapshotEntry, WorkspaceSandboxSettings, browser_tools_patch};
+use crate::state::{plural, provider_entry_name};
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
 use crate::ui::widgets::{
@@ -24,6 +24,16 @@ pub struct Drafts {
     resume_prompt: Option<String>,
     system_prompt: Option<String>,
     agent_shell: Option<String>,
+    workspace_sandbox_limits: Option<WorkspaceSandboxLimitsDraft>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WorkspaceSandboxLimitsDraft {
+    memory: String,
+    cpu: String,
+    swap: String,
+    tasks: String,
+    error: Option<String>,
 }
 
 pub struct DaemonView<'a> {
@@ -258,8 +268,238 @@ pub(super) fn show_missing(ui: &mut Ui, p: &Palette, connected: bool) {
     }
 }
 
+
+const WORKSPACE_SANDBOX_MODES: [(&str, &str, &str); 6] = [
+    ("none", "Off", "No per-workspace containment"),
+    ("auto", "Auto", "Linux cgroup/systemd, Windows Job Object, macOS process-group"),
+    ("cgroup", "Linux cgroup v2", "Child cgroups under tp's delegated daemon cgroup"),
+    ("systemd", "Linux systemd slice", "Per-workspace transient systemd user slices"),
+    ("job", "Windows Job Object", "Nested per-workspace Windows Job Objects"),
+    ("process-group", "Process group", "Best-effort process-group & env tracking (no hard caps)"),
+];
+
+fn workspace_sandbox_mode_label(mode: &str) -> &str {
+    WORKSPACE_SANDBOX_MODES
+        .iter()
+        .find_map(|(id, label, _)| (*id == mode).then_some(*label))
+        .unwrap_or(mode)
+}
+
+fn show_workspace_sandbox_section(
+    ui: &mut Ui,
+    p: &Palette,
+    ws: &mut WorkspaceSandboxSettings,
+    draft: &mut Option<WorkspaceSandboxLimitsDraft>,
+) -> Option<Value> {
+    section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "Workspace containment",
+        "Isolate each workspace's agents, terminals, and scripts for clean teardown and optional resource caps.",
+    );
+    rows(ui, p, |rows| {
+        rows.separate();
+        let active_hint = match ws.active_backend.as_deref() {
+            Some("none") | None if ws.mode == "none" => {
+                "Disabled. Choose Auto to isolate each workspace using the host OS backend.".to_owned()
+            }
+            Some(backend) if ws.enforces_resource_limits == Some(false) => {
+                format!("Active backend: {backend} (best-effort teardown only; resource caps not enforced).")
+            }
+            Some(backend) => format!("Active backend: {backend}."),
+            None => format!("Configured mode: {}.", ws.mode),
+        };
+        let current_label = workspace_sandbox_mode_label(&ws.mode).to_owned();
+        let mut selected_mode: Option<String> = None;
+        setting_row(rows.ui, rows.p, "Containment mode", &active_hint, |ui| {
+            let style = SelectStyle { width: Some(210.0), ..Default::default() };
+            select(ui, rows.p, "workspace_sandbox_mode", &current_label, style, |ui| {
+                for (id, label, detail) in WORKSPACE_SANDBOX_MODES {
+                    if menu_row(
+                        ui,
+                        rows.p,
+                        MenuRow {
+                            label,
+                            detail,
+                            selected: ws.mode == id,
+                            ..Default::default()
+                        },
+                    )
+                    .clicked()
+                    {
+                        selected_mode = Some(id.to_owned());
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if let Some(next_mode) = selected_mode
+            && next_mode != ws.mode
+        {
+            ws.mode.clone_from(&next_mode);
+            rows.patch = Some(json!({ "workspaceSandbox": { "mode": next_mode } }));
+        }
+
+        if ws.mode == "none" {
+            *draft = None;
+            return;
+        }
+
+        rows.separate();
+        let saved = WorkspaceSandboxLimitsDraft {
+            memory: ws.memory.clone().unwrap_or_default(),
+            cpu: ws.cpu.clone().unwrap_or_default(),
+            swap: ws.swap.clone().unwrap_or_default(),
+            tasks: ws.tasks.map(|n| n.to_string()).unwrap_or_default(),
+            error: None,
+        };
+        let mut current = draft.clone().unwrap_or_else(|| saved.clone());
+        let mut edited = false;
+        let width = ((rows.ui.available_width() - 12.0) / 2.0).max(120.0);
+
+        rows.ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.vertical(|ui| {
+                field_label(ui, rows.p, "Memory cap (e.g. 4G, 25%)");
+                if text_field(
+                    ui,
+                    rows.p,
+                    "ws_sandbox_memory",
+                    &mut current.memory,
+                    "unlimited",
+                    width,
+                    FieldStyle { mono: true, ..Default::default() },
+                )
+                .changed()
+                {
+                    edited = true;
+                }
+            });
+            ui.vertical(|ui| {
+                field_label(ui, rows.p, "CPU cap (e.g. 50%, 2)");
+                if text_field(
+                    ui,
+                    rows.p,
+                    "ws_sandbox_cpu",
+                    &mut current.cpu,
+                    "unlimited",
+                    width,
+                    FieldStyle { mono: true, ..Default::default() },
+                )
+                .changed()
+                {
+                    edited = true;
+                }
+            });
+        });
+        rows.ui.add_space(6.0);
+        rows.ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.vertical(|ui| {
+                field_label(ui, rows.p, "Swap cap (e.g. 0, 2G)");
+                if text_field(
+                    ui,
+                    rows.p,
+                    "ws_sandbox_swap",
+                    &mut current.swap,
+                    "unlimited",
+                    width,
+                    FieldStyle { mono: true, ..Default::default() },
+                )
+                .changed()
+                {
+                    edited = true;
+                }
+            });
+            ui.vertical(|ui| {
+                field_label(ui, rows.p, "Tasks limit (>= 16)");
+                if text_field(
+                    ui,
+                    rows.p,
+                    "ws_sandbox_tasks",
+                    &mut current.tasks,
+                    "unlimited",
+                    width,
+                    FieldStyle { mono: true, ..Default::default() },
+                )
+                .changed()
+                {
+                    edited = true;
+                }
+            });
+        });
+
+        if edited {
+            current.error = None;
+            let changed = current.memory != saved.memory
+                || current.cpu != saved.cpu
+                || current.swap != saved.swap
+                || current.tasks != saved.tasks;
+            *draft = changed.then_some(current.clone());
+        }
+
+        if let Some(err) = draft.as_ref().and_then(|d| d.error.as_deref()) {
+            rows.ui.add_space(6.0);
+            rows.ui.label(egui::RichText::new(err).color(rows.p.destructive).small());
+        }
+
+        if draft.is_some() {
+            rows.ui.add_space(8.0);
+            let (save, discard) = rows
+                .ui
+                .horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let save = TextButton::new(ButtonKind::Primary, "Save").show(ui, rows.p).clicked();
+                    let discard = TextButton::new(ButtonKind::Secondary, "Discard").show(ui, rows.p).clicked();
+                    (save, discard)
+                })
+                .inner;
+            if discard {
+                *draft = None;
+            } else if save {
+                let d = draft.as_mut().unwrap();
+                let tasks_trimmed = d.tasks.trim();
+                let parsed_tasks = if tasks_trimmed.is_empty() {
+                    Ok(None)
+                } else {
+                    match tasks_trimmed.parse::<u32>() {
+                        Ok(n) if n >= 16 => Ok(Some(n)),
+                        _ => Err("Tasks limit must be an integer >= 16, or blank for unlimited."),
+                    }
+                };
+                match parsed_tasks {
+                    Err(msg) => d.error = Some(msg.to_owned()),
+                    Ok(tasks_val) => {
+                        let norm = |s: &str| {
+                            let t = s.trim();
+                            (!t.is_empty()).then(|| t.to_owned())
+                        };
+                        let mem = norm(&d.memory);
+                        let cpu = norm(&d.cpu);
+                        let swap = norm(&d.swap);
+                        ws.memory.clone_from(&mem);
+                        ws.cpu.clone_from(&cpu);
+                        ws.swap.clone_from(&swap);
+                        ws.tasks = tasks_val;
+                        rows.patch = Some(json!({
+                            "workspaceSandbox": {
+                                "memory": mem,
+                                "cpu": cpu,
+                                "swap": swap,
+                                "tasks": tasks_val,
+                            }
+                        }));
+                        *draft = None;
+                    }
+                }
+            }
+        }
+    })
+}
+
 /// Shows the settings and changes `daemon` at once. Returns what to tell the daemon.
-pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
+pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::config::SettingsLevel) -> Option<Value> {
     let DaemonView { connected, config, providers, drafts } = daemon;
     let Some(config) = config else {
         show_missing(ui, p, connected);
@@ -288,7 +528,9 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
         gap(ui);
         section_heading(ui, p, "Running agents", "These settings affect everyone using this daemon.");
         patch = rows(ui, p, |rows| {
-            if let Some(saved) = &mut config.agent_shell {
+            if level == crate::config::SettingsLevel::Expert
+                && let Some(saved) = &mut config.agent_shell
+            {
                 let inherited = config.default_agent_shell.as_deref();
                 let available = config.available_agent_shells.as_deref().unwrap_or(&[]);
                 show_agent_shell_row(rows, saved, inherited, available, &mut drafts.agent_shell);
@@ -323,6 +565,10 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
                 |on| json!({ "autoArchiveAfterMerge": on }),
             );
         });
+    }
+
+    if level < crate::config::SettingsLevel::Expert {
+        return patch;
     }
 
     if has_prompt {
@@ -396,6 +642,16 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
         patch = patch.or(changed);
     }
 
+    if let Some(ws) = &mut config.workspace_sandbox {
+        let changed = show_workspace_sandbox_section(
+            ui,
+            p,
+            ws,
+            &mut drafts.workspace_sandbox_limits,
+        );
+        patch = patch.or(changed);
+    }
+
     if !providers.is_empty() {
         gap(ui);
         section_heading(ui, p, "Providers", "Choose which providers can start new agents.");
@@ -404,14 +660,14 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
                 rows.separate();
                 let (note, tone) = provider_note(entry);
                 let color = tone.map_or(p.foreground_muted, |tone| tone.color(p));
-                let name = entry.label.as_deref().unwrap_or(&entry.provider);
+                let name = provider_entry_name(&entry.provider, entry.label.as_deref());
                 let mut on = entry.enabled.unwrap_or(true);
                 let mut toggled = false;
                 let row = rows.ui.available_rect_before_wrap();
                 let beside_icon = egui::UiBuilder::new().max_rect(row.with_min_x(row.left() + ICON_COLUMN));
                 rows.ui.scope_builder(beside_icon, |ui| {
-                    let text = setting_row_with(ui, p, (name, &note, color), |ui| {
-                        toggled = toggle_switch(ui, p, &mut on, name);
+                    let text = setting_row_with(ui, p, (&name, &note, color), |ui| {
+                        toggled = toggle_switch(ui, p, &mut on, &name);
                     });
                     let center = egui::Pos2::new(row.left() + 9.0, text.center().y);
                     match BrandIcon::for_provider(&entry.provider) {
@@ -506,7 +762,7 @@ mod tests {
                     providers: &mut self.providers,
                     drafts: &mut self.drafts,
                 };
-                patch = show(ui, &Palette::for_theme(ThemeKind::Light), daemon);
+                patch = show(ui, &Palette::for_theme(ThemeKind::Light), daemon, crate::config::SettingsLevel::Expert);
             });
             let update = output.platform_output.accesskit_update.take().expect("accessible names");
             output.drop_without_applying_deltas();
@@ -558,6 +814,65 @@ mod tests {
             available_agent_shells: Some(vec!["/bin/bash".into(), "/bin/sh".into(), "/bin/zsh".into()]),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn workspace_sandbox_deserializes_absent_and_present() {
+        let absent: DaemonConfig = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(absent.workspace_sandbox, None);
+
+        let present: DaemonConfig = serde_json::from_value(json!({
+            "workspaceSandbox": {
+                "mode": "cgroup",
+                "activeBackend": "cgroup",
+                "enforcesResourceLimits": true,
+                "memory": "4G",
+                "swap": "0",
+                "cpu": "50%",
+                "tasks": 256,
+            }
+        }))
+        .unwrap();
+        let ws = present.workspace_sandbox.expect("workspace_sandbox present");
+        assert_eq!(ws.mode, "cgroup");
+        assert_eq!(ws.active_backend.as_deref(), Some("cgroup"));
+        assert_eq!(ws.enforces_resource_limits, Some(true));
+        assert_eq!(ws.memory.as_deref(), Some("4G"));
+        assert_eq!(ws.swap.as_deref(), Some("0"));
+        assert_eq!(ws.cpu.as_deref(), Some("50%"));
+        assert_eq!(ws.tasks, Some(256));
+    }
+
+    #[test]
+    fn workspace_sandbox_limits_draft_saves_patch() {
+        let mut cfg = full();
+        cfg.workspace_sandbox = Some(WorkspaceSandboxSettings {
+            mode: "cgroup".into(),
+            active_backend: Some("cgroup".into()),
+            enforces_resource_limits: Some(true),
+            ..Default::default()
+        });
+        let mut page = Page::new(Some(cfg));
+        page.drafts.workspace_sandbox_limits = Some(WorkspaceSandboxLimitsDraft {
+            memory: "2G".into(),
+            cpu: "50%".into(),
+            swap: "0".into(),
+            tasks: "128".into(),
+            error: None,
+        });
+        page.pass(Vec::new());
+        page.click("Save");
+        assert_eq!(
+            page.patches,
+            [json!({
+                "workspaceSandbox": {
+                    "memory": "2G",
+                    "cpu": "50%",
+                    "swap": "0",
+                    "tasks": 128,
+                }
+            })]
+        );
     }
 
     #[test]

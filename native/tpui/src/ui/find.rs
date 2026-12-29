@@ -1,4 +1,4 @@
-//! Find in the conversation on screen: the bar, the matches, and the marks behind them.
+//! In-conversation Find bar, match index, and highlight marks.
 
 use crate::ask::Ask;
 use crate::icons::Icon;
@@ -18,7 +18,7 @@ const MATCH: Color32 = Color32::from_rgb(255, 204, 64);
 const CURRENT_MATCH: Color32 = Color32::from_rgb(255, 160, 38);
 /// How long typing rests before the daemon looks through what is not loaded.
 const SETTLE: Duration = Duration::from_millis(300);
-/// How often a reply that is being written is searched again.
+/// Re-search interval for a streaming reply.
 const RESCAN: Duration = Duration::from_millis(400);
 
 /// The `nth` match in the message `row`.
@@ -49,7 +49,7 @@ struct HistoryMatch {
 pub struct Find {
     pub open: bool,
     pub query: String,
-    /// Moves the focus to the bar, with its text selected.
+    /// Focuses the Find bar and selects its text.
     pub focus: bool,
     hits: Vec<Hit>,
     /// Row indices in `tl.rows` that matched `searched.query`, enabling prefix-narrowed re-scans.
@@ -63,9 +63,9 @@ pub struct Find {
     typed: Option<Instant>,
     /// What the daemon was asked for: the agent and the query.
     asked: Option<(String, String)>,
-    /// Where the daemon found the query, as places in the whole history with their number of matches.
+    /// Daemon match locations and counts across full history.
     places: Vec<(u64, usize)>,
-    /// Older messages load until one with a match is there.
+    /// Loads older pages until a match arrives.
     wants_older: bool,
     history_match: Option<HistoryMatch>,
     /// Whether the conversation leaves [`BAR_ROOM`].
@@ -288,7 +288,7 @@ impl Find {
             }
             return;
         }
-        // The first match from here on, or the closest one above. Matches are in the order of the rows.
+        // First match at/below here, else closest above (matches follow row order).
         let from = tl.rows.iter().position(|row| Some(row.id) == self.first_row).unwrap_or(0);
         let above: usize = tl.rows[..from].iter().fold(0, |at, row| {
             at + self.hits[at..].iter().take_while(|hit| hit.row == row.id).count()
@@ -344,7 +344,7 @@ struct Marks {
     /// The message being drawn, and how many matches of it were passed.
     row: Option<u64>,
     seen: usize,
-    /// Where the current match is, and whether it was drawn there or is only known to be near.
+    /// Current match rect and whether exact (drawn) or estimated.
     at: Option<(Rect, bool)>,
 }
 
@@ -375,7 +375,7 @@ pub fn is_active() -> bool {
     MARKS.with_borrow(Option::is_some)
 }
 
-/// Where the current match is, and whether that is its exact place.
+/// Current match rect and exactness flag.
 pub fn end() -> Option<(Rect, bool)> {
     MARKS.take()?.at
 }
@@ -408,12 +408,12 @@ pub fn skip(rect: Rect, count: impl FnOnce(&[char]) -> usize) {
     });
 }
 
-/// A place in the paint list for the marks behind a text that is about to be drawn.
+/// Reserves a paint slot behind the next text for highlights.
 pub fn slot(ui: &Ui) -> Option<ShapeIdx> {
     with(|m| m.row.is_some()).unwrap_or(false).then(|| ui.painter().add(Shape::Noop))
 }
 
-/// Marks the matches in `galley`, which was drawn at `origin`.
+/// Marks matches in `galley` painted at `origin`.
 pub fn mark(ui: &Ui, slot: Option<ShapeIdx>, origin: Pos2, galley: &Galley) {
     let Some(slot) = slot else {
         return;
@@ -539,7 +539,7 @@ pub fn moves(find: &Find) -> bool {
     find.has_room != find.open
 }
 
-/// Leaves room for the bar above the conversation. What is in view stays where it is.
+/// Reserves top space for Find bar without shifting viewport.
 pub fn make_room(ui: &Ui, find: &mut Find) -> f32 {
     if moves(find) {
         find.has_room = find.open;
@@ -550,7 +550,7 @@ pub fn make_room(ui: &Ui, find: &mut Find) -> f32 {
     if find.open { BAR_ROOM } else { 0.0 }
 }
 
-/// Scrolls to the current match once it is known where it is.
+/// Scrolls to the current match once located.
 pub fn follow(ui: &Ui, find: &mut Find, at: Option<(Rect, bool)>) {
     if !find.go {
         return;
@@ -567,7 +567,7 @@ pub fn follow(ui: &Ui, find: &mut Find, at: Option<(Rect, bool)>) {
     find.go = !exact;
 }
 
-/// The bar at the top right corner of the conversation `view`.
+/// Find bar anchored at top-right of `view`.
 pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect) {
     const WIDTH: f32 = 340.0;
     const PAD: f32 = 8.0;
