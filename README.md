@@ -256,7 +256,7 @@ SHA-256 sum, install it and restart once you pause. **Settings → Updates** tur
 Unless your daemon is already running, start one of these:
 
 - Regular [Paseo](https://github.com/getpaseo/paseo): `paseo daemon start`
-- [Paseo Bun](https://github.com/maci0/paseo-bun): `paseo-bun daemon start`
+- [Paseo Bun](https://github.com/maci0/paseo-bun) (archived): `paseo-bun daemon start`
 
 Launch the client to connect to the local daemon on port 6767:
 
