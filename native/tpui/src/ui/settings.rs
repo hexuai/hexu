@@ -792,7 +792,7 @@ fn show_max_fps_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
     ];
     let before = config.effective_max_fps();
     let mut cap = before;
-    setting_row(ui, p, "Max FPS", "Limits the frame rate of animations.", |ui| {
+    setting_row(ui, p, "Max FPS", "Limit the frame rate of animations.", |ui| {
         cap = segmented_control(ui, p, CHOICES, cap).unwrap_or(cap);
     });
     if let Some(fps) = cap {
@@ -1468,7 +1468,7 @@ fn show_chat_section(
             ui,
             p,
             "Expand reasoning",
-            "Opens thinking blocks as they stream.",
+            "Open thinking blocks as they stream.",
             |ui| {
                 changed |= toggle_switch(
                     ui,
@@ -2004,7 +2004,7 @@ fn show_sidebar_section(
             ui,
             p,
             "CPU use",
-            "Marks workspaces and projects that keep the processor busy.",
+            "Mark workspaces and projects that keep the processor busy.",
             |ui| changed |= toggle_switch(ui, p, &mut config.show_cpu_use, "CPU use"),
         );
         row_rule(ui, p);
@@ -2508,7 +2508,7 @@ fn show_git_section(
     card(ui, p, |ui| {
         let offered = daemon.git.as_mut().and_then(|git| git.use_ugit.as_mut());
         let subtitle = match &offered {
-            Some(_) => "Runs ugit in place of git.",
+            Some(_) => "Run ugit in place of git.",
             None => "This daemon only runs git.",
         };
         let mut not_offered = true;

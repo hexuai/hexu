@@ -210,7 +210,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-map",
         name: "Map",
-        summary: "Sidebar page with a tile for every workspace, larger after a recent visit.",
+        summary: "See every workspace as a tile, larger after a recent visit.",
         adds: &[(Place::Page, "Page with all workspaces as tiles")],
         page: Some(ActiveView::Map),
         standalone: true,
@@ -218,7 +218,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-sweep",
         name: "Sweep",
-        summary: "Goes through the workspaces that were quiet for a week, to keep or archive them.",
+        summary: "Go through the workspaces that were quiet for a week, and keep or archive them.",
         adds: &[(Place::Page, "Page with one quiet workspace at a time")],
         page: Some(ActiveView::Sweep),
         standalone: true,
@@ -226,7 +226,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-import-sessions",
         name: "Import sessions",
-        summary: "Goes on with conversations from Claude Code, Codex and other apps.",
+        summary: "Go on with conversations from Claude Code, Codex and other apps.",
         adds: &[
             (Place::Page, "Page to find and import sessions"),
             (Place::Page, "Button on the New workspace page"),
@@ -253,7 +253,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: crate::bug_reports::PLUGIN_ID,
         name: "Bug reports",
-        summary: "Keeps crash logs and has an agent take a bug to a pull request.",
+        summary: "Keep crash logs and have an agent take a bug to a pull request.",
         adds: &[
             (Place::Page, "Page with crashes and the bugs you report"),
             (Place::Chat, "Question after a crash"),
