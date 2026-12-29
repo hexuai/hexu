@@ -412,7 +412,8 @@ accents, memory use widens the stereo field and disk activity adds echo. Turn of
 in the sound menu to disable this. Press **V** to change the mood, key and tempo.
 
 Press **P** or flip **Potato** to switch between the record and a
-[low-power front panel](tpui-vibe-potato.png). Click an agent's name or numbered paddle to
+[low-power front panel](tpui-vibe-potato.png), black on dark themes and cream on light ones.
+Click an agent's name or numbered paddle to
 select its lamp column. Click the hex display to freeze or resume its activity buffer.
 Vibe remembers the panel, sound and sync settings.
 
