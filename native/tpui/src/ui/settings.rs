@@ -1,3 +1,5 @@
+mod doctor;
+
 use crate::motion::Pill;
 use crate::alerts;
 use crate::config::{
@@ -62,11 +64,12 @@ enum SettingsSection {
     BugReports,
     Plugins,
     Connection,
+    Doctor,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Appearance,
         Self::Typography,
         Self::Chat,
@@ -81,6 +84,7 @@ impl SettingsSection {
         Self::BugReports,
         Self::Plugins,
         Self::Connection,
+        Self::Doctor,
         Self::Updates,
     ];
 
@@ -100,6 +104,7 @@ impl SettingsSection {
             Self::BugReports => "Bug reports",
             Self::Plugins => "Plugins",
             Self::Connection => "Connection",
+            Self::Doctor => "Doctor",
             Self::Updates => "Updates",
         }
     }
@@ -120,6 +125,7 @@ impl SettingsSection {
             Self::BugReports => Icon::Bug,
             Self::Plugins => Icon::Puzzle,
             Self::Connection => Icon::Plug,
+            Self::Doctor => Icon::Activity,
             Self::Updates => Icon::CircleArrowUp,
         }
     }
@@ -457,6 +463,7 @@ fn show_section_body(
                 action,
             );
         }
+        SettingsSection::Doctor => doctor::show(ui, p),
         SettingsSection::Updates => show_updates_section(ui, config, p, build, action),
     }
 }
