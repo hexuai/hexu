@@ -17,6 +17,7 @@ use crate::state::{AppState, ConnectionState, ExplorerTab};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::disk::show_disk_tab;
 use crate::ui::sidebar::BAR_HEIGHT;
+use crate::ui::fit::{self, FitPanel};
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, TextButton, cached_no_wrap_galley,
@@ -49,11 +50,10 @@ pub fn view_id() -> Id {
 /// The resizable dock with the selected workspace's files, changes and terminals.
 pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    egui::Panel::right("paseo_right_explorer")
-        .resizable(true)
+    let id = "paseo_right_explorer";
+    let panel = egui::Panel::right(id)
         .show_separator_line(false)
         .default_size(state.right_explorer_width)
-        .size_range(310.0..=1200.0)
         .frame(
             egui::Frame::new()
                 .fill(p.surface_sidebar)
@@ -66,7 +66,8 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
                     },
                     ..egui::Margin::ZERO
                 }),
-        )
+        );
+    FitPanel { id, panel, widths: Rangef::new(310.0, 1200.0) }
         .show(ui, |ui| {
             let rect = ui.max_rect();
             state.right_explorer_width = rect.width() + 1.0;
@@ -451,16 +452,27 @@ fn file_row(ui: &mut Ui, p: &Palette, entry: &crate::protocol::FileEntry) -> Res
             + 12.0;
     }
     let left = rect.left() + 32.0;
+    let font = ui_font(Weight::Regular, 13.0);
+    fit::lacks(ui.painter(), |width| width(&entry.name, &font) - (right - left));
     let name = super::widgets::middle_elided_galley(
         ui.painter(),
         &entry.name,
-        ui_font(Weight::Regular, 13.0),
+        font,
         p.foreground,
         right - left,
     );
     let top = super::widgets::row_galley_top(ui.painter(), cy, &name);
     ui.painter().galley(Pos2::new(left, top), name, p.foreground);
     resp
+}
+
+/// Has the panel make room for the name of a file and the folder after it.
+fn lacks_for_file(painter: &Painter, name: &str, dir: &str, room: f32) {
+    fit::lacks(painter, |width| {
+        let name = width(name, &ui_font(Weight::Medium, 13.0));
+        let dir = if dir.is_empty() { 0.0 } else { 8.0 + width(dir, &ui_font(Weight::Regular, 12.0)) };
+        name + dir - room
+    });
 }
 
 fn has_extension(path: &str, extensions: &[&str]) -> bool {
@@ -497,6 +509,7 @@ fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
             let left = rect.left() + 28.0;
             let font = ui_font(Weight::Medium, 13.0);
             let width = rect.right() - left;
+            lacks_for_file(ui.painter(), name, dir, width);
             let name_w =
                 paint_truncated_text(ui.painter(), left, cy, width, name, font, p.foreground);
             paint_truncated_text(
@@ -573,6 +586,8 @@ pub fn show_source(ui: &mut Ui, p: &Palette, id: Id, path: &str, content: &str, 
 }
 
 fn media_scroll(ui: &mut Ui, path: &str, content: impl FnOnce(&mut Ui, f32)) {
+    // It fills any width, so the panel gets no narrower.
+    fit::lacks(ui.painter(), |_| 0.0);
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     tab_scroll(ui, &format!("preview/{path}"), area, |ui, area| {
         area.show(ui, |ui| {
@@ -601,6 +616,15 @@ impl CodeMetrics {
             row_height: line_height(font_size, spacing),
             font,
             column_width,
+        }
+    }
+
+    /// Width of a line that is not wrapped, of which `width` measures a short one.
+    fn line_width(&self, text: &str, width: &dyn Fn(&str, &FontId) -> f32) -> f32 {
+        if text.is_ascii() || text.len() > LONG_LINE_SLICE_BYTES {
+            display_columns(text) as f32 * self.column_width
+        } else {
+            width(text, &self.font)
         }
     }
 
@@ -740,6 +764,7 @@ fn show_code(
                 let number_right = view.left() + gutter - 4.0;
                 metrics.paint_number(ui.painter(), number_right, row.center().y, index + 1, p);
                 let rect = row.with_min_x(view.left() + gutter);
+                fit::lacks(ui.painter(), |width| metrics.line_width(&line.text, width) + 16.0 - rect.width());
                 if let Some(win) =
                     visible_line_window(&line.text, scroll_x, rect.width(), metrics.column_width)
                 {
@@ -918,6 +943,7 @@ fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
                     let (left, cy) = (rect.left() + 24.0, rect.center().y);
                     paint_file_icon(ui, FileIcon::for_name(name), Pos2::new(rect.left() + 8.0, cy), 16.0);
                     let room = rect.width() - 24.0 - paint_diff_stats(ui, p, rect.right(), cy, detail.diff_stats());
+                    lacks_for_file(ui.painter(), name, dir, room);
                     let font = ui_font(Weight::Medium, 13.0);
                     let used = 8.0 + paint_truncated_text(ui.painter(), left, cy, room, name, font, p.foreground);
                     let font = ui_font(Weight::Regular, 12.0);
@@ -1891,7 +1917,7 @@ fn show_diff_tree_row(
             right = paint_trailing_diff_stats(ui.painter(), p, right, cy, *additions, *deletions);
             let left = slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT + TREE_ICON_GAP;
             let name_color = if hot { p.foreground } else { p.foreground.gamma_multiply(0.86) };
-            paint_truncated_text(
+            fit::paint_text(
                 ui.painter(),
                 left,
                 cy,
@@ -1993,7 +2019,7 @@ fn show_diff_tree_row(
             } else {
                 p.foreground.gamma_multiply(0.86)
             };
-            paint_truncated_text(
+            fit::paint_text(
                 ui.painter(),
                 left,
                 cy,
@@ -2206,6 +2232,7 @@ fn show_single_file_diff(
             paint_file_icon(ui, FileIcon::for_name(name), icon_at, 16.0);
             let left = rect.left() + 28.0;
             let width = (rect.right() - left - 4.0).max(0.0);
+            lacks_for_file(ui.painter(), name, dir, width);
             let name_w = paint_truncated_text(
                 ui.painter(),
                 left,
@@ -2772,6 +2799,7 @@ fn paint_diff_file_header(
     } else {
         p.foreground
     };
+    lacks_for_file(painter, name, dir, width);
     let name_w = paint_truncated_text(painter, left, cy, width, name, font, name_color);
     paint_truncated_text(
         painter,
@@ -2877,6 +2905,12 @@ impl DiffLayout<'_> {
         }
         x += sign_width;
 
+        // Two sides share the width.
+        let sides = if numbers.len() == 1 { 2.0 } else { 1.0 };
+        fit::lacks(painter, |width| {
+            let line = self.metrics.line_width(content, width) + self.metrics.column_width;
+            (line - self.wrap_width) * sides
+        });
         let text_color = if kind == DiffLineKind::Context {
             p.foreground_muted
         } else {

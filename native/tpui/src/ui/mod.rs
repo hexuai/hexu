@@ -14,6 +14,7 @@ pub mod disk;
 pub mod explorer;
 mod execution_timeline;
 pub mod find;
+mod fit;
 pub mod frame_stats;
 pub mod fs_stats;
 pub mod help;

@@ -16,6 +16,7 @@ use crate::state::{
 };
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::explorer::show_source;
+use crate::ui::fit::{self, FitPanel};
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::question::{asked, short_title, subject};
 use crate::ui::timeline::{
@@ -33,8 +34,8 @@ use crate::ui::widgets::{
     single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
 };
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rect, Sense,
-    Stroke, StrokeKind, Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Modifiers, Pos2, Rangef, Rect,
+    Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use fastframe_fonts::Weight;
 use std::collections::BTreeMap;
@@ -381,17 +382,20 @@ pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
     }
 
     let avail = ui.available_width();
-    egui::Panel::right("better_paseo_block_details")
-        .resizable(true)
-        .default_size((avail * 0.4).clamp(340.0, 520.0))
-        .size_range(320.0..=(avail * 0.55).max(320.0))
+    let usual = (avail * 0.4).clamp(340.0, 520.0);
+    let id = "better_paseo_block_details";
+    let panel = egui::Panel::right(id)
+        .default_size(usual)
         .frame(egui::Frame::new().fill(p.surface1).inner_margin(Margin {
             bottom: if state.frame_stats.show_hud { frame_stats::STRIP as i8 } else { 0 },
             ..Margin::ZERO
         }))
-        .show_separator_line(true)
+        .show_separator_line(true);
+    FitPanel { id, panel, widths: Rangef::new(320.0, (avail * 0.55).max(320.0)) }
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            // Prose fills any width. The rule beside the panel is part of it.
+            fit::lacks(ui.painter(), |_| usual - 1.0 - ui.max_rect().width());
             let shown = match &target {
                 BlockDetailsTarget::Row { row_id, from, .. } => {
                     show_row_details(ui, state, &p, &target, *row_id, from.as_deref(), wrap)
@@ -639,9 +643,11 @@ fn show_card_details(
             let left = rect.left() + 36.0;
             let font = ui_font(Weight::Medium, 13.0);
             let color = if hot { p.foreground } else { p.foreground_muted };
-            let after = left + paint_truncated_text(ui.painter(), left, cy, right - left, name, font, color) + 10.0;
             let (text, is_path) = tool_target(summary, detail.as_ref(), cwd);
-            let font = FontId::monospace(code_size);
+            let mono = FontId::monospace(code_size);
+            fit::lacks(ui.painter(), |width| width(name, &font) + 10.0 + width(&text, &mono) - (right - left));
+            let after = left + paint_truncated_text(ui.painter(), left, cy, right - left, name, font, color) + 10.0;
+            let font = mono;
             let column = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
             let text = if is_path {
                 shorten_path(&text, ((right - after) / column).max(0.0) as usize)
@@ -843,6 +849,10 @@ fn details_header(
     }
     left += 24.0;
     let font = ui_font(Weight::Medium, 13.0);
+    fit::lacks(ui.painter(), |width| {
+        let note = ui_font(Weight::Regular, 12.0);
+        width(header.title, &font) + 8.0 + width(header.note, &note) - (right - left)
+    });
     let title_w = paint_truncated_text(ui.painter(), left, cy, right - left, header.title, font, p.foreground);
     left += title_w + 8.0;
     let font = ui_font(Weight::Regular, 12.0);
@@ -1278,12 +1288,12 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
 
     let has_room = ui.available_width() >= 760.0;
     if let Some(id) = selected_id.clone().filter(|_| show_details && has_room) {
-        egui::Panel::right("bp_board_details_panel")
-            .resizable(true)
+        let panel_id = "bp_board_details_panel";
+        let panel = egui::Panel::right(panel_id)
             .default_size(320.0)
-            .size_range(280.0..=460.0)
             .frame(egui::Frame::new().fill(p.surface1))
-            .show_separator_line(true)
+            .show_separator_line(true);
+        FitPanel { id: panel_id, panel, widths: Rangef::new(280.0, 460.0) }
             .show(ui, |ui| match show_task_details(ui, state, &p, &id) {
                 Some(TaskEvent::Close) => selected_id = None,
                 Some(TaskEvent::Act(picked)) => action = Some(picked),
@@ -2145,12 +2155,13 @@ fn show_facts<const N: usize>(ui: &mut Ui, p: &Palette, facts: [(&str, Option<St
         paint_truncated_text(ui.painter(), rect.left(), cy, column - 8.0, name, font.clone(), color);
         let left = rect.left() + column;
         let room = rect.right() - left;
-        let fit = |text: &str| truncated_galley(ui.painter(), text, font.clone(), p.foreground, room);
-        let mut galley = fit(&value);
+        fit::lacks(ui.painter(), |width| width(&value, &font) - room);
+        let cut_to_room = |text: &str| truncated_galley(ui.painter(), text, font.clone(), p.foreground, room);
+        let mut galley = cut_to_room(&value);
         let cut = galley.elided;
         // The last folders of a path tell more than the first ones.
         if cut && value.starts_with(['~', '/']) {
-            let ends = value.match_indices('/').skip(1).map(|(at, _)| fit(&format!("…{}", &value[at..])));
+            let ends = value.match_indices('/').skip(1).map(|(at, _)| cut_to_room(&format!("…{}", &value[at..])));
             galley = ends.into_iter().find(|end| !end.elided).unwrap_or(galley);
         }
         let at = Pos2::new(left, row_galley_top(ui.painter(), cy, &galley));

@@ -14,6 +14,7 @@ use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, relative_time};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
+use crate::ui::fit::{self, FitPanel};
 use crate::ui::help;
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
@@ -176,10 +177,9 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
     if full_width {
         body(ui);
     } else {
-        egui::Panel::left("paseo_left_sidebar")
-            .resizable(true)
+        let id = "paseo_left_sidebar";
+        let panel = egui::Panel::left(id)
             .default_size(width)
-            .size_range(220.0..=600.0)
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
@@ -188,7 +188,8 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                         right: 1,
                         ..egui::Margin::ZERO
                     }),
-            )
+            );
+        FitPanel { id, panel, widths: Rangef::new(220.0, 600.0) }
             .show(ui, |ui| {
                 pane::show(ui, Pane::Sidebar, ui.max_rect(), |ui| {
                     body(ui);
@@ -404,7 +405,7 @@ fn attention_row(
     let bottom = slot.center().y + height * 0.19;
     paint_status_indicator(painter, Pos2::new(slot.left() + ICON_COLUMN_X, top), status, p, state.anim_time());
     let title = agent.display_title();
-    paint_truncated_text(painter, x, top, right - x, title, ui_font(Weight::Medium, 13.0), p.foreground);
+    fit::paint_text(painter, x, top, right - x, title, ui_font(Weight::Medium, 13.0), p.foreground);
     let has_percent = running && agent_progress.is_some();
     let progress = running && !has_percent && !tasks.is_empty();
     let count = if let Some(prog) = agent_progress.as_ref().filter(|_| running) {
@@ -738,7 +739,7 @@ fn paint_nav_row(
         _ => {}
     }
     let left = slot.left() + TEXT_COLUMN_X;
-    paint_truncated_text(
+    fit::paint_text(
         ui.painter(),
         left,
         cy,
@@ -1257,7 +1258,7 @@ fn draw_row(
                 }
             }
             let tint = if hot { p.foreground } else { p.foreground_muted };
-            let label_w = paint_truncated_text(
+            let label_w = fit::paint_text(
                 ui.painter(),
                 left,
                 cy,
@@ -1548,7 +1549,7 @@ fn draw_workspace_row(
     } else {
         p.foreground.lerp_to_gamma(p.foreground_muted, 0.4)
     };
-    paint_truncated_text(
+    fit::paint_text(
         ui.painter(),
         left,
         title_y,
@@ -1558,7 +1559,7 @@ fn draw_workspace_row(
         title_color,
     );
     if two_line && !meta.is_empty() {
-        paint_truncated_text(
+        fit::paint_text(
             ui.painter(),
             left,
             slot.center().y + ui_row(9.0),
@@ -1810,7 +1811,7 @@ fn draw_agent_row(
     } else {
         p.foreground.lerp_to_gamma(p.foreground_muted, 0.4)
     };
-    paint_truncated_text(
+    fit::paint_text(
         ui.painter(),
         left,
         title_y,
@@ -1820,7 +1821,7 @@ fn draw_agent_row(
         title_color,
     );
     if two_line && (waiting_for_quota || !meta.is_empty()) {
-        paint_truncated_text(
+        fit::paint_text(
             ui.painter(),
             left,
             slot.center().y + ui_row(9.0),

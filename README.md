@@ -478,6 +478,9 @@ Spydr off in **Settings → Plugins**.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](docs/tpui-spydr.png)
 
+Double-click the edge of the sidebar, the explorer or another side panel to fit it to the texts in
+view.
+
 Open the palette icon at the bottom of the sidebar and hover over a theme to preview it.
 Click to save or press Esc to cancel. **Afterburner** pairs navy panels with amber buttons and ice-blue links.
 

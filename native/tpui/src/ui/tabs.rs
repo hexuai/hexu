@@ -16,6 +16,7 @@ use crate::state::{
 use crate::tabs_layout::{SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
+use crate::ui::fit::{self, FitPanel};
 use crate::ui::paint_fade;
 use crate::ui::split;
 use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
@@ -27,8 +28,8 @@ use crate::ui::widgets::{
 };
 use egui::emath::TSTransform;
 use egui::{
-    Align2, Color32, CornerRadius, Id, LayerId, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
-    Vec2,
+    Align2, Color32, CornerRadius, Id, LayerId, Order, Pos2, Rangef, Rect, Sense, Stroke, StrokeKind,
+    Ui, Vec2,
 };
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
@@ -274,6 +275,7 @@ fn show_left_header(ui: &mut Ui, state: &AppState, p: &Palette, count: usize) {
         let label = workspace_label(workspace);
         let left = title.right() + 8.0;
         let room = (count.left() - 8.0 - left).max(0.0);
+        fit::lacks(painter, |width| width(&label, &font) - room);
         let name = truncated_galley(painter, &label, font, p.foreground_muted, room);
         let cut = name.elided;
         painter.galley(Pos2::new(left, title.top()), name, p.foreground_muted);
@@ -291,12 +293,12 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
     let margin = egui::Margin { right: 0, ..egui::Margin::same(LEFT_TABS_MARGIN as i8) };
     let mut hovered_collapsed_group: Option<String> = None;
 
-    egui::Panel::left("paseo_left_tabs")
-        .resizable(true)
+    let id = "paseo_left_tabs";
+    let panel = egui::Panel::left(id)
         .default_size(240.0)
-        .size_range(160.0..=440.0)
         .show_separator_line(false)
-        .frame(egui::Frame::new().fill(p.surface_sidebar).inner_margin(margin))
+        .frame(egui::Frame::new().fill(p.surface_sidebar).inner_margin(margin));
+    FitPanel { id, panel, widths: Rangef::new(160.0, 440.0) }
         .show(ui, |ui| {
             let panel_rect = ui.max_rect();
             let rail_drag = tab_drag::vertical_tab_bar_drag(ui.ctx(), state, panel_rect);
@@ -2286,7 +2288,7 @@ fn show_group_chip(
     };
     ui.painter().circle_filled(Pos2::new(dot_x, cy), 3.5, color);
     if !label.is_empty() {
-        paint_truncated_text(
+        fit::paint_text(
             ui.painter(),
             pill_rect.left() + 20.0,
             cy,
@@ -2644,10 +2646,10 @@ fn left_tab_height(has_place: bool) -> f32 {
 fn paint_title(painter: &egui::Painter, p: &Palette, at: Pos2, width: f32, title: &str, place: Option<&str>, color: Color32) {
     let apart = if place.is_some() { ui_row(8.0) } else { 0.0 };
     let font = ui_font(Weight::Regular, 13.0);
-    paint_truncated_text(painter, at.x, at.y - apart, width, title, font, color);
+    fit::paint_text(painter, at.x, at.y - apart, width, title, font, color);
     if let Some(place) = place {
         let font = ui_font(Weight::Regular, 11.0);
-        paint_truncated_text(painter, at.x, at.y + apart, width, place, font, p.foreground_muted);
+        fit::paint_text(painter, at.x, at.y + apart, width, place, font, p.foreground_muted);
     }
 }
 

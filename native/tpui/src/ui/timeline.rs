@@ -22,6 +22,7 @@ use crate::ui::better_paseo::{
 use crate::ui::composer::SIDE_MARGIN;
 use crate::ui::execution_timeline;
 use crate::ui::find;
+use crate::ui::fit;
 use crate::ui::question::{short_title, show_question};
 use crate::ui::settings;
 use crate::ui::widgets::paint_shimmer_text;
@@ -4009,6 +4010,11 @@ fn show_diff_line(ui: &mut Ui, sign: char, text: &str, style: DetailStyle<'_>) {
     let indent = if sign == '@' { 0.0 } else { sign_width };
     let mut column = ui.available_width();
     let width = if style.wrap { column - 24.0 - indent } else { f32::INFINITY };
+    let first_line = ui.available_rect_before_wrap();
+    let first_line = style.band(ui, first_line.with_max_y(first_line.top() + style.code_font_size));
+    if ui.is_rect_visible(first_line) {
+        fit::lacks(ui.painter(), |width| width(text, &mono) + 24.0 + indent - first_line.width());
+    }
     let galley = wrapped_galley(ui, text, mono.clone(), color, width);
     column = column.max(galley.size().x + 24.0 + indent);
     let height = galley.size().y;
