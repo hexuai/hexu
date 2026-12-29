@@ -5943,9 +5943,17 @@ mod tests {
         }
     }
 
+    /// The file that `variable` names, or the committed one from `scripts/tp-wire-fixture.ts`.
+    fn wire_fixture(variable: &str, committed: &[u8]) -> Vec<u8> {
+        match std::env::var(variable) {
+            Ok(path) => std::fs::read(&path).unwrap_or_else(|e| panic!("{variable}: {path}: {e}")),
+            Err(_) => committed.to_vec(),
+        }
+    }
+
     #[test]
     fn cross_language_fixture_roundtrip_and_benchmark() {
-        let Ok(fixture_path) = std::env::var("TP1_FIXTURE_IN") else {
+        {
             let mut client = TurbopaseoClientSession::new();
             let batch = vec![
                 build_fetch_workspaces("ws-1"),
@@ -5960,10 +5968,9 @@ mod tests {
             let tp_bytes = client.encode_json_batch(&batch).expect("batch encode");
             assert!(TurbopaseoClientSession::is_tp_frame(&tp_bytes));
             assert!(tp_bytes.len() * 4 < json_bytes);
-            return;
-        };
+        }
 
-        let raw = std::fs::read(&fixture_path).expect("read TP1_FIXTURE_IN");
+        let raw = wire_fixture("TP1_FIXTURE_IN", include_bytes!("../testdata/tp1.bin"));
         let mut pos = 0usize;
         let mut records: Vec<(String, Vec<u8>)> = Vec::new();
         while pos < raw.len() {
@@ -6699,10 +6706,7 @@ mod tests {
             std::fs::write(&c2s_out, &blob).expect("write TP3_C2S_OUT");
         }
 
-        let Ok(fixture_path) = std::env::var("TP3_FIXTURE_IN") else {
-            return;
-        };
-        let raw = std::fs::read(&fixture_path).expect("read TP3_FIXTURE_IN");
+        let raw = wire_fixture("TP3_FIXTURE_IN", include_bytes!("../testdata/tp3.bin"));
         let mut pos = 0usize;
         let read_u32 = |raw: &[u8], p: &mut usize| -> usize {
             let v = u32::from_le_bytes(raw[*p..*p + 4].try_into().unwrap()) as usize;

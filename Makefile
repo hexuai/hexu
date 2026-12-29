@@ -102,6 +102,7 @@ help:
 	@echo "make tp               Porffor install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
 	@echo "make tpui             desktop client (Rust 1.98 or newer)"
 	@echo "make tpui-check       its tests"
+	@echo "make tpui-wire-check  its wire format against the paseo submodule"
 	@echo "make tp-check         build tp and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
 	@echo "make porffor-latest   pin Porffor's latest release and run the smoke checks on it"
@@ -454,7 +455,7 @@ TPUI_GHOSTTY_SOURCE ?= $(BUILD_DIR)/ghostty-$(TPUI_GHOSTTY_REVISION)
 TPUI_GHOSTTY_PREFIX ?= $(BUILD_DIR)/ghostty-vt
 ZIG ?= zig
 
-.PHONY: tpui-ghostty tpui tpui-check
+.PHONY: tpui-ghostty tpui tpui-check tpui-wire-check
 tpui-ghostty: $(TPUI_GHOSTTY_PREFIX)/lib/libghostty-vt.a
 
 $(TPUI_GHOSTTY_SOURCE)/.ready:
@@ -478,6 +479,15 @@ tpui: tpui-ghostty
 
 tpui-check: tpui-ghostty
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
+
+TP_WIRE_DIR := $(BUILD_DIR)/tp-wire
+tpui-wire-check: tpui-ghostty
+	rm -rf "$(TP_WIRE_DIR)"
+	bun scripts/tp-wire-fixture.ts write "$(TP_WIRE_DIR)"
+	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" \
+	  TP1_FIXTURE_IN="$(TP_WIRE_DIR)/tp1.bin" TP3_FIXTURE_IN="$(TP_WIRE_DIR)/tp3.bin" \
+	  TP1_C2S_OUT="$(TP_WIRE_DIR)/tp1-c2s.bin" TP3_C2S_OUT="$(TP_WIRE_DIR)/tp3-c2s.bin" $(CARGO) test --locked turbopaseo::
+	bun scripts/tp-wire-fixture.ts read "$(TP_WIRE_DIR)"
 
 dist: porffor-dist
 porffor-dist: porffor-cli porffor-supervisor porffor-worker tp $(UI)
