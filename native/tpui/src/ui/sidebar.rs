@@ -1852,7 +1852,7 @@ fn draw_workspace_row(
     let lit = hovered || has_open_menu(ui, &resp);
     paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), selected, lit, compact);
 
-    let two_line = density.is_two_line_sidebar();
+    let two_line = density.is_two_line_sidebar() && !meta.is_empty();
     let title_y = if two_line {
         slot.center().y - ui_row(8.0)
     } else {
@@ -2021,7 +2021,7 @@ fn draw_workspace_row(
         ui_font(weight, 13.0),
         title_color,
     );
-    if two_line && !meta.is_empty() {
+    if two_line {
         fit::paint_text(
             ui.painter(),
             left,
@@ -2180,7 +2180,9 @@ fn draw_agent_row(
     let lit = hovered || has_open_menu(ui, &resp);
     paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), selected, lit, compact);
 
-    let two_line = density.is_two_line_sidebar();
+    let status = state.agent_status(agent_id);
+    let waiting_for_quota = status == AgentStatus::RateLimited;
+    let two_line = density.is_two_line_sidebar() && (waiting_for_quota || !meta.is_empty());
     let title_y = if two_line {
         slot.center().y - ui_row(8.0)
     } else {
@@ -2190,8 +2192,6 @@ fn draw_agent_row(
     let indent = f32::from(*guide_depth) * INDENT_STEP;
     let icon_center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, title_y);
     let anim_time = state.anim_time();
-    let status = state.agent_status(agent_id);
-    let waiting_for_quota = status == AgentStatus::RateLimited;
     if *inside_project_group {
         let shake = motion::paint_moment(ui.painter(), p, icon_center, agent_id);
         paint_status_indicator(ui.painter(), icon_center + shake, status, p, anim_time);
@@ -2312,7 +2312,7 @@ fn draw_agent_row(
         ui_font(weight, if *is_subagent { 12.0 } else { 13.0 }),
         title_color,
     );
-    if two_line && (waiting_for_quota || !meta.is_empty()) {
+    if two_line {
         fit::paint_text(
             ui.painter(),
             left,

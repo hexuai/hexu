@@ -1171,9 +1171,11 @@ fn paint_liquid_glass_control(
             )
         }
         GlassStyle::Pill => {
+            // The tints of active buttons are translucent, and their channels dark by themselves.
+            let base = p.surface1.blend(base_fill);
             let top = with_alpha(Color32::WHITE, 232);
-            let mid = with_alpha(base_fill.lerp_to_gamma(Color32::WHITE, 0.55), 214);
-            let bottom = with_alpha(base_fill.lerp_to_gamma(p.surface2, 0.28), 218);
+            let mid = with_alpha(base.lerp_to_gamma(Color32::WHITE, 0.55), 214);
+            let bottom = with_alpha(base.lerp_to_gamma(p.surface2, 0.28), 218);
             (
                 top,
                 mid,

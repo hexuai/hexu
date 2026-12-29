@@ -1769,31 +1769,22 @@ fn paint_branch_pill(
 }
 
 fn show_change_balance(ui: &mut Ui, p: &Palette, complete: bool, added: u32, removed: u32) {
-    if !complete {
-        ui.horizontal(|ui| {
-            ui.add_space(MARGIN);
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-            paint_spinner(
-                ui.painter(),
-                rect.center(),
-                5.0,
-                p.foreground_muted,
-                ui.input(|i| i.time),
-            );
-            ui.label(muted(p, "Loading diff lines"));
-        });
-        return;
-    }
-
     let total = f64::from(added) + f64::from(removed);
     let width = ui.available_width() - 2.0 * MARGIN;
-    if total == 0.0 || width < 8.0 {
+    if complete && total == 0.0 || width < 8.0 {
         return;
     }
 
     let (slot, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), Sense::hover());
     let track = Rect::from_center_size(slot.center(), Vec2::new(width, 4.0));
+    if !complete {
+        // As tall as the balance, so that the rows below stay in place when it comes.
+        ui.painter().rect_filled(track, 2.0, p.surface3);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), "Loading diff lines"));
+        tooltip(response, p, "Loading diff lines", None);
+        return;
+    }
     let gap = if added > 0 && removed > 0 { 2.0 } else { 0.0 };
     let available = width - gap;
     let add_width = if gap > 0.0 {
