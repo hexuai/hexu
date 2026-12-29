@@ -2807,7 +2807,7 @@ pub fn empty_state(
     clicked
 }
 
-/// Smooth `0.0..=1.0` pulse phase for active warning indicators. Halfway in low dopamine mode.
+/// Smooth `0.0..=1.0` pulse phase for active warning indicators. Halfway in Zen mode.
 pub fn pulse_phase(anim_time: f64) -> f32 {
     if motion::is_calm() {
         return 0.5;

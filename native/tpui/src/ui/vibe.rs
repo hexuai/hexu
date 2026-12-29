@@ -170,7 +170,7 @@ impl VibeState {
         }
     }
 
-    /// Whether the plain panel is shown instead of the record. Low dopamine mode keeps to it.
+    /// Whether the plain panel is shown instead of the record. Zen mode keeps to it.
     pub fn is_potato(&self) -> bool {
         self.potato || motion::is_calm()
     }
@@ -424,7 +424,7 @@ fn toggle_layout(state: &mut AppState) {
 
 fn toggle_potato(state: &mut AppState) {
     if motion::is_calm() {
-        return state.show_toast("Low dopamine mode keeps Potato mode on");
+        return state.show_toast("Zen mode keeps Potato mode on");
     }
     state.vibe.potato = !state.vibe.potato;
     state.vibe.held_dump = None;

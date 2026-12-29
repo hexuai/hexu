@@ -105,7 +105,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         ctx.request_repaint();
     }
 
-    if motion::set_calm(state.config.low_dopamine) {
+    if motion::set_calm(state.config.zen_mode) {
         theme::apply_calm(&ctx);
         state.changes.everything();
     }
@@ -1843,7 +1843,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
 
     if stroll {
         if motion::is_calm() {
-            state.show_toast("No paseo in low dopamine mode");
+            state.show_toast("No paseo in Zen mode");
         } else {
             stroll::open(ctx);
         }
@@ -2882,7 +2882,7 @@ mod tests {
     }
 
     #[test]
-    fn low_dopamine_mode_holds_a_busy_window_still_and_leaves_the_settings_alone() {
+    fn zen_mode_holds_a_busy_window_still_and_leaves_the_settings_alone() {
         type Drawn = Vec<(Rect, Vec<(Pos2, Color32)>)>;
         let (ctx, mut state) = test_ctx_and_state();
         state.config.show_cpu_use = false;
@@ -2914,7 +2914,7 @@ mod tests {
             })
         };
         assert!(!is_still(&mut state), "a spinner turns");
-        state.config.low_dopamine = true;
+        state.config.zen_mode = true;
         assert!(is_still(&mut state));
         assert!(!motion::is_on() && state.config.animate_interface);
         assert!(state.vibe.is_potato());
@@ -2923,7 +2923,7 @@ mod tests {
         state.set_theme(&ctx, theme::ThemeKind::Midnight);
         assert!(is_still(&mut state));
         assert!(!ctx.global_style().visuals.text_cursor.blink);
-        state.config.low_dopamine = false;
+        state.config.zen_mode = false;
         assert!(!is_still(&mut state));
         assert!(motion::is_on() && !state.vibe.is_potato());
         assert!(ctx.global_style().visuals.text_cursor.blink);
