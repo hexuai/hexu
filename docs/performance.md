@@ -2,6 +2,69 @@
 
 See [desktop picker and web turn benchmarks](picker-performance.md) for the optimization pass starting at `4d7c17e`, including the [25-workload desktop check](tpui-desktop-check.html).
 
+## TPUI frame time (after `64fff24`)
+
+2026-12-29, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X, Radeon RX 7900 series. A frame here is
+all that the UI thread does for it: layout, tessellation, upload and submit. The budget is 1 ms.
+
+Most of a frame went into laying out and tessellating what had not changed. `pane.rs` now keeps the
+geometry of the five panels (sidebar, tabs, conversation, message box, explorer) and of their rows in
+GPU buffers. A frame that changes one row paints that row, moves the others by an offset and draws the
+rest from before.
+
+Both builds ran at the same time against a stand-in daemon with 320 agents, 24 of them working, a
+conversation of 300 rows and a split diff, at 2419×1623 and 60 frames/s. Two runs of 10 s per part,
+host load 11 to 20 from other work:
+
+| Part | p50, before → after | p95, before → after | Instructions at p50, before → after |
+| --- | ---: | ---: | ---: |
+| Only spinners move | 1.72–1.90 → 0.71–0.73 ms | 2.53–2.56 → 1.12–1.16 ms | 6.15 M → 1.50 M |
+| Pointer over the conversation | 1.66–1.68 → 0.56–0.76 ms | 1.98–2.49 → 1.11–1.31 ms | 6.24 M → 2.25 M |
+| Scrolling | 1.15–2.06 → 0.62–1.44 ms | 1.93–2.93 → 1.11–2.23 ms | 6.50 M → 2.89 M |
+| Pointer over the sidebar | 1.47–1.51 → 0.55–0.87 ms | 1.91–2.42 → 1.07–1.41 ms | 6.48 M → 2.67 M |
+| Typing | 1.66–1.67 → 0.47–0.80 ms | 2.04–2.68 → 0.72–1.58 ms | 6.45 M → 1.96 M |
+
+With ten daemon events per second (the shown agent writes, others change their status), p50 went from
+0.99–1.97 to 0.58–1.14 ms and p95 from 1.96–2.66 to 1.16–1.82 ms. p95 is above the budget in most parts.
+Times depend on the load: at 25 to 40 both builds took about twice as long. Instruction counts did not
+change. The times are from one build earlier than this commit. The last change only avoids a second layout
+when the glyph atlas grows in a frame that keeps nothing.
+
+The first 16 s, while agents and conversations load, stayed as they were: p95 2.31–2.85 → 2.49–2.89 ms, p99
+4.09–5.22 → 4.51–5.46 ms. Clicks, keys outside the message box, open menus and dialogs, Find and split
+resizing paint everything, as before. Resident memory grew from 198.6 to 200.2 MB. Reserved GPU memory
+stayed at 267.6 MB.
+
+### What changed
+
+- Panels and rows stay on the GPU until something they show changes. [`pane.rs`](../native/tpui/src/pane.rs)
+  lists the reasons. `state.rs` notes what a daemon event changes: an update of another agent repaints its
+  sidebar row and the tabs, new text of the shown agent its last rows.
+- Triangles are ordered by texture and clip rectangle where they do not overlap. An idle frame went from
+  313 to about 70 draw calls.
+- Spinners that look the same share one tessellated arc per frame.
+- Rows have an id of their own, so the hover state stays with its row when the list scrolls.
+
+### Tried and rejected
+
+- Replaying stored meshes through egui instead of GPU buffers: every frame still copied and uploaded them.
+- Other glibc `malloc` thresholds, large pages for code, and pinning the UI thread: no gain above the noise.
+- Profile-guided optimization saves about 12% of the instructions and 10 to 25% of the time. It is not used:
+  the profile only fits one compiler and source path, so each build would need a training run.
+
+### Checks
+
+- 957 tests passed, 18 of them on what makes a part repaint and how it is stored.
+- `--bench-digest`: of 925 frames, 21 show another hover state for one frame because of the row ids. Up to
+  two `stream.mixed` frames vary between runs of one build, since syntax colours arrive from a thread.
+- `TPUI_SCRIPT="warm=16,scroll=2,shot=4"` with `TPUI_SHOTS=<folder>` saves the window from kept parts and
+  painted anew. In five pairs only what moves differed.
+
+```sh
+TPUI_SCRIPT="warm=16,idle=10,hover=10,scroll=10,sidebar=10,click_composer=1,type=10" <bench build>
+TPUI_PANES=0 <bench build>   # keeps nothing
+```
+
 ## Full-repository optimization pass (`8dd4e99` → `b4a6358`)
 
 2026-12-28, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X (16C/32T), `perf_event_paranoid = 1` (`instructions:u` hardware counters; `bpftrace` unavailable without `CAP_DAC_READ_SEARCH`). TPUI compares clean `bench-fast` (`--features bench`) builds at `8dd4e99` (Before) and `b4a6358` (After) across all 22 cases in the [12-decade scale report](tpui-perf.html) ([raw JSON](tpui-perf.json)).

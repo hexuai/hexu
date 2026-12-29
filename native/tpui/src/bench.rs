@@ -311,6 +311,154 @@ impl Bench {
     }
 }
 
+/// Steers the real window through `TPUI_SCRIPT="idle=6,hover=4,scroll=4"` and prints what the frames of
+/// each part cost the UI thread. The parts are listed in [`Script::drive`]. Seconds follow the name.
+pub struct Script {
+    parts: Vec<(String, f64)>,
+    part: usize,
+    began: Option<Instant>,
+    step: u32,
+    counters: Option<counters::Counters>,
+    /// Layout, whole frame, thread CPU, and [`counters::NAMES`] of each frame of the part.
+    frames: Vec<[f64; 7]>,
+    cpu_us: f64,
+    allocs: u64,
+    allocs_seen: Vec<f64>,
+    report: Vec<serde_json::Value>,
+}
+
+impl Script {
+    pub fn from_env() -> Option<Self> {
+        let script = std::env::var("TPUI_SCRIPT").ok()?;
+        let parts = script.split(',').map(|part| {
+            let (name, seconds) = part.split_once('=').expect("name=seconds");
+            (name.to_owned(), seconds.parse().expect("seconds"))
+        });
+        Some(Self {
+            parts: parts.collect(),
+            part: 0,
+            began: None,
+            step: 0,
+            counters: None,
+            frames: Vec::new(),
+            cpu_us: 0.0,
+            allocs: 0,
+            allocs_seen: Vec::new(),
+            report: Vec::new(),
+        })
+    }
+
+    pub fn drive(&mut self, ctx: &egui::Context, input: &mut egui::RawInput, state: &mut AppState) {
+        let last = state.frame_stats.frames.back().copied();
+        let events = self.counters.as_ref().map_or([0; 4], counters::Counters::stop);
+        let cpu_us = thread_cpu_us();
+        let allocs = ALLOCS.load(Relaxed);
+        let Some((name, seconds)) = self.parts.get(self.part).cloned() else {
+            return;
+        };
+        let began = *self.began.get_or_insert_with(Instant::now);
+        // The first frames of a part still belong to the one before.
+        if self.step > 3 && let Some(last) = last {
+            let [a, b, c, d] = events.map(|n| n as f64);
+            self.frames.push([f64::from(last.layout_us), f64::from(last.total_us), cpu_us - self.cpu_us, a, b, c, d]);
+            self.allocs_seen.push((allocs - self.allocs) as f64);
+        }
+        if began.elapsed().as_secs_f64() >= seconds {
+            self.finish_part(&name, began.elapsed().as_secs_f64(), crate::pane::take_counts());
+            self.part += 1;
+            self.step = 0;
+            self.began = None;
+            if self.part == self.parts.len() {
+                println!("{}", json!(self.report));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        } else {
+            self.step += 1;
+        }
+        input.focused = true;
+        let (step, size) = (self.step as f32, input.screen_rect.unwrap_or(egui::Rect::NOTHING).size());
+        // Up and down between 0 and 1.
+        let swing = 1.0 - ((step * 0.004) % 2.0 - 1.0).abs();
+        let mut busy = true;
+        match name.as_str() {
+            "hover" => input.events.push(egui::Event::PointerMoved(egui::pos2(size.x * 0.45, size.y * (0.1 + 0.7 * swing)))),
+            "sidebar" => input.events.push(egui::Event::PointerMoved(egui::pos2(120.0, size.y * (0.2 + 0.6 * swing)))),
+            "scroll" => {
+                input.events.push(egui::Event::PointerMoved(egui::pos2(size.x * 0.45, size.y * 0.5)));
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, if self.step / 120 % 2 == 0 { 30.0 } else { -30.0 }),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                });
+            }
+            "click_composer" => {
+                let pos = egui::pos2(size.x * 0.45, size.y - 90.0);
+                input.events.push(egui::Event::PointerMoved(pos));
+                let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                match self.step {
+                    2 => input.events.push(button(true)),
+                    3 => input.events.push(button(false)),
+                    _ => {}
+                }
+            }
+            "type" => {
+                if self.step % 6 == 0 {
+                    input.events.push(egui::Event::Text(["a", "word", " ", "is", " "][self.step as usize / 6 % 5].into()));
+                }
+            }
+            // Saves a picture of kept parts, and one of the same window painted anew, after three
+            // seconds in which a scroll can end. Takes four.
+            "shot" => {
+                let folder = std::env::var_os("TPUI_SHOTS").expect("TPUI_SHOTS names a folder");
+                let save = |kind: &str| {
+                    let path = std::path::Path::new(&folder).join(format!("{}-{kind}.png", self.part));
+                    ctx.request_screenshot(move |image| {
+                        let [width, height] = image.resolution().map(|n| n as u32);
+                        image::save_buffer(path, image.as_raw(), width, height, image::ColorType::Rgba8).expect("a picture");
+                    });
+                };
+                match self.step {
+                    180 => save("kept"),
+                    184 => crate::pane::keep(false),
+                    186 => save("anew"),
+                    190 => crate::pane::keep(true),
+                    _ => {}
+                }
+            }
+            // `idle` draws only what the app itself asks for.
+            _ => busy = false,
+        }
+        if busy {
+            ctx.request_repaint();
+        }
+        self.cpu_us = thread_cpu_us();
+        self.allocs = ALLOCS.load(Relaxed);
+        if self.counters.is_none() {
+            self.counters = counters::Counters::open();
+        }
+        if let Some(counters) = &self.counters {
+            counters.start();
+        }
+    }
+
+    fn finish_part(&mut self, name: &str, seconds: f64, why: std::collections::BTreeMap<String, u32>) {
+        let frames = std::mem::take(&mut self.frames);
+        let of = |i: usize| crate::frame_stats::percentiles(frames.iter().map(|f| f[i] as f32));
+        let allocs = crate::frame_stats::percentiles(std::mem::take(&mut self.allocs_seen).into_iter().map(|n| n as f32));
+        let mut part = json!({
+            "part": name, "frames": frames.len(), "fps": frames.len() as f64 / seconds,
+            "layout_us": of(0), "total_us": of(1), "thread_cpu_us": of(2), "allocs": allocs, "why": why,
+        });
+        for (i, name) in counters::NAMES.iter().enumerate() {
+            part[*name] = json!(of(3 + i));
+        }
+        self.report.push(part);
+    }
+}
+
 /// An app without a window, whose daemon is a text away.
 struct App {
     ctx: egui::Context,
@@ -351,12 +499,12 @@ impl App {
         let mut app = Self::new();
         for i in 0..n {
             let ws: WorkspaceDescriptor = serde_json::from_value(workspace(i, i)).expect("workspace");
-            app.state.workspaces.insert(ws.id.clone(), ws);
+            app.state().workspaces.insert(ws.id.clone(), ws);
             let snap: AgentSnapshot = serde_json::from_value(agent(i, i)).expect("agent");
-            app.state.agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
+            app.state().agents.insert(snap.id.clone(), AgentEntry::from_snapshot(snap, None));
         }
-        app.state.rebuild_sorted_agents();
-        app.state.rebuild_sorted_workspaces();
+        app.state().rebuild_sorted_agents();
+        app.state().rebuild_sorted_workspaces();
         app.settle();
         app
     }
@@ -364,8 +512,8 @@ impl App {
     /// One agent with `rows` rows of history on screen.
     fn with_history(rows: usize) -> Self {
         let mut app = Self::with_workspaces(4);
-        app.state.select_agent("ag-0".into());
-        app.state.timelines.insert("ag-0".into(), history(rows));
+        app.state().select_agent("ag-0".into());
+        app.state().timelines.insert("ag-0".into(), history(rows));
         app.settle();
         app
     }
@@ -387,6 +535,12 @@ impl App {
         let mut frame = crate::render_cache::render_frame(&self.ctx, input, &mut self.state);
         see(frame.primitives);
         frame.textures_delta.clear();
+    }
+
+    /// The state, to change it without an event of the daemon or the user.
+    fn state(&mut self) -> &mut AppState {
+        crate::pane::changed();
+        &mut self.state
     }
 
     fn settle(&mut self) {
@@ -487,15 +641,15 @@ pub fn run(only: &str) {
     let one = |_: usize| 1;
     load_grammar();
 
-    bench.sweep("sort.agents", "agents", &TO_100K, one, App::with_workspaces, |app, _| app.state.rebuild_sorted_agents());
+    bench.sweep("sort.agents", "agents", &TO_100K, one, App::with_workspaces, |app, _| app.state().rebuild_sorted_agents());
     bench.sweep("sort.workspaces", "workspaces", &TO_100K, one, App::with_workspaces, |app, _| {
-        app.state.rebuild_sorted_workspaces();
+        app.state().rebuild_sorted_workspaces();
     });
     bench.sweep("sort.sidebar", "workspaces", &TO_100K, one, App::with_workspaces, |app, _| {
-        let mut tree = std::mem::take(&mut app.state.sidebar_tree);
+        let mut tree = std::mem::take(&mut app.state().sidebar_tree);
         tree.mark_dirty();
         tree.ensure_fresh(&app.state, true);
-        app.state.sidebar_tree = tree;
+        app.state().sidebar_tree = tree;
     });
 
     bench.sweep("message.agent", "messages", &TO_100K, |n| n, |_| App::with_workspaces(1), |app, n| {
@@ -542,7 +696,7 @@ pub fn run(only: &str) {
         bench.sweep(case, "bytes", &[100, 1_000, 10_000, 100_000, 1_000_000], deltas, |n| (App::with_history(0), document(block, n, open)), |(app, text), _| {
             for part in text.as_bytes().chunks(DELTA) {
                 let text = std::str::from_utf8(part).expect("ASCII");
-                if let Some(timeline) = app.state.timelines.get_mut("ag-0") {
+                if let Some(timeline) = app.state().timelines.get_mut("ag-0") {
                     timeline.push_item(item(json!({ "type": "assistant_message", "messageId": "live", "text": text })), STAMP, None);
                 }
                 app.frame(Vec::new());
@@ -559,7 +713,7 @@ pub fn run(only: &str) {
     // A turn that has been running for n rows, seen at its end.
     bench.sweep("frame.long_turn", "rows", &[1, 10, 100, 1_000, 10_000], |_| 16, |n| {
         let mut app = App::with_workspaces(4);
-        app.state.select_agent("ag-0".into());
+        app.state().select_agent("ag-0".into());
         let mut timeline = AgentTimeline::new("ag-0");
         timeline.loaded = true;
         for i in 0..n {
@@ -567,7 +721,7 @@ pub fn run(only: &str) {
             let at = if i == 0 { 0 } else { i + (i - 1) / 4 };
             timeline.push_item(history_item(at), STAMP, Some(i as u64));
         }
-        app.state.timelines.insert("ag-0".into(), timeline);
+        app.state().timelines.insert("ag-0".into(), timeline);
         app.settle();
         app
     }, |app, _| {
@@ -578,17 +732,17 @@ pub fn run(only: &str) {
     for (case, draft) in [("frame.split_empty", ""), ("frame.mention", "@"), ("frame.partial", "@task")] {
         bench.sweep(case, "agents", &TO_100K, |_| 4, |n| {
             let mut app = App::with_workspaces(n);
-            app.state.select_agent("ag-0".into());
+            app.state().select_agent("ag-0".into());
             if draft.is_empty() {
                 use crate::tabs_layout::{SplitAxis, SplitLayout};
-                app.state.split_layout = Some(SplitLayout::new_split(Some("ag-0".into()), None, SplitAxis::Horizontal));
+                app.state().split_layout = Some(SplitLayout::new_split(Some("ag-0".into()), None, SplitAxis::Horizontal));
             } else {
-                app.state.focus_composer = true;
+                app.state().focus_composer = true;
                 app.settle();
                 app.frame(vec![egui::Event::Text(draft.into())]);
             }
             app.settle();
-            assert_eq!(app.state.listed_agent_ids.len(), n);
+            assert_eq!(app.state().listed_agent_ids.len(), n);
             if !draft.is_empty() && n > 1 {
                 assert!(ui::completions::is_open(&app.ctx));
             }
@@ -602,14 +756,14 @@ pub fn run(only: &str) {
     // A message of n characters is written.
     bench.sweep("compose.type", "characters", &[1, 10, 100, 1_000, 3_000], |n| n, |_| {
         let mut app = App::with_history(10);
-        app.state.focus_composer = true;
+        app.state().focus_composer = true;
         app.settle();
         app
     }, |app, n| {
         for i in 0..n {
             app.frame(vec![egui::Event::Text(["a", "word", " ", "is", " "][i % 5].into())]);
         }
-        assert!(app.state.composer_text.len() >= n);
+        assert!(app.state().composer_text.len() >= n);
     });
     bench.sweep("frame.scroll", "rows", &TO_100K, |_| 16, App::with_history, |app, _| {
         app.frame(vec![egui::Event::PointerMoved(egui::pos2(700.0, 400.0))]);
@@ -630,7 +784,7 @@ pub fn run(only: &str) {
     });
     bench.sweep("frame.board", "agents", &TO_100K, |_| 16, |n| {
         let mut app = App::with_workspaces(n);
-        app.state.open_view(ActiveView::BetterPaseoTasks);
+        app.state().open_view(ActiveView::BetterPaseoTasks);
         app.settle();
         app
     }, |app, _| {
@@ -641,8 +795,8 @@ pub fn run(only: &str) {
 
     let palette = |n: usize| {
         let mut app = App::with_workspaces(n);
-        app.state.explorer.files = (0..n).map(|i| file(&format!("src/part_{}/module_{i}.rs", i % 40))).collect();
-        app.state.command_center.open_with_scope(CommandScope::All);
+        app.state().explorer.files = (0..n).map(|i| file(&format!("src/part_{}/module_{i}.rs", i % 40))).collect();
+        app.state().command_center.open_with_scope(CommandScope::All);
         app.settle();
         app
     };
@@ -655,24 +809,24 @@ pub fn run(only: &str) {
         for key in ["t", "a", "s", "k"] {
             app.frame(vec![egui::Event::Text(key.into())]);
         }
-        assert_eq!(app.state.command_center.query, "task");
+        assert_eq!(app.state().command_center.query, "task");
     });
 
     bench.sweep("find.type", "rows", &TO_100K, |_| 4, |n| {
         let mut app = App::with_history(n);
-        app.state.find.open();
+        app.state().find.open();
         app.settle();
         app
     }, |app, _| {
         for key in ["t", "u", "r", "n"] {
             app.frame(vec![egui::Event::Text(key.into())]);
         }
-        assert_eq!(app.state.find.query, "turn");
+        assert_eq!(app.state().find.query, "turn");
     });
     bench.sweep("find.idle", "rows", &TO_100K, |_| 16, |n| {
         let mut app = App::with_history(n);
-        app.state.find.open();
-        app.state.find.query = "turn".into();
+        app.state().find.open();
+        app.state().find.query = "turn".into();
         app.settle();
         app
     }, |app, _| {
@@ -683,7 +837,7 @@ pub fn run(only: &str) {
 
     bench.sweep("ui.galley", "lookups", &TO_1M, |n| n, |_| App::new(), |app, n| {
         let labels: Vec<String> = (0..64).map(|i| format!("Workspace label #{i:02}")).collect();
-        let color = app.state.palette.foreground;
+        let color = app.state().palette.foreground;
         let mut out = app.ctx.run_ui(egui::RawInput::default(), |ui| {
             ui::widgets::begin_frame(ui.ctx());
             let font = theme::ui_font(fastframe_fonts::Weight::Regular, 13.0);
@@ -702,6 +856,11 @@ pub fn run(only: &str) {
     println!("{report:#}");
 }
 
+/// Whether the hashes of frames are printed.
+pub fn is_digest() -> bool {
+    NONE_RUNS.load(Relaxed)
+}
+
 /// Waits for the thread that loads the colours of the code in the cases.
 fn load_grammar() {
     while !crate::highlight::prepare("rust", CODE, None) {
@@ -709,8 +868,17 @@ fn load_grammar() {
     }
 }
 
+/// Runs a scene in a thread of its own, so that no motion goes on from the one before.
+fn alone(scene: impl FnOnce() + Send) {
+    std::thread::scope(|s| {
+        let thread = std::thread::Builder::new().stack_size(16 << 20).spawn_scoped(s, scene);
+        thread.expect("thread").join().expect("scene");
+    });
+}
+
 /// Prints `scene frame hash` for every frame of every scene. A hash covers where and in what colour
-/// each vertex is, but not where in the font atlas a glyph is, which depends on what came before.
+/// each triangle shows. It does not cover where in the font atlas a glyph is, which depends on what
+/// came before, nor how triangles are batched and ordered.
 pub fn digest() {
     NONE_RUNS.store(true, Relaxed);
     load_grammar();
@@ -728,103 +896,127 @@ pub fn digest() {
     let listed = std::env::var("TPUI_DIGEST_FRAME").unwrap_or_default();
     let mut count = std::collections::BTreeMap::<String, usize>::new();
     let mut show = |scene: &str, app: &mut App, events: Vec<egui::Event>| {
-        let mut hasher = DefaultHasher::new();
+        let mut sum = 0_u64;
         let frame = count.entry(scene.to_owned()).or_default();
-        let is_listed = listed == format!("{scene} {frame}");
+        let is_listed = listed == "all" || listed == format!("{scene} {frame}");
+        if listed == "all" {
+            println!("{scene} {frame}");
+        }
         app.paint(events, |primitives| {
             for primitive in primitives {
                 let clip = primitive.clip_rect;
-                [clip.min.x, clip.min.y, clip.max.x, clip.max.y].map(f32::to_bits).hash(&mut hasher);
                 if let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive {
                     if is_listed {
-                        // Four vertices are one glyph or image.
-                        for quad in mesh.vertices.chunks(4) {
-                            let bounds = egui::Rect::from_points(&quad.iter().map(|v| v.pos).collect::<Vec<_>>());
-                            println!("  {clip:?} {bounds:?} {:?}", quad[0].color);
+                        for corners in mesh.indices.as_chunks::<3>().0 {
+                            let corners = [0, 1, 2].map(|at| &mesh.vertices[corners[at] as usize]);
+                            let bounds = egui::Rect::from_points(&corners.map(|v| v.pos));
+                            println!("  {clip:?} {bounds:?} {:?}", corners[0].color);
                         }
                     }
-                    mesh.indices.hash(&mut hasher);
-                    for vertex in &mesh.vertices {
-                        (vertex.pos.x.to_bits(), vertex.pos.y.to_bits(), vertex.color).hash(&mut hasher);
+                    for corners in mesh.indices.as_chunks::<3>().0 {
+                        let corners = [0, 1, 2].map(|at| &mesh.vertices[corners[at] as usize]);
+                        let bounds = egui::Rect::from_points(&corners.map(|v| v.pos)).intersect(clip);
+                        if !bounds.is_positive() {
+                            continue;
+                        }
+                        let mut hasher = DefaultHasher::new();
+                        for at in [bounds.min, bounds.max].into_iter().chain(corners.map(|v| v.pos)) {
+                            // Off the usual fractions, where a rounding error would show.
+                            [at.x, at.y].map(|v| v.mul_add(8.0, 0.313).floor() as i32).hash(&mut hasher);
+                        }
+                        corners.map(|v| v.color).hash(&mut hasher);
+                        sum = sum.wrapping_add(hasher.finish());
                     }
                 }
             }
         });
-        println!("{scene} {frame} {:016x}", hasher.finish());
+        println!("{scene} {frame} {sum:016x}");
         *frame += 1;
     };
 
     for display in crate::config::ChatDisplay::ALL {
         for steps in crate::config::AgentStepsLevel::ALL {
-            let mut app = App::with_history(203);
-            app.state.config.chat_display = display;
-            app.state.config.better_paseo.enabled = true;
-            app.state.config.better_paseo.agent_steps = steps;
-            let scene = format!("chat.{display:?}.{steps:?}");
-            show(&scene, &mut app, vec![pointer(700.0, 400.0)]);
-            for i in 0..24 {
-                show(&scene, &mut app, vec![wheel(if i % 6 == 5 { -90.0 } else { 160.0 })]);
-            }
+            alone(|| {
+                let mut app = App::with_history(203);
+                app.state().config.chat_display = display;
+                app.state().config.better_paseo.enabled = true;
+                app.state().config.better_paseo.agent_steps = steps;
+                let scene = format!("chat.{display:?}.{steps:?}");
+                show(&scene, &mut app, vec![pointer(700.0, 400.0)]);
+                for i in 0..24 {
+                    show(&scene, &mut app, vec![wheel(if i % 6 == 5 { -90.0 } else { 160.0 })]);
+                }
+            });
         }
     }
     for (scene, block, open) in [("stream.prose", PROSE, ""), ("stream.code", CODE, "Text\n\n```rust\n"), ("stream.table", TABLE, "| a | b | c |\n|---|---|---|\n"), ("stream.mixed", MIXED, "")] {
-        let mut app = App::with_history(3);
-        for part in document(block, 4_000, open).as_bytes().chunks(DELTA - 1) {
-            let part = String::from_utf8_lossy(part);
-            if let Some(timeline) = app.state.timelines.get_mut("ag-0") {
-                timeline.push_item(item(json!({ "type": "assistant_message", "messageId": "live", "text": part })), STAMP, None);
+        alone(|| {
+            let mut app = App::with_history(3);
+            for part in document(block, 4_000, open).as_bytes().chunks(DELTA - 1) {
+                let part = String::from_utf8_lossy(part);
+                if let Some(timeline) = app.state().timelines.get_mut("ag-0") {
+                    timeline.push_item(item(json!({ "type": "assistant_message", "messageId": "live", "text": part })), STAMP, None);
+                }
+                show(scene, &mut app, Vec::new());
             }
+            app.state().config.code_font_size = 17.0;
             show(scene, &mut app, Vec::new());
-        }
-        app.state.config.code_font_size = 17.0;
-        show(scene, &mut app, Vec::new());
-        for _ in 0..8 {
-            show(scene, &mut app, vec![pointer(700.0, 400.0), wheel(200.0)]);
-        }
+            for _ in 0..8 {
+                show(scene, &mut app, vec![pointer(700.0, 400.0), wheel(200.0)]);
+            }
+        });
     }
     for sort in crate::config::SidebarSort::ALL {
-        let mut app = App::with_workspaces(90);
-        app.state.config.sidebar_sort = sort;
-        let scene = format!("sidebar.{sort:?}");
-        for i in 0..12 {
-            let (kind, payload) = if i % 2 == 0 {
-                ("agent_update", json!({ "kind": "upsert", "agent": agent(i * 7, i * 1000) }))
-            } else {
-                ("workspace_update", json!({ "kind": "upsert", "workspace": workspace(i * 5, i * 900) }))
-            };
-            app.receive(&session(kind, &payload));
-            show(&scene, &mut app, vec![pointer(120.0, 260.0 + 20.0 * i as f32)]);
-        }
-        for _ in 0..6 {
-            show(&scene, &mut app, vec![wheel(-150.0)]);
-        }
+        alone(|| {
+            let mut app = App::with_workspaces(90);
+            app.state().config.sidebar_sort = sort;
+            let scene = format!("sidebar.{sort:?}");
+            for i in 0..12 {
+                let (kind, payload) = if i % 2 == 0 {
+                    ("agent_update", json!({ "kind": "upsert", "agent": agent(i * 7, i * 1000) }))
+                } else {
+                    ("workspace_update", json!({ "kind": "upsert", "workspace": workspace(i * 5, i * 900) }))
+                };
+                app.receive(&session(kind, &payload));
+                show(&scene, &mut app, vec![pointer(120.0, 260.0 + 20.0 * i as f32)]);
+            }
+            for _ in 0..6 {
+                show(&scene, &mut app, vec![wheel(-150.0)]);
+            }
+        });
     }
     for scope in CommandScope::ALL {
-        let mut app = App::with_workspaces(60);
-        app.state.explorer.files = (0..50).map(|i| file(&format!("src/part_{}/module_{i}.rs", i % 7))).collect();
-        app.state.command_center.open_with_scope(scope);
-        let scene = format!("palette.{scope:?}");
-        for events in [vec![], vec![key(egui::Key::ArrowDown)], vec![text("t")], vec![text("a")], vec![text("s")], vec![key(egui::Key::ArrowDown)], vec![text("k")], vec![pointer(640.0, 400.0), wheel(-200.0)], vec![text(" 7")], vec![text("zzz")]] {
-            show(&scene, &mut app, events);
-        }
+        alone(|| {
+            let mut app = App::with_workspaces(60);
+            app.state().explorer.files = (0..50).map(|i| file(&format!("src/part_{}/module_{i}.rs", i % 7))).collect();
+            app.state().command_center.open_with_scope(scope);
+            let scene = format!("palette.{scope:?}");
+            for events in [vec![], vec![key(egui::Key::ArrowDown)], vec![text("t")], vec![text("a")], vec![text("s")], vec![key(egui::Key::ArrowDown)], vec![text("k")], vec![pointer(640.0, 400.0), wheel(-200.0)], vec![text(" 7")], vec![text("zzz")]] {
+                show(&scene, &mut app, events);
+            }
+        });
     }
-    let mut app = App::with_history(123);
-    app.state.find.open();
-    for events in [vec![], vec![text("t")], vec![text("u")], vec![text("rn")], vec![key(egui::Key::Enter)], vec![key(egui::Key::Enter)], vec![pointer(700.0, 400.0), wheel(300.0)], vec![text(" 1")], vec![], vec![text("zz")]] {
-        show("find", &mut app, events);
-        // The search waits for a pause in the typing.
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        for _ in 0..12 {
-            show("find", &mut app, Vec::new());
+    alone(|| {
+        let mut app = App::with_history(123);
+        app.state().find.open();
+        for events in [vec![], vec![text("t")], vec![text("u")], vec![text("rn")], vec![key(egui::Key::Enter)], vec![key(egui::Key::Enter)], vec![pointer(700.0, 400.0), wheel(300.0)], vec![text(" 1")], vec![], vec![text("zz")]] {
+            show("find", &mut app, events);
+            // The search waits for a pause in the typing.
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            for _ in 0..12 {
+                show("find", &mut app, Vec::new());
+            }
         }
-    }
+    });
     for view in [ActiveView::BetterPaseoTasks, ActiveView::NewWorkspace, ActiveView::Schedules, ActiveView::Settings] {
-        let mut app = App::with_workspaces(40);
-        app.state.open_view(view);
-        let scene = format!("view.{view:?}");
-        for i in 0..10 {
-            show(&scene, &mut app, vec![pointer(500.0, 200.0 + 24.0 * i as f32), wheel(if i > 4 { -80.0 } else { 0.0 })]);
-        }
+        alone(|| {
+            let mut app = App::with_workspaces(40);
+            app.state().open_view(view);
+            let scene = format!("view.{view:?}");
+            for i in 0..10 {
+                show(&scene, &mut app, vec![pointer(500.0, 200.0 + 24.0 * i as f32), wheel(if i > 4 { -80.0 } else { 0.0 })]);
+            }
+        });
     }
 }
 

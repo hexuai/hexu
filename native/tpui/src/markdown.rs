@@ -1258,6 +1258,7 @@ fn inline_text(
     if !spans.iter().any(has_lines) {
         return;
     }
+    crate::pane::scrub(resp.interact_rect);
     let origin = resp.rect.min.to_vec2();
     let pointer = resp.hover_pos().map(|pointer| pointer - origin);
     let hit = pointer.and_then(|pointer| char_at(&galley, pointer));

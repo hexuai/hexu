@@ -27,6 +27,7 @@ crate-type = ["staticlib"]
 libc = "0.2.192"
 
 [dependencies]
+bytemuck = "1"
 egui = { version = "0.38.1", features = ["default_fonts"] }
 egui_extras = { version = "0.38.1", features = ["svg", "image", "file", "http"] }
 resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }

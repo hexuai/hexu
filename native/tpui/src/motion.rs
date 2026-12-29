@@ -4,7 +4,7 @@
 //! Motion only offsets or tints what is painted on top of that, and dies out within a third of a
 //! second, or two thirds for sparks. Nothing waits for it, and at rest it asks for no frames.
 
-use crate::flow::Slack;
+use crate::flow::{self, Slack};
 use crate::protocol::AgentStatus;
 use crate::state::ActiveView;
 use crate::theme::Palette;
@@ -71,7 +71,8 @@ struct Glide {
 struct Touch {
     id: Id,
     held: bool,
-    seen: bool,
+    /// The last pass of [`flow`] that drew it.
+    seen: u64,
     since: f64,
 }
 
@@ -184,14 +185,14 @@ impl Motion {
     /// How strongly a hover still shows: 1 under the pointer at once, then fading.
     fn hover(&mut self, id: Id, hot: bool) -> f32 {
         let now = self.now;
-        let at = self.hovers.iter().position(|t| t.id == id);
+        let (at, seen) = find(&mut self.hovers, id);
         if hot {
             match at {
                 Some(at) => {
                     let touch = &mut self.hovers[at];
-                    (touch.held, touch.seen) = (true, true);
+                    (touch.held, touch.seen) = (true, seen);
                 }
-                None if self.on => self.hovers.push(Touch { id, held: true, seen: true, since: now }),
+                None if self.on => self.hovers.push(Touch { id, held: true, seen, since: now }),
                 None => {}
             }
             return 1.0;
@@ -200,7 +201,7 @@ impl Motion {
             return 0.0;
         };
         let touch = &mut self.hovers[at];
-        touch.seen = true;
+        touch.seen = seen;
         if std::mem::take(&mut touch.held) {
             touch.since = now;
         }
@@ -219,14 +220,14 @@ impl Motion {
         const FREQUENCY: f32 = 44.0;
         const DAMPING: f32 = 0.38;
         let now = self.now;
-        let at = self.presses.iter().position(|t| t.id == id);
+        let (at, seen) = find(&mut self.presses, id);
         if down {
             match at {
                 Some(at) => {
                     let touch = &mut self.presses[at];
-                    (touch.held, touch.seen) = (true, true);
+                    (touch.held, touch.seen) = (true, seen);
                 }
-                None if self.on => self.presses.push(Touch { id, held: true, seen: true, since: now }),
+                None if self.on => self.presses.push(Touch { id, held: true, seen, since: now }),
                 None => return 1.0,
             }
             return 1.0 - DEPTH;
@@ -235,7 +236,7 @@ impl Motion {
             return 1.0;
         };
         let touch = &mut self.presses[at];
-        touch.seen = true;
+        touch.seen = seen;
         if std::mem::take(&mut touch.held) {
             touch.since = now;
         }
@@ -247,6 +248,17 @@ impl Motion {
         MOVING.set(true);
         1.0 - DEPTH * (1.0 - spring(t, FREQUENCY, DAMPING))
     }
+}
+
+/// Where `id` is in `touches`, unless it was not drawn for a while. Also returns the pass.
+fn find(touches: &mut Vec<Touch>, id: Id) -> (Option<usize>, u64) {
+    let (pass, since) = flow::pass();
+    let at = touches.iter().position(|t| t.id == id);
+    if let Some(at) = at.filter(|at| touches[*at].seen < since) {
+        touches.swap_remove(at);
+        return (None, pass);
+    }
+    (at, pass)
 }
 
 const fn edges(rect: Rect) -> [f32; 4] {
@@ -277,13 +289,20 @@ pub fn tick(now: f64, on: bool) {
     });
 }
 
-/// Starts a pass that draws everything. What the last one no longer drew is forgotten.
+/// Like [`is_moving`], and forgets it.
+pub fn take_moving() -> bool {
+    MOVING.take()
+}
+
+/// Starts a pass, after [`flow::begin_pass`]. What is no longer drawn is forgotten.
 pub fn begin_pass() {
     MOVING.set(false);
     MOTION.with_borrow_mut(|m| {
-        let keep = |touch: &mut Touch| std::mem::take(&mut touch.seen);
-        m.hovers.retain_mut(keep);
-        m.presses.retain_mut(keep);
+        if !m.hovers.is_empty() || !m.presses.is_empty() {
+            let recent = flow::oldest();
+            m.hovers.retain(|t| t.seen >= recent);
+            m.presses.retain(|t| t.seen >= recent);
+        }
         m.pops.retain_mut(|pop| std::mem::take(&mut pop.seen));
         let (now, on) = (m.now, m.on);
         m.moments.retain(|moment| on && now - moment.since < f64::from(moment.what.time()));
@@ -616,6 +635,7 @@ pub fn paint_moment(painter: &Painter, p: &Palette, center: Pos2, owner: &str) -
         let Some(moment) = m.moments.iter().rev().find(is_owner) else {
             return Vec2::ZERO;
         };
+        MOVING.set(true);
         let t = m.since(moment.since);
         match moment.what {
             What::Done => paint_sparks(painter, p, center, (t / DONE_TIME).min(1.0)),

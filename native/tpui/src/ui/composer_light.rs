@@ -3,7 +3,7 @@
 
 use crate::protocol::AgentStatus;
 use crate::theme::Palette;
-use crate::{flow, motion};
+use crate::{flow, motion, pane};
 use egui::epaint::Vertex;
 use egui::{Color32, Id, Mesh, Pos2, Rect, Shape, Ui, Vec2};
 use std::cell::RefCell;
@@ -199,9 +199,12 @@ pub fn show(ui: &Ui, p: &Palette, agent: &str, status: AgentStatus, rect: Rect, 
         let light = Circling { color: p.dot_running, ..light };
         painter.add(Shape::mesh(light.ring(now, color, part)));
     } else if shown > 0.0 {
-        super::widgets::keep_animating(painter, light.bounds());
-        let at = painter.add(Shape::mesh(light.mesh(now)));
-        crate::render_cache::record_composer_light(painter, at, light);
+        let mesh = RefCell::new(light.mesh(now));
+        pane::moving(painter, light.bounds(), now, move |painter, now| {
+            light.advance(&mut mesh.borrow_mut(), now);
+            let at = painter.add(Shape::mesh(mesh.borrow().clone()));
+            crate::render_cache::record_composer_light(painter, at, light);
+        });
     }
 }
 
@@ -293,6 +296,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
                 ..Default::default()
             };
+            state.render_cache.invalidate();
             let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
             out.textures_delta.clear();
             let rows = |mesh: &Mesh| mesh.vertices.len().is_multiple_of(ACROSS.len()) && mesh.vertices.len() > 300;

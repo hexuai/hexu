@@ -9,7 +9,6 @@ use egui::{
     Align, Color32, CornerRadius, Id, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
-use std::time::Duration;
 
 /// Tabs shrink to this before the strip scrolls.
 const NARROWEST: f32 = 96.0;
@@ -125,7 +124,6 @@ impl Tab<'_> {
         let mark = Pos2::new(rect.left() + 16.0, cy);
         if self.loading {
             paint_spinner(ui.painter(), mark, 6.0, color, ui.input(|input| input.time));
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
         } else {
             paint_icon(ui, self.icon, mark, 14.0, color);
         }

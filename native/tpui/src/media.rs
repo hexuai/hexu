@@ -1108,6 +1108,7 @@ fn show_image(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(250));
     }
+    crate::pane::zone(rect);
     let pointer_over = ui.rect_contains_pointer(rect);
     let overlay = if crate::motion::is_on() {
         ui.ctx().animate_bool_with_time(

@@ -38,6 +38,7 @@ mod markdown;
 mod media;
 mod mermaid;
 mod motion;
+mod pane;
 mod perf;
 mod places;
 mod plugin_aot;
@@ -169,6 +170,8 @@ struct PaseoApp {
     /// The time of the last frame that was shown.
     shown_at: Option<f64>,
     first_ui_finished: bool,
+    #[cfg(feature = "bench")]
+    script: Option<bench::Script>,
 }
 
 impl PaseoApp {
@@ -263,6 +266,7 @@ impl PaseoApp {
             state.show_toast("Updated");
         }
         let uses_wgpu = cc.wgpu_render_state.is_some();
+        pane::use_gpu(cc.wgpu_render_state.clone());
         state.frame_stats.gpu = cc.wgpu_render_state.as_ref().map(|render| {
             ui::vibe::set_target_format(&cc.egui_ctx, render.target_format);
             let card = render.adapter.get_info();
@@ -301,6 +305,8 @@ impl PaseoApp {
             first_ui_started: false,
             shown_at: None,
             first_ui_finished: false,
+            #[cfg(feature = "bench")]
+            script: bench::Script::from_env(),
         }
     }
 
@@ -360,6 +366,13 @@ impl eframe::App for PaseoApp {
     #[cfg(target_os = "ios")]
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         ios_host::update_insets(input);
+    }
+
+    #[cfg(all(feature = "bench", not(any(target_os = "macos", target_os = "ios"))))]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(script) = &mut self.script {
+            script.drive(ctx, input, &mut self.state);
+        }
     }
 
     /// `eframe` calls only this one while the window is minimised or covered. Notifications are due

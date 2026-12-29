@@ -1,0 +1,498 @@
+//! Keeps triangles in GPU buffers between frames, and draws them where they are now.
+
+use eframe::egui_wgpu::{self, RenderState};
+use eframe::wgpu;
+use egui::epaint::{Primitive, Vertex};
+use egui::{ClippedPrimitive, PaintCallbackInfo, Pos2, Rect, TextureId, Vec2};
+use std::cell::RefCell;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// The smallest room for vertices or indices, as a power of two.
+const LEAST: u32 = 6;
+/// So many draws are not worth a copy.
+const FEW: usize = 6;
+
+thread_local! {
+    static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
+}
+
+struct Gpu {
+    render: RenderState,
+    /// New triangles go here. Full ones live on in what was drawn from them.
+    chunk: Option<Arc<Chunk>>,
+    /// The textures that kept triangles use.
+    textures: Vec<(TextureId, wgpu::BindGroup)>,
+}
+
+/// Uses the GPU of the window, if it is drawn with wgpu.
+pub fn use_gpu(render: Option<RenderState>) {
+    GPU.set(render.map(|render| Gpu { render, chunk: None, textures: Vec::new() }));
+}
+
+pub fn is_used() -> bool {
+    GPU.with_borrow(Option::is_some)
+}
+
+/// The textures that were replaced since something was drawn with them.
+pub fn replaced_textures() -> Vec<TextureId> {
+    GPU.with_borrow_mut(|gpu| {
+        let Some(gpu) = gpu else {
+            return Vec::new();
+        };
+        let renderer = gpu.render.renderer.read();
+        let is_same = |(id, group): &(TextureId, wgpu::BindGroup)| {
+            renderer.texture(id).is_some_and(|t| t.bind_group == *group)
+        };
+        if gpu.textures.iter().all(is_same) {
+            return Vec::new();
+        }
+        let (kept, mut others): (Vec<_>, Vec<_>) = std::mem::take(&mut gpu.textures).into_iter().partition(is_same);
+        gpu.textures = kept;
+        // Kept triangles hold on to a texture that was freed.
+        others.retain(|(id, _)| renderer.texture(id).is_some());
+        others.into_iter().map(|(id, _)| id).collect()
+    })
+}
+
+struct Chunk {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    /// Of the vertices, and of the indices.
+    free: Mutex<[Room; 2]>,
+}
+
+/// Hands out ranges whose sizes are powers of two.
+struct Room {
+    next: u32,
+    end: u32,
+    free: [Vec<u32>; 32],
+}
+
+impl Room {
+    fn new(end: u32) -> Self {
+        Self { next: 0, end, free: Default::default() }
+    }
+
+    const fn class(count: u32) -> u32 {
+        let class = count.next_power_of_two().trailing_zeros();
+        if class < LEAST { LEAST } else { class }
+    }
+
+    fn has(&self, class: u32) -> bool {
+        !self.free[class as usize].is_empty() || self.next + (1 << class) <= self.end
+    }
+
+    fn take(&mut self, class: u32) -> u32 {
+        self.free[class as usize].pop().unwrap_or_else(|| {
+            self.next += 1 << class;
+            self.next - (1 << class)
+        })
+    }
+}
+
+/// Triangles that stay on the GPU until this is dropped.
+pub struct Baked {
+    chunk: Arc<Chunk>,
+    /// Where the vertices and the indices start, and the sizes of their ranges.
+    at: [(u32, u32); 2],
+    draws: Vec<Draw>,
+    /// What was copied to the GPU, for [`fold`].
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+}
+
+impl Drop for Baked {
+    fn drop(&mut self) {
+        let mut free = self.chunk.free.lock().unwrap_or_else(PoisonError::into_inner);
+        for (room, (at, class)) in free.iter_mut().zip(self.at) {
+            room.free[class as usize].push(at);
+        }
+    }
+}
+
+/// In pixels: left, top, right, bottom.
+type Pixels = [i32; 4];
+
+/// Triangles with one texture that are cut off at one rectangle.
+struct Draw {
+    clip: Pixels,
+    /// The triangles are in here.
+    area: Pixels,
+    texture: TextureId,
+    bind_group: wgpu::BindGroup,
+    indices: Range<u32>,
+}
+
+/// Some of the triangles of a [`Baked`], and where they are now.
+#[derive(Clone)]
+pub struct Group {
+    baked: Arc<Baked>,
+    draws: Range<usize>,
+    /// How far they are from where they were made, in points.
+    by: Vec2,
+    clip: Rect,
+}
+
+impl Group {
+    pub fn moved(&self, by: Vec2, clip: Rect) -> Self {
+        Self { by: self.by + by, clip: self.clip.translate(by).intersect(clip), ..self.clone() }
+    }
+
+    pub fn uses(&self, texture: TextureId) -> bool {
+        self.baked.draws[self.draws.clone()].iter().any(|draw| draw.texture == texture)
+    }
+}
+
+/// Puts triangles together that can be drawn at once. Tests have no `BindGroup`.
+struct Batches<B = wgpu::BindGroup> {
+    vertices: Vec<Vertex>,
+    all: Vec<Batch<B>>,
+}
+
+struct Batch<B> {
+    clip: Pixels,
+    texture: TextureId,
+    bind_group: B,
+    indices: Vec<u32>,
+    /// Where it draws.
+    areas: Vec<Pixels>,
+}
+
+impl<B> Default for Batches<B> {
+    fn default() -> Self {
+        Self { vertices: Vec::new(), all: Vec::new() }
+    }
+}
+
+impl<B: Clone + PartialEq> Batches<B> {
+    /// Adds triangles to one of the batches from `start` on. They go below what was added before
+    /// them when they do not touch it.
+    fn add(
+        &mut self,
+        start: usize,
+        clip: Pixels,
+        area: Pixels,
+        (texture, bind_group): (TextureId, &B),
+        indices: impl Iterator<Item = u32>,
+    ) {
+        let seen = overlap(area, clip);
+        let mut found = None;
+        for (i, batch) in self.all.iter().enumerate().skip(start).rev() {
+            if batch.clip == clip && batch.bind_group == *bind_group {
+                found = Some(i);
+                break;
+            }
+            if batch.areas.iter().any(|other| !is_empty(overlap(*other, seen))) {
+                break;
+            }
+        }
+        let i = found.unwrap_or_else(|| {
+            let (bind_group, indices, areas) = (bind_group.clone(), Vec::new(), Vec::new());
+            self.all.push(Batch { clip, texture, bind_group, indices, areas });
+            self.all.len() - 1
+        });
+        let batch = &mut self.all[i];
+        batch.indices.extend(indices);
+        batch.areas.push(seen);
+    }
+}
+
+impl Batches {
+    fn upload(self, gpu: &mut Gpu) -> Arc<Baked> {
+        let mut indices = Vec::with_capacity(self.all.iter().map(|batch| batch.indices.len()).sum());
+        let mut draws = Vec::with_capacity(self.all.len());
+        for Batch { clip, texture, bind_group, indices: own, areas } in self.all {
+            let from = indices.len() as u32;
+            indices.extend(own);
+            let area = areas.into_iter().reduce(around).unwrap_or_default();
+            draws.push(Draw { clip, area, texture, bind_group, indices: from..indices.len() as u32 });
+        }
+        let classes = [self.vertices.len(), indices.len()].map(|n| Room::class(n as u32));
+        let has_room = |chunk: &&mut Arc<Chunk>| {
+            let free = chunk.free.lock().unwrap_or_else(PoisonError::into_inner);
+            free.iter().zip(classes).all(|(room, class)| room.has(class))
+        };
+        let chunk = match gpu.chunk.as_mut().filter(has_room) {
+            Some(chunk) => Arc::clone(chunk),
+            None => Arc::clone(gpu.chunk.insert(Arc::new(Chunk::new(&gpu.render.device, classes)))),
+        };
+        let at = {
+            let mut free = chunk.free.lock().unwrap_or_else(PoisonError::into_inner);
+            [(free[0].take(classes[0]), classes[0]), (free[1].take(classes[1]), classes[1])]
+        };
+        let queue = &gpu.render.queue;
+        let start = u64::from(at[0].0) * size_of::<Vertex>() as u64;
+        queue.write_buffer(&chunk.vertices, start, bytemuck::cast_slice(&self.vertices));
+        queue.write_buffer(&chunk.indices, u64::from(at[1].0) * 4, bytemuck::cast_slice(&indices));
+        Arc::new(Baked { chunk, at, draws, vertices: self.vertices, indices })
+    }
+}
+
+/// Puts what `groups` draw within `clip` into one group, which takes fewer draws. `None` when they
+/// take few already.
+pub fn fold(groups: &[Group], clip: Rect, scale: f32) -> Option<Group> {
+    let count: usize = groups.iter().map(|group| group.draws.len()).sum();
+    if count <= FEW {
+        return None;
+    }
+    GPU.with_borrow_mut(|gpu| {
+        let gpu = gpu.as_mut()?;
+        let page = pixels(clip, scale);
+        let mut batches = Batches::default();
+        // Where the vertices of a part that was moved start.
+        let mut copied: Vec<(*const Baked, Vec2, u32)> = Vec::new();
+        for group in groups {
+            let baked = &group.baked;
+            let by = (group.by * scale).round();
+            let [dx, dy] = [by.x as i32, by.y as i32];
+            let shift = |r: Pixels| [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
+            let outer = overlap(pixels(group.clip, scale), page);
+            for draw in &baked.draws[group.draws.clone()] {
+                let (cut, area) = (overlap(shift(draw.clip), outer), shift(draw.area));
+                if is_empty(overlap(area, cut)) {
+                    continue;
+                }
+                let key = (Arc::as_ptr(baked), group.by);
+                let first = match copied.iter().rev().find(|(baked, by, _)| (*baked, *by) == key) {
+                    Some((.., first)) => *first,
+                    None => {
+                        let first = batches.vertices.len() as u32;
+                        let moved = |v: &Vertex| Vertex { pos: v.pos + group.by, ..*v };
+                        batches.vertices.extend(baked.vertices.iter().map(moved));
+                        copied.push((key.0, key.1, first));
+                        first
+                    }
+                };
+                let cut = if overlap(area, cut) == area { page } else { cut };
+                let indices = &baked.indices[draw.indices.start as usize..draw.indices.end as usize];
+                batches.add(0, cut, area, (draw.texture, &draw.bind_group), indices.iter().map(|i| i + first));
+            }
+        }
+        let baked = batches.upload(gpu);
+        let draws = 0..baked.draws.len();
+        Some(Group { baked, draws, by: Vec2::ZERO, clip })
+    })
+}
+
+/// How much of a part that covers `area` and was painted within `wide` can be kept, and how far down
+/// its triangles have to be stored. The GPU cuts them off at the window, which is `height` high,
+/// before it moves them.
+pub fn fit(area: Rect, [clip, wide]: [Rect; 2], height: f32, scale: f32) -> (Rect, f32) {
+    let mut wide = wide;
+    if area.intersect(wide).height() > height {
+        let margin = ((height - clip.height()) * 0.5).max(0.0);
+        wide = wide.intersect(clip.expand2(Vec2::new(0.0, margin)));
+    }
+    let kept = area.intersect(wide);
+    if !kept.is_positive() || kept.top() >= 0.0 && kept.bottom() <= height {
+        return (wide, 0.0);
+    }
+    (wide, ((height * 0.5 - kept.center().y) * scale).round() / scale)
+}
+
+/// Copies the triangles of `runs` to the GPU, `down` from where they are, to be cut off at `clip`.
+/// `None` when a texture is not there yet.
+pub fn upload(runs: &[Vec<ClippedPrimitive>], clip: Rect, down: f32, scale: f32) -> Option<Vec<Option<Group>>> {
+    GPU.with_borrow_mut(|gpu| {
+        let gpu = gpu.as_mut()?;
+        let meshes = || {
+            runs.iter().flatten().filter_map(|p| match &p.primitive {
+                Primitive::Mesh(mesh) if !mesh.is_empty() => Some((p, mesh)),
+                _ => None,
+            })
+        };
+        let count = meshes().fold([0, 0], |[v, i], (_, m)| [v + m.vertices.len(), i + m.indices.len()]);
+        if count[1] == 0 {
+            return Some(vec![None; runs.len()]);
+        }
+        let mut batches = Batches { vertices: Vec::with_capacity(count[0]), all: Vec::new() };
+        let mut ranges = Vec::with_capacity(runs.len());
+        let down = Vec2::new(0.0, down);
+        let page = pixels(clip.translate(down), scale);
+        let renderer = gpu.render.renderer.read();
+        for run in runs {
+            let start = batches.all.len();
+            for primitive in run {
+                let Primitive::Mesh(mesh) = &primitive.primitive else {
+                    continue;
+                };
+                if mesh.is_empty() {
+                    continue;
+                }
+                let bind_group = match gpu.textures.iter().find(|(id, _)| *id == mesh.texture_id) {
+                    Some((_, group)) => group,
+                    None => {
+                        gpu.textures.push((mesh.texture_id, renderer.texture(&mesh.texture_id)?.bind_group.clone()));
+                        &gpu.textures[gpu.textures.len() - 1].1
+                    }
+                };
+                let area = mesh.calc_bounds().translate(down) * scale;
+                let area = [area.min.x.floor(), area.min.y.floor(), area.max.x.ceil(), area.max.y.ceil()];
+                let (area, cut) = (area.map(|v| v as i32), pixels(primitive.clip_rect.translate(down), scale));
+                // One that nothing is cut off from can be drawn with others.
+                let cut = if overlap(area, cut) == area { page } else { cut };
+                let first = batches.vertices.len() as u32;
+                batches.vertices.extend(mesh.vertices.iter().map(|v| Vertex { pos: v.pos + down, ..*v }));
+                let indices = mesh.indices.iter().map(|i| i + first);
+                batches.add(start, cut, area, (mesh.texture_id, bind_group), indices);
+            }
+            ranges.push(start..batches.all.len());
+        }
+        drop(renderer);
+        let baked = batches.upload(gpu);
+        let group = |draws: Range<usize>| {
+            (!draws.is_empty()).then(|| Group { baked: Arc::clone(&baked), draws, by: -down, clip })
+        };
+        Some(ranges.into_iter().map(group).collect())
+    })
+}
+
+impl Chunk {
+    /// Has room for a large window, or for `classes` when that is more.
+    fn new(device: &wgpu::Device, classes: [u32; 2]) -> Self {
+        let [vertices, indices] = [1 << classes[0].max(17), 1 << classes[1].max(19)];
+        let buffer = |label, size, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let vertex = size_of::<egui::epaint::Vertex>() as u64;
+        Self {
+            vertices: buffer("kept vertices", u64::from(vertices) * vertex, wgpu::BufferUsages::VERTEX),
+            indices: buffer("kept indices", u64::from(indices) * 4, wgpu::BufferUsages::INDEX),
+            free: Mutex::new([Room::new(vertices), Room::new(indices)]),
+        }
+    }
+}
+
+/// Draws groups in order.
+pub struct Paint {
+    pub groups: Arc<[Group]>,
+    /// Where the callback was when the groups were put together. Motion moves the callback.
+    pub home: Pos2,
+}
+
+impl egui_wgpu::CallbackTrait for Paint {
+    fn paint(&self, info: PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, _: &egui_wgpu::CallbackResources) {
+        let [width, height] = info.screen_size_px;
+        let scale = info.pixels_per_point;
+        let away = info.viewport.min - self.home;
+        let page = overlap(pixels(info.clip_rect, scale), [0, 0, width as i32, height as i32]);
+        let (mut chunk, mut bound) = (None, None);
+        let (mut viewport, mut scissor) = (None, None);
+        #[cfg(feature = "bench")]
+        super::count_draws(&self.groups);
+        for group in &*self.groups {
+            let by = (group.by + away) * scale;
+            let outer = pixels(group.clip.translate(away), scale);
+            let [dx, dy] = [by.x.round() as i32, by.y.round() as i32];
+            let baked = &group.baked;
+            let shift = |r: Pixels| [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
+            let outer = overlap(outer, page);
+            for draw in &baked.draws[group.draws.clone()] {
+                let cut = overlap(shift(draw.clip), outer);
+                if is_empty(overlap(shift(draw.area), cut)) {
+                    continue;
+                }
+                if chunk != Some(Arc::as_ptr(&baked.chunk)) {
+                    chunk = Some(Arc::as_ptr(&baked.chunk));
+                    pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                    pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+                }
+                if viewport != Some(by) {
+                    viewport = Some(by);
+                    pass.set_viewport(by.x, by.y, width as f32, height as f32, 0.0, 1.0);
+                }
+                if bound != Some(&draw.bind_group) {
+                    bound = Some(&draw.bind_group);
+                    pass.set_bind_group(1, &draw.bind_group, &[]);
+                }
+                if scissor != Some(cut) {
+                    scissor = Some(cut);
+                    let [left, top, right, bottom] = cut.map(|v| v as u32);
+                    pass.set_scissor_rect(left, top, right - left, bottom - top);
+                }
+                let start = baked.at[1].0;
+                pass.draw_indexed(start + draw.indices.start..start + draw.indices.end, baked.at[0].0 as i32, 0..1);
+            }
+        }
+    }
+}
+
+/// Rounds like `egui_wgpu` does for its scissor rectangles.
+fn pixels(rect: Rect, scale: f32) -> Pixels {
+    [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|v| (v * scale).round() as i32)
+}
+
+fn overlap(a: Pixels, b: Pixels) -> Pixels {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
+}
+
+fn around(a: Pixels, b: Pixels) -> Pixels {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+const fn is_empty(r: Pixels) -> bool {
+    r[2] <= r[0] || r[3] <= r[1]
+}
+
+#[cfg(feature = "bench")]
+pub fn draw_counts(groups: &[Group]) -> [u32; 3] {
+    let (mut draws, mut textures, mut last) = (0, 0, None);
+    for draw in groups.iter().flat_map(|group| &group.baked.draws[group.draws.clone()]) {
+        draws += 1;
+        if last != Some(draw.texture) {
+            textures += 1;
+            last = Some(draw.texture);
+        }
+    }
+    [groups.len() as u32, draws, textures]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::pos2;
+
+    fn span(top: f32, bottom: f32) -> Rect {
+        Rect::from_min_max(pos2(0.0, top), pos2(100.0, bottom))
+    }
+
+    #[test]
+    fn a_part_is_stored_where_the_window_does_not_cut_it_off() {
+        let (view, wide) = (span(40.0, 300.0), span(-260.0, 600.0));
+        for (area, scale) in [
+            (span(50.0, 90.0), 1.0),
+            (span(-120.0, 30.0), 1.5),
+            (span(280.0, 420.0), 1.0),
+            (span(290.0, 700.0), 1.25),
+            (span(-900.0, 900.0), 2.0),
+        ] {
+            let (wide, down) = fit(area, [view, wide], 320.0, scale);
+            let kept = area.intersect(wide).translate(Vec2::new(0.0, down));
+            assert!(kept.top() >= -1.0 && kept.bottom() <= 321.0, "{area} ends up at {kept}");
+            assert!(wide.contains_rect(area.intersect(view)), "{area} is cut off at {wide}");
+            assert!((down * scale).fract().abs() < 0.001, "{area} moves by {down}");
+        }
+        assert_eq!(fit(span(50.0, 90.0), [view, wide], 320.0, 1.0).1, 0.0);
+    }
+
+    #[test]
+    fn triangles_change_places_only_where_they_do_not_touch() {
+        let window = [0, 0, 100, 100];
+        let order = |parts: &[(u8, Pixels)]| {
+            let mut batches = Batches::default();
+            for (i, (texture, area)) in (0..).zip(parts) {
+                batches.add(0, window, *area, (TextureId::default(), texture), [i].into_iter());
+            }
+            batches.all.into_iter().map(|b| (b.bind_group, b.indices)).collect::<Vec<_>>()
+        };
+        let (left, right) = ([0, 0, 40, 40], [60, 0, 100, 40]);
+        assert_eq!(order(&[(1, left), (2, left), (1, right), (2, right)]), [(1, vec![0, 2]), (2, vec![1, 3])]);
+        assert_eq!(order(&[(1, left), (2, left), (1, left)]), [(1, vec![0]), (2, vec![1]), (1, vec![2])]);
+    }
+}

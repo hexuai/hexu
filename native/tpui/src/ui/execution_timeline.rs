@@ -7,6 +7,7 @@
 
 use crate::icons::Icon;
 use crate::motion;
+use crate::pane;
 use crate::state::{TimelineRow, TimelineRowKind, format_duration_secs, plural};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::widgets::{
@@ -340,7 +341,6 @@ pub(super) fn show(
     }
     if !prefs.open {
         if summary.running > 0 {
-            crate::render_cache::mark_dynamic_animation();
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
         return if toggled { Action::Close } else { Action::None };
@@ -350,7 +350,7 @@ pub(super) fn show(
     let all_events = events(rows, now);
     let any_running = all_events.iter().any(Event::is_running);
     if any_running {
-        crate::render_cache::mark_dynamic_animation();
+        crate::render_cache::mark_unbaked();
         ui.ctx().request_repaint_after(Duration::from_millis(60));
     }
 
@@ -515,6 +515,7 @@ pub(super) fn show(
                         pos2(track_x_range.0, ruler.top()),
                         pos2(track_x_range.1, rows_bottom),
                     );
+                    pane::scrub(track_zone);
                     if track_zone.contains(ptr) {
                         let frac = ((ptr.x - track_x_range.0) / tw).clamp(0.0, 1.0);
                         let at_ms = (frac as f64 * span as f64).round() as i64;

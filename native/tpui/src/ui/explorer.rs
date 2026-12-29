@@ -1,6 +1,7 @@
 use crate::flow;
 use crate::client::UiCommand;
 use crate::motion::Pill;
+use crate::pane::{self, Pane};
 use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
     ChangesLayout, DiffCache, DiffLineKind, DiffMinimapMark, DiffStatusFilter, DiffTreeRow,
@@ -68,26 +69,30 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
         .show(ui, |ui| {
             let rect = ui.max_rect();
             state.right_explorer_width = rect.width() + 1.0;
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            match show_tabs(ui, state, &p) {
-                TabAction::Switch => state.sync_explorer_for_selected(),
-                TabAction::Refresh => state.refresh_explorer_for_selected(),
-                TabAction::None => {}
-            }
-            let typing = ui.memory(|m| m.focused().is_some());
-            if !typing && ui.rect_contains_pointer(rect) {
-                let can_scroll = ui.data(|d| d.get_temp(Id::unique(CAN_SCROLL))).unwrap_or(true);
-                scroll_with_key(ui, ui.available_height(), can_scroll);
-            }
-            match state.explorer.active_tab {
-                ExplorerTab::Files => {
-                    show_files_tab(ui, state);
-                }
-                ExplorerTab::Changes => {
-                    show_changes_tab(ui, state);
-                }
-            }
+            pane::show(ui, Pane::Explorer, rect, |ui| {
+                show_explorer(ui, state, &p);
+                0.0
+            });
         });
+}
+
+fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    let rect = ui.max_rect();
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    match show_tabs(ui, state, p) {
+        TabAction::Switch => state.sync_explorer_for_selected(),
+        TabAction::Refresh => state.refresh_explorer_for_selected(),
+        TabAction::None => {}
+    }
+    let typing = ui.memory(|m| m.focused().is_some());
+    if !typing && ui.rect_contains_pointer(rect) {
+        let can_scroll = ui.data(|d| d.get_temp(Id::unique(CAN_SCROLL))).unwrap_or(true);
+        scroll_with_key(ui, ui.available_height(), can_scroll);
+    }
+    match state.explorer.active_tab {
+        ExplorerTab::Files => show_files_tab(ui, state),
+        ExplorerTab::Changes => show_changes_tab(ui, state),
+    }
 }
 
 /// Shows the main scroll area of a tab, and keeps whether it can scroll for the keys of the next
@@ -223,7 +228,6 @@ fn show_loading(ui: &mut Ui, p: &Palette) {
         ui.add_space(8.0);
         ui.label(muted(p, "Loading changes"));
     });
-    ui.ctx().request_repaint_after(Duration::from_millis(16));
 }
 
 // ---------------------------------------------------------------------------
@@ -273,7 +277,6 @@ fn show_files_tab(ui: &mut Ui, state: &mut AppState) {
                 ui.add_space(8.0);
                 ui.label(muted(&p, "Loading files"));
             });
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
             return;
         }
         view.file_filter_cache.ensure_fresh(
@@ -1504,7 +1507,6 @@ fn show_change_balance(ui: &mut Ui, p: &Palette, complete: bool, added: u32, rem
             );
             ui.label(muted(p, "Loading diff lines"));
         });
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
         return;
     }
 
@@ -2409,6 +2411,9 @@ fn show_diff_rows(
                     (index, Rect::from_x_y_ranges(view, y..=y + header_h))
                 })
             });
+            if let Some((_, rect)) = pinned {
+                pane::zone(rect);
+            }
             let over_pinned = pinned.is_some_and(|(_, rect)| ui.rect_contains_pointer(rect));
             let mut file_header = |ui: &Ui, index: usize, rect: Rect| {
                 let row = &rows[index];
@@ -2459,6 +2464,10 @@ fn show_diff_rows(
                 }
                 let bottom = offsets[index + 1];
                 let rect = Rect::from_x_y_ranges(view, origin.y + top..=origin.y + bottom);
+                pane::zone(rect);
+                if matches!(row, FlatDiffRow::SplitLine { .. }) {
+                    pane::zone(rect.with_max_x(rect.center().x.floor()));
+                }
                 let row_hovered = !over_pinned && ui.rect_contains_pointer(rect);
                 if row_hovered {
                     let target = match row {

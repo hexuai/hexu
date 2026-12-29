@@ -288,7 +288,7 @@ impl ProjectDescriptor {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectPlacement {
     #[serde(default)]
@@ -691,7 +691,7 @@ pub fn is_main_name(name: &str) -> bool {
         .any(|main| name.eq_ignore_ascii_case(main))
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Checkout {
     /// The repository's own folder, when this is another worktree of it.
@@ -719,7 +719,7 @@ struct RawChoice {
     description: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(from = "RawChoice")]
 pub struct AgentMode {
     pub id: String,
@@ -850,7 +850,7 @@ pub struct ProviderSnapshotEntry {
     pub modes: Option<Vec<AgentMode>>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionAction {
     #[serde(default)]
@@ -863,7 +863,7 @@ pub struct PermissionAction {
     pub variant: Option<String>, // "primary" | "secondary" | "danger"
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPermissionRequest {
     #[serde(default)]
@@ -1031,7 +1031,7 @@ impl PermissionAnswer {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentUsage {
     #[serde(default)]
@@ -1056,7 +1056,7 @@ pub struct AgentMetric {
     pub tone: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentSnapshot {
     #[serde(default)]
@@ -1120,14 +1120,14 @@ pub struct AgentSnapshot {
     pub metadata: BTreeMap<String, Value>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentRuntimeInfo {
     pub session_id: Option<String>,
 }
 
 /// The shells, watches and heartbeats an agent started that go on without it.
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundWorkSummary {
     pub count: usize,
@@ -1341,7 +1341,7 @@ impl AgentStatus {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCallDetail {
     #[serde(rename = "type", default)]

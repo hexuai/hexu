@@ -959,6 +959,21 @@ impl AgentTimeline {
     }
 
     /// Adds an entry the agent just wrote, unless it is shown already.
+    /// The first row that `live` will change, if it changes nothing but the rows from there on.
+    fn first_changed_by(&self, live: &LiveItem) -> Option<usize> {
+        let last = self.rows.len().saturating_sub(1);
+        if !live.turn_metrics.is_empty() {
+            return None;
+        }
+        match &live.item {
+            TimelineItem::AssistantMessage { .. } | TimelineItem::Reasoning { .. } => Some(last),
+            TimelineItem::ToolCall { call_id, .. } => {
+                Some(self.call_id_index.get(call_id).map_or(last, |&index| index.min(last)))
+            }
+            _ => None,
+        }
+    }
+
     fn push_live(&mut self, live: LiveItem) {
         if self.fetching {
             self.meanwhile.push(live.clone());
@@ -2359,6 +2374,8 @@ pub struct AppState {
     pub voice_drafts: crate::ui::voice_settings::VoiceDrafts,
     /// Daemon events were taken while the window was hidden, so the last frame is out of date.
     pub changed_while_hidden: bool,
+    /// What the daemon changed since the last frame.
+    pub changes: crate::pane::Changes,
 
     pub theme: ThemeKind,
     pub palette: Palette,
@@ -2477,6 +2494,7 @@ pub struct AppState {
     pub toast: Option<(String, Instant)>,
     pub frame_stats: FrameStats,
     pub render_cache: crate::render_cache::RetainedFrameCache,
+    pub panes: crate::pane::Panes,
     /// Cached wall-clock Unix seconds for the current frame.
     pub frame_now_secs: i64,
     pub client_msg_seq: u64,
@@ -2655,6 +2673,7 @@ impl AppState {
             voice_models: Default::default(),
             voice_drafts: Default::default(),
             changed_while_hidden: false,
+            changes: crate::pane::Changes::default(),
             theme,
             palette: Palette::for_theme(theme),
             config,
@@ -2748,6 +2767,7 @@ impl AppState {
             toast: None,
             frame_stats: FrameStats::new(show_hud),
             render_cache: crate::render_cache::RetainedFrameCache::default(),
+            panes: crate::pane::Panes::default(),
             frame_now_secs: jiff::Timestamp::now().as_second(),
             // The daemon remembers message IDs and refuses a used one, so they must not start over
             // with the app.
@@ -4331,6 +4351,9 @@ impl AppState {
     ) -> bool {
         let mut had_local = self.poll_local_diff_events(ctx) | self.poll_timeline_cache(ctx, max_budget);
         self.compacting.learn();
+        if had_local {
+            self.changes.everything();
+        }
         let Some(rx) = self.client.as_ref().map(|c| c.event_rx.clone()) else {
             return had_local;
         };
@@ -4357,6 +4380,16 @@ impl AppState {
                 continue;
             }
             processed += 1;
+            let updated = match &ev {
+                DaemonEvent::AgentDelta(delta) => Some(delta.id.clone()),
+                DaemonEvent::AgentUpsert(snap, _) => Some(snap.id.clone()),
+                DaemonEvent::TimelineStreamItem { .. } | DaemonEvent::RttMs(_) => None,
+                _ => {
+                    self.changes.everything();
+                    None
+                }
+            }
+            .map(|id| (self.agents.get(&id).cloned(), id));
             match ev {
                 DaemonEvent::Batch(_) => {}
                 DaemonEvent::DiffChunk { path, hunks, done } => {
@@ -4973,7 +5006,10 @@ impl AppState {
                         crate::session::remember("skills/observed-usage", &self.skills.usage);
                     }
                     if let Some(entry) = self.agents.get_mut(&agent_id) {
-                        agents_dirty |= note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp);
+                        if note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp) {
+                            agents_dirty = true;
+                            self.changes.everything();
+                        }
                         let asked = self.timelines.get(&agent_id).is_some_and(AgentTimeline::asked_to_compact);
                         self.compacting.note(&entry.snapshot, &live.item, &live.timestamp, asked);
                     }
@@ -4983,6 +5019,16 @@ impl AppState {
                     }
                     self.arena.on_live(&agent_id, &live.item);
                     if let Some(tl) = self.timelines.get_mut(&agent_id) {
+                        match tl.first_changed_by(&live) {
+                            Some(first) => self.changes.rows(&agent_id, first),
+                            None => self.changes.everything(),
+                        }
+                        // The changes panel lists what the turn edited.
+                        if matches!(live.item, TimelineItem::ToolCall { .. })
+                            && self.selected_agent_id.as_deref() == Some(agent_id.as_str())
+                        {
+                            self.changes.pane(crate::pane::Pane::Explorer);
+                        }
                         tl.push_live(live);
                     }
                 }
@@ -5588,6 +5634,9 @@ impl AppState {
                         }
                     }
                 }
+            }
+            if let Some((before, id)) = updated {
+                self.note_agent_update(&id, before);
             }
             if batch_iter.len() == 0
                 && (processed >= max_events || budget_start.elapsed() >= max_budget)
@@ -7819,6 +7868,54 @@ impl AppState {
         self.split_layout.is_some()
     }
 
+    /// Notes what an update of an agent changes in the window. `before` is how the agent was.
+    fn note_agent_update(&mut self, id: &str, before: Option<AgentEntry>) {
+        let (Some(mut before), Some(entry)) = (before, self.agents.get(id)) else {
+            self.changes.everything();
+            return;
+        };
+        let now = &entry.snapshot;
+        let mut was = std::mem::take(&mut before.snapshot);
+        was.updated_at.clone_from(&now.updated_at);
+        was.last_usage.clone_from(&now.last_usage);
+        was.session_metrics.clone_from(&now.session_metrics);
+        let is_named_as_before = before.project_label == entry.project_label && before.project == entry.project;
+        let is_shown = self.shows_conversation(id)
+            || self.subagents.owner(id).is_some()
+            || !self.subagents.of(id).is_empty();
+        // Without an open conversation the agents are listed in its place.
+        if !is_named_as_before || self.selected_agent_id.is_none() || is_shown && was != *now {
+            self.changes.everything();
+            return;
+        }
+        if is_shown {
+            self.changes.pane(crate::pane::Pane::Composer);
+            // The footer of the last turn shows what it used.
+            let first = self.timelines.get(id).and_then(|tl| tl.last_user_index(tl.rows.len()));
+            self.changes.rows(id, first.unwrap_or(0));
+        } else if was != *now {
+            was.status.clone_from(&now.status);
+            was.last_error.clone_from(&now.last_error);
+            was.last_user_message_at.clone_from(&now.last_user_message_at);
+            was.requires_attention = now.requires_attention;
+            was.attention_reason.clone_from(&now.attention_reason);
+            was.background_work = now.background_work;
+            was.waiting_on = now.waiting_on;
+            if was != *now {
+                self.changes.everything();
+                return;
+            }
+            self.changes.pane(crate::pane::Pane::Tabs);
+        }
+        let entry = &self.agents[id];
+        self.changes.listed(id, entry.snapshot.workspace_id.as_deref());
+    }
+
+    /// Whether the page shows the conversation of `agent`.
+    pub fn shows_conversation(&self, agent: &str) -> bool {
+        self.selected_agent_id.as_deref() == Some(agent) || self.split_visible_agents().iter().any(|id| id == agent)
+    }
+
     pub fn split_visible_agents(&self) -> Vec<String> {
         self.split_layout
             .as_ref()
@@ -9838,6 +9935,12 @@ pub fn format_compact_count(n: usize) -> String {
 /// How long before `now` something happened, such as "5m" or "3d".
 pub fn relative_time(secs: i64, now: i64) -> String {
     let elapsed = now.saturating_sub(secs);
+    let unit = match elapsed {
+        ..3600 => 60,
+        3600..86_400 => 3600,
+        _ => 86_400,
+    };
+    crate::pane::changes_in(unit - elapsed.rem_euclid(unit));
     match elapsed {
         ..60 => "now".to_owned(),
         60..3600 => format!("{}m", elapsed / 60),

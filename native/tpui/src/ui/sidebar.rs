@@ -6,6 +6,7 @@ use crate::flow;
 use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
 use crate::fs_stats::format_compact_count;
 use crate::motion::{self, Pill};
+use crate::pane::{self, Pane, Part};
 use crate::icons::Icon;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree};
@@ -19,13 +20,15 @@ use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
 use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu, hairline,
+    ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu,
+    hairline,
     has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_icon, paint_project_icon, paint_status_badge,
     paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, search_field,
     select, menu_caption,
 };
 use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
+use std::hash::{Hash, Hasher};
 
 /// Height of the bar at the top of every panel, its bottom rule included.
 pub const BAR_HEIGHT: f32 = 40.0;
@@ -86,8 +89,12 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         let compact = density == DensityPreset::Compact;
         // One for the pages and the list, so that it can move from one to the other.
         let pill = Pill::new(ui, egui::Id::unique("sidebar_pill"));
+        let part = |name: &str| Part::new(Pane::Sidebar, egui::Id::unique(("sidebar_part", name)));
         if !full_width {
-            show_header(ui, state, &p);
+            pane::row(ui, part("header"), |ui| {
+                show_header(ui, state, &p);
+                0.0
+            });
         }
         ui.add_space(section_gap);
         let nav_height = if full_width {
@@ -102,22 +109,28 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         ui.add_space(section_gap);
         hairline(ui, &p);
         ui.add_space(section_gap);
-        inset(ui, |ui| {
-            let width = ui.available_width();
-            let hint = "Filter workspaces";
-            let filter = &mut state.sidebar_filter;
-            if search_field(ui, &p, "sidebar_filter", filter, hint, width).changed() {
-                tree.mark_dirty();
-            }
-            if !state.sidebar_filter.trim().is_empty() {
-                ui.add_space(4.0);
-                show_tab_filter(ui, state, &p);
-            }
+        pane::row(ui, part("search"), |ui| {
+            inset(ui, |ui| {
+                let width = ui.available_width();
+                let hint = "Filter workspaces";
+                let filter = &mut state.sidebar_filter;
+                if search_field(ui, &p, "sidebar_filter", filter, hint, width).changed() {
+                    tree.mark_dirty();
+                }
+                if !state.sidebar_filter.trim().is_empty() {
+                    ui.add_space(4.0);
+                    show_tab_filter(ui, state, &p);
+                }
+            });
+            0.0
         });
         ui.add_space(if compact { 2.0 } else { 6.0 });
         // The header shows the match count, and can change the grouping.
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
-        show_list_header(ui, state, tree, &p, full_width);
+        pane::row(ui, part("list_header"), |ui| {
+            show_list_header(ui, state, tree, &p, full_width);
+            0.0
+        });
         ui.add_space(if compact { 0.0 } else { 2.0 });
 
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
@@ -151,7 +164,9 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             ui.max_rect().max,
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(footer), |ui| {
-            show_footer(ui, state, &p, separate_status);
+            pane::area(ui, Part { place: footer, ..part("footer") }, |ui| {
+                show_footer(ui, state, &p, separate_status);
+            });
         });
         if full_width && (open || state.active_view != initial_view) {
             state.show_left_sidebar = false;
@@ -174,7 +189,12 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                         ..egui::Margin::ZERO
                     }),
             )
-            .show(ui, body);
+            .show(ui, |ui| {
+                pane::show(ui, Pane::Sidebar, ui.max_rect(), |ui| {
+                    body(ui);
+                    0.0
+                })
+            });
     }
 }
 
@@ -481,7 +501,13 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
                     ui.add_space(first as f32 * item_step);
                 }
                 for (id, status) in &items[first..last] {
-                    ui.push_id(id, |ui| attention_row(ui, state, pill, actions, id, *status));
+                    // The selected row carries the pill.
+                    let live = state.selected_agent_id.as_deref() == Some(id);
+                    let part = Part { live, ..Part::new(Pane::Sidebar, ui.scope_id().with(id)) };
+                    pane::row(ui, part, |ui| {
+                        attention_row(ui, state, pill, actions, id, *status);
+                        0.0
+                    });
                 }
                 if last < total {
                     ui.add_space((total - last) as f32 * item_step);
@@ -654,6 +680,23 @@ enum NavFigure {
 
 #[allow(clippy::too_many_arguments)]
 fn nav_row(
+    ui: &mut Ui,
+    p: &Palette,
+    pill: &Pill,
+    density: DensityPreset,
+    icon: Icon,
+    label: &str,
+    figure: NavFigure,
+    active: bool,
+) -> bool {
+    // The active row carries the pill.
+    let part = Part { live: active, ..Part::new(Pane::Sidebar, ui.scope_id().with(("nav", label))) };
+    let paint = |ui: &mut Ui| paint_nav_row(ui, p, pill, density, icon, label, figure, active);
+    pane::row(ui, part, |ui| f32::from(paint(ui))) != 0.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_nav_row(
     ui: &mut Ui,
     p: &Palette,
     pill: &Pill,
@@ -1037,8 +1080,31 @@ fn show_list(
                     Vec2::new(width, h),
                 );
                 let before = pill.place();
-                let slip = glides.row(ui, row_key(row), y, slot.top(), || {
-                    draw_row(ui, state, row, group_busy.as_ref(), slot, p, pill, actions);
+                let key = row_key(row);
+                // The selected row carries the pill, and what is under the pointer is loaded.
+                let live = is_shown(state, row) || ui.rect_contains_pointer(slot);
+                let slip = glides.row(ui, key, y, slot.top(), || {
+                    let mut look = FxHasher::default();
+                    row.kind.hash(&mut look);
+                    let is_changed = match &row.kind {
+                        SidebarRowKind::GroupHeader { collapse_key, .. } => {
+                            let busy = group_busy.as_ref().and_then(|busy| busy.get(collapse_key));
+                            busy.map(|cpu| cpu.to_bits()).hash(&mut look);
+                            false
+                        }
+                        SidebarRowKind::Workspace { workspace_id: id, .. }
+                        | SidebarRowKind::Agent { agent_id: id, .. } => pane::is_listed_changed(id),
+                    };
+                    let part = Part {
+                        place: slot,
+                        live,
+                        key: look.finish(),
+                        fresh_below: if is_changed { f32::NEG_INFINITY } else { f32::INFINITY },
+                        ..Part::new(Pane::Sidebar, key)
+                    };
+                    pane::slot(ui, part, || {
+                        draw_row(ui, state, row, group_busy.as_ref(), slot, p, pill, actions);
+                    });
                 });
                 if pill.place() != before {
                     pill.carry(Vec2::new(0.0, slip), Rect::EVERYTHING);
@@ -2028,6 +2094,7 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
         x = latency.right() + 8.0;
     }
 
+    pane::changes_every_second();
     let wire = crate::turbopaseo::wire_telemetry_snapshot();
     let traffic = format!(
         "↓ {}  ↑ {}",

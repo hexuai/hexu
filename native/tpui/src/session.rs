@@ -184,6 +184,10 @@ pub fn kept_scroll<R>(
     let from = crate::motion::mark(ui);
     let output = show(ui, area);
     crate::flow::list(ui, list_id(key), from, &output);
+    let room = output.content_size - output.inner_rect.size();
+    let axes = egui::Vec2b::new(room.x > 0.0, room.y > 0.0);
+    let turns_any = ui.style().always_scroll_the_only_direction && axes.any();
+    crate::pane::wheel(output.inner_rect, if turns_any { true.into() } else { axes });
 
     let offset = output.state.clamped_offset();
     if let (Some(ready), Some(wanted)) = (pending, wanted) {

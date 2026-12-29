@@ -58,6 +58,7 @@ use crate::media;
 use crate::mermaid;
 use crate::flow;
 use crate::motion::{self, PageAt};
+use crate::pane::{self, Pane};
 use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{self, Palette, ui_font, ui_px, ui_row};
@@ -104,7 +105,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         state.drain_daemon_events(&ctx)
     };
-    had_events |= std::mem::take(&mut state.changed_while_hidden);
+    if std::mem::take(&mut state.changed_while_hidden) {
+        had_events = true;
+        state.changes.everything();
+    }
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);
     state.poll_browser_events(&ctx);
@@ -171,7 +175,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             && (state.config.show_cpu_use || state.processes.is_active())
             && ctx.cumulative_pass_nr() > 0)
     {
-        had_events |= state.poll_processes(&ctx);
+        if state.poll_processes(&ctx) {
+            had_events = true;
+            state.changes.everything();
+        }
     }
     if !defer_bg {
         state.poll_statistics(&ctx, true);
@@ -185,12 +192,16 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.sync_theme(&ctx);
     }
 
+    flow::begin_pass(ctx.input(|i| i.smooth_scroll_delta().y != 0.0));
     motion::begin_pass();
     widgets::take_animated();
-    flow::begin_pass(ctx.input(|i| i.smooth_scroll_delta().y != 0.0));
     let _frame_guard = widgets::begin_frame_guard(&ctx);
     let (ppp_bits, atlas_bits) = widgets::frame_render_metrics(&ctx);
     let ctx_uid = widgets::frame_ctx_uid();
+    let mut panes = std::mem::take(&mut state.panes);
+    let changes = std::mem::take(&mut state.changes);
+    panes.begin(&ctx, state, changes);
+    state.panes = panes;
     let replay_active =
         crate::render_cache::is_replay_enabled() || crate::render_cache::is_recording();
     let (eligible, frame_key) = if replay_active {
@@ -357,6 +368,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         timeline::above_jump_button(&ctx, toast_anchor)
     };
     show_toast(&ctx, state, toast_anchor);
+    state.panes.end(&ctx);
     if motion::is_moving() {
         crate::render_cache::mark_dynamic_animation();
     }
@@ -404,7 +416,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         ctx.request_repaint_after(spinner_pace(&ctx));
     } else if state.has_any_running_agent() {
         // Only how long it has been at it changes.
-        ctx.request_repaint_after(until_next_second());
+        ctx.request_repaint_after(widgets::until_next_second());
     }
 }
 
@@ -419,11 +431,6 @@ fn paint_vibe_cover(ctx: &egui::Context, color: Color32) {
 pub fn spinner_pace(ctx: &egui::Context) -> Duration {
     let at_it = ctx.input(|i| i.focused || i.pointer.has_pointer());
     Duration::from_millis(if at_it { 16 } else { 33 })
-}
-
-fn until_next_second() -> Duration {
-    let past = jiff::Timestamp::now().subsec_nanosecond().unsigned_abs();
-    Duration::from_secs(1).saturating_sub(Duration::from_nanos(past.into()))
 }
 
 fn across(x: f32) -> egui::emath::TSTransform {
@@ -571,7 +578,12 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             let composer = egui::Panel::bottom("paseo_composer_panel")
                 .frame(egui::Frame::new().fill(p.surface0))
                 .show_separator_line(false)
-                .show(ui, |ui| composer::show_composer(ui, state));
+                .show(ui, |ui| {
+                    pane::show(ui, Pane::Composer, ui.max_rect(), |ui| {
+                        composer::show_composer(ui, state);
+                        0.0
+                    })
+                });
             let rect = composer.response.rect;
             // The panel was laid out with the height it had before.
             let id = egui::Id::unique("composer_height");
@@ -606,11 +618,15 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                 .frame(egui::Frame::new().fill(p.surface0))
                 .show(ui, |ui| {
                     let from = motion::mark(ui);
-                    if state.is_split() {
-                        split::show_split_view(ui, state, opts);
-                    } else {
+                    if !state.is_split() {
+                        tab_drag::register_drop_zone(ui.ctx(), None, ui.max_rect());
+                    }
+                    pane::show(ui, Pane::Conversation, ui.max_rect(), |ui| {
+                        if state.is_split() {
+                            split::show_split_view(ui, state, opts);
+                            return 0.0;
+                        }
                         let view = ui.max_rect();
-                        tab_drag::register_drop_zone(ui.ctx(), None, view);
                         let overview = overview::is_shown(state, view.width());
                         timeline::show_timeline(ui, state, opts);
                         let card_from = motion::mark(ui);
@@ -619,7 +635,8 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                         }
                         let card = overview.then(|| card_from..motion::mark(ui));
                         flow::drawer(ui, egui::Id::unique("overview_drawer"), card, Vec2::new(24.0, 0.0), true);
-                    }
+                        0.0
+                    });
                     if let Some(slide) = slide {
                         motion::shift(ui, from, slide, ui.clip_rect());
                     }
@@ -1023,7 +1040,9 @@ fn show_tab_rail(
     let agent_right = if tabs_on_left {
         arena_right
     } else {
-        tabs::show_tabs(ui, state, p, bar, arena_right..=right - NEW_TAB_WIDTH - reserve, cy)
+        let span = arena_right..=right - NEW_TAB_WIDTH - reserve;
+        let place = Rect::from_x_y_ranges(span.clone(), bar.y_range());
+        pane::show(ui, Pane::Tabs, place, |ui| tabs::show_tabs(ui, state, p, bar, span, cy))
     };
     let terminal_right = terminal::show_rail(ui, state, p, agent_right, &terminals, cy);
     let tabs_right = browser::show_rail(ui, state, p, terminal_right, &browsers, cy);
@@ -2547,6 +2566,7 @@ mod tests {
         state.show_left_sidebar = false;
         assert!(delay(&mut state) <= spinner_pace(&ctx), "the one on its tab is");
         state.open_tabs.clear();
+        pane::changed();
         // The second can be about to change.
         let longest = (0..5).map(|_| delay(&mut state)).max().expect("five");
         assert!(longest > spinner_pace(&ctx) && longest <= Duration::from_secs(1), "{longest:?}");
@@ -2899,7 +2919,9 @@ mod tests {
             out.textures_delta.clear();
             let is_fade = |shape: &&egui::epaint::ClippedShape| match &shape.shape {
                 egui::Shape::Mesh(mesh) => {
+                    // A spinner is lower.
                     mesh.calc_bounds().bottom() < BAR_HEIGHT
+                        && mesh.calc_bounds().height() > 20.0
                         && mesh.vertices.iter().any(|v| v.color != mesh.vertices[0].color)
                 }
                 _ => false,

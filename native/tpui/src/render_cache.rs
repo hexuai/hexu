@@ -223,6 +223,13 @@ pub fn record_composer_light(
 /// so the frame will not be baked while that animation is visible.
 #[inline]
 pub fn mark_dynamic_animation() {
+    crate::pane::stays_live();
+    mark_unbaked();
+}
+
+/// Like [`mark_dynamic_animation`], for what [`crate::pane`] can paint anew by itself.
+#[inline]
+pub fn mark_unbaked() {
     RECORDER.with(|r| {
         if let Some(rec) = r.borrow_mut().as_mut() {
             rec.has_unbaked_anim = true;
@@ -268,6 +275,7 @@ pub fn record_tooltip_rect(rect: Rect) {
 /// inside it invalidates retained replay immediately for smooth cursor tracking.
 #[inline]
 pub fn record_scrub_rect(rect: Rect) {
+    crate::pane::scrub(rect);
     RECORDER.with(|r| {
         if let Some(rec) = r.borrow_mut().as_mut()
             && rect.is_positive()
@@ -928,8 +936,9 @@ pub struct RetainedFrameCache {
 
 impl RetainedFrameCache {
     /// Forces the next frame to run a full immediate-mode pass and rebake once settled.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn invalidate(&mut self) {
+        crate::pane::changed();
         self.settled_key = None;
         self.baked = None;
         self.retained = None;

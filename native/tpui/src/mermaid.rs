@@ -899,6 +899,7 @@ fn render_inline_canvas(
 
     let inner_rect = rect.shrink(CANVAS_PADDING);
 
+    crate::pane::wheel(rect, true);
     // Inline zoom activates on Ctrl+scroll or trackpad pinch so normal timeline scrolling works.
     if resp.hovered() {
         let zoom_factor = ui.input(|i| {
@@ -952,6 +953,7 @@ fn render_inline_canvas(
 
     // Floating zoom pill in bottom-right corner on hover or when zoomed.
     let zoomed = (view.zoom - 1.0).abs() > 0.02 || view.pan.length_sq() > 1.0;
+    crate::pane::zone(rect);
     let pointer_in_box = ui
         .input(|i| i.pointer.hover_pos())
         .is_some_and(|pos| rect.contains(pos));

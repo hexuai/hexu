@@ -1,6 +1,7 @@
 use crate::config::{AgentStepsLevel, ChatDisplay};
 use crate::flow;
 use crate::motion;
+use crate::pane::{self, Pane, Part};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::{CachedMarkdown, MdStyle};
 use crate::protocol::{
@@ -29,7 +30,7 @@ use crate::ui::widgets::{
     context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at,
     menu_row, muted, notice, paint_cached_text, paint_file_icon, paint_hairline, paint_hover, paint_icon,
     paint_spinner, paint_status_indicator, paint_text_fades, paint_truncated_text, painted_fill, pointer_in,
-    row_galley_top, scroll_with_key, shimmer_color, single_line_summary, tooltip, wrapped_galley,
+    row_galley_top, scroll_with_key, single_line_summary, tooltip, wrapped_galley, paint_pulsing_text,
     menu_caption, menu_separator, truncated_galley,
 };
 use egui::{
@@ -1414,6 +1415,12 @@ fn show_rows(
     } else {
         rows.len()
     };
+    // The first row that events changed, and the message that its turn starts with.
+    let changed = pane::first_changed_row(ctx.agent_id);
+    let turn_start = (changed != usize::MAX).then(|| {
+        let is_user = |row: &TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
+        rows[..rows.len().min(changed.saturating_add(1))].iter().rposition(is_user)
+    }).flatten();
     let mut cold_measured = 0usize;
     let mut cold_skipped = false;
 
@@ -1501,7 +1508,7 @@ fn show_rows(
         let cold_budget_left = i >= tail_start
             || (measure_offscreen
                 && cold_measured < COLD_ROWS_PER_FRAME
-                && (cfg!(test) || cold_start.elapsed() < COLD_ROW_BUDGET));
+                && (is_untimed() || cold_start.elapsed() < COLD_ROW_BUDGET));
         let (cull_h, precomputed_shown, is_cold_skip) = if last_h > 4.0 {
             (last_h, None, false)
         } else if cold_offscreen && !cold_budget_left {
@@ -1558,16 +1565,27 @@ fn show_rows(
             start_secs: turn_start_secs,
             is_latest: latest_footer == Some(i),
         };
+        // What flies or is only measured is not kept.
+        let live = jumping || flying.is_some() || cold_offscreen;
+        let part = Part {
+            live,
+            key: u64::from(turn.is_latest) | u64::from(nested) << 1,
+            // The first row of a turn also shows a summary of those below it.
+            fresh_below: if turn_start == Some(i) { f32::NEG_INFINITY } else { changed.saturating_sub(i) as f32 },
+            ..Part::new(Pane::Conversation, ui.scope_id().with(("row", rows[i].id)))
+        };
+        let next_row = |ui: &mut Ui| {
+            pane::row(ui, part, |ui| {
+                show_next_row(ui, rows, i, ctx, running, nested, turn) as f32
+            }) as usize
+        };
         let shown = if nested {
             let area = ui.available_rect_before_wrap();
             let area = area.with_min_x(area.left() + LABEL_X);
             let nested = egui::UiBuilder::new().max_rect(area);
-            ui.scope_builder(nested, |ui| {
-                show_next_row(ui, rows, i, ctx, running, true, turn)
-            })
-            .inner
+            ui.scope_builder(nested, next_row).inner
         } else {
-            show_next_row(ui, rows, i, ctx, running, false, turn)
+            next_row(ui)
         };
         if let Some(from) = flying
             && let Some(transform) = motion::sent_transform(ctx.agent_id, Pos2::new(ui.max_rect().right(), top))
@@ -1612,6 +1630,15 @@ fn show_rows(
         show_working(ui, ctx, elapsed_secs);
     }
     cold_skipped
+}
+
+/// Whether frames must not depend on how fast the computer is.
+fn is_untimed() -> bool {
+    #[cfg(feature = "bench")]
+    if crate::bench::is_digest() {
+        return true;
+    }
+    cfg!(test)
 }
 
 /// Fast O(1) height estimate for an unmeasured offscreen row so first-frame switches to large
@@ -1908,6 +1935,9 @@ fn show_working(ui: &mut Ui, ctx: &RowContext<'_>, elapsed_secs: Option<i64>) {
     let cy = rect.center().y;
     let spinner = Pos2::new(rect.left() + ICON_X, cy);
     paint_spinner(ui.painter(), spinner, 5.5, p.dot_running, ctx.anim_time);
+    if elapsed_secs.is_some() {
+        pane::changes_every_second();
+    }
     let label = match elapsed_secs.filter(|&s| s > 0) {
         Some(secs) => format!("Working · {}", format_duration_secs(secs)),
         None => "Working".to_owned(),
@@ -2707,13 +2737,13 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
     }
     let left = row.left() + CARD_PAD + LABEL_X;
     let label = plural(group.len(), "tool call");
-    let label_color = if running.is_some() {
-        shimmer_color(p.foreground_muted, p.foreground, ctx.anim_time)
-    } else {
-        p.foreground
-    };
     let font = ui_font(Weight::Medium, 13.0);
-    let label_w = paint_truncated_text(ui.painter(), left, cy, right - left, &label, font, label_color);
+    let label_w = if running.is_some() {
+        let (base, bright) = (p.foreground_muted, p.foreground);
+        paint_pulsing_text(ui.painter(), left, cy, right - left, &label, font, base, bright, ctx.anim_time)
+    } else {
+        paint_truncated_text(ui.painter(), left, cy, right - left, &label, font, p.foreground)
+    };
     let after = left + label_w + 10.0;
     let note = running.unwrap_or_else(|| work_summary(group));
     let font = ui_font(Weight::Regular, 13.0);
@@ -3052,11 +3082,6 @@ fn paint_row_header(
         paint_call_icon(ui, p, slot, header.icon, (header.running, header.failed), ctx.anim_time);
     }
 
-    let label_color = if header.running {
-        shimmer_color(p.foreground_muted, p.foreground, ctx.anim_time)
-    } else {
-        quiet
-    };
     let mut right = rect.right();
     let small = ui_font(Weight::Medium, 12.0);
     if !show_tail {
@@ -3078,15 +3103,12 @@ fn paint_row_header(
     }
     let left = rect.left() + LABEL_X;
     let font = ui_font(Weight::Medium, 13.0);
-    let label_w = paint_truncated_text(
-        ui.painter(),
-        left,
-        cy,
-        right - left,
-        header.label,
-        font,
-        label_color,
-    );
+    let label_w = if header.running {
+        let (base, bright) = (p.foreground_muted, p.foreground);
+        paint_pulsing_text(ui.painter(), left, cy, right - left, header.label, font, base, bright, ctx.anim_time)
+    } else {
+        paint_truncated_text(ui.painter(), left, cy, right - left, header.label, font, quiet)
+    };
     let after = left + label_w + 10.0;
     let (text, font) = if header.note.is_empty() {
         (header.summary, FontId::monospace(ctx.opts.code_font_size))

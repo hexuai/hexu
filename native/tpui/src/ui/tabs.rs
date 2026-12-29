@@ -540,6 +540,8 @@ pub fn show_tabs(
     cy: f32,
 ) -> f32 {
     let (left, right) = (*span.start(), *span.end());
+    // Scrolls the tabs also beside them.
+    crate::pane::wheel(bar, true);
     let bar_drag = tab_drag::tab_bar_drag(ui.ctx(), state, bar);
     let raw_tabs = state.displayed_workspace_tabs();
     if raw_tabs.is_empty() || right - left < 40.0 {
@@ -1695,6 +1697,7 @@ fn paint_tab_preview_card(
     let inner_w = CARD_W - PAD * 2.0;
     let layer = LayerId::new(Order::Tooltip, Id::unique("tpui_tab_preview_card"));
     let painter = ctx.layer_painter(layer);
+    crate::pane::stays_live();
 
     let status = entry.snapshot.agent_status();
     if matches!(status, AgentStatus::Running | AgentStatus::NeedsInput) {
@@ -2748,6 +2751,7 @@ fn show_tab(
             action = Some(Action::Select(id.to_owned()));
         }
     }
+    crate::pane::zone(close_rect);
     let pointer_over_tab = !active
         && resp.hovered()
         && !has_open_menu(ui, &resp)

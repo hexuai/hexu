@@ -1,6 +1,7 @@
 use crate::icons::{BrandIcon, FileIcon, Icon};
 use crate::flow;
 use crate::motion;
+use crate::pane;
 use crate::protocol::{AgentModelDefinition, AgentStatus};
 use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
@@ -340,11 +341,14 @@ thread_local! {
     static ANIMATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Asks for frames at the pace of spinners while `area` is in view.
-pub fn keep_animating(painter: &egui::Painter, area: Rect) {
-    if painter.clip_rect().intersects(area) {
-        ANIMATED.set(true);
-    }
+pub fn until_next_second() -> std::time::Duration {
+    let past = jiff::Timestamp::now().subsec_nanosecond().unsigned_abs();
+    std::time::Duration::from_secs(1).saturating_sub(std::time::Duration::from_nanos(past.into()))
+}
+
+/// Asks for frames at the pace of spinners.
+pub fn keep_animated() {
+    ANIMATED.set(true);
 }
 
 /// Whether a spinner or a shimmer was in view since the last call.
@@ -360,18 +364,52 @@ pub fn paint_spinner(
     color: Color32,
     anim_time: f64,
 ) {
-    const STEPS: usize = 16;
-    keep_animating(painter, Rect::from_center_size(center, Vec2::splat(2.0 * radius + 2.0)));
+    let area = Rect::from_center_size(center, Vec2::splat(2.0 * radius + 4.0));
     painter.circle_stroke(center, radius, Stroke::new(1.5, color.gamma_multiply(0.25)));
+    pane::moving(painter, area, anim_time, move |painter, time| {
+        let mut arc = spinner_arc(painter.ctx(), radius, color, time);
+        arc.translate(center.to_vec2());
+        let idx = painter.add(arc);
+        crate::render_cache::record_spinner_arc(painter, idx, center, radius, color);
+    });
+}
+
+/// The arc of a spinner at `anim_time` around the origin. Spinners that look the same share the work
+/// in a frame.
+fn spinner_arc(ctx: &egui::Context, radius: f32, color: Color32, anim_time: f64) -> egui::Mesh {
+    type Look = (f32, Color32, f32);
+    thread_local! {
+        static ARCS: std::cell::RefCell<(f64, Vec<(Look, egui::Mesh)>)> = const { std::cell::RefCell::new((0.0, Vec::new())) };
+    }
+    let scale = ctx.pixels_per_point();
+    ARCS.with_borrow_mut(|(time, arcs)| {
+        if *time != anim_time {
+            *time = anim_time;
+            arcs.clear();
+        }
+        let look = (radius, color, scale);
+        if let Some((_, arc)) = arcs.iter().find(|(of, _)| *of == look) {
+            return arc.clone();
+        }
+        let mut arc = egui::Mesh::default();
+        let options = ctx.tessellation_options(|options| *options);
+        egui::epaint::Tessellator::new(scale, options, [1, 1], Vec::new())
+            .tessellate_shape(spinner_line(radius, color, anim_time), &mut arc);
+        arcs.push((look, arc.clone()));
+        arc
+    })
+}
+
+fn spinner_line(radius: f32, color: Color32, anim_time: f64) -> egui::Shape {
+    const STEPS: usize = 16;
     let start = (anim_time * 1.1 * f64::from(TAU)) as f32;
     let points = (0..=STEPS)
         .map(|i| {
             let angle = start + TAU * 0.32 * (i as f32 / STEPS as f32);
-            center + radius * Vec2::angled(angle)
+            (radius * Vec2::angled(angle)).to_pos2()
         })
         .collect();
-    let idx = painter.add(egui::Shape::line(points, Stroke::new(1.5, color)));
-    crate::render_cache::record_spinner_arc(painter, idx, center, radius, color);
+    egui::Shape::line(points, Stroke::new(1.5, color))
 }
 
 /// A square button that shows only an icon.
@@ -487,24 +525,22 @@ impl<'a> IconButton<'a> {
         }
         let hot = resp.hovered() || resp.has_focus();
         let glow = motion::hover(resp.id, hot);
-        let pulse = if self.pulse {
-            crate::render_cache::mark_dynamic_animation();
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(16));
-            Some(pulse_phase(ui.input(|i| i.time)))
-        } else {
-            None
-        };
         let radius = if self.size < 20.0 { 4 } else { 6 };
-        if self.active || self.accent || self.warning || glow > 0.0 {
+        let pulses = self.pulse && self.warning;
+        let time = ui.input(|i| i.time);
+        if pulses {
+            crate::render_cache::mark_unbaked();
+            let (color, alpha) = (p.dot_warning, if hot { (0.20, 0.22) } else { (0.08, 0.26) });
+            pane::moving(ui.painter(), rect.expand(1.0), time, move |painter, time| {
+                let phase = pulse_phase(time);
+                let corners = CornerRadius::same(radius);
+                painter.rect_filled(rect, corners, color.gamma_multiply(alpha.0 + alpha.1 * phase));
+                let ring = Stroke::new(1.0, color.gamma_multiply(0.15 + 0.45 * phase));
+                painter.rect_stroke(rect, corners, ring, StrokeKind::Inside);
+            });
+        } else if self.active || self.accent || self.warning || glow > 0.0 {
             let fill = if self.warning {
-                let alpha = match pulse {
-                    Some(phase) if hot => 0.20 + 0.22 * phase,
-                    Some(phase) => 0.08 + 0.26 * phase,
-                    None if hot => 0.3,
-                    None => 0.18,
-                };
-                p.dot_warning.gamma_multiply(alpha)
+                p.dot_warning.gamma_multiply(if hot { 0.3 } else { 0.18 })
             } else if self.accent {
                 p.accent_bright.gamma_multiply(0.18 + 0.12 * glow)
             } else if self.active {
@@ -515,33 +551,11 @@ impl<'a> IconButton<'a> {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(radius), fill);
         }
-        if self.warning
-            && let Some(phase) = pulse
-        {
-            let ring = p.dot_warning.gamma_multiply(0.15 + 0.45 * phase);
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(radius),
-                Stroke::new(1.0, ring),
-                StrokeKind::Inside,
-            );
-        }
         paint_focus_ring(ui, p, rect, &resp);
         let tint = if self.danger && hot {
             p.status_danger
         } else if self.warning {
-            match pulse {
-                Some(phase) => {
-                    let dim = p.status_warning.gamma_multiply(0.5);
-                    let bright = if p.dark {
-                        p.dot_warning.lerp_to_gamma(Color32::WHITE, 0.3)
-                    } else {
-                        p.dot_warning
-                    };
-                    dim.lerp_to_gamma(bright, phase)
-                }
-                None => p.status_warning,
-            }
+            p.status_warning
         } else if self.accent {
             p.accent_bright
         } else if self.active || hot {
@@ -550,7 +564,17 @@ impl<'a> IconButton<'a> {
             p.foreground_muted
         };
         motion::pressable(ui, &resp, || {
-            paint_icon(ui, self.icon, rect.center(), self.icon_size, tint);
+            if !pulses || self.danger && hot {
+                paint_icon(ui, self.icon, rect.center(), self.icon_size, tint);
+                return;
+            }
+            let dim = p.status_warning.gamma_multiply(0.5);
+            let bright = if p.dark { p.dot_warning.lerp_to_gamma(Color32::WHITE, 0.3) } else { p.dot_warning };
+            let (icon, size) = (self.icon, self.icon_size);
+            pane::moving(ui.painter(), rect, time, move |painter, time| {
+                let tint = dim.lerp_to_gamma(bright, pulse_phase(time));
+                paint_icon_at(painter.ctx(), painter, icon, rect.center(), size, tint);
+            });
         });
         resp.widget_info(|| {
             WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip)
@@ -577,6 +601,7 @@ pub fn selected_fill(p: &Palette) -> Color32 {
 /// Whether the pointer is in `rect`. The edge between two rows that touch belongs to the later one,
 /// so that only one of them reacts.
 pub fn pointer_in(ui: &Ui, rect: Rect) -> bool {
+    pane::zone(rect);
     ui.rect_contains_pointer(rect)
         && ui
             .ctx()
@@ -899,7 +924,6 @@ impl<'a> TextButton<'a> {
         let mark = Pos2::new(x + 7.0, rect.center().y);
         if self.busy {
             paint_spinner(ui.painter(), mark, 5.5, text, ui.input(|i| i.time));
-            ui.ctx().request_repaint_after(super::spinner_pace(ui.ctx()));
         } else if let Some(icon) = self.icon {
             paint_icon(ui, icon, mark, 14.0, text);
         }
@@ -1192,6 +1216,7 @@ fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
 }
 
 fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
+    pane::zone(rect);
     let color = if ui.memory(|m| m.has_focus(id)) {
         p.border_focus
     } else if ui.rect_contains_pointer(rect) {
@@ -2731,12 +2756,32 @@ pub fn pulse_phase(anim_time: f64) -> f32 {
     ((anim_time * 3.5).sin() * 0.5 + 0.5) as f32
 }
 
-/// Pulses between two tints for the label of a running tool call.
-pub fn shimmer_color(base: Color32, bright: Color32, anim_time: f64) -> Color32 {
-    crate::render_cache::mark_dynamic_animation();
-    ANIMATED.set(true);
-    let phase = ((anim_time * 2.2).sin() * 0.5 + 0.5) as f32;
-    base.lerp_to_gamma(bright, phase)
+/// Like [`paint_truncated_text`], for the label of a running tool call: it pulses between two tints.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_pulsing_text(
+    painter: &egui::Painter,
+    left_x: f32,
+    center_y: f32,
+    max_width: f32,
+    text: &str,
+    font_id: FontId,
+    base: Color32,
+    bright: Color32,
+    anim_time: f64,
+) -> f32 {
+    if max_width <= 8.0 || text.is_empty() {
+        return 0.0;
+    }
+    let galley = truncated_galley(painter, text, font_id.clone(), base, max_width);
+    let size = galley.size();
+    let pos = Pos2::new(left_x, row_text_top(painter, center_y, &font_id, size.y));
+    let area = Rect::from_min_size(pos, size);
+    crate::render_cache::mark_unbaked();
+    pane::moving(painter, area, anim_time, move |painter, time| {
+        let phase = ((time * 2.2).sin() * 0.5 + 0.5) as f32;
+        painter.galley_with_override_text_color(pos, Arc::clone(&galley), base.lerp_to_gamma(bright, phase));
+    });
+    size.x
 }
 
 /// Paints a line of text, vertically centred on `at`, with a light that sweeps along it.
@@ -2749,25 +2794,36 @@ pub fn paint_shimmer_text(
     bright: Color32,
     anim_time: f64,
 ) {
+    let galley = cached_no_wrap_galley(painter, &text, font, base);
+    let pos = Pos2::new(at.x, row_galley_top(painter, at.y, &galley));
+    let area = Rect::from_min_size(pos, galley.size());
+    pane::moving(painter, area, anim_time, move |painter, time| {
+        let idx = painter.add(shimmer_shape(pos, &galley, base, bright, time));
+        crate::render_cache::record_shimmer_text(painter, idx, pos, &galley, base, bright);
+    });
+}
+
+/// A text at `anim_time` with a light that sweeps along it.
+fn shimmer_shape(
+    pos: Pos2,
+    base_galley: &Arc<egui::Galley>,
+    base: Color32,
+    bright: Color32,
+    anim_time: f64,
+) -> egui::Shape {
     const PERIOD: f64 = 1.8;
     const HALF_WIDTH: f32 = 36.0;
-    let base_galley = cached_no_wrap_galley(painter, &text, font, base);
     let size = base_galley.size();
     let sweep = (anim_time / PERIOD).fract() as f32;
     let light = egui::lerp(-HALF_WIDTH..=size.x + HALF_WIDTH, sweep);
-    let mut galley = (*base_galley).clone();
+    let mut galley = (**base_galley).clone();
     for row in &mut galley.rows {
         for vertex in &mut Arc::make_mut(&mut row.row).visuals.mesh.vertices {
             let near = 1.0 - ((vertex.pos.x - light).abs() / HALF_WIDTH).min(1.0);
             vertex.color = base.lerp_to_gamma(bright, near * near * (3.0 - 2.0 * near));
         }
     }
-    let galley = Arc::new(galley);
-    let top = row_galley_top(painter, at.y, &galley);
-    let pos = Pos2::new(at.x, top);
-    keep_animating(painter, Rect::from_min_size(pos, size));
-    let idx = painter.add(egui::epaint::TextShape::new(pos, galley, base));
-    crate::render_cache::record_shimmer_text(painter, idx, pos, &base_galley, base, bright);
+    egui::epaint::TextShape::new(pos, Arc::new(galley), base).into()
 }
 
 pub fn truncated_galley(

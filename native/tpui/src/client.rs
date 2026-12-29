@@ -1159,7 +1159,7 @@ fn emit_uploaded_image_result(
 
 fn emit(tx: &Sender<DaemonEvent>, ctx: &egui::Context, ev: DaemonEvent) {
     let _ = tx.send(ev);
-    ctx.request_repaint();
+    crate::pane::wake_for_events(ctx);
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

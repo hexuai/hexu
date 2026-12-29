@@ -1,0 +1,512 @@
+use super::*;
+use crate::ui::composer::composer_id;
+use egui::{Modifiers, MouseWheelUnit, PointerButton, RawInput, TouchPhase, ViewportId, vec2};
+
+const VIEW: Rect = Rect { min: Pos2::ZERO, max: pos2(400.0, 300.0) };
+
+/// A window that only shows what a test paints.
+struct Window {
+    ctx: egui::Context,
+    state: AppState,
+    panes: Panes,
+    changes: Changes,
+    time: f64,
+    /// The texts of the last frame, and where they were.
+    texts: Vec<(String, Pos2)>,
+    delay: Duration,
+}
+
+impl Window {
+    fn new() -> Self {
+        let (ctx, theme) = (egui::Context::default(), crate::theme::ThemeKind::PaseoDark);
+        let (url, text, config) = ("ws://127.0.0.1:6767/ws".into(), fastframe_text::detect(), Default::default());
+        let mut state = AppState::new(url, None, theme, text, None, config);
+        state.selected_agent_id = Some("agent".into());
+        let (panes, changes) = Default::default();
+        Self { ctx, state, panes, changes, time: 0.0, texts: Vec::new(), delay: Duration::ZERO }
+    }
+
+    fn frame(&mut self, events: Vec<Event>, mut body: impl FnMut(&mut Ui)) {
+        self.time += 0.01;
+        let input = RawInput { screen_rect: Some(VIEW), time: Some(self.time), events, ..Default::default() };
+        let changes = std::mem::take(&mut self.changes);
+        let mut changes = Some(changes);
+        let mut out = self.ctx.run_ui(input, |ui| {
+            flow::begin_pass(false);
+            motion::begin_pass();
+            self.panes.begin(ui.ctx(), &self.state, changes.take().unwrap_or_default());
+            body(ui);
+            self.panes.end(ui.ctx());
+        });
+        out.textures_delta.clear();
+        self.delay = out.viewport_output[&ViewportId::ROOT].repaint_delay;
+        let text = |s: &ClippedShape| match &s.shape {
+            Shape::Text(t) => {
+                let at = s.transform_after_tessellation * t.pos;
+                s.clip_rect.intersects(Rect::from_min_size(at, t.galley.size())).then(|| (t.galley.text().into(), at))
+            }
+            _ => None,
+        };
+        self.texts = out.shapes.iter().filter_map(text).collect();
+    }
+
+    /// Paints until nothing is new to the window.
+    fn settle(&mut self, mut body: impl FnMut(&mut Ui)) {
+        for _ in 0..4 {
+            self.frame(Vec::new(), &mut body);
+        }
+    }
+
+    fn top_of(&self, text: &str) -> Option<f32> {
+        self.texts.iter().find(|(shown, _)| shown == text).map(|(_, at)| at.y)
+    }
+}
+
+fn write(ui: &Ui, at: Pos2, text: impl ToString) {
+    ui.painter().text(at, egui::Align2::LEFT_TOP, text, egui::FontId::default(), Color32::WHITE);
+}
+
+fn row_part(name: &str) -> Part {
+    Part::new(Pane::Conversation, Id::unique(name))
+}
+
+/// A row of a conversation, `height` high.
+fn text_row(ui: &mut Ui, part: Part, height: f32, painted: &Cell<u32>, text: &str) -> f32 {
+    row(ui, part, |ui| {
+        painted.set(painted.get() + 1);
+        let (rect, _) = ui.allocate_exact_size(vec2(100.0, height), Sense::hover());
+        write(ui, rect.min, text);
+        1.0
+    })
+}
+
+#[test]
+fn a_panel_is_painted_again_only_when_something_changed_it() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            write(ui, pos2(10.0, 20.0), "kept");
+            0.0
+        });
+    };
+    let frame = |window: &mut Window, changes: Changes| {
+        painted.set(0);
+        window.changes = changes;
+        window.frame(Vec::new(), body);
+        assert_eq!(window.top_of("kept"), Some(20.0));
+        painted.get()
+    };
+    for _ in 0..3 {
+        frame(&mut window, Changes::default());
+    }
+    assert_eq!(frame(&mut window, Changes::default()), 0);
+
+    let mut other = Changes::default();
+    other.pane(Pane::Explorer);
+    assert_eq!(frame(&mut window, other), 0);
+    let mut own = Changes::default();
+    own.pane(Pane::Sidebar);
+    assert_eq!(frame(&mut window, own), 1);
+    let mut everything = Changes::default();
+    everything.everything();
+    assert_eq!(frame(&mut window, everything), 1);
+    changed();
+    assert_eq!(frame(&mut window, Changes::default()), 1);
+    assert_eq!(frame(&mut window, Changes::default()), 0);
+}
+
+#[test]
+fn a_panel_is_not_stored_while_each_frame_changes_everything() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |_| {
+            painted.set(painted.get() + 1);
+            0.0
+        });
+    };
+    window.settle(body);
+    for i in 1..=6 {
+        window.changes.everything();
+        window.frame(Vec::new(), body);
+        assert_eq!(KEPT.with_borrow(|kept| kept.is_empty()), i > WHOLE, "after {i} frames");
+    }
+    painted.set(0);
+    window.settle(body);
+    assert_eq!(painted.get(), 1);
+}
+
+#[test]
+fn a_thread_that_asks_for_a_frame_has_everything_painted() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |_| {
+            painted.set(painted.get() + 1);
+            0.0
+        });
+    };
+    window.settle(body);
+    for (is_event, expected) in [(true, 0), (false, 1)] {
+        painted.set(0);
+        let ctx = window.ctx.clone();
+        let ask = move || if is_event { wake_for_events(&ctx) } else { ctx.request_repaint() };
+        std::thread::spawn(ask).join().expect("a thread that asks");
+        window.frame(Vec::new(), body);
+        assert_eq!(painted.get(), expected, "for daemon events: {is_event}");
+    }
+}
+
+#[test]
+fn a_row_moves_with_the_list_without_being_painted() {
+    let mut window = Window::new();
+    let (painted, scrolled) = (Cell::new(0), Cell::new(0.0));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            stays_live();
+            ui.add_space(100.0 - scrolled.get());
+            text_row(ui, row_part("moves"), 50.0, &painted, "row");
+            write(ui, ui.cursor().min, "after");
+            0.0
+        });
+    };
+    window.settle(body);
+    painted.set(0);
+    let (row, after) = (window.top_of("row").unwrap(), window.top_of("after").unwrap());
+    scrolled.set(40.0);
+    window.frame(Vec::new(), body);
+    assert_eq!(painted.get(), 0);
+    assert_eq!((window.top_of("row"), window.top_of("after")), (Some(row - 40.0), Some(after - 40.0)));
+    // Half a pixel off it would be blurred.
+    scrolled.set(40.5);
+    window.frame(Vec::new(), body);
+    assert_eq!(painted.get(), 1);
+}
+
+#[test]
+fn daemon_events_leave_the_rows_before_the_first_changed_one() {
+    let mut window = Window::new();
+    let painted = [const { Cell::new(0) }; 4];
+    let body = |ui: &mut Ui| {
+        let changed = first_changed_row("agent");
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            for (i, painted) in painted.iter().enumerate() {
+                let fresh_below = changed.saturating_sub(i) as f32;
+                let part = Part { fresh_below, ..row_part(&format!("row {i}")) };
+                text_row(ui, part, 20.0, painted, "row");
+            }
+            0.0
+        });
+    };
+    window.settle(body);
+    painted.iter().for_each(|count| count.set(0));
+    window.changes.rows("another agent", 0);
+    window.frame(Vec::new(), body);
+    assert_eq!(painted.each_ref().map(Cell::get), [0, 0, 0, 0]);
+    window.changes.rows("agent", 2);
+    window.frame(Vec::new(), body);
+    // The row before it can depend on what follows.
+    assert_eq!(painted.each_ref().map(Cell::get), [0, 1, 1, 1]);
+}
+
+#[test]
+fn a_part_is_painted_again_with_another_key_and_when_it_is_due() {
+    let mut window = Window::new();
+    let (painted, key) = (Cell::new(0), Cell::new(1));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            stays_live();
+            let part = Part { place: VIEW, key: key.get(), ..row_part("keyed") };
+            slot(ui, part, || {
+                painted.set(painted.get() + 1);
+                changes_in(2);
+            });
+            0.0
+        });
+    };
+    window.settle(body);
+    painted.set(0);
+    window.frame(Vec::new(), body);
+    assert_eq!(painted.get(), 0);
+    key.set(2);
+    window.frame(Vec::new(), body);
+    assert_eq!(painted.get(), 1);
+    window.time += 2.0;
+    window.frame(Vec::new(), body);
+    assert_eq!(painted.get(), 2);
+}
+
+#[test]
+fn a_kept_part_asks_for_the_frame_it_is_due_in() {
+    let mut window = Window::new();
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |_| {
+            changes_in(5);
+            0.0
+        });
+    };
+    window.settle(body);
+    assert!(window.delay > Duration::from_secs(4) && window.delay <= Duration::from_secs(5), "{:?}", window.delay);
+}
+
+#[test]
+fn the_pointer_has_a_part_painted_when_it_enters_or_leaves_something() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let area = Rect::from_min_size(pos2(50.0, 50.0), vec2(40.0, 40.0));
+    let hot = Cell::new(false);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            zone(area);
+            hot.set(ui.rect_contains_pointer(area));
+            0.0
+        });
+    };
+    window.settle(body);
+    for (x, expected, is_hot) in [(10.0, 0, false), (60.0, 1, true), (70.0, 0, true), (120.0, 1, false)] {
+        painted.set(0);
+        window.frame(vec![Event::PointerMoved(pos2(x, 60.0))], body);
+        // The first frame with the pointer in the panel may paint it for its widgets.
+        assert!(painted.get() == expected || x == 10.0, "at {x}: {} times", painted.get());
+        assert_eq!(hot.get(), is_hot, "at {x}");
+    }
+}
+
+#[test]
+fn a_button_in_a_kept_part_takes_a_click() {
+    let mut window = Window::new();
+    let clicks = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            if ui.put(Rect::from_min_size(pos2(20.0, 20.0), vec2(80.0, 30.0)), egui::Button::new("go")).clicked() {
+                clicks.set(clicks.get() + 1);
+            }
+            0.0
+        });
+    };
+    window.settle(body);
+    let pos = pos2(40.0, 35.0);
+    window.frame(vec![Event::PointerMoved(pos)], body);
+    window.settle(body);
+    for pressed in [true, false] {
+        let click = Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        window.frame(vec![click], body);
+    }
+    assert_eq!(clicks.get(), 1);
+}
+
+#[test]
+fn the_wheel_reaches_a_panel_and_only_the_rows_that_use_it() {
+    let mut window = Window::new();
+    let painted = [const { Cell::new(0) }; 4];
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            painted[0].set(painted[0].get() + 1);
+            for (i, painted) in painted.iter().enumerate().skip(1) {
+                row(ui, row_part(&format!("wheel {i}")), |ui| {
+                    painted.set(painted.get() + 1);
+                    let (rect, _) = ui.allocate_exact_size(vec2(400.0, 80.0), Sense::hover());
+                    wheel(rect, [i == 3, i == 2]);
+                    0.0
+                });
+            }
+            0.0
+        });
+    };
+    for (y, expected) in [(40.0, [1, 0, 0, 0]), (130.0, [1, 0, 1, 0]), (220.0, [1, 0, 0, 0])] {
+        window.frame(vec![Event::PointerMoved(pos2(200.0, y))], body);
+        window.settle(body);
+        painted.iter().for_each(|count| count.set(0));
+        let turn = Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, 10.0),
+            source: egui::MouseWheelSource::Unknown,
+            phase: TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        };
+        window.frame(vec![turn], body);
+        assert_eq!(painted.each_ref().map(Cell::get), expected, "at {y}");
+        window.settle(body);
+    }
+}
+
+#[test]
+fn a_panel_is_kept_under_a_resting_pointer() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            text_row(ui, row_part("rested on"), 50.0, &painted, "row");
+            0.0
+        });
+    };
+    window.frame(vec![Event::PointerMoved(pos2(50.0, 20.0))], body);
+    window.settle(body);
+    painted.set(0);
+    window.settle(body);
+    assert_eq!(painted.get(), 0);
+}
+
+#[test]
+fn a_list_comes_to_rest_where_the_wheel_moved_it() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let offset = Cell::new(0.0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            // A floating bar fades, which asks for more frames.
+            ui.spacing_mut().scroll.floating = false;
+            let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+            let list = egui::ScrollArea::vertical().scroll_bar_visibility(hidden).show(ui, |ui| {
+                for i in 0..40 {
+                    text_row(ui, row_part(&format!("list {i}")), 20.0, &painted, &format!("row {i}"));
+                }
+            });
+            offset.set(list.state.unclamped_offset().y);
+            0.0
+        });
+    };
+    window.frame(vec![Event::PointerMoved(pos2(50.0, 50.0))], body);
+    window.settle(body);
+    let top = window.top_of("row 8").expect("in view");
+    let turn = Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        // Glides for longer than egui waits before it calls the scrolling over.
+        delta: vec2(0.0, -150.0),
+        source: egui::MouseWheelSource::Unknown,
+        phase: TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    };
+    window.frame(vec![turn], body);
+    for _ in 0..100 {
+        window.frame(Vec::new(), body);
+    }
+    assert!((offset.get() - 150.0).abs() < 0.01, "{}", offset.get());
+    let moved = top - window.top_of("row 8").expect("in view");
+    assert!((moved - offset.get()).abs() < 0.01, "moved by {moved}, the offset is {}", offset.get());
+}
+
+#[test]
+fn typing_paints_only_the_message_box_and_keeps_its_input_method() {
+    let mut window = Window::new();
+    let (sidebar, composer) = (Cell::new(0), Cell::new(0));
+    let cursor = Rect::from_min_size(pos2(30.0, 210.0), vec2(1.0, 16.0));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW.with_max_y(200.0), |_| {
+            sidebar.set(sidebar.get() + 1);
+            0.0
+        });
+        show(ui, Pane::Composer, VIEW.with_min_y(200.0), |ui| {
+            composer.set(composer.get() + 1);
+            let field = ui.interact(VIEW.with_min_y(200.0), composer_id(), Sense::click());
+            field.request_focus();
+            let purpose = egui::IMEPurpose::Normal;
+            let ime = IMEOutput { purpose, rect: cursor, cursor_rect: cursor, should_interrupt_composition: false };
+            ui.output_mut(|o| o.ime = Some(ime));
+            0.0
+        });
+    };
+    window.settle(body);
+    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let empty = Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None });
+    for (events, expected) in [
+        (vec![], (0, 0)),
+        (vec![key(egui::Key::A), Event::Text("a".into())], (0, 1)),
+        (vec![empty], (0, 1)),
+        (vec![key(egui::Key::Escape)], (1, 1)),
+    ] {
+        sidebar.set(0);
+        composer.set(0);
+        let at = Cell::new(None);
+        let what = format!("{events:?}");
+        window.frame(events, |ui| {
+            body(ui);
+            at.set(ui.output(|o| o.ime.map(|ime| ime.cursor_rect)));
+        });
+        assert_eq!((sidebar.get(), composer.get()), expected, "{what}");
+        assert_eq!(at.get(), Some(cursor), "{what}");
+    }
+}
+
+#[test]
+fn what_follows_a_panel_has_the_same_ids_when_it_is_kept() {
+    let mut window = Window::new();
+    for pane in [Pane::Tabs, Pane::Composer] {
+        let ids = RefCell::new(Vec::new());
+        let painted = Cell::new(0);
+        let body = |ui: &mut Ui| {
+            show(ui, pane, VIEW.with_max_y(40.0), |ui| {
+                painted.set(painted.get() + 1);
+                ui.label("a widget");
+                0.0
+            });
+            ids.borrow_mut().push((painted.take(), ui.next_auto_id()));
+        };
+        window.settle(body);
+        changed();
+        window.frame(Vec::new(), body);
+        let ids = ids.take();
+        assert_eq!([ids[3].0, ids[4].0], [0, 1], "kept, then painted");
+        assert!(ids.iter().all(|(_, id)| *id == ids[0].1), "{pane:?}: {ids:?}");
+    }
+}
+
+#[test]
+fn a_row_that_reaches_out_of_view_is_not_under_the_pointer_there() {
+    let mut window = Window::new();
+    let view = VIEW.with_max_y(100.0);
+    let (id, hot) = (Id::unique("a tall row"), Cell::new(false));
+    let body = |ui: &mut Ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(view), |ui| {
+            ui.set_clip_rect(view);
+            show(ui, Pane::Conversation, view, |ui| {
+                stays_live();
+                row(ui, row_part("tall"), |ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(200.0, 250.0), Sense::hover());
+                    ui.interact(rect, id, Sense::click());
+                    zone(rect);
+                    hot.set(ui.rect_contains_pointer(rect));
+                    0.0
+                });
+                0.0
+            });
+        });
+    };
+    let is_hit = |window: &Window| window.ctx.interaction_snapshot(|s| s.contains_pointer.contains(&id));
+    window.settle(body);
+    for (y, expected) in [(150.0, false), (50.0, true), (150.0, false)] {
+        window.frame(vec![Event::PointerMoved(pos2(20.0, y))], body);
+        assert_eq!(is_hit(&window), expected, "right after the move to {y}");
+        changed();
+        window.settle(body);
+        assert_eq!((is_hit(&window), hot.get()), (expected, expected), "at {y}");
+    }
+}
+
+#[test]
+fn a_part_that_is_gone_is_forgotten() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let rows = Cell::new(3);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            for i in 0..rows.get() {
+                text_row(ui, row_part(&format!("gone {i}")), 20.0, &painted, "row");
+            }
+            0.0
+        });
+    };
+    let kept = || KEPT.with_borrow(|kept| kept.len());
+    window.settle(body);
+    assert_eq!(kept(), 4);
+    rows.set(1);
+    changed();
+    for _ in 0..2 * SWEEP {
+        window.frame(Vec::new(), body);
+    }
+    assert_eq!(kept(), 2);
+}

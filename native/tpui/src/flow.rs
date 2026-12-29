@@ -5,7 +5,7 @@
 //! ends at rest and keeps its speed when it is pushed again, so lines that stream in or a fold that
 //! is closed halfway make no jerk.
 
-use crate::motion;
+use crate::{motion, pane};
 use egui::emath::TSTransform;
 use egui::epaint::ClippedShape;
 use egui::layers::ShapeIdx;
@@ -35,6 +35,9 @@ thread_local! {
 struct Flow {
     /// Counts the passes that draw everything.
     pass: u64,
+    /// The pass that painted the part of [`pane`] before that is painted now. It has not missed
+    /// anything since.
+    last: Option<u64>,
     /// The wheel turns in this pass. A scroll area takes what it has turned, so it is noted before.
     wheeled: bool,
     values: IdMap<Value>,
@@ -164,15 +167,27 @@ struct Leaving {
 }
 
 impl Flow {
+    /// What was seen in this pass or later was there the last time that this was painted.
+    fn since(&self) -> u64 {
+        let before = self.pass.saturating_sub(1);
+        self.last.map_or(before, |last| last.min(before))
+    }
+
+    /// The oldest pass that something on screen was painted in.
+    fn oldest(&self) -> u64 {
+        let before = self.pass.saturating_sub(1);
+        pane::oldest().map_or(before, |oldest| oldest.min(before))
+    }
+
     /// The value on its way to `target`. One that was not asked for in the last pass starts there.
     fn toward(&mut self, id: Id, target: f32, grain: f32, now: f64, on: bool) -> f32 {
-        let pass = self.pass;
+        let (pass, since) = (self.pass, self.since());
         let value = self.values.entry(id).or_insert(Value { target, slack: Slack::default(), seen: pass });
         if value.seen == pass && value.target != target {
             // Two things with one id would push each other forever.
             return target;
         }
-        if !on || value.seen + 1 < pass {
+        if !on || value.seen < since {
             value.slack = Slack::default();
         } else if value.target != target {
             value.slack.push(value.target - target, now);
@@ -219,13 +234,44 @@ pub fn begin_pass(wheeled: bool) {
         f.wheeled = wheeled;
         // Now and then is enough to forget what is no longer drawn.
         if f.pass.is_multiple_of(256) {
-            let recent = f.pass - 2;
+            let recent = f.oldest();
             f.values.retain(|_, v| v.seen >= recent);
             f.lists.retain(|_, l| l.seen >= recent);
             f.trails.retain(|_, t| t.seen >= recent);
             f.drawers.retain(|_, d| d.seen >= recent);
         }
     });
+}
+
+/// This pass, and the first of those in which what is painted now must have been seen to go on from
+/// there.
+pub fn pass() -> (u64, u64) {
+    FLOW.with_borrow(|f| (f.pass, f.since()))
+}
+
+/// The oldest pass that something on screen was painted in.
+pub fn oldest() -> u64 {
+    FLOW.with_borrow(Flow::oldest)
+}
+
+/// Starts to paint a part of [`pane`] that pass `last` painted before. One without that goes by the
+/// part around it. Returns what [`end_part`] needs.
+pub fn begin_part(last: Option<u64>) -> Option<u64> {
+    FLOW.with_borrow_mut(|f| {
+        let around = f.last;
+        f.last = last.or(around);
+        around
+    })
+}
+
+/// Goes back to the part around it.
+pub fn end_part(around: Option<u64>) {
+    FLOW.with_borrow_mut(|f| f.last = around);
+}
+
+/// Whether something in a list opens or closes, which moves the shapes below it.
+pub fn is_folding() -> bool {
+    FLOW.with_borrow(|f| f.clicked.is_some() || f.lists.values().any(|l| l.fold.is_some()))
 }
 
 /// A number that glides to `target` when that changes. `grain` is the smallest step that shows.
@@ -253,7 +299,7 @@ pub fn pin(id: Id, value: f32) {
 pub fn toward_from(id: Id, start: f32, target: f32, grain: f32) -> f32 {
     let (now, on) = (motion::now(), motion::is_on());
     FLOW.with_borrow_mut(|f| {
-        let known = f.values.get(&id).is_some_and(|v| v.seen + 1 >= f.pass);
+        let known = f.values.get(&id).is_some_and(|v| v.seen >= f.since());
         if !known {
             f.values.insert(id, Value { target: start, slack: Slack::default(), seen: f.pass.saturating_sub(1) });
         }
@@ -264,9 +310,9 @@ pub fn toward_from(id: Id, start: f32, target: f32, grain: f32) -> f32 {
 /// Notes that `id` is on screen. Returns whether it was in the last pass.
 pub fn stays(id: Id) -> bool {
     FLOW.with_borrow_mut(|f| {
-        let pass = f.pass;
+        let (pass, since) = (f.pass, f.since());
         let value = f.values.entry(id).or_insert(Value { target: 0.0, slack: Slack::default(), seen: 0 });
-        std::mem::replace(&mut value.seen, pass) + 1 >= pass
+        std::mem::replace(&mut value.seen, pass) >= since
     })
 }
 
@@ -282,7 +328,9 @@ pub fn opens(header: &Response) {
 
 /// Like [`opens`], for a `control` that opens or closes what is below `header`.
 pub fn opens_below(header: Rect, control: &Response) {
-    if !motion::is_on() || !(control.hovered() || control.has_focus() || control.clicked()) {
+    // The frame that presses the button notes the page as it is before the click.
+    let could = pane::is_direct() && (control.hovered() || control.has_focus()) || control.clicked();
+    if !motion::is_on() || !could {
         return;
     }
     FLOW.with_borrow_mut(|f| {
@@ -300,8 +348,8 @@ pub fn opens_below(header: Rect, control: &Response) {
 pub fn trail(ui: &Ui, id: Id) -> Option<f32> {
     let now = motion::now();
     FLOW.with_borrow_mut(|f| {
-        let pass = f.pass;
-        let trail = f.trails.get_mut(&id).filter(|t| t.seen + 1 >= pass && t.follows)?;
+        let since = f.since();
+        let trail = f.trails.get_mut(&id).filter(|t| t.seen >= since && t.follows)?;
         // The last step has to end on the end.
         if trail.lag.left == 0.0 && trail.given.is_none() {
             return None;
@@ -317,8 +365,8 @@ pub fn trail(ui: &Ui, id: Id) -> Option<f32> {
 pub fn go_to_end(id: Id) -> bool {
     let (now, on) = (motion::now(), motion::is_on());
     FLOW.with_borrow_mut(|f| {
-        let pass = f.pass;
-        let Some(trail) = f.trails.get_mut(&id).filter(|t| on && t.seen + 1 >= pass) else {
+        let since = f.since();
+        let Some(trail) = f.trails.get_mut(&id).filter(|t| on && t.seen >= since) else {
             return false;
         };
         if !trail.follows {
@@ -353,11 +401,11 @@ pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) 
     let offset = output.state.clamped_offset().y;
     let by_hand = scrolls_by_hand(ui, output.inner_rect);
     FLOW.with_borrow_mut(|f| {
-        let pass = f.pass;
+        let (pass, since) = (f.pass, f.since());
         let new = Trail { seen: pass, content, end, offset, follows: false, lag: Slack::default(), given: None };
         let trail = f.trails.entry(id).or_insert(new);
         let on = on && follows;
-        let follows = on && !by_hand && trail.seen + 1 >= pass && trail.follows;
+        let follows = on && !by_hand && trail.seen >= since && trail.follows;
         if follows {
             let room = LONGEST_LAG - trail.lag.left;
             // A view that changes its height glides by itself.
@@ -392,8 +440,8 @@ pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
     let offset = output.state.clamped_offset().y;
     let by_hand = scrolls_by_hand(ui, output.inner_rect);
     FLOW.with_borrow_mut(|f| {
-        let pass = f.pass;
-        let fresh = |old: &List| !on || old.seen + 1 < pass || old.view.width() != view.width();
+        let (pass, since) = (f.pass, f.since());
+        let fresh = |old: &List| !on || old.seen < since || old.view.width() != view.width();
         let Some(list) = f.lists.get_mut(&id).filter(|old| !fresh(old)) else {
             let (drift, next, fold) = (Slack::default(), 0.0, None);
             let start = view.top() - offset;
@@ -598,7 +646,7 @@ impl Rows {
             if seen == Some(f.pass) {
                 return (true, 0.0);
             }
-            let known = seen.is_some_and(|seen| seen + 1 >= f.pass);
+            let known = seen.is_some_and(|seen| seen >= f.since());
             // A fold moves the rows itself.
             let on = on && f.clicked.is_none() && f.lists.values().all(|l| l.fold.is_none() || l.seen + 1 < f.pass);
             // Behind rows that move up others come into view, and move with them.
@@ -638,13 +686,13 @@ pub fn drawer(ui: &Ui, id: Id, drawn: Option<Range<ShapeIdx>>, travel: Vec2, fad
     let (now, on) = (motion::now(), motion::is_on());
     let (layer, clip) = (ui.layer_id(), ui.clip_rect());
     FLOW.with_borrow_mut(|f| {
-        let pass = f.pass;
+        let (pass, since) = (f.pass, f.since());
         let open = drawn.is_some();
         let drawer = f.drawers.entry(id).or_insert(Drawer { seen: pass, open, slack: Slack::default(), travel, shapes: Vec::new() });
         if open {
             drawer.travel = travel;
         }
-        if !on || drawer.seen + 1 < pass {
+        if !on || drawer.seen < since {
             drawer.slack = Slack::default();
         } else if drawer.open != open {
             drawer.slack.push(if open { 1.0 } else { -1.0 }, now);

@@ -7,6 +7,7 @@
 
 use crate::markdown::CachedMarkdown;
 use crate::motion;
+use crate::pane;
 use crate::state::{TimelineRow, TimelineRowKind, plural};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
@@ -241,6 +242,8 @@ pub fn show_turn_rail(
 
     let interacting = resp.hovered() || resp.dragged();
     if interacting {
+        // The preview is on a layer of its own, and the ticks follow the pointer.
+        pane::stays_live();
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
 
@@ -325,8 +328,7 @@ pub fn show_turn_rail(
         } else if turn.has_error {
             p.status_danger.gamma_multiply(if is_active { 0.95 } else { 0.72 + 0.23 * hover_t })
         } else if turn.running {
-            let pulse = 0.65 + 0.35 * ((anim_time * 3.0) as f32).sin();
-            p.dot_running.gamma_multiply(pulse)
+            p.dot_running
         } else if is_active {
             p.accent_bright.gamma_multiply(0.92)
         } else {
@@ -343,14 +345,21 @@ pub fn show_turn_rail(
                 Pos2::new(anchor_x + w, ty + h * 0.5),
             ),
         };
+        let pulses = turn.running && !turn.has_error && !is_hovered;
+        let fill = |rect: Rect, radius: u8, color: Color32| {
+            if pulses {
+                pane::moving(painter, rect, anim_time, move |painter, time| {
+                    let strength = 0.65 + 0.35 * ((time * 3.0) as f32).sin();
+                    painter.rect_filled(rect, CornerRadius::same(radius), color.gamma_multiply(strength));
+                });
+            } else {
+                painter.rect_filled(rect, CornerRadius::same(radius), color);
+            }
+        };
         if is_active || is_hovered {
-            painter.rect_filled(
-                tick_rect.expand(1.5),
-                CornerRadius::same(3),
-                color.gamma_multiply(if is_hovered { 0.22 } else { 0.14 }),
-            );
+            fill(tick_rect.expand(1.5), 3, color.gamma_multiply(if is_hovered { 0.22 } else { 0.14 }));
         }
-        painter.rect_filled(tick_rect, CornerRadius::same(2), color);
+        fill(tick_rect, 2, color);
     }
 
     // Floating turn preview popover on hover/drag.

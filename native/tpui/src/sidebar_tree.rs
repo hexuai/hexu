@@ -19,7 +19,7 @@ pub struct SidebarRow {
     pub kind: SidebarRowKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Hash)]
 pub enum SidebarRowKind {
     /// Collapsible project or status group header.
     GroupHeader {

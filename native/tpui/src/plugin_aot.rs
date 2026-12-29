@@ -1883,8 +1883,6 @@ fn render_opaque_node(
             if ui.is_rect_visible(rect) {
                 let time = ui.input(|i| i.time);
                 paint_spinner(ui.painter(), rect.center(), size * 0.5 - 1.5, tint, time);
-                let pace = crate::ui::spinner_pace(ui.ctx());
-                ui.ctx().request_repaint_after(pace);
             }
         }
         PluginUiNode::Input {

@@ -5304,6 +5304,7 @@ version = "0.23.0"
 dependencies = [
  "arboard",
  "base64",
+ "bytemuck",
  "cc",
  "crossbeam-channel",
  "eframe",

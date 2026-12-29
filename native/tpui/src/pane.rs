@@ -1,0 +1,1229 @@
+//! Keeps how the parts of the window were painted, so that a frame lays out, tessellates and uploads
+//! only what changed. The parts are the panels ([`show`]), and in them the rows of lists ([`row`],
+//! [`slot`]), which may have moved since.
+//!
+//! A part is painted again when
+//! - the whole window may have changed: daemon events, clicks, keys, another size, scale, theme or
+//!   glyph atlas, a menu, work that a thread finished, or a new second for texts that tell the time,
+//! - the wheel turns over a panel, or over a [`wheel`] area of a row that it moves,
+//! - the pointer or the part moved, and something under the pointer changed: a widget, a [`zone`] or
+//!   a [`scrub`] area,
+//! - it, or a part in it, asked for a frame itself, once that frame is due,
+//! - it is the message box, and the user types.
+//!
+//! Otherwise it is painted from before. With wgpu its geometry stays on the GPU and nothing is
+//! copied. Its widgets are registered again, so that hits do not depend on what was kept. Spinners and
+//! shimmers ([`moving`]) are painted over it in every frame.
+//!
+//! `TPUI_PANES=0` paints everything in every frame.
+
+mod gpu;
+#[cfg(test)]
+mod tests;
+
+use crate::state::AppState;
+use crate::ui::widgets;
+use crate::{flow, motion};
+use eframe::egui_wgpu;
+use egui::emath::TSTransform;
+use egui::epaint::{ClippedShape, Primitive};
+use egui::layers::{PaintList, ShapeIdx};
+use egui::output::IMEOutput;
+use egui::{
+    Color32, CursorIcon, Event, Id, IdMap, LayerId, Painter, Pos2, Rect, Sense, Shape, TextureId, Ui,
+    UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
+};
+pub use gpu::use_gpu;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
+
+/// How far beyond the view a [`row`] is painted, so that a tall one can scroll this far.
+const MARGIN: f32 = 400.0;
+/// After so many frames that paint everything, parts are not stored: the next would replace them.
+const WHOLE: u32 = 2;
+/// How many passes go by between two looks for parts that are gone.
+const SWEEP: u64 = 64;
+/// A panel that was shown unchanged for so many frames becomes one mesh.
+const STILL: u32 = 4;
+
+/// The panels of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Sidebar,
+    Tabs,
+    Explorer,
+    Composer,
+    Conversation,
+}
+
+impl Pane {
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// What the daemon changed since the last frame.
+#[derive(Default)]
+pub struct Changes {
+    all: bool,
+    panes: u8,
+    /// Agents whose conversation changed, and the first row that did.
+    rows: Vec<(String, usize)>,
+    /// Agents that the sidebar lists, and the workspaces they are in.
+    listed: Vec<String>,
+}
+
+impl Changes {
+    pub fn everything(&mut self) {
+        self.all = true;
+    }
+
+    /// All of a pane but the rows of the sidebar's list, which [`Self::listed`] tells apart.
+    pub fn pane(&mut self, pane: Pane) {
+        self.panes |= pane.bit();
+    }
+
+    /// Only the sidebar rows of this agent and its workspace changed, and no other row of the list.
+    pub fn listed(&mut self, agent: &str, workspace: Option<&str>) {
+        self.pane(Pane::Sidebar);
+        self.listed.extend([Some(agent), workspace].into_iter().flatten().map(str::to_owned));
+    }
+
+    /// The conversation of `agent` changed from row `first` on.
+    pub fn rows(&mut self, agent: &str, first: usize) {
+        match self.rows.iter_mut().find(|(id, _)| id == agent) {
+            Some((_, at)) => *at = first.min(*at),
+            None => self.rows.push((agent.to_owned(), first)),
+        }
+    }
+}
+
+/// Paints what moves on top of a kept part, as it is at a time.
+type Moving = Rc<dyn Fn(&Painter, f64)>;
+
+/// Something in a part that is not a plain shape.
+struct Mark {
+    /// The shapes that stand for it in the paint list.
+    shapes: Range<usize>,
+    what: What,
+}
+
+enum What {
+    /// From [`moving`].
+    Moving(MovingPart),
+    /// A part in this part, how far it is from where it was painted, and where it is cut off.
+    Part(Rc<Kept>, Vec2, Rect),
+}
+
+#[derive(Clone)]
+struct MovingPart {
+    clip: Rect,
+    /// It stays in here.
+    area: Rect,
+    /// How far its clock is ahead of the frame.
+    ahead: f64,
+    by: Vec2,
+    paint: Moving,
+}
+
+/// What is noted while a part is painted.
+#[derive(Default)]
+struct Notes {
+    marks: Vec<Mark>,
+    /// Areas from [`zone`], and whether the pointer was in them.
+    zones: Vec<(Rect, bool)>,
+    scrubs: Vec<Rect>,
+    wheels: Vec<(Rect, Vec2b)>,
+}
+
+/// What a frame can keep. [`Panes::begin`] decides it before anything is painted.
+#[derive(Clone, Copy, Default)]
+struct Frame {
+    /// The pass of [`flow`].
+    pass: u64,
+    now: f64,
+    scale: f32,
+    /// Everything is painted.
+    all: bool,
+    /// The panes that daemon events changed.
+    stale: u8,
+    /// Nothing is kept, because a click or key may start what moves whole parts.
+    plain: bool,
+    /// What is painted is not stored.
+    passing: bool,
+    /// The user types in the message box, which changes nothing else.
+    typed: bool,
+    pointer: Option<Pos2>,
+    moved: bool,
+    /// Along which axes the wheel moves lists.
+    scrolls: Vec2b,
+    hits_changed: bool,
+}
+
+impl Frame {
+    /// Whether the wheel turns over one of `wheels`, which are `by` from where they were noted.
+    fn turns_over(&self, wheels: &[(Rect, Vec2b)], by: Vec2) -> bool {
+        self.scrolls.any()
+            && self.pointer.is_some_and(|pos| {
+                wheels.iter().any(|(rect, axes)| axes.and(self.scrolls).any() && rect.contains(pos - by))
+            })
+    }
+}
+
+thread_local! {
+    static FRAME: Cell<Frame> = const { Cell::new(Frame {
+        pass: 0, now: 0.0, scale: 1.0, all: true, stale: 0, plain: true, passing: false, typed: false,
+        pointer: None, moved: false, scrolls: Vec2b::FALSE, hits_changed: false,
+    }) };
+    static KEPT: RefCell<IdMap<Rc<Kept>>> = RefCell::default();
+    static NOTES: RefCell<Option<Notes>> = const { RefCell::new(None) };
+    /// The part that is painted now.
+    static OWNER: Cell<Option<Id>> = const { Cell::new(None) };
+    /// The shortest delay of the frames that the part asked for.
+    static ASKED: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// The widgets that the pointer is over, and textures that were replaced.
+    static HITS: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+    static REPLACED: RefCell<Vec<TextureId>> = const { RefCell::new(Vec::new()) };
+    /// See [`Changes::rows`].
+    static ROWS: RefCell<Vec<(String, usize)>> = const { RefCell::new(Vec::new()) };
+    /// See [`Changes::listed`].
+    static LISTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static UI_THREAD: Cell<bool> = const { Cell::new(false) };
+    static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// See [`changed`].
+    #[cfg(any(test, feature = "bench"))]
+    static CHANGED: Cell<bool> = const { Cell::new(false) };
+    /// See [`keep`].
+    #[cfg(feature = "bench")]
+    static IS_OFF: Cell<bool> = const { Cell::new(false) };
+    /// The window whose parts are kept. Tests have several.
+    static WINDOW: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Notes who asks for frames. Sets `work_done` when a thread does, because of what it finished.
+/// Replaces the repaint observer of `ctx`.
+fn observe(ctx: &egui::Context, work_done: Arc<AtomicBool>) {
+    ctx.set_repaint_observer(move |request| {
+        if !UI_THREAD.get() {
+            if !QUIET.get() {
+                work_done.store(true, Relaxed);
+            }
+        } else if OWNER.get().is_some() {
+            ask(request.delay);
+        }
+    });
+}
+
+/// Tells that something changed that the window does not know of.
+#[cfg(any(test, feature = "bench"))]
+pub fn changed() {
+    CHANGED.set(true);
+}
+
+fn ask(delay: Duration) {
+    ASKED.set(Some(ASKED.get().map_or(delay, |least| least.min(delay))));
+}
+
+/// Asks for the frame that takes daemon events in. That frame knows by them what changed.
+pub fn wake_for_events(ctx: &egui::Context) {
+    QUIET.set(true);
+    // Without a delay egui adds a second frame.
+    ctx.request_repaint_after(Duration::from_nanos(1));
+    QUIET.set(false);
+}
+
+/// Whether nothing is kept in this frame.
+pub fn is_direct() -> bool {
+    FRAME.get().plain
+}
+
+/// The pass that painted the part which was not painted for the longest.
+pub fn oldest() -> Option<u64> {
+    KEPT.with_borrow(|kept| kept.values().map(|part| part.painted).min())
+}
+
+/// The first row in the conversation of `agent` that daemon events changed since the last frame.
+pub fn first_changed_row(agent: &str) -> usize {
+    ROWS.with_borrow(|rows| rows.iter().find(|(id, _)| id == agent).map_or(usize::MAX, |(_, first)| *first))
+}
+
+/// Whether daemon events changed the sidebar row of an agent or a workspace since the last frame.
+pub fn is_listed_changed(id: &str) -> bool {
+    LISTED.with_borrow(|listed| listed.iter().any(|changed| changed == id))
+}
+
+fn note(note: impl FnOnce(&mut Notes)) {
+    NOTES.with_borrow_mut(|notes| {
+        if let Some(notes) = notes {
+            note(notes);
+        }
+    });
+}
+
+/// The part looks different depending on whether the pointer is in `rect`. Widgets need no zone.
+pub fn zone(rect: Rect) {
+    note(|n| n.zones.push((rect, FRAME.get().pointer.is_some_and(|pos| rect.contains(pos)))));
+}
+
+/// The part looks different depending on where in `rect` the pointer is.
+pub fn scrub(rect: Rect) {
+    zone(rect);
+    note(|n| n.scrubs.push(rect));
+}
+
+/// Something in the part scrolls or zooms when the wheel turns along `axes` over `rect`. A panel is
+/// always told of the wheel over itself.
+pub fn wheel(rect: Rect, axes: impl Into<Vec2b>) {
+    let axes = axes.into();
+    if axes.any() {
+        note(|n| n.wheels.push((rect, axes)));
+    }
+}
+
+/// The part shows a time that changes in `secs` seconds.
+pub fn changes_in(secs: i64) {
+    if OWNER.get().is_some() {
+        ask(Duration::from_secs(secs.max(1).unsigned_abs()));
+    }
+}
+
+/// The part shows a time in seconds, or a figure that is counted all the time.
+pub fn changes_every_second() {
+    if OWNER.get().is_some() {
+        ask(widgets::until_next_second());
+    }
+}
+
+/// The part looks different in the next frame.
+pub fn stays_live() {
+    if OWNER.get().is_some() {
+        ASKED.set(Some(Duration::ZERO));
+    }
+}
+
+/// Paints something that looks different in each frame, and stays in `area`. Only this is painted
+/// again while the part around it is kept. Keeps frames coming while it is in view.
+pub fn moving(painter: &Painter, area: Rect, time: f64, paint: impl Fn(&Painter, f64) + 'static) {
+    let is_noted = NOTES.with_borrow(Option::is_some);
+    if !is_noted && painter.clip_rect().intersects(area) {
+        widgets::keep_animated();
+    }
+    let from = next_shape(painter);
+    paint(painter, time);
+    let shapes = from..next_shape(painter);
+    let part = || MovingPart {
+        clip: painter.clip_rect(),
+        area,
+        ahead: time - FRAME.get().now,
+        by: Vec2::ZERO,
+        paint: Rc::new(paint),
+    };
+    note(|n| n.marks.push(Mark { shapes, what: What::Moving(part()) }));
+}
+
+fn next_shape(painter: &Painter) -> usize {
+    painter.ctx().graphics(|g| g.get(painter.layer_id()).map_or(0, |list| list.next_idx().0))
+}
+
+/// What the window looks like as a whole. Everything is painted again when it changes.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    screen: Rect,
+    scale: u32,
+    atlas: (u32, [usize; 2]),
+    focused: Option<Id>,
+    at_it: bool,
+    modifiers: egui::Modifiers,
+    dark: bool,
+    colors: [Color32; 4],
+    /// Times are at most this old where a part does not tell that it shows one.
+    minute: i64,
+}
+
+/// What tells whether the parts of a window can be kept.
+#[derive(Default)]
+pub struct Panes {
+    window: u64,
+    /// A thread finished something since the last frame.
+    work_done: Arc<AtomicBool>,
+    look: Option<Look>,
+    /// Something happened in the last frame that a part painted before it may not show yet.
+    settles: bool,
+    /// How many frames in a row had to paint everything.
+    whole: u32,
+    pointer: Option<Pos2>,
+}
+
+static IS_ON: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("TPUI_PANES").is_none_or(|v| v != "0"));
+
+/// Whether parts are kept from now on.
+#[cfg(feature = "bench")]
+pub fn keep(keep: bool) {
+    IS_OFF.set(!keep);
+}
+
+impl Panes {
+    /// Decides what this frame can keep. Runs before anything is painted.
+    pub fn begin(&mut self, ctx: &egui::Context, state: &AppState, changes: Changes) {
+        static WINDOWS: AtomicU64 = AtomicU64::new(1);
+        if self.look.is_none() {
+            self.window = WINDOWS.fetch_add(1, Relaxed);
+            observe(ctx, Arc::clone(&self.work_done));
+        }
+        if WINDOW.replace(self.window) != self.window {
+            KEPT.take();
+            self.settles = true;
+        }
+        UI_THREAD.set(true);
+        let work_done = self.work_done.swap(false, Relaxed);
+        #[cfg(any(test, feature = "bench"))]
+        let work_done = CHANGED.take() || work_done;
+        let p = &state.palette;
+        let (scale, resets) = widgets::frame_render_metrics(ctx);
+        let atlas = ctx.fonts(|f| f.font_image_resolution());
+        let focused = ctx.memory(|m| m.focused());
+        let writes = focused == Some(crate::ui::composer::composer_id());
+        let (now, pointer, wheel, typed, discrete, look) = ctx.input(|i| {
+            let mut typed = false;
+            let mut expected = |event: &Event| match event {
+                Event::PointerMoved(_) | Event::MouseMoved(_) | Event::MouseWheel { .. } | Event::PointerGone => true,
+                // Wayland answers each move of the text cursor with an `Ime` event.
+                Event::Text(_) | Event::Ime(_) => {
+                    typed = true;
+                    writes
+                }
+                Event::Key { key, modifiers, .. } => {
+                    typed = true;
+                    writes && !(modifiers.alt || modifiers.ctrl || modifiers.command) && only_writes(*key)
+                }
+                _ => false,
+            };
+            let only_expected = i.events.iter().all(&mut expected);
+            let pressed = i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released();
+            let files = !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty();
+            let look = Look {
+                screen: i.viewport_rect(),
+                scale,
+                atlas: (resets, atlas),
+                focused,
+                at_it: i.focused,
+                modifiers: egui::Modifiers { shift: i.modifiers.shift && !writes, ..i.modifiers },
+                dark: p.dark,
+                colors: [p.surface0, p.surface_sidebar, p.foreground, p.accent_bright],
+                minute: state.frame_now_secs / 60,
+            };
+            let turns = i.smooth_scroll_delta();
+            (i.time, i.pointer.hover_pos(), turns, typed, !only_expected || pressed || files, look)
+        });
+        let changed = self.look.replace(look) != Some(look);
+        let busy = !*IS_ON
+            || crate::render_cache::is_replay_enabled()
+            || crate::render_cache::is_recording()
+            || cfg!(target_os = "ios")
+            || state.find.open
+            || state.dictation.is_active()
+            || state.wayland_dnd_hovering
+            || egui::Popup::is_any_open(ctx)
+            || ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false)
+            // Assistive technology reads the widgets of each frame.
+            || ctx.accesskit_node_builder(Id::NULL, |_| ()).is_some();
+        #[cfg(feature = "bench")]
+        let busy = busy || IS_OFF.get();
+        let plain = discrete || busy;
+        let Changes { all: had_events, panes: mut stale, rows, listed } = changes;
+        if rows.iter().any(|(agent, _)| state.shows_conversation(agent)) {
+            stale |= Pane::Conversation.bit();
+        }
+        ROWS.set(rows);
+        LISTED.set(listed);
+        let mut hits: Vec<Id> =
+            ctx.interaction_snapshot(|s| s.hovered.iter().chain(&s.contains_pointer).copied().collect());
+        // The order in a set says nothing.
+        hits.sort_unstable_by_key(|id| id.value());
+        REPLACED.set(gpu::replaced_textures());
+        let all = plain
+            || had_events
+            || work_done
+            || changed
+            || std::mem::replace(&mut self.settles, plain || changed)
+            || ctx.current_pass_index() > 0;
+        self.whole = if all && !plain { self.whole + 1 } else { 0 };
+        let frame = Frame {
+            pass: flow::pass().0,
+            now,
+            scale: ctx.pixels_per_point(),
+            all,
+            stale,
+            plain,
+            passing: self.whole > WHOLE,
+            typed,
+            pointer,
+            moved: std::mem::replace(&mut self.pointer, pointer) != pointer,
+            // Without a step in this frame it can go on along any axis.
+            scrolls: if wheel == Vec2::ZERO {
+                state.scrolling.is_active().into()
+            } else {
+                Vec2b::new(wheel.x != 0.0, wheel.y != 0.0)
+            },
+            hits_changed: HITS.with_borrow(|last| *last != hits),
+        };
+        HITS.set(hits);
+        FRAME.set(frame);
+        if frame.pass.is_multiple_of(SWEEP) {
+            sweep(frame.pass);
+        }
+        #[cfg(feature = "bench")]
+        {
+            if discrete {
+                let seen = ctx.input(|i| format!("{:?} down {}", i.events, i.pointer.any_down()));
+                count(|| format!("input {} {focused:?}", seen.chars().take(300).collect::<String>()));
+            }
+            for (is, why) in [
+                (discrete, "input"),
+                (busy, "busy"),
+                (had_events, "daemon events"),
+                (stale != 0, "changed panes"),
+                (work_done, "work done"),
+                (changed, "look"),
+                (frame.all, "everything"),
+            ] {
+                if is {
+                    count(|| why.into());
+                }
+            }
+            for cause in ctx.repaint_causes() {
+                count(|| format!("asked by {cause}"));
+            }
+        }
+    }
+
+    /// Ends a frame. The glyph atlas may have been replaced after a part was kept with the old one.
+    pub fn end(&self, ctx: &egui::Context) {
+        let f = FRAME.get();
+        let stores = !f.plain && !f.passing;
+        if stores && self.look.is_some_and(|look| look.atlas.1 != ctx.fonts(|f| f.font_image_resolution())) {
+            ctx.request_discard("the glyph atlas grew");
+        }
+        #[cfg(feature = "bench")]
+        for cause in ctx.output(|o| o.request_discard_reasons.clone()) {
+            count(|| format!("discarded by {cause}"));
+        }
+    }
+}
+
+/// Whether `key` does nothing but change text while a text field has the focus.
+const fn only_writes(key: egui::Key) -> bool {
+    use egui::Key;
+    let is_sign = key as usize >= Key::Colon as usize && key as usize <= Key::Z as usize;
+    // A slash opens the list of commands.
+    is_sign && !matches!(key, Key::Slash)
+        || matches!(key, Key::Space | Key::Backspace | Key::Delete | Key::ArrowLeft | Key::ArrowRight)
+        || matches!(key, Key::ShiftLeft | Key::ShiftRight)
+}
+
+/// Forgets the parts that are no longer shown.
+fn sweep(pass: u64) {
+    fn is_alive(all: &IdMap<Rc<Kept>>, part: &Kept, pass: u64) -> bool {
+        match part.parent {
+            None => part.shown.get() + 2 >= pass,
+            Some(parent) => all
+                .get(&parent)
+                .is_some_and(|parent| part.shown.get() >= parent.painted && is_alive(all, parent, pass)),
+        }
+    }
+    KEPT.with_borrow_mut(|kept| {
+        let gone: Vec<Id> = kept.iter().filter(|(_, part)| !is_alive(kept, part, pass)).map(|(id, _)| *id).collect();
+        for id in gone {
+            kept.remove(&id);
+        }
+    });
+}
+
+#[cfg(any(test, feature = "bench"))]
+thread_local! {
+    /// How often something happened: `Sidebar painted`, or why it was painted again.
+    static COUNTS: RefCell<std::collections::BTreeMap<String, u32>> = RefCell::default();
+}
+
+#[cfg(any(test, feature = "bench"))]
+pub fn take_counts() -> std::collections::BTreeMap<String, u32> {
+    COUNTS.take()
+}
+
+#[cfg(any(test, feature = "bench"))]
+fn count(what: impl FnOnce() -> String) {
+    COUNTS.with_borrow_mut(|counts| *counts.entry(what()).or_default() += 1);
+}
+
+/// Counts what is drawn, and how much of it is another texture.
+#[cfg(feature = "bench")]
+fn count_draws(groups: &[gpu::Group]) {
+    let [groups_seen, draws, textures] = gpu::draw_counts(groups);
+    COUNTS.with_borrow_mut(|counts| {
+        *counts.entry("draws: groups".into()).or_default() += groups_seen;
+        *counts.entry("draws".into()).or_default() += draws;
+        *counts.entry("draws: textures".into()).or_default() += textures;
+    });
+}
+
+/// How a part was painted.
+struct Kept {
+    pane: Pane,
+    parent: Option<Id>,
+    /// The pass that painted it.
+    painted: u64,
+    /// The last pass that showed it.
+    shown: Cell<u64>,
+    place: Rect,
+    /// Nothing outside of this was painted.
+    clip: Rect,
+    /// `place` with the height that the part turned out to have.
+    area: Rect,
+    /// What the body returned.
+    answer: f32,
+    /// See [`Part::key`].
+    key: u64,
+    widgets: Vec<WidgetRect>,
+    /// How many of `widgets` react to more than the pointer over them. They come first.
+    active: usize,
+    zones: Vec<(Rect, bool)>,
+    scrubs: Vec<Rect>,
+    wheels: Vec<(Rect, Vec2b)>,
+    /// The pointer was over it, or over a widget of it.
+    hot: bool,
+    /// The pointer was in it when it was last shown.
+    entered: Cell<bool>,
+    cursor: Option<CursorIcon>,
+    /// Where text is entered, while a field in it has the focus.
+    ime: Option<IMEOutput>,
+    /// When the part has to be painted again.
+    due: Option<f64>,
+    picture: Vec<Piece>,
+    /// How many frames showed it, and the picture with fewer draws that the later ones use.
+    shows: Cell<u32>,
+    folded: OnceCell<Vec<Piece>>,
+}
+
+/// A piece of a kept part, in the order of painting.
+#[derive(Clone)]
+enum Piece {
+    /// Not on the GPU.
+    Shape(ClippedShape),
+    Gpu(Arc<[gpu::Group]>),
+    Moving(MovingPart),
+}
+
+impl Kept {
+    /// Why the part cannot be painted from before at `place`, cut off at `clip`.
+    fn check(&self, f: &Frame, part: &Part, clip: Rect) -> Result<(), &'static str> {
+        let place = part.place;
+        let by = place.min - self.place.min;
+        let is_whole = |v: f32| ((v * f.scale) - (v * f.scale).round()).abs() < 0.01;
+        if f.all {
+            return Err("everything");
+        }
+        if self.key != part.key {
+            return Err("key");
+        }
+        if f.stale & self.pane.bit() != 0 && self.answer >= part.fresh_below {
+            return Err("events");
+        }
+        if f.typed && self.pane == Pane::Composer {
+            return Err("typed");
+        }
+        if place.size() != self.place.size() || !is_whole(by.x) || !is_whole(by.y) {
+            return Err("place");
+        }
+        let area = self.area.translate(by);
+        let seen = area.intersect(clip);
+        // What reaches out of a part sideways, like the fill of a row, is cut off with the view.
+        let cut = self.clip.translate(by);
+        if clip.x_range() != cut.x_range()
+            || seen.is_positive() && (seen.top() < cut.top() || seen.bottom() > cut.bottom())
+        {
+            return Err("clip");
+        }
+        if self.due.is_some_and(|due| f.now >= due) {
+            return Err("due");
+        }
+        let inside = f.pointer.is_some_and(|pos| seen.contains(pos));
+        if f.scrolls.any() && inside && self.parent.is_none() || f.turns_over(&self.wheels, by) {
+            return Err("wheel");
+        }
+        if inside || self.hot {
+            if f.hits_changed {
+                return Err("hits");
+            }
+            let moved = f.moved || by != Vec2::ZERO;
+            let at = |rect: &Rect| f.pointer.is_some_and(|pos| rect.contains(pos - by));
+            if self.zones.iter().any(|(rect, was)| at(rect) != *was) || moved && self.scrubs.iter().any(at) {
+                return Err("zone");
+            }
+        }
+        REPLACED.with_borrow(|replaced| {
+            let uses = |group: &gpu::Group| replaced.iter().any(|texture| group.uses(*texture));
+            let is_old = |piece: &Piece| matches!(piece, Piece::Gpu(groups) if groups.iter().any(uses));
+            if !replaced.is_empty() && self.picture.iter().any(is_old) { Err("texture") } else { Ok(()) }
+        })
+    }
+
+    /// Paints it at `by` from where it was painted, cut off at `clip`.
+    fn show(self: &Rc<Self>, ui: &Ui, f: &Frame, by: Vec2, clip: Rect) {
+        self.shown.set(f.pass);
+        let ctx = ui.ctx();
+        let area = self.area.translate(by).intersect(clip);
+        let inside = f.pointer.is_some_and(|pos| area.contains(pos));
+        if !self.entered.replace(inside) && inside {
+            // Only then are the widgets that show a tooltip under the pointer.
+            ctx.request_repaint();
+        }
+        let shown = if inside { self.widgets.len() } else { self.active };
+        for w in &self.widgets[..shown] {
+            let rect = w.interact_rect.translate(by);
+            if rect.intersects(clip) {
+                ui.interact(rect, w.id, if w.enabled { w.sense } else { Sense::hover() });
+            }
+        }
+        if let Some(cursor) = self.cursor
+            && inside
+        {
+            ctx.set_cursor_icon(cursor);
+        }
+        if let Some(ime) = self.ime {
+            let (rect, cursor_rect) = (ime.rect.translate(by), ime.cursor_rect.translate(by));
+            ctx.output_mut(|o| o.ime = Some(IMEOutput { rect, cursor_rect, ..ime }));
+        }
+        if let Some(due) = self.due {
+            ctx.request_repaint_after(Duration::from_secs_f64((due - f.now).max(1e-9)));
+        }
+        self.leave(ui, by, clip);
+    }
+
+    /// Puts it into the part around it, or on the screen.
+    fn leave(self: &Rc<Self>, ui: &Ui, by: Vec2, clip: Rect) {
+        let is_nested = NOTES.with_borrow_mut(|notes| {
+            let Some(notes) = notes else {
+                return false;
+            };
+            let shapes = ui.ctx().graphics_mut(|g| {
+                let list = g.entry(ui.layer_id());
+                let at = list.add(clip, Shape::Noop).0;
+                at..at + 1
+            });
+            notes.marks.push(Mark { shapes, what: What::Part(Rc::clone(self), by, clip) });
+            notes.zones.extend(self.zones.iter().map(|(rect, was)| (rect.translate(by), *was)));
+            notes.scrubs.extend(self.scrubs.iter().map(|rect| rect.translate(by)));
+            notes.wheels.extend(self.wheels.iter().map(|(rect, axes)| (rect.translate(by), *axes)));
+            true
+        });
+        if !is_nested {
+            self.shows.set(self.shows.get() + 1);
+            let is_still = self.shows.get() > STILL && by == Vec2::ZERO && clip == self.clip;
+            let picture = if is_still { self.folded.get_or_init(|| self.fold()) } else { &self.picture };
+            paint(ui, picture, by, clip);
+        }
+    }
+
+    fn fold(&self) -> Vec<Piece> {
+        let scale = FRAME.get().scale;
+        let fold = |piece: &Piece| match piece {
+            Piece::Gpu(groups) => {
+                Piece::Gpu(gpu::fold(groups, self.clip, scale).map_or_else(|| Arc::clone(groups), |g| [g].into()))
+            }
+            piece => piece.clone(),
+        };
+        self.picture.iter().map(fold).collect()
+    }
+}
+
+fn moved(shape: &ClippedShape, by: Vec2, clip: Rect) -> ClippedShape {
+    ClippedShape {
+        clip_rect: shape.clip_rect.translate(by).intersect(clip),
+        shape: shape.shape.clone(),
+        transform_after_tessellation: TSTransform::from_translation(by) * shape.transform_after_tessellation,
+    }
+}
+
+fn paint(ui: &Ui, picture: &[Piece], by: Vec2, clip: Rect) {
+    for piece in picture {
+        match piece {
+            Piece::Shape(shape) => add_shapes(ui.ctx(), ui.layer_id(), [moved(shape, by, clip)]),
+            Piece::Gpu(groups) => {
+                let paint = gpu::Paint { groups: Arc::clone(groups), home: clip.min - by };
+                let shape = Shape::Callback(egui_wgpu::Callback::new_paint_callback(clip, paint));
+                ui.painter().with_clip_rect(clip).add(shape);
+            }
+            Piece::Moving(part) => part.moved(by, clip).paint(ui),
+        }
+    }
+}
+
+impl MovingPart {
+    fn moved(&self, by: Vec2, clip: Rect) -> Self {
+        Self { by: self.by + by, clip: self.clip.translate(by).intersect(clip), ..self.clone() }
+    }
+
+    fn is_in_view(&self) -> bool {
+        self.clip.intersects(self.area.translate(self.by))
+    }
+
+    fn paint(&self, ui: &Ui) {
+        if !self.is_in_view() {
+            return;
+        }
+        widgets::keep_animated();
+        let painter = ui.painter().with_clip_rect(self.clip);
+        let from = next_shape(&painter);
+        (self.paint)(&painter, FRAME.get().now + self.ahead);
+        if self.by != Vec2::ZERO {
+            let to = next_shape(&painter);
+            let by = TSTransform::from_translation(self.by);
+            motion::shift_range(ui, ShapeIdx(from), ShapeIdx(to), by, self.clip);
+        }
+    }
+}
+
+/// A part that is to be painted.
+pub struct Part {
+    pub pane: Pane,
+    pub id: Id,
+    pub place: Rect,
+    /// It is never kept.
+    pub live: bool,
+    /// It has to be painted again when this changes.
+    pub key: u64,
+    /// When daemon events changed the pane, the part is as it was if its body returned less than this.
+    pub fresh_below: f32,
+}
+
+impl Part {
+    pub const fn new(pane: Pane, id: Id) -> Self {
+        Self { pane, id, place: Rect::NOTHING, live: false, key: 0, fresh_below: f32::NEG_INFINITY }
+    }
+}
+
+/// The state around a part while it is painted.
+struct Recording {
+    part: Part,
+    before: Option<Rc<Kept>>,
+    owner: Option<Id>,
+    since: Option<u64>,
+    /// What a part that is kept needs on top.
+    kept: Option<Box<Around>>,
+}
+
+struct Around {
+    painted: PaintList,
+    notes: Option<Notes>,
+    asked: Option<Duration>,
+    widgets: (usize, usize),
+    cursor: CursorIcon,
+    ime: Option<IMEOutput>,
+    moves: bool,
+    animated: bool,
+}
+
+/// Looks up a part. Paints it from before, or starts to record it.
+fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
+    let Part { pane, id, place, live, .. } = what;
+    let clip = ui.clip_rect();
+    let f = FRAME.get();
+    // Nothing is kept in a part that is not kept, or where a fold moves the shapes of a list.
+    let is_nested = OWNER.get().is_some();
+    #[cfg(any(test, feature = "bench"))]
+    let name = if is_nested { format!("{pane:?} row") } else { format!("{pane:?}") };
+    let is_direct = live || f.plain || f.passing || is_nested && (NOTES.with_borrow(Option::is_none) || flow::is_folding());
+    let before = KEPT.with_borrow_mut(|kept| {
+        let part = kept.get(&id)?;
+        let why = if is_direct { Err("direct") } else { part.check(&f, &what, clip) };
+        #[cfg(feature = "bench")]
+        if let Err(why) = why
+            && !f.all
+        {
+            count(|| format!("{name}: {why}"));
+        }
+        if why.is_ok() { Some(Ok(Rc::clone(part))) } else { kept.remove(&id).map(Err) }
+    });
+    let before = match before {
+        Some(Ok(part)) => {
+            part.show(ui, &f, place.min - part.place.min, clip);
+            return Ok(part);
+        }
+        Some(Err(part)) => Some(part),
+        None => None,
+    };
+    #[cfg(any(test, feature = "bench"))]
+    count(|| format!("{name} painted"));
+    // One that was out of view does not go on from where it was.
+    let (_, seen) = flow::pass();
+    let last = before.as_ref().filter(|part| part.shown.get() >= seen).map(|part| part.painted);
+    let since = flow::begin_part(last);
+    let owner = OWNER.replace(Some(id));
+    let kept = (!is_direct).then(|| {
+        let (ctx, layer) = (ui.ctx(), ui.layer_id());
+        Box::new(Around {
+            painted: ctx.graphics_mut(|g| std::mem::take(g.entry(layer))),
+            notes: NOTES.replace(Some(Notes::default())),
+            asked: ASKED.take(),
+            widgets: widget_counts(ctx, layer),
+            cursor: ctx.output(|o| o.cursor_icon),
+            ime: ctx.output_mut(|o| o.ime.take()),
+            moves: motion::take_moving(),
+            animated: widgets::take_animated(),
+        })
+    });
+    Err(Recording { part: what, before, owner, since, kept })
+}
+
+impl Recording {
+    /// Ends the part at `place`, which is as high as `area`.
+    fn finish(self, ui: &Ui, area: Rect, clips: [Rect; 2], answer: f32) {
+        let Part { pane, id, place, key, .. } = self.part;
+        flow::end_part(self.since);
+        OWNER.set(self.owner);
+        let Some(around) = self.kept.map(|around| *around) else {
+            return;
+        };
+        let f = FRAME.get();
+        let [clip, wide] = clips;
+        let (ctx, layer) = (ui.ctx(), ui.layer_id());
+        let notes = NOTES.replace(around.notes).unwrap_or_default();
+        let at = |rect: Rect| f.pointer.is_some_and(|pos| rect.contains(pos));
+        if self.owner.is_none() && f.scrolls.any() && at(area.intersect(clip)) || f.turns_over(&notes.wheels, Vec2::ZERO) {
+            // A scroll area is painted where the wheel moves it in the frame after.
+            ASKED.set(Some(Duration::ZERO));
+            ctx.request_repaint();
+        }
+        let asked = ASKED.replace(around.asked);
+        if let Some(asked) = asked {
+            ask(asked);
+        }
+        let moves = motion::take_moving();
+        if around.moves || moves {
+            motion::keep_moving();
+        }
+        if around.animated || widgets::take_animated() {
+            widgets::keep_animated();
+        }
+        let mut painted = ctx.graphics_mut(|g| std::mem::replace(g.entry(layer), around.painted));
+        let shapes = take_shapes(&mut painted);
+        let (first, floating) = around.widgets;
+        let (last, floats) = widget_counts(ctx, layer);
+        // Frees its place on the GPU for what comes now.
+        drop(self.before);
+        let height = ctx.input(|i| i.viewport_rect().height());
+        let (wide, down) = gpu::fit(area, [clip, wide], height, f.scale);
+        let baked = match bake(ctx, shapes, notes.marks, wide, down) {
+            Ok(baked) => baked,
+            // It paints with a callback of its own, which may do something else each time.
+            Err((shapes, marks)) => {
+                put_back(ui, shapes, Notes { marks, ..notes });
+                ctx.output_mut(|o| o.ime = o.ime.or(around.ime));
+                stays_live();
+                return;
+            }
+        };
+        let mut widgets: Vec<WidgetRect> = ctx.viewport(|v| {
+            let all = v.this_pass.widgets.get_layer(layer).take(last).skip(first);
+            all.filter(|w| w.interact_rect.is_positive()).copied().collect()
+        });
+        if wide != clip {
+            // What is out of view must not be under the pointer.
+            for w in widgets.iter().filter(|w| w.enabled && !clip.contains_rect(w.interact_rect)) {
+                ui.interact(w.interact_rect, w.id, w.sense);
+            }
+        }
+        let is_active = |w: &WidgetRect| w.sense.interactive() || w.sense.is_focusable();
+        widgets.sort_by_key(|w| !is_active(w));
+        let inside = f.pointer.is_some_and(|pos| area.intersect(clip).contains(pos));
+        let is_hit = |w: &WidgetRect| HITS.with_borrow(|hits| hits.contains(&w.id));
+        let cursor = ctx.output(|o| o.cursor_icon);
+        let ime = ctx.output_mut(|o| {
+            let own = o.ime;
+            o.ime = own.or(around.ime);
+            own.map(|ime| IMEOutput { should_interrupt_composition: false, ..ime })
+        });
+        let live = moves || floats != floating;
+        let part = Rc::new(Kept {
+            pane,
+            parent: self.owner,
+            painted: f.pass,
+            shown: Cell::new(f.pass),
+            place,
+            clip: wide,
+            area,
+            answer,
+            key,
+            active: widgets.iter().take_while(|w| is_active(w)).count(),
+            hot: inside || widgets.iter().any(is_hit),
+            entered: Cell::new(inside),
+            widgets,
+            zones: notes.zones,
+            scrubs: notes.scrubs,
+            wheels: notes.wheels,
+            cursor: (cursor != around.cursor).then_some(cursor),
+            ime,
+            due: if live { Some(f.now) } else { asked.map(|delay| f.now + delay.as_secs_f64()) },
+            picture: baked,
+            shows: Cell::new(0),
+            folded: OnceCell::new(),
+        });
+        KEPT.with_borrow_mut(|kept| kept.insert(id, Rc::clone(&part)));
+        part.leave(ui, Vec2::ZERO, clip);
+    }
+}
+
+/// Paints a panel at `place` with `body`, or as it was before when nothing changed. Returns the
+/// number that `body` returned.
+pub fn show(ui: &mut Ui, pane: Pane, place: Rect, body: impl FnOnce(&mut Ui) -> f32) -> f32 {
+    let clip = ui.clip_rect();
+    let id = Id::unique(("pane", pane as u8));
+    let (area, answer) = match find(ui, Part { place, ..Part::new(pane, id) }) {
+        Ok(part) => {
+            ui.skip_ahead_auto_ids(1);
+            (place, part.answer)
+        }
+        Err(recording) => {
+            // In a `Ui` of its own it takes as many ids from `ui` as when it is kept.
+            let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(place));
+            let answer = body(&mut child);
+            let area = child.min_rect();
+            // Registers its own widget, which has to be there when the panel is kept as well.
+            drop(child);
+            recording.finish(ui, place, [clip; 2], answer);
+            (area, answer)
+        }
+    };
+    // The tab strip lies in a bar that takes the space. This also takes an automatic id, so it must
+    // not depend on whether the panel was kept.
+    if pane != Pane::Tabs {
+        ui.advance_cursor_after_rect(area);
+    }
+    answer
+}
+
+/// Paints a part that stays in its place.
+pub fn slot(ui: &Ui, part: Part, body: impl FnOnce()) {
+    let (clip, place) = (ui.clip_rect(), part.place);
+    if let Err(recording) = find(ui, part) {
+        body();
+        recording.finish(ui, place, [clip; 2], 0.0);
+    }
+}
+
+/// Like [`slot`], for widgets that `ui` lays out. It has no other content.
+pub fn area(ui: &mut Ui, part: Part, body: impl FnOnce(&mut Ui)) {
+    let (clip, place) = (ui.clip_rect(), part.place);
+    if let Err(recording) = find(ui, part) {
+        body(ui);
+        recording.finish(ui, place, [clip; 2], 0.0);
+    }
+}
+
+/// Paints the next row of a column that runs down. Returns the number that `body` returned.
+pub fn row(ui: &mut Ui, part: Part, body: impl FnOnce(&mut Ui) -> f32) -> f32 {
+    let (clip, id) = (ui.clip_rect(), part.id);
+    let start = ui.cursor().min;
+    let place = Rect::from_min_size(start, Vec2::new(ui.available_width(), 0.0));
+    let (height, answer) = match find(ui, Part { place, ..part }) {
+        Ok(part) => {
+            ui.skip_ahead_auto_ids(1);
+            (part.area.height(), part.answer)
+        }
+        Err(recording) => {
+            let room = Rect::from_min_size(start, Vec2::new(place.width(), f32::INFINITY));
+            let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(room));
+            let wide = clip.expand2(Vec2::new(0.0, MARGIN));
+            let is_beside = FRAME.get().pointer.is_some_and(|pos| wide.contains(pos) && !clip.contains(pos));
+            // A row must not look as if the pointer was over it where it is out of view.
+            let wide = if recording.kept.is_none() || is_beside { clip } else { wide };
+            child.set_clip_rect(wide);
+            let answer = body(&mut child);
+            let height = child.cursor().top() - start.y;
+            let area = Rect::from_min_size(start, Vec2::new(place.width(), height));
+            drop(child);
+            recording.finish(ui, area, [clip, wide], answer);
+            (height, answer)
+        }
+    };
+    ui.advance_cursor_after_rect(Rect::from_min_max(start, pos2(place.right(), start.y + height)));
+    answer
+}
+
+/// How many widgets `layer` has, and how many other layers have some: menus, tooltips and cards.
+fn widget_counts(ctx: &egui::Context, layer: LayerId) -> (usize, usize) {
+    ctx.viewport(|v| {
+        let (mut own, mut others) = (0, 0);
+        for (id, widgets) in v.this_pass.widgets.layers() {
+            if *id == layer {
+                own = widgets.len();
+            } else if !widgets.is_empty() {
+                others += 1;
+            }
+        }
+        (own, others)
+    })
+}
+
+fn add_shapes(ctx: &egui::Context, layer: LayerId, shapes: impl IntoIterator<Item = ClippedShape>) {
+    ctx.graphics_mut(|g| {
+        let list = g.entry(layer);
+        for shape in shapes {
+            let idx = list.add(Rect::NOTHING, Shape::Noop);
+            list.mutate_shape(idx, |slot| *slot = shape);
+        }
+    });
+}
+
+fn take_shapes(list: &mut PaintList) -> Vec<ClippedShape> {
+    let count = list.next_idx().0;
+    let mut shapes = Vec::with_capacity(count);
+    for idx in 0..count {
+        list.mutate_shape(ShapeIdx(idx), |shape| shapes.push(std::mem::replace(shape, nothing())));
+    }
+    shapes
+}
+
+fn nothing() -> ClippedShape {
+    ClippedShape::new(Rect::NOTHING, Shape::Noop)
+}
+
+/// Paints the shapes of a part that is not kept.
+fn put_back(ui: &Ui, shapes: Vec<ClippedShape>, notes: Notes) {
+    let mut shapes = shapes.into_iter();
+    let mut at = 0;
+    for mark in notes.marks {
+        let What::Part(part, by, _) = mark.what else {
+            continue;
+        };
+        add_shapes(ui.ctx(), ui.layer_id(), shapes.by_ref().take(mark.shapes.start - at));
+        if let Some(stand_in) = shapes.next() {
+            let by = by + stand_in.transform_after_tessellation.translation;
+            paint(ui, &part.picture, by, stand_in.clip_rect);
+        }
+        at = mark.shapes.end;
+    }
+    add_shapes(ui.ctx(), ui.layer_id(), shapes);
+}
+
+/// Tessellates what a part painted, and puts it together with the parts in it. See [`gpu::fit`] for
+/// `down`. Gives the shapes back when it cannot be kept.
+fn bake(
+    ctx: &egui::Context,
+    mut shapes: Vec<ClippedShape>,
+    marks: Vec<Mark>,
+    clip: Rect,
+    down: f32,
+) -> Result<Vec<Piece>, (Vec<ClippedShape>, Vec<Mark>)> {
+    if shapes.iter().any(|s| matches!(s.shape, Shape::Callback(_) | Shape::Clear(_))) {
+        return Err((shapes, marks));
+    }
+    // What moves goes on top of everything, unless something was painted over it.
+    let is_moving = |mark: &Mark| match &mark.what {
+        What::Moving(_) => true,
+        What::Part(part, ..) => part.picture.iter().any(|piece| matches!(piece, Piece::Moving(_))),
+    };
+    let bounds: Vec<Rect> = if marks.iter().any(is_moving) {
+        let bounds = |s: &ClippedShape| {
+            (s.transform_after_tessellation * s.shape.visual_bounding_rect()).intersect(s.clip_rect)
+        };
+        let mut bounds: Vec<Rect> = shapes.iter().map(bounds).collect();
+        for mark in &marks {
+            if let What::Part(part, by, clip) = &mark.what {
+                bounds[mark.shapes.start] = part.area.translate(*by).intersect(*clip);
+            }
+        }
+        bounds
+    } else {
+        Vec::new()
+    };
+    let is_covered = |part: &MovingPart, end: usize| {
+        let area = part.area.translate(part.by).intersect(part.clip);
+        bounds[end..].iter().any(|b| b.is_positive() && b.intersects(area))
+    };
+
+    let mut between = Vec::with_capacity(marks.len());
+    for mark in marks {
+        let place = shapes.get(mark.shapes.start).map(|s| (s.transform_after_tessellation.translation, s.clip_rect));
+        for shape in &mut shapes[mark.shapes.clone()] {
+            *shape = nothing();
+        }
+        let Some((shift, cut)) = place else {
+            continue;
+        };
+        let pieces = match mark.what {
+            What::Moving(part) => vec![Piece::Moving(part.moved(shift, cut))],
+            What::Part(part, by, _) => part
+                .picture
+                .iter()
+                .map(|piece| match piece {
+                    Piece::Shape(shape) => Piece::Shape(moved(shape, by + shift, cut)),
+                    Piece::Gpu(groups) => {
+                        Piece::Gpu(groups.iter().map(|group| group.moved(by + shift, cut)).collect())
+                    }
+                    Piece::Moving(part) => Piece::Moving(part.moved(by + shift, cut)),
+                })
+                .collect(),
+        };
+        between.push((mark.shapes, pieces));
+    }
+
+    let scale = ctx.pixels_per_point();
+    let mut runs: Vec<Vec<ClippedShape>> = Vec::with_capacity(between.len() + 1);
+    let mut rest = shapes.into_iter();
+    let mut at = 0;
+    for end in between.iter().map(|(range, _)| range.start).chain([usize::MAX]) {
+        runs.push(rest.by_ref().take(end - at).filter(|s| !matches!(s.shape, Shape::Noop)).collect());
+        at = end;
+    }
+    let mut on_gpu = Vec::new();
+    if gpu::is_used() {
+        let tessellate = |run| if Vec::is_empty(&run) { Vec::new() } else { ctx.tessellate(run, scale) };
+        let meshes: Vec<_> = runs.iter_mut().map(|run| tessellate(std::mem::take(run))).collect();
+        match gpu::upload(&meshes, clip, down, scale) {
+            Some(groups) => on_gpu = groups,
+            // A texture is not there yet.
+            None => {
+                for (run, meshes) in runs.iter_mut().zip(meshes) {
+                    run.extend(meshes.into_iter().filter_map(|p| match p.primitive {
+                        Primitive::Mesh(mesh) => Some(ClippedShape::new(p.clip_rect, Shape::mesh(mesh))),
+                        Primitive::Callback(_) | Primitive::Clear(_) => None,
+                    }));
+                }
+            }
+        }
+    }
+
+    let (mut picture, mut on_top) = (Vec::new(), Vec::new());
+    let mut groups: Vec<gpu::Group> = Vec::new();
+    let mut between = between.into_iter();
+    for (i, run) in runs.into_iter().enumerate() {
+        groups.extend(on_gpu.get(i).cloned().flatten());
+        picture.extend(run.into_iter().map(Piece::Shape));
+        let Some((range, pieces)) = between.next() else {
+            continue;
+        };
+        for piece in pieces {
+            match piece {
+                Piece::Gpu(part) => groups.extend(part.iter().cloned()),
+                Piece::Moving(part) if !is_covered(&part, range.end) => on_top.push(Piece::Moving(part)),
+                piece => {
+                    if !groups.is_empty() {
+                        picture.push(Piece::Gpu(std::mem::take(&mut groups).into()));
+                    }
+                    picture.push(piece);
+                }
+            }
+        }
+    }
+    if !groups.is_empty() {
+        picture.push(Piece::Gpu(groups.into()));
+    }
+    picture.extend(on_top);
+    Ok(picture)
+}
