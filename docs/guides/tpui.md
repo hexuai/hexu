@@ -111,7 +111,10 @@ On Linux and macOS, you can also install the TPUI skills with
 
 **Inbox** lists agents waiting for input, failures, rate limits and unread results. Its count
 excludes finished work. When only unread results remain, **Finished** shows their count.
-**Working** lists running agents. Expand **Tools** for tasks, schedules, resources and statistics.
+**Working** lists running agents. If a running agent produces no activity for 3 minutes, the
+conversation footer, sidebar row, and tab preview flag it as quiet (`quiet <duration>`) with a
+**Stop** confirmation control. Tool calls left open on an idle agent appear as **Unfinished**
+instead of running. Expand **Tools** for tasks, schedules, resources and statistics.
 Turn off pages you do not use in **Settings → Plugins**. Schedules still run while their page is off.
 
 ### Workspace board

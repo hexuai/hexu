@@ -650,40 +650,21 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             sw.model = model_id;
             sw.thinking_option_id = None;
         } else {
-            if let Some(entry) = state.agents.get_mut(&agent_id) {
-                entry.snapshot.model = model_id.clone();
-            }
-            state.send_cmd(UiCommand::SetModel {
-                agent_id: agent_id.clone(),
-                model_id,
-            });
+            state.request_set_model(&agent_id, model_id);
         }
     }
     if let Some(mode_id) = new_mode {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
             sw.mode_id = Some(mode_id);
         } else {
-            if let Some(entry) = state.agents.get_mut(&agent_id) {
-                entry.snapshot.current_mode_id = Some(mode_id.clone());
-            }
-            state.send_cmd(UiCommand::SetMode {
-                agent_id: agent_id.clone(),
-                mode_id,
-            });
+            state.request_set_mode(&agent_id, mode_id);
         }
     }
     if let Some(thinking_option_id) = new_thinking {
         if let Some(sw) = state.staged_switches.get_mut(&agent_id) {
             sw.thinking_option_id = thinking_option_id;
         } else {
-            if let Some(entry) = state.agents.get_mut(&agent_id) {
-                entry.snapshot.thinking_option_id = thinking_option_id.clone();
-                entry.snapshot.effective_thinking_option_id = thinking_option_id.clone();
-            }
-            state.send_cmd(UiCommand::SetThinking {
-                agent_id: agent_id.clone(),
-                thinking_option_id,
-            });
+            state.request_set_thinking(&agent_id, thinking_option_id);
         }
     }
     if let Some(account_id) = new_sub_account {

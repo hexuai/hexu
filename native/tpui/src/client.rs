@@ -49,7 +49,7 @@ use base64::Engine as _;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -207,14 +207,17 @@ pub enum UiCommand {
     ArenaCreate { request_id: String, params: CreateAgentParams },
     ArenaRead { request_id: String, agent_id: String, limit: u32 },
     SetModel {
+        request_id: String,
         agent_id: String,
         model_id: Option<String>,
     },
     SetMode {
+        request_id: String,
         agent_id: String,
         mode_id: String,
     },
     SetThinking {
+        request_id: String,
         agent_id: String,
         thinking_option_id: Option<String>,
     },
@@ -570,6 +573,8 @@ struct Requests {
     messages: Vec<UnansweredMessage>,
     /// Promptless provider switches (`request_id` -> local id); failed on disconnect, never resent.
     immediate_switches: HashMap<String, String>,
+    /// In-flight agent control requests (`set_agent_model`/`mode`/`thinking`), failed on disconnect.
+    control_requests: HashSet<String>,
 }
 
 struct UnansweredMessage {
@@ -1246,6 +1251,12 @@ pub enum DaemonEvent {
         queued: bool,
         committed: bool,
         error: Option<String>,
+    },
+    /// The daemon answered a model, mode, or thinking change request (or the connection dropped).
+    AgentControlAnswered {
+        request_id: String,
+        error: Option<String>,
+        notice: Option<String>,
     },
     SchedulesListed(Vec<ScheduleSummary>),
     SchedulesFailed(String),
@@ -2166,26 +2177,29 @@ async fn run_client_loop(
                                         agent_ids,
                                     });
                                 }
-                                UiCommand::SetModel { agent_id, model_id } => {
+                                UiCommand::SetModel { request_id, agent_id, model_id } => {
+                                    requests.control_requests.insert(request_id.clone());
                                     pending_ops.push(TpC2sOp::SetAgentOpt {
                                         kind: 0,
-                                        request_id: next_req_id("model"),
+                                        request_id,
                                         agent_id,
                                         value: model_id,
                                     });
                                 }
-                                UiCommand::SetMode { agent_id, mode_id } => {
+                                UiCommand::SetMode { request_id, agent_id, mode_id } => {
+                                    requests.control_requests.insert(request_id.clone());
                                     pending_ops.push(TpC2sOp::SetAgentOpt {
                                         kind: 1,
-                                        request_id: next_req_id("mode"),
+                                        request_id,
                                         agent_id,
                                         value: Some(mode_id),
                                     });
                                 }
-                                UiCommand::SetThinking { agent_id, thinking_option_id } => {
+                                UiCommand::SetThinking { request_id, agent_id, thinking_option_id } => {
+                                    requests.control_requests.insert(request_id.clone());
                                     pending_ops.push(TpC2sOp::SetAgentOpt {
                                         kind: 2,
-                                        request_id: next_req_id("think"),
+                                        request_id,
                                         agent_id,
                                         value: thinking_option_id,
                                     });
@@ -2644,6 +2658,13 @@ async fn run_client_loop(
                         error: Some(CONNECTION_DROPPED.into()),
                     });
                 }
+                for request_id in requests.control_requests.drain() {
+                    emit(&event_tx, &egui_ctx, DaemonEvent::AgentControlAnswered {
+                        request_id,
+                        error: Some(CONNECTION_DROPPED.into()),
+                        notice: None,
+                    });
+                }
                 for (_, request) in requests.schedules.drain() {
                     if let Some(answer) = request.failed(CONNECTION_DROPPED) {
                         emit(&event_tx, &egui_ctx, answer);
@@ -2802,14 +2823,18 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         UiCommand::LanPairingSubmitPin { pairing_id, .. } => {
             DaemonEvent::LanPairingSubmitFailed { pairing_id, error: error() }
         }
+        UiCommand::SetModel { request_id, .. }
+        | UiCommand::SetMode { request_id, .. }
+        | UiCommand::SetThinking { request_id, .. } => DaemonEvent::AgentControlAnswered {
+            request_id,
+            error: Some(error()),
+            notice: None,
+        },
         // Nothing waits for these, but the user asked for them.
         UiCommand::CancelAgent { .. }
         | UiCommand::DeleteAgent { .. }
         | UiCommand::UpdateAgentMetadata { .. }
         | UiCommand::SetWorkspacePin { .. }
-        | UiCommand::SetModel { .. }
-        | UiCommand::SetMode { .. }
-        | UiCommand::SetThinking { .. }
         | UiCommand::RespondPermission { .. }
         | UiCommand::PluginEnable { .. }
         | UiCommand::PluginDisable { .. }
@@ -2932,19 +2957,20 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::PickFiles
         | UiCommand::DismissAlert { .. }
         | UiCommand::Presence(_) => None,
-        UiCommand::SetModel { agent_id, model_id } => Some(build_set_model(
-            &next_req_id("model"),
+        UiCommand::SetModel { request_id, agent_id, model_id } => Some(build_set_model(
+            &request_id,
             &agent_id,
             model_id.as_deref(),
         )),
-        UiCommand::SetMode { agent_id, mode_id } => {
-            Some(build_set_mode(&next_req_id("mode"), &agent_id, &mode_id))
+        UiCommand::SetMode { request_id, agent_id, mode_id } => {
+            Some(build_set_mode(&request_id, &agent_id, &mode_id))
         }
         UiCommand::SetThinking {
+            request_id,
             agent_id,
             thinking_option_id,
         } => Some(build_set_thinking(
-            &next_req_id("think"),
+            &request_id,
             &agent_id,
             thinking_option_id.as_deref(),
         )),
@@ -5091,6 +5117,35 @@ fn handle_inbound_session_value(
                 emit(tx, ctx, DaemonEvent::ScheduleDeleted(schedule_id));
             }
         }
+        "set_agent_model_response"
+        | "set_agent_mode_response"
+        | "set_agent_thinking_response" => {
+            let request_id = payload.get("requestId").and_then(Value::as_str);
+            if let Some(request_id) = request_id
+                && requests.control_requests.remove(request_id)
+            {
+                let refused = payload.get("accepted").and_then(Value::as_bool) == Some(false);
+                let reason = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Request rejected");
+                let error = refused.then(|| reason.to_owned());
+                let notice = payload
+                    .get("notice")
+                    .and_then(|n| n.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::AgentControlAnswered {
+                        request_id: request_id.to_owned(),
+                        error,
+                        notice,
+                    },
+                );
+            }
+        }
         "send_agent_message_response" => {
             let request_id = payload.get("requestId").and_then(Value::as_str);
             if let Some((client_message_id, _)) = requests.answered(request_id) {
@@ -5149,6 +5204,18 @@ fn handle_inbound_session_value(
                 emit(tx, ctx, DaemonEvent::DetachAnswered { agent_id, result: Err(reason) });
             } else if requests.archives.contains_key(req_id.unwrap_or_default()) {
                 requests.answer_archive(req_id, Err(reason), tx, ctx);
+            } else if let Some(request_id) =
+                req_id.filter(|id| requests.control_requests.remove(*id))
+            {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::AgentControlAnswered {
+                        request_id: request_id.to_owned(),
+                        error: Some(reason),
+                        notice: None,
+                    },
+                );
             } else if let Some((client_message_id, is_switch)) = requests.answered(req_id) {
                 if is_switch {
                     emit(
@@ -7171,5 +7238,73 @@ mod tests {
         assert!(replies_bad.is_none());
         let ev = rx.try_recv().expect("should emit disconnect on key mismatch");
         assert!(matches!(ev, DaemonEvent::Disconnected { .. }));
+    }
+
+    #[test]
+    fn agent_control_responses_and_offline_refusal_emit_answered_events() {
+        let mut requests = Requests::default();
+        requests.control_requests.insert("model-ctrl-1".into());
+        requests.control_requests.insert("mode-ctrl-2".into());
+
+        let (tx, rx) = unbounded();
+        let ctx = egui::Context::default();
+
+        handle_inbound_session_value(
+            "set_agent_model_response",
+            &json!({
+                "requestId": "model-ctrl-1",
+                "accepted": false,
+                "error": "ACP setSessionConfigOption timed out"
+            }),
+            &tx,
+            &ctx,
+            &mut requests,
+        );
+        let ev = rx.try_recv().expect("should emit AgentControlAnswered");
+        assert!(matches!(
+            ev,
+            DaemonEvent::AgentControlAnswered {
+                ref request_id,
+                error: Some(ref err),
+                notice: None,
+            } if request_id == "model-ctrl-1" && err.contains("timed out")
+        ));
+
+        handle_inbound_session_value(
+            "rpc_error",
+            &json!({
+                "requestId": "mode-ctrl-2",
+                "error": "Agent not found"
+            }),
+            &tx,
+            &ctx,
+            &mut requests,
+        );
+        let ev2 = rx.try_recv().expect("should emit AgentControlAnswered on rpc_error");
+        assert!(matches!(
+            ev2,
+            DaemonEvent::AgentControlAnswered {
+                ref request_id,
+                error: Some(ref err),
+                notice: None,
+            } if request_id == "mode-ctrl-2" && err == "Agent not found"
+        ));
+
+        let offline = command_error(
+            UiCommand::SetModel {
+                request_id: "model-ctrl-3".into(),
+                agent_id: "a1".into(),
+                model_id: Some("m2".into()),
+            },
+            NOT_CONNECTED,
+        );
+        assert!(matches!(
+            offline,
+            Some(DaemonEvent::AgentControlAnswered {
+                ref request_id,
+                error: Some(_),
+                notice: None,
+            }) if request_id == "model-ctrl-3"
+        ));
     }
 }

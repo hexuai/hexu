@@ -244,6 +244,45 @@ pub enum ExplorerTab {
     Sortie,
 }
 
+/// How long a running agent can stay silent before the UI flags it as quiet/stalled.
+pub const QUIET_WORKING_THRESHOLD_SECS: i64 = 180;
+/// Client-side timeout for agent control mutations (`set_agent_model`/`mode`/`thinking`).
+pub const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PendingControlChange {
+    Model {
+        previous: Option<String>,
+        requested: Option<String>,
+    },
+    Mode {
+        previous: Option<String>,
+        requested: String,
+    },
+    Thinking {
+        previous: Option<String>,
+        previous_effective: Option<String>,
+        requested: Option<String>,
+    },
+}
+
+impl PendingControlChange {
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Model { .. } => "model",
+            Self::Mode { .. } => "mode",
+            Self::Thinking { .. } => "thinking level",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct PendingControlRequest {
+    agent_id: String,
+    change: PendingControlChange,
+    sent_at: Instant,
+}
+
 #[derive(Clone, Debug)]
 pub struct AgentEntry {
     pub snapshot: AgentSnapshot,
@@ -727,6 +766,8 @@ pub struct AgentTimeline {
     last_ts_raw: String,
     last_ts_secs: Option<i64>,
     last_clock: String,
+    /// Latest observed timeline activity timestamp (Unix seconds), for stalled/quiet detection.
+    pub last_activity_secs: Option<i64>,
 }
 
 impl AgentTimeline {
@@ -758,6 +799,7 @@ impl AgentTimeline {
             last_ts_raw: String::new(),
             last_ts_secs: None,
             last_clock: String::new(),
+            last_activity_secs: None,
         }
     }
 
@@ -767,7 +809,11 @@ impl AgentTimeline {
         self.call_id_index.clear();
         self.latest_todo_row = None;
         self.last_user_row = None;
+        let mut latest_secs = self.last_activity_secs;
         for (idx, row) in self.rows.iter().enumerate() {
+            if let Some(ts) = row.ts_secs {
+                latest_secs = Some(latest_secs.map_or(ts, |prev| prev.max(ts)));
+            }
             match &row.kind {
                 TimelineRowKind::User { sent, .. } => {
                     if sent.is_some() {
@@ -784,6 +830,7 @@ impl AgentTimeline {
                 _ => {}
             }
         }
+        self.last_activity_secs = latest_secs;
     }
 
     /// Newest non-empty task list in O(1).
@@ -1373,6 +1420,11 @@ impl AgentTimeline {
                 row.turn_metrics = metrics;
             }
         };
+        let (_, activity_ts) = self.resolve_timestamp(timestamp);
+        if let Some(ts) = activity_ts {
+            self.last_activity_secs =
+                Some(self.last_activity_secs.map_or(ts, |prev| prev.max(ts)));
+        }
         // The daemon echoes the message the composer already added.
         if self.confirm(&item) {
             if let Some(row) = self.rows.last_mut() {
@@ -2812,6 +2864,9 @@ pub struct AppState {
     pub client_msg_seq: u64,
     /// Unanswered sent messages `(agent, draft)` by message ID.
     unanswered: HashMap<String, UnansweredEntry>,
+    /// In-flight optimistic model/mode/thinking requests awaiting daemon acknowledgement.
+    pending_control_requests: HashMap<String, PendingControlRequest>,
+    next_control_seq: u64,
     pub find: crate::ui::find::Find,
     /// The messages that wait for the agent on screen.
     pub queue: crate::queue::MessageQueue,
@@ -3140,6 +3195,8 @@ impl AppState {
             // with the app.
             client_msg_seq: jiff::Timestamp::now().as_microsecond().unsigned_abs(),
             unanswered: HashMap::new(),
+            pending_control_requests: HashMap::new(),
+            next_control_seq: 0,
             find: crate::ui::find::Find::default(),
             queue: crate::queue::MessageQueue::default(),
             slash_commands: HashMap::new(),
@@ -6924,6 +6981,9 @@ impl AppState {
                         _ => {}
                     }
                 }
+                DaemonEvent::AgentControlAnswered { request_id, error, notice } => {
+                    self.finish_control_request(&request_id, error, notice);
+                }
                 DaemonEvent::ProviderSwitchAnswered {
                     client_message_id,
                     queued,
@@ -7313,6 +7373,200 @@ impl AppState {
         let notice = title.map_or_else(|| "Stopping the agent".to_owned(), |title| format!("Stopping “{title}”"));
         self.send_cmd(UiCommand::CancelAgent { agent_id });
         self.show_toast(notice);
+    }
+
+    /// Seconds since the last observed activity for a running agent (snapshot update or timeline
+    /// event), or `None` if the agent is not running or is waiting for user approval.
+    pub fn agent_quiet_secs(&self, agent_id: &str, now_secs: i64) -> Option<i64> {
+        let entry = self.agents.get(agent_id)?;
+        if !entry.snapshot.is_running() || entry.snapshot.has_pending_permissions() {
+            return None;
+        }
+        let tl = self.timelines.get(agent_id);
+        let last_row_secs = tl.and_then(|t| t.rows.last().and_then(|r| r.ts_secs));
+        let last_stream_secs = tl.and_then(|t| t.last_activity_secs);
+        let latest = [entry.updated_secs, last_row_secs, last_stream_secs]
+            .into_iter()
+            .flatten()
+            .max()?;
+        Some(now_secs.saturating_sub(latest).max(0))
+    }
+
+    fn next_control_request_id(&mut self, prefix: &str) -> String {
+        self.next_control_seq = self.next_control_seq.wrapping_add(1);
+        format!("{prefix}-ctrl-{}", self.next_control_seq)
+    }
+
+    fn mark_agent_controls_changed(&mut self, agent_id: &str, workspace: Option<&str>) {
+        self.changes.listed(agent_id, workspace);
+        self.changes.pane(crate::pane::Pane::Composer);
+        self.changes.pane(crate::pane::Pane::Tabs);
+    }
+
+    pub fn request_set_model(&mut self, agent_id: &str, model_id: Option<String>) {
+        let request_id = self.next_control_request_id("model");
+        let previous = self.agents.get_mut(agent_id).map(|entry| {
+            let prev = entry.snapshot.model.clone();
+            let ws = entry.snapshot.workspace_id.clone();
+            entry.snapshot.model = model_id.clone();
+            (prev, ws)
+        });
+        if let Some((previous, workspace)) = previous {
+            self.pending_control_requests.insert(
+                request_id.clone(),
+                PendingControlRequest {
+                    agent_id: agent_id.to_owned(),
+                    change: PendingControlChange::Model {
+                        previous,
+                        requested: model_id.clone(),
+                    },
+                    sent_at: Instant::now(),
+                },
+            );
+            self.mark_agent_controls_changed(agent_id, workspace.as_deref());
+        }
+        self.send_cmd(UiCommand::SetModel {
+            request_id,
+            agent_id: agent_id.to_owned(),
+            model_id,
+        });
+    }
+
+    pub fn request_set_mode(&mut self, agent_id: &str, mode_id: String) {
+        let request_id = self.next_control_request_id("mode");
+        let previous = self.agents.get_mut(agent_id).map(|entry| {
+            let prev = entry.snapshot.current_mode_id.clone();
+            let ws = entry.snapshot.workspace_id.clone();
+            entry.snapshot.current_mode_id = Some(mode_id.clone());
+            (prev, ws)
+        });
+        if let Some((previous, workspace)) = previous {
+            self.pending_control_requests.insert(
+                request_id.clone(),
+                PendingControlRequest {
+                    agent_id: agent_id.to_owned(),
+                    change: PendingControlChange::Mode {
+                        previous,
+                        requested: mode_id.clone(),
+                    },
+                    sent_at: Instant::now(),
+                },
+            );
+            self.mark_agent_controls_changed(agent_id, workspace.as_deref());
+        }
+        self.send_cmd(UiCommand::SetMode {
+            request_id,
+            agent_id: agent_id.to_owned(),
+            mode_id,
+        });
+    }
+
+    pub fn request_set_thinking(&mut self, agent_id: &str, thinking_option_id: Option<String>) {
+        let request_id = self.next_control_request_id("think");
+        let previous = self.agents.get_mut(agent_id).map(|entry| {
+            let prev = entry.snapshot.thinking_option_id.clone();
+            let prev_eff = entry.snapshot.effective_thinking_option_id.clone();
+            let ws = entry.snapshot.workspace_id.clone();
+            entry.snapshot.thinking_option_id = thinking_option_id.clone();
+            entry.snapshot.effective_thinking_option_id = thinking_option_id.clone();
+            (prev, prev_eff, ws)
+        });
+        if let Some((previous, previous_effective, workspace)) = previous {
+            self.pending_control_requests.insert(
+                request_id.clone(),
+                PendingControlRequest {
+                    agent_id: agent_id.to_owned(),
+                    change: PendingControlChange::Thinking {
+                        previous,
+                        previous_effective,
+                        requested: thinking_option_id.clone(),
+                    },
+                    sent_at: Instant::now(),
+                },
+            );
+            self.mark_agent_controls_changed(agent_id, workspace.as_deref());
+        }
+        self.send_cmd(UiCommand::SetThinking {
+            request_id,
+            agent_id: agent_id.to_owned(),
+            thinking_option_id,
+        });
+    }
+
+    /// Expires control requests that received no daemon reply within [`CONTROL_REQUEST_TIMEOUT`],
+    /// reverting optimistic UI state and returning the wait until the next pending deadline.
+    pub fn expire_timed_out_control_requests(&mut self, now: Instant) -> Option<Duration> {
+        if self.pending_control_requests.is_empty() {
+            return None;
+        }
+        let mut expired = Vec::new();
+        let mut next_wait: Option<Duration> = None;
+        for (request_id, pending) in &self.pending_control_requests {
+            let elapsed = now.saturating_duration_since(pending.sent_at);
+            if elapsed >= CONTROL_REQUEST_TIMEOUT {
+                expired.push(request_id.clone());
+            } else {
+                let remaining = CONTROL_REQUEST_TIMEOUT - elapsed;
+                next_wait = Some(next_wait.map_or(remaining, |cur| cur.min(remaining)));
+            }
+        }
+        for request_id in expired {
+            self.finish_control_request(
+                &request_id,
+                Some("daemon did not respond in time".to_owned()),
+                None,
+            );
+        }
+        next_wait
+    }
+
+    fn finish_control_request(
+        &mut self,
+        request_id: &str,
+        error: Option<String>,
+        notice: Option<String>,
+    ) {
+        let Some(pending) = self.pending_control_requests.remove(request_id) else {
+            return;
+        };
+        if let Some(error) = error {
+            let label = pending.change.label();
+            let workspace = self.agents.get_mut(&pending.agent_id).map(|entry| {
+                // Only revert if the optimistic value is still what was requested, so a newer
+                // user choice or newer daemon snapshot is never overwritten by a late failure.
+                match pending.change {
+                    PendingControlChange::Model { previous, requested } => {
+                        if entry.snapshot.model == requested {
+                            entry.snapshot.model = previous;
+                        }
+                    }
+                    PendingControlChange::Mode { previous, requested } => {
+                        if entry.snapshot.current_mode_id.as_deref() == Some(requested.as_str()) {
+                            entry.snapshot.current_mode_id = previous;
+                        }
+                    }
+                    PendingControlChange::Thinking {
+                        previous,
+                        previous_effective,
+                        requested,
+                    } => {
+                        if entry.snapshot.thinking_option_id == requested {
+                            entry.snapshot.thinking_option_id = previous;
+                            entry.snapshot.effective_thinking_option_id = previous_effective;
+                        }
+                    }
+                }
+                entry.snapshot.workspace_id.clone()
+            });
+            if let Some(workspace) = workspace {
+                self.mark_agent_controls_changed(&pending.agent_id, workspace.as_deref());
+            }
+            self.show_toast(format!("Failed to change {label}: {error}"));
+        } else if let Some(notice) = notice
+            && !notice.trim().is_empty()
+        {
+            self.show_toast(notice);
+        }
     }
 
     pub fn refresh_agent_budgets(&mut self) {
@@ -16542,5 +16796,110 @@ mod tests {
         };
         tl.push_live(after_tool);
         assert_eq!(tl.rows.len(), 5);
+    }
+
+    #[test]
+    fn agent_quiet_secs_reports_silence_only_for_running_agents() {
+        let mut state = AppState::new(
+            "http://127.0.0.1:6767".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::TextRendering::default(),
+            None,
+            AppConfig::default(),
+        );
+        let mut snap = AgentSnapshot {
+            id: "a1".into(),
+            provider: "antigravity".into(),
+            status: "running".into(),
+            updated_at: Some("2026-12-29T10:00:00Z".into()),
+            ..Default::default()
+        };
+        let t0 = parse_iso_secs("2026-12-29T10:00:00Z").unwrap();
+        state.agents.insert("a1".into(), AgentEntry::from_snapshot(snap.clone(), None));
+
+        // 5 minutes silent with no newer timeline events -> 300s.
+        assert_eq!(state.agent_quiet_secs("a1", t0 + 300), Some(300));
+
+        // Newer timeline chunk resets silence to 60s.
+        let mut tl = AgentTimeline::new("a1");
+        tl.push_item(
+            TimelineItem::AssistantMessage { text: "working".into(), message_id: None },
+            "2026-12-29T10:04:00Z",
+            Some(1),
+        );
+        state.timelines.insert("a1".into(), tl);
+        assert_eq!(state.agent_quiet_secs("a1", t0 + 300), Some(60));
+
+        // Idle agent -> None.
+        snap.status = "idle".into();
+        state.agents.insert("a1".into(), AgentEntry::from_snapshot(snap, None));
+        assert_eq!(state.agent_quiet_secs("a1", t0 + 300), None);
+    }
+
+    #[test]
+    fn control_requests_revert_optimistic_state_on_error_and_timeout_without_clobbering_newer_pick() {
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "http://127.0.0.1:6767".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::TextRendering::default(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let snap = AgentSnapshot {
+            id: "a1".into(),
+            provider: "antigravity".into(),
+            status: "idle".into(),
+            model: Some("model-a".into()),
+            current_mode_id: Some("default".into()),
+            thinking_option_id: Some("medium".into()),
+            effective_thinking_option_id: Some("medium".into()),
+            ..Default::default()
+        };
+        state.agents.insert("a1".into(), AgentEntry::from_snapshot(snap, None));
+
+        // 1. Rejection reverts optimistic model change and shows error toast.
+        state.request_set_model("a1", Some("model-b".into()));
+        assert_eq!(state.agents["a1"].snapshot.model.as_deref(), Some("model-b"));
+        let req_id = match cmd_rx.try_recv().unwrap() {
+            UiCommand::SetModel { request_id, .. } => request_id,
+            other => panic!("expected SetModel, got {other:?}"),
+        };
+        state.finish_control_request(&req_id, Some("session/load timed out".into()), None);
+        assert_eq!(state.agents["a1"].snapshot.model.as_deref(), Some("model-a"));
+        assert!(
+            state.toast.as_ref().is_some_and(|(msg, _)| msg.contains("Failed to change model")),
+            "expected failure toast, got {:?}",
+            state.toast
+        );
+
+        // 2. Client-side timeout reverts optimistic mode change.
+        state.request_set_mode("a1", "plan".into());
+        assert_eq!(state.agents["a1"].snapshot.current_mode_id.as_deref(), Some("plan"));
+        let _ = cmd_rx.try_recv().unwrap();
+        assert!(state.expire_timed_out_control_requests(Instant::now() + CONTROL_REQUEST_TIMEOUT).is_none());
+        assert_eq!(state.agents["a1"].snapshot.current_mode_id.as_deref(), Some("default"));
+        assert!(
+            state
+                .toast
+                .as_ref()
+                .is_some_and(|(msg, _)| msg.contains("daemon did not respond in time")),
+            "expected timeout toast, got {:?}",
+            state.toast
+        );
+
+        // 3. A late failure for an older selection must NOT overwrite a newer user selection.
+        state.request_set_model("a1", Some("model-b".into()));
+        let first_req = match cmd_rx.try_recv().unwrap() {
+            UiCommand::SetModel { request_id, .. } => request_id,
+            other => panic!("expected SetModel, got {other:?}"),
+        };
+        state.request_set_model("a1", Some("model-c".into()));
+        let _second_req = cmd_rx.try_recv().unwrap();
+        state.finish_control_request(&first_req, Some("stale timeout".into()), None);
+        assert_eq!(state.agents["a1"].snapshot.model.as_deref(), Some("model-c"));
     }
 }

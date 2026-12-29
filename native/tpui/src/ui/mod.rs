@@ -137,6 +137,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         let left = u64::try_from(until - state.frame_now_secs).unwrap_or_default();
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(left));
     }
+    if let Some(wait) = state.expire_timed_out_control_requests(std::time::Instant::now()) {
+        ui.ctx().request_repaint_after(wait);
+    }
     state.tick_animations(input_snap.now_time);
     motion::tick(input_snap.now_time, state.config.animates_interface() && !win2k);
 
