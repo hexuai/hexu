@@ -945,6 +945,18 @@ impl Tone {
     }
 }
 
+/// The box of a checkbox, 14 px wide.
+pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
+    let rect = Rect::from_center_size(center, Vec2::splat(14.0));
+    let (fill, edge) =
+        if checked { (p.accent, p.accent) } else { (Color32::TRANSPARENT, p.foreground_extra_muted) };
+    let stroke = Stroke::new(1.5, edge);
+    ui.painter().rect(rect, CornerRadius::same(3), fill, stroke, StrokeKind::Inside);
+    if checked {
+        paint_icon(ui, Icon::Check, center, 11.0, p.accent_foreground);
+    }
+}
+
 /// A small tinted label.
 pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     let color = tone.color(p);

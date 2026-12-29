@@ -7,7 +7,7 @@ use crate::state::tool_label;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, cached_no_wrap_galley, key_hints, paint_cached_text,
-    paint_hover, paint_icon, paint_meter, row_galley_top, selected_fill, text_field,
+    paint_checkbox, paint_hover, paint_icon, paint_meter, row_galley_top, selected_fill, text_field,
     wrapped_galley,
 };
 use egui::{
@@ -472,20 +472,14 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
 
 /// A radio button, or a checkbox when more than one option can be picked.
 fn paint_mark(ui: &Ui, p: &Palette, center: Pos2, picked: bool, multi: bool) {
-    let on = if multi { p.accent } else { p.accent_bright };
-    let stroke = Stroke::new(1.5, if picked { on } else { p.foreground_extra_muted });
     if multi {
-        let rect = Rect::from_center_size(center, Vec2::splat(14.0));
-        let fill = if picked { on } else { Color32::TRANSPARENT };
-        ui.painter().rect(rect, CornerRadius::same(3), fill, stroke, StrokeKind::Inside);
-        if picked {
-            paint_icon(ui, Icon::Check, center, 11.0, p.accent_foreground);
-        }
-    } else {
-        ui.painter().circle_stroke(center, 6.25, stroke);
-        if picked {
-            ui.painter().circle_filled(center, 3.5, on);
-        }
+        paint_checkbox(ui, p, center, picked);
+        return;
+    }
+    let edge = if picked { p.accent_bright } else { p.foreground_extra_muted };
+    ui.painter().circle_stroke(center, 6.25, Stroke::new(1.5, edge));
+    if picked {
+        ui.painter().circle_filled(center, 3.5, p.accent_bright);
     }
 }
 

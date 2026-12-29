@@ -1898,25 +1898,24 @@ fn render_opaque_node(
         } => {
             let mut text = value.clone();
             let width = ui.available_width();
-            let id = ("aot_input", input_id);
-            let field = ui.add_enabled_ui(*editable, |ui| {
+            let field = in_field_scope(ui, input_id, *editable, |ui| {
                 if *auto_focus {
-                    focus_when_new(ui, ui.make_persistent_id(id));
+                    focus_when_new(ui, ui.make_persistent_id(FIELD_ID));
                 }
                 if *multiline {
-                    growing_field(ui, p, id, &mut text, placeholder, width)
+                    growing_field(ui, p, FIELD_ID, &mut text, placeholder, width)
                 } else if style.as_ref().is_some_and(PluginStyle::has_box) {
                     let style = FieldStyle {
                         mono: style.as_ref().is_some_and(|s| s.mono),
                         inset: field_inset(style.as_ref()),
                         ..Default::default()
                     };
-                    text_field(ui, p, id, &mut text, placeholder, width, style)
+                    text_field(ui, p, FIELD_ID, &mut text, placeholder, width, style)
                 } else {
                     let font = ui_font(Weight::Regular, 13.0);
                     let size = Vec2::new(width, line_height(ui, &font));
                     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                    let id = ui.make_persistent_id(id);
+                    let id = ui.make_persistent_id(FIELD_ID);
                     put_line_edit(ui, p, rect, id, &mut text, placeholder, font, false)
                 }
             });
@@ -2278,13 +2277,29 @@ fn show_search_input(ui: &mut Ui, p: &Palette, input: &PluginUiNode) -> Option<P
     };
     let mut text = value.clone();
     let width = ui.available_width();
-    let resp = ui
-        .add_enabled_ui(*editable, |ui| {
-            let id = ("aot_input", input_id);
-            search_field(ui, p, id, &mut text, placeholder, width)
-        })
-        .inner;
-    input_event(&resp, input_id, text)
+    let resp = in_field_scope(ui, input_id, *editable, |ui| {
+        search_field(ui, p, FIELD_ID, &mut text, placeholder, width)
+    });
+    input_event(&resp.inner, input_id, text)
+}
+
+const FIELD_ID: &str = "aot_input";
+
+/// Shows a field under an ID that does not depend on what is around it, so that it keeps the focus
+/// when that changes, such as a list that the typed text leaves empty.
+fn in_field_scope<R>(
+    ui: &mut Ui,
+    input_id: &str,
+    editable: bool,
+    show: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let scope = ui.layer_id().id.with((FIELD_ID, input_id));
+    ui.scope_builder(UiBuilder::new().scope_id(scope), |ui| {
+        if !editable {
+            ui.disable();
+        }
+        show(ui)
+    })
 }
 
 /// Maps explicit badge style colors to the closest semantic `Tone`.
@@ -2542,12 +2557,10 @@ fn in_box(
                     .or((least_width > 0.0).then(|| (least_width - edges.x).clamp(1.0, inner_max_w)))
                     .unwrap_or(inner_max_w);
                 let origin = ui.cursor().min;
-                let clip_h = if height > 0.0 {
-                    height.ceil()
-                } else {
-                    ui.available_height().max(1.0)
-                };
-                let inner_clip = Rect::from_min_size(origin, Vec2::new(clip_w, clip_h));
+                // Without a height of its own the box grows with its content and cuts nothing below.
+                let bottom = s.height.map_or(f32::INFINITY, |_| origin.y + height.ceil());
+                let inner_clip =
+                    Rect::from_min_max(origin, Pos2::new(origin.x + clip_w, bottom));
                 ui.set_clip_rect(ui.clip_rect().intersect(inner_clip));
             }
             content(ui);
@@ -4176,6 +4189,76 @@ mod tests {
         output.drop_without_applying_deltas();
         assert_eq!(heights.len(), 2);
         assert_eq!(heights[0], heights[1]);
+    }
+
+    #[test]
+    fn a_field_keeps_the_focus_when_what_is_around_it_changes() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = serde_json::json!({ "borderWidth": 1.0, "borderColor": "#ff0000" });
+        let field = serde_json::json!({
+            "kind": "input", "inputId": "i_0", "value": "", "style": style,
+        });
+        let line = serde_json::json!({ "kind": "text", "text": "line" });
+        let part = serde_json::json!({ "kind": "vstack", "children": [field.clone(), line.clone()] });
+        let trees = [
+            serde_json::json!({ "kind": "vstack", "children": [part, line.clone()] }),
+            serde_json::json!({ "kind": "vstack", "children": [line, field] }),
+        ]
+        .map(node);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        let frame = |tree: &PluginUiNode, events: Vec<egui::Event>| {
+            let mut event = None;
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                event = render_plugin_ui_tree(ui, &p, tree);
+            })
+            .drop_without_applying_deltas();
+            event
+        };
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&trees[0], vec![tab]);
+        frame(&trees[0], Vec::new());
+        for tree in [&trees[0], &trees[1], &trees[1]] {
+            let typed = frame(tree, vec![egui::Event::Text("a".into())]);
+            assert!(matches!(typed, Some(PluginUiEvent::InputChanged { value, .. }) if value == "a"));
+        }
+    }
+
+    #[test]
+    fn a_box_that_hides_overflow_shows_its_text_at_the_end_of_a_page() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let tree = |height: serde_json::Value| {
+            node(serde_json::json!({
+                "kind": "vstack",
+                "style": { "overflowHidden": true, "height": height },
+                "children": [{ "kind": "text", "text": "Nothing stale" }],
+            }))
+        };
+        let is_whole = |height: serde_json::Value| {
+            let tree = tree(height);
+            let ctx = egui::Context::default();
+            ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let area = Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(300.0, 4.0));
+                let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
+                render_plugin_ui_tree(&mut ui, &p, &tree);
+            });
+            let whole = std::mem::take(&mut output.shapes).into_iter().find_map(|shape| {
+                let rect = shape.shape.visual_bounding_rect();
+                matches!(shape.shape, egui::Shape::Text(_))
+                    .then(|| shape.clip_rect.contains_rect(rect))
+            });
+            output.drop_without_applying_deltas();
+            whole.expect("text")
+        };
+        assert!(is_whole(serde_json::Value::Null));
+        assert!(!is_whole(serde_json::json!(6.0)));
     }
 
     /// A host with one plugin that has `running` runs out, and how to end one of them.

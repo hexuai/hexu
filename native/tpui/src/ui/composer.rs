@@ -19,7 +19,7 @@ use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -1115,23 +1115,10 @@ fn show_broadcast_picker(
                         let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
                         let (r, r_resp) = ui.allocate_exact_size(size, Sense::click());
                         let r_hot = r_resp.has_focus() || pointer_in(ui, r);
-                        if r_hot {
-                            ui.painter().rect_filled(r, CornerRadius::same(5), hover_fill(p));
-                        }
+                        paint_hover(ui, p, r_resp.id, r, CornerRadius::same(5), r_hot);
                         let rcy = r.center().y;
                         // The box and the name line up with the icons and labels of the rows above.
-                        let box_rect = Rect::from_center_size(Pos2::new(r.left() + 15.0, rcy), Vec2::splat(14.0));
-                        if checked {
-                            ui.painter().rect_filled(box_rect, CornerRadius::same(3), p.accent);
-                            paint_icon(ui, Icon::Check, box_rect.center(), 10.0, p.accent_foreground);
-                        } else {
-                            ui.painter().rect_stroke(
-                                box_rect,
-                                CornerRadius::same(3),
-                                Stroke::new(1.0, p.border_accent),
-                                StrokeKind::Inside,
-                            );
-                        }
+                        paint_checkbox(ui, p, Pos2::new(r.left() + 15.0, rcy), checked);
                         let tx = r.left() + 30.0;
                         let mut right = r.right() - 8.0;
                         let status = entry.snapshot.agent_status();
@@ -1154,6 +1141,10 @@ fn show_broadcast_picker(
                             ui_font(Weight::Regular, 13.0),
                             p.foreground,
                         );
+                        r_resp.widget_info(|| {
+                            let title = entry.snapshot.display_title();
+                            egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, title)
+                        });
                         if r_resp.clicked() {
                             *action = Some(BroadcastAction::Toggle(id.clone()));
                         }
