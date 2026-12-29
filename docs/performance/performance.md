@@ -401,7 +401,7 @@ Rejected:
 
 Checks:
 
-- 1,754 tests passed, and those of `epaint` for fonts. Faults planted behind the new ones made them fail.
+- 1,811 tests passed, and those of `epaint` for fonts. Faults planted behind the new ones made them fail.
 - `--bench-digest`: none of 1,345 frames differs.
 - Hinted outlines are equal to those of a hinter made anew, for every seventh glyph of all shipped fonts in seven
   pairs of size and weight.
