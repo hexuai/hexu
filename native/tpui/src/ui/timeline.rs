@@ -22,7 +22,7 @@ use crate::ui::better_paseo::{
 use crate::ui::composer::SIDE_MARGIN;
 use crate::ui::execution_timeline;
 use crate::ui::find;
-use crate::ui::question::{short_title, show_question, title};
+use crate::ui::question::{short_title, show_question};
 use crate::ui::settings;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{

@@ -245,7 +245,7 @@ fn paint_archiving(ui: &Ui, p: &Palette, at: Pos2) -> f32 {
         ui.painter(),
         at,
         Align2::RIGHT_CENTER,
-        "Archiving…",
+        "Archiving",
         ui_font(Weight::Regular, 12.0),
         p.foreground_muted,
     );

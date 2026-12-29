@@ -624,7 +624,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                     |(_, fetched_at)| format!("Last refreshed {}", clock_time(fetched_at)),
                 );
             let label = if refreshing {
-                "Refreshing…"
+                "Refreshing"
             } else {
                 "Refresh usage"
             };
@@ -819,6 +819,7 @@ fn account_card(
                 }
             }
             if account.status == "signed_out" {
+                ui.add_space(6.0);
                 ui.add(egui::Label::new(muted(p,
                     "Sign in again on the Subscriptions page of the Paseo app, under More actions.",
                 )).wrap());

@@ -40,11 +40,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         let updates = library.inventory.update_count();
         let unavailable = library.inventory.unavailable_count;
         let subtitle = if library.applying {
-            "Applying skill changes…"
+            "Applying skill changes"
         } else if busy && library.checking {
-            "Checking sources for updates…"
+            "Checking sources for updates"
         } else if busy {
-            "Scanning skill folders…"
+            "Scanning skill folders"
         } else {
             "Installed on this device"
         };
@@ -364,7 +364,7 @@ fn show_hygiene(
         && inventory.duplicates.is_empty()
     {
         let title = if busy {
-            "Scanning skill folders…"
+            "Scanning skill folders"
         } else {
             "No hygiene issues found"
         };
@@ -466,7 +466,7 @@ fn show_copy(
     };
     let detail = match same {
         Some(copy) => format!("{version} · identical to {}", home_relative(&copy.target)),
-        None if !inventory.consolidations_ready => format!("{version} · checking for identical copies…"),
+        None if !inventory.consolidations_ready => format!("{version} · checking for identical copies"),
         None => version,
     };
     setting_row(ui, p, &home_relative(&skill.directory), &detail, |ui| {

@@ -827,7 +827,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             count_text(&snapshot.processes, remote_host)
         } else if remote {
             format!(
-                "Reading live resources from {}…",
+                "Reading live resources from {}",
                 remote_host.unwrap_or("remote host")
             )
         } else {
@@ -2115,7 +2115,7 @@ fn summary_stat(ui: &mut Ui, p: &Palette, name: &str, value: impl Into<String>) 
 fn show_summary_history(ui: &mut Ui, p: &Palette, tile: &Tile) {
     let Some(graph) = &tile.graph else {
         if tile.value != "—" {
-            ui.label(egui::RichText::new("Collecting history…").color(p.foreground_muted));
+            ui.label(egui::RichText::new("Collecting history").color(p.foreground_muted));
         }
         return;
     };

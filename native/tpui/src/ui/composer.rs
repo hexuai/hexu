@@ -2948,7 +2948,7 @@ pub fn dictation_disc(
     let (label, shortcut) = if recording {
         ("Finish dictation", Some("Ctrl+D"))
     } else if transcribing {
-        ("Transcribing speech…", None)
+        ("Transcribing speech", None)
     } else {
         ("Dictate", Some("Ctrl+D"))
     };
@@ -3042,9 +3042,9 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             let (display, color) = if !partial.is_empty() {
                 (partial.as_str(), p.foreground)
             } else if recording {
-                ("Listening… speak and press Enter or Ctrl+D to insert", p.foreground_muted)
+                ("Listening. Press Enter or Ctrl+D to insert the text.", p.foreground_muted)
             } else {
-                ("Transcribing…", p.foreground_muted)
+                ("Transcribing", p.foreground_muted)
             };
             paint_truncated_text(
                 ui.painter(),

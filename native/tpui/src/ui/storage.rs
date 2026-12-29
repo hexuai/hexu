@@ -1027,7 +1027,7 @@ impl StoragePage {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                         paint_spinner(ui.painter(), r.center(), 5.0, p.accent_bright, state.anim_time());
                         ui.ctx().request_repaint();
-                        ui.label(muted(p, "Compacting timeline cache…"));
+                        ui.label(muted(p, "Compacting timeline cache"));
                     });
                     ui.add_space(8.0);
                 } else if let Some(result) = self.snapshot.as_ref().and_then(|s| s.maintenance.as_ref()) {
@@ -1046,7 +1046,7 @@ impl StoragePage {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                             paint_spinner(ui.painter(), r.center(), 5.0, p.foreground_muted, state.anim_time());
                             ui.ctx().request_repaint();
-                            ui.label(muted(p, "Reading local SQLite databases…"));
+                            ui.label(muted(p, "Reading local SQLite databases"));
                         });
                     });
                     return;

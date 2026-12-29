@@ -1705,11 +1705,11 @@ fn show_worktrees_card(
         );
         if wt.prunable > 0 {
             let label = if pruning {
-                "Pruning…".to_owned()
+                "Pruning".to_owned()
             } else if page.prune_armed {
                 format!("Confirm prune ({})", wt.prunable)
             } else {
-                format!("Prune {} ghost", wt.prunable)
+                format!("Prune {}", plural(wt.prunable, "ghost"))
             };
             let btn_rect = Rect::from_min_max(
                 Pos2::new(rect.right() - 150.0, rect.top() + 7.0),
@@ -2093,8 +2093,8 @@ fn show_worktrees_card(
                     // One-click `git gc --auto` pill for repos with heavy loose objects (>= 5k).
                     if repo.loose_objects >= 5_000 {
                         let running_here = gc_repo == Some(repo.path.as_str());
-                        let gc_label = if running_here { "gc…" } else { "gc" };
-                        let gc_w = if running_here { 38.0 } else { 28.0 };
+                        let gc_label = if running_here { "running" } else { "gc" };
+                        let gc_w = if running_here { 54.0 } else { 28.0 };
                         let gc_rect = Rect::from_min_max(
                             Pos2::new(rx - gc_w, rrect.top() + 6.0),
                             Pos2::new(rx, rrect.bottom() - 6.0),

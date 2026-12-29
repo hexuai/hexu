@@ -35,6 +35,8 @@ const SEARCH_HEIGHT: f32 = 44.0;
 const SCOPE_BAR_HEIGHT: f32 = 30.0;
 const FOOTER_HEIGHT: f32 = 32.0;
 const LIST_PAD: f32 = 8.0;
+/// Room between the last text of a row and the right edge of the row.
+const ROW_PAD_RIGHT: f32 = 10.0;
 const CONVERSATION_SECTION: &str = "Conversations";
 
 fn result_row_height(section: &str) -> f32 {
@@ -2067,7 +2069,7 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     };
     let search = &state.command_center.conversation_search;
     let footer_context = if !search.query.is_empty() && search.busy() {
-        Some("Searching conversations…".to_owned())
+        Some("Searching conversations".to_owned())
     } else if !search.query.is_empty() && search.failed {
         Some("Some conversations could not be searched".to_owned())
     } else {
@@ -2503,7 +2505,7 @@ fn show_sections(
         } else if scope == CommandScope::Conversations && clean_query.is_empty() {
             "Search messages across your agents"
         } else if searching {
-            "Searching conversations…"
+            "Searching conversations"
         } else if scope == CommandScope::Files && state.selected_directory().is_none() {
             "Open a workspace to search files"
         } else if scope == CommandScope::Conversations {
@@ -2583,7 +2585,7 @@ fn show_sections(
             );
             let count_top = row_galley_top(ui.painter(), hcy, &count_galley);
             ui.painter().galley(
-                Pos2::new(hrect.right() - 8.0 - count_galley.size().x, count_top),
+                Pos2::new(hrect.right() - ROW_PAD_RIGHT - count_galley.size().x, count_top),
                 count_galley,
                 p.foreground_extra_muted,
             );
@@ -2867,7 +2869,7 @@ fn paint_conversation(
     paint_icon(ui, Icon::MessageSquare, icon_at, 15.0, tint);
 
     let left = rect.left() + 44.0;
-    let mut right = rect.right() - 12.0;
+    let mut right = rect.right() - ROW_PAD_RIGHT;
     if selected {
         paint_icon(ui, Icon::ArrowRight, Pos2::new(right - 6.0, cy), 13.0, tint);
         right -= 23.0;
@@ -2918,7 +2920,7 @@ fn paint_item(
     let cy = rect.center().y;
     let icon_at = Pos2::new(rect.left() + 16.0, cy);
     let left = rect.left() + 34.0;
-    let mut right = rect.right() - 10.0;
+    let mut right = rect.right() - ROW_PAD_RIGHT;
 
     let paint_detail = |ui: &Ui, right_edge: f32, detail: &str, max_frac: f32| -> f32 {
         if detail.is_empty() {
