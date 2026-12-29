@@ -1797,11 +1797,11 @@ fn show_model(ui: &mut Ui, p: &Palette, settings: &mut Settings, providers: &[Pr
     row_rule(ui, p);
     setting_row(ui, p, "Model", "Finding a cause takes a strong model.", |ui| {
         let name = settings.agent.model.as_deref().map_or("Provider default", |id| model_name(providers, &provider.provider, id));
-        let menu_width = crate::ui::widgets::model_menu_width(ui, models, true);
+        let menu_width = crate::ui::widgets::model_menu_width(ui, &provider.provider, models, true);
         let style = SelectStyle { width: Some(190.0), menu_width, ..SelectStyle::default() };
         let mut picked = None;
         select(ui, p, "bug_model", name, style, |ui| {
-            picked = crate::ui::widgets::model_menu(ui, p, models, settings.agent.model.as_deref(), true, 0.0);
+            picked = crate::ui::widgets::model_menu(ui, p, &provider.provider, models, settings.agent.model.as_deref(), true, 0.0);
         });
         if let Some(model) = picked {
             settings.agent.model = model;

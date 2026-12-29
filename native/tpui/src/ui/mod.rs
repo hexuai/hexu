@@ -21,6 +21,7 @@ pub mod frame_stats;
 pub mod fs_stats;
 pub mod help;
 pub mod home;
+mod mode_rates;
 pub mod new_workspace;
 pub mod overview;
 mod plugin_settings;

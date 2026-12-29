@@ -1659,7 +1659,7 @@ fn model_selects(
                         .and_then(|m| BrandIcon::for_model(&m.id, m.name(), &choice.provider))
                 })
                 .or_else(|| BrandIcon::for_provider(&choice.provider));
-            let menu_width = model_menu_width(ui, models, true);
+            let menu_width = model_menu_width(ui, &choice.provider, models, true);
             let style = SelectStyle {
                 brand: model_brand,
                 width: Some(width),
@@ -1670,7 +1670,7 @@ fn model_selects(
             ui.vertical(|ui| {
                 label(ui, "Model");
                 select(ui, p, "model", text, style, |ui| {
-                    model = model_menu(ui, p, models, choice.model.as_deref(), true, 0.0);
+                    model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
                 });
             });
             if let Some(model) = model {

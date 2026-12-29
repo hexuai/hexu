@@ -1,3 +1,4 @@
+use super::mode_rates;
 use crate::icons::{BrandIcon, FileIcon, Icon};
 use crate::flow;
 use crate::motion::{self, Hover};
@@ -1601,6 +1602,7 @@ pub struct MenuRow<'a> {
     pub icon: Option<Icon>,
     pub icon_size: Option<f32>,
     pub effort_bars: Option<u8>,
+    pub usage_note: &'a str,
     /// A coloured brand mark in place of an icon.
     pub brand: Option<BrandIcon>,
     /// A project's icon in place of an icon.
@@ -1823,15 +1825,27 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         label_color,
     );
     resp.widget_info(|| {
-        WidgetInfo::selected(Role::Button, ui.is_enabled(), row.selected, row.label)
+        let mut info = WidgetInfo::selected(Role::Button, ui.is_enabled(), row.selected, row.label);
+        if (!row.usage_note.is_empty() || row.effort_bars.is_some() || matches!(row.icon, Some(Icon::Brain)))
+            && !row.detail.is_empty()
+            && let Some(label) = &mut info.label
+        {
+            label.push_str(", ");
+            label.push_str(row.detail);
+        }
+        info
     });
     if resp.clicked() && !row.submenu {
         ui.close();
     }
-    if !cut_off || !resp.contains_pointer() {
+    if !resp.contains_pointer() || (!cut_off && row.usage_note.is_empty()) {
         return resp;
     }
-    let whole = format!("{} · {}", row.label, row.detail);
+    let mut whole = format!("{} · {}", row.label, row.detail);
+    if !row.usage_note.is_empty() {
+        whole.push('\n');
+        whole.push_str(row.usage_note);
+    }
     text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
 }
 
@@ -1862,24 +1876,69 @@ fn model_rows(models: &[AgentModelDefinition]) -> Vec<(&str, &str)> {
     models.iter().map(|m| (m.name(), if source(m) { m.source() } else { "" })).collect()
 }
 
-pub fn thinking_menu_row<'a>(option: &'a ThinkingOption, selected: Option<&str>) -> MenuRow<'a> {
-    let bars = match option.id.as_str() {
-        "none" | "off" => Some(0),
-        "minimal" | "low" => Some(1),
-        "medium" => Some(2),
-        "high" => Some(3),
-        "xhigh" | "extra-high" | "extra_high" => Some(4),
-        "max" => Some(5),
-        "ultra" | "ultracode" => Some(6),
+fn thinking_menu_row<'a>(
+    option: &'a ThinkingOption,
+    selected: Option<&str>,
+    provider: &str,
+    model: &str,
+    usage: mode_rates::Usage,
+) -> MenuRow<'a> {
+    let level = |key: &str| match key {
+        "none" | "off" | "disabled" => Some((Some(0), "")),
+        "minimal" | "low" | "light" => Some((Some(1), "Fewer tokens")),
+        "medium" => Some((Some(2), "")),
+        "high" => Some((Some(3), "More tokens")),
+        "xhigh" | "extra-high" | "extra_high" | "extra high" | "extra" => Some((Some(4), "High token use")),
+        "ultrathink" => Some((Some(4), "Deeper this turn")),
+        "max" | "maximum" => Some((Some(5), "High token use")),
+        "ultra" if matches!(provider, "codex" | "codex-cloud") => Some((Some(6), "Max + subagents")),
+        "ultracode" | "ultra code" => Some((Some(6), "Extra agent work")),
+        "ultra" => Some((Some(6), "High token use")),
+        "persistent" => Some((None, "Longer runs")),
+        "on" | "enabled" | "pro" => Some((None, "More tokens")),
         _ => None,
     };
+    let (bars, fallback) = level(&option.id)
+        .or_else(|| level(&option.label.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let (detail, usage_note) = mode_rates::effort_hint(provider, model, &option.id)
+        .unwrap_or_else(|| usage.hint(&option.id));
     MenuRow {
         effort_bars: bars,
         icon: bars.is_none().then_some(Icon::Brain),
         label: &option.label,
+        detail: if detail.is_empty() { fallback } else { detail },
+        usage_note,
         selected: selected == Some(option.id.as_str()),
         ..Default::default()
     }
+}
+
+pub fn thinking_menu_width() -> f32 {
+    ui_row(298.0)
+}
+
+pub fn thinking_menu(
+    ui: &mut Ui,
+    p: &Palette,
+    options: &[ThinkingOption],
+    selected: Option<&str>,
+    provider: &str,
+    model: &str,
+) -> Option<String> {
+    let usage = mode_rates::lookup(provider, model);
+    let mut picked = None;
+    for option in options {
+        let row = thinking_menu_row(option, selected, provider, model, usage);
+        if menu_row(ui, p, row).clicked() {
+            picked = Some(option.id.clone());
+        }
+    }
+    if !usage.label.is_empty() {
+        menu_separator(ui, p);
+        menu_note(ui, p, &format!("{}\n{}", usage.label, usage.note));
+    }
+    picked
 }
 
 pub fn permission_mode_icon(id: &str) -> Icon {
@@ -1969,11 +2028,12 @@ fn featured_models(models: &[AgentModelDefinition], tiers: &[ModelTier]) -> [Opt
 }
 
 /// The width of a menu with [`model_menu`] in it.
-pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition], allow_default: bool) -> f32 {
+pub fn model_menu_width(ui: &Ui, provider: &str, models: &[AgentModelDefinition], allow_default: bool) -> f32 {
     if models.len() > PLAIN_MODELS {
         return MAX_MENU_WIDTH;
     }
     let default = allow_default.then(|| default_model_row(models, false));
+    let has_rates = models.iter().any(|m| !mode_rates::lookup(provider, &m.id).label.is_empty());
     (menu_width(
         ui,
         model_rows(models)
@@ -1981,6 +2041,7 @@ pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition], allow_default:
             .chain(default.map(|row| (row.label, row.detail))),
     ) + 22.0 + 12.0)
         .max(default.map_or(0.0, |row| row.natural_width(ui) + 10.0))
+        .max(if has_rates { ui_row(340.0) } else { 0.0 })
         .min(MAX_MENU_WIDTH)
 }
 
@@ -2004,6 +2065,7 @@ fn default_model_row(models: &[AgentModelDefinition], selected: bool) -> MenuRow
 pub fn model_menu(
     ui: &mut Ui,
     p: &Palette,
+    provider: &str,
     models: &[AgentModelDefinition],
     selected: Option<&str>,
     allow_default: bool,
@@ -2076,13 +2138,24 @@ pub fn model_menu(
                 if let Some(i) = *entry {
                     let model = &models[i];
                     let brand = BrandIcon::for_model(&model.id, model.name(), &model.provider);
-                    let (label, detail) = rows[i];
+                    let (label, source) = rows[i];
+                    let usage = mode_rates::lookup(provider, &model.id);
+                    let combined;
+                    let detail = match (source, usage.label) {
+                        ("", rate) => rate,
+                        (_, "") => source,
+                        _ => {
+                            combined = format!("{source} · {}", usage.label);
+                            &combined
+                        }
+                    };
                     let row = MenuRow {
                         icon: brand.is_none().then_some(Icon::Sparkles),
                         brand,
                         icon_size: Some(tiers[i].icon_size()),
                         label,
                         detail,
+                        usage_note: usage.note,
                         selected: selected == Some(model.id.as_str()),
                         ..Default::default()
                     };
@@ -3336,6 +3409,63 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    fn assert_picker_detail(output: &egui::FullOutput, label: &str, detail: &str) {
+        let position = |value: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == value => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).expect(value)
+        };
+        let name = position(label);
+        let rate = position(detail);
+        assert!(rate.x > name.x && (rate.y - name.y).abs() < 3.0, "{label} · {detail}");
+    }
+
+    #[test]
+    fn reasoning_and_speed_are_separate_in_the_picker() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let options: Vec<ThinkingOption> = serde_json::from_str(
+            r#"[{"id":"high"}, {"id":"max"}, {"id":"ultra"}, {"id":"ultrafast","label":"Ultrafast"}]"#,
+        ).unwrap();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(thinking_menu_width() - 10.0);
+            thinking_menu(ui, &state.palette, &options, Some("max"), "codex", "gpt-6.2-astra");
+        });
+        output.textures_delta.clear();
+        for (label, detail) in [
+            ("High", "More tokens"), ("Max", "High token use"),
+            ("Ultra", "Max + subagents"), ("Ultrafast", "6× included"),
+        ] {
+            assert_picker_detail(&output, label, detail);
+        }
+    }
+
+    #[test]
+    fn opus_sample_is_visible_next_to_max() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let options: Vec<ThinkingOption> = serde_json::from_str(r#"[{"id":"xhigh"}, {"id":"max"}]"#).unwrap();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(thinking_menu_width() - 10.0);
+            thinking_menu(ui, &state.palette, &options, Some("max"), "claude", "claude-opus-5-5");
+        });
+        output.textures_delta.clear();
+        assert_picker_detail(&output, "Max", "5–10× vs Extra high (sample)");
+        assert_picker_detail(&output, "Extra high", "Ultrathink · more tokens");
+    }
+
+    #[test]
+    fn model_picker_shows_usage_even_without_reasoning_options() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let id = "grok-4.7";
+        let models = [AgentModelDefinition { id: id.into(), label: "Grok 4.7".into(), ..Default::default() }];
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(model_menu_width(ui, "grok", &models, false) - 10.0);
+            model_menu(ui, &state.palette, "grok", &models, Some(id), false, 0.0);
+        });
+        output.textures_delta.clear();
+        assert_picker_detail(&output, "Grok 4.7", "Fast 2× · 3× over 256K");
+    }
+
     #[test]
     fn picker_features_one_newest_model_per_tier() {
         let models = [
@@ -3536,7 +3666,7 @@ mod tests {
                     let style = SelectStyle { max_text_width: 100.0, ..Default::default() };
                     select(ui, &p, "model", "Model", style, |ui| {
                         let row = MENU_SEPARATOR_HEIGHT + ui_row(MENU_ROW_HEIGHT);
-                        model_menu(ui, &p, &models, None, true, if has_row_below { row } else { 0.0 });
+                        model_menu(ui, &p, "codex", &models, None, true, if has_row_below { row } else { 0.0 });
                         if has_row_below {
                             menu_separator(ui, &p);
                             menu_row(ui, &p, MenuRow { label: "Below", ..Default::default() });

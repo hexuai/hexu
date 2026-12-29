@@ -1755,32 +1755,36 @@ fn show_agent_settings(
     let mut model_style = style(model_at);
     let model_popup_id = ui.make_persistent_id("composer_model");
     if egui::Popup::is_id_open(ui.ctx(), model_popup_id) || may_open_menu {
-        model_style.menu_width = model_menu_width(ui, models, agent.staged);
+        model_style.menu_width = model_menu_width(ui, agent.provider, models, agent.staged);
     }
     select(ui, p, "composer_model", text(model_at), model_style, |ui| {
         let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
-        *new_model = model_menu(ui, p, models, agent.model, agent.staged, below);
+        *new_model = model_menu(ui, p, agent.provider, models, agent.model, agent.staged, below);
         if let Some(active) = active_sub {
             *refresh_usage |=
                 show_model_usage_submenu(ui, p, "composer_model_usage", active, agent.refreshing_usage);
         }
     });
     if let Some(i) = thinking_at {
-        select(ui, p, "composer_thinking", text(i), style(i), |ui| {
-            for option in thinking {
-                let row = super::widgets::thinking_menu_row(option, agent.thinking);
-                if menu_row(ui, p, row).clicked() {
-                    *new_thinking = Some(Some(option.id.clone()));
-                }
+        let mut thinking_style = style(i);
+        thinking_style.menu_width = super::widgets::thinking_menu_width();
+        select(ui, p, "composer_thinking", text(i), thinking_style, |ui| {
+            let id = model.map_or("", |m| m.id.as_str());
+            if let Some(choice) = super::widgets::thinking_menu(ui, p, thinking, agent.thinking, agent.provider, id) {
+                *new_thinking = Some(Some(choice));
             }
         });
     }
     if let Some(i) = mode_at {
         select(ui, p, "composer_mode", text(i), style(i), |ui| {
+            let id = model.map_or("", |m| m.id.as_str());
             for mode in agent.modes {
+                let (detail, usage_note) = super::mode_rates::agent_mode(agent.provider, id, &mode.id);
                 let row = MenuRow {
                     icon: Some(super::widgets::permission_mode_icon(&mode.id)),
                     label: &mode.label,
+                    detail,
+                    usage_note,
                     selected: agent.mode == Some(mode.id.as_str()),
                     ..Default::default()
                 };
