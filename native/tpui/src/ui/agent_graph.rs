@@ -1694,13 +1694,14 @@ fn name_side(previous: NameSide, mut fits: impl FnMut(NameSide) -> bool) -> Opti
         .find(|&side| fits(side))
 }
 
-/// Text on a soft shadow, readable on any part of the sky.
+/// Checks whether the label clears other padded discs.
 fn misses_discs(rect: Rect, discs: &[(usize, Pos2, f32)], own: usize) -> bool {
     discs.iter().all(|&(id, center, radius_squared)| {
         id == own || rect.clamp(center).distance_sq(center) >= radius_squared
     })
 }
 
+/// Text on a soft shadow, readable on any part of the sky.
 fn write(painter: &Painter, at: Pos2, galley: Arc<Galley>, clear: f32) {
     let shadow = SKY.gamma_multiply(0.85 * clear);
     let back = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(7.0, 2.0));
