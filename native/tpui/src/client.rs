@@ -2378,6 +2378,7 @@ fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
         // Nothing waits for these, but the user asked for them.
         UiCommand::CancelAgent { .. }
         | UiCommand::DeleteAgent { .. }
+        | UiCommand::UpdateAgentMetadata { .. }
         | UiCommand::SetWorkspacePin { .. }
         | UiCommand::SetModel { .. }
         | UiCommand::SetMode { .. }
