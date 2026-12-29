@@ -70,6 +70,7 @@ enum Command {
     Open(Page),
     ExplorerTab(ExplorerTab),
     TerminalTabs,
+    ToggleQuickTerminal,
     BrowserTabs,
     NextAttention,
     StepWorkspace { back: bool },
@@ -269,7 +270,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 78] = [
+    const ALL: [Self; 79] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -318,6 +319,7 @@ impl Command {
         Self::ExplorerTab(ExplorerTab::Board),
         Self::ExplorerTab(ExplorerTab::Sortie),
         Self::TerminalTabs,
+        Self::ToggleQuickTerminal,
         Self::BrowserTabs,
         Self::NextAttention,
         Self::NextTab,
@@ -375,6 +377,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => state.features().workspace_board,
             Self::ExplorerTab(ExplorerTab::Sortie) => state.sortie_available(),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
+            Self::ToggleQuickTerminal => super::quick_terminal::is_usable(state),
             Self::Stroll => !state.config.zen_mode,
             Self::ToggleTasksCard => {
                 state.use_builtin_better_paseo() && state.config.better_paseo.enabled
@@ -485,6 +488,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => "Explorer: messaging board",
             Self::ExplorerTab(ExplorerTab::Sortie) => "Explorer: Sortie sessions",
             Self::TerminalTabs => "Workspace terminals",
+            Self::ToggleQuickTerminal => "Quick terminal",
             Self::BrowserTabs => "Workspace browsers",
             Self::NextAttention => "Next agent needing attention",
             Self::NextTab => "Next tab",
@@ -576,6 +580,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => "workspace agents swarm coordination posts mentions",
             Self::ExplorerTab(ExplorerTab::Sortie) => "workspace sortie vm shell session logs",
             Self::TerminalTabs => "shell console bash",
+            Self::ToggleQuickTerminal => "shell console bash quake drop down slide",
             Self::BrowserTabs => "web browser tab preview url page",
             Self::NextAttention => "inbox unread failed waiting question approval",
             Self::NextTab => "switch forward",
@@ -654,7 +659,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Processes) => Icon::Cpu,
             Self::ExplorerTab(ExplorerTab::Board) => Icon::MessageSquare,
             Self::ExplorerTab(ExplorerTab::Sortie) => Icon::Server,
-            Self::TerminalTabs => Icon::SquareTerminal,
+            Self::TerminalTabs | Self::ToggleQuickTerminal => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
             Self::NextAttention => Icon::Bell,
             Self::NextTab => Icon::ArrowRight,
@@ -715,6 +720,7 @@ impl Command {
             Self::Stroll => "Ctrl+Shift+P",
             Self::ToggleVibeMode => "Ctrl+Shift+J",
             Self::ToggleZen => "Ctrl+Shift+H",
+            Self::ToggleQuickTerminal => "Ctrl+`",
             Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => "Ctrl+Shift+Y",
             _ => "",
         }
@@ -3680,6 +3686,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::Open(page) => state.open_view(page.view()),
         Command::TerminalTabs => state.open_terminal_tabs(),
+        Command::ToggleQuickTerminal => super::quick_terminal::toggle(ctx, state),
         Command::BrowserTabs => state.open_browser_view(),
         Command::ExplorerTab(ExplorerTab::Sortie) => {
             state.open_view(ActiveView::Conversation);
