@@ -80,7 +80,8 @@ pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
     let mut action: Option<YoloPageAction> = None;
 
     page(ui, "paseo_yolo_screen", PAGE_WIDTH, |ui| {
-        page_header(ui, &p, "YOLO mode", "", |_| {});
+        let subtitle = "Choose whether agents ask before they run commands or change files.";
+        page_header(ui, &p, "YOLO mode", subtitle, |_| {});
         show_hero_card(ui, state, &p, enabled);
 
         // Waiting approvals and questions across all agents.
