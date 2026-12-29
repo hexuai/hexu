@@ -310,6 +310,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let explorer_from = motion::mark(ui);
     if explorer_open {
         explorer::show_right_explorer(ui, state);
+    } else {
+        state.sync_board(false);
     }
     let explorer_to = motion::mark(ui);
 

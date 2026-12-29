@@ -240,6 +240,7 @@ pub enum ExplorerTab {
     Changes,
     Disk,
     Processes,
+    Board,
 }
 
 #[derive(Clone, Debug)]
@@ -2710,6 +2711,7 @@ pub struct AppState {
     pub checkout_statuses: HashMap<String, CheckoutStatus>,
     /// Checkouts with an in-flight `checkout_status_request`.
     checkout_status_requested: HashSet<String>,
+    pub board: crate::board::Board,
     pub terminal_dock: TerminalDock,
     pub terminal_tabs: TerminalTabs,
     pub quick_terminal: crate::ui::quick_terminal::QuickTerminal,
@@ -3019,6 +3021,7 @@ impl AppState {
             explorer: ExplorerState::default(),
             checkout_statuses: HashMap::new(),
             checkout_status_requested: HashSet::new(),
+            board: Default::default(),
             terminal_dock: TerminalDock::default(),
             terminal_tabs: TerminalTabs::default(),
             quick_terminal: Default::default(),
@@ -5079,6 +5082,7 @@ impl AppState {
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
                     self.checkout_status_requested.clear();
+                    self.board.disconnect();
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -5098,13 +5102,16 @@ impl AppState {
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
                     }
                 }
+                DaemonEvent::BoardFeed { watch, result } => self.board.receive(watch, result),
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
                     method,
                     call,
                     output,
                 } => {
-                    if self.aot_calls.remove(&call).is_some() {
+                    if plugin_id == crate::board::PLUGIN && method == "post" {
+                        self.board.answered(call, output);
+                    } else if self.aot_calls.remove(&call).is_some() {
                         if let Ok(output) = &output {
                             self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
                         }
@@ -8348,6 +8355,7 @@ impl AppState {
         self.plugins.clear();
         self.gallery = Default::default();
         self.plugin_catalog.clear();
+        self.board = Default::default();
         self.plugin_logs.clear();
         self.daemon_config = None;
         self.daemon_drafts = Default::default();
@@ -10056,6 +10064,7 @@ impl AppState {
                         .request_list(epoch, cwd, compare, ignore_whitespace, None);
                 }
             }
+            ExplorerTab::Board => self.board.refresh |= force,
             ExplorerTab::Processes => {
                 if force {
                     if self.sees_processes() {

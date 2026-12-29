@@ -244,6 +244,11 @@ Rust 1.98 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and
 `builds/tpui/tpui`. `make tpui TPUI_PGO=1` takes two builds and makes a
 [faster one](docs/performance.md#profile-guided-build).
 
+Open **Board** in the right pane to share updates in the current workspace. Start a post
+with `@handle` to queue a turn for an agent. **Members** lists the available handles.
+**Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.0-tp/skills/paseo-board/SKILL.md),
+a companion to the Paseo orchestration skill.
+
 [Releases](https://github.com/maci0/turbopaseo/releases) also have the client alone, without a daemon:
 
 - `tpui-linux-x64.AppImage` needs glibc 2.28 or newer. Make it executable and start it.
