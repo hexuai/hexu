@@ -216,6 +216,23 @@ measured.
 Tried and rejected: inlining the projection of a point, and writing a sprite at once without sine and
 cosine when it is not turned. Instructions rose by 2–4 %, cycles stayed within the noise.
 
+## Sidebar with one-row projects and bundles
+
+2026-12-29, 4-core Xeon VM, `bench-fast`, `8ba5b39` and the change in turn, two runs each. CPU time from
+`--bench-scale sort.sidebar,frame.sidebar`, as the VM has no hardware counters.
+
+| Case | Workspaces | Before | After |
+| --- | ---: | ---: | ---: |
+| Frame, pointer over the sidebar | 100 | 203–208 µs | 206–211 µs |
+| Frame, pointer over the sidebar | 1,000 | 245–262 µs | 239–252 µs |
+| All rows built again | 100 | 179–200 µs | 197–281 µs |
+| All rows built again | 1,000 | 1.46–1.92 ms | 1.72–1.77 ms |
+
+- The frames differ by less than two runs of one build do. The new pass over the names adds 32 bytes per
+  workspace to a build of the rows.
+- Grouped by activity, each update of a workspace builds all rows again, as the group follows the time.
+- The names in the benchmark make no bundles. Upload and GPU time were not measured.
+
 ## TPUI frame time (after `64fff24`)
 
 2026-12-29, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X, Radeon RX 7900 series. A frame here is
@@ -302,12 +319,54 @@ both builds are above the budget at this load. GPU time was not measured. None o
 `--bench-digest` differs, but it does not draw kept meshes. Past the end of the strip, the picture from kept
 parts now equals the one painted anew.
 
+### With the shipped settings (`4576ccc`)
+
+The tables above come from `bench-fast` builds. These use the `release` profile, on the same scene, with two
+runs side by side of 10 s per part, host load 18 to 23:
+
+| Part | p50, `64fff24` → `4576ccc` | p95 | Instructions at p50 |
+| --- | ---: | ---: | ---: |
+| Only spinners move | 1.44–1.68 → 0.63–0.70 ms | 2.60–2.98 → 1.17–1.33 ms | 5.81 M → 1.46 M |
+| Pointer over the conversation | 1.50–1.82 → 0.66–0.96 ms | 2.62–3.00 → 1.34–1.77 ms | 5.89 M → 2.18 M |
+| Scrolling | 1.56–1.66 → 0.88–1.06 ms | 2.09–2.39 → 1.25–1.53 ms | 6.14 M → 2.78 M |
+| Pointer over the sidebar | 1.57–1.84 → 0.79–1.10 ms | 2.43–3.30 → 1.30–1.94 ms | 6.15 M → 2.56 M |
+| Typing | 1.67–1.68 → 0.84–0.85 ms | 2.30–2.66 → 1.17–1.48 ms | 6.13 M → 1.91 M |
+
+p50 is within the budget except for scrolling and the pointer over the sidebar in one of the two runs. p95 is
+above it in every part and depends on the load: at a load of 13, it was 0.86 ms with only spinners moving. The
+other parts were not measured at that load. When it rose in the same run, scrolling took 10.8 M cycles for the
+2.78 M instructions that took 5.2 to 6.1 M in the runs above.
+
+### Profile-guided build
+
+`make tpui TPUI_PGO=1` builds twice: once to record a session, once optimized for it. The session is
+`scripts/tpui-session.ts`, which drives a window on its own Xvfb against a stand-in daemon, followed by
+`--bench-digest`. It needs Bun, Xvfb, a Vulkan driver (Mesa's software one is enough) and `llvm-profdata` of
+rustc's LLVM version (`rustup component add llvm-tools`). On a VM with 4 cores it took 23 minutes instead
+of 14. The result runs on any x86-64 CPU. `scripts/build-tpui-pgo.ts` targets the CPU of the host and records
+`--bench`, which has no window.
+
+`4576ccc` without and with the profile, two runs side by side, host load 18 to 37:
+
+| Part | p50, without → with | p95 | Instructions at p50 |
+| --- | ---: | ---: | ---: |
+| Only spinners move | 0.65–1.05 → 0.51–0.88 ms | 1.16–1.66 → 0.89–1.47 ms | 1.46 M → 1.33 M |
+| Pointer over the conversation | 0.93–1.02 → 0.79–0.84 ms | 1.41–1.59 → 1.17–1.35 ms | 2.17 M → 1.97 M |
+| Scrolling | 0.93–1.39 → 0.80–1.23 ms | 1.44–2.39 → 1.23–2.10 ms | 2.78 M → 2.53 M |
+| Pointer over the sidebar | 1.27–1.43 → 1.12–1.25 ms | 1.98–2.50 → 1.78–2.14 ms | 2.56 M → 2.34 M |
+| Typing | 0.84–1.19 → 0.69–0.94 ms | 1.46–2.01 → 1.18–1.59 ms | 1.91 M → 1.69 M |
+
+At a load of 13, p95 with only spinners moving went from 0.86 to 0.68 ms. In the first 16 s, p99 went from
+4.36–4.44 to 3.69–3.79 ms. A profile recorded on the VM with Mesa's software Vulkan saves as many
+instructions as one from the GPU of the host. The binary shrank from 107 to 92 MB. The release
+workflow does not use the profile.
+
 ### Tried and rejected
 
 - Replaying stored meshes through egui instead of GPU buffers: every frame still copied and uploaded them.
 - Other glibc `malloc` thresholds, large pages for code, and pinning the UI thread: no gain above the noise.
-- Profile-guided optimization saves about 12% of the instructions and 10 to 25% of the time. It is not used:
-  the profile only fits one compiler and source path, so each build would need a training run.
+- A profile recorded from `--bench-digest` alone: 0 to 3% fewer instructions with the `release` settings and no
+  measurable time. It has no window, so upload, submit and the kept panels never run.
 
 ### Checks
 
@@ -874,3 +933,52 @@ values are medians of five runs. Both daemons loaded their bundled plugins.
 | Brotli asset median wall per request | 3.83 ms | 5.41 ms |
 
 [Verification and benchmark artifacts](https://github.com/maci0/turbopaseo/actions/runs/47859872088)
+
+---
+
+## Turbopaseo Binary Wire v3 (TP3) & 2-stage PGO (`tpui` + `tp3_native.node`)
+
+2026-12-29. Verified on Linux `7.4.0-6-cachyos` x86-64 (AMD Ryzen 9 9950X, `perf_event_paranoid = 1`) and macOS 27.3.1 arm64 (Apple M4 Pro).
+
+### Wire & transport reductions (Legacy JSON -> TP3)
+
+| Workload | Legacy JSON | TP3 | Reduction |
+| --- | ---: | ---: | ---: |
+| Full session packets | 769 | 30 | 96.10% fewer packets |
+| Full session wire bytes | 377,452 B | 7,842 B | 97.92% fewer bytes |
+| Live session packets | 764 | 29 | 96.20% fewer packets |
+| Medium WAN frame (3,638 B JSON) | 3,638 B | 230 B (Dict-Zstd) / 311 B (Zstd) / 391 B (LZ4) | 93.68% cut |
+| Cold-bootstrap 180-entry timeline (57,676 B JSON) | 57,676 B | 2,228 B (Zstd) / 2,519 B (DictDeflate) / 4,593 B (LZ4) | 96.14% cut |
+| Dict-Zstd encode (4,125 B frame, 1,000 iters) | 42.97 µs (`node:zlib`) | 1.12 µs (C persistent `ZSTD_CCtx`/`ZSTD_CDict`) | 38.35x faster |
+| Batched SQLite WAL journal commit (200 entries) | n/a | 1,466.9 µs / 1 txn (7.33 µs/entry) | Single WAL txn per flush |
+
+- Live cross-process Node <-> Rust test (`daemon_socket::tests::live_cross_process_memfd_shm_io_uring_and_zstd_e2e`): verified `tp3.sock` -> `server_info` -> `flushThenSendFds(SCM_RIGHTS)` -> anonymous `memfd` + Tokio `AsyncFd` + multishot `io_uring` (`IORING_POLL_ADD_MULTI`) + zero-alloc `next_into()` + dict-Zstd (`libzstd` -> `ruzstd::FrameDecoder`) + native `DIFF_CHUNK (0x27)` / `QUEUE_UPDATE (0x28)` / `FS_FILE_UPDATE (0x29)` + bidirectional `PING`/`PONG` in 0.01 s.
+
+### 2-stage LLVM PGO + `target-cpu=native` (`scripts/build-tpui-pgo.ts`, `scripts/build-tp3-native.mjs`)
+
+**Linux x86-64 (AMD Ryzen 9 9950X, `bench-fast`, alternating `perf stat` runs of `tpui --bench`):**
+
+| Run | `instructions:u` | `cycles:u` | Default eframe (µs/frame) | Heavy 120-agent retained (µs/frame) | Interactive moving slide (µs/frame) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BASE-1` | 61,786,629,488 | 39,590,683,256 | 68.77 | 167.08 | 283.38 |
+| `PGO -1` | 55,974,070,929 (-9.41%) | 26,484,830,987 (-33.10%) | 81.29 | 118.43 | 128.75 |
+| `BASE-2` | 61,811,920,216 | 31,481,081,200 | 70.57 | 118.37 | 382.53 |
+| `PGO -2` | 56,071,961,335 (-9.29%) | 27,811,744,682 (-11.66%) | 61.38 | 94.83 | 152.94 |
+
+**macOS arm64 (Apple M4 Pro, `bench-fast`, medians of 7 alternating `tpui --bench` runs; 925/925 `--bench-digest` frames byte-identical, sha256 `ad2c9e1a...`):**
+
+| Scene | Baseline (µs/frame) | PGO (µs/frame) | Change |
+| --- | ---: | ---: | ---: |
+| Default, retained path | 68.15 | 59.71 | -12.4% |
+| Default, eframe path | 65.95 | 58.08 | -11.9% |
+| Default, HUD | 23.34 | 19.19 | -17.8% |
+| Heavy (120 agents), retained | 98.36 | 87.00 | -11.6% |
+| Heavy Kanban, retained | 136.78 | 117.44 | -14.1% |
+| Interactive timeline, cache-bypassed | 114.62 | 102.57 | -10.5% |
+| Panel slide (still / moving) | 132.94 / 142.41 | 114.73 / 124.44 | -13.7% / -12.6% |
+| Theme change (pooled) | 187.24 | 163.60 | -12.6% |
+
+**`tp3_native.node` PGO + ThinLTO (`scripts/build-tp3-native.mjs`):**
+
+- Apple M4 Pro (Apple Clang PGO + ThinLTO + `-mcpu=native`, 5 alternating pairs, identical digests): median `8,353.9 ms -> 8,024.6 ms` (-3.9%, no overlap).
+- Linux x86-64 (Clang PGO + ThinLTO + `-march=native` vs GCC `-O3` baseline): cycles `905.6 M / 733.7 M -> 760.7 M / 722.3 M`, p50 `4.34 / 3.32 µs -> 3.16 / 3.33 µs`. GCC PGO on Linux was tried and rejected (+1.8% instructions and higher cycle variance vs Clang PGO).

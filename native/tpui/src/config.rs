@@ -472,6 +472,9 @@ pub struct BetterPaseoConfig {
     /// Multi-lane Kanban Tasks board with details sidebar and keyboard shortcuts.
     #[serde(default = "default_true")]
     pub kanban_tasks_board: bool,
+    /// Show the Better Paseo Tasks summary card at the top of the sidebar.
+    #[serde(default = "default_true")]
+    pub sidebar_tasks_card: bool,
     /// Automatically collapse empty lanes on the Kanban Tasks board.
     #[serde(default)]
     pub auto_collapse_empty_lanes: bool,
@@ -491,6 +494,7 @@ impl Default for BetterPaseoConfig {
             rich_turn_footer: true,
             quote_actions: true,
             kanban_tasks_board: true,
+            sidebar_tasks_card: true,
             auto_collapse_empty_lanes: false,
             details_zoom_percent: 100,
         }
@@ -528,6 +532,10 @@ impl BetterPaseoConfig {
 
     pub const fn use_kanban_board(&self) -> bool {
         self.enabled && self.kanban_tasks_board
+    }
+
+    pub const fn use_sidebar_tasks_card(&self) -> bool {
+        self.enabled && self.sidebar_tasks_card
     }
 }
 
@@ -569,6 +577,10 @@ pub struct BuiltinPluginUisConfig {
     pub agent_arena: bool,
     #[serde(default = "default_true")]
     pub resources: bool,
+    #[serde(default = "default_true")]
+    pub map: bool,
+    #[serde(default = "default_true")]
+    pub sweep: bool,
 }
 
 impl Default for BuiltinPluginUisConfig {
@@ -590,6 +602,8 @@ impl Default for BuiltinPluginUisConfig {
             agent_graph: true,
             agent_arena: true,
             resources: true,
+            map: true,
+            sweep: true,
         }
     }
 }
@@ -651,6 +665,14 @@ impl BuiltinPluginUisConfig {
         self.enabled && self.resources
     }
 
+    pub const fn use_map(&self) -> bool {
+        self.enabled && self.map
+    }
+
+    pub const fn use_sweep(&self) -> bool {
+        self.enabled && self.sweep
+    }
+
     pub fn has_builtin(plugin_id: &str) -> bool {
         matches!(
             plugin_id,
@@ -669,6 +691,8 @@ impl BuiltinPluginUisConfig {
                 | "tpui-agent-graph"
                 | "tpui-agent-arena"
                 | "tpui-resources"
+                | "tpui-map"
+                | "tpui-sweep"
         )
     }
 
@@ -689,6 +713,8 @@ impl BuiltinPluginUisConfig {
             "tpui-agent-graph" => self.use_agent_graph(),
             "tpui-agent-arena" => self.use_agent_arena(),
             "tpui-resources" => self.use_resources(),
+            "tpui-map" => self.use_map(),
+            "tpui-sweep" => self.use_sweep(),
             _ => false,
         }
     }
@@ -710,6 +736,8 @@ impl BuiltinPluginUisConfig {
             "tpui-agent-graph" => self.agent_graph = enabled,
             "tpui-agent-arena" => self.agent_arena = enabled,
             "tpui-resources" => self.resources = enabled,
+            "tpui-map" => self.map = enabled,
+            "tpui-sweep" => self.sweep = enabled,
             _ => return false,
         }
         true
@@ -793,6 +821,11 @@ pub struct AppConfig {
     /// Lists agents under each workspace in the sidebar.
     #[serde(default)]
     pub sidebar_show_agents: bool,
+    /// Shows workspaces with one kind of name, such as "Films: Shore", as one row.
+    #[serde(default = "default_true")]
+    pub bundle_workspaces: bool,
+    #[serde(default)]
+    pub focus_sets: Vec<crate::navigate::FocusSet>,
     #[serde(default)]
     pub tabs_on_left: bool,
     /// Lists subagents below the agents that started them.
@@ -898,6 +931,8 @@ impl Default for AppConfig {
             workspace_names: WorkspaceNames::Title,
             hide_whitespace: false,
             sidebar_show_agents: false,
+            bundle_workspaces: true,
+            focus_sets: Vec::new(),
             tabs_on_left: false,
             list_subagents: false,
             show_cpu_use: true,
@@ -952,6 +987,10 @@ impl AppConfig {
 
     pub const fn use_better_paseo_kanban(&self) -> bool {
         self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_kanban_board()
+    }
+
+    pub const fn use_better_paseo_sidebar_tasks_card(&self) -> bool {
+        self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_sidebar_tasks_card()
     }
 
     pub const fn use_better_paseo_block_details(&self) -> bool {
@@ -1012,6 +1051,8 @@ impl AppConfig {
                         agent_graph: false,
                         agent_arena: false,
                         resources: false,
+                        map: false,
+                        sweep: false,
                     };
                 }
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, true);
@@ -1087,8 +1128,14 @@ impl AppConfig {
     /// or `merge_hosts` asynchronously off the startup critical path).
     pub fn load_fast() -> Self {
         let path = Self::config_path();
-        let mut cfg = if let Ok(raw) = std::fs::read_to_string(&path) {
-            serde_json::from_str::<Self>(&raw).unwrap_or_default()
+        let mut cfg = if let Ok(raw) = std::fs::read(&path) {
+            serde_json::from_slice::<Self>(&raw).unwrap_or_else(|err| {
+                log::warn!("cannot read the settings in {}: {err}", path.display());
+                if Self::save_path().is_some() {
+                    keep_unreadable(&path, &raw);
+                }
+                Self::default()
+            })
         } else {
             let mut imported = Self::default();
             imported.import_official_paseo_settings();
@@ -1449,17 +1496,23 @@ impl ConfigWriter {
     }
 }
 
+/// Readable by the user only, since a saved host can have a password.
 fn write_config_atomic(path: &std::path::Path, json: &str) {
     let Some(parent) = path.parent() else {
         return;
     };
-    let tmp_path = parent.join(format!("config.json.tmp.{}", crate::host::instance()));
-    let result = std::fs::create_dir_all(parent)
-        .and_then(|()| std::fs::write(&tmp_path, json))
-        .and_then(|()| std::fs::rename(&tmp_path, path));
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(&tmp_path);
+    if let Err(err) = crate::session::write_private(parent, "config.json", json.as_bytes()) {
         log::warn!("could not save settings to {}: {err}", path.display());
+    }
+}
+
+/// Copies settings that cannot be read to `config.json.broken`, because the next save replaces them.
+fn keep_unreadable(path: &std::path::Path, raw: &[u8]) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if let Err(err) = crate::session::write_private(parent, "config.json.broken", raw) {
+        log::warn!("could not keep a copy of the unreadable settings: {err}");
     }
 }
 
@@ -1555,6 +1608,29 @@ mod tests {
     #[test]
     fn tests_leave_the_settings_of_the_user_alone() {
         assert_eq!(AppConfig::save_path(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_and_the_copy_of_unreadable_ones_are_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!("tpui-private-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, "{ \"hosts\": [").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        keep_unreadable(&path, &std::fs::read(&path).unwrap());
+        write_config_atomic(&path, "{}");
+
+        let broken = dir.join("config.json.broken");
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "{ \"hosts\": [");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        for file in [&path, &broken] {
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -1290,7 +1290,7 @@ fn paint_span_pill(
 ) {
     let base_alpha = if hot { 0.95 } else { 0.80 };
     let fill = if running {
-        let pulse = 0.72 + 0.28 * ((time_now as f32) * 4.5).sin().abs();
+        let pulse = 0.72 + 0.28 * (time_now * 4.5).sin().abs() as f32;
         accent.gamma_multiply(pulse)
     } else {
         accent.gamma_multiply(base_alpha)
@@ -1312,7 +1312,7 @@ fn paint_span_pill(
 
     if running && bar.width() >= 12.0 {
         // Animated progress shimmer traveling across the live span.
-        let phase = (time_now as f32 * 0.85).fract();
+        let phase = (time_now * 0.85).fract() as f32;
         let sw = (bar.width() * 0.28).clamp(8.0, 32.0);
         let sx = bar.left() + (bar.width() + sw) * phase - sw;
         let clipped = Rect::from_min_max(

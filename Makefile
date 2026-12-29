@@ -127,11 +127,12 @@ help:
 	@echo "make host             link the Porffor CLI"
 	@echo "make daemon           link the Porffor supervisor, daemon and terminal worker"
 	@echo "make tp               Porffor install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
-	@echo "make tpui             desktop client (Rust 1.98 or newer)"
+	@echo "make tpui             desktop client (Rust 1.98 or newer), TPUI_PGO=1 for a faster one in two builds"
 	@echo "make tpui-check       its tests"
 	@echo "make tpui-appimage    it as an AppImage in $(DIST_DIR) (needs mksquashfs)"
 	@echo "make tpui-flatpak     it as a Flatpak bundle in $(DIST_DIR) (needs flatpak-builder)"
 	@echo "make tpui-dmg         it as a macOS disk image in $(DIST_DIR) (on a Mac)"
+	@echo "make tpui-wire-check  its wire format against the paseo submodule"
 	@echo "make tp-check         build tp and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
 	@echo "make porffor-latest   pin Porffor's latest release and run the smoke checks on it"
@@ -507,7 +508,7 @@ ifeq ($(UNAME_S),Linux)
   TPUI_CARGO_TARGET := --target $(TPUI_RUST_TARGET)
 endif
 
-.PHONY: tpui-ghostty tpui tpui-check tpui-tree tpui-appimage tpui-flatpak tpui-dmg
+.PHONY: tpui-ghostty tpui tpui-check tpui-wire-check tpui-tree tpui-appimage tpui-flatpak tpui-dmg
 # Named by what it was built from, so that another revision or target replaces it.
 TPUI_GHOSTTY_BUILT := $(TPUI_GHOSTTY_PREFIX)/.built-$(TPUI_GHOSTTY_REVISION)-$(or $(TPUI_ZIG_TARGET),native)
 tpui-ghostty: $(if $(filter file,$(origin TPUI_GHOSTTY_PREFIX)),$(TPUI_GHOSTTY_BUILT),$(TPUI_GHOSTTY_PREFIX)/lib/libghostty-vt.a)
@@ -543,6 +544,7 @@ $(TPUI_PARTS)/.ready: $(TPUI_PARTS_LIST)
 	touch "$@"
 endif
 
+# TPUI_PGO=1 optimizes for a recorded session, in two builds.
 tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 	mkdir -p "$(BUILD_DIR)/tpui"
 	$(PYTHON) scripts/tpui-licenses.py "$(ROOT)/native/ghostty/LICENSE" \
@@ -550,13 +552,27 @@ tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 	@# A newer date alone makes cargo compile the app again.
 	cd "$(BUILD_DIR)/tpui" && { cmp -s tpui-licenses.new tpui-licenses.txt || cp tpui-licenses.new tpui-licenses.txt; }
 	rm "$(BUILD_DIR)/tpui/tpui-licenses.new"
+ifdef TPUI_PGO
+	TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" $(TPUI_CARGO_ENV) TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" \
+	  CARGO="$(CARGO)" bun scripts/tpui-pgo.ts "$(TPUI_TARGET)"
+else
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
 	  TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" $(CARGO) build --release --locked $(TPUI_CARGO_TARGET)
+endif
 	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
 	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
 
 tpui-check: tpui-ghostty
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
+
+TP_WIRE_DIR := $(BUILD_DIR)/tp-wire
+tpui-wire-check: tpui-ghostty
+	rm -rf "$(TP_WIRE_DIR)"
+	bun scripts/tp-wire-fixture.ts write "$(TP_WIRE_DIR)"
+	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" \
+	  TP1_FIXTURE_IN="$(TP_WIRE_DIR)/tp1.bin" TP3_FIXTURE_IN="$(TP_WIRE_DIR)/tp3.bin" \
+	  TP1_C2S_OUT="$(TP_WIRE_DIR)/tp1-c2s.bin" TP3_C2S_OUT="$(TP_WIRE_DIR)/tp3-c2s.bin" $(CARGO) test --locked turbopaseo::
+	bun scripts/tp-wire-fixture.ts read "$(TP_WIRE_DIR)"
 
 # What the AppImage and the Flatpak contain.
 TPUI_TREE := $(BUILD_DIR)/tpui/tree

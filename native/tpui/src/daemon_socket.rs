@@ -217,11 +217,40 @@ fn shm_ring_write(
 }
 
 #[cfg(unix)]
-fn shm_ring_read(
+fn shm_ring_peek_kind(
     ring: &[u8],
     head_atom: &std::sync::atomic::AtomicU32,
     tail_atom: &std::sync::atomic::AtomicU32,
-) -> Option<Result<(u8, Vec<u8>), &'static str>> {
+) -> Option<u8> {
+    use std::sync::atomic::Ordering;
+    let tail = tail_atom.load(Ordering::Relaxed);
+    let head = head_atom.load(Ordering::Acquire);
+    let avail = head.wrapping_sub(tail) as usize;
+    if avail < 5 {
+        return None;
+    }
+    let mask = TP3_SHM_RING_BYTES - 1;
+    let pos = (tail as usize) & mask;
+    let mut hdr = [0u8; 5];
+    let first = (TP3_SHM_RING_BYTES - pos).min(5);
+    hdr[..first].copy_from_slice(&ring[pos..pos + first]);
+    if first < 5 {
+        hdr[first..].copy_from_slice(&ring[..5 - first]);
+    }
+    let len = u32::from_le_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+    if len >= TP3_SHM_RING_BYTES || avail < 5 + len {
+        return None;
+    }
+    Some(hdr[0])
+}
+
+#[cfg(unix)]
+fn shm_ring_read_into(
+    ring: &[u8],
+    head_atom: &std::sync::atomic::AtomicU32,
+    tail_atom: &std::sync::atomic::AtomicU32,
+    dst: &mut Vec<u8>,
+) -> Option<Result<u8, &'static str>> {
     use std::sync::atomic::Ordering;
     let tail = tail_atom.load(Ordering::Relaxed);
     let head = head_atom.load(Ordering::Acquire);
@@ -246,17 +275,33 @@ fn shm_ring_read(
         return None;
     }
     let p_pos = (pos + 5) & mask;
-    let mut payload = vec![0u8; len];
+    dst.clear();
+    dst.resize(len, 0);
     let p_first = (TP3_SHM_RING_BYTES - p_pos).min(len);
-    payload[..p_first].copy_from_slice(&ring[p_pos..p_pos + p_first]);
+    dst[..p_first].copy_from_slice(&ring[p_pos..p_pos + p_first]);
     if p_first < len {
-        payload[p_first..].copy_from_slice(&ring[..len - p_first]);
+        dst[p_first..].copy_from_slice(&ring[..len - p_first]);
     }
     tail_atom.store(tail.wrapping_add((5 + len) as u32), Ordering::Release);
-    Some(Ok((kind, payload)))
+    Some(Ok(kind))
+}
+
+#[cfg(all(unix, test))]
+fn shm_ring_read(
+    ring: &[u8],
+    head_atom: &std::sync::atomic::AtomicU32,
+    tail_atom: &std::sync::atomic::AtomicU32,
+) -> Option<Result<(u8, Vec<u8>), &'static str>> {
+    let mut payload = Vec::new();
+    match shm_ring_read_into(ring, head_atom, tail_atom, &mut payload) {
+        Some(Ok(kind)) => Some(Ok((kind, payload))),
+        Some(Err(e)) => Some(Err(e)),
+        None => None,
+    }
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(test), allow(dead_code))]
 struct IoUringPoll {
     ring_fd: i32,
     sq_ptr: *mut u8,
@@ -272,6 +317,9 @@ struct IoUringPoll {
     cq_tail_off: usize,
     cq_mask: u32,
     cqes_off: usize,
+    rx_armed: bool,
+    stop_armed: bool,
+    use_multishot: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -400,54 +448,121 @@ impl IoUringPoll {
             cq_tail_off,
             cq_mask,
             cqes_off,
+            rx_armed: false,
+            stop_armed: false,
+            use_multishot: true,
         })
     }
 
-    /// Block via `IORING_OP_POLL_ADD` until `fd` becomes readable (single `io_uring_enter` syscall).
+    #[allow(dead_code)]
     fn poll_readable(&mut self, fd: i32) -> bool {
+        self.poll_readable_or_stop(fd, -1)
+    }
+
+    /// Persistent `IORING_OP_POLL_ADD` on `rx_fd` (multishot when supported) and optional `stop_fd`.
+    /// Steady-state wakes on Linux 5.13+ submit 0 SQEs (`IORING_POLL_ADD_MULTI`).
+    fn poll_readable_or_stop(&mut self, rx_fd: i32, stop_fd: i32) -> bool {
         use std::sync::atomic::{AtomicU32, Ordering};
         const IORING_OP_POLL_ADD: u8 = 6;
         const IORING_ENTER_GETEVENTS: u32 = 1;
+        const IORING_POLL_ADD_MULTI: u32 = 1;
+        const IORING_CQE_F_MORE: u32 = 1 << 1;
         unsafe {
-            let sq_tail_atom = &*(self.sq_ptr.add(self.sq_tail_off) as *const AtomicU32);
-            let tail = sq_tail_atom.load(Ordering::Relaxed);
-            let idx = (tail & self.sq_mask) as usize;
-            let sqe = &mut *self.sqes.add(idx);
-            sqe.fill(0);
-            sqe[0] = IORING_OP_POLL_ADD;
-            sqe[4..8].copy_from_slice(&fd.to_ne_bytes());
-            sqe[28..32].copy_from_slice(&(libc::POLLIN as u32).to_ne_bytes());
-            sqe[32..40].copy_from_slice(&1u64.to_ne_bytes());
-            *(self.sq_ptr.add(self.sq_array_off) as *mut u32).add(idx) = idx as u32;
-            sq_tail_atom.store(tail.wrapping_add(1), Ordering::Release);
+            loop {
+                let sq_tail_atom = &*(self.sq_ptr.add(self.sq_tail_off) as *const AtomicU32);
+                let mut tail = sq_tail_atom.load(Ordering::Relaxed);
+                let mut to_submit = 0u32;
 
-            let ret = libc::syscall(
-                libc::SYS_io_uring_enter,
-                self.ring_fd,
-                1u32,
-                1u32,
-                IORING_ENTER_GETEVENTS,
-                std::ptr::null::<libc::c_void>(),
-                0usize,
-            );
-            if ret < 0 {
-                return false;
-            }
-            let cq_head_atom = &*(self.cq_ptr.add(self.cq_head_off) as *const AtomicU32);
-            let cq_tail_atom = &*(self.cq_ptr.add(self.cq_tail_off) as *const AtomicU32);
-            let mut head = cq_head_atom.load(Ordering::Relaxed);
-            let ctail = cq_tail_atom.load(Ordering::Acquire);
-            let mut ok = false;
-            while head != ctail {
-                let cqe_ptr = self.cq_ptr.add(self.cqes_off + ((head & self.cq_mask) as usize) * 16);
-                let res = *(cqe_ptr.add(8) as *const i32);
-                if res > 0 {
-                    ok = true;
+                if !self.rx_armed {
+                    let idx = (tail & self.sq_mask) as usize;
+                    let sqe = &mut *self.sqes.add(idx);
+                    sqe.fill(0);
+                    sqe[0] = IORING_OP_POLL_ADD;
+                    sqe[4..8].copy_from_slice(&rx_fd.to_ne_bytes());
+                    let multi = if self.use_multishot { IORING_POLL_ADD_MULTI } else { 0 };
+                    sqe[24..28].copy_from_slice(&multi.to_ne_bytes());
+                    sqe[28..32].copy_from_slice(&(libc::POLLIN as u32).to_ne_bytes());
+                    sqe[32..40].copy_from_slice(&1u64.to_ne_bytes());
+                    *(self.sq_ptr.add(self.sq_array_off) as *mut u32).add(idx) = idx as u32;
+                    tail = tail.wrapping_add(1);
+                    self.rx_armed = true;
+                    to_submit += 1;
                 }
-                head = head.wrapping_add(1);
+                if stop_fd >= 0 && !self.stop_armed {
+                    let idx = (tail & self.sq_mask) as usize;
+                    let sqe = &mut *self.sqes.add(idx);
+                    sqe.fill(0);
+                    sqe[0] = IORING_OP_POLL_ADD;
+                    sqe[4..8].copy_from_slice(&stop_fd.to_ne_bytes());
+                    sqe[28..32].copy_from_slice(&(libc::POLLIN as u32).to_ne_bytes());
+                    sqe[32..40].copy_from_slice(&2u64.to_ne_bytes());
+                    *(self.sq_ptr.add(self.sq_array_off) as *mut u32).add(idx) = idx as u32;
+                    tail = tail.wrapping_add(1);
+                    self.stop_armed = true;
+                    to_submit += 1;
+                }
+                if to_submit > 0 {
+                    sq_tail_atom.store(tail, Ordering::Release);
+                }
+
+                loop {
+                    let ret = libc::syscall(
+                        libc::SYS_io_uring_enter,
+                        self.ring_fd,
+                        to_submit,
+                        1u32,
+                        IORING_ENTER_GETEVENTS,
+                        std::ptr::null::<libc::c_void>(),
+                        0usize,
+                    );
+                    to_submit = 0;
+                    if ret < 0 {
+                        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                            continue;
+                        }
+                        return false;
+                    }
+                    break;
+                }
+
+                let cq_head_atom = &*(self.cq_ptr.add(self.cq_head_off) as *const AtomicU32);
+                let cq_tail_atom = &*(self.cq_ptr.add(self.cq_tail_off) as *const AtomicU32);
+                let mut head = cq_head_atom.load(Ordering::Relaxed);
+                let ctail = cq_tail_atom.load(Ordering::Acquire);
+                let mut woke_rx = false;
+                let mut stopped = false;
+                let mut retry_oneshot = false;
+                while head != ctail {
+                    let cqe_ptr =
+                        self.cq_ptr.add(self.cqes_off + ((head & self.cq_mask) as usize) * 16);
+                    let user_data = *(cqe_ptr as *const u64);
+                    let res = *(cqe_ptr.add(8) as *const i32);
+                    let cqe_flags = *(cqe_ptr.add(12) as *const u32);
+                    if user_data == 1 {
+                        if res == -libc::EINVAL && self.use_multishot {
+                            self.use_multishot = false;
+                            self.rx_armed = false;
+                            retry_oneshot = true;
+                        } else {
+                            if (cqe_flags & IORING_CQE_F_MORE) == 0 {
+                                self.rx_armed = false;
+                            }
+                            if res > 0 {
+                                woke_rx = true;
+                            }
+                        }
+                    } else if user_data == 2 {
+                        self.stop_armed = false;
+                        stopped = true;
+                    }
+                    head = head.wrapping_add(1);
+                }
+                cq_head_atom.store(head, Ordering::Release);
+                if retry_oneshot && !stopped {
+                    continue;
+                }
+                return woke_rx && !stopped;
             }
-            cq_head_atom.store(head, Ordering::Release);
-            ok
         }
     }
 }
@@ -456,16 +571,13 @@ impl IoUringPoll {
 struct ShmRingTransport {
     region: ShmRegion,
     doorbell: Option<tokio::net::UnixStream>,
-    rx_event_fd: Option<i32>,
+    rx_async_fd: Option<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>,
     tx_event_fd: Option<i32>,
 }
 
 #[cfg(unix)]
 impl Drop for ShmRingTransport {
     fn drop(&mut self) {
-        if let Some(fd) = self.rx_event_fd.take() {
-            unsafe { libc::close(fd) };
-        }
         if let Some(fd) = self.tx_event_fd.take() {
             unsafe { libc::close(fd) };
         }
@@ -481,44 +593,44 @@ impl ShmRingTransport {
         Ok(Self {
             region,
             doorbell,
-            rx_event_fd: None,
+            rx_async_fd: None,
             tx_event_fd: None,
         })
     }
 
     fn from_fds(shm_fd: i32, rx_event_fd: Option<i32>, tx_event_fd: Option<i32>) -> Result<Self, String> {
+        use std::os::fd::FromRawFd;
         let region = ShmRegion::from_raw_fd(shm_fd)?;
-        if let Some(fd) = rx_event_fd {
-            unsafe {
-                let fl = libc::fcntl(fd, libc::F_GETFL, 0);
-                if fl >= 0 {
-                    libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+        let rx_async_fd = match rx_event_fd {
+            Some(fd) => {
+                unsafe {
+                    let fl = libc::fcntl(fd, libc::F_GETFL, 0);
+                    if fl >= 0 {
+                        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+                    }
                 }
+                // SAFETY: `owned` is a valid non-blocking eventfd owned exclusively by `AsyncFd`.
+                unsafe {
+                    let owned = std::os::fd::OwnedFd::from_raw_fd(fd);
+                    tokio::io::unix::AsyncFd::register_with_interest(
+                        owned,
+                        tokio::io::Interest::READABLE,
+                    )
+                }
+                .ok()
             }
-        }
+            None => None,
+        };
         Ok(Self {
             region,
             doorbell: None,
-            rx_event_fd,
+            rx_async_fd,
             tx_event_fd,
         })
     }
 
-    async fn send_frame(&mut self, frame: Message) -> Result<usize, Error> {
+    async fn send_slice(&mut self, kind: u8, bytes: &[u8]) -> Result<usize, Error> {
         use std::sync::atomic::Ordering;
-        let (kind, bytes): (u8, &[u8]) = match &frame {
-            Message::Text(t) => (TP3_UNIX_FRAME_TEXT, t.as_bytes()),
-            Message::Binary(b) => (TP3_UNIX_FRAME_BINARY, b),
-            Message::Close(_) => {
-                self.region.atomic_u32(76).store(1, Ordering::Release);
-                if let Some(fd) = self.tx_event_fd {
-                    let one = 1u64;
-                    unsafe { libc::write(fd, (&one as *const u64).cast(), 8) };
-                }
-                return Ok(0);
-            }
-            _ => return Ok(0),
-        };
         loop {
             if self.region.atomic_u32(76).load(Ordering::Acquire) != 0 {
                 return Err(wire_error("SHM peer closed"));
@@ -544,27 +656,54 @@ impl ShmRingTransport {
         }
     }
 
-    async fn next_frame(&mut self) -> Option<Result<Message, Error>> {
+    async fn send_frame(&mut self, frame: Message) -> Result<usize, Error> {
+        use std::sync::atomic::Ordering;
+        match &frame {
+            Message::Text(t) => self.send_slice(TP3_UNIX_FRAME_TEXT, t.as_bytes()).await,
+            Message::Binary(b) => self.send_slice(TP3_UNIX_FRAME_BINARY, b).await,
+            Message::Close(_) => {
+                self.region.atomic_u32(76).store(1, Ordering::Release);
+                if let Some(fd) = self.tx_event_fd {
+                    let one = 1u64;
+                    unsafe { libc::write(fd, (&one as *const u64).cast(), 8) };
+                }
+                Ok(0)
+            }
+            _ => Ok(0),
+        }
+    }
+
+    fn try_next_binary_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<(), Error>> {
+        let kind = shm_ring_peek_kind(
+            self.region.s2c_data(),
+            self.region.atomic_u32(12),
+            self.region.atomic_u32(16),
+        )?;
+        if kind != TP3_UNIX_FRAME_BINARY && kind != TP3_UNIX_FRAME_RAW_BIN {
+            return None;
+        }
+        match shm_ring_read_into(
+            self.region.s2c_data(),
+            self.region.atomic_u32(12),
+            self.region.atomic_u32(16),
+            dst,
+        )? {
+            Ok(_) => Some(Ok(())),
+            Err(e) => Some(Err(wire_error(e))),
+        }
+    }
+
+    async fn next_frame_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<u8, Error>> {
         use std::sync::atomic::Ordering;
         let mut spins = 0u32;
         loop {
-            if let Some(res) = shm_ring_read(
+            if let Some(res) = shm_ring_read_into(
                 self.region.s2c_data(),
                 self.region.atomic_u32(12),
                 self.region.atomic_u32(16),
+                dst,
             ) {
-                return match res {
-                    Ok((TP3_UNIX_FRAME_TEXT, payload)) => match String::from_utf8(payload) {
-                        Ok(s) => Some(Ok(Message::Text(s.into()))),
-                        Err(_) => Some(Err(wire_error("Invalid UTF-8 in SHM text frame"))),
-                    },
-                    Ok((TP3_UNIX_FRAME_BINARY | TP3_UNIX_FRAME_RAW_BIN, payload)) => {
-                        Some(Ok(Message::Binary(payload.into())))
-                    }
-                    Ok((TP3_UNIX_FRAME_CLOSE, _)) => Some(Ok(Message::Close(None))),
-                    Ok(_) => Some(Err(wire_error("Unknown SHM frame kind"))),
-                    Err(e) => Some(Err(wire_error(e))),
-                };
+                return Some(res.map_err(wire_error));
             }
             if self.region.atomic_u32(76).load(Ordering::Acquire) != 0 {
                 return None;
@@ -572,7 +711,7 @@ impl ShmRingTransport {
             if spins < 16 {
                 spins += 1;
                 tokio::task::yield_now().await;
-            } else if let Some(rx_fd) = self.rx_event_fd {
+            } else if let Some(rx_async) = self.rx_async_fd.as_ref() {
                 self.region.atomic_u32(20).store(1, Ordering::Release);
                 if self.region.atomic_u32(12).load(Ordering::Acquire)
                     != self.region.atomic_u32(16).load(Ordering::Relaxed)
@@ -580,27 +719,16 @@ impl ShmRingTransport {
                     self.region.atomic_u32(20).store(0, Ordering::Relaxed);
                     continue;
                 }
-                // Zero-poll Linux io_uring (with portable poll() fallback) via spawn_blocking
-                let _ = tokio::task::spawn_blocking(move || {
-                    #[cfg(target_os = "linux")]
-                    if let Some(mut uring) = IoUringPoll::new() {
-                        let _ = uring.poll_readable(rx_fd);
-                        let mut val = 0u64;
-                        unsafe { while libc::read(rx_fd, (&mut val as *mut u64).cast(), 8) > 0 {} }
-                        return;
-                    }
-                    let mut pfd = libc::pollfd {
-                        fd: rx_fd,
-                        events: libc::POLLIN,
-                        revents: 0,
-                    };
+                // Zero-thread-hop wakeup directly inside Tokio's reactor via AsyncFd on eventfd
+                if let Ok(mut guard) = rx_async.readable().await {
+                    use std::os::fd::AsRawFd;
+                    let mut val = 0u64;
+                    let fd = rx_async.get_ref().as_raw_fd();
                     unsafe {
-                        let _ = libc::poll(&mut pfd, 1, 50);
-                        let mut val = 0u64;
-                        while libc::read(rx_fd, (&mut val as *mut u64).cast(), 8) > 0 {}
+                        while libc::read(fd, (&mut val as *mut u64).cast(), 8) > 0 {}
                     }
-                })
-                .await;
+                    guard.clear_ready();
+                }
                 self.region.atomic_u32(20).store(0, Ordering::Relaxed);
                 spins = 0;
             } else if let Some(bell) = self.doorbell.as_mut() {
@@ -623,21 +751,37 @@ impl ShmRingTransport {
             }
         }
     }
+
+    async fn next_frame(&mut self) -> Option<Result<Message, Error>> {
+        let mut payload = Vec::new();
+        match self.next_frame_into(&mut payload).await? {
+            Ok(TP3_UNIX_FRAME_TEXT) => match String::from_utf8(payload) {
+                Ok(s) => Some(Ok(Message::Text(s.into()))),
+                Err(_) => Some(Err(wire_error("Invalid UTF-8 in SHM text frame"))),
+            },
+            Ok(TP3_UNIX_FRAME_BINARY | TP3_UNIX_FRAME_RAW_BIN) => {
+                Some(Ok(Message::Binary(payload.into())))
+            }
+            Ok(TP3_UNIX_FRAME_CLOSE) => Some(Ok(Message::Close(None))),
+            Ok(_) => Some(Err(wire_error("Unknown SHM frame kind"))),
+            Err(e) => Some(Err(e)),
+        }
+    }
 }
 
 #[cfg(unix)]
-fn recv_scm_rights_fds(sock_fd: i32) -> Option<Vec<i32>> {
+fn recv_scm_rights_fds(sock_fd: i32) -> std::io::Result<Vec<i32>> {
     let mut tag = 0u8;
     let mut iov = libc::iovec {
         iov_base: (&mut tag as *mut u8).cast(),
         iov_len: 1,
     };
-    let mut cbuf = [0u8; 64];
+    let mut cbuf = [0u64; 8];
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = cbuf.as_mut_ptr().cast();
-    msg.msg_controllen = cbuf.len() as _;
+    msg.msg_controllen = std::mem::size_of_val(&cbuf) as _;
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let flags = libc::MSG_CMSG_CLOEXEC;
@@ -645,8 +789,14 @@ fn recv_scm_rights_fds(sock_fd: i32) -> Option<Vec<i32>> {
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let flags = 0;
     let n = unsafe { libc::recvmsg(sock_fd, &mut msg, flags) };
-    if n <= 0 {
-        return None;
+    if n < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if n == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "peer closed unix socket before SCM_RIGHTS",
+        ));
     }
     let mut out = Vec::new();
     unsafe {
@@ -667,7 +817,7 @@ fn recv_scm_rights_fds(sock_fd: i32) -> Option<Vec<i32>> {
             cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
         }
     }
-    if out.is_empty() { None } else { Some(out) }
+    Ok(out)
 }
 
 #[cfg(unix)]
@@ -732,25 +882,58 @@ impl UnixTransport {
         Ok(())
     }
 
+    async fn write_frame_vectored(&mut self, kind: u8, payload: &[u8]) -> Result<usize, Error> {
+        let mut hdr = [0u8; 5];
+        hdr[0] = kind;
+        hdr[1..5].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        // Coalesce small frames (<= 4 KiB) into a single stack write; use writev for larger frames
+        if payload.len() <= 4096 {
+            let mut stack = [0u8; 5 + 4096];
+            stack[..5].copy_from_slice(&hdr);
+            stack[5..5 + payload.len()].copy_from_slice(payload);
+            self.write_all(&stack[..5 + payload.len()]).await?;
+            return Ok(5 + payload.len());
+        }
+        let mut h_off = 0usize;
+        let mut p_off = 0usize;
+        while h_off < 5 || p_off < payload.len() {
+            self.stream.writable().await.map_err(Error::Io)?;
+            let written = if h_off < 5 {
+                let bufs = [
+                    std::io::IoSlice::new(&hdr[h_off..]),
+                    std::io::IoSlice::new(&payload[p_off..]),
+                ];
+                self.stream.try_write_vectored(&bufs)
+            } else {
+                self.stream.try_write(&payload[p_off..])
+            };
+            match written {
+                Ok(0) => {
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "Unix TP3 write zero",
+                    )));
+                }
+                Ok(n) => {
+                    let h_rem = 5 - h_off;
+                    if n <= h_rem {
+                        h_off += n;
+                    } else {
+                        h_off = 5;
+                        p_off += n - h_rem;
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(Error::Io(e)),
+            }
+        }
+        Ok(5 + payload.len())
+    }
+
     async fn send_frame(&mut self, frame: Message) -> Result<usize, Error> {
         match frame {
-            Message::Text(text) => {
-                let b = text.as_bytes();
-                let mut hdr = [0u8; 5];
-                hdr[0] = TP3_UNIX_FRAME_TEXT;
-                hdr[1..5].copy_from_slice(&(b.len() as u32).to_le_bytes());
-                self.write_all(&hdr).await?;
-                self.write_all(b).await?;
-                Ok(5 + b.len())
-            }
-            Message::Binary(bytes) => {
-                let mut hdr = [0u8; 5];
-                hdr[0] = TP3_UNIX_FRAME_BINARY;
-                hdr[1..5].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-                self.write_all(&hdr).await?;
-                self.write_all(&bytes).await?;
-                Ok(5 + bytes.len())
-            }
+            Message::Text(text) => self.write_frame_vectored(TP3_UNIX_FRAME_TEXT, text.as_bytes()).await,
+            Message::Binary(bytes) => self.write_frame_vectored(TP3_UNIX_FRAME_BINARY, &bytes).await,
             Message::Close(_) => {
                 let hdr = [TP3_UNIX_FRAME_CLOSE, 0, 0, 0, 0];
                 let _ = self.write_all(&hdr).await;
@@ -760,7 +943,33 @@ impl UnixTransport {
         }
     }
 
-    async fn next_frame(&mut self) -> Option<Result<Message, Error>> {
+    fn try_next_binary_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<(), Error>> {
+        if self.rx_buf.len() < 5 {
+            return None;
+        }
+        let kind = self.rx_buf[0];
+        if kind != TP3_UNIX_FRAME_BINARY && kind != TP3_UNIX_FRAME_RAW_BIN {
+            return None;
+        }
+        let len = u32::from_le_bytes([
+            self.rx_buf[1],
+            self.rx_buf[2],
+            self.rx_buf[3],
+            self.rx_buf[4],
+        ]) as usize;
+        if len > TP3_UNIX_MAX_FRAME_BYTES {
+            return Some(Err(wire_error("Unix TP3 frame exceeds limit")));
+        }
+        if self.rx_buf.len() < 5 + len {
+            return None;
+        }
+        dst.clear();
+        dst.extend_from_slice(&self.rx_buf[5..5 + len]);
+        self.rx_buf.drain(..5 + len);
+        Some(Ok(()))
+    }
+
+    async fn next_frame_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<u8, Error>> {
         loop {
             if self.rx_buf.len() >= 5 {
                 let kind = self.rx_buf[0];
@@ -774,19 +983,10 @@ impl UnixTransport {
                     return Some(Err(wire_error("Unix TP3 frame exceeds limit")));
                 }
                 if self.rx_buf.len() >= 5 + len {
-                    let payload = self.rx_buf[5..5 + len].to_vec();
+                    dst.clear();
+                    dst.extend_from_slice(&self.rx_buf[5..5 + len]);
                     self.rx_buf.drain(..5 + len);
-                    return match kind {
-                        TP3_UNIX_FRAME_TEXT => match String::from_utf8(payload) {
-                            Ok(s) => Some(Ok(Message::Text(s.into()))),
-                            Err(_) => Some(Err(wire_error("Invalid UTF-8 in Unix TP3 text frame"))),
-                        },
-                        TP3_UNIX_FRAME_BINARY | TP3_UNIX_FRAME_RAW_BIN => {
-                            Some(Ok(Message::Binary(payload.into())))
-                        }
-                        TP3_UNIX_FRAME_CLOSE => Some(Ok(Message::Close(None))),
-                        _ => Some(Err(wire_error("Unknown Unix TP3 frame kind"))),
-                    };
+                    return Some(Ok(kind));
                 }
             }
             if let Err(e) = self.stream.readable().await {
@@ -801,10 +1001,210 @@ impl UnixTransport {
             }
         }
     }
+
+    async fn next_frame(&mut self) -> Option<Result<Message, Error>> {
+        let mut payload = Vec::new();
+        match self.next_frame_into(&mut payload).await? {
+            Ok(TP3_UNIX_FRAME_TEXT) => match String::from_utf8(payload) {
+                Ok(s) => Some(Ok(Message::Text(s.into()))),
+                Err(_) => Some(Err(wire_error("Invalid UTF-8 in Unix TP3 text frame"))),
+            },
+            Ok(TP3_UNIX_FRAME_BINARY | TP3_UNIX_FRAME_RAW_BIN) => {
+                Some(Ok(Message::Binary(payload.into())))
+            }
+            Ok(TP3_UNIX_FRAME_CLOSE) => Some(Ok(Message::Close(None))),
+            Ok(_) => Some(Err(wire_error("Unknown Unix TP3 frame kind"))),
+            Err(e) => Some(Err(e)),
+        }
+    }
+}
+
+/// Zero-allocation inbound frame descriptor returned by `DaemonSocket::next_into`.
+pub enum InboundMsg {
+    /// Caller's reused scratch buffer holds a binary frame (SHM / Unix fast path).
+    ScratchBinary,
+    /// Caller's reused scratch buffer holds a UTF-8 text frame (SHM / Unix fast path).
+    ScratchText,
+    /// WebSocket or control frame (Ping, Pong, Close, or WS Text/Binary).
+    Ws(Message),
+}
+
+/// Raw unmasked 5-byte-framed TP3 TCP transport (`tp3+tcp://host:port`) with `TCP_NODELAY`
+/// and vectored writes (zero WebSocket framing/masking overhead on LAN/VPC/Tailscale links).
+struct TcpTransport {
+    stream: tokio::net::TcpStream,
+    rx_buf: Vec<u8>,
+}
+
+impl TcpTransport {
+    async fn connect(addr: &str) -> Result<Self, String> {
+        let stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .map_err(|e| format!("TCP TP3 connect failed ({addr}): {e}"))?;
+        let _ = stream.set_nodelay(true);
+        Ok(Self {
+            stream,
+            rx_buf: Vec::with_capacity(8192),
+        })
+    }
+
+    async fn write_all(&mut self, mut bytes: &[u8]) -> Result<(), Error> {
+        while !bytes.is_empty() {
+            self.stream.writable().await.map_err(Error::Io)?;
+            match self.stream.try_write(bytes) {
+                Ok(0) => {
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "TCP TP3 write zero",
+                    )));
+                }
+                Ok(n) => bytes = &bytes[n..],
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(Error::Io(e)),
+            }
+        }
+        Ok(())
+    }
+
+    async fn write_frame_vectored(&mut self, kind: u8, payload: &[u8]) -> Result<usize, Error> {
+        let mut hdr = [0u8; 5];
+        hdr[0] = kind;
+        hdr[1..5].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        if payload.len() <= 4096 {
+            let mut stack = [0u8; 5 + 4096];
+            stack[..5].copy_from_slice(&hdr);
+            stack[5..5 + payload.len()].copy_from_slice(payload);
+            self.write_all(&stack[..5 + payload.len()]).await?;
+            return Ok(5 + payload.len());
+        }
+        let mut h_off = 0usize;
+        let mut p_off = 0usize;
+        while h_off < 5 || p_off < payload.len() {
+            self.stream.writable().await.map_err(Error::Io)?;
+            let written = if h_off < 5 {
+                let bufs = [
+                    std::io::IoSlice::new(&hdr[h_off..]),
+                    std::io::IoSlice::new(&payload[p_off..]),
+                ];
+                self.stream.try_write_vectored(&bufs)
+            } else {
+                self.stream.try_write(&payload[p_off..])
+            };
+            match written {
+                Ok(0) => {
+                    return Err(Error::Io(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "TCP TP3 write zero",
+                    )));
+                }
+                Ok(n) => {
+                    let h_rem = 5 - h_off;
+                    if n <= h_rem {
+                        h_off += n;
+                    } else {
+                        h_off = 5;
+                        p_off += n - h_rem;
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(Error::Io(e)),
+            }
+        }
+        Ok(5 + payload.len())
+    }
+
+    async fn send_frame(&mut self, frame: Message) -> Result<usize, Error> {
+        match frame {
+            Message::Text(text) => self.write_frame_vectored(TP3_UNIX_FRAME_TEXT, text.as_bytes()).await,
+            Message::Binary(bytes) => self.write_frame_vectored(TP3_UNIX_FRAME_BINARY, &bytes).await,
+            Message::Close(_) => {
+                let hdr = [TP3_UNIX_FRAME_CLOSE, 0, 0, 0, 0];
+                let _ = self.write_all(&hdr).await;
+                Ok(0)
+            }
+            _ => Ok(0),
+        }
+    }
+
+    fn try_next_binary_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<(), Error>> {
+        if self.rx_buf.len() < 5 {
+            return None;
+        }
+        let kind = self.rx_buf[0];
+        if kind != TP3_UNIX_FRAME_BINARY && kind != TP3_UNIX_FRAME_RAW_BIN {
+            return None;
+        }
+        let len = u32::from_le_bytes([
+            self.rx_buf[1],
+            self.rx_buf[2],
+            self.rx_buf[3],
+            self.rx_buf[4],
+        ]) as usize;
+        if len > TP3_UNIX_MAX_FRAME_BYTES {
+            return Some(Err(wire_error("TCP TP3 frame exceeds limit")));
+        }
+        if self.rx_buf.len() < 5 + len {
+            return None;
+        }
+        dst.clear();
+        dst.extend_from_slice(&self.rx_buf[5..5 + len]);
+        self.rx_buf.drain(..5 + len);
+        Some(Ok(()))
+    }
+
+    async fn next_frame_into(&mut self, dst: &mut Vec<u8>) -> Option<Result<u8, Error>> {
+        loop {
+            if self.rx_buf.len() >= 5 {
+                let kind = self.rx_buf[0];
+                let len = u32::from_le_bytes([
+                    self.rx_buf[1],
+                    self.rx_buf[2],
+                    self.rx_buf[3],
+                    self.rx_buf[4],
+                ]) as usize;
+                if len > TP3_UNIX_MAX_FRAME_BYTES {
+                    return Some(Err(wire_error("TCP TP3 frame exceeds limit")));
+                }
+                if self.rx_buf.len() >= 5 + len {
+                    dst.clear();
+                    dst.extend_from_slice(&self.rx_buf[5..5 + len]);
+                    self.rx_buf.drain(..5 + len);
+                    return Some(Ok(kind));
+                }
+            }
+            if let Err(e) = self.stream.readable().await {
+                return Some(Err(Error::Io(e)));
+            }
+            let mut tmp = [0u8; 8192];
+            match self.stream.try_read(&mut tmp) {
+                Ok(0) => return None,
+                Ok(n) => self.rx_buf.extend_from_slice(&tmp[..n]),
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Some(Err(Error::Io(e))),
+            }
+        }
+    }
+
+    async fn next_frame(&mut self) -> Option<Result<Message, Error>> {
+        let mut payload = Vec::new();
+        match self.next_frame_into(&mut payload).await? {
+            Ok(TP3_UNIX_FRAME_TEXT) => match String::from_utf8(payload) {
+                Ok(s) => Some(Ok(Message::Text(s.into()))),
+                Err(_) => Some(Err(wire_error("Invalid UTF-8 in TCP TP3 text frame"))),
+            },
+            Ok(TP3_UNIX_FRAME_BINARY | TP3_UNIX_FRAME_RAW_BIN) => {
+                Some(Ok(Message::Binary(payload.into())))
+            }
+            Ok(TP3_UNIX_FRAME_CLOSE) => Some(Ok(Message::Close(None))),
+            Ok(_) => Some(Err(wire_error("Unknown TCP TP3 frame kind"))),
+            Err(e) => Some(Err(e)),
+        }
+    }
 }
 
 enum Transport {
     Ws(relay::Socket),
+    Tcp(TcpTransport),
     #[cfg(unix)]
     Unix(UnixTransport),
     #[cfg(unix)]
@@ -822,6 +1222,21 @@ impl DaemonSocket {
         input: &str,
         password: Option<&str>,
     ) -> Result<(Self, Option<String>), String> {
+        if let Some(tcp_addr) = input.strip_prefix("tp3+tcp://") {
+            let tcp = TcpTransport::connect(tcp_addr).await?;
+            let password = password.filter(|pw| !pw.is_empty()).map(str::to_owned);
+            wire_telemetry_reset();
+            wire_telemetry_set_transport(TP_TRANSPORT_UNIX);
+            return Ok((
+                Self {
+                    transport: Transport::Tcp(tcp),
+                    channel: None,
+                    tp: None,
+                },
+                password,
+            ));
+        }
+
         #[cfg(unix)]
         if let Some(shm_path) = input.strip_prefix("tp3+shm://") {
             let shm = ShmRingTransport::connect(shm_path).await?;
@@ -927,16 +1342,21 @@ impl DaemonSocket {
             let Transport::Unix(unix) = &mut self.transport else {
                 return false;
             };
-            let wait = tokio::time::timeout(
-                std::time::Duration::from_millis(500),
-                unix.stream.readable(),
-            )
-            .await;
-            if wait.is_err() {
-                return false;
-            }
-            let Some(fds) = recv_scm_rights_fds(unix.stream.as_raw_fd()) else {
-                return false;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+            let fds = loop {
+                match unix.stream.try_io(tokio::io::Interest::READABLE, || {
+                    recv_scm_rights_fds(unix.stream.as_raw_fd())
+                }) {
+                    Ok(fds) if !fds.is_empty() => break fds,
+                    Ok(_) => return false,
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        match tokio::time::timeout_at(deadline, unix.stream.readable()).await {
+                            Ok(Ok(())) => continue,
+                            _ => return false,
+                        }
+                    }
+                    Err(_) => return false,
+                }
             };
             let shm_fd = fds[0];
             let rx_bell = fds.get(1).copied();
@@ -994,7 +1414,8 @@ impl DaemonSocket {
 
     pub fn enable_turbopaseo(&mut self, version: u8) {
         if version > 0 && self.tp.is_none() {
-            let session = TurbopaseoClientSession::with_version(version);
+            let mut session = TurbopaseoClientSession::with_version(version);
+            session.set_zstd_decoder(decode_zstd_ruzstd);
             let actual = session.version();
             self.tp = Some(session);
             wire_telemetry_set_version(actual);
@@ -1080,9 +1501,33 @@ impl DaemonSocket {
             return Ok(());
         }
         if let Some(tp) = self.tp.as_mut()
-            && let Some(bytes) = tp.encode_ops_batch(ops)
+            && let Some(bytes) = tp.encode_ops_batch_ref(ops)
         {
-            return self.send(Message::Binary(bytes.into())).await;
+            if self.channel.is_none() {
+                let wire_len = bytes.len();
+                match &mut self.transport {
+                    #[cfg(unix)]
+                    Transport::Shm(shm) => {
+                        wire_telemetry_record_tx(wire_len);
+                        shm.send_slice(TP3_UNIX_FRAME_BINARY, bytes).await?;
+                        return Ok(());
+                    }
+                    #[cfg(unix)]
+                    Transport::Unix(unix) => {
+                        wire_telemetry_record_tx(wire_len);
+                        unix.write_frame_vectored(TP3_UNIX_FRAME_BINARY, bytes).await?;
+                        return Ok(());
+                    }
+                    Transport::Tcp(tcp) => {
+                        wire_telemetry_record_tx(wire_len);
+                        tcp.write_frame_vectored(TP3_UNIX_FRAME_BINARY, bytes).await?;
+                        return Ok(());
+                    }
+                    Transport::Ws(_) => {}
+                }
+            }
+            let owned = bytes.to_vec();
+            return self.send(Message::Binary(owned.into())).await;
         }
         for op in ops {
             self.send(Message::Text(op.to_legacy_json().into())).await?;
@@ -1110,6 +1555,10 @@ impl DaemonSocket {
         }
         match &mut self.transport {
             Transport::Ws(socket) => socket.send(frame).await,
+            Transport::Tcp(tcp) => {
+                tcp.send_frame(frame).await?;
+                Ok(())
+            }
             #[cfg(unix)]
             Transport::Unix(unix) => {
                 unix.send_frame(frame).await?;
@@ -1123,10 +1572,94 @@ impl DaemonSocket {
         }
     }
 
+    /// Non-blocking burst drain of immediately available binary frames on SHM / Unix / TCP transports.
+    /// Leaves non-binary frames (text/close) untouched for the next `next_into` call.
+    pub fn try_next_binary_into(&mut self, scratch: &mut Vec<u8>) -> Option<Result<(), Error>> {
+        if self.channel.is_some() {
+            return None;
+        }
+        let res = match &mut self.transport {
+            #[cfg(unix)]
+            Transport::Shm(shm) => shm.try_next_binary_into(scratch)?,
+            #[cfg(unix)]
+            Transport::Unix(unix) => unix.try_next_binary_into(scratch)?,
+            Transport::Tcp(tcp) => tcp.try_next_binary_into(scratch)?,
+            Transport::Ws(_) => return None,
+        };
+        if res.is_ok() && !scratch.is_empty() {
+            wire_telemetry_record_rx(scratch.len());
+        }
+        Some(res)
+    }
+
+    /// Receive the next frame, reusing `scratch` on SHM, Unix, and TCP transports to avoid per-frame allocations.
+    pub async fn next_into(&mut self, scratch: &mut Vec<u8>) -> Option<Result<InboundMsg, Error>> {
+        if self.channel.is_none() {
+            match &mut self.transport {
+                #[cfg(unix)]
+                Transport::Shm(shm) => {
+                    let kind = match shm.next_frame_into(scratch).await? {
+                        Ok(k) => k,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    if !scratch.is_empty() {
+                        wire_telemetry_record_rx(scratch.len());
+                    }
+                    return match kind {
+                        TP3_UNIX_FRAME_BINARY | TP3_UNIX_FRAME_RAW_BIN => {
+                            Some(Ok(InboundMsg::ScratchBinary))
+                        }
+                        TP3_UNIX_FRAME_TEXT => Some(Ok(InboundMsg::ScratchText)),
+                        TP3_UNIX_FRAME_CLOSE => Some(Ok(InboundMsg::Ws(Message::Close(None)))),
+                        _ => Some(Err(wire_error("Unknown SHM frame kind"))),
+                    };
+                }
+                #[cfg(unix)]
+                Transport::Unix(unix) => {
+                    let kind = match unix.next_frame_into(scratch).await? {
+                        Ok(k) => k,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    if !scratch.is_empty() {
+                        wire_telemetry_record_rx(scratch.len());
+                    }
+                    return match kind {
+                        TP3_UNIX_FRAME_BINARY | TP3_UNIX_FRAME_RAW_BIN => {
+                            Some(Ok(InboundMsg::ScratchBinary))
+                        }
+                        TP3_UNIX_FRAME_TEXT => Some(Ok(InboundMsg::ScratchText)),
+                        TP3_UNIX_FRAME_CLOSE => Some(Ok(InboundMsg::Ws(Message::Close(None)))),
+                        _ => Some(Err(wire_error("Unknown Unix TP3 frame kind"))),
+                    };
+                }
+                Transport::Tcp(tcp) => {
+                    let kind = match tcp.next_frame_into(scratch).await? {
+                        Ok(k) => k,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    if !scratch.is_empty() {
+                        wire_telemetry_record_rx(scratch.len());
+                    }
+                    return match kind {
+                        TP3_UNIX_FRAME_BINARY | TP3_UNIX_FRAME_RAW_BIN => {
+                            Some(Ok(InboundMsg::ScratchBinary))
+                        }
+                        TP3_UNIX_FRAME_TEXT => Some(Ok(InboundMsg::ScratchText)),
+                        TP3_UNIX_FRAME_CLOSE => Some(Ok(InboundMsg::Ws(Message::Close(None)))),
+                        _ => Some(Err(wire_error("Unknown TCP TP3 frame kind"))),
+                    };
+                }
+                Transport::Ws(_) => {}
+            }
+        }
+        self.next().await.map(|r| r.map(InboundMsg::Ws))
+    }
+
     pub async fn next(&mut self) -> Option<Result<Message, Error>> {
         loop {
             let next_res = match &mut self.transport {
                 Transport::Ws(socket) => socket.next().await?,
+                Transport::Tcp(tcp) => tcp.next_frame().await?,
                 #[cfg(unix)]
                 Transport::Unix(unix) => unix.next_frame().await?,
                 #[cfg(unix)]
@@ -1158,6 +1691,10 @@ impl DaemonSocket {
     pub async fn close(&mut self) -> Result<(), Error> {
         match &mut self.transport {
             Transport::Ws(socket) => socket.close(None).await,
+            Transport::Tcp(tcp) => {
+                let _ = tcp.send_frame(Message::Close(None)).await;
+                Ok(())
+            }
             #[cfg(unix)]
             Transport::Unix(unix) => {
                 let _ = unix.send_frame(Message::Close(None)).await;
@@ -1174,6 +1711,57 @@ impl DaemonSocket {
 
 fn wire_error(reason: &'static str) -> Error {
     Error::Io(std::io::Error::other(reason))
+}
+
+const TP3_ZSTD_DICT: &[u8] = include_bytes!("tp3_zstd.dict");
+
+fn decode_zstd_ruzstd(
+    input: &[u8],
+    out: &mut Vec<u8>,
+    expected_len: usize,
+) -> Result<(), &'static str> {
+    thread_local! {
+        static DECODER: std::cell::RefCell<ruzstd::decoding::FrameDecoder> = {
+            let mut dec = ruzstd::decoding::FrameDecoder::new();
+            if let Ok(dict) = ruzstd::decoding::Dictionary::decode_dict(TP3_ZSTD_DICT) {
+                let _ = dec.add_dict(dict);
+            }
+            std::cell::RefCell::new(dec)
+        };
+    }
+    DECODER.with(|cell| {
+        let mut dec = cell.borrow_mut();
+        let mut cursor = input;
+        dec.reset(&mut cursor)
+            .map_err(|_| "TP3 zstd header decode failed")?;
+        out.clear();
+        out.reserve(expected_len);
+        while !dec.is_finished() {
+            let remaining = expected_len.saturating_sub(out.len());
+            let _ = dec
+                .decode_blocks(
+                    &mut cursor,
+                    ruzstd::decoding::BlockDecodingStrategy::UptoBytes(remaining.saturating_add(1)),
+                )
+                .map_err(|_| "TP3 zstd block decode failed")?;
+            if out.len().saturating_add(dec.can_collect()) > expected_len {
+                return Err("TP3 zstd decompressed length exceeded");
+            }
+            dec.collect_to_writer(&mut *out)
+                .map_err(|_| "TP3 zstd collect failed")?;
+        }
+        if dec.can_collect() > 0 {
+            if out.len().saturating_add(dec.can_collect()) > expected_len {
+                return Err("TP3 zstd decompressed length exceeded");
+            }
+            dec.collect_to_writer(&mut *out)
+                .map_err(|_| "TP3 zstd collect failed")?;
+        }
+        if out.len() != expected_len {
+            return Err("TP3 zstd decompressed length mismatch");
+        }
+        Ok(())
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -1239,16 +1827,141 @@ mod tests {
         let Some(mut uring) = IoUringPoll::new() else {
             return; // Kernel/sandbox disallows io_uring_setup
         };
-        let efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        assert!(efd >= 0);
+        let rx_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        let stop_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        assert!(rx_fd >= 0 && stop_fd >= 0);
+
+        // Reuse the SAME persistent IoUringPoll across multiple wakeups (stop_fd stays armed)
+        for iter in 0..8u64 {
+            let one = 1u64;
+            let written = unsafe { libc::write(rx_fd, (&one as *const u64).cast(), 8) };
+            assert_eq!(written, 8);
+            assert!(uring.poll_readable_or_stop(rx_fd, stop_fd), "wake {iter}");
+            let mut val = 0u64;
+            let read_n = unsafe { libc::read(rx_fd, (&mut val as *mut u64).cast(), 8) };
+            assert_eq!(read_n, 8);
+            assert_eq!(val, 1);
+        }
+
+        // Signaling stop_fd wakes immediately and returns false
         let one = 1u64;
-        let written = unsafe { libc::write(efd, (&one as *const u64).cast(), 8) };
-        assert_eq!(written, 8);
-        assert!(uring.poll_readable(efd));
-        let mut val = 0u64;
-        let read_n = unsafe { libc::read(efd, (&mut val as *mut u64).cast(), 8) };
-        assert_eq!(read_n, 8);
-        assert_eq!(val, 1);
-        unsafe { libc::close(efd) };
+        assert_eq!(unsafe { libc::write(stop_fd, (&one as *const u64).cast(), 8) }, 8);
+        assert!(!uring.poll_readable_or_stop(rx_fd, stop_fd));
+
+        unsafe {
+            libc::close(rx_fd);
+            libc::close(stop_fd);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_cross_process_memfd_shm_io_uring_and_zstd_e2e() {
+        let Ok(sock_path) = std::env::var("TP3_LIVE_UNIX_SOCK") else {
+            return; // Run by the cross-process Node <-> Rust integration harness
+        };
+        let url = format!("tp3+unix://{sock_path}");
+        let (mut sock, _) = DaemonSocket::connect(&url, None)
+            .await
+            .expect("connect tp3+unix");
+        assert!(sock.is_unix_tp3());
+
+        // 1. Send hello advertising TP3 + memfd SCM_RIGHTS + Zstd
+        let hello = crate::protocol::build_hello_with_options(
+            "rust-live-e2e",
+            None,
+            None,
+            None,
+            true,
+        );
+        sock.send(Message::Text(hello.to_string().into()))
+            .await
+            .expect("send hello");
+
+        // 2. Receive server_info text frame strictly BEFORE SCM_RIGHTS fds
+        let first = sock.next().await.expect("server_info frame").expect("ok");
+        let Message::Text(info_txt) = first else {
+            panic!("expected server_info text frame");
+        };
+        let info: serde_json::Value = serde_json::from_str(&info_txt).expect("valid server_info JSON");
+        assert_eq!(info["message"]["payload"]["turbopaseoVersion"], 3);
+        assert_eq!(info["message"]["payload"]["tp3Shm"]["fdPass"], true);
+
+        // 3. Upgrade over SCM_RIGHTS to anonymous memfd + persistent io_uring eventfds
+        sock.enable_turbopaseo(3);
+        assert!(sock.upgrade_to_shm_fd().await, "SCM_RIGHTS memfd SHM upgrade must succeed");
+        assert!(!sock.is_unix_tp3());
+
+        // 4. Receive a medium (3 KiB) TP3 dict-Zstd WAN frame over memfd SHM via zero-alloc next_into()
+        let mut rx_scratch = Vec::with_capacity(8192);
+        let frame_msg = sock
+            .next_into(&mut rx_scratch)
+            .await
+            .expect("zstd frame")
+            .expect("ok");
+        assert!(matches!(frame_msg, InboundMsg::ScratchBinary));
+        assert_eq!(rx_scratch[0], crate::turbopaseo::TP_MAGIC);
+        assert_ne!(rx_scratch[1] & 0x40, 0, "expected TP_FLAG_ZSTD on dict-Zstd WAN frame");
+
+        let mut decoded = Vec::new();
+        sock.decode_tp_frame(&rx_scratch, &mut decoded)
+            .expect("Rust ruzstd FrameDecoder with TP3_ZSTD_DICT must decode Node dict-Zstd frame");
+        assert!(!decoded.is_empty());
+
+        // 5. Receive a TP3 DIFF_CHUNK + QUEUE_UPDATE + FS_FILE_UPDATE batch over SHM
+        let diff_msg = sock
+            .next_into(&mut rx_scratch)
+            .await
+            .expect("diff frame")
+            .expect("ok");
+        assert!(matches!(diff_msg, InboundMsg::ScratchBinary));
+        decoded.clear();
+        sock.decode_tp_frame(&rx_scratch, &mut decoded)
+            .expect("decode DIFF_CHUNK");
+        assert!(matches!(
+            decoded.as_slice(),
+            [TpInboundMessage::DiffChunk { path, done: true, .. }] if path == "src/main.rs"
+        ));
+
+        let q_msg = sock
+            .next_into(&mut rx_scratch)
+            .await
+            .expect("queue frame")
+            .expect("ok");
+        assert!(matches!(q_msg, InboundMsg::ScratchBinary));
+        decoded.clear();
+        sock.decode_tp_frame(&rx_scratch, &mut decoded)
+            .expect("decode QUEUE_UPDATE");
+        assert!(matches!(decoded.as_slice(), [TpInboundMessage::QueueUpdate(_)]));
+
+        let fs_msg = sock
+            .next_into(&mut rx_scratch)
+            .await
+            .expect("fs frame")
+            .expect("ok");
+        assert!(matches!(fs_msg, InboundMsg::ScratchBinary));
+        decoded.clear();
+        sock.decode_tp_frame(&rx_scratch, &mut decoded)
+            .expect("decode FS_FILE_UPDATE");
+        assert!(matches!(
+            decoded.as_slice(),
+            [TpInboundMessage::GenericSession { msg_type, .. }] if msg_type == "fs.file.update"
+        ));
+
+        // 6. Send a TP3 C2S ping back over the SHM c2s ring and wait for pong
+        let ping = sock.tp_mut().unwrap().encode_ping("live-ping-1", 12345);
+        sock.send(Message::Binary(ping.into()))
+            .await
+            .expect("send ping over SHM");
+        let pong_msg = sock.next().await.expect("pong frame").expect("ok");
+        let Message::Binary(pong_bin) = pong_msg else {
+            panic!("expected binary TP3 pong frame");
+        };
+        decoded.clear();
+        sock.decode_tp_frame(&pong_bin, &mut decoded)
+            .expect("decode pong");
+        assert!(matches!(
+            decoded.as_slice(),
+            [TpInboundMessage::Pong { request_id, client_sent_at: 12345, .. }] if request_id.as_ref() == "live-ping-1"
+        ));
     }
 }

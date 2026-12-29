@@ -388,6 +388,27 @@ impl AgentGraph {
         self.revision += 1;
     }
 
+    /// Monotonic counter bumped whenever archived or known agents change.
+    pub const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Syncs `archived` with `known` and `agents` without rebuilding the 3D galaxy layout.
+    pub fn sync_archived(&mut self, agents: &HashMap<String, AgentEntry>) {
+        let before = self.archived.len();
+        self.archived.retain(|id, _| !agents.contains_key(id));
+        if self.is_listed {
+            for (id, entry) in self.known.iter().filter(|(id, _)| !agents.contains_key(*id)) {
+                if !self.archived.contains_key(id) {
+                    self.archived.insert(id.clone(), entry.clone());
+                }
+            }
+        }
+        if self.archived.len() != before {
+            self.revision += 1;
+        }
+    }
+
     /// Whether the archived agents are still to be asked for.
     pub fn wants_archive(&mut self) -> bool {
         self.asked = jiff::Timestamp::now().as_second();

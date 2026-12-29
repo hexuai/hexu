@@ -135,6 +135,7 @@ const TP_FLAG_BATCH: u8 = 0x04;
 const TP_FLAG_V3: u8 = 0x08;
 const TP_FLAG_STREAM_DICT: u8 = 0x10;
 const TP_FLAG_STATELESS_INTERN: u8 = 0x20;
+const TP_FLAG_ZSTD: u8 = 0x40;
 const TP_MIN_COMPRESS_BYTES: usize = 128;
 const TP_LZ4_MAX_BYTES: usize = 65536;
 const TP3_MIN_COMPRESS_BYTES: usize = 1536;
@@ -225,6 +226,8 @@ pub mod s2c {
     pub const TURN_COMPLETED: u8 = 0x25;
     pub const JOURNAL_SYNC: u8 = 0x26;
     pub const DIFF_CHUNK: u8 = 0x27;
+    pub const QUEUE_UPDATE: u8 = 0x28;
+    pub const FS_FILE_UPDATE: u8 = 0x29;
 }
 
 pub mod c2s {
@@ -763,6 +766,8 @@ pub enum TpInboundMessage {
         hunks: Vec<u8>,
         done: bool,
     },
+    /// TP3 native `agent.queue.update` payload.
+    QueueUpdate(Value),
     AgentUpsert {
         agent: Box<AgentSnapshot>,
         project: Option<Box<ProjectPlacement>>,
@@ -2957,6 +2962,9 @@ fn read_compact_status_ref<'a>(
 // Client-Side TP1/TP3 Session Codec
 // ---------------------------------------------------------------------------
 
+/// Optional Zstd frame decompressor hook registered by desktop hosts (avoids pulling `ruzstd` into mobile).
+pub type TpZstdDecoder = fn(&[u8], &mut Vec<u8>, usize) -> Result<(), &'static str>;
+
 pub struct TurbopaseoClientSession {
     version: u8,
     rx_intern: InternDecoder,
@@ -2983,6 +2991,7 @@ pub struct TurbopaseoClientSession {
     deflater: Option<Compress>,
     rx_lz4_stream: Option<Lz4StreamDecoder>,
     tx_lz4_stream: Option<Lz4StreamEncoder>,
+    zstd_decoder: Option<TpZstdDecoder>,
     decomp_buf: Vec<u8>,
     tx_buf: Vec<u8>,
     comp_buf: Vec<u8>,
@@ -3025,10 +3034,15 @@ impl TurbopaseoClientSession {
             deflater: None,
             rx_lz4_stream: None,
             tx_lz4_stream: None,
+            zstd_decoder: None,
             decomp_buf: Vec::new(),
             tx_buf: Vec::new(),
             comp_buf: Vec::new(),
         }
+    }
+
+    pub fn set_zstd_decoder(&mut self, decoder: TpZstdDecoder) {
+        self.zstd_decoder = Some(decoder);
     }
 
     #[inline(always)]
@@ -3052,7 +3066,7 @@ impl TurbopaseoClientSession {
             return Err("invalid TP frame header");
         }
         let flags = frame[1];
-        let allowed = if self.version >= 3 { 0x3f } else { 0x07 };
+        let allowed = if self.version >= 3 { 0x7f } else { 0x07 };
         if (flags & !allowed) != 0 {
             return Err("unknown TP frame flags");
         }
@@ -3060,6 +3074,10 @@ impl TurbopaseoClientSession {
         let is_batch = (flags & TP_FLAG_BATCH) != 0;
         let use_dict = (flags & TP_FLAG_STREAM_DICT) != 0;
         let is_stateless = (flags & TP_FLAG_STATELESS_INTERN) != 0;
+        let is_zstd = (flags & TP_FLAG_ZSTD) != 0;
+        if is_zstd && comp != TP_COMP_DEFLATE_DICT {
+            return Err("invalid TP zstd flags");
+        }
 
         let saved_stateless = self.rx_intern.stateless;
         let saved_req = if is_stateless {
@@ -3112,7 +3130,12 @@ impl TurbopaseoClientSession {
                     return Err("TP decompressed frame exceeds limit");
                 }
                 let compressed = &frame[2 + hdr.pos..];
-                if comp == TP_COMP_DEFLATE_DICT {
+                if is_zstd {
+                    let Some(decode_zstd) = self.zstd_decoder else {
+                        return Err("TP zstd decoder unavailable");
+                    };
+                    decode_zstd(compressed, &mut self.decomp_buf, raw_len)?;
+                } else if comp == TP_COMP_DEFLATE_DICT {
                     self.inflate_raw_dict(compressed, raw_len)?;
                 } else {
                     self.inflate_raw(compressed, raw_len)?;
@@ -3209,7 +3232,7 @@ impl TurbopaseoClientSession {
             return Err("invalid TP frame header");
         }
         let flags = frame[1];
-        let allowed = if self.version >= 3 { 0x3f } else { 0x07 };
+        let allowed = if self.version >= 3 { 0x7f } else { 0x07 };
         if (flags & !allowed) != 0 {
             return Err("unknown TP frame flags");
         }
@@ -3217,6 +3240,10 @@ impl TurbopaseoClientSession {
         let is_batch = (flags & TP_FLAG_BATCH) != 0;
         let use_dict = (flags & TP_FLAG_STREAM_DICT) != 0;
         let is_stateless = (flags & TP_FLAG_STATELESS_INTERN) != 0;
+        let is_zstd = (flags & TP_FLAG_ZSTD) != 0;
+        if is_zstd && comp != TP_COMP_DEFLATE_DICT {
+            return Err("invalid TP zstd flags");
+        }
 
         let saved_stateless = self.rx_intern.stateless;
         let saved_req = if is_stateless {
@@ -3271,7 +3298,12 @@ impl TurbopaseoClientSession {
                     return Err("TP decompressed frame exceeds limit");
                 }
                 let compressed = &frame[2 + hdr.pos..];
-                if comp == TP_COMP_DEFLATE_DICT {
+                if is_zstd {
+                    let Some(decode_zstd) = self.zstd_decoder else {
+                        return Err("TP zstd decoder unavailable");
+                    };
+                    decode_zstd(compressed, &mut self.decomp_buf, raw_len)?;
+                } else if comp == TP_COMP_DEFLATE_DICT {
                     self.inflate_raw_dict(compressed, raw_len)?;
                 } else {
                     self.inflate_raw(compressed, raw_len)?;
@@ -4052,6 +4084,60 @@ impl TurbopaseoClientSession {
                     done: (flags & 1) != 0,
                 })
             }
+            s2c::QUEUE_UPDATE => Ok(TpInboundMessage::QueueUpdate(read_tpv(
+                r,
+                &mut self.rx_intern,
+                0,
+            )?)),
+            s2c::FS_FILE_UPDATE => {
+                let sub_id = self.rx_intern.read_str(r)?;
+                let status_tag = r.u8()?;
+                let cwd = self.rx_intern.read_str(r)?;
+                let path = self.rx_intern.read_str(r)?;
+                let mut ver = Map::new();
+                ver.insert("cwd".into(), Value::String(cwd));
+                ver.insert("path".into(), Value::String(path));
+                match status_tag {
+                    0 => {
+                        let opt = r.u8()?;
+                        let size = r.varuint()?;
+                        let modified_at = self.rx_ts.read(r, &mut self.rx_intern)?;
+                        ver.insert("status".into(), Value::String("ready".into()));
+                        ver.insert("size".into(), Value::Number(Number::from(size)));
+                        ver.insert("modifiedAt".into(), Value::String(modified_at));
+                        if (opt & 1) != 0 {
+                            ver.insert("revision".into(), Value::String(self.rx_intern.read_str(r)?));
+                        }
+                        if (opt & 2) != 0 {
+                            let k = match r.u8()? {
+                                0 => "text",
+                                1 => "image",
+                                _ => "binary",
+                            };
+                            ver.insert("kind".into(), Value::String(k.into()));
+                        }
+                        if (opt & 4) != 0 {
+                            ver.insert("mimeType".into(), Value::String(self.rx_intern.read_str(r)?));
+                        }
+                    }
+                    1 => {
+                        ver.insert("status".into(), Value::String("missing".into()));
+                    }
+                    2 => {
+                        let err = r.raw_str()?;
+                        ver.insert("status".into(), Value::String("error".into()));
+                        ver.insert("error".into(), Value::String(err));
+                    }
+                    _ => return Err("unknown TP3 fs.file.update status"),
+                }
+                let mut payload = Map::new();
+                payload.insert("subscriptionId".into(), Value::String(sub_id));
+                payload.insert("version".into(), Value::Object(ver));
+                Ok(TpInboundMessage::GenericSession {
+                    msg_type: "fs.file.update".into(),
+                    payload: Value::Object(payload),
+                })
+            }
             _ => Err("unknown TP S2C opcode"),
         }
     }
@@ -4740,7 +4826,7 @@ impl TurbopaseoClientSession {
     // Outbound C2S Frame Encoders
     // -----------------------------------------------------------------------
 
-    fn finalize_tx(&mut self, is_batch: bool) -> Vec<u8> {
+    fn finalize_tx_ref(&mut self, is_batch: bool) -> &[u8] {
         let raw_len = self.tx_buf.len() - 2;
         let v3_bit = if self.version >= 3 { TP_FLAG_V3 } else { 0 };
         let batch_bit = if is_batch { TP_FLAG_BATCH } else { 0 };
@@ -4751,23 +4837,33 @@ impl TurbopaseoClientSession {
             if raw_len >= TP3_STREAM_LZ4_MIN_BYTES {
                 let enc = self.tx_lz4_stream.get_or_insert_with(Lz4StreamEncoder::new);
                 enc.compress_and_advance(&self.tx_buf[2..], &mut self.comp_buf);
-                let mut hdr = Vec::with_capacity(8 + self.comp_buf.len());
-                hdr.push(TP_MAGIC);
-                hdr.push(TP_COMP_LZ4 | batch_bit | TP_FLAG_V3 | TP_FLAG_STREAM_DICT);
-                write_varuint(&mut hdr, raw_len as u64);
-                if hdr.len() + self.comp_buf.len() < self.tx_buf.len() {
-                    hdr.extend_from_slice(&self.comp_buf);
-                    return hdr;
+                let mut hdr = [0u8; 8];
+                let mut hlen = 2usize;
+                hdr[0] = TP_MAGIC;
+                hdr[1] = TP_COMP_LZ4 | batch_bit | TP_FLAG_V3 | TP_FLAG_STREAM_DICT;
+                let mut n = raw_len as u64;
+                while n >= 0x80 {
+                    hdr[hlen] = ((n & 0x7f) as u8) | 0x80;
+                    hlen += 1;
+                    n >>= 7;
+                }
+                hdr[hlen] = n as u8;
+                hlen += 1;
+                if hlen + self.comp_buf.len() < self.tx_buf.len() {
+                    self.tx_buf.clear();
+                    self.tx_buf.extend_from_slice(&hdr[..hlen]);
+                    self.tx_buf.extend_from_slice(&self.comp_buf);
+                    return &self.tx_buf;
                 }
                 self.tx_buf[1] = TP_COMP_NONE | batch_bit | TP_FLAG_V3 | TP_FLAG_STREAM_DICT;
-                return self.tx_buf.clone();
+                return &self.tx_buf;
             }
             if raw_len >= TP3_STREAM_HIST_MIN_BYTES {
                 self.tx_lz4_stream
                     .get_or_insert_with(Lz4StreamEncoder::new)
                     .record_uncompressed(&self.tx_buf[2..]);
                 self.tx_buf[1] = TP_COMP_NONE | batch_bit | TP_FLAG_V3 | TP_FLAG_STREAM_DICT;
-                return self.tx_buf.clone();
+                return &self.tx_buf;
             }
         }
 
@@ -4775,13 +4871,23 @@ impl TurbopaseoClientSession {
         if raw_len >= min_comp {
             if raw_len <= max_lz4 {
                 lz4_compress_block(&self.tx_buf[2..], &mut self.comp_buf);
-                let mut hdr = Vec::with_capacity(8 + self.comp_buf.len());
-                hdr.push(TP_MAGIC);
-                hdr.push(TP_COMP_LZ4 | batch_bit | v3_bit);
-                write_varuint(&mut hdr, raw_len as u64);
-                if hdr.len() + self.comp_buf.len() < self.tx_buf.len() {
-                    hdr.extend_from_slice(&self.comp_buf);
-                    return hdr;
+                let mut hdr = [0u8; 8];
+                let mut hlen = 2usize;
+                hdr[0] = TP_MAGIC;
+                hdr[1] = TP_COMP_LZ4 | batch_bit | v3_bit;
+                let mut n = raw_len as u64;
+                while n >= 0x80 {
+                    hdr[hlen] = ((n & 0x7f) as u8) | 0x80;
+                    hlen += 1;
+                    n >>= 7;
+                }
+                hdr[hlen] = n as u8;
+                hlen += 1;
+                if hlen + self.comp_buf.len() < self.tx_buf.len() {
+                    self.tx_buf.clear();
+                    self.tx_buf.extend_from_slice(&hdr[..hlen]);
+                    self.tx_buf.extend_from_slice(&self.comp_buf);
+                    return &self.tx_buf;
                 }
             } else {
                 let deflater = self
@@ -4795,23 +4901,36 @@ impl TurbopaseoClientSession {
                     &mut self.comp_buf,
                     FlushCompress::Finish,
                 ) {
-                    let mut hdr = Vec::with_capacity(8 + self.comp_buf.len());
-                    hdr.push(TP_MAGIC);
-                    hdr.push(TP_COMP_DEFLATE_RAW | batch_bit | v3_bit);
-                    write_varuint(&mut hdr, raw_len as u64);
-                    if hdr.len() + self.comp_buf.len() < self.tx_buf.len() {
-                        hdr.extend_from_slice(&self.comp_buf);
-                        return hdr;
+                    let mut hdr = [0u8; 8];
+                    let mut hlen = 2usize;
+                    hdr[0] = TP_MAGIC;
+                    hdr[1] = TP_COMP_DEFLATE_RAW | batch_bit | v3_bit;
+                    let mut n = raw_len as u64;
+                    while n >= 0x80 {
+                        hdr[hlen] = ((n & 0x7f) as u8) | 0x80;
+                        hlen += 1;
+                        n >>= 7;
+                    }
+                    hdr[hlen] = n as u8;
+                    hlen += 1;
+                    if hlen + self.comp_buf.len() < self.tx_buf.len() {
+                        self.tx_buf.clear();
+                        self.tx_buf.extend_from_slice(&hdr[..hlen]);
+                        self.tx_buf.extend_from_slice(&self.comp_buf);
+                        return &self.tx_buf;
                     }
                 }
             }
         }
-        self.tx_buf.clone()
+        &self.tx_buf
     }
 
-    /// Encode a batch of typed `TpC2sOp` commands directly into one TP1/TP3 binary frame,
-    /// avoiding intermediate JSON serialization and re-parsing.
-    pub fn encode_ops_batch(&mut self, ops: &[TpC2sOp]) -> Option<Vec<u8>> {
+    fn finalize_tx(&mut self, is_batch: bool) -> Vec<u8> {
+        self.finalize_tx_ref(is_batch).to_vec()
+    }
+
+    /// Zero-allocation variant of `encode_ops_batch` returning a slice into `self.tx_buf`.
+    pub fn encode_ops_batch_ref(&mut self, ops: &[TpC2sOp]) -> Option<&[u8]> {
         if ops.is_empty() {
             return None;
         }
@@ -4840,7 +4959,13 @@ impl TurbopaseoClientSession {
         for op in ops {
             self.write_c2s_op(op)?;
         }
-        Some(self.finalize_tx(is_batch))
+        Some(self.finalize_tx_ref(is_batch))
+    }
+
+    /// Encode a batch of typed `TpC2sOp` commands directly into one TP1/TP3 binary frame,
+    /// avoiding intermediate JSON serialization and re-parsing.
+    pub fn encode_ops_batch(&mut self, ops: &[TpC2sOp]) -> Option<Vec<u8>> {
+        self.encode_ops_batch_ref(ops).map(|b| b.to_vec())
     }
 
     fn write_c2s_op(&mut self, op: &TpC2sOp) -> Option<()> {
@@ -5943,9 +6068,17 @@ mod tests {
         }
     }
 
+    /// The file that `variable` names, or the committed one from `scripts/tp-wire-fixture.ts`.
+    fn wire_fixture(variable: &str, committed: &[u8]) -> Vec<u8> {
+        match std::env::var(variable) {
+            Ok(path) => std::fs::read(&path).unwrap_or_else(|e| panic!("{variable}: {path}: {e}")),
+            Err(_) => committed.to_vec(),
+        }
+    }
+
     #[test]
     fn cross_language_fixture_roundtrip_and_benchmark() {
-        let Ok(fixture_path) = std::env::var("TP1_FIXTURE_IN") else {
+        {
             let mut client = TurbopaseoClientSession::new();
             let batch = vec![
                 build_fetch_workspaces("ws-1"),
@@ -5960,10 +6093,9 @@ mod tests {
             let tp_bytes = client.encode_json_batch(&batch).expect("batch encode");
             assert!(TurbopaseoClientSession::is_tp_frame(&tp_bytes));
             assert!(tp_bytes.len() * 4 < json_bytes);
-            return;
-        };
+        }
 
-        let raw = std::fs::read(&fixture_path).expect("read TP1_FIXTURE_IN");
+        let raw = wire_fixture("TP1_FIXTURE_IN", include_bytes!("../testdata/tp1.bin"));
         let mut pos = 0usize;
         let mut records: Vec<(String, Vec<u8>)> = Vec::new();
         while pos < raw.len() {
@@ -6699,10 +6831,7 @@ mod tests {
             std::fs::write(&c2s_out, &blob).expect("write TP3_C2S_OUT");
         }
 
-        let Ok(fixture_path) = std::env::var("TP3_FIXTURE_IN") else {
-            return;
-        };
-        let raw = std::fs::read(&fixture_path).expect("read TP3_FIXTURE_IN");
+        let raw = wire_fixture("TP3_FIXTURE_IN", include_bytes!("../testdata/tp3.bin"));
         let mut pos = 0usize;
         let read_u32 = |raw: &[u8], p: &mut usize| -> usize {
             let v = u32::from_le_bytes(raw[*p..*p + 4].try_into().unwrap()) as usize;

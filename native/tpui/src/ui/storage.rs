@@ -323,66 +323,85 @@ fn read_schema_versions(conn: &rusqlite::Transaction<'_>) -> Vec<(String, i64)> 
 }
 
 fn read_cache_details(conn: &rusqlite::Transaction<'_>) -> rusqlite::Result<CacheDbDetails> {
+    let has_payload_bytes = conn
+        .prepare("PRAGMA table_info(cached_timelines)")
+        .ok()
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .ok()
+                .map(|rows| rows.flatten().any(|col| col == "payload_bytes"))
+        })
+        .unwrap_or(false);
+    let size_expr = if has_payload_bytes {
+        "payload_bytes"
+    } else {
+        "length(payload)"
+    };
+    let summary_sql = format!(
+        "SELECT count(*),
+                count(DISTINCT server_key),
+                coalesce(sum({size_expr}), 0),
+                coalesce(min({size_expr}), 0),
+                coalesce(cast(avg({size_expr}) AS INTEGER), 0),
+                coalesce(max({size_expr}), 0),
+                coalesce(min(updated_ms), 0),
+                coalesce(max(updated_ms), 0)
+         FROM cached_timelines"
+    );
     let (entries, hosts, payload_bytes, min_bytes, avg_bytes, max_bytes, oldest_ms, newest_ms) =
-        conn.query_row(
-            "SELECT count(*),
-                    count(DISTINCT server_key),
-                    coalesce(sum(length(payload)), 0),
-                    coalesce(min(length(payload)), 0),
-                    coalesce(cast(avg(length(payload)) AS INTEGER), 0),
-                    coalesce(max(length(payload)), 0),
-                    coalesce(min(updated_ms), 0),
-                    coalesce(max(updated_ms), 0)
-             FROM cached_timelines",
-            [],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
-            },
-        )?;
+        conn.query_row(&summary_sql, [], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+            ))
+        })?;
 
     let mut namespaces = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT server_key, count(*), coalesce(sum(length(payload)), 0), coalesce(max(updated_ms), 0)
+    let ns_sql = format!(
+        "SELECT server_key, count(*), coalesce(sum({size_expr}), 0), coalesce(max(updated_ms), 0)
          FROM cached_timelines
          GROUP BY server_key
          ORDER BY 3 DESC, 2 DESC
-         LIMIT 12",
-    ) && let Ok(rows) = stmt.query_map([], |row| {
-        Ok(NamespaceStat {
-            server_key: row.get(0)?,
-            entries: row.get(1)?,
-            bytes: row.get(2)?,
-            latest_ms: row.get(3)?,
+         LIMIT 12"
+    );
+    if let Ok(mut stmt) = conn.prepare(&ns_sql)
+        && let Ok(rows) = stmt.query_map([], |row| {
+            Ok(NamespaceStat {
+                server_key: row.get(0)?,
+                entries: row.get(1)?,
+                bytes: row.get(2)?,
+                latest_ms: row.get(3)?,
+            })
         })
-    }) {
+    {
         for item in rows.flatten() {
             namespaces.push(item);
         }
     }
 
     let mut largest = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT server_key, agent_id, coalesce(length(payload), 0), coalesce(updated_ms, 0)
+    let largest_sql = format!(
+        "SELECT server_key, agent_id, coalesce({size_expr}, 0), coalesce(updated_ms, 0)
          FROM cached_timelines
-         ORDER BY length(payload) DESC
-         LIMIT 8",
-    ) && let Ok(rows) = stmt.query_map([], |row| {
-        Ok(CachedEntryStat {
-            server_key: row.get(0)?,
-            agent_id: row.get(1)?,
-            bytes: row.get(2)?,
-            updated_ms: row.get(3)?,
+         ORDER BY {size_expr} DESC
+         LIMIT 8"
+    );
+    if let Ok(mut stmt) = conn.prepare(&largest_sql)
+        && let Ok(rows) = stmt.query_map([], |row| {
+            Ok(CachedEntryStat {
+                server_key: row.get(0)?,
+                agent_id: row.get(1)?,
+                bytes: row.get(2)?,
+                updated_ms: row.get(3)?,
+            })
         })
-    }) {
+    {
         for item in rows.flatten() {
             largest.push(item);
         }
@@ -541,7 +560,30 @@ fn group(title: &'static str, root: PathBuf, name: &str, writable_cache: bool) -
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => Some(Err(err.to_string())),
     };
-    let files = files_in(&root).map_err(|err| err.to_string());
+    let mut files = files_in(&root).map_err(|err| err.to_string());
+    if writable_cache
+        && let Ok(list) = &mut files
+    {
+        let blobs_dir = crate::timeline_cache::cache_blobs_dir(&database);
+        if let Ok(entries) = std::fs::read_dir(&blobs_dir) {
+            let mut total = 0u64;
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata()
+                    && meta.is_file()
+                {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+            if total > 0 {
+                let label = blobs_dir
+                    .file_name()
+                    .map(|n| format!("{}/", n.to_string_lossy()))
+                    .unwrap_or_else(|| "timeline-cache-blobs/".to_owned());
+                list.push((label, total));
+                list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            }
+        }
+    }
     let (db_bytes, wal_bytes, shm_bytes) = match &files {
         Ok(list) => {
             let size_of = |part: &str| {
@@ -574,11 +616,27 @@ fn compact_cache(path: &Path) -> rusqlite::Result<bool> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(Duration::from_millis(250))?;
     conn.execute_batch("VACUUM")?;
-    Ok(conn
+    let ok = conn
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             row.get::<_, i64>(0)
         })
-        .is_ok_and(|busy| busy == 0))
+        .is_ok_and(|busy| busy == 0);
+    // Sweep orphaned flat blob files no longer referenced in `cached_timelines`.
+    if let Ok(mut stmt) = conn.prepare("SELECT blob_file FROM cached_timelines")
+        && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
+    {
+        let live: std::collections::HashSet<String> = rows.flatten().collect();
+        let blobs_dir = crate::timeline_cache::cache_blobs_dir(path);
+        if let Ok(entries) = std::fs::read_dir(&blobs_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !live.contains(&name) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    Ok(ok)
 }
 
 fn collect_groups(server: Option<String>) -> Vec<StorageGroup> {

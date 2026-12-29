@@ -297,7 +297,8 @@ text errors, not JSON ones. `make tp-check` tests a build.
 `tpui` is a native desktop client for Paseo, in development. `tp` installs it on Linux x64. It
 needs Vulkan or OpenGL, and Wayland or X11. To build the client standalone, run `make tpui` with
 Rust 1.98 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and the binary is at
-`builds/tpui/tpui`.
+`builds/tpui/tpui`. `make tpui TPUI_PGO=1` takes two builds and makes a
+[faster one](docs/performance.md#profile-guided-build).
 
 [Releases](https://github.com/maci0/turbopaseo/releases) also have the client alone, without a daemon:
 
@@ -342,6 +343,8 @@ In **Settings → Skills**, use **Install TPUI skills** to install these skills 
 **Install Paseo skills** to install the selected Paseo skills on the connected daemon:
 
 - [tpui-tabbar](native/tpui/skills/tpui-tabbar/SKILL.md) organizes the open tabs in groups.
+- [tpui-plugin](native/tpui/skills/tpui-plugin/SKILL.md) makes the UI of Paseo plugins work in TPUI. It
+  needs Bun, Node.js and a checkout of this repository.
 - [paseo-tidy](native/tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
   online hosts clear names, and adds missing project icons. It needs Bun.
 
@@ -357,6 +360,34 @@ The [macOS app](native/tpui/macos/) links the desktop client into a Swift AppKit
 excludes finished work. When only unread results remain, **Finished** shows their count.
 **Working** lists running agents. Expand **Tools** for tasks, schedules, resources and statistics.
 Turn off pages you do not use in **Settings → Plugins**. Schedules still run while their page is off.
+
+#### Finding a workspace
+
+The sidebar is made for hundreds of workspaces:
+
+- A project with one workspace takes one row. Workspaces with one kind of name, such as
+  "Films: Shore" and "Films: Flora", share a row with a dot for the status of each. Three or more
+  make a bundle. Click it to open it, or turn off **Bundle related** in the menu of the list.
+- Each word of the filter can match the name, project, branch or an agent, so `holiday films` finds
+  "Films: Shore" in the project Holiday.
+- **Group by → Activity** sorts by when you last visited a workspace or wrote to it, and folds what
+  was quiet for a week.
+- Click **Workspaces** above the list to limit it to a focus set. Filter the list to make a set of
+  what it finds, or right-click a row. The filter and the inbox still cover all workspaces.
+- **Tools → Map** shows every workspace as a tile, project by project, oldest first. Type to find one.
+- **Tools → Sweep** goes through the workspaces that were quiet for a week: K keeps one for 90 days,
+  S puts it off for a week, A archives it, O opens it.
+
+| Keys | Action |
+|---|---|
+| Ctrl+1 to Ctrl+9 | Open one of the first nine workspaces in the list. Hold Ctrl to see the numbers. |
+| Alt+Left, Alt+Right, side buttons of the mouse | Back and forward through the visited workspaces (Ctrl+Command with an arrow on macOS) |
+| Alt+Q | Show the last eight workspaces. Q again goes on, letting go of Alt opens. |
+
+The **Conversations** search in the palette takes a half-remembered sentence. The daemon finds only
+exact phrases, so tpui drops words such as "the one where" and searches for the two longest others.
+
+#### Agents and changes
 
 - Ctrl+Shift+I opens the next agent needing attention without answering a request.
 - Ctrl+Alt+Enter sends a text reply and advances. Use Command instead of Ctrl on macOS.

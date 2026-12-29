@@ -71,6 +71,8 @@ pub enum SidebarGrouping {
     #[default]
     ByProject,
     ByStatus,
+    /// By how long ago the user was there. What was quiet for a week is folded.
+    ByActivity,
     Flat,
 }
 
@@ -79,6 +81,7 @@ impl SidebarGrouping {
         match self {
             Self::ByProject => "Project",
             Self::ByStatus => "Status",
+            Self::ByActivity => "Activity",
             Self::Flat => "Flat",
         }
     }
@@ -86,7 +89,8 @@ impl SidebarGrouping {
     pub const fn next(self) -> Self {
         match self {
             Self::ByProject => Self::ByStatus,
-            Self::ByStatus => Self::Flat,
+            Self::ByStatus => Self::ByActivity,
+            Self::ByActivity => Self::Flat,
             Self::Flat => Self::ByProject,
         }
     }
@@ -116,6 +120,8 @@ pub enum ActiveView {
     Terminal,
     Browser,
     Statistics,
+    Map,
+    Sweep,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +226,11 @@ impl AgentEntry {
             crate::theme::identity_color(&self.project_label),
             crate::sidebar_tree::identity_initial(&self.project_label),
         )
+    }
+
+    /// Whether each word of `query`, which is in lower case, is in the title, project or provider.
+    pub fn matches(&self, query: &str) -> bool {
+        query.split_whitespace().all(|word| self.title_lower.contains(word))
     }
 
     pub fn from_snapshot(snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> Self {
@@ -851,6 +862,27 @@ impl AgentTimeline {
         true
     }
 
+    /// Returns whether `page` matches the tail currently loaded in this timeline.
+    fn matches_loaded(&self, page: &TimelinePage) -> bool {
+        !page.is_older
+            && self.loaded
+            && self.unconfirmed_sent == 0
+            && self.meanwhile.is_empty()
+            && page.end.is_some()
+            && self.end == page.end
+            && self.loaded_start == page.start
+            && self.loaded_has_older == page.has_older
+            && self.loaded_entry_count == page.entries.len()
+            && self.loaded_fingerprint == page_fingerprint(page)
+    }
+
+    fn mark_loaded_unchanged(&mut self) {
+        self.error = None;
+        self.fetching = false;
+        self.fetching_since = None;
+        self.fetching_older = false;
+    }
+
     /// Replaces the rows with `page`, or puts it above them. Rows that stay keep what was worked
     /// out for them.
     fn load(&mut self, agent_id: &str, page: TimelinePage) {
@@ -870,10 +902,7 @@ impl AgentTimeline {
             && self.loaded_entry_count == entry_count
             && self.loaded_fingerprint == fp
         {
-            self.error = None;
-            self.fetching = false;
-            self.fetching_since = None;
-            self.fetching_older = false;
+            self.mark_loaded_unchanged();
             return;
         }
         let mut old = std::mem::take(&mut self.rows);
@@ -2438,6 +2467,14 @@ pub struct AppState {
     pub collapsed_groups: HashSet<String>,
     pub sidebar_filter: String,
     pub filter_open_tabs: bool,
+    /// The name of the focus set that the sidebar is limited to.
+    pub focus_set: Option<String>,
+    pub visits: crate::navigate::Visits,
+    pub jump_hints: crate::navigate::JumpHints,
+    pub switcher: Option<crate::navigate::Switcher>,
+    pub sweep_later: crate::navigate::SweepLater,
+    pub workspace_map: crate::ui::workspace_map::WorkspaceMap,
+    pub sweep: crate::ui::sweep::Sweep,
     pub inbox_open: bool,
     pub working_open: bool,
     pub tools_open: bool,
@@ -2740,6 +2777,13 @@ impl AppState {
             collapsed_groups: HashSet::new(),
             sidebar_filter: String::new(),
             filter_open_tabs: false,
+            focus_set: None,
+            visits: crate::navigate::Visits::default(),
+            jump_hints: crate::navigate::JumpHints::default(),
+            switcher: None,
+            sweep_later: crate::navigate::SweepLater::default(),
+            workspace_map: crate::ui::workspace_map::WorkspaceMap::default(),
+            sweep: crate::ui::sweep::Sweep::default(),
             inbox_open: false,
             working_open: false,
             tools_open: false,
@@ -3077,6 +3121,8 @@ impl AppState {
             ActiveView::AgentGraph => !self.config.builtin_plugin_uis.use_agent_graph(),
             ActiveView::Arena => !self.config.builtin_plugin_uis.use_agent_arena(),
             ActiveView::Processes => !self.config.builtin_plugin_uis.use_resources(),
+            ActiveView::Map => !self.config.builtin_plugin_uis.use_map(),
+            ActiveView::Sweep => !self.config.builtin_plugin_uis.use_sweep(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins
@@ -4093,6 +4139,24 @@ impl AppState {
         });
     }
 
+    /// Fetches archived agent metadata once per connection without triggering graph history reads.
+    pub fn ensure_archived_agents_listed(&mut self, ctx: &egui::Context) {
+        let ConnectionState::Connected(info) = &self.connection else {
+            return;
+        };
+        let before = self.graph.revision();
+        if !self.graph.recall(&info.server_id, ctx) {
+            return;
+        }
+        self.graph.sync_archived(&self.agents);
+        if self.graph.revision() != before {
+            self.changes.pane(crate::pane::Pane::Sidebar);
+        }
+        if self.graph.wants_archive() {
+            self.send_cmd(UiCommand::ListArchivedAgents { since: self.graph.archive_since() });
+        }
+    }
+
     /// Asks for what the agent graph does not know yet. Only while it is on screen.
     pub fn read_for_graph(&mut self, ctx: &egui::Context) {
         let ConnectionState::Connected(info) = &self.connection else {
@@ -4499,7 +4563,55 @@ impl AppState {
             match ev {
                 DaemonEvent::Batch(_) => {}
                 DaemonEvent::DiffChunk { path, hunks, done } => {
-                    log::debug!("tp3 diff chunk: path={path} bytes={} done={done}", hunks.len());
+                    let (parsed_hunks, is_binary) = match std::str::from_utf8(&hunks) {
+                        Ok(text) if !text.is_empty() => crate::local_diff::parse_unified_patch(text),
+                        _ => (Vec::new(), false),
+                    };
+                    let mut additions = 0u32;
+                    let mut deletions = 0u32;
+                    for hunk in &parsed_hunks {
+                        for line in &hunk.lines {
+                            match line.kind.as_ref() {
+                                "add" => additions = additions.saturating_add(1),
+                                "remove" => deletions = deletions.saturating_add(1),
+                                _ => {}
+                            }
+                        }
+                    }
+                    self.explorer.daemon_diff_answered = true;
+                    if let Some(&idx) = self.explorer.diff_index.get(&path)
+                        && let Some(file) = self.explorer.diff_files.get_mut(idx)
+                    {
+                        if !parsed_hunks.is_empty() {
+                            file.hunks.extend(parsed_hunks);
+                            file.additions = file.additions.saturating_add(additions);
+                            file.deletions = file.deletions.saturating_add(deletions);
+                        }
+                        if is_binary {
+                            file.is_binary = true;
+                        }
+                        if done && file.is_loading() {
+                            file.status = None;
+                        }
+                    } else {
+                        let idx = self.explorer.diff_files.len();
+                        self.explorer.diff_index.insert(path.clone(), idx);
+                        self.explorer.diff_files.push(ParsedDiffFile {
+                            path,
+                            old_path: None,
+                            status: (!done).then(|| ParsedDiffFile::LOADING.to_owned()),
+                            is_new: false,
+                            is_deleted: false,
+                            additions,
+                            deletions,
+                            is_binary,
+                            hunks: parsed_hunks,
+                        });
+                    }
+                    if done {
+                        self.explorer.diff_loaded = true;
+                    }
+                    self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                 }
                 DaemonEvent::Connecting { url } => {
                     // A retry keeps the reason of the last failure on screen.
@@ -4529,6 +4641,8 @@ impl AppState {
                     self.add_project.folders.reconnected();
                     self.add_project.repos.reconnected();
                     self.new_workspace.branches.reconnected();
+                    // Those on screen are asked for again.
+                    self.remote_images.retain(|_, image| matches!(image, RemoteImageState::Loaded(_)));
                     // Nothing says what the open conversations missed.
                     for tl in self.timelines.values_mut() {
                         tl.disconnected();
@@ -4580,6 +4694,7 @@ impl AppState {
                     self.cleanup.provider_pending.clear();
                     self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
                     self.remote_resources.in_flight = false;
+                    self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
                     self.forget_requests();
                     self.graph.disconnected();
@@ -4815,6 +4930,7 @@ impl AppState {
                     (agents_dirty, listed) = (true, true);
                     warm = true;
                     self.graph.agents_listed();
+                    self.graph.sync_archived(&self.agents);
                 }
                 DaemonEvent::HistoryRead { agent_id, read } => {
                     self.graph.learn(agent_id.clone(), read);
@@ -4823,6 +4939,8 @@ impl AppState {
                 DaemonEvent::ArchivedAgentsListed { list, is_last } => {
                     let list: Vec<_> = list.into_iter().map(|(snap, proj)| self.agent_entry(snap, proj)).collect();
                     self.graph.add_archived(list);
+                    self.graph.sync_archived(&self.agents);
+                    self.changes.pane(crate::pane::Pane::Sidebar);
                     if is_last {
                         self.graph.archive_listed();
                     }
@@ -4851,9 +4969,13 @@ impl AppState {
                         {
                             self.remove_archived_agent(&delta.id);
                         } else {
-                            self.agents.remove(&delta.id);
-                            self.staged_switches.remove(&delta.id);
-                            self.yolo_approved.retain(|(aid, _)| aid != &delta.id);
+                            let id = delta.id.clone();
+                            if let Some(mut entry) = self.agents.remove(&id) {
+                                delta.apply_to(&mut entry.snapshot);
+                                self.graph.add_archived([entry]);
+                            }
+                            self.staged_switches.remove(&id);
+                            self.yolo_approved.retain(|(aid, _)| aid != &id);
                         }
                     } else if let Some(entry) = self.agents.get_mut(&delta.id) {
                         if let Some(proj) = delta.project.take() {
@@ -4891,9 +5013,14 @@ impl AppState {
                             {
                                 self.remove_archived_agent(&snap.id);
                             } else {
-                                self.agents.remove(&snap.id);
-                                self.staged_switches.remove(&snap.id);
-                                self.yolo_approved.retain(|(aid, _)| aid != &snap.id);
+                                let id = snap.id.clone();
+                                let existing_proj =
+                                    proj.or_else(|| self.agents.get(&id).and_then(|a| a.project.clone()));
+                                self.agents.remove(&id);
+                                let entry = self.agent_entry(snap, existing_proj);
+                                self.graph.add_archived([entry]);
+                                self.staged_switches.remove(&id);
+                                self.yolo_approved.retain(|(aid, _)| aid != &id);
                             }
                         } else {
                             if self
@@ -5089,11 +5216,20 @@ impl AppState {
                             compaction::note_past(&entry.snapshot, &row.provider, &row.item, &row.timestamp);
                         }
                     }
-                    if !page.is_older && !page.entries.is_empty() {
+                    let unchanged = !page.is_older
+                        && self
+                            .timelines
+                            .get(&agent_id)
+                            .is_some_and(|tl| tl.matches_loaded(&page));
+                    if !page.is_older && !page.entries.is_empty() && !unchanged {
                         self.persist_cached_timeline(&agent_id, &page);
                     }
                     if let Some(tl) = self.timelines.get_mut(&agent_id) {
-                        tl.load(&agent_id, page);
+                        if unchanged {
+                            tl.mark_loaded_unchanged();
+                        } else {
+                            tl.load(&agent_id, page);
+                        }
                         tl.current = is_open;
                     }
                     self.load_next_timeline();
@@ -6083,6 +6219,25 @@ impl AppState {
         }
     }
 
+    /// Clears an agent's self-reported progress indicator locally and on the daemon.
+    pub fn clear_agent_progress(&mut self, agent_id: &str) {
+        let workspace = self.agents.get_mut(agent_id).and_then(|entry| {
+            entry
+                .snapshot
+                .metadata
+                .remove(crate::protocol::AGENT_PROGRESS_METADATA_KEY);
+            entry.snapshot.workspace_id.clone()
+        });
+        self.changes.listed(agent_id, workspace.as_deref());
+        self.changes.pane(crate::pane::Pane::Composer);
+        if let Some(client) = &self.client {
+            let _ = client.cmd_tx.send(UiCommand::UpdateAgentMetadata {
+                agent_id: agent_id.to_owned(),
+                patch: serde_json::json!({ crate::protocol::AGENT_PROGRESS_METADATA_KEY: null }),
+            });
+        }
+    }
+
     /// Archives an agent. The daemon does the same to its subagents in that workspace, and the ones
     /// in other workspaces stand on their own from then on.
     pub fn archive_agent(&mut self, agent_id: String) {
@@ -6110,7 +6265,13 @@ impl AppState {
                 self.subagents.owner(child).is_some() && (own.is_none() || its.is_none() || own == its)
             };
             gone.extend(self.subagents.of(&id).iter().filter(goes_too).cloned());
-            self.agents.remove(&id);
+            if let Some(mut entry) = self.agents.remove(&id) {
+                entry
+                    .snapshot
+                    .archived_at
+                    .get_or_insert_with(|| jiff::Timestamp::now().to_string());
+                self.graph.add_archived([entry]);
+            }
             self.staged_switches.remove(&id);
             self.yolo_approved.retain(|(aid, _)| aid != &id);
             self.close_tab(&id);
@@ -6121,7 +6282,8 @@ impl AppState {
         self.rebuild_sorted_agents();
         self.rebuild_sorted_workspaces();
         if had_selection && self.selected_agent_id.is_none() {
-            if let Some(parent) = parent_for_redirect.filter(|p| self.agents.contains_key(p)) {
+            let is_open = |id: &String| self.agents.contains_key(id) && !self.closed_tabs.contains(id);
+            if let Some(parent) = parent_for_redirect.filter(is_open) {
                 self.select_agent(parent);
             } else if let Some(ws_id) = ws_for_redirect
                 && let Some(next) = self.agents_in(&ws_id).iter().find(|id| !self.closed_tabs.contains(*id)).cloned()
@@ -6326,10 +6488,14 @@ impl AppState {
             .max_by_key(latest)
     }
 
-    /// The agents of a workspace whose title contains `query`, which is in lower case.
+    /// The agents of a workspace for which each word of `query`, which is in lower case, is in their
+    /// title or in what the workspace itself is found by.
     pub fn workspace_agents_matching(&self, workspace_id: &str, query: &str) -> Vec<String> {
+        let ws = self.workspaces.get(workspace_id);
+        let mut words: Vec<&str> = query.split_whitespace().collect();
+        words.retain(|word| ws.is_none_or(|ws| !ws.matches(word)));
         let mut ids = self.workspace_agents(workspace_id);
-        ids.retain(|id| self.agents[id].title_lower.contains(query));
+        ids.retain(|id| words.iter().all(|word| self.agents[id].title_lower.contains(word)));
         ids
     }
 
@@ -7766,7 +7932,7 @@ impl AppState {
     }
 
     fn tab_matches_query(&self, id: &str, query: &str) -> bool {
-        self.agents.get(id).is_some_and(|entry| entry.title_lower.contains(query))
+        self.agents.get(id).is_some_and(|entry| entry.matches(query))
     }
 
     pub fn workspace_tab_match_count(&self) -> (usize, usize) {
@@ -8441,7 +8607,7 @@ impl AppState {
     fn persist_cached_timeline(&mut self, agent_id: &str, page: &TimelinePage) {
         let url = self.daemon_url.clone();
         if let Some(worker) = self.ensure_timeline_cache() {
-            worker.persist_page(url, agent_id.to_owned(), page.clone());
+            worker.persist_page(&url, agent_id, page);
         }
     }
 
@@ -8482,7 +8648,7 @@ impl AppState {
         }
     }
 
-    fn warm_workspace_timelines(&mut self, workspace_id: &str) {
+    pub fn warm_workspace_timelines(&mut self, workspace_id: &str) {
         let agents: Vec<(String, u32)> = self
             .workspace_agents(workspace_id)
             .into_iter()
@@ -11647,6 +11813,29 @@ mod tests {
     }
 
     #[test]
+    fn archiving_a_subagent_leaves_the_closed_tab_of_its_parent_closed() {
+        for closed in [false, true] {
+            let text = fastframe_text::detect();
+            let mut state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+            for (id, labels) in [("parent", json!({})), ("child", json!({"paseo.parent-agent-id": "parent"}))] {
+                let snapshot = json!({ "id": id, "cwd": "/w", "status": "idle", "workspaceId": "w1", "labels": labels });
+                let snapshot = serde_json::from_value(snapshot).expect("snapshot");
+                state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+            }
+            state.rebuild_sorted_agents();
+            state.select_agent("parent".into());
+            state.select_agent("child".into());
+            if closed {
+                state.close_tab("parent");
+            }
+            state.remove_archived_agent("child");
+            let left: &[&str] = if closed { &[] } else { &["parent"] };
+            assert_eq!(state.workspace_tabs(), left);
+            assert_eq!(state.selected_agent_id.as_deref(), left.first().copied());
+        }
+    }
+
+    #[test]
     fn only_finished_subagents_are_archived_together() {
         let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
         let (events, event_rx) = crossbeam_channel::unbounded();
@@ -12093,6 +12282,40 @@ mod tests {
         // Restored from the LRU cache, without an empty loading state.
         assert_eq!(state.explorer.diff_files.len(), 2);
         assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+    }
+
+    #[test]
+    fn tp3_diff_chunk_streams_hunks_directly_into_explorer() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        let v0 = state.explorer.diff_version;
+        let patch = b"@@ -1,2 +1,3 @@\n line1\n-old\n+new1\n+new2\n";
+        events
+            .send(DaemonEvent::DiffChunk {
+                path: "src/main.rs".into(),
+                hunks: patch.to_vec(),
+                done: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        assert_eq!(state.explorer.diff_files.len(), 1);
+        assert_eq!(state.explorer.diff_files[0].path, "src/main.rs");
+        assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+        assert_eq!(state.explorer.diff_files[0].additions, 2);
+        assert_eq!(state.explorer.diff_files[0].deletions, 1);
+        assert!(!state.explorer.diff_files[0].is_loading());
+        assert!(state.explorer.diff_loaded);
+        assert!(state.explorer.diff_version > v0);
     }
 
     #[test]

@@ -171,6 +171,10 @@ pub enum UiCommand {
     },
     Archive(ArchiveTarget),
     DetachAgent(String),
+    UpdateAgentMetadata {
+        agent_id: String,
+        patch: Value,
+    },
     SetWorkspacePin {
         workspace_id: String,
         pinned: bool,
@@ -399,6 +403,19 @@ enum ScheduleRequest {
     Logs(String),
     Action(String),
     Save,
+}
+
+impl ScheduleRequest {
+    /// The answer when none can come any more. A new connection asks for the list again.
+    fn failed(self, reason: &str) -> Option<DaemonEvent> {
+        let reason = reason.to_owned();
+        Some(match self {
+            Self::List => return None,
+            Self::Logs(schedule_id) => DaemonEvent::ScheduleLogsFailed { schedule_id, reason },
+            Self::Action(schedule_id) => DaemonEvent::ScheduleActionFailed { schedule_id, reason },
+            Self::Save => DaemonEvent::ScheduleSaved(Err(reason)),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -1299,7 +1316,7 @@ impl CachedWorkspaceRow {
 }
 
 fn snapshot_cache_db_path() -> Option<std::path::PathBuf> {
-    if std::env::var("TPUI_RESUME_CACHE").as_deref() == Ok("0") {
+    if cfg!(test) || std::env::var("TPUI_RESUME_CACHE").as_deref() == Ok("0") {
         return None;
     }
     let home = std::env::var("PASEO_HOME")
@@ -1505,6 +1522,10 @@ async fn run_client_loop(
                     let _ = socket.send_json(message.payload.clone()).await;
                 }
 
+                let mut rx_scratch: Vec<u8> = Vec::with_capacity(16384);
+                let mut cmd_burst: Vec<UiCommand> = Vec::with_capacity(16);
+                let mut pending_ops: Vec<TpC2sOp> = Vec::with_capacity(16);
+
                 loop {
                     tokio::select! {
                         biased;
@@ -1513,47 +1534,54 @@ async fn run_client_loop(
                                 return; // UI dropped
                             };
                             // Drain all immediately queued commands and coalesce bursts into one batch frame.
-                            let mut burst = vec![cmd];
+                            cmd_burst.clear();
+                            cmd_burst.push(cmd);
                             while let Ok(mut next) = cmd_rx.try_recv() {
                                 if let (
                                     Some(UiCommand::SendTerminalInput { terminal_id: prev_tid, data: prev_data }),
                                     UiCommand::SendTerminalInput { terminal_id: next_tid, data: next_data },
-                                ) = (burst.last_mut(), &next)
+                                ) = (cmd_burst.last_mut(), &next)
                                     && prev_tid == next_tid
                                 {
                                     prev_data.push_str(next_data);
                                     continue;
                                 }
-                                if matches!(burst.last(), Some(UiCommand::Presence(_)))
+                                if matches!(cmd_burst.last(), Some(UiCommand::Presence(_)))
                                     && matches!(next, UiCommand::Presence(_))
                                 {
-                                    *burst.last_mut().unwrap() = next;
+                                    *cmd_burst.last_mut().unwrap() = next;
                                     continue;
                                 }
-                                if matches!(burst.last(), Some(UiCommand::SubscribeTimelines { .. }))
+                                if matches!(cmd_burst.last(), Some(UiCommand::SetActiveWorkspace(_)))
+                                    && matches!(next, UiCommand::SetActiveWorkspace(_))
+                                {
+                                    *cmd_burst.last_mut().unwrap() = next;
+                                    continue;
+                                }
+                                if matches!(cmd_burst.last(), Some(UiCommand::SubscribeTimelines { .. }))
                                     && matches!(next, UiCommand::SubscribeTimelines { .. })
                                 {
-                                    *burst.last_mut().unwrap() = next;
+                                    *cmd_burst.last_mut().unwrap() = next;
                                     continue;
                                 }
                                 if let (
                                     Some(UiCommand::ResizeTerminal { terminal_id: prev_tid, claim: claimed, .. }),
                                     UiCommand::ResizeTerminal { terminal_id: next_tid, claim, .. },
-                                ) = (burst.last(), &mut next)
+                                ) = (cmd_burst.last(), &mut next)
                                     && prev_tid == next_tid
                                 {
                                     *claim |= claimed;
-                                    *burst.last_mut().unwrap() = next;
+                                    *cmd_burst.last_mut().unwrap() = next;
                                     continue;
                                 }
-                                burst.push(next);
-                                if burst.len() >= 128 {
+                                cmd_burst.push(next);
+                                if cmd_burst.len() >= 128 {
                                     break;
                                 }
                             }
                             let mut send_failed = false;
-                            let mut pending_ops: Vec<TpC2sOp> = Vec::with_capacity(burst.len());
-                            for cmd in burst {
+                            pending_ops.clear();
+                            for cmd in cmd_burst.drain(..) {
                             match cmd {
                                 UiCommand::Reconnect { url: new_url, password: new_pw } => {
                                     url = new_url;
@@ -1588,6 +1616,16 @@ async fn run_client_loop(
                                     }));
                                     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
                                     requests.detaches.insert(request_id, (agent_id, deadline));
+                                    pending_ops.push(TpC2sOp::RawJson(message));
+                                }
+                                UiCommand::UpdateAgentMetadata { agent_id, patch } => {
+                                    let request_id = next_req_id("meta");
+                                    let message = crate::protocol::wrap_session(json!({
+                                        "type": "agent.metadata.update.request",
+                                        "agentId": agent_id,
+                                        "patch": patch,
+                                        "requestId": request_id,
+                                    }));
                                     pending_ops.push(TpC2sOp::RawJson(message));
                                 }
                                 UiCommand::Archive(target) => {
@@ -1978,9 +2016,31 @@ async fn run_client_loop(
                                 break;
                             }
                         }
-                        maybe_msg = socket.next() => {
+                        maybe_msg = socket.next_into(&mut rx_scratch) => {
+                            use crate::daemon_socket::InboundMsg;
                             match maybe_msg {
-                                Some(Ok(Message::Text(text))) => {
+                                Some(Ok(InboundMsg::ScratchText)) => {
+                                    let Ok(text) = std::str::from_utf8(&rx_scratch) else {
+                                        log::warn!("invalid UTF-8 in TP3 text frame");
+                                        break;
+                                    };
+                                    let follow_ups = handle_inbound_text(text, &event_tx, &egui_ctx, &mut requests);
+                                    if requests.turbopaseo_version > 0 && !socket.is_turbopaseo() {
+                                        socket.enable_turbopaseo(requests.turbopaseo_version);
+                                    }
+                                    if requests.pending_shm_fd_pass {
+                                        requests.pending_shm_fd_pass = false;
+                                        let _ = socket.upgrade_to_shm_fd().await;
+                                    } else if let Some(shm_path) = requests.pending_shm_path.take() {
+                                        let _ = socket.upgrade_to_shm(&shm_path).await;
+                                    }
+                                    if let Some(follow_ups) = follow_ups
+                                        && socket.send_json_batch(&follow_ups).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(InboundMsg::Ws(Message::Text(text)))) => {
                                     let follow_ups = handle_inbound_text(&text, &event_tx, &egui_ctx, &mut requests);
                                     if requests.turbopaseo_version > 0 && !socket.is_turbopaseo() {
                                         socket.enable_turbopaseo(requests.turbopaseo_version);
@@ -1997,7 +2057,66 @@ async fn run_client_loop(
                                         break;
                                     }
                                 }
-                                Some(Ok(Message::Binary(frame))) => {
+                                Some(Ok(InboundMsg::ScratchBinary)) => {
+                                    let mut follow_ups = Vec::new();
+                                    let mut batch: Vec<DaemonEvent> = Vec::new();
+                                    let mut direct_emitted = false;
+                                    let mut proto_err: Option<&'static str> = None;
+                                    let mut drained = 0usize;
+                                    loop {
+                                        let frame: &[u8] = &rx_scratch;
+                                        if socket.is_turbopaseo() && TurbopaseoClientSession::is_tp_frame(frame) {
+                                            if let Err(err) = socket.decode_tp_frame_ref(frame, |msg| {
+                                                if let Some(mut more) = handle_inbound_tp_ref(
+                                                    msg,
+                                                    &mut batch,
+                                                    &mut direct_emitted,
+                                                    &event_tx,
+                                                    &egui_ctx,
+                                                    &mut requests,
+                                                ) {
+                                                    follow_ups.append(&mut more);
+                                                }
+                                            }) {
+                                                proto_err = Some(err);
+                                                break;
+                                            }
+                                        } else if let Some(release) = handle_inbound_frame(frame, &event_tx, &egui_ctx, &mut requests) {
+                                            follow_ups.push(release);
+                                        }
+                                        drained += 1;
+                                        if drained >= 64 {
+                                            break;
+                                        }
+                                        match socket.try_next_binary_into(&mut rx_scratch) {
+                                            Some(Ok(())) => continue,
+                                            Some(Err(_)) | None => break,
+                                        }
+                                    }
+                                    // Deliver all burst-drained frames in 1 channel send + 1 repaint wake
+                                    let sent_batch = !batch.is_empty();
+                                    if batch.len() == 1 {
+                                        let _ = event_tx.send(batch.pop().unwrap());
+                                    } else if batch.len() > 1 {
+                                        let _ = event_tx.send(DaemonEvent::Batch(batch));
+                                    }
+                                    if sent_batch || direct_emitted {
+                                        egui_ctx.request_repaint();
+                                    }
+                                    if let Some(err) = proto_err {
+                                        log::warn!("turbopaseo decode failed: {err}");
+                                        emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected {
+                                            reason: format!("Turbopaseo protocol error: {err}"),
+                                        });
+                                        break;
+                                    }
+                                    if !follow_ups.is_empty()
+                                        && socket.send_json_batch(&follow_ups).await.is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(InboundMsg::Ws(Message::Binary(frame)))) => {
                                     if socket.is_turbopaseo() && TurbopaseoClientSession::is_tp_frame(&frame) {
                                         let mut follow_ups = Vec::new();
                                         let mut batch: Vec<DaemonEvent> = Vec::new();
@@ -2043,10 +2162,10 @@ async fn run_client_loop(
                                         let _ = socket.send_json(release).await;
                                     }
                                 }
-                                Some(Ok(Message::Ping(data))) => {
+                                Some(Ok(InboundMsg::Ws(Message::Ping(data)))) => {
                                     let _ = socket.send(Message::Pong(data)).await;
                                 }
-                                Some(Ok(Message::Close(frame))) => {
+                                Some(Ok(InboundMsg::Ws(Message::Close(frame)))) => {
                                     save_sqlite_snapshot_async(
                                         url.clone(),
                                         requests.resume_epoch.clone(),
@@ -2134,13 +2253,18 @@ async fn run_client_loop(
 
                 for (_, (agent_id, _)) in requests.detaches.drain() {
                     emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
-                        agent_id, result: Err("Connection dropped before the daemon answered".into()),
+                        agent_id, result: Err(CONNECTION_DROPPED.into()),
                     });
                 }
                 for (_, (target, _)) in requests.archives.drain() {
                     emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
-                        target, result: Err("Connection dropped before the daemon answered".into()),
+                        target, result: Err(CONNECTION_DROPPED.into()),
                     });
+                }
+                for (_, request) in requests.schedules.drain() {
+                    if let Some(answer) = request.failed(CONNECTION_DROPPED) {
+                        emit(&event_tx, &egui_ctx, answer);
+                    }
                 }
                 if reconnect_requested {
                     continue;
@@ -2164,23 +2288,149 @@ async fn run_client_loop(
                         password = new_pw;
                         backoff = Duration::from_millis(250);
                     }
-                    UiCommand::DetachAgent(agent_id) => emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
-                        agent_id, result: Err("The daemon is not connected".into()),
-                    }),
-                    UiCommand::Archive(target) => emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
-                        target, result: Err("The daemon is not connected".into()),
-                    }),
                     // The next connection starts with these.
                     UiCommand::SetAlerts(on) => requests.no_alerts = !on,
                     UiCommand::PlayFor(band) => requests.band = band,
                     UiCommand::Presence(presence) => requests.presence = presence,
                     UiCommand::SetActiveWorkspace(ws_id) => requests.active_workspace_id = ws_id,
+                    UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
                     UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
-                    _ => {}
+                    UiCommand::PickFiles => crate::file_dialog::open(&event_tx, &egui_ctx),
+                    other => {
+                        if let Some(answer) = refuse(other) {
+                            emit(&event_tx, &egui_ctx, answer);
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+const NOT_CONNECTED: &str = "The daemon is not connected";
+const CONNECTION_DROPPED: &str = "Connection dropped before the daemon answered";
+
+/// The answer to a command that cannot be sent, because the daemon is not connected. The match has
+/// every command, so that a new one is not dropped by accident.
+fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
+    let error = || NOT_CONNECTED.to_owned();
+    Some(match cmd {
+        UiCommand::Ask(ask) => DaemonEvent::Answered { ask, output: Err(error()) },
+        UiCommand::SendMessage { client_message_id, .. } => {
+            DaemonEvent::MessageAnswered { client_message_id, queued: false, error: Some(error()) }
+        }
+        UiCommand::SwitchProvider(params) => DaemonEvent::ProviderSwitchAnswered {
+            client_message_id: params.client_message_id,
+            queued: false,
+            committed: false,
+            error: Some(error()),
+        },
+        UiCommand::Archive(target) => DaemonEvent::ArchiveAnswered { target, result: Err(error()) },
+        UiCommand::DetachAgent(agent_id) => DaemonEvent::DetachAnswered { agent_id, result: Err(error()) },
+        UiCommand::CreateAgent(_) | UiCommand::CreateWorkspace(_) => DaemonEvent::CreateFailed(error()),
+        UiCommand::AddProject { .. }
+        | UiCommand::CreateProjectDirectory { .. }
+        | UiCommand::CloneGithubProject { .. } => DaemonEvent::ProjectAddFailed(error()),
+        UiCommand::ArenaCreate { request_id, .. } => {
+            DaemonEvent::ArenaCreated { request_id, agent: None, error: Some(error()) }
+        }
+        UiCommand::ArenaRead { request_id, .. } => DaemonEvent::ArenaRead { request_id, result: Err(error()) },
+        UiCommand::PluginRpc { plugin_id, method, input } => DaemonEvent::PluginRpcFailed {
+            refresh_usage: is_subscriptions_usage_refresh(&plugin_id, &method, &input),
+            plugin_id,
+            method,
+            reason: error(),
+        },
+        UiCommand::PluginCall { plugin_id, method, call, .. } => {
+            DaemonEvent::PluginCallAnswered { plugin_id, method, call, output: Err(error()) }
+        }
+        UiCommand::PluginReloadAgent { plugin_id, call, .. } => DaemonEvent::PluginCallAnswered {
+            plugin_id,
+            method: "agents.reload".to_owned(),
+            call,
+            output: Err(error()),
+        },
+        UiCommand::PauseSchedule { schedule_id }
+        | UiCommand::ResumeSchedule { schedule_id }
+        | UiCommand::RunScheduleOnce { schedule_id }
+        | UiCommand::DeleteSchedule { schedule_id } => {
+            return ScheduleRequest::Action(schedule_id).failed(NOT_CONNECTED);
+        }
+        UiCommand::FetchScheduleLogs { schedule_id } => {
+            return ScheduleRequest::Logs(schedule_id).failed(NOT_CONNECTED);
+        }
+        UiCommand::SaveSchedule(_) => return ScheduleRequest::Save.failed(NOT_CONNECTED),
+        UiCommand::CreateTerminal { cwd, quick, .. } => {
+            DaemonEvent::TerminalCreated { cwd, quick, result: Err(error()) }
+        }
+        UiCommand::CloseTerminal { terminal_id } => DaemonEvent::TerminalClosed { terminal_id, success: false },
+        UiCommand::ReadFile { cwd, path } => {
+            DaemonEvent::FileContentLoaded { cwd, path, content: String::new(), error: Some(error()) }
+        }
+        UiCommand::FetchUploadedImage { path } => {
+            DaemonEvent::UploadedImageLoaded { path, bytes: None, error: Some(error()) }
+        }
+        UiCommand::ListLocalSpeechModels => DaemonEvent::LocalSpeechModelsLoaded(Err(error())),
+        UiCommand::DictationStreamStart { dictation_id, .. }
+        | UiCommand::DictationStreamFinish { dictation_id, .. } => {
+            DaemonEvent::DictationError { dictation_id, error: error(), retryable: false }
+        }
+        // Nothing waits for these, but the user asked for them.
+        UiCommand::CancelAgent { .. }
+        | UiCommand::DeleteAgent { .. }
+        | UiCommand::UpdateAgentMetadata { .. }
+        | UiCommand::SetWorkspacePin { .. }
+        | UiCommand::SetModel { .. }
+        | UiCommand::SetMode { .. }
+        | UiCommand::SetThinking { .. }
+        | UiCommand::RespondPermission { .. }
+        | UiCommand::PluginEnable { .. }
+        | UiCommand::PluginDisable { .. }
+        | UiCommand::PluginReload { .. }
+        | UiCommand::PluginRemove { .. }
+        | UiCommand::PluginLogsGet { .. }
+        | UiCommand::SetDaemonConfig(_)
+        | UiCommand::DownloadLocalSpeechModel { .. }
+        | UiCommand::DeleteLocalSpeechModel { .. }
+        | UiCommand::ReconcileAgentSkills => DaemonEvent::ErrorBanner(error()),
+        // A new connection asks for these again, or they have no use without one. An error for
+        // `ListProviderSubagents` would make the window ask again in each frame.
+        UiCommand::RefreshAll
+        | UiCommand::ClearAttention { .. }
+        | UiCommand::SubscribeTimelines { .. }
+        | UiCommand::FetchTimeline { .. }
+        | UiCommand::ReadHistory { .. }
+        | UiCommand::ListArchivedAgents { .. }
+        | UiCommand::FetchHostResources { .. }
+        | UiCommand::ListProviderSubagents { .. }
+        | UiCommand::FetchProviderSubagentTimeline { .. }
+        | UiCommand::ListFiles { .. }
+        | UiCommand::FetchDiff { .. }
+        | UiCommand::ListTerminals { .. }
+        | UiCommand::WatchTerminals(_)
+        | UiCommand::ObserveTerminal { .. }
+        | UiCommand::ResizeTerminal { .. }
+        | UiCommand::ColorTerminal { .. }
+        | UiCommand::SendTerminalInput { .. }
+        | UiCommand::PluginList
+        | UiCommand::PluginCatalogGet
+        | UiCommand::PluginRpcSubscribe { .. }
+        | UiCommand::ListSchedules
+        | UiCommand::SearchGithubRepos { .. }
+        | UiCommand::DirectorySuggestions { .. }
+        | UiCommand::BranchSuggestions { .. }
+        | UiCommand::DictationStreamChunk { .. }
+        | UiCommand::DictationStreamCancel { .. }
+        // The caller handles these without a connection.
+        | UiCommand::Reconnect { .. }
+        | UiCommand::SetAlerts(_)
+        | UiCommand::PlayFor(_)
+        | UiCommand::ShowAlert(_)
+        | UiCommand::DismissAlert { .. }
+        | UiCommand::PickFiles
+        | UiCommand::Presence(_)
+        | UiCommand::SetActiveWorkspace(_) => return None,
+    })
 }
 
 /// `send_id` is the request ID of a message.
@@ -2384,6 +2634,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::DetachAgent(_)
+        | UiCommand::UpdateAgentMetadata { .. }
         | UiCommand::PluginRpc { .. }
         | UiCommand::PluginCall { .. }
         | UiCommand::PluginReloadAgent { .. }
@@ -2673,6 +2924,10 @@ fn handle_inbound_tp_message(
         }
         TpInboundMessage::DiffChunk { path, hunks, done } => {
             emit(tx, ctx, DaemonEvent::DiffChunk { path, hunks, done });
+            None
+        }
+        TpInboundMessage::QueueUpdate(payload) => {
+            emit(tx, ctx, DaemonEvent::QueueUpdate(payload));
             None
         }
         TpInboundMessage::AgentUpsert { agent, project, is_status } => {
@@ -5104,6 +5359,49 @@ mod tests {
             assert_eq!(replies.len(), 1);
             assert!(replies[0].contains("subscription.release.request") && replies[0].contains("\"one\""));
         }
+    }
+
+    /// Nothing listens at the address, so the client is between two attempts to connect.
+    #[tokio::test]
+    async fn commands_without_a_connection_are_answered() {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = unbounded();
+        let url = "ws://127.0.0.1:1/ws".to_owned();
+        let client = tokio::spawn(run_client_loop(url, None, cmd_rx, event_tx, egui::Context::default(), None));
+        let send = |cmd| cmd_tx.send(cmd).unwrap();
+        send(UiCommand::SendMessage {
+            agent_id: "a".into(),
+            text: "hello".into(),
+            client_message_id: "m".into(),
+            active_turn_behavior: "queue".into(),
+            images: Vec::new(),
+        });
+        send(UiCommand::ListProviderSubagents { parent_agent_id: "a".into() });
+        send(UiCommand::PauseSchedule { schedule_id: "s".into() });
+        send(UiCommand::SaveSchedule(json!({})));
+        send(UiCommand::CancelAgent { agent_id: "a".into() });
+
+        let mut answers = Vec::new();
+        let wait = async {
+            while answers.len() < 4 {
+                match event_rx.try_recv() {
+                    Ok(DaemonEvent::Connecting { .. } | DaemonEvent::Disconnected { .. }) => {}
+                    Ok(answer) => answers.push(answer),
+                    Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), wait).await.expect("an answer to each command");
+        client.abort();
+        assert!(
+            matches!(&answers[..], [
+                DaemonEvent::MessageAnswered { client_message_id, queued: false, error: Some(_) },
+                DaemonEvent::ScheduleActionFailed { schedule_id, .. },
+                DaemonEvent::ScheduleSaved(Err(_)),
+                DaemonEvent::ErrorBanner(_),
+            ] if client_message_id == "m" && schedule_id == "s"),
+            "{answers:?}",
+        );
     }
 
     #[test]

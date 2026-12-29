@@ -265,6 +265,7 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
     let mut right = rect.right() - 8.0;
     let mut archive = false;
     let mut detach = false;
+    let progress = entry.snapshot.progress();
     if state.is_archiving_subagent(id, None) {
         right -= paint_archiving(ui, p, Pos2::new(right, cy));
     } else if hovered {
@@ -281,6 +282,15 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
                 .clicked();
             right -= 26.0;
         }
+    } else if let Some(prog) = progress.as_ref().filter(|prog| {
+        status == AgentStatus::Running || prog.percent < 100
+    }) {
+        let text = format!("{}%", prog.percent);
+        let font = ui_font(Weight::Medium, 11.0);
+        let at = Pos2::new(right, cy);
+        let color = if prog.percent >= 100 { p.dot_success } else { p.dot_running };
+        let painted = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, text, font, color);
+        right -= painted.width() + 10.0;
     } else if let Some(secs) = entry.updated_secs {
         let text = relative_time(secs, jiff::Timestamp::now().as_second());
         let font = ui_font(Weight::Regular, 12.0);
@@ -301,6 +311,13 @@ pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option
         p.foreground,
     );
     resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, title));
+    if let Some(prog) = progress.as_ref() {
+        let tip = match prog.status.as_deref() {
+            Some(status) => format!("{title}\n{status}: {}%", prog.percent),
+            None => format!("{title}\n{}% complete", prog.percent),
+        };
+        tooltip(resp.clone(), p, &tip, None);
+    }
     if archive {
         Some(Link::Archive(id.to_owned()))
     } else if detach {

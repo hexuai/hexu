@@ -993,7 +993,7 @@ fn show_skills_section(
                 skill_card_heading(ui, p, "tpui skills", Icon::Monitor, p.accent_bright);
                 ui.label(muted(
                     p,
-                    "Let agents group open tabs, and tidy names and project icons.",
+                    "Let agents group open tabs, write plugins for tpui, and tidy names and project icons.",
                 ));
                 skill_card_footer(ui, p, "This computer", p.accent_bright);
                 action.install_tpui_skills |=
@@ -1301,6 +1301,21 @@ fn show_better_paseo_section(
             "Ctrl+Shift+Y opens the page.",
         );
         card(ui, p, |ui| {
+            setting_row(
+                ui,
+                p,
+                "Sidebar card",
+                "Task counts at the top of the sidebar.",
+                |ui| {
+                    changed |= toggle_switch(
+                        ui,
+                        p,
+                        &mut bp.sidebar_tasks_card,
+                        "Sidebar card",
+                    );
+                },
+            );
+            row_rule(ui, p);
             setting_row(
                 ui,
                 p,

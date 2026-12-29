@@ -2591,7 +2591,7 @@ fn show_group_menu(
     action
 }
 
-const fn dot_color(p: &Palette, status: AgentStatus) -> Color32 {
+pub const fn dot_color(p: &Palette, status: AgentStatus) -> Color32 {
     match status {
         AgentStatus::NeedsInput => p.dot_warning,
         AgentStatus::Running => p.dot_running,

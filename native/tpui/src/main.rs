@@ -43,6 +43,7 @@ mod markdown;
 mod media;
 mod mermaid;
 mod motion;
+mod navigate;
 mod pane;
 mod paseo_tables;
 mod perf;
@@ -357,8 +358,7 @@ impl PaseoApp {
                 self.state.update_note.clone_from(&releases.note);
             }
         }
-        let requested = std::mem::take(&mut self.state.restart_requested);
-        if !(requested || paused && self.state.config.restart_on_update) {
+        if !self.state.takes_restart(paused) {
             return;
         }
         self.save_session();

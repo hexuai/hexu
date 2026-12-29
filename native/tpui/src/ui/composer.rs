@@ -2940,7 +2940,7 @@ pub fn dictation_disc(
     let resp = ui.interact(rect, id.with("dictate"), Sense::click());
 
     if recording {
-        let pulse = 0.5 + 0.5 * (ui.input(|i| i.time) as f32 * 5.0).sin();
+        let pulse = 0.5 + 0.5 * (ui.input(|i| i.time) * 5.0).sin() as f32;
         let energy = state.dictation.energy;
         let halo_r = DISC * 0.5 + 3.0 + energy * 4.5 + pulse * 1.5;
         ui.painter().circle_filled(

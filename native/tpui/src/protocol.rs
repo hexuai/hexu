@@ -624,16 +624,14 @@ impl WorkspaceDescriptor {
         }
     }
 
-    /// Whether a filter in lower case finds this workspace by name, project or branch.
+    /// Whether each word of a filter in lower case is in the name, the project or the branch.
     pub fn matches(&self, query: &str) -> bool {
-        [
-            Some(self.display_name()),
-            Some(self.effective_project_name()),
-            self.branch.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|text| text.to_ascii_lowercase().contains(query))
+        let texts = [
+            self.display_name().to_ascii_lowercase(),
+            self.effective_project_name().to_ascii_lowercase(),
+            self.branch.as_deref().unwrap_or_default().to_ascii_lowercase(),
+        ];
+        query.split_whitespace().all(|word| texts.iter().any(|text| text.contains(word)))
     }
 
     /// The branch, when it adds something to the name.
@@ -1952,6 +1950,9 @@ pub enum ScheduleCadence {
         #[serde(default)]
         timezone: Option<String>,
     },
+    /// A kind that only newer daemons know.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -1985,6 +1986,9 @@ pub enum ScheduleTarget {
     NewAgent {
         config: ScheduleNewAgentConfig,
     },
+    /// A kind that only newer daemons know.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -2158,6 +2162,10 @@ pub fn build_hello_with_options(
         {
             capabilities["tp3_shm_fd"] = json!(true);
         }
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        capabilities["tp3_zstd"] = json!(true);
     }
     if let Some((label, instance_id)) = browser_host {
         capabilities["browser_host"] = json!({
@@ -3574,6 +3582,15 @@ mod tests {
         assert!(
             matches!(cron.target, ScheduleTarget::NewAgent { ref config } if config.cwd == "/repo/app")
         );
+
+        let newer: ScheduleSummary = serde_json::from_value(json!({
+            "id": "sched-newer",
+            "prompt": "Read the mail",
+            "cadence": { "type": "on-event", "event": "mail" },
+            "target": { "type": "workflow", "workflowId": "w1" },
+        }))
+        .unwrap();
+        assert_eq!((newer.cadence, newer.target), (ScheduleCadence::Other, ScheduleTarget::Other));
     }
 
     #[test]

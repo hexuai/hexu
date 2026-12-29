@@ -27,8 +27,8 @@ use crate::ui::timeline::{
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
-    copy_button, elided_galley,
-    empty_state, hairline, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
+    context_menu, copy_button, elided_galley,
+    empty_state, hairline, hover_fill, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
     single_line_summary, tooltip, truncated_galley, ui_text, wrapped_galley, menu_caption,
@@ -995,15 +995,23 @@ pub fn insert_quote_into_composer(state: &mut AppState, text: &str) {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KanbanLane {
+pub(crate) enum KanbanLane {
     Waiting,
     Running,
     Review,
     Done,
+    Archived,
 }
 
 impl KanbanLane {
-    const ALL: [Self; 4] = [Self::Waiting, Self::Running, Self::Review, Self::Done];
+    const ACTIVE: [Self; 4] = [Self::Waiting, Self::Running, Self::Review, Self::Done];
+    const ALL: [Self; 5] = [
+        Self::Waiting,
+        Self::Running,
+        Self::Review,
+        Self::Done,
+        Self::Archived,
+    ];
 
     const fn key(self) -> &'static str {
         match self {
@@ -1011,6 +1019,7 @@ impl KanbanLane {
             Self::Running => "running",
             Self::Review => "review",
             Self::Done => "done",
+            Self::Archived => "archived",
         }
     }
 
@@ -1024,6 +1033,7 @@ impl KanbanLane {
             Self::Running => "Running",
             Self::Review => "To review",
             Self::Done => "Done",
+            Self::Archived => "Archived",
         }
     }
 
@@ -1033,6 +1043,7 @@ impl KanbanLane {
             Self::Running => p.dot_running,
             Self::Review => p.dot_success,
             Self::Done => p.dot_idle,
+            Self::Archived => p.foreground_extra_muted,
         }
     }
 
@@ -1091,14 +1102,14 @@ enum TaskEvent {
 #[derive(Default)]
 struct KanbanCache {
     fingerprint: u64,
-    lanes: std::sync::Arc<[Vec<String>; 4]>,
+    lanes: std::sync::Arc<[Vec<String>; 5]>,
     all_providers: std::sync::Arc<BTreeMap<String, String>>,
     card_heights: std::collections::HashMap<String, f32, crate::ui::widgets::FxBuildHasher>,
     /// Parallel height array per lane (`0.0` = unmeasured) to avoid per-card HashMap lookups.
-    lane_heights: [std::sync::Arc<Vec<f32>>; 4],
+    lane_heights: [std::sync::Arc<Vec<f32>>; 5],
     /// Cumulative prefix sums (`len == lane_heights[l].len() + 1`) when all card heights in the
     /// lane are known (> 0), enabling O(log N) viewport culling.
-    lane_tops: [std::sync::Arc<Vec<f32>>; 4],
+    lane_tops: [std::sync::Arc<Vec<f32>>; 5],
 }
 
 fn build_lane_tops(heights: &[f32]) -> Vec<f32> {
@@ -1115,16 +1126,118 @@ fn build_lane_tops(heights: &[f32]) -> Vec<f32> {
     tops
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TaskCounts {
+    waiting: usize,
+    running: usize,
+    review: usize,
+    done: usize,
+    archived: usize,
+}
+
+impl TaskCounts {
+    const fn total(self) -> usize {
+        self.waiting + self.running + self.review + self.done + self.archived
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TaskCountsKey {
+    agents_version: u64,
+    agents_len: usize,
+    graph_revision: u64,
+    archived_len: usize,
+    lists_subagents: bool,
+    show_subagents: bool,
+}
+
+#[derive(Default)]
+struct TaskCountsCache {
+    key: Option<TaskCountsKey>,
+    counts: TaskCounts,
+    hits: u64,
+    misses: u64,
+}
+
 thread_local! {
     static KANBAN_CACHE: std::cell::RefCell<KanbanCache> =
         std::cell::RefCell::new(KanbanCache::default());
+    static TASK_COUNTS_CACHE: std::cell::RefCell<TaskCountsCache> =
+        std::cell::RefCell::new(TaskCountsCache::default());
+    static PENDING_JUMP_LANE: std::cell::Cell<Option<KanbanLane>> =
+        const { std::cell::Cell::new(None) };
 }
 
+fn compute_task_counts(state: &AppState, show_subagents: bool) -> TaskCounts {
+    let mut counts = TaskCounts::default();
+    for (id, entry) in &state.agents {
+        let snap = &entry.snapshot;
+        if snap.archived_at.is_some() {
+            continue;
+        }
+        if !show_subagents && crate::subagents::parent_id(snap).is_some() {
+            continue;
+        }
+        match KanbanLane::from_status(state.agent_status(id)) {
+            KanbanLane::Waiting => counts.waiting += 1,
+            KanbanLane::Running => counts.running += 1,
+            KanbanLane::Review => counts.review += 1,
+            KanbanLane::Done => counts.done += 1,
+            KanbanLane::Archived => counts.archived += 1,
+        }
+    }
+    for (id, entry) in &state.graph.archived {
+        if state.agents.contains_key(id) {
+            continue;
+        }
+        if !show_subagents && crate::subagents::parent_id(&entry.snapshot).is_some() {
+            continue;
+        }
+        counts.archived += 1;
+    }
+    counts
+}
+
+fn cached_task_counts(state: &AppState, show_subagents: bool) -> TaskCounts {
+    let key = TaskCountsKey {
+        agents_version: state.agents_version,
+        agents_len: state.agents.len(),
+        graph_revision: state.graph.revision(),
+        archived_len: state.graph.archived.len(),
+        lists_subagents: state.lists_subagents(),
+        show_subagents,
+    };
+    TASK_COUNTS_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.key == Some(key) {
+            cache.hits += 1;
+            return cache.counts;
+        }
+        cache.misses += 1;
+        let counts = compute_task_counts(state, show_subagents);
+        cache.key = Some(key);
+        cache.counts = counts;
+        counts
+    })
+}
+
+/// Opens the Tasks board focused on `lane`, unfolding it and enabling the Archived lane if needed.
+pub(crate) fn open_board_lane(state: &mut AppState, lane: KanbanLane) {
+    remember(&lane.fold_key(), false);
+    if lane == KanbanLane::Archived {
+        remember_flag("bp/board/archived", true);
+    }
+    PENDING_JUMP_LANE.with(|cell| cell.set(Some(lane)));
+    state.open_view(crate::state::ActiveView::BetterPaseoTasks);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn kanban_fingerprint(
     state: &AppState,
     query: &str,
     provider_filter: &str,
     show_subagents: bool,
+    show_archived: bool,
     sort: BoardSort,
 ) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -1137,7 +1250,11 @@ fn kanban_fingerprint(
     mix(state.agents.len() as u64);
     mix(state.workspaces.len() as u64);
     mix(state.providers.len() as u64);
+    mix(state.graph.revision());
+    mix(state.graph.archived.len() as u64);
+    mix(u64::from(state.lists_subagents()));
     mix(u64::from(show_subagents));
+    mix(u64::from(show_archived));
     mix(sort as u64);
     for b in query.as_bytes() {
         mix(u64::from(*b));
@@ -1166,27 +1283,59 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     let orig_filter = recall::<String>("bp/board/filter").unwrap_or_default();
     let orig_provider = recall::<String>("bp/board/provider").unwrap_or_default();
     let orig_subagents = recall::<bool>("bp/board/subagents").unwrap_or(false);
+    let orig_archived = recall::<bool>("bp/board/archived").unwrap_or(false);
     let orig_sort = recall::<BoardSort>("bp/board/sort").unwrap_or_default();
     let orig_show_details = recall::<bool>("bp/board/show_details").unwrap_or(true);
     let orig_selected = recall::<Option<String>>(SELECTED_KEY).unwrap_or(None);
     let mut filter = orig_filter.clone();
     let mut provider_filter = orig_provider.clone();
     let mut show_subagents = orig_subagents;
+    let mut show_archived = orig_archived;
     let mut sort = orig_sort;
     let mut show_details = orig_show_details;
     let mut selected_id = orig_selected.clone();
     let mut focus_search = false;
     let mut scroll_to_card = false;
+    let mut scroll_to_lane = PENDING_JUMP_LANE.with(|cell| cell.take());
+    if scroll_to_lane == Some(KanbanLane::Archived) {
+        show_archived = true;
+    }
+    if show_archived {
+        state.ensure_archived_agents_listed(ui.ctx());
+    }
     let mut action: Option<KanbanAction> = None;
 
     let query = filter.trim().to_ascii_lowercase();
-    let fp = kanban_fingerprint(state, &query, &provider_filter, show_subagents, sort);
+    let fp = kanban_fingerprint(
+        state,
+        &query,
+        &provider_filter,
+        show_subagents,
+        show_archived,
+        sort,
+    );
 
     let (lanes, all_providers) = KANBAN_CACHE.with(|cell| {
         let mut cache = cell.borrow_mut();
         if cache.fingerprint != fp {
-            let mut lanes: [Vec<String>; 4] = Default::default();
+            let mut lanes: [Vec<String>; 5] = Default::default();
             let mut all_providers: BTreeMap<String, String> = BTreeMap::new();
+            let matches_query = |entry: &AgentEntry, prov_label: &str| {
+                if query.is_empty() {
+                    return true;
+                }
+                let ws_title = entry
+                    .snapshot
+                    .workspace_id
+                    .as_deref()
+                    .and_then(|wid| state.workspaces.get(wid))
+                    .map(|w| w.title_across_projects().to_ascii_lowercase())
+                    .unwrap_or_default();
+                entry.title_lower.contains(&query)
+                    || entry.project_label.to_ascii_lowercase().contains(&query)
+                    || prov_label.to_ascii_lowercase().contains(&query)
+                    || ws_title.contains(&query)
+            };
             for (id, entry) in &state.agents {
                 let snap = &entry.snapshot;
                 if snap.archived_at.is_some() {
@@ -1201,29 +1350,42 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 if !provider_filter.is_empty() && snap.provider != provider_filter {
                     continue;
                 }
-                if !query.is_empty() {
-                    let ws_title = snap
-                        .workspace_id
-                        .as_deref()
-                        .and_then(|wid| state.workspaces.get(wid))
-                        .map(|w| w.title_across_projects().to_ascii_lowercase())
-                        .unwrap_or_default();
-                    let hit = entry.title_lower.contains(&query)
-                        || entry.project_label.to_ascii_lowercase().contains(&query)
-                        || prov_label.to_ascii_lowercase().contains(&query)
-                        || ws_title.contains(&query);
-                    if !hit {
-                        continue;
-                    }
+                if !matches_query(entry, &prov_label) {
+                    continue;
                 }
                 let lane = KanbanLane::from_status(state.agent_status(id));
                 lanes[lane as usize].push(id.clone());
             }
+            if show_archived {
+                for (id, entry) in &state.graph.archived {
+                    if state.agents.contains_key(id) {
+                        continue;
+                    }
+                    let snap = &entry.snapshot;
+                    let is_sub = crate::subagents::parent_id(snap).is_some();
+                    if is_sub && !show_subagents {
+                        continue;
+                    }
+                    let prov_label = provider_name(&state.providers, &snap.provider);
+                    all_providers.insert(snap.provider.clone(), prov_label.clone());
+                    if !provider_filter.is_empty() && snap.provider != provider_filter {
+                        continue;
+                    }
+                    if !matches_query(entry, &prov_label) {
+                        continue;
+                    }
+                    lanes[KanbanLane::Archived as usize].push(id.clone());
+                }
+            }
 
             for lane_ids in &mut lanes {
                 lane_ids.sort_by(|a, b| {
-                    let ea = &state.agents[a];
-                    let eb = &state.agents[b];
+                    let Some(ea) = state.graph.entry(&state.agents, a) else {
+                        return std::cmp::Ordering::Equal;
+                    };
+                    let Some(eb) = state.graph.entry(&state.agents, b) else {
+                        return std::cmp::Ordering::Equal;
+                    };
                     match sort {
                         BoardSort::Updated => eb.updated_secs.cmp(&ea.updated_secs),
                         BoardSort::Created => eb.snapshot.created_at.cmp(&ea.snapshot.created_at),
@@ -1236,7 +1398,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                     }
                 });
             }
-            let lane_heights: [std::sync::Arc<Vec<f32>>; 4] = std::array::from_fn(|lane_idx| {
+            let lane_heights: [std::sync::Arc<Vec<f32>>; 5] = std::array::from_fn(|lane_idx| {
                 std::sync::Arc::new(
                     lanes[lane_idx]
                         .iter()
@@ -1244,7 +1406,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                         .collect(),
                 )
             });
-            let lane_tops: [std::sync::Arc<Vec<f32>>; 4] = std::array::from_fn(|lane_idx| {
+            let lane_tops: [std::sync::Arc<Vec<f32>>; 5] = std::array::from_fn(|lane_idx| {
                 std::sync::Arc::new(build_lane_tops(&lane_heights[lane_idx]))
             });
             cache.fingerprint = fp;
@@ -1258,23 +1420,41 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
             std::sync::Arc::clone(&cache.all_providers),
         )
     });
+    let visible_lanes: &[KanbanLane] = if show_archived {
+        &KanbanLane::ALL
+    } else {
+        &KanbanLane::ACTIVE
+    };
+    if let Some(jump_lane) = scroll_to_lane {
+        remember(&jump_lane.fold_key(), false);
+        if let Some(first_id) = lanes[jump_lane as usize].first() {
+            selected_id = Some(first_id.clone());
+            scroll_to_card = true;
+        }
+    }
     let now_secs = state.frame_now_secs;
-    selected_id = selected_id.filter(|id| lanes.iter().flatten().any(|other| other == id));
+    selected_id = selected_id.filter(|id| {
+        visible_lanes
+            .iter()
+            .any(|&lane| lanes[lane as usize].iter().any(|other| other == id))
+    });
 
     if !ui.ctx().egui_wants_keyboard_input() {
         focus_search = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Slash));
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
             show_details = !show_details;
         }
-        if let Some(id) = board_step(ui, &lanes, selected_id.as_deref()) {
+        if let Some(id) = board_step(ui, &lanes, visible_lanes, selected_id.as_deref()) {
             selected_id = Some(id);
             scroll_to_card = true;
         }
-        if let Some(id) = &selected_id {
+        if let Some(id) = &selected_id
+            && let Some(entry) = state.agents.get(id)
+        {
             let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             action = if pressed(Key::Enter) {
                 Some(KanbanAction::OpenAgent(id.clone()))
-            } else if pressed(Key::S) && state.agents[id].snapshot.is_running() {
+            } else if pressed(Key::S) && entry.snapshot.is_running() {
                 Some(KanbanAction::StopAgent(id.clone()))
             } else if pressed(Key::U) {
                 Some(KanbanAction::MarkRead(id.clone()))
@@ -1302,7 +1482,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     }
 
     let margin = if ui.available_width() < 560.0 { 16 } else { 24 };
-    let empty = lanes.iter().all(Vec::is_empty);
+    let empty = visible_lanes.iter().all(|&lane| lanes[lane as usize].is_empty());
     // The lanes reach further down than other pages do, but their empty states line up.
     let bottom = if empty { 32 } else { 16 };
     let margin = Margin { left: margin, right: margin, top: 24, bottom };
@@ -1313,7 +1493,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         };
         page_header(ui, &p, "Tasks", &subtitle, |ui| {
             let options = IconButton::new(Icon::ListFilter, "Sort and filter")
-                .active(!provider_filter.is_empty())
+                .active(!provider_filter.is_empty() || show_archived)
                 .show(ui, &p);
             egui::Popup::menu(&options).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
                 ui.set_width(180.0);
@@ -1341,6 +1521,9 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 menu_separator(ui, &p);
                 if row(ui, "Show subagents", show_subagents) {
                     show_subagents = !show_subagents;
+                }
+                if row(ui, "Show archived", show_archived) {
+                    show_archived = !show_archived;
                 }
                 if row(ui, "Show details", show_details) {
                     show_details = !show_details;
@@ -1374,10 +1557,12 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
             state,
             &p,
             &lanes,
+            visible_lanes,
             &mut filter,
             &mut provider_filter,
         ) {
             remember(&jump_lane.fold_key(), false);
+            scroll_to_lane = Some(jump_lane);
             if let Some(first_id) = lanes[jump_lane as usize].first() {
                 selected_id = Some(first_id.clone());
                 scroll_to_card = true;
@@ -1393,9 +1578,9 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         let show_shortcuts = area.width() >= 640.0 && area.height() >= 360.0;
         let shortcuts_h = if show_shortcuts { ui_row(26.0) } else { 0.0 };
         let lanes_height = (area.height() - shortcuts_h).max(120.0);
-        let open = folded.iter().filter(|folded| !**folded).count();
-        let gaps = LANE_GAP * (KanbanLane::ALL.len() - 1) as f32;
-        let taken = gaps + FOLDED_LANE * (KanbanLane::ALL.len() - open) as f32;
+        let open = visible_lanes.iter().filter(|&&lane| !folded[lane as usize]).count();
+        let gaps = LANE_GAP * visible_lanes.len().saturating_sub(1) as f32;
+        let taken = gaps + FOLDED_LANE * (visible_lanes.len() - open) as f32;
         let share = (area.width() - taken) / open.max(1) as f32;
         let lane_w = share.clamp(LANE_WIDTH.0, LANE_WIDTH.1);
         let total = taken + lane_w * open as f32;
@@ -1409,12 +1594,15 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                 let size = Vec2::new(total, (lanes_height - bar).max(80.0));
                 let (row, _) = ui.allocate_exact_size(size, Sense::hover());
                 let mut left = row.left();
-                for lane in KanbanLane::ALL {
+                for &lane in visible_lanes {
                     let folded = folded[lane as usize];
                     let width = if folded { FOLDED_LANE } else { lane_w };
                     let rect = Rect::from_x_y_ranges(left.round()..=(left + width).round(), row.y_range());
                     left += width + LANE_GAP;
                     let ids = &lanes[lane as usize];
+                    if scroll_to_lane == Some(lane) {
+                        ui.scroll_to_rect(rect, None);
+                    }
                     if lane_header(ui, &p, lane, rect, ids.len(), folded) {
                         remember(&lane.fold_key(), !folded);
                     }
@@ -1432,7 +1620,11 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                             selected_id = Some(id);
                         }
                         Some(TaskEvent::Act(KanbanAction::Select(id))) => {
-                            action = Some(KanbanAction::OpenAgent(id));
+                            if state.agents.contains_key(&id) {
+                                action = Some(KanbanAction::OpenAgent(id));
+                            } else {
+                                selected_id = Some(id);
+                            }
                         }
                         Some(TaskEvent::Act(picked)) => action = Some(picked),
                         _ => {}
@@ -1452,6 +1644,9 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     }
     if show_subagents != orig_subagents {
         remember_flag("bp/board/subagents", show_subagents);
+    }
+    if show_archived != orig_archived {
+        remember_flag("bp/board/archived", show_archived);
     }
     if sort != orig_sort {
         remember("bp/board/sort", sort);
@@ -1480,7 +1675,12 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
 }
 
 /// The card that an arrow, Home, End or H, J, K or L leads to from the selected one.
-fn board_step(ui: &Ui, lanes: &[Vec<String>; 4], selected: Option<&str>) -> Option<String> {
+fn board_step(
+    ui: &Ui,
+    lanes: &[Vec<String>; 5],
+    visible_lanes: &[KanbanLane],
+    selected: Option<&str>,
+) -> Option<String> {
     let pressed = |a, b| {
         ui.input_mut(|i| i.consume_key(Modifiers::NONE, a) || i.consume_key(Modifiers::NONE, b))
     };
@@ -1491,23 +1691,27 @@ fn board_step(ui: &Ui, lanes: &[Vec<String>; 4], selected: Option<&str>) -> Opti
         return None;
     }
     let at = selected.and_then(|id| {
-        let place = |(lane, ids): (usize, &Vec<String>)| Some((lane, ids.iter().position(|x| x == id)?));
-        lanes.iter().enumerate().find_map(place)
+        visible_lanes.iter().enumerate().find_map(|(pos, &lane)| {
+            Some((pos, lanes[lane as usize].iter().position(|x| x == id)?))
+        })
     });
-    let Some((lane, card)) = at else {
-        return lanes.iter().find_map(|ids| ids.first().cloned());
+    let Some((pos, card)) = at else {
+        return visible_lanes
+            .iter()
+            .find_map(|&lane| lanes[lane as usize].first().cloned());
     };
+    let current = &lanes[visible_lanes[pos] as usize];
     if end != 0 {
-        let ids = &lanes[lane];
-        return if end > 0 { ids.last() } else { ids.first() }.cloned();
+        return if end > 0 { current.last() } else { current.first() }.cloned();
     }
     if down != 0 {
-        return lanes[lane].get(card.checked_add_signed(down as isize)?).cloned();
+        return current.get(card.checked_add_signed(down as isize)?).cloned();
     }
-    let mut next = lane;
+    let mut next = pos;
     loop {
         next = next.checked_add_signed(across as isize)?;
-        let ids = lanes.get(next)?;
+        let &lane = visible_lanes.get(next)?;
+        let ids = &lanes[lane as usize];
         if !ids.is_empty() {
             return Some(ids[card.min(ids.len() - 1)].clone());
         }
@@ -1744,9 +1948,16 @@ fn task_card(
     now_secs: i64,
 ) -> (Rect, Option<KanbanAction>) {
     const PAD: f32 = 12.0;
-    let entry = &state.agents[id];
+    let Some(entry) = state.graph.entry(&state.agents, id) else {
+        return (Rect::NOTHING, None);
+    };
     let snap = &entry.snapshot;
-    let status = state.agent_status(id);
+    let archived = lane == KanbanLane::Archived || !state.agents.contains_key(id);
+    let status = if archived {
+        AgentStatus::Idle
+    } else {
+        state.agent_status(id)
+    };
     let text_x = PAD + 18.0;
     let text_w = width - text_x - PAD;
 
@@ -1832,7 +2043,9 @@ fn task_card(
     let fill = if p.dark { p.surface2 } else { p.surface0 };
     let stroke = Stroke::new(1.0, border);
     ui.painter().rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
-    if let Some(accent) = card_accent_color(status, p, state.anim_time()) {
+    if !archived
+        && let Some(accent) = card_accent_color(status, p, state.anim_time())
+    {
         let bar = Rect::from_min_max(
             Pos2::new(rect.left() + 2.0, rect.top() + 7.0),
             Pos2::new(rect.left() + 4.5, rect.bottom() - 7.0),
@@ -1841,7 +2054,7 @@ fn task_card(
     }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, snap.display_title()));
     let mut action = None;
-    if resp.double_clicked() {
+    if resp.double_clicked() && !archived {
         action = Some(KanbanAction::OpenAgent(id.to_owned()));
     } else if resp.clicked() {
         action = Some(KanbanAction::Select(id.to_owned()));
@@ -1850,7 +2063,11 @@ fn task_card(
     let left = rect.left() + text_x;
     let mut y = rect.top() + 10.0;
     let dot_at = Pos2::new(rect.left() + PAD + 5.0, y + title_row * 0.5);
-    paint_status_indicator(ui.painter(), dot_at, status, p, state.anim_time());
+    if archived {
+        paint_icon(ui, Icon::Archive, dot_at, 12.0, p.foreground_extra_muted);
+    } else {
+        paint_status_indicator(ui.painter(), dot_at, status, p, state.anim_time());
+    }
     let title_h = title.size().y;
     ui.painter().galley(Pos2::new(left, y), title, p.foreground);
     y += title_h + 2.0;
@@ -1907,7 +2124,7 @@ fn task_card(
 
     let cy = y + foot * 0.5;
     let mut right = rect.right() - PAD;
-    if hovered {
+    if hovered && !archived {
         right += 5.0;
         for (i, (button, on_click)) in task_buttons(snap, status, id).into_iter().enumerate() {
             let at = Pos2::new(right - 12.0, cy);
@@ -2005,9 +2222,14 @@ fn task_buttons(
 
 /// Everything about the selected task.
 fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option<TaskEvent> {
-    let entry = &state.agents[id];
+    let entry = state.graph.entry(&state.agents, id)?;
     let snap = &entry.snapshot;
-    let status = state.agent_status(id);
+    let archived = !state.agents.contains_key(id) || snap.archived_at.is_some();
+    let status = if archived {
+        AgentStatus::Idle
+    } else {
+        state.agent_status(id)
+    };
     let mut event = None;
     egui::ScrollArea::vertical()
         .id_salt(("bp_task_details", id))
@@ -2023,7 +2245,11 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let cy = rect.top() + row_h * 0.5;
                 let dot_at = Pos2::new(rect.left() + 6.0, cy);
-                paint_status_indicator(ui.painter(), dot_at, status, p, state.anim_time());
+                if archived {
+                    paint_icon(ui, Icon::Archive, dot_at, 13.0, p.foreground_extra_muted);
+                } else {
+                    paint_status_indicator(ui.painter(), dot_at, status, p, state.anim_time());
+                }
                 label_at(ui, rect.min + Vec2::new(20.0, 0.0), title);
                 let close = IconButton::new(Icon::X, "Close").shortcut("Esc").small();
                 let close_id = ui.scope_id().with("close_details");
@@ -2032,22 +2258,26 @@ fn show_task_details(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Op
                 }
 
                 ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let open = TextButton::new(ButtonKind::Primary, "Open conversation");
-                    if open.show(ui, p).clicked() {
-                        event = Some(TaskEvent::Act(KanbanAction::OpenAgent(id.to_owned())));
-                    }
-                    // In line with the Close and Copy buttons.
-                    let mut at = Pos2::new(rect.right() - 12.0, ui.min_rect().center().y);
-                    for (i, (button, on_click)) in task_buttons(snap, status, id).into_iter().enumerate() {
-                        let button_id = ui.scope_id().with(("task_button", i));
-                        if button.show_at(ui, p, at, button_id).clicked() {
-                            event = Some(TaskEvent::Act(on_click));
+                if archived {
+                    notice(ui, p, Icon::Archive, Tone::Neutral, "Archived task");
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let open = TextButton::new(ButtonKind::Primary, "Open conversation");
+                        if open.show(ui, p).clicked() {
+                            event = Some(TaskEvent::Act(KanbanAction::OpenAgent(id.to_owned())));
                         }
-                        at.x -= 30.0;
-                    }
-                });
+                        // In line with the Close and Copy buttons.
+                        let mut at = Pos2::new(rect.right() - 12.0, ui.min_rect().center().y);
+                        for (i, (button, on_click)) in task_buttons(snap, status, id).into_iter().enumerate() {
+                            let button_id = ui.scope_id().with(("task_button", i));
+                            if button.show_at(ui, p, at, button_id).clicked() {
+                                event = Some(TaskEvent::Act(on_click));
+                            }
+                            at.x -= 30.0;
+                        }
+                    });
+                }
                 if let Some(error) = snap.last_error.as_deref().filter(|error| !error.is_empty()) {
                     ui.add_space(12.0);
                     notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
@@ -2241,19 +2471,20 @@ fn show_board_telemetry(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
-    lanes: &[Vec<String>; 4],
+    lanes: &[Vec<String>; 5],
+    visible_lanes: &[KanbanLane],
     filter: &mut String,
     provider_filter: &mut String,
 ) -> Option<KanbanLane> {
     let mut jump = None;
-    let total_agents: usize = lanes.iter().map(Vec::len).sum();
+    let total_agents: usize = visible_lanes.iter().map(|&lane| lanes[lane as usize].len()).sum();
     if total_agents == 0 {
         return None;
     }
-    let total_cost: f64 = lanes
+    let total_cost: f64 = visible_lanes
         .iter()
-        .flatten()
-        .filter_map(|id| state.agents.get(id)?.snapshot.last_usage.as_ref()?.total_cost_usd)
+        .flat_map(|&lane| &lanes[lane as usize])
+        .filter_map(|id| state.graph.entry(&state.agents, id)?.snapshot.last_usage.as_ref()?.total_cost_usd)
         .filter(|&c| c > 0.0)
         .sum();
     let filtered = !filter.trim().is_empty() || !provider_filter.is_empty();
@@ -2261,7 +2492,7 @@ fn show_board_telemetry(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         let font = ui_font(Weight::Medium, 11.5);
-        for lane in KanbanLane::ALL {
+        for &lane in visible_lanes {
             let count = lanes[lane as usize].len();
             if count == 0 {
                 continue;
@@ -2336,12 +2567,15 @@ fn show_board_telemetry(
     let (slot, resp) = ui.allocate_exact_size(Vec2::new(width, 6.0), Sense::hover());
     let track = Rect::from_center_size(slot.center(), Vec2::new(width, 4.0));
     ui.painter().rect_filled(track, 2.0, p.foreground.gamma_multiply(0.06));
-    let segments = KanbanLane::ALL.map(|lane| (lanes[lane as usize].len() as f64, lane.accent(p)));
-    paint_segmented_bar(ui.painter(), track, &segments, 2.0);
-    let tip = KanbanLane::ALL
+    let segments: Vec<(f64, Color32)> = visible_lanes
         .iter()
-        .filter_map(|lane| {
-            let count = lanes[*lane as usize].len();
+        .map(|&lane| (lanes[lane as usize].len() as f64, lane.accent(p)))
+        .collect();
+    paint_segmented_bar(ui.painter(), track, &segments, 2.0);
+    let tip = visible_lanes
+        .iter()
+        .filter_map(|&lane| {
+            let count = lanes[lane as usize].len();
             (count > 0).then(|| format!("{count} {}", lane.title().to_lowercase()))
         })
         .collect::<Vec<_>>()
@@ -2471,6 +2705,318 @@ pub fn thinking_name(providers: &[ProviderSnapshotEntry], agent: &AgentSnapshot)
     Some(option.map_or_else(|| thinking_label(id), |option| option.label.clone()))
 }
 
+// ---------------------------------------------------------------------------
+// 4. Better Paseo Sidebar Tasks Summary Card
+// ---------------------------------------------------------------------------
+
+enum CardMenuAction {
+    OpenBoard,
+    ToggleSubagents,
+    HideCard,
+}
+
+fn attach_card_menu(
+    resp: &egui::Response,
+    p: &Palette,
+    show_subagents: bool,
+    menu_action: &mut Option<CardMenuAction>,
+) {
+    context_menu(resp, |ui| {
+        let open = MenuRow {
+            icon: Some(Icon::SquareKanban),
+            label: "Open Tasks board",
+            ..Default::default()
+        };
+        if menu_row(ui, p, open).clicked() {
+            *menu_action = Some(CardMenuAction::OpenBoard);
+        }
+        let sub = MenuRow {
+            icon: Some(Icon::Network),
+            label: "Include subagents",
+            selected: show_subagents,
+            ..Default::default()
+        };
+        if menu_row(ui, p, sub).clicked() {
+            *menu_action = Some(CardMenuAction::ToggleSubagents);
+        }
+        menu_separator(ui, p);
+        let hide = MenuRow {
+            icon: Some(Icon::X),
+            label: "Hide Tasks card",
+            ..Default::default()
+        };
+        if menu_row(ui, p, hide).clicked() {
+            *menu_action = Some(CardMenuAction::HideCard);
+        }
+    });
+}
+
+/// Compact Tasks summary card shown at the top of the left sidebar.
+pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    state.ensure_archived_agents_listed(ui.ctx());
+    let show_subagents = recall::<bool>("bp/board/subagents").unwrap_or(false);
+    let counts = cached_task_counts(state, show_subagents);
+    let compact = state.config.density == crate::config::DensityPreset::Compact;
+
+    let pad_x = if compact { 10.0 } else { 12.0 };
+    let pad_y = if compact { 8.0 } else { 10.0 };
+    let header_h = ui_row(if compact { 20.0 } else { 22.0 });
+    let gap_1 = if compact { 6.0 } else { 8.0 };
+    let cols_h = ui_row(if compact { 38.0 } else { 44.0 });
+    let gap_2 = if compact { 6.0 } else { 8.0 };
+    let pills_h = ui_row(if compact { 25.0 } else { 28.0 });
+    let card_h = (pad_y * 2.0 + header_h + gap_1 + cols_h + gap_2 + pills_h).ceil();
+    let card_w = ui.available_width();
+    let (card_rect, card_resp) =
+        ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+    crate::render_cache::record_widget(&card_resp);
+
+    let on_tasks = state.active_view == crate::state::ActiveView::BetterPaseoTasks;
+    let fill = if p.dark { p.surface1 } else { p.surface0 };
+    let border = if on_tasks { p.border_accent } else { p.border };
+    ui.painter().rect(
+        card_rect,
+        CornerRadius::same(10),
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+
+    let mut open_lane: Option<KanbanLane> = None;
+    let mut open_board = false;
+    let mut toggle_subagents = false;
+    let mut menu_action: Option<CardMenuAction> = None;
+    attach_card_menu(&card_resp, p, show_subagents, &mut menu_action);
+
+    let inner = card_rect.shrink2(Vec2::new(pad_x, pad_y));
+    let id = ui.scope_id().with("bp_sidebar_tasks_card");
+
+    // 1. Header row: "<N> tasks" on left, subagent-hierarchy toggle on right.
+    let header_cy = inner.top() + header_h * 0.5;
+    let sub_tip = if show_subagents {
+        "Hide subagents from task counts"
+    } else {
+        "Include subagents in task counts"
+    };
+    let sub_btn = IconButton::new(Icon::Network, sub_tip)
+        .small()
+        .active(show_subagents)
+        .show_at(ui, p, Pos2::new(inner.right() - 10.0, header_cy), id.with("subagents"));
+    attach_card_menu(&sub_btn, p, show_subagents, &mut menu_action);
+    if sub_btn.clicked() {
+        toggle_subagents = true;
+    }
+
+    let title_rect = Rect::from_min_max(
+        Pos2::new(inner.left(), inner.top()),
+        Pos2::new((inner.right() - 26.0).max(inner.left()), inner.top() + header_h),
+    );
+    let title_resp = ui.interact(title_rect, id.with("title"), Sense::click());
+    crate::render_cache::record_widget(&title_resp);
+    attach_card_menu(&title_resp, p, show_subagents, &mut menu_action);
+    let title_hot = title_resp.hovered() || title_resp.has_focus();
+    let title_text = plural(counts.total(), "task");
+    let title_font = ui_font(Weight::SemiBold, if compact { 13.5 } else { 14.5 });
+    let title_color = if title_hot { p.accent_text() } else { p.foreground };
+    paint_truncated_text(
+        ui.painter(),
+        title_rect.left(),
+        header_cy,
+        title_rect.width(),
+        &title_text,
+        title_font,
+        title_color,
+    );
+    title_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title_text}, open Tasks board"))
+    });
+    if tooltip(title_resp, p, "Open Tasks board", Some("Ctrl+Shift+Y"))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        open_board = true;
+    }
+
+    // 2. Middle row: Waiting, Running, Review columns.
+    let cols_top = inner.top() + header_h + gap_1;
+    let col_gap = 4.0;
+    let col_w = ((inner.width() - col_gap * 2.0) / 3.0).max(1.0);
+    let label_font = ui_font(Weight::Regular, if compact { 11.0 } else { 11.5 });
+    let num_font = ui_font(Weight::SemiBold, if compact { 14.5 } else { 16.0 });
+    let statuses = [
+        (KanbanLane::Waiting, "Waiting", counts.waiting),
+        (KanbanLane::Running, "Running", counts.running),
+        (KanbanLane::Review, "Review", counts.review),
+    ];
+    for (idx, (lane, label, count)) in statuses.into_iter().enumerate() {
+        let left = inner.left() + idx as f32 * (col_w + col_gap);
+        let col_rect = Rect::from_min_size(Pos2::new(left, cols_top), Vec2::new(col_w, cols_h));
+        let col_resp = ui.interact(col_rect, id.with(("col", lane.key())), Sense::click());
+        crate::render_cache::record_widget(&col_resp);
+        attach_card_menu(&col_resp, p, show_subagents, &mut menu_action);
+        let hot = col_resp.hovered() || col_resp.has_focus();
+        paint_hover(ui, p, col_resp.id, col_rect, CornerRadius::same(6), hot);
+        if col_resp.has_focus() {
+            ui.painter().rect_stroke(
+                col_rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, p.border_focus),
+                StrokeKind::Inside,
+            );
+        }
+
+        let y1 = col_rect.top() + col_rect.height() * 0.28;
+        let y2 = col_rect.top() + col_rect.height() * 0.72;
+        let glyph_w = 9.0;
+        let gap = 4.0;
+        let max_label_w = (col_w - glyph_w - gap - 4.0).max(0.0);
+        let label_color = if hot { p.foreground } else { p.foreground_muted };
+        let galley = truncated_galley(ui.painter(), label, label_font.clone(), label_color, max_label_w);
+        let group_w = glyph_w + gap + galley.size().x;
+        let start_x = col_rect.center().x - group_w * 0.5;
+        let glyph_c = Pos2::new(start_x + glyph_w * 0.5, y1);
+        match lane {
+            KanbanLane::Waiting => {
+                ui.painter().circle_stroke(glyph_c, 3.8, Stroke::new(1.5, p.dot_warning));
+            }
+            KanbanLane::Running => {
+                ui.painter().circle_stroke(
+                    glyph_c,
+                    4.3,
+                    Stroke::new(1.2, p.dot_running.gamma_multiply(0.55)),
+                );
+                ui.painter().circle_filled(glyph_c, 2.2, p.dot_running);
+            }
+            KanbanLane::Review => {
+                ui.painter().circle_filled(glyph_c, 3.2, p.dot_success);
+            }
+            KanbanLane::Done | KanbanLane::Archived => {}
+        }
+        let label_top = row_galley_top(ui.painter(), y1, &galley);
+        ui.painter()
+            .galley(Pos2::new(start_x + glyph_w + gap, label_top), galley, label_color);
+
+        paint_cached_text(
+            ui.painter(),
+            Pos2::new(col_rect.center().x, y2),
+            Align2::CENTER_CENTER,
+            count.to_string(),
+            num_font.clone(),
+            p.foreground,
+        );
+        col_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}, {count}"))
+        });
+        let tip = format!("{label}: {count}. Open on Tasks board");
+        if tooltip(col_resp, p, &tip, None)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            open_lane = Some(lane);
+        }
+    }
+
+    // 3. Bottom row: Done and Archived pill buttons.
+    let pills_top = cols_top + cols_h + gap_2;
+    let pill_gap = 8.0;
+    let pill_w = ((inner.width() - pill_gap) * 0.5).max(1.0);
+    let pill_label_font = ui_font(Weight::Regular, if compact { 11.0 } else { 11.5 });
+    let pill_num_font = ui_font(Weight::SemiBold, if compact { 12.0 } else { 12.5 });
+    let pill_fill = if p.dark { p.surface2 } else { p.surface1 };
+    let pills = [
+        (KanbanLane::Done, Icon::CircleCheck, p.dot_success, "Done", counts.done),
+        (KanbanLane::Archived, Icon::Archive, p.foreground_muted, "Archived", counts.archived),
+    ];
+    for (idx, (lane, icon, icon_tint, label, count)) in pills.into_iter().enumerate() {
+        let left = inner.left() + idx as f32 * (pill_w + pill_gap);
+        let pill_rect = Rect::from_min_size(Pos2::new(left, pills_top), Vec2::new(pill_w, pills_h));
+        let pill_resp = ui.interact(pill_rect, id.with(("pill", lane.key())), Sense::click());
+        crate::render_cache::record_widget(&pill_resp);
+        attach_card_menu(&pill_resp, p, show_subagents, &mut menu_action);
+        let hot = pill_resp.hovered() || pill_resp.has_focus();
+        let pill_radius = CornerRadius::same(8);
+        ui.painter().rect_filled(pill_rect, pill_radius, pill_fill);
+        if hot {
+            ui.painter().rect_filled(pill_rect, pill_radius, hover_fill(p));
+        }
+        if pill_resp.has_focus() {
+            ui.painter().rect_stroke(
+                pill_rect,
+                pill_radius,
+                Stroke::new(1.0, p.border_focus),
+                StrokeKind::Inside,
+            );
+        }
+
+        let cy = pill_rect.center().y;
+        let icon_size = if compact { 12.0 } else { 13.0 };
+        let gap_a = 4.0;
+        let gap_b = 5.0;
+        let count_text = count.to_string();
+        let count_galley =
+            cached_no_wrap_galley(ui.painter(), &count_text, pill_num_font.clone(), p.foreground);
+        let count_w = count_galley.size().x;
+        let max_label_w = (pill_w - 10.0 - icon_size - gap_a - gap_b - count_w).max(0.0);
+        let label_color = if hot { p.foreground } else { p.foreground_muted };
+        let label_galley =
+            truncated_galley(ui.painter(), label, pill_label_font.clone(), label_color, max_label_w);
+        let label_w = label_galley.size().x;
+        let show_label = label_w > 0.0;
+        let total_w = if show_label {
+            icon_size + gap_a + label_w + gap_b + count_w
+        } else {
+            icon_size + gap_b + count_w
+        };
+        let mut x = pill_rect.center().x - total_w * 0.5;
+        paint_icon(ui, icon, Pos2::new(x + icon_size * 0.5, cy), icon_size, icon_tint);
+        x += icon_size;
+        if show_label {
+            x += gap_a;
+            let top = row_galley_top(ui.painter(), cy, &label_galley);
+            ui.painter().galley(Pos2::new(x, top), label_galley, label_color);
+            x += label_w + gap_b;
+        } else {
+            x += gap_b;
+        }
+        let count_top = row_galley_top(ui.painter(), cy, &count_galley);
+        ui.painter().galley(Pos2::new(x, count_top), count_galley, p.foreground);
+
+        pill_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label}, {count}"))
+        });
+        let tip = if lane == KanbanLane::Archived {
+            format!("Archived: {count}. Open Archived lane on Tasks board")
+        } else {
+            format!("{label}: {count}. Open on Tasks board")
+        };
+        if tooltip(pill_resp, p, &tip, None)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            open_lane = Some(lane);
+        }
+    }
+
+    match menu_action {
+        Some(CardMenuAction::OpenBoard) => open_board = true,
+        Some(CardMenuAction::ToggleSubagents) => toggle_subagents = true,
+        Some(CardMenuAction::HideCard) => {
+            state.config.better_paseo.sidebar_tasks_card = false;
+            state.config.save();
+            return;
+        }
+        None => {}
+    }
+
+    if toggle_subagents {
+        remember_flag("bp/board/subagents", !show_subagents);
+    } else if let Some(lane) = open_lane {
+        open_board_lane(state, lane);
+    } else if open_board || card_resp.clicked() {
+        state.open_view(crate::state::ActiveView::BetterPaseoTasks);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2484,7 +3030,15 @@ mod tests {
         let mut out = ctx.run_ui(Default::default(), |ui| {
             let column = Rect::from_min_size(ui.max_rect().min, Vec2::new(260.0, 400.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
-                show_board_telemetry(ui, &state, &state.palette, &lanes, &mut String::new(), &mut String::new());
+                show_board_telemetry(
+                    ui,
+                    &state,
+                    &state.palette,
+                    &lanes,
+                    &KanbanLane::ACTIVE,
+                    &mut String::new(),
+                    &mut String::new(),
+                );
                 taken = ui.min_rect();
             });
         });
@@ -2646,6 +3200,149 @@ mod tests {
         assert!(out.shapes.iter().any(|s| matches!(
             &s.shape,
             egui::Shape::Text(t) if t.galley.text() == "75% prompt cache hit"
+        )));
+    }
+
+    #[test]
+    fn task_counts_and_cache_follow_every_key_input() {
+        let (_, mut state) = test_ctx_and_state();
+        state.agents.clear();
+        let make = |id: &str, status: &str, requires_attention: bool, parent: Option<&str>| {
+            let mut snap = AgentSnapshot {
+                id: id.into(),
+                status: status.into(),
+                requires_attention: Some(requires_attention),
+                ..Default::default()
+            };
+            if let Some(p) = parent {
+                snap.labels = Some(BTreeMap::from([(
+                    crate::subagents::PARENT_LABEL.to_owned(),
+                    p.to_owned(),
+                )]));
+            }
+            if status == "waiting" {
+                snap.status = "running".into();
+                snap.pending_permissions = Some(vec![crate::protocol::AgentPermissionRequest {
+                    id: "req-1".into(),
+                    kind: "tool".into(),
+                    ..Default::default()
+                }]);
+            }
+            AgentEntry::from_snapshot(snap, None)
+        };
+        state.agents.insert("w".into(), make("w", "waiting", false, None));
+        state.agents.insert("r".into(), make("r", "running", false, None));
+        state.agents.insert("rev".into(), make("rev", "idle", true, None));
+        state.agents.insert("d".into(), make("d", "idle", false, None));
+        state.agents.insert("sub".into(), make("sub", "running", false, Some("r")));
+        let mut arch_top = make("a1", "idle", false, None);
+        arch_top.snapshot.archived_at = Some("2026-12-28T00:00:00Z".into());
+        let mut arch_sub = make("a2", "idle", false, Some("r"));
+        arch_sub.snapshot.archived_at = Some("2026-12-28T00:00:00Z".into());
+        state.graph.add_archived([arch_top, arch_sub]);
+        state.agents_version = state.agents_version.wrapping_add(1);
+
+        let top_only = cached_task_counts(&state, false);
+        assert_eq!(
+            top_only,
+            TaskCounts { waiting: 1, running: 1, review: 1, done: 1, archived: 1 }
+        );
+        assert_eq!(top_only.total(), 5);
+
+        let hits_before = TASK_COUNTS_CACHE.with(|c| c.borrow().hits);
+        assert_eq!(cached_task_counts(&state, false), top_only);
+        assert_eq!(TASK_COUNTS_CACHE.with(|c| c.borrow().hits), hits_before + 1);
+
+        let with_subs = cached_task_counts(&state, true);
+        assert_eq!(with_subs, compute_task_counts(&state, true));
+        assert_eq!(
+            with_subs,
+            TaskCounts { waiting: 1, running: 2, review: 1, done: 1, archived: 2 }
+        );
+        assert_eq!(with_subs.total(), 7);
+
+        let mut arch_more = make("a3", "idle", false, None);
+        arch_more.snapshot.archived_at = Some("2026-12-29T00:00:00Z".into());
+        state.graph.add_archived([arch_more]);
+        assert_eq!(cached_task_counts(&state, false), compute_task_counts(&state, false));
+        assert_eq!(cached_task_counts(&state, false).archived, 2);
+
+        if let Some(entry) = state.agents.get_mut("d") {
+            entry.snapshot.status = "running".into();
+        }
+        state.agents_version = state.agents_version.wrapping_add(1);
+        assert_eq!(cached_task_counts(&state, false), compute_task_counts(&state, false));
+        assert_eq!(cached_task_counts(&state, false).running, 2);
+
+        state.config.list_subagents = !state.config.list_subagents;
+        assert_eq!(cached_task_counts(&state, false), compute_task_counts(&state, false));
+    }
+
+    #[test]
+    fn sidebar_tasks_card_fits_narrow_and_default_widths() {
+        let (ctx, mut state) = test_ctx_and_state();
+        egui_extras::install_image_loaders(&ctx);
+        fastframe_icons::install::<Icon>(&ctx);
+        let mut arch = AgentEntry::from_snapshot(
+            AgentSnapshot {
+                id: "archived-1".into(),
+                title: Some("Old job".into()),
+                archived_at: Some("2026-12-28T00:00:00Z".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        arch.snapshot.status = "idle".into();
+        state.graph.add_archived([arch]);
+
+        for width in [204.0_f32, 264.0_f32] {
+            let mut taken = Rect::NOTHING;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let slot = Rect::from_min_size(ui.max_rect().min, Vec2::new(width, 300.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
+                    let p = state.palette;
+                    show_sidebar_tasks_card(ui, &mut state, &p);
+                    taken = ui.min_rect();
+                });
+            });
+            out.textures_delta.clear();
+            assert!(taken.width() <= width + 0.5, "width {width}: {taken:?}");
+            assert!(out.shapes.iter().any(|s| matches!(
+                &s.shape,
+                egui::Shape::Text(t) if t.galley.text().contains("task")
+            )));
+        }
+    }
+
+    #[test]
+    fn archived_task_card_and_details_render_without_live_agent() {
+        let (ctx, mut state) = test_ctx_and_state();
+        egui_extras::install_image_loaders(&ctx);
+        fastframe_icons::install::<Icon>(&ctx);
+        let entry = AgentEntry::from_snapshot(
+            AgentSnapshot {
+                id: "arch-only".into(),
+                title: Some("Completed cleanup".into()),
+                provider: "claude".into(),
+                status: "idle".into(),
+                archived_at: Some("2026-12-28T00:00:00Z".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        state.graph.add_archived([entry]);
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let p = state.palette;
+            let (rect, _) = task_card(ui, &state, &p, "arch-only", KanbanLane::Archived, 260.0, false, 0);
+            assert!(rect.height() > 0.0);
+            ui.set_max_width(320.0);
+            show_task_details(ui, &state, &p, "arch-only");
+        });
+        out.textures_delta.clear();
+        assert!(out.shapes.iter().any(|s| matches!(
+            &s.shape,
+            egui::Shape::Text(t) if t.galley.text() == "Archived task"
         )));
     }
 }
