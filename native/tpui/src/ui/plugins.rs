@@ -855,7 +855,7 @@ fn account_title(ui: &mut Ui, p: &Palette, account: &SubscriptionAccount) {
     }
     if let Some(until) = &account.limited_until {
         let text = match time_until(until) {
-            Some(left) => format!("Available in {left}"),
+            Some(left) => format!("Limited for {left}"),
             None => "Limited".to_owned(),
         };
         badge(ui, p, Tone::Danger, &text);
