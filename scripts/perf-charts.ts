@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-// Generates publication-grade SVG performance charts and differential CPU flamegraphs
-// directly from the saved JSON measurements in docs/.
+// Generates the SVG performance charts and differential CPU flamegraphs from the measurements in
+// docs/.
 import fs from "node:fs";
 import path from "node:path";
 

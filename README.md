@@ -516,7 +516,6 @@ checks Linux x64 (Ubuntu 24.04), macOS arm64 and x64, and Windows x64.
 
 ## Docs
 
-- [Performance](docs/performance.md): master benchmark index ([TPUI](docs/performance-tpui.md), [runtime](docs/performance-runtime.md), [pickers](docs/picker-performance.md), [SQLite vs Turso](docs/turso-vs-sqlite.md), [transcription](docs/transcription-benchmark.md))
+- [Performance](docs/performance.md): index of the [benchmark reports](#performance-document-set)
 - [Ideas](docs/ideas.md) for model comparison, verified changes and configuration recovery
-- [Transcription benchmark](docs/transcription-benchmark.md): head-to-head comparison of `sherpa-onnx` v2.0.4 and `transcribe.cpp` v0.6.0
 - [Upstream candidates](docs/upstream.md): fixes worth sending to other projects

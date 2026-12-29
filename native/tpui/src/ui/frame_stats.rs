@@ -90,8 +90,8 @@ impl HudBank {
     }
 }
 
-/// Cached per-slot layout metadata enabling bit-exact in-place digit patching when HUD numbers
-/// change without altering the character count.
+/// Cached layout of each slot, for patching HUD digits bit-exactly in place while the character
+/// count stays the same.
 #[derive(Clone)]
 pub struct HudPatchState {
     pub display_key: u64,
@@ -252,8 +252,8 @@ fn fill_hud_mesh_into(
     dst: &mut Mesh,
 ) -> Rect {
     let bytes = label.as_bytes();
-    // Ultra-fast bit-exact in-place digit patch when label length matches and every changed
-    // byte is a same-advance 4-vertex ASCII glyph (e.g. "812.3k" -> "812.4k").
+    // Patches digits bit-exactly in place when the label keeps its length and every changed byte is
+    // a same-advance 4-vertex ASCII glyph (e.g. "812.3k" -> "812.4k").
     if bytes.len() == patch.label_len as usize
         && bytes.len() <= 48
         && !dst.vertices.is_empty()
@@ -418,7 +418,7 @@ pub fn build_fast_hud_shape(
         let mut guard = cell.borrow_mut();
         let bank = ensure_hud_bank(&mut guard, ctx, p, screen, ppp_bits, atlas_bits);
 
-        // Ultra-fast path: identical formatted digits as previous frame (~10 ns, zero formatting).
+        // Same digits as in the previous frame: no formatting (~10 ns).
         if bank.last_patch.display_key == display_key
             && let Some(mesh) = &bank.last_mesh
         {

@@ -190,8 +190,8 @@ impl ProcessPage {
         self.summary_selection == Some(DATABASE_TILE)
     }
 
-    /// Fast hash of local Resources view state so retained pre-tessellated frame replay works
-    /// on the Resources screen at >1M FPS while invalidating immediately on any UI interaction.
+    /// Fast hash of the local state of the Resources view: its retained pre-tessellated frame
+    /// replays (>1M FPS) until an interaction changes it.
     pub fn state_hash(&self) -> u64 {
         use std::hash::{Hash as _, Hasher as _};
         let mut h = crate::ui::widgets::FxHasher::default();
@@ -2931,7 +2931,7 @@ struct FootprintSlice {
     color: Color32,
 }
 
-/// Sleek proportional allocation strip showing which projects consume the active resource.
+/// Proportional strip of the projects that use the active resource.
 fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
     let metric = match view.column {
         SortColumn::Cpu => SortColumn::Cpu,
@@ -3085,7 +3085,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
     ui.add_space(10.0);
 }
 
-/// Sleek proportional disk-share bar shown above the Disk space folder list.
+/// Proportional disk-share bar above the Disk space folder list.
 fn show_folder_footprint_bar(
     ui: &mut Ui,
     folders: &[FolderRow<'_>],
@@ -3202,7 +3202,7 @@ fn show_folder_footprint_bar(
     action
 }
 
-/// Recessed inline inspector drawer rendered beneath a clicked leaf process row.
+/// Inspector drawer beneath a clicked leaf process row.
 fn show_process_inspector(
     ui: &mut Ui,
     p: &Palette,

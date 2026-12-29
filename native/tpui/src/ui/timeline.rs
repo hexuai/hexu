@@ -1727,8 +1727,8 @@ fn is_untimed() -> bool {
     cfg!(test)
 }
 
-/// Fast O(1) height estimate for an unmeasured offscreen row so first-frame switches to large
-/// cached conversations only shape the visible viewport instead of every row in history.
+/// O(1) height estimate for an unmeasured offscreen row, so that the first frame of a large cached
+/// conversation shapes only the rows in view.
 fn estimated_row_height(
     rows: &[TimelineRow],
     i: usize,

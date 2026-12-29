@@ -1297,7 +1297,7 @@ fn paint_span_pill(
     };
     painter.rect_filled(bar, CornerRadius::same(4), fill);
 
-    // Subtle top specular highlight for crisp depth.
+    // Highlight along the top edge.
     if bar.width() >= 8.0 {
         let sheen = Rect::from_min_max(
             pos2(bar.left() + 1.0, bar.top() + 0.5),

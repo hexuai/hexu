@@ -1059,7 +1059,7 @@ pub fn show_fullscreen_if_open(ctx: &egui::Context, p: &Palette) {
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
-            // Solid themed backdrop so diagram blends natively with zero flicker.
+            // Solid themed backdrop, so that the diagram blends in without flicker.
             ui.painter().rect_filled(screen, 0.0, p.surface1);
 
             // Top bar

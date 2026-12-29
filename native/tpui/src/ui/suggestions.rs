@@ -114,8 +114,7 @@ struct Suggestion {
     cleanup: Option<PendingCleanupPrompt>,
 }
 
-/// Computes root-level process trees (total CPU, memory, and descendant count) for every root PID
-/// in `processes`.
+/// The process tree below a root PID: total CPU, memory and number of descendants.
 struct RootTree<'a> {
     root: &'a ProcessInfo,
     cpu: f32,

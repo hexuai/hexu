@@ -260,9 +260,7 @@ Config *as_config(void *cfg, ConfigKind kind) {
 
 // ------------------------------------------------------------- TTS jobs
 
-// A generation runs on its own thread. Its completion callback is the scriptc
-// foreign-thread trampoline, which only copies the two integers and posts them
-// to the script's event loop.
+// A generation runs on its own thread, which calls this once at its end unless it is null.
 typedef void (*TtsDoneCallback)(int32_t job, int32_t status, void *context);
 
 constexpr int32_t kTtsDone = 0;
@@ -884,8 +882,8 @@ int32_t sx_tts_generate_start(void *tts, const uint8_t *text, size_t text_len, i
   }
 }
 
-// Paired release for the `done` registration; scriptc unpins the closure after
-// this returns. The generation thread has already made its single call.
+// Paired release for the `done` registration. The generation thread has already made its single
+// call.
 void sx_tts_generate_release(TtsDoneCallback, void *) {}
 
 int32_t sx_tts_job_status(int32_t job) {

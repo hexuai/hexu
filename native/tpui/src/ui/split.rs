@@ -501,7 +501,7 @@ fn render_pane_header(
     }
     right -= 24.0;
 
-    // Visual Split Layout Blueprint popover button
+    // The button for the menu of split layouts.
     let layout_popup_id = id.with("layout_popup");
     let layout_open = egui::Popup::is_id_open(ui.ctx(), layout_popup_id);
     let layout_btn = IconButton::new(Icon::LayoutGrid, "Arrange panes")

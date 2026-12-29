@@ -818,8 +818,8 @@ impl AsyncSessionWriter {
 
     fn enqueue(&self, job: AsyncSessionJob) {
         let (lock, cvar) = &*self.slot;
-        // Non-blocking try_lock: if the idle background thread is still finishing a previous
-        // write, simply skip this tick so the UI thread NEVER waits on a worker mutex.
+        // Skip this tick while the background thread still writes: the UI thread must never wait on
+        // a worker mutex.
         if let Ok(mut guard) = lock.try_lock() {
             guard.pending = Some(job);
             cvar.notify_one();

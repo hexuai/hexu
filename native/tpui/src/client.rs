@@ -257,13 +257,14 @@ pub enum UiCommand {
         method: String,
         input: Value,
     },
-    /// A request of a compiled plugin, whose answer goes back to it under the number `call`.
-    /// Reloads an agent for a compiled plugin, which gets the answer as that of a [`Self::PluginCall`].
+    /// Reloads an agent for a compiled plugin, which gets the answer as that of a
+    /// [`Self::PluginCall`].
     PluginReloadAgent {
         plugin_id: String,
         agent_id: String,
         call: u64,
     },
+    /// A request of a compiled plugin, whose answer goes back to it under the number `call`.
     PluginCall {
         plugin_id: String,
         method: String,
@@ -2416,8 +2417,8 @@ fn emit_timeline_result(
     emit(tx, ctx, event);
 }
 
-/// Zero-copy visitor dispatcher for `decode_tp_frame_ref`: collects hot streaming, delta, PTY,
-/// and pong events into a single per-super-frame batch (1 channel send + 1 repaint wake).
+/// Zero-copy visitor for `decode_tp_frame_ref`: collects hot streaming, delta, PTY and pong events
+/// into one batch per super-frame (1 channel send + 1 repaint wake).
 fn handle_inbound_tp_ref(
     msg: TpInboundRef<'_>,
     batch: &mut Vec<DaemonEvent>,

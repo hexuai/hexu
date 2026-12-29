@@ -10,8 +10,8 @@
 | [SQLite 3.55.0 vs libSQL vs Turso 0.8.4](turso-vs-sqlite.md) | 1 -> 100B row scaling, 52-query Paseo SQL audit, 14 `vitest` suites, 16-reader WAL contention | [turso-vs-sqlite.html](turso-vs-sqlite.html) ([JSON](turso-vs-sqlite.json)) |
 | [Transcription Benchmark Lab](transcription-benchmark.md) | `sherpa-onnx` v2.0.4 vs `transcribe.cpp` v0.6.0 (CPU & Vulkan GPU): latency, xRT, WER across speed/noise/torture, peak RSS | [scripts/stt-benchmark-lab.ts](../scripts/stt-benchmark-lab.ts) |
 
-Static SVG figures for GitHub rendering are regenerated directly from saved JSON data via
-`bun scripts/perf-charts.ts`: [frame time](perf-tpui-frametime.svg),
+`bun scripts/perf-charts.ts` regenerates the static SVG figures for GitHub from saved JSON data:
+[frame time](perf-tpui-frametime.svg),
 [TPUI scaling](perf-tpui-scaling.svg), [TPUI speedups](perf-tpui-speedups.svg),
 [runtime comparison](perf-runtime-comparison.svg), [TPUI flamegraphs](perf-flamegraph-tpui.svg),
 [Porffor flamegraph](perf-flamegraph-porffor.svg), and

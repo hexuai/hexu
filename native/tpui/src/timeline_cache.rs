@@ -1,14 +1,13 @@
-//! Multi-tier background conversation cache for zero-lag agent switching under system load.
+//! Background conversation cache for switching agents without lag under system load.
 //!
 //! Combines two local storage tiers off the UI thread:
-//! 1. Direct read-only SQLite reads from the local daemon's `paseo.db` (`timeline_scopes`,
-//!    `timeline_rows`, `timeline_text`), bypassing the daemon's event loop completely when the
-//!    system is thrashing.
+//! 1. Read-only SQLite reads from the local daemon's `paseo.db` (`timeline_scopes`,
+//! `timeline_rows`, `timeline_text`), which bypass the daemon's event loop.
 //! 2. A private compressed SQLite LRU cache (`$XDG_STATE_HOME/tpui/timeline-cache.db`) that keeps
-//!    recently viewed conversations hot across restarts and for remote daemons.
+//! recently viewed conversations across restarts and for remote daemons.
 //!
-//! All SQLite I/O, JSON decoding, markdown parsing, diff-stat calculation, and row indexing run on
-//! the cache worker thread so the UI thread installs pre-built `AgentTimeline`s without parsing.
+//! SQLite I/O, JSON decoding, markdown parsing, diff-stat calculation, and row indexing run on the
+//! cache worker thread, so that the UI thread installs pre-built `AgentTimeline`s without parsing.
 
 use crate::client::TimelinePage;
 use crate::local_diff::is_local_daemon;

@@ -2759,7 +2759,7 @@ pub(crate) fn format_scrub_age(samples_ago: usize, window: GraphWindow) -> Strin
     }
 }
 
-/// Zero-cost single-mesh translucent area + antialiased polyline graph.
+/// Translucent area + antialiased polyline graph in a single mesh.
 /// Pads on the left when `values.len() < capacity` so curves scroll smoothly right-to-left.
 pub(crate) fn paint_area_graph(
     painter: &egui::Painter,

@@ -167,8 +167,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
-    // Defer background process/plugin polling on frames with fresh typing/wheel/click input
-    // so keystrokes, navigation, and scrolling render immediately without background contention.
+    // Frames with new input defer process and plugin polling, so that it does not delay typing,
+    // navigation or scrolling.
     let defer_bg = input_snap.has_user_input || state.scrolling.is_active();
     if matches!(state.active_view, ActiveView::Processes | ActiveView::Cleanup)
         || state.fs_stats.is_active()
@@ -1285,10 +1285,10 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
 
 /// Translates clipboard shortcuts (Cut/Copy/Paste) and `Event::PasteImage` before widgets run.
 ///
-/// Running with `eframe::NativeOptions::clipboard_shortcuts = false` lets us handle Ctrl+V/Cmd+V
-/// directly so images copied from browsers (`image/png` + `text/html`), Spectacle (`image/png` +
-/// `text/uri-list`), non-PNG formats, and copied image files attach to chat instead of being
-/// swallowed or pasted as HTML/URIs.
+/// With `eframe::NativeOptions::clipboard_shortcuts = false` Ctrl+V/Cmd+V come here, so that images
+/// copied from browsers (`image/png` + `text/html`) or Spectacle (`image/png` + `text/uri-list`),
+/// non-PNG formats and copied image files attach to the chat instead of being swallowed or pasted
+/// as HTML/URIs.
 fn handle_clipboard_events(ctx: &egui::Context, state: &mut AppState) {
     handle_clipboard_events_with(
         ctx,
@@ -1477,7 +1477,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let slash_searches = !on_board && !editing;
 
     ctx.input_mut(|i| {
-        // Match most-specific modifier combos FIRST (Ctrl+Alt+T before Ctrl+T; Ctrl+Shift+Tab before Ctrl+Tab)
+        // Most specific modifiers first: Ctrl+Alt+T before Ctrl+T, Ctrl+Shift+Tab before Ctrl+Tab.
         if i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::T) {
             cycle_theme = true;
         }
@@ -1610,7 +1610,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         if i.consume_key(Modifiers::COMMAND, Key::L) {
             state.focus_composer = true;
         }
-        // Escape: topmost overlay first; ONLY cancel running agent in Conversation with nothing open
+        // Escape: topmost overlay first. It cancels a running agent only in Conversation with
+        // nothing open.
         if !state.command_center.open
             && !overlay_open
             && i.consume_key(Modifiers::NONE, Key::Escape)

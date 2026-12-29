@@ -565,9 +565,9 @@ pub fn parse_models_cache_daybreak(raw: &str) -> (bool, std::collections::HashMa
     (any_available, map)
 }
 
-/// Checks (with TTL + mtime-validated thread-local caching) whether the active Codex account has
-/// Daybreak entitlement, hardware-key login, and model compatibility.
-/// Never performs filesystem `stat()` syscalls on every keystroke/frame.
+/// Checks whether the active Codex account has Daybreak entitlement, hardware-key login, and model
+/// compatibility. Cached per thread with a TTL and mtime validation, so that keystrokes and frames
+/// do not each call `stat()`.
 pub fn check_codex_daybreak_eligibility(
     account_id: Option<&str>,
     account_kind: Option<&str>,

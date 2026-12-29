@@ -194,9 +194,8 @@ impl PaseoApp {
         fastframe_icons::install::<FileIcon>(&cc.egui_ctx);
         startup_perf::mark("after_image_loaders");
 
-        // 2. Receive final desktop text rendering, build time, and discovered hosts
-        //    (typically already finished during GPU init; waits if still running so frame 0
-        //    always renders with final hinting and gamma).
+        // 2. Text rendering, build time and discovered hosts. Usually ready by now; waits if not,
+        // so that frame 0 has the final hinting and gamma.
         let (text_rendering, build_time) = match preload.meta_rx.recv() {
             Ok(meta) => {
                 config.merge_hosts(meta.discovered_hosts);
@@ -206,8 +205,8 @@ impl PaseoApp {
         };
         startup_perf::mark("after_text_detect");
 
-        // 3. Receive final font definitions (typically already finished during GPU init; waits
-        //    if still running so frame 0 never draws with a fallback font or shifts text).
+        // 3. Font definitions. Usually ready by now; waits if not, so that frame 0 never draws a
+        // fallback font or shifts text.
         let mut fonts = preload
             .fonts_rx
             .recv()
@@ -281,8 +280,8 @@ impl PaseoApp {
                 format!("{renderer}, OpenGL")
             });
         }
-        // Promote ONLY the UI thread to SCHED_RR after eframe/GPU driver threads have spawned
-        // so typing, navigation, and scrolling preempt normal workloads even under load 500+.
+        // After the eframe and GPU driver threads have spawned, so that only the UI thread is
+        // promoted.
         perf::promote_ui_thread_realtime();
         startup_perf::mark("app_new_end");
         Self {
@@ -1111,8 +1110,6 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
-    // Start slow font/text/TZ/host discovery and startup icon pre-rasterization in parallel
-    // with window + GPU creation.
     let preload = StartupPreload::spawn(url.clone(), config.ui_font_size);
 
     let session = session::state_dir().map(|dir| {

@@ -1017,7 +1017,6 @@ impl StoragePage {
 
                 ui.add_space(10.0);
 
-                // Top KPI summary strip
                 self.show_hero_kpis(ui, p, state);
                 ui.add_space(10.0);
 
@@ -1035,7 +1034,6 @@ impl StoragePage {
                     ui.add_space(8.0);
                 }
 
-                // Timeline cache live telemetry card
                 self.show_cache_activity_card(ui, p, state, window);
                 ui.add_space(10.0);
 
@@ -1096,7 +1094,6 @@ impl StoragePage {
                     ui.add_space(10.0);
                 }
 
-                // Slowest SQLite statements card
                 self.show_query_stats_card(ui, p, state);
             });
 
