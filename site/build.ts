@@ -3,7 +3,7 @@
 // Pictures and guides are found by file name anywhere below docs/, so they can move between folders.
 // The build fails when a guide, heading or picture is missing. Benchmark numbers come from README.md
 // and downloads from the latest GitHub release.
-import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 
 const REPO = "maci0/turbopaseo";
@@ -199,6 +199,29 @@ async function replaceAsync(text: string, pattern: RegExp, make: (...groups: str
   return text.replace(pattern, () => parts.shift() ?? "");
 }
 
+/** Copies docs/badges/*.json into `<out>/badges/` after checking Shields.io endpoint fields. */
+export function copyBadges(outDir: string = OUT, badgesDir: string = join(ROOT, "docs/badges")): string[] {
+  const required = join(badgesDir, "upstream-paseo-tests.json");
+  if (!existsSync(required)) throw new Error(`Missing badge file: ${required}`);
+  const files = readdirSync(badgesDir).filter((name) => name.endsWith(".json")).sort();
+  const destDir = join(outDir, "badges");
+  mkdirSync(destDir, { recursive: true });
+  for (const name of files) {
+    const src = join(badgesDir, name);
+    const parsed = JSON.parse(readFileSync(src, "utf8")) as Record<string, unknown>;
+    if (
+      parsed.schemaVersion !== 1 ||
+      typeof parsed.label !== "string" ||
+      typeof parsed.message !== "string" ||
+      typeof parsed.color !== "string"
+    ) {
+      throw new Error(`Invalid Shields.io endpoint JSON in ${src}`);
+    }
+    cpSync(src, join(destDir, name));
+  }
+  return files;
+}
+
 export async function build(release: Release): Promise<void> {
   const readme = readFileSync(join(ROOT, "README.md"), "utf8");
   for (const [name, text] of QUOTED) {
@@ -211,6 +234,7 @@ export async function build(release: Release): Promise<void> {
   rmSync(OUT, { recursive: true, force: true });
   mkdirSync(join(OUT, "images"), { recursive: true });
   cpSync(join(import.meta.dir, "assets"), join(OUT, "assets"), { recursive: true });
+  copyBadges(OUT);
 
   let html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
   html = await replaceAsync(html, /\{\{shot ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g, shot);
