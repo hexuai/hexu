@@ -459,8 +459,15 @@ beside the daemon. To package a local browser build, run Paseo's
 `npm run build:daemon-web-ui` and set `PORFFOR_WEB_UI_DIR` to the resulting
 `packages/server/dist/server/web-ui` directory.
 
-Porffor's synchronous `node:sqlite` binding uses the system SQLite library
-(`libsqlite3.so.0` on Linux). `make porffor-sqlite-check` verifies bindings,
+Linux programs are static. [static-libs.sh](../scripts/static-libs.sh) builds their libraries from
+[pinned sources](../native/static/sources.sha256), and Zig links them with musl. The speech worker
+links glibc instead, because sherpa-onnx and ONNX Runtime publish their archives for nothing else.
+A static program cannot load a library, so patch `32` lets `node:ffi` call the functions that
+[native/static](../native/static) lists: SQLite, the PTY library and the speech library. A new
+`node:ffi` function has to be added there.
+
+Porffor's synchronous `node:sqlite` binding uses that SQLite on Linux and the system's library
+elsewhere. `make porffor-sqlite-check` verifies bindings,
 transactions, iteration, and persistent read-only reopen. The native Paseo
 database layer also passed a real migration, write, close, and reopen.
 
