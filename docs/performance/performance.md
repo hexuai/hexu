@@ -468,6 +468,61 @@ ways on a software renderer: the mean difference is 0.0003 to 0.0012 of 255 step
 million values are off by more than 3. Links 7% wider, or glows 4% larger or 4% dimmer, make it fail. Without
 a Vulkan driver it says so.
 
+## Sky of Vibe Mode
+
+2026-12-29, on `c03a6e3`, load 7 to 14, `release` with the `bench` feature, 3840×2160 at 120 Hz in headless
+KWin, 320 agents. Order: before, after, after, before, twice, so four runs of 9 s each. Lowest and highest value
+of the four:
+
+| Per frame | Before | After |
+| --- | ---: | ---: |
+| UI thread, p50 (ms) | 0.35–0.42 | 0.11–0.16 |
+| UI thread, p95 (ms) | 0.45–0.70 | 0.16–0.42 |
+| UI thread, p99 (ms) | 0.59–1.13 | 0.18–0.53 |
+| Drawing thread, p50 / p95 / p99 (ms) | 0.15–0.31 / 0.22–0.48 / 0.46–0.82 | 0.09–0.15 / 0.13–0.33 / 0.16–0.45 |
+| Instructions of the UI thread, p50 / p95 / p99 (M) | 3.85 / 4.36 / 4.38 | 0.95 / 1.13 / 1.13 |
+| Cycles of the UI thread, p50 (M) | 1.65–2.29 | 0.49–0.83 |
+| Cycles of the UI thread, p95 (M) | 2.46–3.85 | 0.76–2.28 |
+| GPU time per refresh (ms) | 0.70–0.76 | 0.62–0.65 |
+| Allocations | 394 | 404 |
+
+The UI thread's time covers layout, tessellation and handover; the drawing thread uploads, encodes and
+presents. GPU time is the whole process's, from `fdinfo`.
+
+Before, the UI thread wrote 22,000 to 31,000 vertices per frame for stars, rails, currents, rocks and the
+record, and copying them was most of the drawing thread's upload. Now
+[`sky.wgsl`](../../native/tpui/src/ui/vibe/sky/sky.wgsl) works them out from lists that stay on the GPU. A
+frame uploads 816 bytes of numbers for them and draws them in five instanced draws with one pipeline. Flares,
+the needle and the lens stay a mesh of fewer than 1,000 vertices.
+
+[`corona.wgsl`](../../native/tpui/src/ui/vibe/sky/corona.wgsl) skips the pressure wave when it has no power,
+and stops at the edge where its light is zero.
+
+The CPU still draws the whole sky with OpenGL, and on wgpu until the shader has compiled on its thread.
+
+In four more runs of idle, sidebar, scrolling, typing, agent graph and Settings, instructions differ by at most
+1% at p50 except for scrolling (1.37 to 1.42 M in both builds), and times by less than the spread of one build.
+
+### Left out, from estimates
+
+- Drawing all rectangles with one shader that computes their distance to the edge. Tessellating them costs
+  about 340,000 cycles (0.06 ms) per frame in Settings and 195,000 (0.04 ms) on the task board, which is the
+  most it could save. Rectangles alternate with text, so it needs a pipeline switch at each change or one
+  shader for both. It would also change the pixels of rounded corners. Tessellation is about 12% of the UI
+  thread's time over all pages, and layout most of the rest.
+- Arena and Spydr have at most about 150 painted items. They were measured idle only, not during a fight or a
+  run.
+
+### Checks
+
+- `--bench-digest` gives the same 1,345 hashes. It has no GPU, so it covers the CPU drawing.
+- A test draws six skies both ways on Mesa's software driver. In five, the worst difference is 1 to 2 of 255
+  steps. After 4,000 s of play the mean is 0.0075 and 370 of 4.1 million values are off by more than 3. The
+  test fails with a changed star phase, no lens, a stronger sheen, other ink on light themes or a changed
+  choice of rocks. It also fails when the CPU writes 1,000 vertices or more.
+- Pictures of the window in dark and light, with wgpu and OpenGL, look the same as before. The corona is
+  drawn with wgpu only, as before.
+
 ## Sidebar with one-row projects and bundles
 
 2026-12-29, 4-core Xeon VM without hardware counters, `bench-fast`, `8ba5b39` and the change alternating, two runs each. CPU time from
@@ -484,6 +539,108 @@ a Vulkan driver it says so.
   workspace to a build of the rows.
 - Grouped by activity, each workspace update rebuilds all rows, as the group follows the time.
 - The benchmark's names make no bundles. Upload and GPU time were not measured.
+
+## TPUI frame time with a thread that draws
+
+2026-12-29, headless KWin at 60 Hz, window of 2419×1595. The budget is 1 ms on the UI thread at p50 and p95 for
+layout, tessellation, upload and submit. Scene: stand-in daemon, 320 agents (24 working), a conversation of 300 rows,
+12 changed files.
+
+Three profile-guided `release` builds ran at the same moment, 8 s per part, three runs, host load 9 to 13.
+*Before* is `cf691e0` with a profile of its own. *Draw thread* is `31c1a82`, and *Now* adds the pointer changes
+below. These two share a profile that is older than `31c1a82`, so code that changed since then has none. Each value
+is the median of the three runs for p50 / p95 / p99.
+
+CPU time of the UI thread per frame, in ms. The last column has three later runs at load 8 to 10, with these changes
+on `ea02afb`:
+
+| Part | Before | Draw thread | Now | Now, less load |
+| --- | ---: | ---: | ---: | ---: |
+| Only spinners move | 0.80 / 1.07 / 1.48 | 0.42 / 0.69 / 0.97 | 0.40 / 0.68 / 0.88 | 0.19 / 0.44 / 0.70 |
+| Pointer over the conversation | 0.55 / 1.10 / 1.36 | 0.41 / 0.77 / 0.94 | 0.38 / 0.72 / 0.96 | 0.33 / 0.68 / 0.97 |
+| Scrolling | 0.97 / 1.34 / 1.87 | 0.60 / 0.92 / 1.46 | 0.60 / 0.89 / 1.35 | 0.58 / 0.89 / 1.26 |
+| Pointer over the sidebar | 0.92 / 1.76 / 2.72 | 0.59 / 1.06 / 2.21 | 0.37 / 0.89 / 1.55 | 0.40 / 0.76 / 1.09 |
+| Typing | 0.85 / 1.30 / 1.69 | 0.63 / 1.01 / 1.23 | 0.63 / 1.01 / 1.45 | 0.28 / 0.67 / 0.90 |
+
+The whole frame by the clock, which the popup of the frame counter shows, is at most 0.55 / 0.93 / 1.46 ms now.
+In single runs at load 9 to 13, the p95 of scrolling, of the pointer over the sidebar and of typing reached 1.02 to
+1.14 ms of CPU time. At load 8 to 10 no run had a p95 above 0.91 ms. The thread that draws takes another 0.23–0.39 / 0.47–0.64 / 0.57–0.88 ms, which is outside of the budget.
+
+Times follow the load of the host. At load 40 to 50 the p95 was 1.1 to 2.2 ms with most of these changes, and 1.9
+to 3.4 ms before. At load 27 it was 1.1 to 2.2 ms. The budget is therefore met on a host with some work, not on a
+full one. The work per frame does not depend on the load:
+
+| Part | Instructions, p50 (p95), before → now | Cache misses, p50 | Allocations, p50 |
+| --- | ---: | ---: | ---: |
+| Only spinners move | 1.25 → 0.44 M (1.59 → 0.49 M) | 36 → 22 k | 587 → 428 |
+| Pointer over the conversation | 1.60 → 0.46 M (2.16 → 0.93 M) | 44 → 24 k | 670 → 444 |
+| Scrolling | 2.43 → 1.03 M (2.85 → 1.43 M) | 58 → 41 k | 1,233 → 806 |
+| Pointer over the sidebar | 2.23 → 0.51 M (2.59 → 1.29 M) | 53 → 24 k | 1,263 → 481 |
+| Typing | 1.63 → 0.83 M (2.00 → 1.19 M) | 47 → 36 k | 780 → 620 |
+
+These are instructions of the program on the UI thread. The kernel adds 0.06 M there, 0.22 M before. The thread
+that draws takes 0.51 to 0.53 M and 0.17 M in the kernel. Together the two threads run fewer instructions than the
+one before: 1.3 M instead of 1.9 M with the pointer over the conversation, 1.4 M instead of 1.9 M while typing.
+
+### What changed
+
+- On Linux, a thread of its own uploads, submits and presents
+  ([`threaded.rs`](../../native/tpui/vendor/egui-wgpu/src/threaded.rs)). The UI thread made about 40 calls into the
+  driver per frame, and waited in some.
+- All spinners of a panel are one draw, from one arc that is tessellated once per frame.
+- A kept panel registers its widgets in one call (`Ui::interact_many`), a third of an idle frame before.
+- The overview card and the turn rail are kept while the conversation scrolls.
+- The hover fill of rows, icon buttons and tabs fades without painting them.
+- A kept part is painted again only when something that it asked about the pointer changed: a widget, an area or a
+  cursor ([`PointerReads`](../../native/tpui/vendor/egui/src/pointer_reads.rs)). Before, any widget under
+  the pointer counted, such as a line of text. Scrolling for 8 s painted 1,018 rows before and 747 after.
+- A tooltip that waits, and a scroll bar under the pointer, no longer have their panel painted in each frame.
+- Daemon events that arrive together wake the window once, and only the panels they change are painted
+  (`client::deliver`). Before, such a batch had the whole window painted.
+
+### Reading older figures
+
+Without the thread that draws, the whole frame by the clock left out what followed the submit: acquiring the next
+picture, submitting and presenting. The sections below have such figures, so their times are too low for the
+budget. In the runs above *Before* has a p50 of 0.41 to 0.77 ms by the clock and 0.55 to 0.97 ms of CPU time.
+
+A recorded profile fits later commits as long as the dependencies stay the same. After `egui-wgpu` was vendored,
+the old one no longer applied, which cost 0.26 to 0.34 M instructions per frame until it was recorded again.
+
+### Tried and rejected
+
+| Variant | Result |
+| --- | --- |
+| One draw per spinner on the GPU | 0.12–0.15 M instructions less on the UI thread, 0.7 M more on the one that draws |
+| Moving the UI thread to a core whose neighbor is idle | p50 equal, p95 within the noise at load 50 to 76 (scrolling 1.88 and 2.05 ms on, 1.83 and 2.26 ms off) |
+| Preferring the L3 cache with less load | No consistent gain in 3 runs |
+| Prefetching the code of a frame | p50 rose in most parts |
+| Linking with `-z keep-text-section-prefix` | No difference in 3 runs |
+| `-enable-split-machine-functions` | Equal or worse |
+
+BOLT 20 after the profile-guided build took 48% fewer branches. In 3 runs the cycles at p95 fell by 12 to 32% for
+the pointer over the sidebar and by 9 to 27% while typing. Scrolling went from 2.34, 4.02 and 7.28 M to 3.48, 3.65
+and 6.70 M. It is not in the release: it needs a build with relocations and another tool in CI.
+
+### Checks
+
+- All tests passed in four runs. Faults planted behind each new test were caught.
+- Painted fresh (`TPUI_PANES=0`), 1 of 1,345 `--bench-digest` frames differs from `31c1a82`: the transparent rim of
+  a bar at the edge of the view.
+- With kept panels, 86 frames differ, because they now match fresh painting more often. Frames in which a kept part
+  shows something else than fresh painting went from 112 to 33. In 76 of them the small duration bar of a turn was
+  1 px too high after its row had scrolled into view. The 33 are of kinds that `31c1a82` has too: the end of a line
+  in the sidebar half a pixel short, a thin fill missing in streamed code, a hover fill, and code that is colored
+  on a thread.
+- Pictures of kept panels against the same window painted anew: no pixel differs in 7 places of the pointer, with
+  the clock held still. After scrolling, 35 of 48 pairs differ in at most 7 pixels by one step of color. In the
+  other 13, rows are 1 px too high until they are painted again. `31c1a82` has such rows in 11 of 48 pairs, and
+  the misplaced bar in 13 more.
+- Not measured: other GPUs and compositors, 120 Hz, power, and Windows and macOS, which draw on the UI thread.
+
+```sh
+TPUI_SCRIPT="idle=6,idle=8,hover=8,scroll=8,sidebar=8,click_composer=1,type=8" <bench build>
+```
 
 ## TPUI frame time (after `64fff24`)
 

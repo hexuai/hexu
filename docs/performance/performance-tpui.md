@@ -33,7 +33,11 @@ Without a GPU, TPUI runs OpenGL via Mesa `llvmpipe`, which adds software LLVM/Me
 
 ## 1. Whole-Frame Latency: Retained GPU Panels (`pane.rs`)
 
-[Mechanism, per-part tables, rejected experiments and checks](performance.md#tpui-frame-time-after-64fff24).
+On Linux, a separate thread uploads, submits and presents. With a profile-guided build at host load 9 to 13, the UI thread's median CPU time per frame is 0.37–0.63 ms at p50, and at p95 0.68–0.89 ms, or 1.01 ms while typing. At load 8 to 10 every part had a p95 of 0.91 ms or less in each of three runs; at load 27 or more it was 1.1 to 2.2 ms. [Method, per-part tables, work per frame, the other thread's time and rejected variants](performance.md#tpui-frame-time-with-a-thread-that-draws).
+
+### Before the thread that draws
+
+[Mechanism, per-part tables, rejected experiments and checks](performance.md#tpui-frame-time-after-64fff24). These times leave out acquiring, submitting and presenting the picture.
 
 ![TPUI whole-frame cost before and after retained GPU panels](../images/charts/perf-tpui-frametime.svg)
 

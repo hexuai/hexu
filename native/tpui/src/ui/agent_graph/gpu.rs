@@ -5,6 +5,7 @@ use super::atlas::{self, Cell};
 use super::{Dust, Lens, skybox};
 use crate::agent_graph::Vec3;
 use crate::pane;
+use crate::ui::shader::{Shader, buffer};
 use eframe::egui_wgpu::{self, CallbackResources, RenderState, ScreenDescriptor};
 use eframe::wgpu;
 use egui::{Color32, Pos2, Rect, Vec2};
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub(super) const WROTE: f32 = 0.42;
 /// The most lights on a link.
 pub(super) const MOST_LIGHTS: u16 = 5;
+const LABEL: &str = "Agent graph";
 const STEPS: u16 = 28;
 const ROUND_STEPS: u16 = 72;
 
@@ -265,7 +267,7 @@ pub struct Press {
 
 /// The shader, with the numbers it shares with the rest of the graph.
 fn shader() -> String {
-    let mut code = include_str!("../../../vendor/egui-wgpu/src/egui.wgsl").to_owned();
+    let mut code = String::new();
     let kinds = [("SPRITE", SPRITE), ("PIECE", PIECE), ("RING", RING), ("LINK", LINK), ("DUST", DUST)];
     for (name, kind) in kinds {
         let _ = writeln!(code, "const {name} = {kind}u;");
@@ -284,79 +286,7 @@ fn shader() -> String {
 impl Press {
     /// `None` for OpenGL, which may not have all that is used here. Takes some milliseconds.
     pub(super) fn new(render: &RenderState, dust: &[Dust]) -> Option<Self> {
-        if render.adapter.get_info().backend == wgpu::Backend::Gl {
-            return None;
-        }
-        let device = &render.device;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Agent graph"),
-            source: wgpu::ShaderSource::Wgsl(shader().into()),
-        });
-        // The first two are those of egui's renderer, whose bindings are used here.
-        let uniform = |size| wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: wgpu::BufferSize::new(size),
-        };
-        let group = |entries: &[(wgpu::ShaderStages, wgpu::BindingType)]| {
-            let entries: Vec<_> = (0..)
-                .zip(entries)
-                .map(|(binding, &(visibility, ty))| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None })
-                .collect();
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries })
-        };
-        let texture = wgpu::BindingType::Texture {
-            multisampled: false,
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2,
-        };
-        let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-        let (vertex, fragment) = (wgpu::ShaderStages::VERTEX, wgpu::ShaderStages::FRAGMENT);
-        let layouts = [
-            group(&[(vertex | fragment, uniform(24))]),
-            group(&[(fragment, texture), (fragment, sampler), (fragment, uniform(16))]),
-            group(&[(vertex, uniform(size_of::<[f32; 20]>() as u64))]),
-        ];
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Agent graph"),
-            bind_group_layouts: &layouts.each_ref().map(Some),
-            immediate_size: 0,
-        });
-        let is_linear = render.target_format.is_srgb();
-        let pipeline = |entry: &str, buffers: &[Option<wgpu::VertexBufferLayout>]| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Agent graph"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    buffers,
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(if is_linear { "fs_main_linear_framebuffer" } else { "fs_main_gamma_framebuffer" }),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: render.target_format,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent::OVER,
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let shader = Shader::new(render, LABEL, &shader(), size_of::<[f32; 20]>())?;
         let corner = wgpu::VertexBufferLayout {
             array_stride: size_of::<[f32; 8]>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -382,38 +312,19 @@ impl Press {
                 mark(DUST, 0, [dust.color; 2], numbers)
             })
             .collect();
-        let filled = |bytes: &[u8], usage| {
-            let buffer = buffer(device, bytes.len() as u64, usage);
-            render.queue.write_buffer(&buffer, 0, bytes);
-            buffer
-        };
-        let scene = buffer(device, size_of::<[f32; 20]>() as u64, wgpu::BufferUsages::UNIFORM);
-        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Agent graph"),
-            layout: &layouts[2],
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: scene.as_entire_binding() }],
-        });
+        let (scene, binding) = shader.numbers();
         Some(Self {
-            marks: pipeline("vs_mark", &[Some(corner), Some(entry)]),
-            sky: pipeline("vs_sky", &[]),
-            corners: filled(bytemuck::cast_slice(&corners), wgpu::BufferUsages::VERTEX),
-            triangles: filled(bytemuck::cast_slice(&triangles), wgpu::BufferUsages::INDEX),
+            marks: shader.pipeline("vs_mark", &[Some(corner), Some(entry)]),
+            sky: shader.pipeline("vs_sky", &[]),
+            corners: shader.filled(bytemuck::cast_slice(&corners), wgpu::BufferUsages::VERTEX),
+            triangles: shader.filled(bytemuck::cast_slice(&triangles), wgpu::BufferUsages::INDEX),
             shapes: shapes.to_vec(),
-            dust: filled(bytemuck::cast_slice(&dust), wgpu::BufferUsages::VERTEX),
+            dust: shader.filled(bytemuck::cast_slice(&dust), wgpu::BufferUsages::VERTEX),
             scene,
             binding,
-            list: Mutex::new(buffer(device, 1024 * size_of::<Mark>() as u64, wgpu::BufferUsages::VERTEX)),
+            list: Mutex::new(buffer(&render.device, LABEL, 1024 * size_of::<Mark>() as u64, wgpu::BufferUsages::VERTEX)),
         })
     }
-}
-
-fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Agent graph"),
-        size,
-        usage: usage | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
 }
 
 /// The atlas and the sky as the renderer has them. `None` until it has both.
@@ -459,7 +370,7 @@ impl egui_wgpu::CallbackTrait for Paint {
         let size = u64::from(self.picture.starts()[4]) * size_of::<Mark>() as u64;
         let mut list = press.list.lock().unwrap_or_else(PoisonError::into_inner);
         if list.size() < size {
-            *list = buffer(device, size.next_power_of_two(), wgpu::BufferUsages::VERTEX);
+            *list = buffer(device, LABEL, size.next_power_of_two(), wgpu::BufferUsages::VERTEX);
         }
         let Some(size) = wgpu::BufferSize::new(size) else {
             return Vec::new();

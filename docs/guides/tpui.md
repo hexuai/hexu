@@ -46,7 +46,7 @@ It installs nothing and shows the command for what is missing.
 
 ## Connect to a daemon
 
-Start one daemon, then open TPUI:
+If no daemon is running, start one. Then open TPUI.
 
 - [Native daemon](daemon.md#commands) (experimental): `tp start`
 - [Paseo](https://github.com/getpaseo/paseo): `paseo daemon start`

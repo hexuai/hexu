@@ -1,7 +1,9 @@
-//! The sky and vinyl share one textured mesh above an optional wgpu corona.
+//! The sky and vinyl share one texture above an optional wgpu corona. With wgpu a shader works out their
+//! triangles ([`gpu`]), otherwise they are one mesh.
 
 mod corona;
 mod fold;
+mod gpu;
 mod lens;
 pub(super) use lens::Lens;
 mod words;
@@ -18,6 +20,7 @@ pub(super) struct Sky {
     pub lens: Lens,
     words: words::Trails,
     texture: Option<TextureHandle>,
+    bound: gpu::Binding,
     last: f64,
     burst_at: f64,
     travel: f64,
@@ -40,6 +43,14 @@ struct Flare {
 
 const FLARE_SECONDS: f32 = 1.1;
 const BURST_SECONDS: f64 = 1.75;
+const MOST_STARS: u32 = 2300;
+/// How far outside the window a star is still drawn.
+const SEEN: f32 = 80.0;
+/// The strands of a current, and the pieces of each.
+const STRANDS: u32 = 13;
+const STEPS: usize = 80;
+/// Of a small and a large record.
+const SECTORS: [u32; 2] = [96, 256];
 
 impl Pulse {
     fn at(clock: f64, grooves: &[Groove]) -> Self {
@@ -195,18 +206,25 @@ impl Sky {
             record,
         };
         let screen = painter.clip_rect();
-        if scene.record.large {
+        let is_large = scene.record.large;
+        if is_large {
             corona::paint(painter, &scene);
-            scene.mesh.reserve_vertices(if pulse.warp > 0.0 { 31_000 } else { 22_000 });
-            scene.mesh.reserve_triangles(22_000);
-            scene.stars(screen);
-            scene.chamber();
-            scene.currents();
-            scene.debris();
         }
-        scene.disc();
+        let stars = (screen.area() / 620.0).clamp(600.0, MOST_STARS as f32) as u32;
+        if !gpu::paint(painter, &scene, texture, &mut self.bound, stars) {
+            if is_large {
+                scene.mesh.reserve_vertices(if pulse.warp > 0.0 { 31_000 } else { 22_000 });
+                scene.mesh.reserve_triangles(22_000);
+                scene.stars(screen, stars);
+                scene.chamber();
+                scene.currents();
+                scene.debris();
+            }
+            scene.disc();
+        }
+        scene.needle();
         scene.strike();
-        if scene.record.large {
+        if is_large {
             for flare in pulse.flares {
                 scene.flare(flare);
             }
@@ -244,7 +262,54 @@ fn halo(mesh: &mut Mesh, at: Pos2, half: Vec2, color: Color32) {
     mesh.add_rect_with_uv(Rect::from_center_size(at, half * 2.0), uv, color);
 }
 
+/// One strand of a current. The strands in each arm share a bend but flow at different speeds.
+struct Strand {
+    hue: f32,
+    phase: f32,
+    speed: f32,
+    width: f32,
+    brightness: f32,
+}
+
+impl Strand {
+    fn new(layer: u32) -> Self {
+        let seed = layer * 3;
+        let hue = chance(seed);
+        let (width, brightness) = match layer {
+            0 => (0.75, 0.40),
+            1 => (0.40, 0.63),
+            2..=4 => (0.16, 0.56),
+            _ => (0.012 + 0.05 * hue, 0.56),
+        };
+        Self { hue, phase: chance(seed + 1) * TAU, speed: 0.42 + chance(seed + 2), width, brightness }
+    }
+}
+
+/// `sky.wgsl` draws the stars, the chamber, the currents, the debris and the disc as they are here.
 impl Scene {
+    /// How far out the stars go, in radii.
+    fn reach(&self, screen: Rect) -> f32 {
+        (screen.size().length() * 0.57 / self.record.radius).max(1.1)
+    }
+
+    fn currents_tilt(&self) -> f32 {
+        -0.22 + 0.12 * (self.time * 0.32).sin()
+    }
+
+    fn currents_strength(&self) -> f32 {
+        0.74 + self.energy * 0.42 + self.warp * 0.25
+    }
+
+    fn sectors(&self) -> u32 {
+        SECTORS[usize::from(self.record.large)]
+    }
+
+    /// Where the vinyl shines, and how wide its halo is.
+    fn vinyl_light(&self) -> (f32, f32) {
+        let shine = 0.44 + 0.2 * (self.time * 0.72).sin() + self.travel * 0.38;
+        (shine, self.record.radius * (0.19 + 0.12 * self.energy))
+    }
+
     fn ink(&self, color: Color32, power: f32) -> Color32 {
         ink(self.record.dark, color, power)
     }
@@ -265,11 +330,10 @@ impl Scene {
         }
     }
 
-    fn stars(&mut self, screen: Rect) {
+    fn stars(&mut self, screen: Rect, count: u32) {
         let Record { center, radius, .. } = self.record;
-        let reach = (screen.size().length() * 0.57 / radius).max(1.1);
+        let reach = self.reach(screen);
         let drift = self.travel;
-        let count = (screen.area() / 620.0).clamp(600.0, 2300.0) as u32;
         for i in 0..count {
             let seed = i * 4;
             let angle = chance(seed) * TAU + drift * 0.045;
@@ -277,7 +341,7 @@ impl Scene {
             let phase = (chance(seed + 1) + drift * (0.18 + 0.36 * chance(seed + 2))).fract();
             let distance = radius * reach / (reach - (reach - 1.0) * phase);
             let at = center + out * distance;
-            if !screen.expand(80.0).contains(at) {
+            if !screen.expand(SEEN).contains(at) {
                 continue;
             }
             let weight = chance(seed + 3).powi(5);
@@ -307,15 +371,14 @@ impl Scene {
         let Record { center, radius, .. } = self.record;
         let t = self.time;
         let spin = self.travel;
-        let tilt = -0.22 + 0.12 * (t * 0.32).sin();
-        let strength = 0.74 + self.energy * 0.42 + self.warp * 0.25;
+        let tilt = self.currents_tilt();
+        let strength = self.currents_strength();
         for side in [1.0, -1.0] {
             let axis = Vec2::angled(tilt) * (side * radius);
             let up = axis.rot90();
             let a = center + axis * 1.12;
             self.glow(a, Vec2::splat(radius * 1.85), self.ink(self.far, 0.35 * strength));
             // Keep the cross sections parallel so even the widest strands cannot fold over.
-            const STEPS: usize = 80;
             let path: [_; STEPS + 1] = std::array::from_fn(|j| {
                 let u = j as f32 / STEPS as f32;
                 let x = (u.min(0.5) * PI).sin() + 0.75 * u.powi(3) + 3.1 * u.powi(7);
@@ -323,17 +386,8 @@ impl Scene {
                 let spread = (0.04 + 0.22 * u) * (1.0 + 0.36 * self.energy);
                 (u, center + axis * x + up * y, spread, (u * PI).sin().max(0.0))
             });
-            for layer in 0..13 {
-                let seed = layer * 3;
-                let hue = chance(seed);
-                let phase = chance(seed + 1) * TAU;
-                let speed = 0.42 + chance(seed + 2);
-                let (width, brightness) = match layer {
-                    0 => (0.75, 0.40),
-                    1 => (0.40, 0.63),
-                    2..=4 => (0.16, 0.56),
-                    _ => (0.012 + 0.05 * hue, 0.56),
-                };
+            for layer in 0..STRANDS {
+                let Strand { hue, phase, speed, width, brightness } = Strand::new(layer);
                 let start = phase + t * speed * 0.66 + side * 1.5;
                 let flow = spin * 820.0 * speed + phase * 130.0;
                 for (j, &(u, pos, spread, fade)) in path.iter().enumerate() {
@@ -406,11 +460,10 @@ impl Scene {
     }
 
     fn disc(&mut self) {
-        let Record { center, radius, label, large, edge, .. } = self.record;
-        let sectors = if large { 256 } else { 96 };
+        let Record { center, radius, label, edge, .. } = self.record;
+        let sectors = self.sectors();
         let base = Color32::from_rgb(4, 7, 13);
-        let shine = 0.44 + 0.2 * (self.time * 0.72).sin() + self.travel * 0.38;
-        let width = radius * (0.19 + 0.12 * self.energy);
+        let (shine, width) = self.vinyl_light();
         let origin = self.mesh.vertices.len() as u32;
         let white = uv(64.0, 194.0);
         self.mesh.vertices.push(Vertex { pos: center, uv: white, color: base });
@@ -447,6 +500,10 @@ impl Scene {
                 self.mesh.add_triangle(i, i - 6, i + 1);
             }
         }
+    }
+
+    fn needle(&mut self) {
+        let Record { center, radius, label, large, edge, .. } = self.record;
         let needle = around(center, radius + if large { 12.0 } else { 6.0 }, 0.0);
         self.glow(needle, Vec2::splat(24.0 + self.energy * 40.0), self.ink(edge, 0.8));
         self.glow(center, Vec2::splat(label * 2.8), light(edge, 0.5 + self.energy * 0.45));

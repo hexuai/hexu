@@ -107,7 +107,7 @@ With `tp` v0.22.4-13 or older, run `tp update` twice: the first run updates only
 
 ## Memory and CPU limits
 
-On Linux, `tp start` limits the daemon and everything it starts, as one group, to 80% of memory and 95% of all cores. At the memory limit the kernel kills one process, usually the largest. At the CPU limit the whole group slows down, daemon included.
+On Linux, `tp start` limits the daemon and everything it starts, as one group, by default to 80% of memory and 95% of all cores. At the memory limit the kernel kills one process, usually the largest. At the CPU limit the whole group slows down, daemon included.
 
 ```
 tp config set memory 16G  # or 50%, or none

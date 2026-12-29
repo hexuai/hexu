@@ -592,7 +592,7 @@ fn show_header(ui: &mut Ui, p: &Palette, summary: TurnSummary, open: bool) -> bo
     paint_icon(ui, icon, pos2(rect.left() + 8.0, cy), 16.0, color);
 
     let strip = Rect::from_min_size(
-        pos2(rect.right() - MINI_BAR_W, cy - MINI_BAR_H * 0.5),
+        pos2(rect.right() - MINI_BAR_W, whole_pixel(cy - MINI_BAR_H * 0.5, ui.ctx().pixels_per_point())),
         vec2(MINI_BAR_W, MINI_BAR_H),
     );
     let left = rect.left() + 24.0;
@@ -610,6 +610,12 @@ fn show_header(ui: &mut Ui, p: &Palette, summary: TurnSummary, open: bool) -> bo
     paint_truncated_text(ui.painter(), left + after, cy, room - after, &text, font, p.foreground_extra_muted);
     paint_mini_bar(ui.painter(), p, strip, summary);
     response.clicked()
+}
+
+/// Rounds halves down the screen. `round` rounds them up above the window, where a row may be painted
+/// before it scrolls into view.
+fn whole_pixel(y: f32, scale: f32) -> f32 {
+    y.mul_add(scale, 0.5).floor() / scale
 }
 
 /// What a turn consists of: reasoning, tool calls, failed ones and messages.
@@ -1413,11 +1419,8 @@ fn show_compact_row(
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     crate::render_cache::record_widget(&response);
     let hot = response.hovered() || response.has_focus();
-    let glow = motion::hover(response.id, hot);
+    paint_hover(ui, p, response.id, rect, CornerRadius::same(5), hot);
     let painter = ui.painter();
-    if glow > 0.01 {
-        painter.rect_filled(rect, CornerRadius::same(5), hover_fill(p).gamma_multiply(glow));
-    }
 
     let offset = event
         .at_ms
@@ -1579,6 +1582,15 @@ mod tests {
         }))
         .unwrap();
         timeline.push_item(item, at, None);
+    }
+
+    #[test]
+    fn a_bar_on_half_a_pixel_moves_with_its_row() {
+        for scale in [1.0, 2.0] {
+            let half = 0.5 / scale;
+            assert_eq!(whole_pixel(40.0 + half, scale), (40.0 * scale + 0.5).round() / scale);
+            assert_eq!(whole_pixel(half - 40.0, scale) + 80.0, whole_pixel(40.0 + half, scale));
+        }
     }
 
     #[test]
