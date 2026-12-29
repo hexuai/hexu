@@ -565,6 +565,11 @@ fn parse_args() -> CliArgs {
                 println!("tpui {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
+            // Ignored, it would open a window on the user's daemon that alerts and never exits.
+            flag if flag.starts_with("--bench") => {
+                eprintln!("This build has no {flag}. Some benchmarks need --features bench.");
+                std::process::exit(2);
+            }
             _ => {}
         }
     }
