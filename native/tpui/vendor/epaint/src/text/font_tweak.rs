@@ -170,6 +170,29 @@ impl From<HintingTarget> for skrifa::outline::Target {
     }
 }
 
+impl HintingTarget {
+    /// This target for the auto-hinter of a [`skrifa::ScalerFont`].
+    pub(super) fn auto_hint_options(self) -> skrifa::HintOptions {
+        use skrifa::RasterTarget;
+        let options = skrifa::HintOptions::auto();
+        match self {
+            Self::Mono => options.with_target(RasterTarget::Mono),
+            Self::Smooth(SmoothHinting {
+                light,
+                symmetric_rendering,
+                preserve_linear_metrics,
+            }) => options
+                .with_target(if light {
+                    RasterTarget::Light
+                } else {
+                    RasterTarget::Normal
+                })
+                .with_symmetric_rendering(symmetric_rendering)
+                .with_preserve_linear_metrics(preserve_linear_metrics),
+        }
+    }
+}
+
 /// Tuning for [`HintingTarget::Smooth`], mirroring `skrifa`'s `Target::Smooth`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]

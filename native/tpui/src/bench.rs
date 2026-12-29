@@ -724,6 +724,33 @@ impl App {
         app
     }
 
+    /// `n` agents as on a busy host: two in five are active, and one project of 48 has two in five.
+    fn with_archive(n: usize) -> Self {
+        use crate::agent_graph::HistoryRead;
+        let active = n * 2 / 5;
+        let mut app = Self::with_workspaces(active);
+        let project = |i: usize| format!("Project {}", if i % 5 < 2 { 0 } else { i * 31 % 48 });
+        for i in 0..n {
+            let mut value = agent(i, i);
+            let archived = i >= active;
+            if archived {
+                value["archivedAt"] = json!(STAMP);
+            }
+            let snap: AgentSnapshot = serde_json::from_value(value).expect("agent");
+            let mut entry = AgentEntry::from_snapshot(snap, None);
+            entry.project_label = project(i);
+            if archived {
+                app.state().graph.add_archived([entry]);
+            } else {
+                app.state().agents.insert(entry.snapshot.id.clone(), entry);
+            }
+            let read = HistoryRead { entries: 40 + (i * 7919 % 4000) as u64, ..Default::default() };
+            app.state().graph.learn(format!("ag-{i}"), Some(read));
+        }
+        app.settle();
+        app
+    }
+
     /// One agent with `rows` rows of history on screen.
     fn with_history(rows: usize) -> Self {
         let mut app = Self::with_workspaces(4);
@@ -1011,8 +1038,8 @@ pub fn run(only: &str) {
         ("first.settings", ActiveView::Settings),
         ("first.yolo", ActiveView::Yolo),
     ] {
-        bench.sweep(case, "agents", &[320], |_| 1, |n| {
-            let mut app = App::with_workspaces(n);
+        bench.sweep(case, "agents", &[750], |_| 1, |n| {
+            let mut app = App::with_archive(n);
             app.state().select_agent("ag-0".into());
             app.settle();
             app
