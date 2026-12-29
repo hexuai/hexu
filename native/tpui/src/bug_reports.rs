@@ -21,7 +21,7 @@ use crate::crash::{self, CrashLog};
 use crate::protocol::{AgentSnapshot, CreateAgentParams, ProviderSnapshotEntry, Sandbox, ServerFeatures};
 use crate::redact::Rules;
 use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
-use github::{Change, Found, Link, LinkState, Looked, PullStatus, Repository};
+use github::{Change, Found, Link, LinkState, Looked, PullStatus, Rechecked, Repository};
 use needs::{AgentChoice, Check, Need};
 use prompts::{Confidence, Facts, Fix, FollowUp, Task, Triage, Verdict, one_line};
 use serde::{Deserialize, Serialize};
@@ -367,6 +367,8 @@ pub struct Case {
     pub change: Option<Change>,
     pub issue_link: Option<Link>,
     pub pull_link: Option<Link>,
+    /// External or follow-up pull requests associated with this case on GitHub.
+    pub related_pulls: Vec<Link>,
     pub status: Option<PullStatus>,
     checked: i64,
     /// The repository and the branch that the pull request is from, and the commit there.
@@ -474,6 +476,35 @@ impl Case {
     pub fn repository<'a>(&'a self, settings: &'a Settings) -> &'a str {
         if self.repository.is_empty() { &settings.repository } else { &self.repository }
     }
+
+    /// Merges discovered or explicitly linked pull requests as related work without altering the
+    /// issue state, fix progress, or primary pull request.
+    fn merge_related(&mut self, pulls: Vec<Link>) {
+        let primary = self.pull_link.as_ref().map(|link| link.number);
+        for pull in pulls {
+            if primary == Some(pull.number) {
+                continue;
+            }
+            if let Some(existing) = self.related_pulls.iter_mut().find(|link| link.number == pull.number) {
+                existing.url = pull.url;
+                if std::mem::replace(&mut existing.state, pull.state) != pull.state {
+                    let what = match pull.state {
+                        LinkState::Closed => format!("Related pull request #{} was closed", pull.number),
+                        LinkState::Merged => format!("Related pull request #{} was merged", pull.number),
+                        LinkState::Open => format!("Related pull request #{} is open again", pull.number),
+                    };
+                    let url = existing.url.clone();
+                    self.note(what, &url);
+                }
+            } else {
+                let text = format!("Related pull request #{}", pull.number);
+                let url = pull.url.clone();
+                self.related_pulls.push(pull);
+                self.note(text, &url);
+            }
+        }
+        self.related_pulls.sort_by_key(|link| (std::cmp::Reverse(github::state_rank(link.state)), std::cmp::Reverse(link.number)));
+    }
 }
 
 /// Why a step cannot be taken yet.
@@ -526,6 +557,8 @@ pub enum Action {
     Retry(String),
     FollowUp { id: String, what: FollowUp, wish: String },
     Refresh(String),
+    /// Checks and links an explicit pull request URL or number to a case.
+    LinkPull { id: String, reference: String },
     /// Makes a pull request of a draft.
     Ready(String),
     ShowChange(String),
@@ -580,7 +613,8 @@ enum Outcome {
     Fix(Result<(Fix, Draft, Option<Change>), String>),
     Issue(Result<Link, String>),
     Pull(Result<Published, String>),
-    Status(Result<Looked, String>),
+    Rechecked(Result<Rechecked, String>),
+    LinkedPull(Result<Link, String>),
     Ready(Result<Looked, String>),
     Diff(Result<Vec<String>, String>),
     Deleted(Result<(), String>),
@@ -648,6 +682,8 @@ pub struct BugReports {
     checking: bool,
     /// Cases whose results are being read.
     reading: HashSet<String>,
+    /// Cases whose GitHub state is being rechecked.
+    refreshing: HashSet<String>,
     /// Agents that were asked for on this connection.
     requested: HashSet<String>,
     /// Agents whose chat opens once they are there, as the user talks to them.
@@ -663,6 +699,8 @@ pub struct BugReports {
     outbox: Vec<UiCommand>,
     /// What the user is told: the case, the news and what it is about.
     notices: Vec<(String, String, String)>,
+    #[cfg(test)]
+    gh_program: Option<PathBuf>,
 }
 
 fn now() -> i64 {
@@ -677,6 +715,8 @@ struct Desk {
     rules: Rules,
     saved: Option<crossbeam_channel::Receiver<Result<(), String>>>,
     cancelled: Arc<AtomicBool>,
+    #[cfg(test)]
+    gh_program: Option<PathBuf>,
 }
 
 impl Desk {
@@ -695,7 +735,16 @@ impl Desk {
     }
 
     fn repository(&self, case: &Case) -> Result<Repository, String> {
-        Repository::new(case.repository(&self.settings), &self.dir())
+        #[cfg(test)]
+        {
+            let mut repository = Repository::new(case.repository(&self.settings), &self.dir())?;
+            repository.gh_program = self.gh_program.clone();
+            Ok(repository)
+        }
+        #[cfg(not(test))]
+        {
+            Repository::new(case.repository(&self.settings), &self.dir())
+        }
     }
 
     /// A text without what is private and what does something on GitHub.
@@ -943,6 +992,32 @@ impl Desk {
         Ok(Looked { pull, status, issue: issue.and_then(Result::ok) })
     }
 
+    /// Rechecks GitHub for the issue, primary pull request, and any pull requests carrying the Bug ID.
+    fn recheck(&self, case: &Case) -> Result<Rechecked, String> {
+        let repository = self.repository(case)?;
+        let pull = match &case.pull_link {
+            Some(link) => Some(repository.status(link.number)?),
+            None => None,
+        };
+        let issue = match &case.issue_link {
+            Some(link) => Some(Link { state: repository.issue_state(link.number)?, ..link.clone() }),
+            None => None,
+        };
+        let mut related = repository.find_pulls(&case.id)?;
+        for known in &case.related_pulls {
+            if !related.iter().any(|link| link.number == known.number) {
+                let updated = repository.pull(known.number).unwrap_or_else(|_| known.clone());
+                related.push(updated);
+            }
+        }
+        Ok(Rechecked { issue, pull, related })
+    }
+
+    /// Checks a pull request directly by number so it can be linked without waiting for search indexing.
+    fn link_pull(&self, case: &Case, number: u64) -> Result<Link, String> {
+        self.repository(case)?.pull(number)
+    }
+
     /// Deletes a folder that this app made, and nothing else.
     fn delete(&self, case: &Case) -> Result<(), String> {
         let is_own = case.place.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&case.id))
@@ -1056,6 +1131,10 @@ impl BugReports {
 
     pub const fn is_checking(&self) -> bool {
         self.checking
+    }
+
+    pub fn is_refreshing(&self, id: &str) -> bool {
+        self.refreshing.contains(id)
     }
 
     /// Whether another window takes care of the cases.
@@ -1224,7 +1303,15 @@ impl BugReports {
         });
         let cancelled = Arc::new(AtomicBool::new(false));
         self.jobs.insert(id.to_owned(), Arc::clone(&cancelled));
-        let desk = Desk { state, settings: settings.clone(), rules: self.rules_for(settings), saved, cancelled };
+        let desk = Desk {
+            state,
+            settings: settings.clone(),
+            rules: self.rules_for(settings),
+            saved,
+            cancelled,
+            #[cfg(test)]
+            gh_program: self.gh_program.clone(),
+        };
         let sender = self.answers.get_or_insert_with(crossbeam_channel::unbounded).0.clone();
         let (id, ctx) = (id.to_owned(), ctx.clone());
         let spawned = std::thread::Builder::new().name("tpui-bug-report".into()).spawn(move || {
@@ -1677,36 +1764,55 @@ impl BugReports {
                 self.go_on(&id, Step::Pull, settings, state, ctx);
             }
             Outcome::Ready(Err(error)) => self.notices.push((id, "The pull request is still a draft".into(), error)),
-            Outcome::Status(result) | Outcome::Ready(result) => {
+            Outcome::Ready(Ok(Looked { pull, status, issue })) => {
                 let Some(case) = self.case_mut(&id) else { return };
                 case.checked = now();
-                match result {
-                    Ok(Looked { pull, status, issue }) => {
-                        if let (Some(link), Some(state)) = (&mut case.issue_link, issue) {
-                            link.state = state;
-                        }
-                        let was_draft = case.is_draft();
-                        if let Some(link) = &mut case.pull_link {
-                            let what = match pull {
-                                LinkState::Closed => "The pull request was closed",
-                                LinkState::Merged => "The pull request was merged",
-                                LinkState::Open if link.state != pull => "The pull request is open again",
-                                LinkState::Open => "The pull request is ready for review",
-                            };
-                            let is_ready = pull == LinkState::Open && was_draft && !status.draft;
-                            if std::mem::replace(&mut link.state, pull) != pull || is_ready {
-                                let url = link.url.clone();
-                                case.note(what, &url);
-                                if case.stage == Stage::Done {
-                                    what.clone_into(&mut case.note);
-                                }
-                            }
-                        }
-                        case.status = Some(status);
-                    }
-                    Err(error) => log::info!("the pull request cannot be looked at: {error}"),
+                if let (Some(link), Some(state)) = (&mut case.issue_link, issue) {
+                    link.state = state;
                 }
+                update_pull_status(case, pull, status);
                 self.save();
+            }
+            Outcome::Rechecked(result) => {
+                self.refreshing.remove(&id);
+                match result {
+                    Ok(Rechecked { issue, pull, related }) => {
+                        let Some(case) = self.case_mut(&id) else { return };
+                        case.checked = now();
+                        if let (Some(link), Some(updated)) = (&mut case.issue_link, issue) {
+                            link.state = updated.state;
+                        }
+                        if let Some((pull, status)) = pull {
+                            update_pull_status(case, pull, status);
+                        }
+                        case.merge_related(related);
+                        self.save();
+                    }
+                    Err(error) => {
+                        log::info!("GitHub could not be checked: {error}");
+                        self.notices.push((id, "GitHub could not be checked".into(), error));
+                    }
+                }
+            }
+            Outcome::LinkedPull(result) => {
+                self.refreshing.remove(&id);
+                match result {
+                    Ok(link) => {
+                        let Some(case) = self.case_mut(&id) else { return };
+                        case.checked = now();
+                        if let Some(primary) = &mut case.pull_link && primary.number == link.number {
+                            primary.url = link.url;
+                            primary.state = link.state;
+                        } else {
+                            case.merge_related(vec![link]);
+                        }
+                        self.save();
+                    }
+                    Err(error) => {
+                        log::info!("the pull request cannot be linked: {error}");
+                        self.notices.push((id, "The pull request could not be linked".into(), error));
+                    }
+                }
             }
             Outcome::Diff(diff) => {
                 let lines = diff.unwrap_or_else(|error| vec![format!("The change cannot be shown: {error}")]);
@@ -1970,9 +2076,25 @@ impl BugReports {
             }
             Action::Refresh(id) => {
                 let Some(case) = self.case(&id).cloned() else { return };
-                let Some(number) = case.pull_link.as_ref().map(|link| link.number) else { return };
                 if !self.jobs.contains_key(&id) {
-                    self.job(&id, settings, ctx, move |desk| Outcome::Status(desk.look(&case, number)));
+                    self.refreshing.insert(id.clone());
+                    self.touch();
+                    self.job(&id, settings, ctx, move |desk| Outcome::Rechecked(desk.recheck(&case)));
+                }
+            }
+            Action::LinkPull { id, reference } => {
+                let Some(case) = self.case(&id).cloned() else { return };
+                let number = match github::parse_pull_ref(&reference, case.repository(settings)) {
+                    Ok(number) => number,
+                    Err(error) => {
+                        self.notices.push((id, "The pull request could not be linked".into(), error));
+                        return;
+                    }
+                };
+                if !self.jobs.contains_key(&id) {
+                    self.refreshing.insert(id.clone());
+                    self.touch();
+                    self.job(&id, settings, ctx, move |desk| Outcome::LinkedPull(desk.link_pull(&case, number)));
                 }
             }
             Action::Ready(id) => {
@@ -2099,6 +2221,27 @@ impl BugReports {
         let left = at - now();
         if left <= 0 { Ok(()) } else { Err(Some(Duration::from_secs(left.unsigned_abs()))) }
     }
+}
+
+fn update_pull_status(case: &mut Case, pull: LinkState, status: PullStatus) {
+    let was_draft = case.is_draft();
+    if let Some(link) = &mut case.pull_link {
+        let what = match pull {
+            LinkState::Closed => "The pull request was closed",
+            LinkState::Merged => "The pull request was merged",
+            LinkState::Open if link.state != pull => "The pull request is open again",
+            LinkState::Open => "The pull request is ready for review",
+        };
+        let is_ready = pull == LinkState::Open && was_draft && !status.draft;
+        if std::mem::replace(&mut link.state, pull) != pull || is_ready {
+            let url = link.url.clone();
+            case.note(what, &url);
+            if case.stage == Stage::Done {
+                what.clone_into(&mut case.note);
+            }
+        }
+    }
+    case.status = Some(status);
 }
 
 fn link_found(case: &mut Case, found: &Found) {
