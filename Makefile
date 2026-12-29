@@ -358,11 +358,11 @@ ifeq ($(UNAME_S),Linux)
 # static C library.
 GLIBC_LIBS := $(BUILD_DIR)/static/$(HOST_TARGET)-$(STATIC_KEY)
 $(GLIBC_LIBS)/.ready:
-	"$(ROOT)/scripts/static-libs.sh" "$(GLIBC_LIBS)" libuv openssl zlib brotli zstd sherpa-onnx
+	CC="$(CC)" "$(ROOT)/scripts/static-libs.sh" "$(GLIBC_LIBS)" libuv openssl zlib brotli zstd sherpa-onnx
 	touch "$@"
 
 porffor-speech-worker: PORF_ENV = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$(GLIBC_LIBS)/lib/pkgconfig" \
-  CC="$(ROOT)/scripts/zig-cc.sh" CXX="$(ROOT)/scripts/zig-cc.sh c++" CC_FLAGS=-DPORF_FFI_LINKED \
+  HOST_CC="$(CC)" HOST_CXX="$(CXX)" CC="$(ROOT)/scripts/zig-cc.sh" CXX="$(ROOT)/scripts/zig-cc.sh c++" CC_FLAGS=-DPORF_FFI_LINKED \
   CC_LIBS="-static -Wl,--start-group $(GLIBC_LIBS)/speech.o $(GLIBC_LIBS)/sherpa_shim.o $(GLIBC_LIBS)/lib/*.a -Wl,--end-group -lstdc++ -lm"
 porffor-speech-worker: porffor-build $(SHERPA_HEADER) $(GLIBC_LIBS)/.ready
 	$(CC) -O2 -c "$(ROOT)/native/static/speech.c" -o "$(GLIBC_LIBS)/speech.o"
