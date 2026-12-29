@@ -118,8 +118,10 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
         };
         let mut actions = ListActions::default();
         egui::ScrollArea::vertical().id_salt("agent_navigation").max_height(nav_height).show(ui, |ui| {
+            // A click opens a page after its row was drawn, which is then revealed in the next frame.
+            let page = open_page(state);
             show_attention(ui, state, &p, &pill, &mut actions);
-            reveal_open_page(ui, state, &pill);
+            reveal_page(ui, page, &pill);
         });
         ui.add_space(section_gap);
         hairline(ui, &p);
@@ -468,16 +470,21 @@ fn attention_row(
     }
 }
 
-/// Scrolls the row of a page into view when that page opens.
-fn reveal_open_page(ui: &Ui, state: &AppState, pill: &Pill) {
+/// Tells the open page from others. `None` while a conversation is open.
+fn open_page(state: &AppState) -> Option<egui::Id> {
     let screen = state.selected_aot_screen.as_ref().filter(|_| state.active_view == ActiveView::AotPlugin);
-    let page = egui::Id::unique((state.active_view as u8, screen));
+    (state.active_view != ActiveView::Conversation)
+        .then(|| egui::Id::unique((state.active_view as u8, screen)))
+}
+
+/// Scrolls the row of `page` into view when that page has just opened.
+fn reveal_page(ui: &Ui, page: Option<egui::Id>, pill: &Pill) {
     let before = ui.data_mut(|data| {
-        let slot = data.get_temp_mut_or(egui::Id::unique("sidebar_revealed_page"), egui::Id::NULL);
+        let slot = data.get_temp_mut_or(egui::Id::unique("sidebar_revealed_page"), None);
         std::mem::replace(slot, page)
     });
-    if before != page
-        && state.active_view != ActiveView::Conversation
+    if page.is_some()
+        && before != page
         && let Some(row) = pill.place()
     {
         ui.scroll_to_rect(row, None);
@@ -2667,30 +2674,57 @@ mod tests {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
         state.tools_open = true;
         let mut time = 0.0;
-        // Where the row "YOLO mode" is, and the bottom of what the list shows.
-        let mut row = |state: &mut AppState| {
-            let mut found = None;
-            for _ in 0..60 {
-                state.changes.everything();
-                time += 1.0 / 60.0;
-                let input = egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 600.0))),
-                    time: Some(time),
-                    ..Default::default()
-                };
-                let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
-                found = out.shapes.iter().find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == "YOLO mode" => {
-                        Some((text.visual_bounding_rect(), shape.clip_rect))
-                    }
-                    _ => None,
-                });
-                out.textures_delta.clear();
-            }
-            found.is_some_and(|(text, clip)| clip.contains_rect(text))
+        // Where the texts of the list are, each with the part of the window that shows it.
+        let mut frame = |state: &mut AppState, height: f32, events: Vec<egui::Event>| {
+            state.changes.everything();
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, height))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            let texts = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.pos.x < 200.0 => {
+                    Some((text.galley.text().to_owned(), text.visual_bounding_rect(), shape.clip_rect))
+                }
+                _ => None,
+            });
+            texts.collect::<Vec<_>>()
         };
-        assert!(!row(&mut state), "the list is long enough to hide its last row");
+        let mut is_shown = |state: &mut AppState, height: f32, name: &str| {
+            let texts = (0..60).map(|_| frame(state, height, Vec::new())).last().expect("frames");
+            texts.iter().any(|(text, rect, clip)| text == name && clip.contains_rect(*rect))
+        };
+        assert!(!is_shown(&mut state, 600.0, "YOLO mode"), "the list is long enough to hide its last row");
         state.open_view(ActiveView::Yolo);
-        assert!(row(&mut state));
+        assert!(is_shown(&mut state, 600.0, "YOLO mode"));
+
+        // A click on a row that the edge of the list cuts.
+        state.open_view(ActiveView::Conversation);
+        let cut = |(text, rect, clip): &(String, Rect, Rect)| {
+            let is_page = ["Statistics", "Map", "Sweep", "Resources", "Bug reports"].contains(&text.as_str());
+            (is_page && rect.top() + 3.0 < clip.bottom() && clip.bottom() < rect.bottom() - 1.0)
+                .then(|| (text.clone(), rect.left_top() + Vec2::new(2.0, 1.0)))
+        };
+        ctx.data_mut(|data| data.clear());
+        let (height, (name, at)) = (560..640)
+            .map(|height| height as f32)
+            .find_map(|height| frame(&mut state, height, Vec::new()).iter().find_map(cut).map(|row| (height, row)))
+            .expect("a height at which the list ends within a row");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            frame(&mut state, height, vec![event]);
+        }
+        assert_ne!(state.active_view, ActiveView::Conversation, "the click opened {name}");
+        let texts = (0..60).map(|_| frame(&mut state, height, Vec::new())).last().expect("frames");
+        assert!(texts.iter().any(|(text, rect, clip)| *text == name && clip.contains_rect(*rect)));
     }
 }
