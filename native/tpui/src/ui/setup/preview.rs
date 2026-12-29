@@ -128,7 +128,7 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
         paint_overview(&faded(painter, parts.overview), p, area);
     }
     if scene == Scene::Messages {
-        paint_alert(painter, p, d, main.with_max_x(rect.right() - 6.0));
+        paint_alert(painter, p, d, main.with_max_x(rect.right() - 6.0).with_max_y(composer.top()));
     }
 }
 
@@ -368,7 +368,7 @@ fn paint_overview(painter: &Painter, p: &Palette, area: Rect) {
     }
 }
 
-/// The message on the desktop that the chosen alerts lead to.
+/// The message on the desktop that the chosen alerts lead to, at the bottom right of `area`.
 fn paint_alert(painter: &Painter, p: &Palette, d: &AppConfig, area: Rect) {
     let said = match d.alert_mode() {
         AlertMode::Quiet => None,
@@ -379,7 +379,7 @@ fn paint_alert(painter: &Painter, p: &Palette, d: &AppConfig, area: Rect) {
     let Some(said) = said.filter(|_| shown > 0.0) else { return };
     let painter = &faded(painter, shown);
     let size = Vec2::new((area.width() - 16.0).min(188.0), ui_row(28.0));
-    let at = Pos2::new(area.right() - 8.0 - size.x, area.top() + 8.0 - (1.0 - shown) * 12.0);
+    let at = Pos2::new(area.right() - 8.0 - size.x, area.bottom() - 10.0 - size.y + (1.0 - shown) * 12.0);
     let card = Rect::from_min_size(at, size);
     let shadow = egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(60) };
     painter.add(shadow.as_shape(card, CornerRadius::same(6)));
