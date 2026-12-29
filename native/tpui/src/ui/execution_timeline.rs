@@ -531,7 +531,7 @@ pub(super) fn show(
                         );
                         let label = format!("+{}", duration(at_ms));
                         let font = ui_mono(10.0);
-                        let galley = cached_no_wrap_galley(painter, &label, font, p.accent_foreground);
+                        let galley = cached_no_wrap_galley(painter, &label, font, p.on_accent(p.accent));
                         let pill_w = galley.size().x + 10.0;
                         let pill_h = 15.0;
                         let pill_x = (cx - pill_w * 0.5)
@@ -544,7 +544,7 @@ pub(super) fn show(
                         painter.galley(
                             pos2(pill.left() + 5.0, pill.center().y - galley.size().y * 0.5),
                             galley,
-                            p.accent_foreground,
+                            p.on_accent(p.accent),
                         );
                     }
                 }

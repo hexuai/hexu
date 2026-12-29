@@ -1274,7 +1274,7 @@ fn scroll_to_bottom_button(
     let from = motion::mark(ui);
     let painter = ui.painter();
     let label = if unseen { "New reply" } else { "Jump to latest" };
-    let tint = if unseen { p.accent_foreground } else { p.foreground };
+    let tint = if unseen { p.on_accent(p.accent) } else { p.foreground };
     let galley = cached_no_wrap_galley(painter, label, ui_font(Weight::Medium, 12.0), tint);
     let action_width = galley.size().x + 48.0;
     let status = activity

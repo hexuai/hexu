@@ -3137,8 +3137,9 @@ fn send_action_disc(
     let resp = ui.interact(rect, id.with("send"), Sense::click());
     let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
     let ready = flow::presence(resp.id.with("ready"), enabled);
-    let fill = neutral_fill(p).lerp_to_gamma(p.accent.lerp_to_gamma(p.accent_hover, glow), ready);
-    let tint = p.foreground_extra_muted.lerp_to_gamma(p.accent_foreground, ready);
+    let accent = p.accent.lerp_to_gamma(p.accent_hover, glow);
+    let fill = neutral_fill(p).lerp_to_gamma(accent, ready);
+    let tint = p.foreground_extra_muted.lerp_to_gamma(p.on_accent(accent), ready);
     motion::pressable(ui, &resp, || {
         ui.painter().circle_filled(center, DISC * 0.5, fill);
         paint_icon(ui, icon, center, 16.0, tint);

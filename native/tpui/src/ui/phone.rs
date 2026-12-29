@@ -55,7 +55,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             Icon::SquarePen,
             "New workspace",
             palette,
-            Some((palette.accent, palette.accent_foreground)),
+            Some((palette.accent, palette.on_accent(palette.accent))),
         ) {
             state.open_new_agent_in_workspace(None);
             state.show_left_sidebar = false;

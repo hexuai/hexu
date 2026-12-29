@@ -1348,7 +1348,7 @@ fn paint_list_marker(
             let rect = Rect::from_min_size(min.round(), vec2(side, side));
             if done {
                 painter.rect_filled(rect, CornerRadius::same(3), p.accent);
-                paint_icon(ui, Icon::Check, rect.center(), 12.0, p.accent_foreground);
+                paint_icon(ui, Icon::Check, rect.center(), 12.0, p.on_accent(p.accent));
             } else {
                 painter.rect_stroke(
                     rect,

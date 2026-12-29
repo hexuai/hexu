@@ -972,11 +972,10 @@ impl<'a> TextButton<'a> {
         let hot = resp.hovered() || resp.has_focus();
         let glow = motion::hover(resp.id, hot);
         let (fill, stroke, text) = match self.kind {
-            ButtonKind::Primary => (
-                p.accent.lerp_to_gamma(p.accent_hover, glow),
-                Color32::TRANSPARENT,
-                p.accent_foreground,
-            ),
+            ButtonKind::Primary => {
+                let fill = p.accent.lerp_to_gamma(p.accent_hover, glow);
+                (fill, Color32::TRANSPARENT, p.on_accent(fill))
+            }
             ButtonKind::Secondary => (
                 hover_fill(p).gamma_multiply(glow),
                 p.border_accent,
@@ -1067,7 +1066,7 @@ pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
     let stroke = Stroke::new(1.5, edge);
     ui.painter().rect(rect, CornerRadius::same(3), fill, stroke, StrokeKind::Inside);
     if checked {
-        paint_icon(ui, Icon::Check, center, 11.0, p.accent_foreground);
+        paint_icon(ui, Icon::Check, center, 11.0, p.on_accent(p.accent));
     }
 }
 
@@ -2235,7 +2234,7 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
         );
     }
     let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, on);
-    let knob = if p.dark { Color32::WHITE.lerp_to_gamma(p.accent_foreground, on) } else { Color32::WHITE };
+    let knob = Color32::WHITE.lerp_to_gamma(p.on_accent(p.accent), on);
     ui.painter()
         .circle_filled(Pos2::new(x, rect.center().y), 7.0, knob);
     resp.widget_info(|| {

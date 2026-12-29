@@ -414,6 +414,17 @@ impl Palette {
         color.lerp_to_gamma(anchor, high as f32 / 32.0)
     }
 
+    /// Ink for text and icons on a solid accent fill.
+    pub fn on_accent(&self, fill: Color32) -> Color32 {
+        if contrast(self.accent_foreground, fill) >= 4.5 {
+            self.accent_foreground
+        } else if contrast(Color32::BLACK, fill) >= contrast(Color32::WHITE, fill) {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        }
+    }
+
     /// The colours for a row that may be selected. Its fill needs stronger quiet text.
     pub fn in_row(&self, selected: bool) -> Self {
         let mut row = *self;
@@ -1019,6 +1030,17 @@ mod tests {
         assert_eq!(p.accent, Color32::from_rgb(0x1c, 0x4f, 0x7c));
         assert!(contrast(p.accent_bright, p.surface1) >= 3.0);
         assert!(contrast(p.surface3, p.surface1) >= 1.1);
+    }
+
+    #[test]
+    fn solid_accent_ink_is_readable_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            for step in 0..=32 {
+                let fill = p.accent.lerp_to_gamma(p.accent_hover, step as f32 / 32.0);
+                assert!(contrast(p.on_accent(fill), fill) >= 4.5, "{kind:?} at {step}");
+            }
+        }
     }
 
     #[test]
