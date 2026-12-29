@@ -2903,12 +2903,13 @@ mod tests {
             });
             (drawn.collect(), delay)
         };
-        // A second that passes on the wall clock changes how long the agent has been at it.
+        // A second that passes on the wall clock changes how long the agent has been at it, which slow
+        // frames meet often. What moves differs in every pair.
         let mut is_still = |state: &mut AppState| {
             for _ in 0..40 {
                 frame(state);
             }
-            (0..3).any(|_| {
+            (0..20).any(|_| {
                 let ((before, _), (after, delay)) = (frame(state), frame(state));
                 before == after && delay > Duration::from_millis(33)
             })

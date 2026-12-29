@@ -1738,8 +1738,8 @@ mod tests {
     fn spiders_come_down_and_go_around_their_task_until_it_is_gone() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
         app.state.spydr.on_listed();
-        // A thread draws the lights.
-        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // A thread draws the lights, which takes over 10 s in a debug build that has the processor alone.
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(120);
         while app.state.graph.view.texture(&app.ctx).is_none() {
             assert!(std::time::Instant::now() < give_up, "the lights are never drawn");
             std::thread::sleep(std::time::Duration::from_millis(5));
