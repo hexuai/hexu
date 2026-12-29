@@ -4253,6 +4253,37 @@ mod tests {
     }
 
     #[test]
+    fn skills_appears_once_under_skills_and_shortcuts_without_moving_tools() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = false;
+        let position = |state: &mut AppState, label: &str| {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            let mut matches = shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label && t.pos.x < state.left_sidebar_width => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            });
+            let first = matches.next();
+            assert!(matches.next().is_none(), "duplicate sidebar row {label}");
+            first
+        };
+        run_pass(&ctx, &mut state, Vec::new());
+        let tools = position(&mut state, "Tools").expect("Tools");
+        assert!(position(&mut state, "Skills").is_none());
+        click_at(&ctx, &mut state, tools);
+        assert_eq!(position(&mut state, "Tools"), Some(tools));
+        let group = position(&mut state, "Skills & shortcuts").unwrap();
+        let skills = position(&mut state, "Skills").unwrap();
+        assert!(tools.y < group.y && group.y < skills.y);
+        click_at(&ctx, &mut state, skills);
+        assert_eq!(state.active_view, ActiveView::Skills);
+        click_at(&ctx, &mut state, tools);
+        assert_eq!(position(&mut state, "Tools"), Some(tools));
+        assert!(position(&mut state, "Skills").is_none());
+    }
+
+    #[test]
     fn a_built_in_page_has_a_sidebar_row_until_it_is_turned_off() {
         let (ctx, mut state) = test_ctx_and_state();
         state.tools_open = true;
