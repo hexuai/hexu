@@ -2,6 +2,7 @@
 //! record it, so entries are linked through the tool calls in the daemon's history that name them.
 
 use crate::folder_sizes::Measured;
+use crate::paseo_tables;
 use crate::perf;
 use crate::places::{self, Places};
 use crate::protocol::WorkspaceDescriptor;
@@ -47,8 +48,13 @@ const READ_PENALTY_SECS: u64 = 600;
 const TEMPLATE_SECS: u64 = 3600;
 const MIN_TEMPLATE_CHARS: usize = 4;
 /// The newest layout of each part of the daemon's database that this code was written for.
-const KNOWN_LAYOUT: [(&str, i64); 3] =
-    [("timeline", 8), ("agent_catalog", 9), ("workspace_registry", 4)];
+const KNOWN_LAYOUT: [(&str, i64); 5] = [
+    ("timeline", 8),
+    ("agent_catalog", 9),
+    ("workspace_registry", 4),
+    ("agents", 2),
+    ("workspaces", 1),
+];
 
 /// The tool call that says the most about an entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1085,9 +1091,7 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn open(file: &Path, names: &'a Names) -> rusqlite::Result<Self> {
-        let db = History::connect(file)?;
-        let has_subagent_cols = History::detect_subagent_cols(&db);
-        let history = History { db, file: file.to_owned(), has_subagent_cols };
+        let history = History::over(History::connect(file)?, file)?;
         Ok(Self { history, agents: HashMap::new(), linker: Linker::new(names) })
     }
 
@@ -1137,7 +1141,7 @@ impl History {
         Self::open_file(&home.join("paseo.db"))
     }
 
-    fn open_file(path: &Path) -> Result<Self, &'static str> {
+    pub(crate) fn open_file(path: &Path) -> Result<Self, &'static str> {
         const UNREADABLE: &str = "Paseo's history could not be read.";
         let unreadable = |error: rusqlite::Error| {
             log::warn!("cannot open the history of the daemon: {error}");
@@ -1147,10 +1151,16 @@ impl History {
         for (module, known) in KNOWN_LAYOUT {
             let query = "SELECT min_reader_version FROM schema_versions WHERE module = ?1";
             let needed = db.query_row(query, [module], |row| row.get::<_, i64>(0));
-            if needed.map_err(unreadable)? > known {
+            if needed.optional().map_err(unreadable)?.is_some_and(|needed| needed > known) {
                 return Err("This version of Paseo keeps its history in a form that is not known here.");
             }
         }
+        Self::over(db, path).map_err(unreadable)
+    }
+
+    /// The history that `db`, a connection to `path`, reads.
+    fn over(db: Connection, path: &Path) -> rusqlite::Result<Self> {
+        paseo_tables::create_views(&db)?;
         let has_subagent_cols = Self::detect_subagent_cols(&db);
         Ok(Self { db, file: path.to_owned(), has_subagent_cols })
     }
@@ -1199,7 +1209,7 @@ impl History {
                                  nullif(json_extract(s.descriptor, '$.worktreePath'), ''),
                                  json_extract(a.record, '$.cwd'))
                  FROM timeline_scopes s
-                 LEFT JOIN agent_catalog_records a ON a.id = s.agent_id
+                 LEFT JOIN paseo_agents a ON a.id = s.agent_id
                  WHERE s.id = ?1",
             )?;
             let agent = query.query_row([scope], |row| {
@@ -1216,7 +1226,7 @@ impl History {
         }
         let mut query = self.db.prepare_cached(
             "SELECT s.agent_id, json_extract(a.record, '$.cwd') FROM timeline_scopes s
-             LEFT JOIN agent_catalog_records a ON a.id = s.agent_id WHERE s.id = ?1",
+             LEFT JOIN paseo_agents a ON a.id = s.agent_id WHERE s.id = ?1",
         )?;
         let agent = query.query_row([scope], |row| {
             let cwd: Option<String> = row.get(1)?;
@@ -1238,7 +1248,7 @@ impl History {
                     json_extract(record, '$.worktreeRoot'),
                     json_extract(record, '$.mainRepoRoot'),
                     coalesce(json_extract(record, '$.archivedAt'), '') <> ''
-             FROM workspace_registry_records",
+             FROM paseo_workspaces",
         )?;
         let mut candidates: HashMap<String, Option<(String, WorkspaceName)>> = HashMap::new();
         let mut rows = stmt.query([])?;
@@ -1287,7 +1297,7 @@ impl History {
         // 1. Agents by id and cwd.
         let mut agent_stmt = self.db.prepare_cached(
             "SELECT id, coalesce(json_extract(record, '$.cwd'), ''), workspace_id
-             FROM agent_catalog_records",
+             FROM paseo_agents",
         )?;
         let mut agent_rows = agent_stmt.query([])?;
         while let Some(row) = agent_rows.next()? {
@@ -1309,10 +1319,7 @@ impl History {
 
         // 2. Provider handles across ALL providers (Claude, Codex, Antigravity, OpenCode, etc.).
         let mut handle_stmt = self.db.prepare_cached(
-            "SELECT h.handle, h.provider, a.id
-             FROM agent_catalog_provider_handles h
-             JOIN agent_catalog_records a ON a.position = h.position
-             ORDER BY h.previous",
+            "SELECT handle, provider, agent_id FROM paseo_sessions ORDER BY previous",
         )?;
         let mut handle_rows = handle_stmt.query([])?;
         while let Some(row) = handle_rows.next()? {
@@ -1437,12 +1444,12 @@ impl History {
     fn read_names(&self, listing: &mut Listing) -> rusqlite::Result<()> {
         let mut agent_query = self.db.prepare_cached(
             "SELECT json_extract(record, '$.title'), json_extract(record, '$.cwd'), workspace_id
-             FROM agent_catalog_records WHERE id = ?1",
+             FROM paseo_agents WHERE id = ?1",
         )?;
         let mut workspace_query = self.db.prepare_cached(
             "SELECT coalesce(json_extract(record, '$.title'), json_extract(record, '$.displayName')),
                     cwd, coalesce(json_extract(record, '$.archivedAt'), '') <> ''
-             FROM workspace_registry_records WHERE id = ?1",
+             FROM paseo_workspaces WHERE id = ?1",
         )?;
         let text = |row: &rusqlite::Row<'_>, at: usize| {
             row.get::<_, Option<String>>(at).map(Option::unwrap_or_default)
@@ -1692,6 +1699,7 @@ fn propagate_sibling_links(entries: &mut [Entry]) {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use crate::paseo_tables::fixtures::{self, Layout};
 
     struct TempDir(PathBuf);
 
@@ -2088,5 +2096,72 @@ mod tests {
         let expected = repo.canonicalize().unwrap().to_string_lossy().into_owned();
         assert_eq!(dir_entries[0].folder.as_deref(), Some(expected.as_str()));
         let _ = std::fs::remove_dir_all(&tmp_wt);
+    }
+
+    /// What the history of a home says about its agents and workspaces.
+    fn named(layout: Layout) -> (Vec<String>, Vec<String>, Listing) {
+        let home = fixtures::home(layout);
+        let history = History::open_file(&home.file).unwrap();
+        let mut listing = Listing {
+            entries: ["/w/lib", "/tmp/shared-session-0001", "/tmp/previous-session-b1"]
+                .map(|path| entry(path, 5))
+                .into(),
+            ..Listing::default()
+        };
+        let mut worktrees = HashMap::new();
+        history.merge_historical_worktrees(&mut worktrees, &mut listing).unwrap();
+        history.link_direct(&mut listing.entries, &Places::new()).unwrap();
+        history.read_names(&mut listing).unwrap();
+        let mut worktrees: Vec<_> = worktrees.into_iter().map(|(at, id)| format!("{at} {id}")).collect();
+        worktrees.sort();
+        let links = listing.entries.iter().filter_map(|entry| entry.link.as_ref());
+        let mut links: Vec<_> = links.map(|link| format!("{} {}", link.agent, link.action)).collect();
+        links.extend([1, 2].map(|scope| {
+            let agent = history.agent_of(scope).unwrap().unwrap();
+            format!("{} {}", agent.id, agent.cwd)
+        }));
+        (worktrees, links, listing)
+    }
+
+    #[test]
+    fn every_layout_of_the_tables_names_the_same_agents_and_workspaces() {
+        for layout in fixtures::WITH_DATA {
+            let (worktrees, links, listing) = named(layout);
+            assert_eq!(worktrees, ["/w/app w1", "/w/app-tree w1"], "{layout:?}");
+            assert_eq!(
+                links,
+                [
+                    "b Agent working directory",
+                    "a Session files of Claude Code",
+                    "b Session files of codex",
+                    "a /w/app",
+                    "b /w/lib",
+                ],
+                "{layout:?}"
+            );
+            let a = AgentName { title: "Task a".into(), cwd: "/w/app".into(), workspace: Some("w1".into()) };
+            let b = AgentName { title: "Task b".into(), cwd: "/w/lib".into(), workspace: None };
+            assert_eq!((&listing.agents["a"], &listing.agents["b"]), (&a, &b), "{layout:?}");
+            let app = WorkspaceName { title: "app".into(), cwd: "/w/app".into(), archived: true };
+            assert_eq!(listing.workspaces["w1"], app, "{layout:?}");
+        }
+        let (worktrees, links, listing) = named(Layout::Empty);
+        assert!(worktrees.is_empty() && listing.agents.is_empty());
+        assert_eq!(links, ["a ", "b "]);
+    }
+
+    #[test]
+    fn newer_tables_of_agents_and_workspaces_are_left_alone() {
+        for (module, known) in [("agents", 2), ("workspaces", 1)] {
+            let home = fixtures::home(Layout::Fresh);
+            let needs = |version: i64| {
+                let db = Connection::open(&home.file).unwrap();
+                let update = "UPDATE schema_versions SET min_reader_version = ?2 WHERE module = ?1";
+                assert_eq!(db.execute(update, params![module, version]), Ok(1));
+                History::open_file(&home.file).is_ok()
+            };
+            assert!(needs(known), "{module}");
+            assert!(!needs(known + 1), "{module}");
+        }
     }
 }

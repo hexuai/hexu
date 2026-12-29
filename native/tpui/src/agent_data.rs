@@ -369,7 +369,7 @@ impl Known {
         // Removed worktrees remain in the registry.
         let mut query = history.db.prepare(
             "SELECT cwd, json_extract(record, '$.worktreeRoot'), json_extract(record, '$.mainRepoRoot')
-             FROM workspace_registry_records WHERE json_extract(record, '$.mainRepoRoot') <> ''",
+             FROM paseo_workspaces WHERE json_extract(record, '$.mainRepoRoot') <> ''",
         )?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
@@ -381,9 +381,8 @@ impl Known {
             }
         }
         let mut query = history.db.prepare(
-            "SELECT h.handle, a.id, coalesce(json_extract(a.record, '$.title'), '')
-             FROM agent_catalog_provider_handles h
-             JOIN agent_catalog_records a ON a.position = h.position ORDER BY h.previous",
+            "SELECT handle, agent_id, coalesce(json_extract(record, '$.title'), '')
+             FROM paseo_sessions ORDER BY previous",
         )?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
@@ -1355,6 +1354,7 @@ pub fn item(kind: Kind, provider: &'static str, id: &str, folder: Option<&str>, 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use crate::paseo_tables::fixtures::{self, Layout};
     use rusqlite::Connection;
 
     const ONE: &str = "11111111-1111-4111-8111-111111111111";
@@ -1794,5 +1794,30 @@ mod tests {
             count(&|i| i.kind == Kind::Session && i.gone),
             count(&|i| i.agent.is_some()),
         );
+    }
+
+    #[test]
+    fn every_layout_of_the_tables_knows_the_same_sessions() {
+        for layout in fixtures::WITH_DATA.into_iter().chain([Layout::Empty]) {
+            let home = fixtures::home(layout);
+            let mut known = Known::default();
+            known.read(&History::open_file(&home.file).unwrap()).unwrap();
+            let mut agents: Vec<_> = known.agents.iter().map(|(session, (id, title))| {
+                format!("{session} {id} {title}")
+            }).collect();
+            agents.sort();
+            let mut projects: Vec<_> = known.projects.iter().map(|(at, of)| format!("{at} {of}")).collect();
+            projects.sort();
+            if layout == Layout::Empty {
+                assert!(agents.is_empty() && projects.is_empty());
+                continue;
+            }
+            assert_eq!(
+                agents,
+                ["previous-session-b1 b Task b", "shared-session-0001 a Task a"],
+                "{layout:?}"
+            );
+            assert_eq!(projects, ["/w/app /w/app-main", "/w/app-tree /w/app-main"], "{layout:?}");
+        }
     }
 }
