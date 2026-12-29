@@ -478,6 +478,12 @@ struct Scene<'a> {
     lens: Lens,
 }
 
+/// The angle after `time` seconds at `speed` radians a second. An `f32` of the time itself would
+/// advance in visible steps after some hours.
+fn angle(time: f64, speed: f64) -> f32 {
+    (time * speed).rem_euclid(std::f64::consts::TAU) as f32
+}
+
 /// A body on the screen.
 struct Shown {
     body: usize,
@@ -496,7 +502,7 @@ impl Scene<'_> {
         let dt = (now - self.graph.view.drawn).clamp(0.0, 0.1) as f32;
         let moves = motion::is_on();
         // What only turns or shines stands still without motion.
-        let turn = if moves { now as f32 } else { 0.0 };
+        let turn = if moves { now } else { 0.0 };
         self.graph.view.drawn = now;
         self.graph.view.rect = self.view;
         self.play(f64::from(dt));
@@ -755,7 +761,7 @@ impl Scene<'_> {
     }
 
     /// Galaxy dust, project nebulae, and the user at the center.
-    fn draw_sky(&self, canvas: &mut Canvas, t: f32) {
+    fn draw_sky(&self, canvas: &mut Canvas, t: f64) {
         let (view, camera, galaxy) = (self.view, self.graph.view.now, &self.graph.galaxy);
         let (_, pitch) = camera.angles();
         let pitch_sin = pitch.sin();
@@ -765,7 +771,7 @@ impl Scene<'_> {
         }
         let reach = galaxy.radius();
         for dust in DUST.iter() {
-            let turn = dust.turn - t * 0.006;
+            let turn = dust.turn - angle(t, 0.006);
             let at = Vec3::new(turn.cos() * dust.way * reach, dust.lift, turn.sin() * dust.way * reach);
             if let Some(seen) = self.lens.see(at).filter(|seen| view.contains(seen.at)) {
                 canvas.glow(seen.at, (seen.scale * dust.size).clamp(1.6, 16.0), dust.color);
@@ -781,7 +787,7 @@ impl Scene<'_> {
         order.sort_by(|a, b| b.2.depth.total_cmp(&a.2.depth));
         for (at, system, seen) in order {
             let size = system.radius * seen.scale;
-            let turn = at as f32 * 1.7 + t * 0.008;
+            let turn = at as f32 * 1.7 + angle(t, 0.008);
             let tall = egui::lerp(0.55 + 0.45 * pitch_sin..=1.0, camera.flat);
             for (cell, big, strength) in [(NEBULAE[at % 2], 2.0, 0.26), (NEBULAE[(at + 1) % 2], 1.35, 0.16)] {
                 let half = Vec2::new(size * big, size * big * tall);
@@ -791,10 +797,10 @@ impl Scene<'_> {
         }
         if let Some(seen) = self.lens.see(Vec3::default()) {
             let size = 15.0 * seen.scale;
-            let beat = 1.0 + 0.04 * (t * 1.3).sin();
+            let beat = 1.0 + 0.04 * (t * 1.3).sin() as f32;
             canvas.glow(seen.at, size * 9.0 * beat, light(WARM, 0.30));
             canvas.glow(seen.at, size * 3.6, light(WARM, 0.55));
-            canvas.sprite(RAYS, seen.at, Vec2::splat(size * 5.4 * beat), t * 0.03, light(WARM, 0.75));
+            canvas.sprite(RAYS, seen.at, Vec2::splat(size * 5.4 * beat), angle(t, 0.03), light(WARM, 0.75));
             canvas.glow(seen.at, size * 1.7, light(Color32::WHITE, 1.0));
         }
     }
@@ -828,7 +834,7 @@ impl Scene<'_> {
         &self,
         canvas: &mut Canvas,
         shown: &[Shown],
-        t: f32,
+        t: f64,
     ) {
         let galaxy = &self.graph.galaxy;
         let time = self.time();
@@ -897,7 +903,7 @@ impl Scene<'_> {
                 // Neither another agent nor one more message moves the lights that are there.
                 let own = chance(from.map_or(0, |from| from.seed.rotate_left(16)) ^ to.seed);
                 for i in 0..lights {
-                    let way = (t * 0.16 + own + f32::from(i) * 0.618_034).fract();
+                    let way = ((t * 0.16).fract() as f32 + own + f32::from(i) * 0.618_034).fract();
                     if let Some(seen) = seen(way) {
                         let fade = (PI * way).sin().sqrt();
                         let tint = start.lerp_to_gamma(end, way).lerp_to_gamma(Color32::WHITE, 0.4);
@@ -935,7 +941,7 @@ impl Scene<'_> {
         wrap: &mut Wrap,
         shown: &Shown,
         is_selected: bool,
-        t: f32,
+        t: f64,
     ) {
         let galaxy = &self.graph.galaxy;
         let body = &galaxy.bodies[shown.body];
@@ -944,18 +950,18 @@ impl Scene<'_> {
         let own = galaxy.systems[body.system].color;
         let color = if !past && body.archived { own.lerp_to_gamma(Color32::from_rgb(92, 96, 112), 0.68) } else { own };
         let clear = if !past && body.archived && !is_selected { clear * 0.72 } else { clear };
-        let own_time = t + body.seed as f32 % 97.0;
+        let own_time = t + f64::from(body.seed as f32 % 97.0);
 
         // The air around a planet, and the glow of a star.
         canvas.glow(at, radius * 2.1 + 3.0, light(color, clear * 0.34));
         if body.heat > 0.02 {
-            let beat = 1.0 + 0.06 * (own_time * 2.1).sin();
+            let beat = 1.0 + 0.06 * (own_time * 2.1).sin() as f32;
             let warm = color.lerp_to_gamma(Color32::WHITE, 0.25);
             canvas.glow(at, (radius * 5.2 + 10.0) * beat, light(color, clear * body.heat * 0.55));
             canvas.glow(at, radius * 2.7 + 5.0, light(warm, clear * body.heat * 0.75));
-            for (turn, big) in [(0.09, 3.6), (-0.06, 2.9)] {
+            for (turn, big) in [(0.09, 3.6), (-0.06, 2.9_f32)] {
                 let half = Vec2::splat((radius * big + 7.0) * beat);
-                canvas.sprite(RAYS, at, half, own_time * turn, light(warm, clear * body.heat * 0.6));
+                canvas.sprite(RAYS, at, half, angle(own_time, turn), light(warm, clear * body.heat * 0.6));
             }
         }
 
@@ -989,7 +995,7 @@ impl Scene<'_> {
             canvas.planet(at, radius, &Planet {
                 surface: if body.heat > 0.5 { 0 } else { surface_of(&body.provider) },
                 color,
-                spin: own_time * (0.010 + 0.012 * chance(body.seed ^ 9)),
+                spin: (own_time * f64::from(0.010 + 0.012 * chance(body.seed ^ 9))).fract() as f32,
                 tilt: (chance(body.seed ^ 5) - 0.5) * 0.9,
                 heat: smooth(body.heat.clamp(0.0, 1.0)),
                 presence: clear,
@@ -1008,7 +1014,7 @@ impl Scene<'_> {
         // Background tasks circle it as moons.
         let moons = if past { 0 } else { body.tasks.min(5) as u16 };
         for moon in 0..moons {
-            let turn = own_time * 0.7 + f32::from(moon) / f32::from(moons) * TAU;
+            let turn = angle(own_time, 0.7) + f32::from(moon) / f32::from(moons) * TAU;
             let out = body.radius * 2.05 + 5.0;
             let spot = body.at + Vec3::new(turn.cos() * out, 0.0, turn.sin() * out);
             if let Some(seen) = self.lens.see(spot) {
@@ -1026,7 +1032,7 @@ impl Scene<'_> {
         };
         if let Some(alarm) = alarm.filter(|_| !past && !body.archived) {
             for shift in [0.0, 0.5] {
-                let wave = (own_time * 0.55 + shift).fract();
+                let wave = (own_time * 0.55 + shift).fract() as f32;
                 let half = Vec2::splat((radius + 5.0) * (1.1 + 1.3 * wave));
                 canvas.sprite(CIRCLE, at, half, 0.0, light(alarm, clear * (1.0 - wave)));
             }
@@ -1968,6 +1974,16 @@ mod tests {
 
     fn camera(flat: f32) -> Camera {
         Camera { yaw: 0.7, pitch: 0.5, dist: 500.0, target: Vec3::new(20.0, 5.0, -40.0), flat }
+    }
+
+    #[test]
+    fn turning_is_even_in_a_window_that_is_open_for_a_month() {
+        let (month, frame, speed) = (30.0 * 86_400.0, 1.0 / 144.0, 0.7);
+        for i in 0..144 {
+            let now = month + f64::from(i) * frame;
+            let step = (angle(now + frame, speed) - angle(now, speed)).rem_euclid(TAU);
+            assert!((f64::from(step) - speed * frame).abs() < 1e-5, "frame {i} turned by {step}");
+        }
     }
 
     #[test]
