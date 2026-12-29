@@ -1614,7 +1614,7 @@ fn show_agent_settings(
     };
     let active_api = account.filter(|a| a.is_api() && agent.account == Some(a.id.as_str()));
     let active_sub = account.copied().filter(|a| !a.is_api());
-    let used = active_sub.and_then(|account| account.max_used_percent());
+    let used = active_sub.filter(|account| account.status != "signed_out").and_then(|account| account.max_used_percent());
     let account_at = (!agent.accounts.is_empty()).then(|| {
         let base = account.map_or("Account", |a| a.label.as_str());
         let text = match used {
@@ -1633,7 +1633,7 @@ fn show_agent_settings(
                 None => format!("Account: {base}"),
             },
             tint: used.and_then(usage_tone).map(|tone| tone.color(p)),
-            gauge: used.map(|pct| quota_gauge(p, pct)),
+            gauge: active_sub.and_then(|account| account_gauge(p, account)),
         });
         pills.len() - 1
     });
@@ -1829,10 +1829,7 @@ fn show_agent_settings(
             }
             menu_separator(ui, p);
             for (account, detail) in agent.accounts.iter().zip(&details) {
-                let gauge = (!account.is_api())
-                    .then(|| account.max_used_percent())
-                    .flatten()
-                    .map(|pct| quota_gauge(p, pct));
+                let gauge = (!account.is_api()).then(|| account_gauge(p, account)).flatten();
                 let row = MenuRow {
                     icon: gauge.is_none().then_some(if account.is_api() {
                         Icon::KeyRound
@@ -2229,7 +2226,8 @@ fn show_usage_panel(
     }
 
     let groups = group_usage_windows(account);
-    if groups.is_empty() {
+    // Old figures of a signed-out account would look current.
+    if groups.is_empty() || account.status == "signed_out" {
         ui.add_space(4.0);
         let msg = account
             .usage
@@ -2518,6 +2516,14 @@ pub(crate) fn quota_gauge(p: &Palette, used_percent: f64) -> (f32, Color32) {
     let frac = (used_percent / 100.0).clamp(0.0, 1.0) as f32;
     let color = usage_tone(used_percent).map_or_else(|| p.meter(), |tone| tone.fill(p));
     (frac, color)
+}
+
+/// The ring of an account. A signed-out one has a bare track.
+fn account_gauge(p: &Palette, account: &SubscriptionAccount) -> Option<(f32, Color32)> {
+    if account.status == "signed_out" {
+        return Some((0.0, p.meter()));
+    }
+    account.max_used_percent().map(|used| quota_gauge(p, used))
 }
 
 /// Amber from 75% of a limit, red from 90%.
@@ -3378,5 +3384,11 @@ mod tests {
         assert_eq!(quota_gauge(&p, 75.0), (0.75, Tone::Warning.fill(&p)));
         assert_eq!(quota_gauge(&p, 92.0), (0.92, Tone::Danger.fill(&p)));
         assert_eq!(quota_gauge(&p, 100.0), (1.0, Tone::Danger.fill(&p)));
+        let signed_out: SubscriptionAccount = serde_json::from_value(serde_json::json!({
+            "id": "a", "family": "claude", "status": "signed_out",
+            "usage": { "windows": [{ "id": "7d", "label": "Weekly", "usedPercent": 45 }] }
+        }))
+        .unwrap();
+        assert_eq!(account_gauge(&p, &signed_out), Some((0.0, p.meter())));
     }
 }
