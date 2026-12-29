@@ -276,11 +276,7 @@ pub enum UiCommand {
         input: Value,
         call: u64,
     },
-    PluginRpcSubscribe {
-        plugin_id: String,
-        method: String,
-        input: Value,
-    },
+    WatchBoard(Option<(u64, String)>),
     /// Changes the settings of the daemon that are in the patch.
     SetDaemonConfig(Value),
     ListLocalSpeechModels,
@@ -457,6 +453,7 @@ struct Requests {
     plugin_rpcs: HashMap<String, PluginRpcRequest>,
     /// Plugin, method and number of a compiled plugin's request, by request.
     plugin_calls: HashMap<String, (String, String, u64)>,
+    board: Option<BoardWatch>,
     /// Agent by request.
     timelines: HashMap<String, String>,
     /// Agent by request, for the agent graph.
@@ -518,6 +515,12 @@ struct UnansweredMessage {
     is_switch: bool,
 }
 
+struct BoardWatch {
+    watch: u64,
+    request_id: String,
+    subscription_id: Option<String>,
+}
+
 /// The subscription to a workspace's list of terminals.
 struct TerminalsWatch {
     request_id: String,
@@ -558,6 +561,21 @@ impl TerminalObservation {
 }
 
 impl Requests {
+    fn watch_board(&mut self, next: Option<(u64, String)>) -> Vec<String> {
+        let mut messages = Vec::new();
+        if let Some(id) = self.board.take().and_then(|b| b.subscription_id) {
+            messages.push(build_release_subscription(&next_req_id("unsub"), &id));
+        }
+        if let Some((watch, workspace)) = next {
+            let request_id = next_req_id("board");
+            messages.push(build_plugin_rpc_subscribe(
+                &request_id, crate::board::PLUGIN, "watch", json!({ "workspaceId": workspace }),
+            ));
+            self.board = Some(BoardWatch { watch, request_id, subscription_id: None });
+        }
+        messages
+    }
+
     /// The generation of the dock that takes the output in `slot`.
     fn terminal_in(&self, slot: u8) -> Option<u64> {
         let takes = |seen: &&TerminalObservation| seen.subscription.as_ref().is_some_and(|(own, _)| *own == slot);
@@ -1044,6 +1062,10 @@ pub enum DaemonEvent {
         method: String,
         call: u64,
         output: Result<Value, String>,
+    },
+    BoardFeed {
+        watch: u64,
+        result: Result<crate::board::Feed, String>,
     },
     PluginSettingsChanged {
         plugin_id: String,
@@ -1790,6 +1812,9 @@ async fn run_client_loop(
                                     pending_ops.push(TpC2sOp::RawJson(build_schedule_save(&req_id, fields)));
                                     requests.schedules.insert(req_id, ScheduleRequest::Save);
                                 }
+                                UiCommand::WatchBoard(next) => {
+                                    pending_ops.extend(requests.watch_board(next).into_iter().map(TpC2sOp::RawJson));
+                                }
                                 UiCommand::PluginRpc { plugin_id, method, input } => {
                                     let req_id = next_req_id("prpc");
                                     let refresh_usage =
@@ -2384,6 +2409,8 @@ const CONNECTION_DROPPED: &str = "Connection dropped before the daemon answered"
 fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
     let error = || NOT_CONNECTED.to_owned();
     Some(match cmd {
+        UiCommand::WatchBoard(Some((watch, _))) => DaemonEvent::BoardFeed { watch, result: Err(error()) },
+        UiCommand::WatchBoard(None) => return None,
         UiCommand::Ask(ask) => DaemonEvent::Answered { ask, output: Err(error()) },
         UiCommand::SendMessage { client_message_id, .. } => {
             DaemonEvent::MessageAnswered { client_message_id, queued: false, error: Some(error()) }
@@ -2483,7 +2510,6 @@ fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
         | UiCommand::SendTerminalInput { .. }
         | UiCommand::PluginList
         | UiCommand::PluginCatalogGet
-        | UiCommand::PluginRpcSubscribe { .. }
         | UiCommand::ListSchedules
         | UiCommand::SearchGithubRepos { .. }
         | UiCommand::DirectorySuggestions { .. }
@@ -2631,16 +2657,6 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             Some(build_plugin_logs_get(&next_req_id("plogs"), &plugin_id))
         }
         UiCommand::PluginCatalogGet => Some(build_plugin_catalog_get(&next_req_id("pcat"))),
-        UiCommand::PluginRpcSubscribe {
-            plugin_id,
-            method,
-            input,
-        } => Some(build_plugin_rpc_subscribe(
-            &next_req_id("psub"),
-            &plugin_id,
-            &method,
-            input,
-        )),
         UiCommand::ReconcileAgentSkills => Some(crate::protocol::wrap_session(json!({
             "type": "agent.skills.reconcile.request",
             "requestId": next_req_id("skills-install"),
@@ -2700,6 +2716,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::ObserveTerminal { .. }
         | UiCommand::CreateTerminal { .. }
         | UiCommand::WatchTerminals(_)
+        | UiCommand::WatchBoard(_)
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::DetachAgent(_)
@@ -3688,6 +3705,27 @@ fn handle_inbound_session_value(
             }
             return Some(vec![build_plugin_list(&next_req_id("plist"))]);
         }
+        "plugin.rpc.subscribe.response" => {
+            let id = payload.get("subscriptionId")?.as_str()?;
+            let request = payload.get("requestId")?.as_str()?;
+            if let Some(board) = &mut requests.board && board.request_id == request {
+                board.subscription_id = Some(id.to_owned());
+            } else if request.starts_with("board-") {
+                return Some(vec![build_release_subscription(&next_req_id("unsub"), id)]);
+            }
+        }
+        "plugin.rpc.event" | "plugin.rpc.closed" => {
+            let id = payload.get("subscriptionId")?.as_str()?;
+            let board = requests.board.as_ref().filter(|b| b.subscription_id.as_deref() == Some(id))?;
+            let watch = board.watch;
+            let result = if let Some(event) = payload.get("event") {
+                crate::board::Feed::deserialize(event).map_err(|e| format!("Invalid board update: {e}"))
+            } else {
+                requests.board = None;
+                Err(payload.get("error").and_then(Value::as_str).unwrap_or("Board closed").to_owned())
+            };
+            emit(tx, ctx, DaemonEvent::BoardFeed { watch, result });
+        }
         "plugin.rpc.invoke.response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str).unwrap_or("");
             if let Some((plugin_id, method, call)) = requests.plugin_calls.remove(req_id) {
@@ -4625,6 +4663,8 @@ fn handle_inbound_session_value(
                         },
                     );
                 }
+            } else if let Some(board) = requests.board.take_if(|b| Some(b.request_id.as_str()) == req_id) {
+                emit(tx, ctx, DaemonEvent::BoardFeed { watch: board.watch, result: Err(reason) });
             } else if let Some((plugin_id, method, call)) =
                 req_id.and_then(|id| requests.plugin_calls.remove(id))
             {
@@ -5720,6 +5760,38 @@ mod tests {
             [DaemonEvent::DictationError { dictation_id, error, retryable: false }]
                 if dictation_id == "d-1" && error == "STT unavailable"
         ));
+    }
+
+    #[test]
+    fn board_watch_releases_late_and_replaced_subscriptions() {
+        let mut requests = Requests::default();
+        let start = |r: &mut Requests, watch, workspace: &str| {
+            let message: Value = serde_json::from_str(&r.watch_board(Some((watch, workspace.into())))[0]).unwrap();
+            assert_eq!(message["message"]["input"]["workspaceId"], workspace);
+            message["message"]["requestId"].as_str().unwrap().to_owned()
+        };
+        let opened = |request: &str, id: &str| json!({
+            "type": "plugin.rpc.subscribe.response",
+            "payload": { "requestId": request, "subscriptionId": id }
+        });
+        let post = |id: &str| json!({
+            "type": "plugin.rpc.event",
+            "payload": { "subscriptionId": id, "event": { "posts": [{ "id": 1, "text": "Ready" }] } }
+        });
+        let a = start(&mut requests, 1, "a");
+        let b = start(&mut requests, 2, "b");
+        let (_, release) = receive(&mut requests, &opened(&a, "old"));
+        assert!(release[0].contains("old"));
+        assert!(receive(&mut requests, &opened(&b, "current")).1.is_empty());
+        assert!(receive(&mut requests, &post("old")).0.is_empty());
+        assert!(matches!(receive(&mut requests, &post("current")).0.as_slice(),
+            [DaemonEvent::BoardFeed { watch: 2, result: Ok(feed) }] if feed.posts[0].text == "Ready"));
+        assert!(requests.watch_board(None)[0].contains("current"));
+        assert!(receive(&mut requests, &post("current")).0.is_empty());
+        let c = start(&mut requests, 3, "c");
+        let denied = json!({"type": "rpc_error", "payload": {"requestId": c, "error": "Denied"}});
+        assert!(matches!(receive(&mut requests, &denied).0.as_slice(),
+            [DaemonEvent::BoardFeed { watch: 3, result: Err(reason) }] if reason.contains("Denied")));
     }
 
     #[test]

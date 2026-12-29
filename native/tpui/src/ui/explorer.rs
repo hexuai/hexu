@@ -1,3 +1,5 @@
+mod board;
+
 use crate::flow;
 use crate::client::UiCommand;
 use crate::motion::Pill;
@@ -104,6 +106,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         TabAction::Refresh => state.refresh_explorer_for_selected(),
         TabAction::None => {}
     }
+    state.sync_board(true);
     let typing = ui.memory(|m| m.focused().is_some());
     if !typing && ui.rect_contains_pointer(rect) {
         let can_scroll = ui.data(|d| d.get_temp(Id::unique(CAN_SCROLL))).unwrap_or(true);
@@ -114,6 +117,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ExplorerTab::Changes => show_changes_tab(ui, state),
         ExplorerTab::Disk => show_disk_tab(ui, state),
         ExplorerTab::Processes => show_processes_tab(ui, state),
+        ExplorerTab::Board => board::show(ui, state, p),
     }
 }
 
@@ -144,19 +148,33 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
     sub_bar(ui, p, BAR_HEIGHT, |ui| {
         let changes = state.explorer.diff_files.len();
         let processes = state.workspace_spawned_processes().len();
-        let compact = ui.available_width() < 380.0;
+        let board = state.features().workspace_board || state.explorer.active_tab == ExplorerTab::Board;
+        let compact = ui.available_width() < if board { ui_row(445.0) } else { 380.0 };
+        let icons = board && ui.available_width() < ui_row(306.0);
         if compact {
             ui.spacing_mut().item_spacing.x = 2.0;
         }
         let pill = Pill::new(ui, Id::unique("explorer_pill"));
-        for (tab, label, count) in [
-            (ExplorerTab::Files, "Files", 0),
-            (ExplorerTab::Changes, "Changes", changes),
-            (ExplorerTab::Disk, "Disk", 0),
-            (ExplorerTab::Processes, "Processes", processes),
+        for (tab, label, count, icon) in [
+            (ExplorerTab::Files, "Files", 0, Icon::FolderOpen),
+            (ExplorerTab::Changes, "Changes", changes, Icon::FileDiff),
+            (ExplorerTab::Disk, "Disk", 0, Icon::HardDrive),
+            (ExplorerTab::Processes, "Processes", processes, Icon::Cpu),
+            (ExplorerTab::Board, "Board", 0, Icon::MessageSquare),
         ] {
+            if tab == ExplorerTab::Board && !board {
+                continue;
+            }
             let active = state.explorer.active_tab == tab;
-            if tab_button(ui, p, &pill, label, count, active, compact).clicked() && !active {
+            let tip = if tab == ExplorerTab::Board { "Messaging board" } else { label };
+            let response = if icons {
+                IconButton::new(icon, tip).active(active).show(ui, p)
+            } else {
+                let count = if board && compact { 0 } else { count };
+                let button = tab_button(ui, p, &pill, label, count, active, compact);
+                if tab == ExplorerTab::Board { tooltip(button, p, tip, None) } else { button }
+            };
+            if response.clicked() && !active {
                 state.explorer.active_tab = tab;
                 action = TabAction::Switch;
             }

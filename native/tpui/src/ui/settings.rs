@@ -1131,7 +1131,7 @@ fn show_skills_section(
             skill_card_heading(ui, p, "Paseo skills", Icon::Server, p.foreground_muted);
             ui.label(muted(
                 p,
-                "Help, plugins, and orchestration for agents on the daemon.",
+                "Help, plugins, orchestration, and workspace boards for agents on the daemon.",
             ));
             skill_card_footer(ui, p, destination, status_color);
             ui.add_enabled_ui(paseo_skills_host.is_some(), |ui| {

@@ -238,6 +238,7 @@ pub enum ExplorerTab {
     Changes,
     Disk,
     Processes,
+    Board,
 }
 
 #[derive(Clone, Debug)]
@@ -2578,6 +2579,7 @@ pub struct AppState {
     pub focus_mode: bool,
 
     pub explorer: ExplorerState,
+    pub board: crate::board::Board,
     pub terminal_dock: TerminalDock,
     pub terminal_tabs: TerminalTabs,
     pub quick_terminal: crate::ui::quick_terminal::QuickTerminal,
@@ -2881,6 +2883,7 @@ impl AppState {
             right_explorer_width: 340.0,
             focus_mode: false,
             explorer: ExplorerState::default(),
+            board: Default::default(),
             terminal_dock: TerminalDock::default(),
             terminal_tabs: TerminalTabs::default(),
             quick_terminal: Default::default(),
@@ -4907,6 +4910,7 @@ impl AppState {
                     self.remote_resources.in_flight = false;
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
+                    self.board.disconnect();
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -4926,13 +4930,16 @@ impl AppState {
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
                     }
                 }
+                DaemonEvent::BoardFeed { watch, result } => self.board.receive(watch, result),
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
                     method,
                     call,
                     output,
                 } => {
-                    if self.aot_calls.remove(&call).is_some() {
+                    if plugin_id == crate::board::PLUGIN && method == "post" {
+                        self.board.answered(call, output);
+                    } else if self.aot_calls.remove(&call).is_some() {
                         if let Ok(output) = &output {
                             self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
                         }
@@ -7979,6 +7986,7 @@ impl AppState {
         self.plugins.clear();
         self.gallery = Default::default();
         self.plugin_catalog.clear();
+        self.board = Default::default();
         self.plugin_logs.clear();
         self.daemon_config = None;
         self.daemon_drafts = Default::default();
@@ -9517,6 +9525,7 @@ impl AppState {
             }
             // [`Self::poll_worktrees`] reads them.
             ExplorerTab::Disk => {}
+            ExplorerTab::Board => self.board.refresh |= force,
             ExplorerTab::Processes => {
                 if force {
                     if self.sees_processes() {

@@ -5,6 +5,7 @@ mod answers;
 mod arena;
 mod ask;
 mod band;
+mod board;
 #[cfg(feature = "bench")]
 mod bench;
 mod browser;
