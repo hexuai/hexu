@@ -10104,7 +10104,6 @@ impl AppState {
         if !self.config.builtin_plugin_uis.use_yolo() {
             return;
         }
-        self.vibe.brought_yolo = false;
         self.yolo_mode = true;
         let approved = self.auto_approve_all_pending_permissions();
         match approved {
@@ -10116,7 +10115,6 @@ impl AppState {
 
     pub fn disable_yolo_mode(&mut self) {
         self.yolo_confirm_open = false;
-        self.vibe.brought_yolo = false;
         if self.yolo_mode {
             self.yolo_mode = false;
             self.yolo_approved.clear();
@@ -10228,7 +10226,7 @@ impl AppState {
         self.apply_dictation_actions(ctx, acts);
     }
 
-    /// Opens Vibe Mode and turns on YOLO mode when the built-in UI is selected.
+    /// Opens Vibe Mode.
     pub fn enter_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
             return;
@@ -10259,13 +10257,9 @@ impl AppState {
             self.dictation.listen_mode = ListenMode::HandsFree;
             self.dictation.start_mic(Some(ctx.clone()));
         }
-        if !self.yolo_mode && self.config.builtin_plugin_uis.use_yolo() {
-            self.enable_yolo_mode();
-            self.vibe.brought_yolo = true;
-        }
     }
 
-    /// Leaves Vibe Mode, closes the microphone and puts YOLO mode and the window back.
+    /// Leaves Vibe Mode, closes the microphone, and restores the window.
     pub fn exit_vibe_mode(&mut self, ctx: &egui::Context) {
         if !self.vibe.active {
             return;
@@ -10273,15 +10267,9 @@ impl AppState {
         let acts = self.dictation.stop_all();
         self.apply_dictation_actions(ctx, acts);
         self.send_cmd(UiCommand::PlayFor(None));
-        let mut parts = Vec::new();
-        if self.vibe.brought_yolo {
-            self.disable_yolo_mode();
-            parts.push("YOLO mode off".to_owned());
-        }
-        parts.push(crate::ui::vibe::summary(self.vibe.band.tally()));
-        parts.retain(|part| !part.is_empty());
-        if !parts.is_empty() {
-            self.show_toast(parts.join(". "));
+        let summary = crate::ui::vibe::summary(self.vibe.band.tally());
+        if !summary.is_empty() {
+            self.show_toast(summary);
         }
         let was_following = !self.vibe.following.is_empty();
         self.vibe.exit(ctx, &self.palette, self.config.animates_interface());

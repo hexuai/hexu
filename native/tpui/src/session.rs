@@ -533,8 +533,7 @@ impl Session {
             view: state.active_view,
             compiled_screen: state.selected_aot_screen.clone(),
             focus_mode: state.focus_mode,
-            // Vibe Mode is not open after a restart, and takes along what it brought.
-            yolo_mode: state.yolo_mode && !state.vibe.brought_yolo,
+            yolo_mode: state.yolo_mode,
             focus: current_focus(ctx),
             sidebar: SidebarView {
                 shown: state.show_left_sidebar,
@@ -1156,17 +1155,23 @@ mod tests {
     }
 
     #[test]
-    fn yolo_mode_from_vibe_mode_does_not_come_back() {
+    fn vibe_mode_preserves_yolo_mode_across_restart() {
         let dir = TempDir::new("vibe-yolo");
         let ctx = egui::Context::default();
         let mut before = state();
         before.enter_vibe_mode(&ctx);
-        assert!(before.yolo_mode);
+        assert!(!before.yolo_mode);
         SessionKeeper::new(dir.0.clone(), WindowView::default()).save(&ctx, &before);
 
         let mut after = state();
         Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
         assert!(!after.yolo_mode && !after.vibe.active);
+
+        before.enable_yolo_mode();
+        SessionKeeper::new(dir.0.clone(), WindowView::default()).save(&ctx, &before);
+        let mut after = state();
+        Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+        assert!(after.yolo_mode && !after.vibe.active);
     }
 
     #[test]

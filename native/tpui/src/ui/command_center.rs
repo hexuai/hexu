@@ -512,7 +512,7 @@ impl Command {
             Self::Settings => "preferences config options",
             Self::ToggleHud => "fps performance benchmark stats overlay",
             Self::Stroll => "walk promenade easter egg animation",
-            Self::ToggleVibeMode => "vibe fullscreen voice music record sound ambient yolo hands free",
+            Self::ToggleVibeMode => "vibe fullscreen voice music record sound ambient hands free",
             Self::ToggleYoloMode => "yolo auto approve permissions allow all",
             Self::Restart => "reload update relaunch",
         }

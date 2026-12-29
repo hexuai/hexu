@@ -997,12 +997,7 @@ fn show_tab_rail(
         state.focus_mode = !state.focus_mode;
     }
     right -= 30.0;
-    let vibe_tip = if state.config.builtin_plugin_uis.use_yolo() {
-        "Vibe mode. Play music and turn on built-in YOLO mode."
-    } else {
-        "Vibe mode. Play music."
-    };
-    if IconButton::new(Icon::Disc3, vibe_tip)
+    if IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
         .shortcut("Ctrl+Shift+J")
         .active(state.vibe.active)
         .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"))

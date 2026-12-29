@@ -93,8 +93,6 @@ pub struct VibeState {
     pub active: bool,
     /// Whether the window was fullscreen before.
     pub was_fullscreen: bool,
-    /// YOLO mode was off before, and goes off again on leaving.
-    pub brought_yolo: bool,
     pub band: Arc<Band>,
     player: Option<Player>,
     /// Working agents without a tab, whose entries the daemon also sends meanwhile.
@@ -140,7 +138,6 @@ impl VibeState {
         Self {
             active: false,
             was_fullscreen: false,
-            brought_yolo: false,
             band: Arc::default(),
             player: None,
             following: Vec::new(),
@@ -2043,24 +2040,28 @@ mod tests {
     }
 
     #[test]
-    fn vibe_mode_brings_yolo_mode_and_takes_it_away_again() {
+    fn vibe_mode_leaves_yolo_mode_unchanged() {
         let ctx = egui::Context::default();
         let (mut state, _sent) = window();
         state.enter_vibe_mode(&ctx);
-        assert!(state.yolo_mode);
+        assert!(!state.yolo_mode);
         state.exit_vibe_mode(&ctx);
         assert!(!state.yolo_mode);
 
-        // It was on before.
-        state.yolo_mode = true;
+        // If YOLO was already on, Vibe Mode keeps it on.
+        state.enable_yolo_mode();
         state.enter_vibe_mode(&ctx);
+        assert!(state.yolo_mode);
         state.exit_vibe_mode(&ctx);
         assert!(state.yolo_mode);
 
-        // Turned off and on by hand meanwhile, it is the user's.
-        state.yolo_mode = false;
+        // Toggling YOLO inside Vibe Mode persists after exiting.
         state.enter_vibe_mode(&ctx);
         state.disable_yolo_mode();
+        state.exit_vibe_mode(&ctx);
+        assert!(!state.yolo_mode);
+
+        state.enter_vibe_mode(&ctx);
         state.enable_yolo_mode();
         state.exit_vibe_mode(&ctx);
         assert!(state.yolo_mode);
@@ -2226,7 +2227,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut state, _sent) = window();
         state.enter_vibe_mode(&ctx);
-        state.disable_yolo_mode();
+        assert!(!state.yolo_mode);
         let request = json!({"id": "r", "provider": "claude", "name": "Bash", "kind": "tool"});
         set_agent(&mut state, json!({"id": "a", "status": "running", "pendingPermissions": [request]}));
         assert!(waiting_request(&state).is_some());
@@ -2246,6 +2247,9 @@ mod tests {
             set_agent(state, json!({"id": "b", "status": "running", "pendingPermissions": [request]}));
             state.vibe.band.set_status("b", AgentStatus::NeedsInput);
         };
+        ask(&mut state, json!({"id": "r", "provider": "claude", "name": "Bash", "kind": "tool"}));
+        assert!(asking(&state).is_some(), "without YOLO, tool requests wait for the user");
+        state.enable_yolo_mode();
         ask(&mut state, json!({"id": "r", "provider": "claude", "name": "Bash", "kind": "tool"}));
         assert_eq!(asking(&state), None);
         let input = json!({"questions": [{"question": "Which?", "header": "H", "options": [], "multiSelect": false}]});
@@ -2443,14 +2447,18 @@ mod tests {
         state.vibe.pointer_moved = -10.0;
         state.vibe.hud_alpha = HUD_FADED;
 
-        let shapes = frame(&ctx, &mut state, 5.0, &[]);
-        let yolo_pos = shapes
-            .iter()
-            .find_map(|c| match &c.shape {
+        let find_yolo_pill = |shapes: &[ClippedShape]| {
+            shapes.iter().find_map(|c| match &c.shape {
                 Shape::Text(t) if t.galley.text() == "YOLO" => Some(t.pos + t.galley.size() * 0.5),
                 _ => None,
             })
-            .expect("active YOLO warning pill must stay visible when Vibe HUD fades");
+        };
+        assert!(find_yolo_pill(&frame(&ctx, &mut state, 4.0, &[])).is_none());
+
+        state.enable_yolo_mode();
+        let shapes = frame(&ctx, &mut state, 5.0, &[]);
+        let yolo_pos =
+            find_yolo_pill(&shapes).expect("active YOLO warning pill must stay visible when Vibe HUD fades");
 
         // Clicking the pill disables YOLO mode immediately without opening the warning modal.
         click(&ctx, &mut state, yolo_pos);
