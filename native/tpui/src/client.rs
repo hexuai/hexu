@@ -3116,9 +3116,14 @@ fn handle_inbound_tp_message(
                     }
                 }
             }
-            if !list.is_empty() || (deltas.is_empty() && fast_deltas.is_empty()) {
+            // Mixed responses depend on records already in the UI.
+            if deltas.is_empty() && fast_deltas.is_empty() {
                 requests.cached_agents = list.iter().map(|(a, _)| CachedAgentRow::from_snapshot(a)).collect();
                 emit(tx, ctx, DaemonEvent::AgentsSnapshot(list));
+            } else {
+                for (agent, project) in list {
+                    emit(tx, ctx, DaemonEvent::AgentUpsert(agent, project));
+                }
             }
             for d in fast_deltas {
                 emit(tx, ctx, DaemonEvent::AgentFastDelta(d));
@@ -3144,10 +3149,8 @@ fn handle_inbound_tp_message(
                     WorkspaceOrDelta::Delta(d) => deltas.push(d),
                 }
             }
-            if !full.is_empty() {
+            if deltas.is_empty() && fast_deltas.is_empty() {
                 requests.cached_workspaces = full.iter().map(CachedWorkspaceRow::from_descriptor).collect();
-            }
-            if !full.is_empty() || (deltas.is_empty() && fast_deltas.is_empty()) {
                 emit(
                     tx,
                     ctx,
@@ -3156,6 +3159,10 @@ fn handle_inbound_tp_message(
                         empty_projects,
                     },
                 );
+            } else {
+                for workspace in full {
+                    emit(tx, ctx, DaemonEvent::WorkspaceUpsert(workspace));
+                }
             }
             for d in fast_deltas {
                 emit(tx, ctx, DaemonEvent::WorkspaceFastDelta(d));
@@ -4816,6 +4823,68 @@ mod tests {
         let text = json!({ "type": "session", "message": message }).to_string();
         let replies = handle_inbound_text(&text, &tx, &egui::Context::default(), requests);
         (rx.try_iter().collect(), replies.unwrap_or_default())
+    }
+
+    #[test]
+    fn mixed_directory_replies_keep_delta_baselines() {
+        let mut requests = Requests::default();
+        let (tx, rx) = unbounded();
+        let ctx = egui::Context::default();
+        handle_inbound_tp_message(
+            TpInboundMessage::FetchAgentsResponse {
+                request_id: None,
+                subscription_id: None,
+                error: None,
+                entries: vec![
+                    AgentSnapshotOrDelta::Full(
+                        Box::new(AgentSnapshot {
+                            id: "new-agent".into(),
+                            ..Default::default()
+                        }),
+                        None,
+                    ),
+                    AgentSnapshotOrDelta::Delta(Box::new(crate::turbopaseo::AgentDelta {
+                        id: "known-agent".into(),
+                        ..Default::default()
+                    })),
+                ],
+            },
+            &tx,
+            &ctx,
+            &mut requests,
+        );
+        assert!(matches!(
+            rx.try_iter().collect::<Vec<_>>().as_slice(),
+            [DaemonEvent::AgentUpsert(agent, None), DaemonEvent::AgentDelta(delta)]
+                if agent.id == "new-agent" && delta.id == "known-agent"
+        ));
+
+        handle_inbound_tp_message(
+            TpInboundMessage::FetchWorkspacesResponse {
+                request_id: None,
+                subscription_id: None,
+                error: None,
+                workspaces: vec![
+                    WorkspaceOrDelta::Full(Box::new(WorkspaceDescriptor {
+                        id: "new-workspace".into(),
+                        ..Default::default()
+                    })),
+                    WorkspaceOrDelta::Delta(Box::new(crate::turbopaseo::WorkspaceDelta {
+                        id: "known-workspace".into(),
+                        ..Default::default()
+                    })),
+                ],
+                empty_projects: Vec::new(),
+            },
+            &tx,
+            &ctx,
+            &mut requests,
+        );
+        assert!(matches!(
+            rx.try_iter().collect::<Vec<_>>().as_slice(),
+            [DaemonEvent::WorkspaceUpsert(workspace), DaemonEvent::WorkspaceDelta(delta)]
+                if workspace.id == "new-workspace" && delta.id == "known-workspace"
+        ));
     }
 
     #[test]
