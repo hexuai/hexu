@@ -260,6 +260,8 @@ pub enum UsageOrder {
 #[derive(Default)]
 pub struct SkillStats {
     pub name: String,
+    /// The first of the installed copies.
+    pub file: PathBuf,
     pub reads: usize,
     pub last_read: Option<jiff::Timestamp>,
     sessions: HashSet<String>,
@@ -309,6 +311,9 @@ impl SkillStats {
 pub struct UsageStats {
     pub rows: Vec<SkillStats>,
     pub used: usize,
+    pub used_in_period: usize,
+    /// Skills that were read, but not in the last days of [`UsagePeriod::Dormant`].
+    pub dormant: usize,
     pub reads: usize,
     pub instruction_tokens: u64,
     pub unused_instruction_tokens: u64,
@@ -516,6 +521,7 @@ impl Library {
                 }
                 let entry = by_name.entry(&skill.name).or_insert_with(|| SkillStats {
                     name: skill.name.clone(),
+                    file: skill.file.clone(),
                     ..Default::default()
                 });
                 let last_read = self.usage_timestamps.get(&skill.file).copied();
@@ -555,6 +561,9 @@ impl Library {
             }
             let mut rows: Vec<_> = by_name.into_values().collect();
             let used = rows.iter().filter(|row| row.ever_used).count();
+            let used_in_period = rows.iter().filter(|row| row.reads > 0).count();
+            let is_dormant = |row: &SkillStats| row.last_read.is_some_and(|at| at.as_second() < cutoff);
+            let dormant = if period == UsagePeriod::Dormant { rows.iter().filter(|row| is_dormant(row)).count() } else { 0 };
             let reads = rows.iter().map(|row| row.reads).sum();
             let instruction_tokens = rows.iter().filter_map(|row| row.instruction_tokens).sum();
             let unused_instruction_tokens = rows.iter()
@@ -563,7 +572,7 @@ impl Library {
                 .sum();
             let sized_skills = rows.iter().filter(|row| row.instruction_tokens.is_some()).count();
             if period == UsagePeriod::Dormant {
-                rows.retain(|row| row.last_read.is_some_and(|at| at.as_second() < cutoff));
+                rows.retain(is_dormant);
             } else if period != UsagePeriod::All && self.usage_order != UsageOrder::Unused {
                 rows.retain(|row| row.reads > 0);
             }
@@ -572,7 +581,10 @@ impl Library {
             }
             match self.usage_order {
                 UsageOrder::MostRead => rows.sort_by_key(|row| std::cmp::Reverse(row.reads)),
-                UsageOrder::Unused => rows.retain(|row| !row.ever_used),
+                UsageOrder::Unused => {
+                    rows.retain(|row| !row.ever_used);
+                    rows.sort_by_key(|row| std::cmp::Reverse(row.instruction_tokens));
+                }
                 UsageOrder::Largest => {
                     rows.sort_by_key(|row| std::cmp::Reverse(row.instruction_tokens));
                 }
@@ -582,6 +594,8 @@ impl Library {
             UsageStats {
                 rows,
                 used,
+                used_in_period,
+                dormant,
                 reads,
                 instruction_tokens,
                 unused_instruction_tokens,

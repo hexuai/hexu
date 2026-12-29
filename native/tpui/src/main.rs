@@ -86,6 +86,7 @@ mod tabbar;
 mod tabs_layout;
 mod theme;
 mod timeline_cache;
+mod tp;
 mod turbopaseo;
 mod ui;
 mod units;

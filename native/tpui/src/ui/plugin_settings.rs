@@ -671,7 +671,7 @@ fn show_heading(
         let room = room - (left - rect.left());
         paint_truncated_text(ui.painter(), left, rect.center().y + ui_row(y), room, text, font, color)
     };
-    line(-10.0, rect.left(), "Installed", heading_font(), p.foreground);
+    line(-10.0, rect.left(), "Daemon plugins", heading_font(), p.foreground);
     let count = |keep: &dyn Fn(&PluginListItem) -> bool| {
         installed.iter().filter_map(|entry| entry.plugin).filter(|plugin| keep(plugin)).count()
     };

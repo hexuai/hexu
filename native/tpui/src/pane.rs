@@ -1004,13 +1004,13 @@ struct Around {
 
 /// Looks up a part. Paints it from before, or starts to record it.
 fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
-    let Part { pane, id, place, live, .. } = what;
+    let Part { id, place, live, .. } = what;
     let clip = ui.clip_rect();
     let f = FRAME.get();
     // Nothing is kept in a part that is not kept, or where a fold moves the shapes of a list.
     let is_nested = OWNER.get().is_some();
     #[cfg(any(test, feature = "bench"))]
-    let name = if is_nested { format!("{pane:?} row") } else { format!("{pane:?}") };
+    let name = if is_nested { format!("{:?} row", what.pane) } else { format!("{:?}", what.pane) };
     let is_direct = live || f.plain || f.passing || is_nested && (NOTES.with_borrow(Option::is_none) || flow::is_folding());
     let before = KEPT.with_borrow_mut(|kept| {
         let part = kept.get(&id)?;

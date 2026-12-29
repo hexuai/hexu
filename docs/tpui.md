@@ -28,6 +28,24 @@ To build the client from [source](../native/tpui), run `make tpui` with Rust 1.9
 [TPUI mobile](../native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
 The [macOS app](../native/tpui/macos/) links the desktop client into a Swift AppKit shell.
 
+## Setup wizard
+
+The wizard shows on the first start and behind **Settings → Setup wizard**. While you choose a theme,
+spacing, sidebar and alerts, a small window beside the options shows what they change. **Enable
+dictation** picks the speech model for your language and computer and downloads it. **Show advanced
+settings** has the provider, model and device.
+
+If this computer has data of Paseo, the wizard compares its daemon with TurboPaseo's and lets you
+choose. It stops one daemon and starts the other after you confirm, and both use the same `~/.paseo`:
+
+- A systemd user service keeps its name. The wizard writes `zz-turbopaseo.conf` to
+  `~/.config/systemd/user/<service>.d/` and restarts the service. If TurboPaseo does not answer
+  within 45 seconds, it removes the file and restarts the earlier daemon. **Go back** does the same
+  later.
+- Without a service, it runs `tp restart --force`.
+
+It installs nothing, and shows the command for what is missing.
+
 ## Connect to a daemon
 
 If your daemon is running, open TPUI. Otherwise, start one daemon.

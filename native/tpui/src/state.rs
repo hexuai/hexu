@@ -1906,7 +1906,14 @@ fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// A count with its noun, such as "1 file" or "2 files".
 pub fn plural(count: usize, noun: &str) -> String {
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+    if count == 1 {
+        return format!("1 {noun}");
+    }
+    match noun.strip_suffix('y') {
+        Some(stem) if !stem.ends_with(['a', 'e', 'o', 'u']) => format!("{count} {stem}ies"),
+        _ if noun.ends_with(['s', 'x']) || noun.ends_with("ch") || noun.ends_with("sh") => format!("{count} {noun}es"),
+        _ => format!("{count} {noun}s"),
+    }
 }
 
 /// What an error says, without the code that the system's own ones end in.
@@ -6304,6 +6311,9 @@ impl AppState {
                         {
                             self.show_toast(format!("Could not load accounts: {reason}"));
                         }
+                    } else if method == "settings.aliases.read" && self.active_view != ActiveView::Aliases {
+                        // Every connection asks for them, also where the plugin is not installed.
+                        log::info!("could not read the aliases: {reason}");
                     } else {
                         self.show_toast(reason);
                     }
@@ -12586,6 +12596,35 @@ mod tests {
             .unwrap();
         state.drain_daemon_events(&ctx);
         assert!(!state.subscriptions_refreshing);
+    }
+
+    #[test]
+    fn aliases_that_a_daemon_does_not_have_are_no_error() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let mut toast_after = |view: ActiveView, method: &str| {
+            state.active_view = view;
+            let failed = DaemonEvent::PluginRpcFailed {
+                plugin_id: "paseo-alias".into(),
+                method: method.into(),
+                refresh_usage: false,
+                reason: "Plugin is not available: paseo-alias".into(),
+            };
+            events.send(failed).unwrap();
+            state.drain_daemon_events(&egui::Context::default());
+            state.toast.take().map(|(message, _)| message)
+        };
+        assert_eq!(toast_after(ActiveView::Conversation, "settings.aliases.read"), None);
+        assert!(toast_after(ActiveView::Aliases, "settings.aliases.read").is_some());
+        assert!(toast_after(ActiveView::Conversation, "settings.aliases.write").is_some());
     }
 
     #[test]

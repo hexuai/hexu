@@ -1462,7 +1462,7 @@ fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
 }
 
 /// Fields sit below the surface they are on: darker in dark themes, white in light ones.
-fn field_fill(p: &Palette) -> Color32 {
+pub fn field_fill(p: &Palette) -> Color32 {
     if p.dark {
         Color32::from_black_alpha(46)
     } else {
@@ -2967,6 +2967,16 @@ pub fn titled_block(
 /// A copy button that shows a check mark for a moment after a click.
 pub fn copy_button(ui: &mut Ui, p: &Palette, tooltip: &str, text: &str) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+    show_copy_button(ui, p, rect, resp, tooltip, text);
+}
+
+/// A [`copy_button`] that takes no space in the layout.
+pub fn copy_button_at(ui: &Ui, p: &Palette, rect: Rect, id: egui::Id, tooltip: &str, text: &str) {
+    let resp = ui.interact(rect, id, Sense::click());
+    show_copy_button(ui, p, rect, resp, tooltip, text);
+}
+
+fn show_copy_button(ui: &Ui, p: &Palette, rect: Rect, resp: Response, tooltip: &str, text: &str) {
     if resp.clicked() {
         crate::clipboard::write_clipboard_text(ui.ctx(), text);
         mark_copied(ui, resp.id);
@@ -3135,9 +3145,14 @@ pub fn scroll_with_key(ui: &Ui, height: f32, can_scroll: bool) {
 
 /// Scrolls a centred column at most `max_width` wide, with the same margins on both sides.
 pub fn page(ui: &mut Ui, id_salt: &str, max_width: f32, content: impl FnOnce(&mut Ui)) {
+    page_shifted(ui, id_salt, max_width, 0.0, content);
+}
+
+/// Like [`page`], with the column `shift` further to the left.
+pub fn page_shifted(ui: &mut Ui, id_salt: &str, max_width: f32, shift: f32, content: impl FnOnce(&mut Ui)) {
     let avail = ui.available_width();
     let width = page_column(avail, max_width);
-    let left = ((avail - width) * 0.5).floor().max(0.0);
+    let left = (((avail - width) * 0.5).floor() - shift).max(0.0);
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     kept_scroll(ui, id_salt, area, |ui, area| {
         area.show(ui, |ui| {

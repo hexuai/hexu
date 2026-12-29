@@ -55,6 +55,7 @@ On Linux x64, a default installation puts `tpui` in `~/.local/bin`. Add that fol
 You can also [install TPUI alone](tpui.md#install-or-build).
 
 ## Migrate from Paseo or Paseo Bun
+After installing `tp`, use the [setup wizard](tpui.md#setup-wizard) to switch daemons or follow these steps.
 
 TurboPaseo shares `~/.paseo` and port `6767`, importing agents and workspaces on startup. A switch interrupts running agents.
 

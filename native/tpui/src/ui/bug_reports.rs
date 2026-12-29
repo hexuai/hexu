@@ -1,7 +1,7 @@
 //! The Bug reports page, the question after a crash, and the settings of both.
 
 use crate::bug_reports::github::{Link, LinkState, PullStatus};
-use crate::bug_reports::needs::{AgentChoice, Check};
+use crate::bug_reports::needs::{AgentChoice, Check, Need};
 use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
 use crate::bug_reports::{Action, BugReports, Case, Consent, Level, Progress, Run, Settings, Stage, Step, obstacle};
 use crate::icons::{BrandIcon, Icon};
@@ -473,6 +473,7 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
             paint_icon(ui, icon, rect.center(), 16.0, tint);
             ui.label(RichText::new(check.need.label()).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
             let part = match check.need.step() {
+                _ if check.need == Need::Sandbox => ". Agents cannot be kept in a sandbox yet.",
                 Step::Cause => "",
                 Step::Issue => ". Issues and pull requests need it.",
                 _ => ". Building a fix needs it.",
