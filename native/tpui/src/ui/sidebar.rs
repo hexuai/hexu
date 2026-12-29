@@ -486,8 +486,10 @@ fn attention_row(
     } else {
         None
     };
-    let background = p.surface_sidebar.blend(super::widgets::selected_fill(p));
-    let text_color = p.status_text(color, background);
+    // One colour is readable on both kinds of row, except where the selection is dark.
+    let on_selection = selected || !p.win2k;
+    let fill = if on_selection { super::widgets::selected_fill(p) } else { Color32::TRANSPARENT };
+    let text_color = p.status_text(color, p.surface_sidebar.blend(fill));
     let tag = paint_cached_text(painter, Pos2::new(right, bottom), Align2::RIGHT_CENTER,
         count.as_deref().unwrap_or(label), ui_font(Weight::Medium, 11.0), text_color);
     let mut end = tag.left() - 8.0;
@@ -1718,7 +1720,6 @@ fn draw_bundle_row(
     }
 }
 
-/// Paints one vertical guide per ancestor, under the centre of that ancestor's icon.
 /// A dashed ring and how much a workspace waits for, nothing for 0. Returns the room it took.
 fn paint_waiting_count(ui: &Ui, p: &Palette, right: f32, cy: f32, count: usize) -> f32 {
     if count == 0 {
@@ -1731,6 +1732,7 @@ fn paint_waiting_count(ui: &Ui, p: &Palette, right: f32, cy: f32, count: usize) 
     width + 23.0
 }
 
+/// Paints one vertical guide per ancestor, under the centre of that ancestor's icon.
 fn paint_tree_guides(ui: &Ui, slot: Rect, levels: u8, row_spacing: f32, p: &Palette) {
     for level in 0..levels {
         let x = slot.left() + ICON_COLUMN_X + f32::from(level) * INDENT_STEP;
@@ -2763,6 +2765,37 @@ mod tests {
             out.shapes.iter().rev().find_map(|shape| row_fill(&shape.shape)),
             Some(p.surface_sidebar_selected),
         );
+    }
+
+    #[test]
+    fn what_an_inbox_row_asks_for_is_readable_in_every_theme() {
+        use crate::theme::{ThemeKind, contrast};
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        for (theme, open) in ThemeKind::ALL.into_iter().flat_map(|theme| [(theme, false), (theme, true)]) {
+            let p = Palette::for_theme(theme);
+            state.palette = p;
+            state.selected_agent_id = open.then(|| "agent-0".to_owned());
+            let fill = if open { super::super::widgets::selected_fill(&p) } else { Color32::TRANSPARENT };
+            let under = p.surface_sidebar.blend(fill);
+            for (status, label) in [
+                (AgentStatus::NeedsInput, "Reply"),
+                (AgentStatus::Failed, "Failed"),
+                (AgentStatus::Unread, "Done"),
+                (AgentStatus::Running, "Working"),
+            ] {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let pill = Pill::new(ui, egui::Id::unique("inbox"));
+                    attention_row(ui, &state, &pill, &mut ListActions::default(), "agent-0", status);
+                });
+                out.textures_delta.clear();
+                let color = out.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.galley.job.sections[0].format.color),
+                    _ => None,
+                });
+                let color = color.unwrap_or_else(|| panic!("no {label}"));
+                assert!(contrast(color, under) >= 4.5, "{label} in {theme:?}, open {open}: {color:?} on {under:?}");
+            }
+        }
     }
 
     #[test]
