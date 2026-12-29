@@ -1563,6 +1563,7 @@ mod tests {
             let text = [
                 p.foreground, p.foreground_muted, p.foreground_extra_muted, p.accent_bright,
                 p.status_success, p.status_warning, p.status_danger, p.status_merged,
+                p.diff_add_text, p.diff_del_text,
             ];
             for (u, v) in steps().flat_map(|u| steps().map(move |v| (u, v))) {
                 let under = aurora_sample(u, v, g);

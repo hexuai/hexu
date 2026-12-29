@@ -847,12 +847,12 @@ impl Palette {
         p.foreground_extra_muted = Color32::from_rgb(0x4B, 0x57, 0x6E);
         p.accent = Color32::from_rgb(0x09, 0x5A, 0xC8);
         p.accent_hover = Color32::from_rgb(0x07, 0x4D, 0xAE);
-        p.accent_bright = Color32::from_rgb(0x09, 0x56, 0xC0);
+        p.accent_bright = Color32::from_rgb(0x08, 0x54, 0xBC);
         p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
         p.destructive = Color32::from_rgb(0xC2, 0x2A, 0x36);
-        p.status_success = Color32::from_rgb(0x16, 0x76, 0x44);
-        p.status_danger = Color32::from_rgb(0xB4, 0x26, 0x32);
-        p.status_warning = Color32::from_rgb(0x88, 0x54, 0x0A);
+        p.status_success = Color32::from_rgb(0x10, 0x66, 0x3A);
+        p.status_danger = Color32::from_rgb(0xAA, 0x22, 0x2E);
+        p.status_warning = Color32::from_rgb(0x7A, 0x4A, 0x08);
         p.status_merged = Color32::from_rgb(0x68, 0x3C, 0xBF);
         p.dot_running = Color32::from_rgb(0x0E, 0x78, 0xE6);
         p.dot_rate_limit = Color32::from_rgb(0x78, 0x4A, 0xDE);
@@ -860,8 +860,8 @@ impl Palette {
         p.dot_danger = Color32::from_rgb(0xDF, 0x32, 0x3E);
         p.dot_success = Color32::from_rgb(0x1F, 0x9C, 0x56);
         p.dot_idle = Color32::from_rgb(0x62, 0x70, 0x88);
-        p.diff_add_text = Color32::from_rgb(0x12, 0x73, 0x3A);
-        p.diff_del_text = Color32::from_rgb(0xB2, 0x1E, 0x2A);
+        p.diff_add_text = Color32::from_rgb(0x0F, 0x65, 0x34);
+        p.diff_del_text = Color32::from_rgb(0xA8, 0x1C, 0x28);
         p.diff_add_bg = rgba_translucent(0x1A, 0xA4, 0x54, 28);
         p.diff_del_bg = rgba_translucent(0xDE, 0x2B, 0x37, 24);
         p
