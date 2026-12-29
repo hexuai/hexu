@@ -215,6 +215,8 @@ fn show_menu(ui: &mut Ui, p: &Palette, pull: &PullRequest, forge: &str) {
         egui::ScrollArea::vertical()
             .id_salt((filter_id, selected.map(|group| group as u8)))
             .max_height(height)
+            // One or two checks are lower than the least height that egui gives a list.
+            .min_scrolled_height(height)
             // The menu grows upwards: fewer rows would move the choice away from the pointer.
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -407,6 +409,29 @@ mod tests {
         assert_eq!(PullRequestState::Draft, state("open", false, true));
         assert_eq!(PullRequestState::Merged, state("closed", true, true));
         assert_eq!(PullRequestState::Closed, state("closed", false, true));
+    }
+
+    #[test]
+    fn the_menu_is_as_high_as_its_checks() {
+        let ctx = egui::Context::default();
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
+        let height = |checks: usize| {
+            let checks: Vec<_> = (0..checks).map(|i| json!({ "name": format!("c{i}"), "status": "success" })).collect();
+            let pull = pull(json!({ "url": "https://github.com/a/b/pull/1", "title": "T", "state": "open", "checks": checks }));
+            let mut height = 0.0;
+            for _ in 0..2 {
+                ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+                    height = ui.scope(|ui| show_menu(ui, &p, &pull, "GitHub")).response.rect.height();
+                })
+                .drop_without_applying_deltas();
+            }
+            height
+        };
+        let row = ui_row(MENU_ROW_HEIGHT);
+        assert_eq!((row, row), (height(2) - height(1), height(3) - height(2)));
     }
 
     #[test]
