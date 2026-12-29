@@ -25,6 +25,14 @@ pub struct Group {
     from_tp: bool,
 }
 
+impl Group {
+    /// The service of this user that the group belongs to.
+    pub fn service(&self) -> Option<&str> {
+        let name = unit_name(&self.path);
+        (name.ends_with(".service") && self.path.contains("/user@")).then_some(name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CpuLimit {
     /// Where the daemon listens.
@@ -87,11 +95,15 @@ fn unit_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or_default()
 }
 
-/// What a command prints, which must fit in a pipe. Its error output is the error if it fails.
 fn run(command: &mut Command) -> io::Result<String> {
+    run_within(command, TIMEOUT)
+}
+
+/// What a command prints, which must fit in a pipe. Its error output is the error if it fails.
+pub fn run_within(command: &mut Command, time: Duration) -> io::Result<String> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Instant::now() + time;
     while child.try_wait()?.is_none() {
         if Instant::now() >= deadline {
             child.kill()?;

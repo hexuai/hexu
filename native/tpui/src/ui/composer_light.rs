@@ -208,6 +208,18 @@ pub fn show(ui: &Ui, p: &Palette, agent: &str, status: AgentStatus, rect: Rect, 
     }
 }
 
+/// The light of an agent that works, on the message box of a picture of the window.
+pub fn show_sample(ui: &Ui, p: &Palette, rect: Rect, radius: u8) {
+    let track = Track { rect: rect.shrink(0.5), radius: f32::from(radius) - 0.5 };
+    let light = Circling { track, color: p.dot_running, since: 0.0 };
+    let now = ui.input(|i| i.time);
+    let mesh = RefCell::new(light.mesh(now));
+    pane::moving(ui.painter(), light.bounds(), now, move |painter, now| {
+        light.advance(&mut mesh.borrow_mut(), now);
+        painter.add(Shape::mesh(mesh.borrow().clone()));
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
