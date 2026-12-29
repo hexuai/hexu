@@ -22,7 +22,7 @@ const COLUMN: f32 = 172.0;
 const GAP: f32 = 16.0;
 const ROW: f32 = 16.0;
 /// Height of a window that has room for the whole popup above the counter.
-const FULL_HEIGHT: f32 = 548.0;
+const FULL_HEIGHT: f32 = 564.0;
 /// Distance from the window's right and bottom edges, which leaves the counter 6 px inside
 /// the corner of the card.
 const INSET: f32 = super::CARD_MARGIN + 6.0;
@@ -956,7 +956,18 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
         let bytes: usize = manager.allocated().map(|(_, meta)| meta.bytes_used()).sum();
         (manager.num_allocated(), bytes as u64)
     };
-    let usage = perf::process_usage();
+    let is_local = match &state.connection {
+        ConnectionState::Connected(info) => is_local_daemon_connection(state, info),
+        _ => false,
+    };
+    let daemon_target = match &state.connection {
+        ConnectionState::Connected(info) if is_local => Some(perf::DaemonTarget {
+            server_id: info.server_id.clone(),
+            daemon_url: state.daemon_url.clone(),
+        }),
+        _ => None,
+    };
+    let usage = perf::popup_usage_snapshot(daemon_target, REFRESH, &ctx);
     let known = |value: Option<String>| value.unwrap_or_else(|| "Unknown".into());
     let ping = match (&state.connection, state.rtt_ms) {
         (ConnectionState::Connected(_), Some(ms)) => format!("{ms} ms"),
@@ -976,9 +987,9 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
     let running = state.start_instant.elapsed().as_secs();
     let facts = [
         ("Frames drawn", stats.frames_drawn.to_string()),
-        ("Memory", known(usage.map(|u| format_file_size(u.memory)))),
+        ("TPUI memory", format_tpui_memory(&usage)),
         ("Extra passes", stats.extra_passes.to_string()),
-        ("Threads", known(usage.map(|u| u.threads.to_string()))),
+        ("Threads", format_tpui_threads(&usage)),
         ("Over 16.7 ms", format!("{slow} of {}", stats.frames.len())),
         (
             "CPU time",
@@ -997,6 +1008,10 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
         ),
         ("Daemon ping", ping),
         ("Wire frames", format!("↓{} ↑{}", wire.rx_frames, wire.tx_frames)),
+        (
+            "Daemon memory",
+            format_daemon_memory(&state.connection, is_local, &usage),
+        ),
         (
             tp_label,
             if is_tp && wire.rx_messages > 0 {
@@ -1049,6 +1064,61 @@ fn show_facts(ui: &mut Ui, state: &AppState, column: f32) {
         let galley = truncated_galley(ui.painter(), gpu, ui_mono(11.0), p.foreground, room);
         let at = Pos2::new(rect.right() - galley.size().x, row_galley_top(ui.painter(), y, &galley));
         ui.painter().galley(at, galley, p.foreground);
+    }
+}
+
+fn is_local_daemon_connection(state: &AppState, info: &crate::protocol::ServerInfo) -> bool {
+    let url = state.daemon_url.trim();
+    let local_url = crate::local_diff::is_local_daemon(url)
+        || url.starts_with("tp3+unix://")
+        || url.starts_with("tp3+shm://");
+    if !local_url {
+        return false;
+    }
+    if info.hostname.is_empty() {
+        true
+    } else {
+        state.processes.runs_here(&info.hostname)
+    }
+}
+
+fn format_tpui_memory(snapshot: &perf::PopupUsageSnapshot) -> String {
+    if !snapshot.sampled {
+        "—".into()
+    } else {
+        snapshot
+            .tpui
+            .map_or_else(|| "Unknown".into(), |u| format_file_size(u.memory))
+    }
+}
+
+fn format_tpui_threads(snapshot: &perf::PopupUsageSnapshot) -> String {
+    if !snapshot.sampled {
+        "—".into()
+    } else {
+        snapshot
+            .tpui
+            .map_or_else(|| "Unknown".into(), |u| u.threads.to_string())
+    }
+}
+
+fn format_daemon_memory(
+    connection: &ConnectionState,
+    is_local: bool,
+    snapshot: &perf::PopupUsageSnapshot,
+) -> String {
+    match connection {
+        ConnectionState::Connected(_) if !is_local => "Remote".into(),
+        ConnectionState::Connected(_) => {
+            if !snapshot.daemon_sampled {
+                "—".into()
+            } else {
+                snapshot
+                    .daemon
+                    .map_or_else(|| "Unknown".into(), |d| format_file_size(d.memory))
+            }
+        }
+        ConnectionState::Connecting(_) | ConnectionState::Disconnected(_) => "Offline".into(),
     }
 }
 
@@ -1208,5 +1278,93 @@ mod tests {
             let ratio = contrast(p.accent_bright, p.surface1);
             assert!(ratio >= 3.0, "{kind:?}: {ratio}");
         }
+    }
+
+    #[test]
+    fn tpui_and_daemon_memory_labels_handle_all_connection_states() {
+        let unsampled = perf::PopupUsageSnapshot::default();
+        assert_eq!(format_tpui_memory(&unsampled), "—");
+        assert_eq!(format_tpui_threads(&unsampled), "—");
+
+        let sampled_known = perf::PopupUsageSnapshot {
+            sampled: true,
+            tpui: Some(perf::ProcessUsage {
+                memory: 145_408 * 1024,
+                threads: 14,
+            }),
+            daemon_sampled: true,
+            daemon: Some(perf::DaemonMemory {
+                memory: 354_000 * 1024,
+                processes: 3,
+            }),
+        };
+        assert_eq!(
+            format_tpui_memory(&sampled_known),
+            format_file_size(145_408 * 1024)
+        );
+        assert_eq!(format_tpui_threads(&sampled_known), "14");
+
+        let sampled_missing = perf::PopupUsageSnapshot {
+            sampled: true,
+            tpui: None,
+            daemon_sampled: true,
+            daemon: None,
+        };
+        assert_eq!(format_tpui_memory(&sampled_missing), "Unknown");
+        assert_eq!(format_tpui_threads(&sampled_missing), "Unknown");
+
+        let connected = ConnectionState::Connected(crate::protocol::ServerInfo::default());
+        let connecting = ConnectionState::Connecting("ws://127.0.0.1:6767/ws".into());
+        let disconnected = ConnectionState::Disconnected("closed".into());
+
+        assert_eq!(format_daemon_memory(&disconnected, true, &sampled_known), "Offline");
+        assert_eq!(format_daemon_memory(&connecting, true, &sampled_known), "Offline");
+        assert_eq!(format_daemon_memory(&connected, false, &sampled_known), "Remote");
+        assert_eq!(format_daemon_memory(&connected, true, &unsampled), "—");
+        assert_eq!(format_daemon_memory(&connected, true, &sampled_missing), "Unknown");
+        assert_eq!(
+            format_daemon_memory(&connected, true, &sampled_known),
+            format_file_size(354_000 * 1024)
+        );
+    }
+
+    #[test]
+    fn local_daemon_detection_checks_url_and_hostname() {
+        let text = fastframe_text::detect();
+        let config = crate::config::AppConfig::default();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            text,
+            None,
+            config,
+        );
+        let local_host = state.processes.hostname().to_owned();
+        let mut info = crate::protocol::ServerInfo {
+            hostname: local_host.clone(),
+            ..Default::default()
+        };
+        if !local_host.is_empty() {
+            assert!(is_local_daemon_connection(&state, &info));
+        }
+
+        // Empty hostname falls back to URL check.
+        info.hostname.clear();
+        assert!(is_local_daemon_connection(&state, &info));
+
+        // SSH-forwarded localhost URL with different remote hostname is remote.
+        info.hostname = "some-other-host-xyz.lan".into();
+        assert!(!is_local_daemon_connection(&state, &info));
+
+        // Non-local URL is always remote.
+        state.daemon_url = "wss://relay.paseo.sh/ws?serverId=srv_1".into();
+        info.hostname = local_host.clone();
+        assert!(!is_local_daemon_connection(&state, &info));
+
+        // tp3+unix URL on local host is local.
+        state.daemon_url = "tp3+unix:///home/user/.paseo/tp3.sock".into();
+        info.hostname.clear();
+        assert!(is_local_daemon_connection(&state, &info));
     }
 }
