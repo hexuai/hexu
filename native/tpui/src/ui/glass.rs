@@ -599,15 +599,22 @@ const CORNER: [f32; 2] = [0.134, 0.5];
 const EDGE: f32 = 1.0;
 
 /// A glass body with smooth edges. A mesh has hard ones, so it ends in a ring of its color `edge`,
-/// whose edges the tessellator smooths.
+/// whose edges the tessellator smooths. An opaque body lies on a filled shape instead, as thin ones
+/// show gaps between mesh and ring in their corners.
 fn smooth_body(rect: Rect, radius: f32, edge: Color32, body: impl FnOnce(Rect, f32) -> Mesh) -> [Shape; 2] {
-    let ring = Shape::rect_stroke(
-        rect,
-        CornerRadius::same(radius.round() as u8),
-        Stroke::new(EDGE, edge),
-        StrokeKind::Inside,
-    );
-    [ring, Shape::mesh(body(rect.shrink(EDGE), (radius - EDGE).max(0.0)))]
+    let corners = CornerRadius::same(radius.round() as u8);
+    let under = if edge.is_opaque() {
+        Shape::rect_filled(rect, corners, edge)
+    } else {
+        Shape::rect_stroke(rect, corners, Stroke::new(EDGE, edge), StrokeKind::Inside)
+    };
+    [under, Shape::mesh(body(rect.shrink(EDGE), (radius - EDGE).max(0.0)))]
+}
+
+/// Whether `painter` draws for a disabled control. The layers of a glass body would show through each
+/// other there, so it is one flat shape.
+fn is_faded(painter: &Painter) -> bool {
+    painter.opacity() <= painter.ctx().global_style().visuals.disabled_alpha
 }
 
 /// Builds a single minimal-vertex rounded-rect mesh with vertical Vista Aero gloss cap,
@@ -1114,11 +1121,16 @@ pub fn paint_glass_control(
         }
     };
 
-    painter.extend(smooth_body(rect, r, upper_mid.lerp_to_gamma(lower_mid, 0.5), |rect, r| {
+    let middle = upper_mid.lerp_to_gamma(lower_mid, 0.5);
+    let cr = CornerRadius::same(r.round() as u8);
+    if is_faded(painter) {
+        painter.rect(rect, cr, middle, Stroke::new(1.0, border), StrokeKind::Inside);
+        return;
+    }
+    painter.extend(smooth_body(rect, r, middle, |rect, r| {
         build_glass_rect_mesh(rect, r, top, upper_mid, lower_mid, bottom, top_rim, bot_rim)
     }));
     if border.a() > 0 {
-        let cr = CornerRadius::same(r.round() as u8);
         painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     }
 }
@@ -1231,10 +1243,14 @@ fn paint_liquid_glass_control(
         }
     };
 
+    let cr = CornerRadius::same(radius.round() as u8);
+    if is_faded(painter) {
+        painter.rect(rect, cr, mid, Stroke::new(1.0, outer_border), StrokeKind::Inside);
+        return;
+    }
     painter.extend(smooth_body(rect, radius, mid, |rect, r| {
         build_liquid_glass_rect_mesh(rect, r, top, mid, bottom, top_rim, bot_l, bot_r)
     }));
-    let cr = CornerRadius::same(radius.round() as u8);
     if outer_border.a() > 0 {
         painter.rect_stroke(rect, cr, Stroke::new(1.0, outer_border), StrokeKind::Inside);
     }
