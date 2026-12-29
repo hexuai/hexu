@@ -3194,7 +3194,7 @@ pub fn build_create_terminal(
         if !quick.id.is_empty() {
             message["terminalId"] = json!(quick.id);
         }
-        message["name"] = json!("Quick Terminal");
+        message["name"] = json!(crate::ui::quick_terminal::NAME);
     }
     wrap_session(message)
 }

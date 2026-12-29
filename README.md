@@ -286,9 +286,10 @@ Terminals are shared with other Paseo clients on the same daemon, such as the mo
 shows the same tabs and shells, and a shell takes the size and colours of the client that was used
 last. This works with a stock Paseo 0.23.0 daemon as well.
 
-Press **Ctrl+`** to open the workspace's Quick Terminal and again to dock the same running shell in the
-tab bar. The backtick key alone does the same while neither a text field nor a terminal
-has the focus. Each workspace can have one Quick Terminal. **Settings → Plugins** turns off the shortcut.
+Press **Ctrl+`** to slide the workspace's Quick Terminal down over the page and again to slide it back up.
+The backtick key alone does the same while neither a text field nor a terminal has the focus. Its shell keeps
+running until `exit`. It is dark and slightly see-through in every theme. Each workspace can have one
+Quick Terminal. If **Settings → Plugins** turns it off, its shell shows as a tab.
 The screenshots show demo data.
 
 In **Settings → Skills**, use **Install TPUI skills** to install these skills on your computer, or

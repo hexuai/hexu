@@ -228,7 +228,8 @@ pub enum UiCommand {
         quick: Option<crate::protocol::QuickTerminalTarget>,
     },
     CloseTerminal { terminal_id: String },
-    ObserveTerminal { terminal_id: Option<String>, generation: u64, rows: u16, cols: u16 },
+    /// Follows a terminal in place of the one that the same dock followed before.
+    ObserveTerminal { quick: bool, terminal_id: Option<String>, generation: u64, rows: u16, cols: u16 },
     ResizeTerminal { terminal_id: String, rows: u16, cols: u16, claim: bool },
     ColorTerminal { terminal_id: String, colors: crate::protocol::TerminalColors, claim: bool },
     SendTerminalInput {
@@ -456,7 +457,8 @@ struct Requests {
     queue_subscription: Option<String>,
     browser_host_subscription: Option<String>,
     diff: Option<DiffRead>,
-    terminal: Option<TerminalObservation>,
+    /// At most one for the terminal tabs and one for the Quick Terminal.
+    observed: Vec<TerminalObservation>,
     terminals: Option<TerminalsWatch>,
     terminal_create: HashMap<String, (String, Option<crate::protocol::QuickTerminalTarget>)>,
     turbopaseo_version: u8,
@@ -511,6 +513,7 @@ impl TerminalsWatch {
 }
 
 struct TerminalObservation {
+    quick: bool,
     terminal_id: String,
     request_id: String,
     generation: u64,
@@ -528,6 +531,12 @@ impl TerminalObservation {
 }
 
 impl Requests {
+    /// The generation of the dock that takes the output in `slot`.
+    fn terminal_in(&self, slot: u8) -> Option<u64> {
+        let takes = |seen: &&TerminalObservation| seen.subscription.as_ref().is_some_and(|(own, _)| *own == slot);
+        self.observed.iter().find(takes).map(|seen| seen.generation)
+    }
+
     fn forget_requests(&mut self) {
         *self = Self {
             messages: std::mem::take(&mut self.messages),
@@ -683,11 +692,10 @@ fn handle_inbound_frame(
     requests: &mut Requests,
 ) -> Option<String> {
     if matches!(frame.first(), Some(0x01 | 0x05..=0x08)) {
-        if let Some(terminal) = &requests.terminal
-            && terminal.subscription.as_ref().is_some_and(|(slot, _)| frame.get(1) == Some(slot))
+        if let Some(generation) = frame.get(1).and_then(|slot| requests.terminal_in(*slot))
             && let Some((_, frame)) = crate::protocol::decode_terminal_frame(frame)
         {
-            emit(tx, ctx, DaemonEvent::TerminalFrame { generation: terminal.generation, frame });
+            emit(tx, ctx, DaemonEvent::TerminalFrame { generation, frame });
         }
         return None;
     }
@@ -1890,8 +1898,9 @@ async fn run_client_loop(
                                     requests.branch_queries.insert(req_id, (cwd, query));
                                     pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
-                                UiCommand::ObserveTerminal { terminal_id, generation, rows, cols } => {
-                                    if let Some(release) = requests.terminal.take().and_then(|old| old.release()) {
+                                UiCommand::ObserveTerminal { quick, terminal_id, generation, rows, cols } => {
+                                    let old = requests.observed.iter().position(|old| old.quick == quick);
+                                    if let Some(release) = old.and_then(|at| requests.observed.swap_remove(at).release()) {
                                         pending_ops.push(TpC2sOp::RawJson(release));
                                     }
                                     if let Some(terminal_id) = terminal_id {
@@ -1899,8 +1908,8 @@ async fn run_client_loop(
                                         let message = crate::protocol::build_subscribe_terminal(
                                             &request_id, &terminal_id, rows, cols,
                                         );
-                                        requests.terminal = Some(TerminalObservation {
-                                            terminal_id, request_id, generation, subscription: None,
+                                        requests.observed.push(TerminalObservation {
+                                            quick, terminal_id, request_id, generation, subscription: None,
                                         });
                                         pending_ops.push(TpC2sOp::RawJson(message));
                                     }
@@ -2448,11 +2457,9 @@ fn handle_inbound_tp_ref(
             None
         }
         TpInboundRef::TerminalOutput { slot, data } => {
-            if let Some(terminal) = &requests.terminal
-                && terminal.subscription.as_ref().is_some_and(|(s, _)| *s == slot)
-            {
+            if let Some(generation) = requests.terminal_in(slot) {
                 batch.push(DaemonEvent::TerminalFrame {
-                    generation: terminal.generation,
+                    generation,
                     frame: crate::protocol::TerminalFrame::Output(data.to_vec()),
                 });
             }
@@ -2622,14 +2629,12 @@ fn handle_inbound_tp_message(
             None
         }
         TpInboundMessage::TerminalOutput { slot, data } => {
-            if let Some(terminal) = &requests.terminal
-                && terminal.subscription.as_ref().is_some_and(|(s, _)| *s == slot)
-            {
+            if let Some(generation) = requests.terminal_in(slot) {
                 emit(
                     tx,
                     ctx,
                     DaemonEvent::TerminalFrame {
-                        generation: terminal.generation,
+                        generation,
                         frame: crate::protocol::TerminalFrame::Output(data),
                     },
                 );
@@ -4051,14 +4056,11 @@ fn handle_inbound_session_value(
             let id = payload.get("subscriptionId").and_then(Value::as_str);
             let request = payload.get("requestId").and_then(Value::as_str);
             let slot = payload.get("slot").and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok());
-            if let Some(active) = &mut requests.terminal
-                && request == Some(active.request_id.as_str())
-            {
+            if let Some(at) = requests.observed.iter().position(|seen| request == Some(seen.request_id.as_str())) {
                 if let Some(slot) = slot {
-                    active.subscription = Some((slot, id.map(str::to_owned)));
+                    requests.observed[at].subscription = Some((slot, id.map(str::to_owned)));
                 } else {
-                    let generation = active.generation;
-                    requests.terminal = None;
+                    let generation = requests.observed.swap_remove(at).generation;
                     let error = payload.get("error").and_then(Value::as_str)
                         .unwrap_or("Could not open terminal stream");
                     emit(tx, ctx, DaemonEvent::TerminalEnded { generation, error: Some(error.into()) });
@@ -4068,12 +4070,13 @@ fn handle_inbound_session_value(
             }
         }
         "terminal_stream_exit" => {
-            if requests.terminal.as_ref().is_some_and(|active| {
+            if let Some(at) = requests.observed.iter().position(|active| {
                 let id = active.subscription.as_ref().and_then(|(_, id)| id.as_deref());
                 payload.get("terminalId").and_then(Value::as_str) == Some(active.terminal_id.as_str())
                     && active.subscription.is_some()
                     && payload.get("subscriptionId").and_then(Value::as_str) == id
-            }) && let Some(active) = requests.terminal.take() {
+            }) {
+                let active = requests.observed.swap_remove(at);
                 let error = payload.get("error").and_then(Value::as_str).map(str::to_owned);
                 emit(tx, ctx, DaemonEvent::TerminalEnded { generation: active.generation, error });
                 return active.release().map(|message| vec![message]);
@@ -4667,6 +4670,35 @@ mod tests {
     fn diff_response(request_id: &str, subscription_id: &str) -> Value {
         json!({ "type": "diff.subscribe.response", "payload": {
             "requestId": request_id, "subscriptionId": subscription_id, "slot": 7, "error": null } })
+    }
+
+    #[test]
+    fn two_terminals_stream_side_by_side() {
+        let mut requests = Requests::default();
+        for (quick, generation) in [(false, 4), (true, 5)] {
+            let request_id = format!("r{generation}");
+            requests.observed.push(TerminalObservation {
+                quick,
+                terminal_id: format!("t{generation}"),
+                request_id: request_id.clone(),
+                generation,
+                subscription: None,
+            });
+            let answer = json!({ "type": "subscribe_terminal_response", "payload": {
+                "requestId": request_id, "subscriptionId": format!("s{generation}"), "slot": generation, "error": null } });
+            receive(&mut requests, &answer);
+        }
+        for slot in [4_u8, 5] {
+            let (events, _) = receive_frame(&mut requests, &[0x01, slot, b'x']);
+            assert!(matches!(events.as_slice(), [DaemonEvent::TerminalFrame { generation, .. }]
+                if *generation == u64::from(slot)));
+        }
+        assert!(receive_frame(&mut requests, &[0x01, 6, b'x']).0.is_empty());
+
+        let exit = json!({ "type": "terminal_stream_exit", "payload": { "terminalId": "t4", "subscriptionId": "s4" } });
+        let (events, _) = receive(&mut requests, &exit);
+        assert!(matches!(events.as_slice(), [DaemonEvent::TerminalEnded { generation: 4, error: None }]));
+        assert_eq!(requests.terminal_in(5), Some(5));
     }
 
     #[test]

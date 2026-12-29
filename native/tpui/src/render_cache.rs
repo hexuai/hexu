@@ -1366,7 +1366,7 @@ pub fn check_cache_eligibility(
         || state.scrolling.is_active()
         || state.active_view == ActiveView::Skills
         || state.active_view == ActiveView::Terminal
-        || state.quick_terminal.open_id().is_some()
+        || state.quick_terminal.is_visible()
         || state.active_view == ActiveView::Browser
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph

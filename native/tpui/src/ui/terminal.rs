@@ -22,8 +22,8 @@ use crate::{
 };
 #[cfg(tpui_ghostty)]
 use egui::{
-    Align2, Color32, ColorImage, FontId, Key, Pos2, Rect, Sense, Stroke, TextFormat,
-    TextureHandle, TextureOptions, Vec2, text::LayoutJob,
+    Align2, Color32, ColorImage, CornerRadius, FontId, Key, Pos2, Rect, Sense, Stroke, TextFormat,
+    TextureHandle, TextureOptions, Vec2, emath::GuiRounding, text::LayoutJob,
 };
 #[cfg(tpui_ghostty)]
 use fastframe_fonts::Weight;
@@ -37,22 +37,63 @@ use std::time::Duration;
 const CLAIM_AFTER: f64 = 5.0;
 
 #[cfg(tpui_ghostty)]
-struct CodeMetrics {
-    font: FontId,
+pub(super) struct CodeMetrics {
+    pub font: FontId,
+    bold: FontId,
     row_height: f32,
     column_width: f32,
 }
 
 #[cfg(tpui_ghostty)]
 impl CodeMetrics {
-    fn new(ui: &Ui, size: f32, spacing: f32) -> Self {
+    /// Cells cover whole pixels, since glyphs start on one. Else the gaps between letters differ,
+    /// and fills of neighbouring cells show a seam.
+    pub fn new(ctx: &egui::Context, size: f32) -> Self {
         let font = FontId::monospace(size);
-        let column_width = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0')).max(1.0);
+        let scale = ctx.pixels_per_point();
+        let whole = |length: f32| (length * scale).round().max(1.0) / scale;
+        let column_width = ctx.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
         Self {
             font,
-            row_height: crate::markdown::line_height(size, spacing),
-            column_width,
+            bold: crate::theme::mono_bold(size),
+            row_height: whole(crate::markdown::line_height(size, 1.25)),
+            column_width: whole(column_width),
         }
+    }
+
+    /// The rows and columns that fit into `area`.
+    pub fn size_in(&self, area: Rect) -> (u16, u16) {
+        // A width that is a whole number of cells may come out a little smaller.
+        let fit = |length: f32, cell: f32| (length / cell + 0.01) as u16;
+        let (rows, cols) = (fit(area.height(), self.row_height), fit(area.width(), self.column_width));
+        (rows.clamp(2, 256), cols.clamp(2, 512))
+    }
+}
+
+/// Where the cells of a terminal in `pane` go.
+#[cfg(tpui_ghostty)]
+pub(super) fn cell_area(ctx: &egui::Context, pane: Rect) -> Rect {
+    let area = pane.shrink2(Vec2::new(12.0, 10.0));
+    Rect::from_min_max(area.min.round_to_pixels(ctx.pixels_per_point()), area.max)
+}
+
+/// How a terminal looks in its place.
+#[cfg(tpui_ghostty)]
+#[derive(Clone, Copy)]
+pub(super) struct Look {
+    pub palette: Palette,
+    /// How much its background hides of what is behind it.
+    pub opacity: f32,
+    /// The corners of the part in view.
+    pub corners: CornerRadius,
+}
+
+#[cfg(tpui_ghostty)]
+impl Look {
+    pub fn fill(&self, painter: &egui::Painter, pane: Rect, color: Color32) {
+        let square = self.corners == CornerRadius::ZERO;
+        let pane = if square { pane } else { pane.intersect(painter.clip_rect()) };
+        painter.rect_filled(pane, self.corners, color.gamma_multiply(self.opacity));
     }
 }
 
@@ -81,28 +122,44 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         empty_state(ui, &p, Icon::SquareTerminal, title, hint, None);
         return;
     };
-    show_session(ui, state, id);
+    let look = Look { palette: p, opacity: 1.0, corners: CornerRadius::ZERO };
+    show_session(ui, state, false, id, look);
+}
+
+/// Paints what the Quick Terminal showed last, while it goes away.
+#[cfg(tpui_ghostty)]
+pub(super) fn show_leaving(ui: &Ui, state: &mut AppState, pane: Rect, look: Look) {
+    let metrics = CodeMetrics::new(ui.ctx(), state.config.code_font_size);
+    let dock = state.dock_mut(true);
+    let Some(grid) = &mut dock.grid else {
+        look.fill(ui.painter(), pane, look.palette.surface0);
+        return;
+    };
+    let area = cell_area(ui.ctx(), pane);
+    let scale = ui.ctx().pixels_per_point();
+    paint_terminal(ui, pane, area, &metrics, scale, grid.render(), &dock.kitty_textures, true, &look);
 }
 
 #[cfg(tpui_ghostty)]
-pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
-    let p = state.palette;
-    let metrics = CodeMetrics::new(ui, state.config.code_font_size, 1.25);
+pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, quick: bool, id: String, look: Look) {
+    let p = look.palette;
+    let menu_palette = state.palette;
+    let metrics = CodeMetrics::new(ui.ctx(), state.config.code_font_size);
     let pane = ui.available_rect_before_wrap();
-    let area = pane.shrink2(Vec2::new(12.0, 10.0));
-    let cols = ((area.width() / metrics.column_width) as u16).clamp(2, 512);
-    let rows = ((area.height() / metrics.row_height) as u16).clamp(2, 256);
+    let area = cell_area(ui.ctx(), pane);
+    let (rows, cols) = metrics.size_in(area);
     if !matches!(state.connection, ConnectionState::Connected(_)) {
         let hint = "The terminal is back once the daemon is connected.";
         empty_state(ui, &p, Icon::SquareTerminal, "Not connected", hint, None);
         return;
     }
-    if state.terminal_dock.observing.as_ref() != Some(&id) {
-        state.observe_terminal(Some(id.clone()), rows, cols);
+    if state.dock_mut(quick).observing.as_ref() != Some(&id) {
+        state.observe_terminal(quick, Some(id.clone()), rows, cols);
     }
     let shares_colors = state.features().terminal_palette_ownership;
-    let dock = &mut state.terminal_dock;
+    let dock = state.dock_mut(quick);
     let Some(grid) = &mut dock.grid else {
+        look.fill(ui.painter(), pane, p.surface0);
         let error = dock.error.as_deref().unwrap_or("Could not initialize Ghostty");
         empty_state(ui, &p, Icon::SquareTerminal, "No terminal", error, None);
         return;
@@ -238,7 +295,7 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
             ..Default::default()
         };
         let selected = grid.copy().filter(|text| !text.is_empty());
-        let row = ui.add_enabled_ui(selected.is_some(), |ui| menu_row(ui, &p, copy)).inner;
+        let row = ui.add_enabled_ui(selected.is_some(), |ui| menu_row(ui, &menu_palette, copy)).inner;
         if let Some(text) = selected.filter(|_| row.clicked()) {
             write_clipboard_text(ui.ctx(), &text);
         }
@@ -248,7 +305,7 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
             shortcut: "Ctrl+Shift+V",
             ..Default::default()
         };
-        let row = ui.add_enabled_ui(dock.ready, |ui| menu_row(ui, &p, paste)).inner;
+        let row = ui.add_enabled_ui(dock.ready, |ui| menu_row(ui, &menu_palette, paste)).inner;
         if row.clicked()
             && let Some(text) = crate::clipboard::read_clipboard_text()
             && let Some(bytes) = grid.paste(&text)
@@ -328,7 +385,7 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, id: String) {
         frame,
         &dock.kitty_textures,
         response.has_focus(),
-        &p,
+        &look,
     );
     if let Some(error) = dock.error.as_deref() {
         let painter = ui.painter().with_clip_rect(pane);
@@ -893,12 +950,13 @@ fn paint_terminal(
     frame: crate::terminal::Frame,
     textures: &HashMap<(u32, u64), (TextureHandle, [u32; 2])>,
     focused: bool,
-    p: &Palette,
+    look: &Look,
 ) {
+    let p = &look.palette;
     let color = |rgb: u32| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
     let painter = ui.painter().with_clip_rect(pane.intersect(ui.clip_rect()));
     let image_painter = painter.with_clip_rect(area.intersect(painter.clip_rect()));
-    painter.rect_filled(pane, 0.0, color(frame.background));
+    look.fill(&painter, pane, color(frame.background));
 
     let paint_images = |layer: ImageLayer| {
         for placement in frame.images.iter().filter(|image| image.layer == layer) {
@@ -967,10 +1025,11 @@ fn paint_terminal(
             foreground = foreground.gamma_multiply(0.65);
         }
         if !cell.text.is_empty() {
+            let font = if cell.flags & 4 != 0 { &metrics.bold } else { &metrics.font };
             let mut job = LayoutJob::single_section(
                 cell.text.clone(),
                 TextFormat {
-                    font_id: metrics.font.clone(),
+                    font_id: font.clone(),
                     color: foreground,
                     italics: cell.flags & 8 != 0,
                     ..Default::default()
@@ -979,10 +1038,7 @@ fn paint_terminal(
             job.wrap.max_width = f32::INFINITY;
             let galley = painter.layout_job(job);
             let pos = Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5);
-            painter.galley(pos, galley.clone(), foreground);
-            if cell.flags & 4 != 0 {
-                painter.galley(pos + Vec2::new(0.4, 0.0), galley, foreground);
-            }
+            painter.galley(pos, galley, foreground);
         }
         for (flag, y) in [(1, rect.bottom() - 2.0), (2, rect.center().y)] {
             if cell.flags & flag != 0 {
@@ -1022,12 +1078,9 @@ fn short_title(title: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or(path)
 }
 
-/// The terminals with a tab. An open Quick Terminal shows in its own panel.
 fn visible_tabs(state: &AppState) -> impl Iterator<Item = &TerminalInfo> {
-    let quick = state.quick_terminal.open_id();
     let shown = cfg!(tpui_ghostty) && state.selected_directory().is_some();
-    let tabs = if shown { state.terminal_tabs.entries.as_slice() } else { &[] };
-    tabs.iter().filter(move |terminal| quick != Some(terminal.id.as_str()))
+    state.tab_terminals().filter(move |_| shown)
 }
 
 fn full_title(terminal: &TerminalInfo) -> &str {
@@ -1064,7 +1117,7 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         Some((id, Action::Select)) => {
             state.quick_terminal.hide();
             if state.terminal_dock.error.is_some() {
-                state.observe_terminal(None, 24, 80);
+                state.observe_terminal(false, None, 24, 80);
             }
             state.terminal_tabs.selected = Some(id);
             state.active_view = ActiveView::Terminal;
@@ -1088,6 +1141,40 @@ mod tests {
         let all = super::with_typed_ahead(&mut held, true, vec![Text("s".into())]);
         assert_eq!(all, [Text("l".into()), Text("s".into())]);
         assert!(held.is_empty());
+    }
+
+    #[cfg(tpui_ghostty)]
+    #[test]
+    fn cells_cover_whole_pixels() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            crate::theme::add_mono_bold(&mut fonts);
+            ctx.set_fonts(fonts);
+            let input = egui::RawInput {
+                viewports: std::iter::once((
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() },
+                ))
+                .collect(),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                for size in [11.0, 12.0, 13.0, 14.5] {
+                    let metrics = super::CodeMetrics::new(ui.ctx(), size);
+                    let widths = [&metrics.font, &metrics.bold].map(|f| ui.fonts_mut(|fonts| fonts.glyph_width(f, 'm')));
+                    assert_eq!(widths[0], widths[1], "bold letters keep to their cells");
+                    for length in [metrics.column_width, metrics.row_height] {
+                        let pixels = length * scale;
+                        assert!((pixels - pixels.round()).abs() < 1e-3, "{size} at {scale}: {pixels}");
+                    }
+                    let cells = egui::vec2(100.0 * metrics.column_width, 20.0 * metrics.row_height);
+                    let area = egui::Rect::from_min_size(egui::pos2(7.0, 3.0), cells);
+                    assert_eq!(metrics.size_in(area), (20, 100), "{size} at {scale}");
+                }
+            });
+            out.textures_delta.clear();
+        }
     }
 
     #[test]

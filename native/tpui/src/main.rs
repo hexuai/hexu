@@ -214,6 +214,7 @@ impl PaseoApp {
             .fonts_rx
             .recv()
             .unwrap_or_else(|_| fastframe_fonts::FontSetup::default().definitions());
+        theme::add_mono_bold(&mut fonts);
         startup_perf::mark("after_font_definitions");
         text_rendering.apply_to(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);

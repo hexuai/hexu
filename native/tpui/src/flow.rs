@@ -794,7 +794,7 @@ fn fade(shape: &mut Shape, opacity: f32) {
 
 /// Fades menus, dialogs, tooltips and toasts out once they are closed, and the dimming behind a
 /// dialog in. Runs after everything else is painted. `skip` stays as it is.
-pub fn end_pass(ctx: &egui::Context, skip: LayerId) {
+pub fn end_pass(ctx: &egui::Context, skip: &[LayerId]) {
     if ctx.will_discard() {
         return;
     }
@@ -805,7 +805,7 @@ pub fn end_pass(ctx: &egui::Context, skip: LayerId) {
             m.area_rect(id).is_some_and(|r| r.width() >= screen.width() * 0.9 && r.height() >= screen.height() * 0.9)
         };
         m.layer_ids()
-            .filter(|l| !matches!(l.order, Order::Background | Order::Debug) && *l != skip)
+            .filter(|l| !matches!(l.order, Order::Background | Order::Debug) && !skip.contains(l))
             .map(|l| (l, covers(l.id)))
             .collect()
     });
