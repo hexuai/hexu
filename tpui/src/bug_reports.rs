@@ -771,7 +771,7 @@ impl Desk {
     /// build needs is downloaded before. If that fails, the agent finds out and says so.
     fn sandbox(&self, case: &Case, place: &Path) -> Option<Sandbox> {
         let run = case.run.as_ref().filter(|run| run.confined)?;
-        for folder in ["source/native/tpui", "source/native/tpui/mobile"].map(|folder| place.join(folder)) {
+        for folder in ["source/tpui", "source/tpui/mobile", "source/native/tpui", "source/native/tpui/mobile"].map(|folder| place.join(folder)) {
             if folder.join("Cargo.toml").is_file() && !self.cancelled.load(Relaxed) {
                 let fetched = tools::run(tools::cargo().args(["fetch", "--locked", "--quiet"]).current_dir(&folder), DOWNLOAD);
                 let _ = fetched.inspect_err(|error| log::info!("the agent has to do without some crates: {error}"));

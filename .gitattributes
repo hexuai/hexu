@@ -1,2 +1,2 @@
 *.patch text eol=lf
-native/tpui/testdata/*.bin binary
+tpui/testdata/*.bin binary

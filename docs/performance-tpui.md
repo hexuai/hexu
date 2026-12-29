@@ -1,6 +1,6 @@
 # TPUI Performance: Frame Budgets, Scaling, and Flamegraphs
 
-Methodology, whole-frame measurements, multi-decade scaling curves, and differential CPU flamegraphs for `native/tpui`. Full chronological logs: [docs/performance.md](performance.md) and [docs/picker-performance.md](picker-performance.md).
+Methodology, whole-frame measurements, multi-decade scaling curves, and differential CPU flamegraphs for `tpui`. Full chronological logs: [docs/performance.md](performance.md) and [docs/picker-performance.md](picker-performance.md).
 
 ## Full-Stack Comparison: Electron UI vs TPUI (`sortie` VM)
 
@@ -33,7 +33,7 @@ Note: On a headless CPU-only VM (`Xvfb` without GPU), TPUI runs OpenGL via Mesa 
 
 ## 1. Whole-Frame Latency: Retained GPU Panels (`pane.rs`)
 
-[`pane.rs`](../native/tpui/src/pane.rs) retains geometry for the five primary panels (sidebar, tabs, conversation, message box, explorer) and their rows in GPU buffers; single-row updates repaint only that row and shift others by offset. Non-overlapping texture/clip batching cut idle draw calls 313 -> ~70, and identical spinners share one tessellated arc/frame.
+[`pane.rs`](../tpui/src/pane.rs) retains geometry for the five primary panels (sidebar, tabs, conversation, message box, explorer) and their rows in GPU buffers; single-row updates repaint only that row and shift others by offset. Non-overlapping texture/clip batching cut idle draw calls 313 -> ~70, and identical spinners share one tessellated arc/frame.
 
 Workload: stand-in daemon, 320 agents (24 working), 300-row chat, split diff, 2419x1623 @ 60 fps, two paired 10 s runs/profile. Full per-profile table, rejected experiments, and checks: [performance.md](performance.md#tpui-frame-time-after-64fff24).
 
@@ -72,7 +72,7 @@ Whole frames with 600 sessions (2419x1623, 320 agents, one 6-8 s run beside a co
 
 - **Pickers ([picker-performance.md](picker-performance.md), [interactive report](tpui-pickers.html)):** At 10K agents, empty split dropped 1,160.25 M -> 3.05 M ins (381x, 118.54 -> 0.64 ms CPU) via a 20-item bounded borrowed scan; `@` and `@task` dropped 7.8x and 5.5x via a fixed 3-item sorted prefix (`partition_point`), cutting allocs from 41K-81K to <1K/frame.
 - **Web turn timing:** `deriveStreamTurnTiming` separates carried IDs from active head IDs until turn close (O(T + H) -> O(H)): 26.89 -> 1.97 us CPU at 10K carried rows (13.7x), peak RSS 189.3 -> 99.7 MB at 100K rows.
-- **Skills (`native/tpui/src/skills.rs`):** Event-scoped Linux `inotify`, reused `PathBuf` + carried `FileStamp`, lockstep duplicate checks, lazy Hygiene consolidations, and precomputed UI haystacks cut warm rescans 63.15 -> 0.0293 ms (2,155x, -99.95%) with 100% parity (158 skills, 38 duplicate groups).
+- **Skills (`tpui/src/skills.rs`):** Event-scoped Linux `inotify`, reused `PathBuf` + carried `FileStamp`, lockstep duplicate checks, lazy Hygiene consolidations, and precomputed UI haystacks cut warm rescans 63.15 -> 0.0293 ms (2,155x, -99.95%) with 100% parity (158 skills, 38 duplicate groups).
 
 ## 3. Differential CPU Flamegraphs
 

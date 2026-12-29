@@ -275,10 +275,10 @@ fn the_link_of_what_was_made_is_read() {
 #[test]
 fn files_that_run_on_other_computers_need_a_look() {
     let change = |path: &str| Change { files: vec![FileChange { path: path.into(), ..FileChange::default() }], ..Change::default() };
-    for path in [".github/workflows/ci.yml", "native/tpui/build.rs", "Cargo.lock", "a/.cargo/config.toml", "scripts/x.sh", "AGENTS.md"] {
+    for path in [".github/workflows/ci.yml", "tpui/build.rs", "Cargo.lock", "a/.cargo/config.toml", "scripts/x.sh", "AGENTS.md"] {
         assert!(change(path).sensitive_file().is_some(), "{path}");
     }
-    for path in ["native/tpui/src/ui/mod.rs", "README.md", "docs/a.md"] {
+    for path in ["tpui/src/ui/mod.rs", "README.md", "docs/a.md"] {
         assert_eq!(change(path).sensitive_file(), None, "{path}");
     }
 }

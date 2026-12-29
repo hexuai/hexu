@@ -77,7 +77,7 @@ if (typeof client.addAgentPanel === "function") client.addAgentPanel(panel);
 
 - `theme` has only `colors`: `surface0` to `surface2`, `foreground`, `foregroundMuted`, `foregroundExtraMuted`, `accent`, `accentForeground`, `border`, `statusSuccess`, `statusWarning` and `statusDanger`. Give a fallback for everything else, such as `theme.fontSize?.base ?? 14`.
 - Sizes are numbers. Percentages work only in `width` and `left`. `mergeStyleInto` in the script lists the styles that count, and the rest is ignored, among them `minWidth`, `maxHeight`, `transform` and shadows.
-- Icons are the Lucide names in `resolve_icon` of `native/tpui/src/plugin_aot.rs`. An unknown name shows as blocks.
+- Icons are the Lucide names in `resolve_icon` of `tpui/src/plugin_aot.rs`. An unknown name shows as blocks.
 - `Image` draws nothing, `Markdown` is plain text, and `Animated` does not move.
 
 **State.** A page that is closed soon stops running and loses its component state. `localStorage` and module variables last until tpui closes or the plugin is compiled again. Keep what matters in settings (`useSettings`) or on the server.

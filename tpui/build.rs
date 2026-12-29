@@ -2,7 +2,7 @@ use std::{env, path::PathBuf, process::Command};
 
 /// Where `make tpui-ghostty` puts the library.
 fn built_here() -> Option<PathBuf> {
-    let prefix = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR")?).join("../../builds/ghostty-vt");
+    let prefix = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR")?).join("../builds/ghostty-vt");
     prefix.join("lib").join(terminal_library().1).exists().then_some(prefix)
 }
 
@@ -76,7 +76,7 @@ fn main() {
     println!("cargo:rustc-env=TPUI_REVISION={}", revision());
     println!("cargo:rustc-check-cfg=cfg(tpui_ghostty)");
     println!("cargo:rerun-if-env-changed=TPUI_GHOSTTY_PREFIX");
-    println!("cargo:rerun-if-changed=../ghostty/tpui.c");
+    println!("cargo:rerun-if-changed=../native/ghostty/tpui.c");
     println!("cargo:rerun-if-changed=src/processes/macos_inspect.c");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         cc::Build::new()
@@ -93,7 +93,7 @@ fn main() {
     cc::Build::new()
         .include(prefix.join("include"))
         .define("GHOSTTY_STATIC", None)
-        .file("../ghostty/tpui.c")
+        .file("../native/ghostty/tpui.c")
         .compile("tpui_ghostty_bridge");
     println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static={}", terminal_library().0);

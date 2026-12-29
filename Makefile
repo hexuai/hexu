@@ -571,7 +571,7 @@ $(TPUI_GHOSTTY_BUILT): | $(TPUI_GHOSTTY_SOURCE)/.ready
 # AppImage.
 ifeq ($(HOST_NAME),linux-x64)
   TPUI_PARTS := $(BUILD_DIR)/tpui-parts
-  TPUI_PARTS_LIST := $(ROOT)/native/tpui/linux/parts.sha256
+  TPUI_PARTS_LIST := $(ROOT)/tpui/linux/parts.sha256
   TPUI_CARGO_ENV += TPUI_KEYBOARD_LIBRARIES="$(TPUI_PARTS)/usr/lib/x86_64-linux-gnu"
 $(TPUI_PARTS)/.ready: $(TPUI_PARTS_LIST)
 	rm -rf "$(TPUI_PARTS)"
@@ -594,20 +594,20 @@ tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 	@# A newer date alone makes cargo compile the app again.
 	cd "$(BUILD_DIR)/tpui" && { cmp -s tpui-licenses.new tpui-licenses.txt || cp tpui-licenses.new tpui-licenses.txt; }
 	rm "$(BUILD_DIR)/tpui/tpui-licenses.new"
-	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
+	cd "$(ROOT)/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
 	  TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" $(TPUI_BUILD)
-	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui$(EXE)" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
-	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
+	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui$(EXE)" "$(ROOT)/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
+	cp "$(ROOT)/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
 
 tpui-check: tpui-ghostty
-	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
-	cd "$(ROOT)/native/tpui/mobile" && CARGO_TARGET_DIR="$(TPUI_TARGET)/mobile" $(CARGO) test --locked
+	cd "$(ROOT)/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
+	cd "$(ROOT)/tpui/mobile" && CARGO_TARGET_DIR="$(TPUI_TARGET)/mobile" $(CARGO) test --locked
 
 TP_WIRE_DIR := $(BUILD_DIR)/tp-wire
 tpui-wire-check: tpui-ghostty
 	rm -rf "$(TP_WIRE_DIR)"
 	bun scripts/tp-wire-fixture.ts write "$(TP_WIRE_DIR)"
-	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" \
+	cd "$(ROOT)/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" \
 	  TP1_FIXTURE_IN="$(TP_WIRE_DIR)/tp1.bin" TP3_FIXTURE_IN="$(TP_WIRE_DIR)/tp3.bin" \
 	  TP1_C2S_OUT="$(TP_WIRE_DIR)/tp1-c2s.bin" TP3_C2S_OUT="$(TP_WIRE_DIR)/tp3-c2s.bin" $(CARGO) test --locked turbopaseo::
 	bun scripts/tp-wire-fixture.ts read "$(TP_WIRE_DIR)"
@@ -617,10 +617,10 @@ TPUI_TREE := $(BUILD_DIR)/tpui/tree
 tpui-tree: tpui
 	rm -rf "$(TPUI_TREE)"
 	install -Dm755 "$(BUILD_DIR)/tpui/tpui" -t "$(TPUI_TREE)/bin"
-	install -Dm644 "$(ROOT)/native/tpui/assets/tpui.desktop" -t "$(TPUI_TREE)/share/applications"
+	install -Dm644 "$(ROOT)/tpui/assets/tpui.desktop" -t "$(TPUI_TREE)/share/applications"
 	install -Dm644 "$(BUILD_DIR)/tpui/tpui-licenses.txt" -t "$(TPUI_TREE)/share/licenses/tpui"
 	@set -eu; for size in 16 32 48 64 128 256 512; do \
-	  install -Dm644 "$(ROOT)/native/tpui/assets/icons/$${size}x$$size/tpui.png" \
+	  install -Dm644 "$(ROOT)/tpui/assets/icons/$${size}x$$size/tpui.png" \
 	    -t "$(TPUI_TREE)/share/icons/hicolor/$${size}x$$size/apps"; \
 	done
 
@@ -649,7 +649,7 @@ tpui-appimage: tpui-tree
 tpui-flatpak: tpui-tree
 	@mkdir -p "$(DIST_DIR)"
 	flatpak-builder --force-clean --disable-rofiles-fuse --default-branch=stable --state-dir="$(BUILD_DIR)/flatpak/state" \
-	  --repo="$(BUILD_DIR)/flatpak/repo" "$(BUILD_DIR)/flatpak/app" "$(ROOT)/native/tpui/linux/io.github.maci0.tpui.yml"
+	  --repo="$(BUILD_DIR)/flatpak/repo" "$(BUILD_DIR)/flatpak/app" "$(ROOT)/tpui/linux/io.github.maci0.tpui.yml"
 	flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
 	  "$(BUILD_DIR)/flatpak/repo" "$(TPUI_PACKAGE).flatpak" io.github.maci0.tpui stable
 	$(call sha256_beside,$(TPUI_PACKAGE).flatpak)
@@ -658,7 +658,7 @@ tpui-flatpak: tpui-tree
 tpui-dmg: TPUI_PACKAGE = $(DIST_DIR)/tpui-macos
 tpui-dmg:
 	@mkdir -p "$(DIST_DIR)"
-	TPUI_PROFILE=release TPUI_ARCHS="arm64 x86_64" CARGO_TARGET_DIR="$(TPUI_TARGET)" "$(ROOT)/native/tpui/macos/build.sh"
+	TPUI_PROFILE=release TPUI_ARCHS="arm64 x86_64" CARGO_TARGET_DIR="$(TPUI_TARGET)" "$(ROOT)/tpui/macos/build.sh"
 	@set -eu; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
 	  cp -R "$(TPUI_TARGET)/release/TPUI.app" "$$stage/"; \
 	  ln -s /Applications "$$stage/Applications"; \

@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const src = join(root, "native", "tp3-napi", "tp3_native.c");
 const out = join(root, "native", "tp3-napi", "tp3_native.node");
-const dictPath = join(root, "native", "tpui", "src", "tp3_zstd.dict");
+const dictPath = join(root, "tpui", "src", "tp3_zstd.dict");
 
 const argv = new Set(process.argv.slice(2));
 const usePgo =

@@ -31,7 +31,7 @@ Evaluated with load-independent hardware counters (`perf_event_open` `instructio
 | --- | --- |
 | CPU / OS | AMD Ryzen 9 9950X (16C / 32T), Linux `7.4.0-6-cachyos` x86-64, NVMe SSD (868 GB free of 5.4 TB), 123 GiB RAM |
 | Host load during runs | Busy shared host (load average ~65–86); primary comparisons use load-independent retired user-space instructions |
-| SQLite (Rust) | SQLite `3.55.0` bundled via `rusqlite 0.44` (matching `native/tpui/Cargo.toml`) |
+| SQLite (Rust) | SQLite `3.55.0` bundled via `rusqlite 0.44` (matching `tpui/Cargo.toml`) |
 | libSQL (Rust) | `libsql 0.10.0` (`default-features = false, features = ["core"]`, bundled SQLite `3.45.1` fork; standalone binary due to `sqlite3_*` symbol collision) |
 | Turso (Rust) | `turso 0.8.4` (`default-features = false`, syscall & `io_uring` backends) |
 | JS / TS Runtimes | Node `v26.15.1` (`node:sqlite`), Bun `1.5.0` (`bun:sqlite`), `libsql@0.5.29` (sync API), `@tursodatabase/database@0.8.4` (`./compat` sync API) |
@@ -60,7 +60,7 @@ Reproduced directly against Paseo schemas, queries, or test suites:
 | 8 | **High (Perf)** | 5 planner regressions (`O(log N)` → `O(N)`/`O(K·N)`) | Up to **4,064×** slowdown @ 10K (below) | `timeline`, `agents`, `workspaces`, `agent_message_queue` |
 | 9 | **Medium** | `multiprocess_wal` rejects `:memory:` | `experimental multiprocess WAL is not supported for in-memory database path ':memory:'` | In-memory Paseo tests & callers |
 | 10 | **Medium** | Rust `execute_batch` rejects row-returning PRAGMAs | `PRAGMA journal_mode = WAL` fails with `unexpected row during execution` | Rust callers porting `rusqlite::Connection::execute_batch` |
-| 11 | **Medium** | Default `fts` feature fails on Rust 1.101 | `turso_core-0.8.4/index_method/fts/directory.rs:345`: `DynVec::new_in` allocator type mismatch | Native Rust builds (`native/tpui` uses rustc 1.101) |
+| 11 | **Medium** | Default `fts` feature fails on Rust 1.101 | `turso_core-0.8.4/index_method/fts/directory.rs:345`: `DynVec::new_in` allocator type mismatch | Native Rust builds (`tpui` uses rustc 1.101) |
 
 ### libSQL (`tursodatabase/libsql`: `libsql 0.10.0` Rust, `libsql@0.5.29` JS)
 
@@ -69,7 +69,7 @@ Reproduced directly against Paseo schemas, queries, or test suites:
 | 1 | **Critical (Crash)** | Rust NAPI panic in `libsql@0.5.29` statement wrapper | `panicked at src/statement.rs:396:62: called Option::unwrap() on a None value` (`SIGABRT`) | `daemon-database.test.ts` test #22 (aborts 12 tests) |
 | 2 | **High** | Unfinalized statement blocks `COMMIT` in JS sync wrapper | `SqliteError: cannot commit transaction - SQL statements in progress` | `creation/index.test.ts` (`22/23`), `message-receipts/index.test.ts` (`9/10`) in index-plan tests |
 | 3 | **High (Perf)** | Rust `0.10.0` multi-reader WAL lock serialization + per-row heap churn | **12.5× lower** 16-reader throughput vs `rusqlite` (`79K` vs `987K` reads/4 s); `308` allocs / `13.3 KB` per 50-row query (`async_trait` + owned `Value`) | TPUI concurrent readers alongside daemon writer; wide reads (`agents.point_get` **4.14×** ins) |
-| 4 | **High (Linking)** | Unprefixed `sqlite3_*` C symbol collision in `libsql-ffi` | Duplicate `sqlite3_*` linker symbols alongside bundled `rusqlite` (`libsqlite3-sys`) | Blocks side-by-side or incremental migration in `native/tpui` |
+| 4 | **High (Linking)** | Unprefixed `sqlite3_*` C symbol collision in `libsql-ffi` | Duplicate `sqlite3_*` linker symbols alongside bundled `rusqlite` (`libsqlite3-sys`) | Blocks side-by-side or incremental migration in `tpui` |
 | 5 | **Medium (Version)** | Forked at SQLite `3.45.1` (~10 minor releases behind `3.55.0`) | Misses index-selection, Bloom-filter, and `EXISTS`-flattening fixes; `span_start_at_or_before` **8.25×** slower; `rows_before_cursor` picks `search_cover` over `active` | `sqlite-backend.test.ts:1238` fails index assertion; `timeline` span lookups |
 | 6 | **Low (API)** | `.get()` adds enumerable `_metadata` property to rows | Every row includes `_metadata: { duration }` unless stripped by a shim | Strict deep-equality / JSON serialization in JS |
 

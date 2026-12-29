@@ -57,7 +57,7 @@ python3 scripts/tpui-scale-report.py --output-stem tpui-pickers
 work=$(mktemp -d)
 for rev in 9570c4c 4e9458a 58fedd2; do
   git worktree add --detach "$work/$rev" "$rev"
-  (cd "$work/$rev/native/tpui" && CARGO_TARGET_DIR="$work/target" cargo build --locked --profile bench-fast --features bench)
+  (cd "$work/$rev/tpui" && CARGO_TARGET_DIR="$work/target" cargo build --locked --profile bench-fast --features bench)
   cp "$work/target/bench-fast/tpui" "$work/$rev.bin"
   mkdir "$work/$rev-home"
   HOME="$work/$rev-home" "$work/$rev.bin" --bench-scale frame.mention,frame.partial,frame.split_empty > "$work/$rev.json"

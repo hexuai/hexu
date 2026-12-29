@@ -7,6 +7,7 @@ on:
       - '.gitmodules'
       - 'Makefile'
       - 'native/**'
+      - 'tpui/**'
       - 'porffor-revision'
       - 'patches/**'
       - 'scripts/**'
@@ -34,7 +35,7 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
-  # A build with it looks for newer releases and installs them (native/tpui/src/releases.rs).
+  # A build with it looks for newer releases and installs them (tpui/src/releases.rs).
   TPUI_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 jobs:
@@ -91,7 +92,7 @@ jobs:
             ~/.cargo/git
             builds/tpui-target
             builds/ghostty-vt*
-          key: tpui-${{ matrix.host }}-${{ hashFiles('native/tpui/Cargo.lock', 'Makefile') }}
+          key: tpui-${{ matrix.host }}-${{ hashFiles('tpui/Cargo.lock', 'Makefile') }}
       - name: Install packaging tools (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -117,7 +118,7 @@ jobs:
         run: |
           make tpui-appimage tpui-flatpak TPUI_PGO=1
           (cd dist && sha256sum -c *.sha256)
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' tpui/Cargo.toml | head -1)
           # Both run on what a distribution with the oldest supported glibc has.
           newest=$(objdump -T builds/tpui/tpui | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
           printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
@@ -154,7 +155,7 @@ jobs:
         run: |
           make tpui-dmg
           (cd dist && shasum -a 256 -c *.sha256)
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' tpui/Cargo.toml | head -1)
           mount="$RUNNER_TEMP/dmg"
           hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" dist/tpui-*.dmg
           test "$(readlink "$mount/Applications")" = /Applications
@@ -171,7 +172,7 @@ jobs:
           open -n "$app" --args --url ws://127.0.0.1:1/ws
           sleep 15
           pgrep -f "$app/Contents/MacOS/TPUI"
-          swift native/tpui/macos/window-check.swift
+          swift tpui/macos/window-check.swift
           screencapture -x "$RUNNER_TEMP/tpui.png" || true
           pkill -f "$app/Contents/MacOS/TPUI"
           ditto "$app" /Applications/TPUI.app
@@ -184,7 +185,7 @@ jobs:
           node scripts/tpui-update-check.ts dist/tpui-macos.dmg "$exe"
           test "$(stat -f %i "$exe")" != "$before"
           codesign --verify --strict --deep /Applications/TPUI.app
-          swift native/tpui/macos/window-check.swift
+          swift tpui/macos/window-check.swift
           screencapture -x "$RUNNER_TEMP/tpui-updated.png" || true
           test ! -e /Applications/.TPUI.app.update
           pkill -f "$exe"
@@ -196,7 +197,7 @@ jobs:
         run: |
           mingw32-make tpui-exe PYTHON=python
           (cd dist && sha256sum -c *.sha256)
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' tpui/Cargo.toml | head -1)
           test "$(dist/tpui-windows-x64.exe --version)" = "tpui $version"
           # It opens no console, and needs only libraries that every Windows has.
           objdump -p dist/tpui-windows-x64.exe > "$RUNNER_TEMP/tpui.txt"
@@ -206,7 +207,7 @@ jobs:
       - name: Test the replacement of a running program (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        working-directory: native/tpui
+        working-directory: tpui
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/builds/tpui-target
         run: |
@@ -224,7 +225,7 @@ jobs:
             "$exe" --url ws://127.0.0.1:1/ws
           # The replaced program is gone.
           test "$(ls -A "$RUNNER_TEMP/installed")" = tpui.exe
-          powershell -NoProfile -ExecutionPolicy Bypass -File native/tpui/windows/window-check.ps1 \
+          powershell -NoProfile -ExecutionPolicy Bypass -File tpui/windows/window-check.ps1 \
             "$exe" "$RUNNER_TEMP\\tpui-updated.png"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -411,7 +412,7 @@ jobs:
           make dist TPUI_PGO=1
           make tp-check
           if [ "$RUNNER_OS" = Linux ]; then
-            (root="$PWD"; cd native/tpui && TPUI_GHOSTTY_PREFIX="$root/builds/ghostty-vt" CARGO_TARGET_DIR="$root/builds/tpui-target" cargo test --release --locked)
+            (root="$PWD"; cd tpui && TPUI_GHOSTTY_PREFIX="$root/builds/ghostty-vt" CARGO_TARGET_DIR="$root/builds/tpui-target" cargo test --release --locked)
           fi
       - name: Verify the installed archive
         id: archive_verification

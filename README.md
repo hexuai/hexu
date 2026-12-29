@@ -39,7 +39,7 @@ Run `tp start`, then open TPUI (`tpui` on Linux x64).
 - **Coordinate work.** Share terminals across clients, open browser tabs and import sessions. Post to the [workspace board](docs/tpui.md#workspace-board), split tasks with [Spydr](docs/tpui.md#spydr) or compare answers in the [Agent arena](docs/tpui.md#agent-arena).
 - **Follow activity.** Inspect processes, disk use and token costs, or watch [Stroll, Vibe mode and the agent graph](docs/tpui.md#ambient-views).
 
-[Mobile clients](native/tpui/mobile/) · [macOS builds](native/tpui/macos/) · [On-demand Blender and SolidCraft MCP proxy](scripts/mcp-on-demand/README.md)
+[Mobile clients](tpui/mobile/) · [macOS builds](tpui/macos/) · [On-demand Blender and SolidCraft MCP proxy](scripts/mcp-on-demand/README.md)
 
 ## Performance
 

@@ -11,7 +11,7 @@ On Linux x64, [`tp`](daemon.md#installation) installs TPUI alongside the native 
 - `tpui-linux-x64` needs glibc 2.28 or newer. Make it executable and run it.
 - `tpui-linux-x64.AppImage` needs glibc 2.28 or newer. Make it executable and start it.
 - `tpui-linux-x64.flatpak` installs with `flatpak install --user <file>` and starts with
-  `flatpak run io.github.maci0.tpui`. See [Flatpak differences](../native/tpui/linux/README.md#flatpak).
+  `flatpak run io.github.maci0.tpui`. See [Flatpak differences](../tpui/linux/README.md#flatpak).
 - `tpui-macos.dmg` is for Apple silicon and Intel with macOS 13 or newer. The app is not
   notarized: after the first start fails, allow it in **System Settings → Privacy & Security**.
 - `tpui-windows-x64.exe` is for 64-bit Windows 10 or newer and needs no installation. It is not
@@ -23,10 +23,10 @@ for a newer release 10 seconds after they start and then every 6 hours, compare 
 SHA-256 sum, install it and restart once you pause. **Settings → Updates** turns off each step. What
 `tp` installed waits for `tp update`, and a build of your own never replaces itself.
 
-To build the client from [source](../native/tpui), run `make tpui` with Rust 1.98 and Zig 0.17 or newer. The binary is `builds/tpui/tpui`. Run `make tpui-check` for tests or `make tpui TPUI_PGO=1` for a [profile-guided build](performance.md#profile-guided-build) in two passes.
+To build the client from [source](../tpui), run `make tpui` with Rust 1.98 and Zig 0.17 or newer. The binary is `builds/tpui/tpui`. Run `make tpui-check` for tests or `make tpui TPUI_PGO=1` for a [profile-guided build](performance.md#profile-guided-build) in two passes.
 
-[TPUI mobile](../native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
-The [macOS app](../native/tpui/macos/) links the desktop client into a Swift AppKit shell.
+[TPUI mobile](../tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
+The [macOS app](../tpui/macos/) links the desktop client into a Swift AppKit shell.
 
 ## Setup wizard
 
@@ -94,13 +94,13 @@ Quick Terminal. If **Settings → Plugins** turns it off, its shell shows as a t
 In **Settings → Skills**, use **Install TPUI skills** to install these skills on your computer, or
 **Install Paseo skills** to install the selected Paseo skills on the connected daemon:
 
-- [tpui-tabbar](../native/tpui/skills/tpui-tabbar/SKILL.md) organizes the open tabs in groups.
-- [tpui-plugin](../native/tpui/skills/tpui-plugin/SKILL.md) makes the UI of Paseo plugins work in TPUI. It
+- [tpui-tabbar](../tpui/skills/tpui-tabbar/SKILL.md) organizes the open tabs in groups.
+- [tpui-plugin](../tpui/skills/tpui-plugin/SKILL.md) makes the UI of Paseo plugins work in TPUI. It
   needs Bun, Node.js and a checkout of this repository.
-- [paseo-tidy](../native/tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
+- [paseo-tidy](../tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
   online hosts clear names, and adds missing project icons. It needs Bun.
-- [tpui-bug-triage](../native/tpui/skills/tpui-bug-triage/SKILL.md) finds the cause of a TPUI bug, and
-  [tpui-bug-fix](../native/tpui/skills/tpui-bug-fix/SKILL.md) fixes it. **Bug reports** gives both to its agents.
+- [tpui-bug-triage](../tpui/skills/tpui-bug-triage/SKILL.md) finds the cause of a TPUI bug, and
+  [tpui-bug-fix](../tpui/skills/tpui-bug-fix/SKILL.md) fixes it. **Bug reports** gives both to its agents.
 
 On Linux and macOS, you can also install the TPUI skills with
 `tpui tabbar install-skill "$HOME/.agents/skills"`. Reload your agent's skills after installation.
@@ -372,7 +372,7 @@ microphone button. With the built-in YOLO UI selected, Vibe mode enables auto-ap
 turns it off on exit if Vibe mode turned it on.
 
 Choose a sound in the top bar or press **S** to cycle through nine styles. They crossfade
-over two seconds. Vibe plays [recorded notes](../native/tpui/assets/instruments) and synthesizes
+over two seconds. Vibe plays [recorded notes](../tpui/assets/instruments) and synthesizes
 other instruments locally. On macOS and Windows, music and dictation use the default sound devices
 and need no other program. On Linux they use the programs of PipeWire, PulseAudio or ALSA, or
 FFmpeg. macOS asks once whether TPUI may use the microphone.

@@ -15,7 +15,7 @@ if (!folder) {
 }
 const target = resolve(folder);
 const cargo = process.env.CARGO ?? "cargo";
-$.cwd(join(import.meta.dir, "../native/tpui"));
+$.cwd(join(import.meta.dir, "../tpui"));
 
 const version = await $`rustc -vV`.text();
 const field = (name: string) => version.match(new RegExp(`^${name}: (.*)$`, "m"))?.[1] ?? "";

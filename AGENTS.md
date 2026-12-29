@@ -40,15 +40,15 @@ Leave generated files, third-party files and submodules alone.
 
 - Never stop or restart the port-6767 daemon without permission (it hosts running agents, including yours). Test against a daemon with its own `PASEO_HOME` and port.
 - Older and newer daemons connect. Gate version-dependent features on `state.features()`. New reply fields MUST be optional or defaulted, and new tagged enums MUST have `#[serde(other)]` (unparseable payloads can drop silently).
-- The TP wire format lives in `native/tpui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, and `paseo/packages/protocol/src/turbopaseo*.ts`. Update all three together, negotiated by version. `cargo test` decodes TypeScript output committed in `native/tpui/testdata`: after a format change, rewrite it with `bun scripts/tp-wire-fixture.ts write native/tpui/testdata`, then run `make tpui-wire-check`, which compares both directions with the current submodule.
+- The TP wire format lives in `tpui/src/turbopaseo.rs`, `native/tp3-napi/tp3_native.c`, and `paseo/packages/protocol/src/turbopaseo*.ts`. Update all three together, negotiated by version. `cargo test` decodes TypeScript output committed in `tpui/testdata`: after a format change, rewrite it with `bun scripts/tp-wire-fixture.ts write tpui/testdata`, then run `make tpui-wire-check`, which compares both directions with the current submodule.
 - After reconnect, resend only daemon-deduplicated commands (messages by ID). Any other command with a waiting caller MUST fail with an error when the connection is down or drops.
 - Write state files with `session::write_private` (atomic, mode 0600), and pre-create private SQLite files with mode 0600 before opening. Open daemon and other-agent databases and transcripts read-only.
 - Bump a store's version when its layout or semantics change. Rebuild caches of other versions; leave non-cache data from newer versions untouched.
 - Open links from agents, plugins, and pages via `browser::open_link` or `browser::open_external_url` (scheme-checked).
 - Under `cfg!(test)`, code writing settings, state, or caches, or playing sound MUST be disabled or use a temporary path. Tests missing a required tool, file, or env var MUST fail or print that they did not run.
-- CI compiles `tpui` and its tests on Linux, Windows and macOS, but runs the tests on Linux only; report behavior on other platforms as untested unless run there. `native/tpui/mobile` compiles `protocol.rs` and `turbopaseo.rs`: after editing either, run `cargo test --locked` there.
+- CI compiles `tpui` and its tests on Linux, Windows and macOS, but runs the tests on Linux only; report behavior on other platforms as untested unless run there. `tpui/mobile` compiles `protocol.rs` and `turbopaseo.rs`: after editing either, run `cargo test --locked` there.
 
-# Interface rules (`native/tpui`)
+# Interface rules (`tpui`)
 
 - Prefer controls in `ui/widgets.rs`. Hand-painted controls MUST set role, name, and state via `widget_info` and render both keyboard focus and hover.
 - Use `Palette` colors, never literals, except in art, brand marks, and charts. Status conveyed by color MUST also appear in text, icon, or spoken name.
@@ -56,7 +56,7 @@ Leave generated files, third-party files and submodules alone.
 - On request failure, revert optimistic UI changes, show the error, and restore typed text.
 - Stop decorative motion when **Settings → Motion** is off (`motion::is_on()`).
 
-# Frame, hot path and cache rules (`native/tpui`)
+# Frame, hot path and cache rules (`tpui`)
 
 - The budget of the UI thread for a whole frame is 1 ms at p50 and p95: layout, tessellation, upload
   and submit. The frame counter's time covers layout only; its popup shows the whole frame.

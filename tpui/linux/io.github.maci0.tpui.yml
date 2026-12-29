@@ -34,6 +34,6 @@ modules:
       - desktop-file-edit --set-key=StartupWMClass --set-value=$FLATPAK_ID /app/share/applications/tpui.desktop
     sources:
       - type: dir
-        path: ../../../builds/tpui/tree
+        path: ../../builds/tpui/tree
       - type: file
         path: io.github.maci0.tpui.metainfo.xml

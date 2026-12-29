@@ -3,7 +3,7 @@
 ## App icon
 
 Edit `TurboPaseo.svg` for the logo and `rotor.svg` for the animated turbine.
-Run `bun native/tpui/assets/icons/export.ts` from the repo root with
+Run `bun tpui/assets/icons/export.ts` from the repo root with
 `rsvg-convert` and ImageMagick 7 installed to regenerate the PNGs.
 `TurboPaseo.blend` retains the previous 3D design.
 

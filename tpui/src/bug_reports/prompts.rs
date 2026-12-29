@@ -272,7 +272,7 @@ fn add_sandbox(text: &mut String, confined: bool, refused: bool) {
     }
     text.push_str(
         "- You work in a sandbox. Commands have no network, can write only in this folder, and do not see the rest of the home folder. \
-         TPUI has downloaded what `source/native/tpui` depends on, and cargo is set to work offline. Leave the sandbox as it is. \
+         TPUI prefetches the client’s Cargo dependencies when its source is present. Cargo is set to work offline. Leave the sandbox as it is. \
          Builds run on this computer, also where the repository asks for another one, so build and test only what you need.\n",
     );
     text.push_str(if refused {

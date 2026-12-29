@@ -410,7 +410,7 @@ At 10 daemon events/s (streaming + status): p50 0.99–1.97 → 0.58–1.14 ms, 
 
 ### What changed
 
-- GPU-retained panels/rows ([`pane.rs`](../native/tpui/src/pane.rs)); `state.rs` tracks dirty scope per daemon event (other-agent update → its sidebar row + tabs; active-agent stream → tail rows).
+- GPU-retained panels/rows ([`pane.rs`](../tpui/src/pane.rs)); `state.rs` tracks dirty scope per daemon event (other-agent update → its sidebar row + tabs; active-agent stream → tail rows).
 - Retained parts hold ref-counted texture handles (avoiding `egui-wgpu` freeing unrequested SVG sizes while a bind group still references them).
 - Non-overlapping triangle sorting by texture and clip rect cut idle draw calls 313 → ~70; identical spinners share one tessellated arc/frame; per-row IDs keep hover bound during scroll.
 

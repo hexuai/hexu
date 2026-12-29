@@ -4,7 +4,7 @@
     scripts/tpui-scale-report.py                                 draws docs/tpui-perf.html from docs/tpui-perf.json
     scripts/tpui-scale-report.py --run Original=old Now=new      measures these binaries first, about 100 s for each
 
-Build a binary with `cargo build --profile bench-fast --features bench` in native/tpui. Sizes that were not measured are
+Build a binary with `cargo build --profile bench-fast --features bench` in tpui. Sizes that were not measured are
 projected if the model predicts the largest measured size from smaller ones, and are otherwise left out with the reason.
 Use --output-stem NAME to save or redraw a measured-only report under docs/NAME.{json,html}.
 """

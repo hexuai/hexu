@@ -14,9 +14,9 @@ mkdir -p "$bundle/Contents/"{Resources,MacOS} "$icons"
 slices=()
 for arch in ${TPUI_ARCHS:-$(uname -m)}; do
     cpu="${arch/arm64/aarch64}"
-    prefix="${TPUI_GHOSTTY_PREFIX:-$(cd ../.. && pwd)/builds/ghostty-vt-$cpu}"
+    prefix="${TPUI_GHOSTTY_PREFIX:-$(cd .. && pwd)/builds/ghostty-vt-$cpu}"
     if [[ -z "${TPUI_GHOSTTY_PREFIX:-}" ]]; then
-        make -C ../.. tpui-ghostty TPUI_GHOSTTY_DIR="ghostty-vt-$cpu" \
+        make -C .. tpui-ghostty TPUI_GHOSTTY_DIR="ghostty-vt-$cpu" \
             TPUI_ZIG_TARGET="$cpu-macos.$MACOSX_DEPLOYMENT_TARGET"
     fi
     TPUI_GHOSTTY_PREFIX="$prefix" cargo build --locked --profile "$profile" \
@@ -38,7 +38,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 plutil -replace CFBundleShortVersionString -string "$version" "$bundle/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$version" "$bundle/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$bundle/Contents/Info.plist"
-cp ../ghostty/LICENSE "$bundle/Contents/Resources/libghostty-vt-LICENSE"
+cp ../native/ghostty/LICENSE "$bundle/Contents/Resources/libghostty-vt-LICENSE"
 for size in 16 32 128 256 512; do
     for scale in 1 2; do
         suffix=""

@@ -4075,7 +4075,7 @@ mod tests {
             }))
             .unwrap(),
             serde_json::from_value(serde_json::json!({
-                "path": "native/tpui/src/main.rs",
+                "path": "tpui/src/main.rs",
                 "additions": 67320,
                 "deletions": 16,
                 "isNew": true,

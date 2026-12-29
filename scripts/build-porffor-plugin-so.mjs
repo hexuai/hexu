@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Experimental: precompile a real Paseo client plugin (.tsx/.ts/.js) through Porffor
- * into a Linux shared library (.so) that `native/tpui` loads via `dlopen`
+ * into a Linux shared library (.so) that `tpui` loads via `dlopen`
  * with zero embedded JS engine.
  *
  * Usage:

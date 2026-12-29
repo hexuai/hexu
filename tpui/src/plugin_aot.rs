@@ -3590,7 +3590,7 @@ pub fn find_compiler_script() -> Option<PathBuf> {
 /// The tree around the executable comes before the one it was built from: a release can be built
 /// from a copy of the tree, which has no Porffor.
 fn compiler_script_in(exe: Option<&Path>, manifest_dir: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
-    let source = manifest_dir.join("../..");
+    let source = manifest_dir.join("..");
     exe.into_iter()
         .flat_map(Path::ancestors)
         .chain([source.as_path()])
@@ -4176,17 +4176,17 @@ mod tests {
         let script = |root: &Path| root.join("scripts/build-porffor-plugin-so.mjs");
         for root in [&installed, &copy, &cwd] {
             std::fs::create_dir_all(root.join("scripts")).unwrap();
-            std::fs::create_dir_all(root.join("native/tpui")).unwrap();
+            std::fs::create_dir_all(root.join("tpui")).unwrap();
             std::fs::write(script(root), "").unwrap();
         }
-        let manifest_dir = copy.join("native/tpui");
+        let manifest_dir = copy.join("tpui");
         let find = |exe: &Path| {
             let found = compiler_script_in(Some(exe), &manifest_dir, Some(&cwd));
             found.map(|path| path.canonicalize().unwrap())
         };
         let real = |root: &Path| Some(script(root).canonicalize().unwrap());
 
-        let exe = installed.join("native/tpui/target/release/tpui");
+        let exe = installed.join("tpui/target/release/tpui");
         assert_eq!(find(&exe), real(&installed));
         assert_eq!(find(Path::new("/usr/bin/tpui")), real(&copy), "outside any tree");
         std::fs::remove_file(script(&copy)).unwrap();

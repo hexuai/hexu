@@ -226,7 +226,7 @@ Unified catalog: `paseo/packages/server/src/server/speech/providers/local/sherpa
 
 - **Device:** `features.{dictation,voiceMode}.stt.device` (`"auto"` default, `"gpu"`, `"cpu"`); env overrides `PASEO_{DICTATION,VOICE}_LOCAL_STT_DEVICE`.
 - **Model:** `features.{dictation,voiceMode}.stt.model`; env overrides `PASEO_{DICTATION,VOICE}_LOCAL_STT_MODEL`.
-- **Settings → Voice:** TPUI (`native/tpui/src/ui/voice_settings.rs`) and Paseo app (`paseo/packages/app/src/screens/settings/voice/speech-provider-sheet.tsx`) expose engine filter (`All`/`sherpa-onnx`/`transcribe.cpp`), compute device (`Auto`/`GPU`/`CPU`), and one-click **Recommended setups** matching the Executive Summary.
+- **Settings → Voice:** TPUI (`tpui/src/ui/voice_settings.rs`) and Paseo app (`paseo/packages/app/src/screens/settings/voice/speech-provider-sheet.tsx`) expose engine filter (`All`/`sherpa-onnx`/`transcribe.cpp`), compute device (`Auto`/`GPU`/`CPU`), and one-click **Recommended setups** matching the Executive Summary.
 
 ### Reproducing the Benchmark Lab
 

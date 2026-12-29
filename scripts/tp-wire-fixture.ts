@@ -4,7 +4,7 @@
 //   bun scripts/tp-wire-fixture.ts write <folder>   what a daemon sends, as tp1.bin and tp3.bin
 //   bun scripts/tp-wire-fixture.ts read <folder>    checks tp1-c2s.bin and tp3-c2s.bin from tpui
 //
-// `cargo test` reads the first two files from `native/tpui/testdata`: write them again when the
+// `cargo test` reads the first two files from `tpui/testdata`: write them again when the
 // format changes. `make tpui-wire-check` compares both directions with the current submodule.
 import assert from "node:assert/strict";
 import fs from "node:fs";

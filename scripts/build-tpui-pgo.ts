@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * 2-stage LLVM Profile-Guided Optimization (PGO) + target-cpu=native build pipeline for `native/tpui`.
+ * 2-stage LLVM Profile-Guided Optimization (PGO) + target-cpu=native build pipeline for `tpui`.
  *
  * Usage:
  *   bun scripts/build-tpui-pgo.ts                 # Build PGO-optimized `tpui` (release profile)
@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
-const tpuiDir = join(root, "native", "tpui");
+const tpuiDir = join(root, "tpui");
 
 const args = process.argv.slice(2);
 const compareMode = args.includes("--compare");

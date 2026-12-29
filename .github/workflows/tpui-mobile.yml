@@ -5,9 +5,9 @@ on:
   pull_request:
     paths: &paths
       - '.github/workflows/tpui-mobile.yml'
-      - 'native/tpui/mobile/**'
-      - 'native/tpui/src/protocol.rs'
-      - 'native/tpui/src/turbopaseo.rs'
+      - 'tpui/mobile/**'
+      - 'tpui/src/protocol.rs'
+      - 'tpui/src/turbopaseo.rs'
   push:
     branches: [main]
     paths: *paths
@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - name: Test the mobile client
-        working-directory: native/tpui/mobile
+        working-directory: tpui/mobile
         run: |
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
