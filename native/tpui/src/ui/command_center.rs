@@ -184,7 +184,7 @@ impl Page {
             Self::Arena => state.config.builtin_plugin_uis.use_agent_arena(),
             Self::Skills => state.config.builtin_plugin_uis.use_skills(),
             Self::Processes => {
-                state.config.builtin_plugin_uis.use_resources() && state.sees_processes()
+                state.config.builtin_plugin_uis.use_resources() && state.has_resources_view()
             }
             Self::Map => state.config.builtin_plugin_uis.use_map(),
             Self::Sweep => state.config.builtin_plugin_uis.use_sweep(),
@@ -1269,7 +1269,7 @@ impl PaletteStateKey {
             | (u32::from(state.closed_tabs.is_empty()) << 3)
             | (u32::from(state.config.experimental_aot_plugins) << 4)
             | (u32::from(state.use_builtin_better_paseo()) << 5)
-            | (u32::from(state.sees_processes()) << 6)
+            | (u32::from(state.has_resources_view()) << 6)
             | (u32::from(state.use_builtin_subscriptions()) << 7)
             | (u32::from(state.use_builtin_aliases()) << 8)
             | (u32::from(state.use_builtin_cleanup()) << 9)
