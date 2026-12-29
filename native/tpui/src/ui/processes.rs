@@ -3336,7 +3336,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
             RowKind::Project { label, .. } => (label.clone(), label.clone(), identity_color(label)),
             RowKind::Paseo => ("Paseo".to_owned(), "paseo".to_owned(), p.accent_bright),
             RowKind::Leftover => (
-                "Not in sidebar".to_owned(),
+                "Not in the sidebar".to_owned(),
                 "not in the sidebar".to_owned(),
                 p.foreground_muted,
             ),
