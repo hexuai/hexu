@@ -27,6 +27,7 @@ const ROOTS: &[&str] = &[
     ".windsurf/skills",
     ".kiro/skills",
     ".copilot/skills",
+    ".microagent/skills",
 ];
 
 #[derive(Clone, Default, Deserialize, PartialEq, Eq)]
@@ -4028,5 +4029,10 @@ mod tests {
         let stats = lib.stats();
         assert_eq!(stats.rows.len(), 1);
         assert_eq!(stats.rows[0].name, "beta");
+    }
+
+    #[test]
+    fn microagent_skills_root_is_registered() {
+        assert!(ROOTS.contains(&".microagent/skills"));
     }
 }

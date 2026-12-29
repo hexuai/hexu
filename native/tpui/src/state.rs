@@ -1879,6 +1879,7 @@ pub fn provider_label_cow(id: &str) -> std::borrow::Cow<'static, str> {
         "copilot" => Cow::Borrowed("GitHub Copilot"),
         "gemini" => Cow::Borrowed("Gemini"),
         "antigravity" => Cow::Borrowed("Antigravity"),
+        "microagent" => Cow::Borrowed("Microagent"),
         "muse" => Cow::Borrowed("Muse Code"),
         "grok" => Cow::Borrowed("Grok Build"),
         "grok-cloud" => Cow::Borrowed("Grok Build Cloud"),
@@ -16427,6 +16428,7 @@ mod tests {
     fn grok_provider_is_named_grok_build() {
         assert_eq!(provider_label("grok"), "Grok Build");
         assert_eq!(provider_label("grok-cloud"), "Grok Build Cloud");
+        assert_eq!(provider_label("microagent"), "Microagent");
         assert_eq!(provider_entry_name("grok", Some("Grok")), "Grok Build");
         assert_eq!(provider_entry_name("grok", Some("Grok CLI")), "Grok Build");
         assert_eq!(provider_entry_name("grok", Some("Grok Work")), "Grok Work");
