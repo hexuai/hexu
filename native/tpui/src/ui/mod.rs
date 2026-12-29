@@ -1691,10 +1691,11 @@ fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: f64) {
                 Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. }
                 if modifiers.is_none()
             ))) {
+                let delay = state.config.space_hold_dictation_delay();
                 state.space_hold = Some(SpaceHold::Waiting {
-                    deadline: now + 2.0, field, agent: state.selected_agent_id.clone(),
+                    deadline: now + delay.as_secs_f64(), field, agent: state.selected_agent_id.clone(),
                 });
-                ctx.request_repaint_after(Duration::from_secs(2));
+                ctx.request_repaint_after(delay);
             }
             return;
         };
@@ -2585,6 +2586,68 @@ mod tests {
         assert!(state.dictation.is_recording());
         frame(7.2, vec![space(false)], &mut state);
         assert!(!state.dictation.is_recording());
+        assert!(state.space_hold.is_none());
+    }
+
+    #[test]
+    fn space_hold_uses_the_configured_delay() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Connected(Default::default());
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, vec![]);
+        let space = |pressed| egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let frame = |now, events, state: &mut AppState| {
+            let mut input = raw_input(events);
+            input.time = Some(now);
+            ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
+        };
+
+        // Shorter configured delay (0.5 s).
+        state.config.space_hold_dictation_delay_ms = 500;
+        frame(1.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        frame(1.49, vec![], &mut state);
+        assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+        assert!(!state.dictation.is_recording());
+        frame(1.5, vec![], &mut state);
+        assert!(state.composer_text.is_empty());
+        assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
+        assert!(state.dictation.is_recording());
+        frame(1.6, vec![space(false)], &mut state);
+        assert!(!state.dictation.is_recording());
+        assert!(state.space_hold.is_none());
+
+        // Longer configured delay (3.5 s).
+        state.composer_text.clear();
+        state.config.space_hold_dictation_delay_ms = 3500;
+        frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        frame(7.5, vec![], &mut state);
+        assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+        assert!(!state.dictation.is_recording());
+        frame(8.49, vec![], &mut state);
+        assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+        frame(8.5, vec![], &mut state);
+        assert!(state.composer_text.is_empty());
+        assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
+        assert!(state.dictation.is_recording());
+        frame(8.6, vec![space(false)], &mut state);
+        assert!(!state.dictation.is_recording());
+        assert!(state.space_hold.is_none());
+
+        // Out-of-range configured delay (0 ms) clamps to the 0.2 s minimum.
+        state.composer_text.clear();
+        state.config.space_hold_dictation_delay_ms = 0;
+        frame(12.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        frame(12.19, vec![], &mut state);
+        assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+        frame(12.2, vec![], &mut state);
+        assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
+        frame(12.3, vec![space(false)], &mut state);
         assert!(state.space_hold.is_none());
     }
 
