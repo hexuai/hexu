@@ -106,7 +106,7 @@ struct Trail {
     /// Whether it is at its end, or on the way there.
     follows: bool,
     lag: Slack,
-    /// The offset it was given in this pass.
+    /// Offset last supplied to the scroll area while gliding.
     given: Option<f32>,
 }
 
@@ -367,9 +367,14 @@ pub fn trail(ui: &Ui, id: Id) -> Option<f32> {
             return None;
         }
         let scale = ui.ctx().pixels_per_point();
-        let offset = trail.end - trail.lag.left(now, 0.3);
-        trail.given = (trail.lag.left != 0.0).then_some((offset * scale).round() / scale);
-        trail.given.or(Some(trail.end))
+        let lag = trail.lag.left(now, 0.3);
+        let offset = if lag == 0.0 {
+            trail.end
+        } else {
+            ((trail.end - lag) * scale).round() / scale
+        };
+        trail.given = Some(offset);
+        Some(offset)
     })
 }
 
@@ -404,8 +409,7 @@ pub fn grown_above(id: Id, grown: f32) {
     });
 }
 
-/// Notes where a list was scrolled to that `follows` its end. Returns how far it is from the end
-/// only because it is on its way there.
+/// Records scroll position and returns the bottom gap attributable to the glide.
 pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) -> f32 {
     let (now, on) = (motion::now(), motion::is_on());
     let content = output.content_size.y;
@@ -418,16 +422,12 @@ pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) 
         let trail = f.trails.entry(id).or_insert(new);
         let on = on && follows;
         let follows = on && !by_hand && trail.seen >= since && trail.follows;
-        // What came in beyond the longest way to glide. The next frame skips it.
-        let mut skipped = 0.0;
         if follows {
             let room = LONGEST_LAG - trail.lag.left;
             // A view that changes its height glides by itself.
             let grown = (content - trail.content).min(end - trail.end.min(end));
             if grown > 0.0 {
-                let glides = grown.min(room.max(0.0));
-                trail.lag.push(glides, now);
-                skipped = grown - glides;
+                trail.lag.push(grown.min(room.max(0.0)), now);
             } else if grown < 0.0 {
                 // Shorter content already ends in view.
                 trail.lag.left = (trail.lag.left + grown).max(0.0);
@@ -435,12 +435,19 @@ pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) 
         } else {
             (trail.lag, trail.given) = (Slack::default(), None);
         }
-        if trail.lag.left != 0.0 {
+        // While gliding, the scroll area receives an offset based on the previous
+        // layout. Growth can leave a larger gap than the capped animation lag.
+        let at_given = follows && trail.given.is_some_and(|given| (offset - given).abs() <= 0.5);
+        let gap = end - offset;
+        if trail.lag.left == 0.0 && !(at_given && gap > 0.5) {
+            trail.given = None;
+        }
+        if trail.lag.left != 0.0 || trail.given.is_some() {
             motion::keep_moving();
         }
         trail.follows = follows || (on && offset >= end - 0.5);
         (trail.seen, trail.content, trail.end, trail.offset) = (pass, content, end, offset);
-        trail.lag.left + skipped
+        if at_given { gap } else { trail.lag.left }
     })
 }
 
@@ -890,6 +897,41 @@ mod tests {
     use egui::Pos2;
 
     const FRAME: f64 = 1.0 / 120.0;
+
+    #[test]
+    fn jumping_to_the_end_keeps_following_when_content_grows_during_the_glide() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("growing_timeline");
+        let mut following = false;
+        let mut frame = |now, height, viewport, jump| {
+            motion::tick(now, true);
+            begin_pass(false);
+            let mut gap = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if jump {
+                    assert!(go_to_end(id));
+                    following = true;
+                }
+                let offset = if following { trail(ui, id) } else { Some(0.0) };
+                let mut area = egui::ScrollArea::vertical().max_height(viewport);
+                if let Some(offset) = offset {
+                    area = area.vertical_scroll_offset(offset);
+                }
+                let output = area.show(ui, |ui| ui.set_min_height(height));
+                gap = output.content_size.y - output.inner_rect.height() - output.state.clamped_offset().y;
+                following = gap - trailed(ui, id, &output, following) <= 40.0;
+            });
+            output.textures_delta.clear();
+            gap
+        };
+        frame(1.0, 800.0, 200.0, false);
+        assert!(frame(1.0 + FRAME, 1200.0, 80.0, true) > LONGEST_LAG + 40.0);
+        let mut gap = f32::INFINITY;
+        for step in 2..60 {
+            gap = frame(1.0 + f64::from(step) * FRAME, 1200.0, 80.0, false);
+        }
+        assert!(gap <= 0.5, "remaining gap: {gap}");
+    }
 
     fn way(slack: &mut Slack, now: &mut f64, frames: usize) -> Vec<f32> {
         (0..frames)
