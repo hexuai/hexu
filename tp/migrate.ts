@@ -1,0 +1,3188 @@
+// Inspects an existing Paseo, Paseo Bun, or older TurboPaseo setup for conflicts and offers safe fixes.
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { homedir, uptime } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { note, outputFormat, result, warn } from "./cli.ts";
+import { observeDaemon, restart } from "./daemon.ts";
+import { daemonConfig, listenOwnership, processExecutable } from "./diagnostics.ts";
+import { fail } from "./errors.ts";
+import { replaceFile, replaceLink } from "./files.ts";
+import { CONFIG, read } from "./settings.ts";
+
+export type Severity = "blocker" | "warning" | "info";
+export type Category =
+  | "packages"
+  | "path"
+  | "links"
+  | "shell"
+  | "daemon"
+  | "service"
+  | "home"
+  | "plugins"
+  | "environment"
+  | "cleanup";
+
+export interface PathBinary {
+  name: string;
+  path: string;
+  dir_index: number;
+  kind: string;
+  target: string | null;
+  shadows_tp: boolean;
+}
+
+export interface MigrationFinding {
+  id: string;
+  category: Category;
+  severity: Severity;
+  summary: string;
+  detail: string;
+  path: string | null;
+  source: string | null;
+  fixable: boolean;
+  action_id: string | null;
+  manual_command: string | null;
+}
+
+export interface MigrationAction {
+  id: string;
+  finding_id: string;
+  kind: string;
+  summary: string;
+  path: string | null;
+  backup_path: string | null;
+  interrupts_daemon: boolean;
+  reversible: boolean;
+}
+
+export interface MigrationOutcome {
+  id: string;
+  summary: string;
+  path: string | null;
+  backup_path: string | null;
+  detail: string | null;
+}
+
+export interface MigrateReport {
+  prefix: string;
+  home: string;
+  dry_run: boolean;
+  fix_requested: boolean;
+  include_daemon: boolean;
+  changed: boolean;
+  counts: {
+    blockers: number;
+    warnings: number;
+    info: number;
+    fixable: number;
+  };
+  path_entries: PathBinary[];
+  findings: MigrationFinding[];
+  actions: MigrationAction[];
+  applied: MigrationOutcome[];
+  skipped: MigrationOutcome[];
+  manual_steps: string[];
+}
+
+export interface CommandResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export interface MigrateOptions {
+  fix: boolean;
+  yes: boolean;
+  dryRun: boolean;
+  includeDaemon: boolean;
+}
+
+export interface MigrateContext {
+  platform: string;
+  homeDir: string;
+  prefix: string;
+  paseoHome: string;
+  env: Record<string, string | undefined>;
+  selfPath: string;
+  tpVersion: string;
+  xdgConfigHome: string;
+  xdgDataHome: string;
+  tpConfigPath: string;
+  systemPaths: {
+    systemdSystemDirs: string[];
+    launchdSystemDirs: string[];
+    homebrewRoots: string[];
+    nixProfileBins: string[];
+    flatpakDirs: string[];
+    globalNpmRoots: string[];
+    desktopAppDirs: string[];
+    procRoot: string;
+    pacmanDb: string;
+    dpkgStatus: string;
+    rpmDbs: string[];
+    systemdRuntime: string;
+  };
+  probeSystemPackages: boolean;
+  runCommand: (cmd: string, args: string[]) => CommandResult;
+  observeDaemonFn: (binary: string, homeFlags: string[]) => ReturnType<typeof observeDaemon>;
+  listenOwnershipFn: (endpoint: string, pid: number | null, worker: number | null) => string;
+  processExecutableFn: (pid: number) => string | null;
+  processCmdlineFn: (pid: number) => string | null;
+  isPidRunningFn: (pid: number) => boolean;
+  currentBootIdFn: () => string | null;
+  uptimeSecFn: () => number;
+  promptConfirmFn: (question: string) => boolean | Promise<boolean>;
+  isInteractive: boolean;
+  uid?: number;
+  switchDaemonFn?: (binary: string, homeFlags: string[]) => void;
+  withLock?: <T>(fn: () => T) => T;
+}
+
+const WIN_SHIM_MARKER = "REM turbopaseo";
+const UI_MARKER = "X-Turbopaseo-Managed=true";
+const BACKUP_SUFFIX = ".pre-tp-migrate.bak";
+const HOME_DATA_MARKERS = ["paseo.db", "daemon.sqlite", "agents", "projects", "workspaces"];
+const SERVER_PLUGIN_ENTRIES = ["index.server.ts", "index.server.tsx", "index.server.js", "index.server.mjs"];
+const SHELL_RC_FILES = [".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".config/fish/config.fish"];
+const PACMAN_PACKAGES = [
+  "paseo",
+  "paseo-bin",
+  "paseo-git",
+  "paseo-bun",
+  "paseo-bun-bin",
+  "paseo-bun-git",
+  "turbopaseo",
+  "turbopaseo-bin",
+  "turbopaseo-git",
+];
+const DEB_RPM_PACKAGES = ["paseo", "paseo-bun", "turbopaseo"];
+const BREW_NAMES = ["paseo", "paseo-bun", "turbopaseo"];
+
+interface InternalAction extends MigrationAction {
+  apply: () => { backupPath: string | null; detail: string | null };
+}
+
+interface PidLockRecord {
+  pid: number;
+  startedAt: string;
+  listen: string | null;
+  desktopManaged?: boolean;
+  bootId?: string;
+}
+
+function defaultRunCommand(cmd: string, args: string[]): CommandResult {
+  const run = spawnSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return {
+    status: run.status,
+    stdout: typeof run.stdout === "string" ? run.stdout : "",
+    stderr: typeof run.stderr === "string" ? run.stderr : "",
+  };
+}
+
+function defaultIsPidRunning(pid: number): boolean {
+  if (!(pid > 0)) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { code?: string }).code === "EPERM";
+  }
+}
+
+function defaultProcessCmdline(pid: number, procRoot = "/proc"): string | null {
+  if (process.platform === "linux") {
+    try {
+      const raw = readFileSync(join(procRoot, String(pid), "cmdline"));
+      const parts = raw
+        .toString("utf8")
+        .split("\0")
+        .filter((part) => part.length > 0);
+      return parts.length > 0 ? parts.join(" ") : null;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === "darwin") {
+    const out = defaultRunCommand("ps", ["-p", String(pid), "-o", "args="]).stdout.trim();
+    return out || null;
+  }
+  return null;
+}
+
+function defaultBootId(procRoot = "/proc"): string | null {
+  if (process.platform !== "linux") return null;
+  const text = read(join(procRoot, "sys", "kernel", "random", "boot_id"));
+  return text ? text.trim() || null : null;
+}
+
+async function defaultPromptConfirm(question: string): Promise<boolean> {
+  process.stderr.write(question);
+  return await new Promise<boolean>((resolveAnswer) => {
+    let buffer = "";
+    const cleanup = () => {
+      process.stdin.removeListener("data", onData);
+      process.stdin.removeListener("end", onEnd);
+      process.stdin.removeListener("error", onEnd);
+      process.stdin.pause();
+    };
+    const finish = (line: string) => {
+      cleanup();
+      const answer = line.trim().toLowerCase();
+      resolveAnswer(answer === "y" || answer === "yes");
+    };
+    const onData = (chunk: Buffer | string) => {
+      buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      const nl = buffer.indexOf("\n");
+      if (nl >= 0) finish(buffer.slice(0, nl));
+    };
+    const onEnd = () => finish(buffer);
+    process.stdin.on("data", onData);
+    process.stdin.once("end", onEnd);
+    process.stdin.once("error", onEnd);
+    process.stdin.resume();
+  });
+}
+
+export function defaultMigrateContext(
+  prefix: string,
+  paseoHome: string,
+  selfPath: string,
+  tpVersion: string,
+): MigrateContext {
+  const homeDir = homedir();
+  const xdgConfigHome = process.env.XDG_CONFIG_HOME || join(homeDir, ".config");
+  const xdgDataHome = process.env.XDG_DATA_HOME || join(homeDir, ".local", "share");
+  const env: Record<string, string | undefined> = { ...process.env };
+  const isInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY) && outputFormat() === "text";
+  return {
+    platform: process.platform,
+    homeDir,
+    prefix,
+    paseoHome,
+    env,
+    selfPath,
+    tpVersion,
+    xdgConfigHome,
+    xdgDataHome,
+    tpConfigPath: CONFIG,
+    systemPaths: {
+      systemdSystemDirs: ["/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"],
+      launchdSystemDirs: ["/Library/LaunchAgents", "/Library/LaunchDaemons"],
+      homebrewRoots: ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"],
+      nixProfileBins: [
+        join(homeDir, ".nix-profile", "bin"),
+        "/nix/var/nix/profiles/default/bin",
+        join(homeDir, ".local", "state", "nix", "profiles", "profile", "bin"),
+      ],
+      flatpakDirs: [
+        join(homeDir, ".local", "share", "flatpak", "app"),
+        "/var/lib/flatpak/app",
+      ],
+      globalNpmRoots: [
+        ...(env.NPM_CONFIG_PREFIX ? [join(env.NPM_CONFIG_PREFIX, "lib", "node_modules"), join(env.NPM_CONFIG_PREFIX, "node_modules")] : []),
+        join(homeDir, ".npm-global", "lib", "node_modules"),
+        "/usr/local/lib/node_modules",
+        "/usr/lib/node_modules",
+        ...(env.APPDATA ? [join(env.APPDATA, "npm", "node_modules")] : []),
+      ],
+      desktopAppDirs: [
+        "/Applications",
+        join(homeDir, "Applications"),
+        join(xdgDataHome, "applications"),
+        "/usr/share/applications",
+      ],
+      procRoot: "/proc",
+      pacmanDb: "/var/lib/pacman",
+      dpkgStatus: "/var/lib/dpkg/status",
+      rpmDbs: ["/var/lib/rpm", "/usr/lib/sysimage/rpm"],
+      systemdRuntime: "/run/systemd/system",
+    },
+    probeSystemPackages: true,
+    runCommand: defaultRunCommand,
+    observeDaemonFn: observeDaemon,
+    listenOwnershipFn: listenOwnership,
+    processExecutableFn: processExecutable,
+    processCmdlineFn: (pid) => defaultProcessCmdline(pid, "/proc"),
+    isPidRunningFn: defaultIsPidRunning,
+    currentBootIdFn: () => defaultBootId("/proc"),
+    uptimeSecFn: uptime,
+    promptConfirmFn: defaultPromptConfirm,
+    isInteractive,
+    uid: process.getuid?.(),
+    switchDaemonFn: (binary, homeFlags) => {
+      restart(binary, homeFlags, () => {});
+    },
+  };
+}
+
+function isWin(ctx: MigrateContext): boolean {
+  return ctx.platform === "win32";
+}
+
+function exeSuffix(ctx: MigrateContext): string {
+  return isWin(ctx) ? ".exe" : "";
+}
+
+function pathDelimiter(ctx: MigrateContext): string {
+  return isWin(ctx) ? ";" : ":";
+}
+
+function safeLstat(path: string) {
+  try {
+    return lstatSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function safeStat(path: string) {
+  try {
+    return statSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReadlink(path: string): string | undefined {
+  try {
+    const info = lstatSync(path);
+    return info.isSymbolicLink() ? readlinkSync(path) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeRealpath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function safeReaddir(path: string): string[] {
+  try {
+    return readdirSync(path);
+  } catch {
+    return [];
+  }
+}
+
+function isUnder(root: string, candidate: string): boolean {
+  const normRoot = resolve(root);
+  const normCandidate = resolve(candidate);
+  return normCandidate === normRoot || normCandidate.startsWith(normRoot + sep) || normCandidate.startsWith(normRoot + "/");
+}
+
+function samePath(a: string, b: string, win: boolean): boolean {
+  const ra = safeRealpath(a) ?? resolve(a);
+  const rb = safeRealpath(b) ?? resolve(b);
+  return win ? ra.toLowerCase() === rb.toLowerCase() : ra === rb;
+}
+
+function isUserWritablePath(targetPath: string, ctx: MigrateContext): boolean {
+  if (isWin(ctx)) return true;
+  const uid = ctx.uid;
+  if (uid === 0) return true;
+  const info = safeLstat(targetPath);
+  const parent = safeStat(dirname(targetPath));
+  if (parent) {
+    if (uid !== undefined && parent.uid === 0 && uid !== 0) return false;
+    if (uid !== undefined && parent.uid === uid && (parent.mode & 0o200) === 0) return false;
+  }
+  if (info && !info.isSymbolicLink()) {
+    if (uid !== undefined && info.uid === 0 && uid !== 0) return false;
+  }
+  return true;
+}
+
+function nextBackupPath(path: string): string {
+  const first = `${path}${BACKUP_SUFFIX}`;
+  if (!safeLstat(first)) return first;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${first}.${i}`;
+    if (!safeLstat(candidate)) return candidate;
+  }
+  return `${first}.${process.pid}`;
+}
+
+function readTagFile(path: string): string | undefined {
+  const text = read(path);
+  return text === undefined ? undefined : text.trim() || undefined;
+}
+
+function optDir(ctx: MigrateContext): string {
+  return join(ctx.prefix, "opt", "turbopaseo");
+}
+
+function binDir(ctx: MigrateContext): string {
+  return join(ctx.prefix, "bin");
+}
+
+function currentReleaseName(ctx: MigrateContext): string | undefined {
+  const opt = optDir(ctx);
+  const cur = join(opt, "current");
+  const name = isWin(ctx) ? readTagFile(cur) : safeReadlink(cur);
+  return name && name !== "." && name !== ".." && basename(name) === name ? name : undefined;
+}
+
+function releaseBinaryIn(directory: string, ctx: MigrateContext): string | undefined {
+  const exe = exeSuffix(ctx);
+  for (const name of [`paseo-tp${exe}`, `paseo${exe}`]) {
+    const file = join(directory, name);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
+}
+
+function installedPaseoIn(ctx: MigrateContext): string | undefined {
+  const opt = optDir(ctx);
+  const dir = join(opt, isWin(ctx) ? (currentReleaseName(ctx) ?? "") : "current");
+  return releaseBinaryIn(dir, ctx);
+}
+
+/** Returns undefined if missing, "" if foreign (not owned by tp), or the tp-owned target path. */
+function launcherTargetIn(link: string, ctx: MigrateContext): string | undefined {
+  const info = safeLstat(link);
+  if (!info) return undefined;
+  const opt = optDir(ctx);
+  const exe = exeSuffix(ctx);
+  const allowed = [`paseo-tp${exe}`, `paseo${exe}`];
+  if (!isWin(ctx)) {
+    if (!info.isSymbolicLink()) return "";
+    const target = readlinkSync(link);
+    return allowed.some((name) => target === join(opt, "current", name)) ? target : "";
+  }
+  if (!info.isFile()) return "";
+  const text = read(link) ?? "";
+  const match = /^@echo off\r\nREM turbopaseo\r\n"([^"]+)" %\*\r\n$/.exec(text);
+  if (!match) return "";
+  const target = match[1];
+  if (dirname(dirname(target)) !== opt) return "";
+  return allowed.includes(basename(target)) ? target : "";
+}
+
+function isTpManagedLink(link: string, ctx: MigrateContext): boolean {
+  const target = launcherTargetIn(link, ctx);
+  return target !== undefined && target !== "";
+}
+
+function pointsIntoOpt(path: string, ctx: MigrateContext): boolean {
+  const opt = optDir(ctx);
+  const raw = safeReadlink(path);
+  if (raw) {
+    const resolved = raw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(raw) ? raw : resolve(dirname(path), raw);
+    if (isUnder(opt, resolved)) return true;
+  }
+  const real = safeRealpath(path);
+  return real ? isUnder(opt, real) : false;
+}
+
+function standaloneUnpackRoot(ctx: MigrateContext): string {
+  const override = ctx.env.PASEO_TP_DIR?.trim();
+  if (override) return resolve(override);
+  if (isWin(ctx)) {
+    const base = ctx.env.LOCALAPPDATA?.trim() || join(ctx.homeDir, "AppData", "Local");
+    return join(base, "paseo-tp");
+  }
+  return join(ctx.xdgDataHome, "paseo-tp");
+}
+
+function readSmallText(path: string, limit = 8192): string {
+  try {
+    const info = statSync(path);
+    if (!info.isFile() || info.size === 0) return "";
+    if (info.size <= limit) return readFileSync(path, "utf8");
+    return readFileSync(path).subarray(0, limit).toString("utf8");
+  } catch {
+    return "";
+  }
+}
+
+function classifyBinary(entryPath: string, ctx: MigrateContext): { kind: string; target: string | null; manualRemove: string | null } {
+  const info = safeLstat(entryPath);
+  if (!info) return { kind: "missing", target: null, manualRemove: null };
+  const linkTarget = info.isSymbolicLink() ? readlinkSync(entryPath) : null;
+  const resolvedLink = linkTarget
+    ? (linkTarget.startsWith("/") || /^[A-Za-z]:[\\/]/.test(linkTarget) ? linkTarget : resolve(dirname(entryPath), linkTarget))
+    : null;
+  const exists = existsSync(entryPath);
+  const real = exists ? safeRealpath(entryPath) ?? entryPath : resolvedLink ?? entryPath;
+  const opt = optDir(ctx);
+  const bin = binDir(ctx);
+
+  if (info.isSymbolicLink() && !exists) {
+    if (resolvedLink && isUnder(opt, resolvedLink)) {
+      return { kind: "tp-broken-symlink", target: linkTarget, manualRemove: null };
+    }
+    return { kind: "broken-symlink", target: linkTarget, manualRemove: `rm "${entryPath}"` };
+  }
+
+  if (isTpManagedLink(entryPath, ctx)) {
+    return { kind: "tp-managed", target: linkTarget ?? launcherTargetIn(entryPath, ctx) ?? null, manualRemove: null };
+  }
+  if (samePath(dirname(entryPath), bin, isWin(ctx)) && basename(entryPath) === `tp${exeSuffix(ctx)}`) {
+    return { kind: "tp-managed", target: linkTarget, manualRemove: null };
+  }
+  if (samePath(dirname(entryPath), bin, isWin(ctx)) && basename(entryPath) === "tpui" && linkTarget && linkTarget.startsWith(opt + "/")) {
+    return { kind: "tp-managed", target: linkTarget, manualRemove: null };
+  }
+  if (pointsIntoOpt(entryPath, ctx)) {
+    return { kind: "tp-stale", target: linkTarget, manualRemove: null };
+  }
+
+  const unpackRoot = standaloneUnpackRoot(ctx);
+  if (isUnder(unpackRoot, real)) {
+    return { kind: "standalone-unpack", target: real, manualRemove: `rm -rf "${unpackRoot}"` };
+  }
+
+  const apartPrefix = join(ctx.homeDir, ".local", "turbopaseo");
+  if (isUnder(apartPrefix, entryPath) || isUnder(apartPrefix, real)) {
+    return { kind: "legacy-tp-prefix", target: linkTarget ?? real, manualRemove: `rm -rf "${apartPrefix}"` };
+  }
+
+  const combined = `${entryPath} ${linkTarget ?? ""} ${real}`.toLowerCase();
+  const sample = info.isFile() || (info.isSymbolicLink() && exists) ? readSmallText(entryPath, 4096) : "";
+  const sampleLower = sample.toLowerCase();
+
+  if (combined.includes("/nix/store") || combined.includes(".nix-profile") || combined.includes("/nix/var/nix")) {
+    return { kind: "nix", target: linkTarget ?? real, manualRemove: "nix profile remove paseo" };
+  }
+  if (combined.includes("/opt/homebrew/") || combined.includes("/cellar/") || combined.includes("/linuxbrew/")) {
+    const pkg = basename(entryPath).includes("bun") ? "paseo-bun" : basename(entryPath) === "tp" ? "turbopaseo" : "paseo";
+    return { kind: "homebrew", target: linkTarget ?? real, manualRemove: `brew uninstall ${pkg}` };
+  }
+  if (combined.includes(".bun/") || combined.includes(".bun\\") || sampleLower.includes(".bun")) {
+    const pkg = sampleLower.includes("@getpaseo/cli") || combined.includes("@getpaseo") ? "@getpaseo/cli" : basename(entryPath);
+    return { kind: "bun-global", target: linkTarget ?? real, manualRemove: `bun remove -g ${pkg}` };
+  }
+  if (combined.includes("/pnpm/") || combined.includes("\\pnpm\\") || sampleLower.includes("pnpm")) {
+    return { kind: "pnpm-global", target: linkTarget ?? real, manualRemove: "pnpm remove -g @getpaseo/cli" };
+  }
+  if (combined.includes("/yarn/") || combined.includes(".yarn/") || sampleLower.includes("yarn")) {
+    return { kind: "yarn-global", target: linkTarget ?? real, manualRemove: "yarn global remove @getpaseo/cli" };
+  }
+  if (combined.includes("/scoop/") || combined.includes("\\scoop\\")) {
+    return { kind: "scoop", target: linkTarget ?? real, manualRemove: "scoop uninstall paseo" };
+  }
+  if (combined.includes("\\chocolatey\\")) {
+    return { kind: "chocolatey", target: linkTarget ?? real, manualRemove: "choco uninstall paseo" };
+  }
+  if (combined.includes("\\winget\\")) {
+    return { kind: "winget", target: linkTarget ?? real, manualRemove: "winget uninstall paseo" };
+  }
+  if (
+    combined.includes("/.nvm/") ||
+    combined.includes("/.fnm/") ||
+    combined.includes("/.volta/") ||
+    combined.includes("/.asdf/") ||
+    combined.includes("/.local/share/mise/") ||
+    combined.includes("/.nodenv/") ||
+    combined.includes("/.proto/")
+  ) {
+    return { kind: "version-manager", target: linkTarget ?? real, manualRemove: "npm uninstall -g @getpaseo/cli" };
+  }
+  if (
+    combined.includes("node_modules/@getpaseo") ||
+    combined.includes("node_modules\\@getpaseo") ||
+    combined.includes(".npm-global") ||
+    combined.includes("\\npm\\") ||
+    sampleLower.includes("@getpaseo/cli") ||
+    sampleLower.includes("node_modules")
+  ) {
+    const needsSudo = !isWin(ctx) && (entryPath.startsWith("/usr/") || real.startsWith("/usr/"));
+    return {
+      kind: "npm-global",
+      target: linkTarget ?? real,
+      manualRemove: `${needsSudo ? "sudo " : ""}npm uninstall -g @getpaseo/cli`,
+    };
+  }
+  if (combined.includes("/usr/lib/turbopaseo") || (entryPath.startsWith("/usr/bin/") && basename(entryPath).startsWith("paseo"))) {
+    return { kind: "system-package", target: linkTarget ?? real, manualRemove: null };
+  }
+  if (!isWin(ctx) && (entryPath.startsWith("/usr/bin/") || entryPath.startsWith("/usr/local/bin/") || entryPath.startsWith("/bin/"))) {
+    return { kind: "system-path", target: linkTarget ?? real, manualRemove: `sudo rm "${entryPath}"` };
+  }
+  if (sample.startsWith("#!") && (sampleLower.includes("node") || sampleLower.includes("bun"))) {
+    return { kind: "js-shim", target: linkTarget ?? real, manualRemove: `rm "${entryPath}"` };
+  }
+  return { kind: "foreign", target: linkTarget ?? real, manualRemove: `rm "${entryPath}"` };
+}
+
+function splitPathEnv(ctx: MigrateContext): string[] {
+  const raw = ctx.env.PATH ?? ctx.env.Path ?? "";
+  if (!raw) return [];
+  const delim = pathDelimiter(ctx);
+  return raw
+    .split(delim)
+    .map((dir) => dir.trim().replace(/^"|"$/g, ""))
+    .filter((dir) => dir.length > 0);
+}
+
+function findOnPath(name: string, ctx: MigrateContext): string | null {
+  const dirs = splitPathEnv(ctx);
+  const candidates = isWin(ctx) ? [`${name}.exe`, `${name}.cmd`, `${name}.bat`, name] : [name];
+  for (const dir of dirs) {
+    for (const file of candidates) {
+      const full = join(dir, file);
+      if (existsSync(full)) return full;
+    }
+  }
+  return null;
+}
+
+function isOldTpVersion(version: string): boolean {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-(\d+))?$/.exec(version.trim());
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  const rev = match[4] !== undefined ? Number(match[4]) : 0;
+  if (major !== 0) return major < 0;
+  if (minor !== 22) return minor < 22;
+  if (patch !== 4) return patch < 4;
+  return rev <= 13;
+}
+
+function parsePidLock(home: string): PidLockRecord | null {
+  const raw = read(join(home, "paseo.pid"));
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed.pid !== "number" || !Number.isInteger(parsed.pid) || parsed.pid <= 0) return null;
+    if (typeof parsed.startedAt !== "string") return null;
+    return {
+      pid: parsed.pid,
+      startedAt: parsed.startedAt,
+      listen: typeof parsed.listen === "string" ? parsed.listen : null,
+      desktopManaged: parsed.desktopManaged === true,
+      bootId: typeof parsed.bootId === "string" ? parsed.bootId : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isLockAlive(lock: PidLockRecord, ctx: MigrateContext): boolean {
+  const thisBoot = ctx.currentBootIdFn();
+  if (lock.bootId && thisBoot) {
+    if (lock.bootId !== thisBoot) return false;
+  } else {
+    const stamped = Date.parse(lock.startedAt);
+    if (!Number.isNaN(stamped)) {
+      const bootApprox = Date.now() - ctx.uptimeSecFn() * 1000 - 5_000;
+      if (stamped < bootApprox) return false;
+    }
+  }
+  return ctx.isPidRunningFn(lock.pid);
+}
+
+function isAncestorOfSelf(targetPid: number, ctx: MigrateContext): boolean {
+  if (ctx.platform !== "linux") return false;
+  for (let current = process.pid; current > 1; ) {
+    if (current === targetPid) return true;
+    const status = read(join(ctx.systemPaths.procRoot, String(current), "status"));
+    const ppid = Number(/^PPid:\s+(\d+)/m.exec(status ?? "")?.[1] ?? 0);
+    if (!(ppid > 1) || ppid === current) break;
+    current = ppid;
+  }
+  return false;
+}
+
+function daemonServiceFromCgroup(pid: number, ctx: MigrateContext): string | null {
+  if (ctx.platform !== "linux") return null;
+  const text = read(join(ctx.systemPaths.procRoot, String(pid), "cgroup"));
+  if (!text) return null;
+  const match = /\/([^/\s]+\.service)(?:\/|$)/m.exec(text);
+  return match ? match[1] : null;
+}
+
+function classifyDaemonRuntime(exe: string | null, cmdline: string | null, ctx: MigrateContext): string {
+  const text = `${exe ?? ""} ${cmdline ?? ""}`.toLowerCase();
+  if (exe && isUnder(optDir(ctx), exe)) return "TurboPaseo (tp-managed)";
+  if (exe && isUnder(standaloneUnpackRoot(ctx), exe)) return "standalone paseo-tp";
+  if (text.includes("/usr/lib/turbopaseo")) return "system-packaged TurboPaseo";
+  if (text.includes("paseo-bun") || text.includes("/.bun/") || basename(exe ?? "") === "bun") return "Paseo Bun";
+  if (basename(exe ?? "") === "node" || text.includes("node_modules")) return "Node.js Paseo";
+  return exe ? `another installation (${exe})` : "another installation";
+}
+
+function targetSystemdExec(ctx: MigrateContext): string {
+  const defaultPrefix = join(ctx.homeDir, ".local");
+  if (samePath(ctx.prefix, defaultPrefix, isWin(ctx))) return "%h/.local/bin/paseo-tp";
+  return join(binDir(ctx), "paseo-tp");
+}
+
+function isTargetSystemdExec(execValue: string, ctx: MigrateContext): boolean {
+  const normalized = execValue.replace(/%h/g, ctx.homeDir);
+  const expectedLink = join(binDir(ctx), "paseo-tp");
+  const expectedOpt = join(optDir(ctx), "current", "paseo-tp");
+  return normalized.includes(expectedLink) || normalized.includes(expectedOpt);
+}
+
+function systemdQuoteIfNeeded(value: string): string {
+  if (!/[\s"'\\]/.test(value)) return value;
+  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
+/** Rewrites an ExecStart value pointing at regular Paseo/Node/Bun to point at paseo-tp. Returns null if unsafe/unknown. */
+export function rewriteSystemdExecStart(value: string, targetExec: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  // Preserve leading systemd modifier prefixes (-, @, +, !, !!)
+  const prefixMatch = /^([-@+!]+)(.*)$/.exec(trimmed);
+  const modifier = prefixMatch ? prefixMatch[1] : "";
+  const body = prefixMatch ? prefixMatch[2] : trimmed;
+
+  // Pattern 1: tpui-style quoted shell argv: "/bin/zsh" "-ilc" "exec \"$$0\" \"$$@\"" "<old>" "daemon" ...
+  const tpuiShell = /^("(?:[^"\\]|\\.)*"\s+"-[a-z]*c"\s+"(?:[^"\\]|\\.)*exec(?:[^"\\]|\\.)*"\s+)"((?:[^"\\]|\\.)*)"(\s+"daemon"[\s\S]*)$/.exec(body);
+  if (tpuiShell) {
+    const escaped = targetExec.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return `${modifier}${tpuiShell[1]}"${escaped}"${tpuiShell[3]}`;
+  }
+
+  // Pattern 2: shell -ilc "exec <old> daemon ..." or -lc 'exec <old> daemon ...'
+  const shellCmd = /^(\S+\s+-[a-z]*c\s+)(["'])(\s*exec\s+)([\s\S]*?)\2$/.exec(body);
+  if (shellCmd) {
+    const inner = shellCmd[4].trim();
+    const rewrittenInner = rewriteDirectCommand(inner, targetExec);
+    if (!rewrittenInner) return null;
+    return `${modifier}${shellCmd[1]}${shellCmd[2]}${shellCmd[3]}${rewrittenInner}${shellCmd[2]}`;
+  }
+
+  // Pattern 3: direct invocation: <old> daemon ... OR <node|bun> <.../paseo> daemon ...
+  const direct = rewriteDirectCommand(body, targetExec);
+  if (!direct) return null;
+  return `${modifier}${direct}`;
+}
+
+function splitFirstToken(input: string): { token: string; unquoted: string; rest: string } | null {
+  const s = input.trimStart();
+  if (!s) return null;
+  if (s[0] === '"' || s[0] === "'") {
+    const quote = s[0];
+    let i = 1;
+    let out = "";
+    while (i < s.length) {
+      if (quote === '"' && s[i] === "\\" && i + 1 < s.length) {
+        out += s[i + 1];
+        i += 2;
+        continue;
+      }
+      if (s[i] === quote) {
+        return { token: s.slice(0, i + 1), unquoted: out, rest: s.slice(i + 1) };
+      }
+      out += s[i];
+      i++;
+    }
+    return null;
+  }
+  const space = s.search(/\s/);
+  if (space < 0) return { token: s, unquoted: s, rest: "" };
+  return { token: s.slice(0, space), unquoted: s.slice(0, space), rest: s.slice(space) };
+}
+
+function looksLikePaseoCommand(token: string): boolean {
+  const base = basename(token).toLowerCase();
+  return (
+    base === "paseo" ||
+    base === "paseo-bun" ||
+    base === "paseo-tp" ||
+    base === "paseo.js" ||
+    base === "paseo.mjs" ||
+    token.toLowerCase().includes("@getpaseo/cli") ||
+    token.toLowerCase().includes("paseo-tp")
+  );
+}
+
+function looksLikeJsRuntime(token: string): boolean {
+  const base = basename(token).toLowerCase();
+  return base === "node" || base === "nodejs" || base === "bun" || base === "tsx";
+}
+
+function rewriteDirectCommand(body: string, targetExec: string): string | null {
+  const first = splitFirstToken(body);
+  if (!first) return null;
+  const quotedTarget = systemdQuoteIfNeeded(targetExec);
+
+  if (looksLikePaseoCommand(first.unquoted)) {
+    return `${quotedTarget}${first.rest}`;
+  }
+  if (looksLikeJsRuntime(first.unquoted)) {
+    const second = splitFirstToken(first.rest);
+    if (second && looksLikePaseoCommand(second.unquoted)) {
+      return `${quotedTarget}${second.rest}`;
+    }
+  }
+  return null;
+}
+
+function updateSystemdFileContent(content: string, targetExec: string): string | null {
+  const lines = content.split("\n");
+  let lastExecIndex = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const match = /^\s*ExecStart\s*=(.*)$/.exec(lines[i]);
+    if (match && match[1].trim().length > 0) lastExecIndex = i;
+  }
+  if (lastExecIndex < 0) return null;
+  const rawValue = /^\s*ExecStart\s*=(.*)$/.exec(lines[lastExecIndex])![1];
+  const rewritten = rewriteSystemdExecStart(rawValue, targetExec);
+  if (!rewritten) return null;
+  lines[lastExecIndex] = `ExecStart=${rewritten}`;
+  return lines.join("\n");
+}
+
+function parseEffectiveSystemdExec(files: string[]): { file: string; value: string } | null {
+  let effective: { file: string; value: string } | null = null;
+  for (const file of files) {
+    const text = read(file);
+    if (text === undefined) continue;
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+      const match = /^ExecStart\s*=(.*)$/.exec(trimmed);
+      if (!match) continue;
+      const val = match[1].trim();
+      if (val === "") effective = null;
+      else effective = { file, value: val };
+    }
+  }
+  return effective;
+}
+
+function xmlEscape(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function parseLaunchdProgramStrings(content: string): string[] {
+  const results: string[] = [];
+  const progMatch = /<key>\s*Program\s*<\/key>\s*<string>([^<]+)<\/string>/.exec(content);
+  if (progMatch) results.push(progMatch[1].trim());
+  const argsMatch = /<key>\s*ProgramArguments\s*<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(content);
+  if (argsMatch) {
+    const re = /<string>([^<]+)<\/string>/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(argsMatch[1])) !== null) results.push(m[1].trim());
+  }
+  return results;
+}
+
+export function rewriteLaunchdPlist(content: string, targetExec: string): string | null {
+  const escaped = xmlEscape(targetExec);
+  const argsMatch = /(<key>\s*ProgramArguments\s*<\/key>\s*<array>)([\s\S]*?)(<\/array>)/.exec(content);
+  if (argsMatch) {
+    const body = argsMatch[2];
+    const items: Array<{ full: string; value: string; index: number }> = [];
+    const re = /<string>([^<]+)<\/string>/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(body)) !== null) {
+      items.push({ full: m[0], value: m[1].trim(), index: m.index });
+    }
+    if (items.length > 0) {
+      if (looksLikePaseoCommand(items[0].value)) {
+        const updatedBody =
+          body.slice(0, items[0].index) +
+          `<string>${escaped}</string>` +
+          body.slice(items[0].index + items[0].full.length);
+        return content.slice(0, argsMatch.index) + argsMatch[1] + updatedBody + argsMatch[3] + content.slice(argsMatch.index + argsMatch[0].length);
+      }
+      if (items.length >= 2 && looksLikeJsRuntime(items[0].value) && looksLikePaseoCommand(items[1].value)) {
+        const updatedBody =
+          body.slice(0, items[0].index) +
+          `<string>${escaped}</string>` +
+          body.slice(items[1].index + items[1].full.length);
+        return content.slice(0, argsMatch.index) + argsMatch[1] + updatedBody + argsMatch[3] + content.slice(argsMatch.index + argsMatch[0].length);
+      }
+    }
+  }
+  const progMatch = /(<key>\s*Program\s*<\/key>\s*<string>)([^<]+)(<\/string>)/.exec(content);
+  if (progMatch && looksLikePaseoCommand(progMatch[2].trim())) {
+    return (
+      content.slice(0, progMatch.index) +
+      progMatch[1] +
+      escaped +
+      progMatch[3] +
+      content.slice(progMatch.index + progMatch[0].length)
+    );
+  }
+  return null;
+}
+
+function collectPluginServerEntries(home: string, configObj: Record<string, unknown> | null): Array<{ id: string; dir: string; required: boolean }> {
+  if (configObj?.pluginsEnabled === false) return [];
+  const found: Array<{ id: string; dir: string; required: boolean }> = [];
+  const seen = new Set<string>();
+
+  const checkDir = (id: string, dir: string, required: boolean) => {
+    const resolved = resolve(dir);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    if (!existsSync(resolved)) return;
+    const hasServer = SERVER_PLUGIN_ENTRIES.some((entry) => existsSync(join(resolved, entry)));
+    if (hasServer) found.push({ id, dir: resolved, required });
+  };
+
+  const configured = configObj?.plugins;
+  if (configured && typeof configured === "object" && !Array.isArray(configured)) {
+    for (const [id, entry] of Object.entries(configured as Record<string, unknown>)) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      if (rec.enabled === false) continue;
+      if (typeof rec.path === "string" && rec.path.length > 0) {
+        checkDir(id, rec.path, rec.required === true);
+      }
+    }
+  }
+
+  // Also check managed plugins under <home>/plugins when not explicitly listed in config.json.
+  const pluginsRoot = join(home, "plugins");
+  if (existsSync(pluginsRoot)) {
+    const scanPluginSubtree = (dir: string, depth: number, idHint: string) => {
+      if (depth > 4) return;
+      if (existsSync(join(dir, "paseo-plugin.json"))) {
+        checkDir(idHint, dir, false);
+        return;
+      }
+      for (const name of safeReaddir(dir)) {
+        if (name === "node_modules" || name.startsWith(".")) continue;
+        const child = join(dir, name);
+        const info = safeLstat(child);
+        if (info?.isDirectory()) scanPluginSubtree(child, depth + 1, depth === 0 ? name : idHint);
+      }
+    };
+    scanPluginSubtree(pluginsRoot, 0, "plugin");
+  }
+
+  return found;
+}
+
+function findDotLocalHostnames(configObj: Record<string, unknown> | null, env: Record<string, string | undefined>): string[] {
+  const hits: string[] = [];
+  const addIfLocal = (value: unknown) => {
+    if (typeof value !== "string") return;
+    const matches = value.match(/[A-Za-z0-9-]+\.local\b/gi);
+    if (!matches) return;
+    for (const match of matches) {
+      if (!hits.includes(match)) hits.push(match);
+    }
+  };
+  addIfLocal(env.PASEO_LISTEN);
+  if (!configObj) return hits;
+  const daemon = configObj.daemon as Record<string, unknown> | undefined;
+  if (daemon && typeof daemon === "object") {
+    addIfLocal(daemon.listen);
+    if (Array.isArray(daemon.hostnames)) {
+      for (const h of daemon.hostnames) addIfLocal(h);
+    }
+    if (Array.isArray(daemon.allowedHosts)) {
+      for (const h of daemon.allowedHosts) addIfLocal(h);
+    }
+  }
+  const app = configObj.app as Record<string, unknown> | undefined;
+  if (app && typeof app === "object") addIfLocal(app.baseUrl);
+  return hits;
+}
+
+function collectUsedPathsFromProc(ctx: MigrateContext): { verified: boolean; executables: string[] } {
+  if (ctx.platform !== "linux") return { verified: false, executables: [] };
+  const procRoot = ctx.systemPaths.procRoot;
+  if (!existsSync(procRoot)) return { verified: false, executables: [] };
+  const executables: string[] = [];
+  for (const entry of safeReaddir(procRoot)) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    const exe = ctx.processExecutableFn(pid);
+    if (exe) {
+      executables.push(exe);
+      continue;
+    }
+    const statPath = join(procRoot, entry, "stat");
+    const info = safeStat(statPath);
+    if (!info) continue;
+    const text = read(statPath) ?? "";
+    const state = /^\d+ \(.*\) (\S)/.exec(text)?.[1];
+    if (state && !["Z", "X", "I"].includes(state) && ctx.uid !== undefined && info.uid === ctx.uid) {
+      return { verified: false, executables };
+    }
+  }
+  return { verified: true, executables };
+}
+
+function linkBinary(linkPath: string, targetBinary: string, ctx: MigrateContext): void {
+  mkdirSync(dirname(linkPath), { recursive: true });
+  if (isWin(ctx)) {
+    replaceFile(linkPath, `@echo off\r\n${WIN_SHIM_MARKER}\r\n"${targetBinary}" %*\r\n`);
+  } else {
+    replaceLink(targetBinary, linkPath);
+  }
+}
+
+function backupAndReplaceLink(linkPath: string, targetBinary: string, ctx: MigrateContext): string {
+  const backupPath = nextBackupPath(linkPath);
+  renameSync(linkPath, backupPath);
+  try {
+    linkBinary(linkPath, targetBinary, ctx);
+  } catch (error) {
+    try {
+      renameSync(backupPath, linkPath);
+    } catch {
+      // Keep original error.
+    }
+    throw error;
+  }
+  return backupPath;
+}
+
+function linkUiFiles(ctx: MigrateContext): void {
+  const opt = optDir(ctx);
+  const bin = binDir(ctx);
+  const uiTarget = join(opt, "current", "tpui");
+  const uiLink = join(bin, "tpui");
+  const uiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
+  if (!existsSync(uiTarget)) return;
+  mkdirSync(bin, { recursive: true });
+  replaceLink(uiTarget, uiLink);
+  const desktopSrc = join(opt, "current", "tpui.desktop");
+  if (existsSync(desktopSrc)) {
+    const entry = readFileSync(desktopSrc, "utf8")
+      .replace(/^Exec=.*$/m, () => `Exec="${uiLink.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%")}"`)
+      .replace(/^Icon=.*$/m, () => `Icon=${join(opt, "current", "tpui.png")}`)
+      .replace(/\n*$/, `\n${UI_MARKER}\n`);
+    const existing = read(uiEntry);
+    if (existing === undefined || existing.includes(UI_MARKER)) {
+      mkdirSync(dirname(uiEntry), { recursive: true });
+      replaceFile(uiEntry, entry);
+    }
+  }
+}
+
+function installClangHint(ctx: MigrateContext): string {
+  if (ctx.platform === "darwin") return "xcode-select --install";
+  if (isWin(ctx)) return "winget install LLVM.LLVM";
+  if (existsSync(ctx.systemPaths.pacmanDb)) return "sudo pacman -S clang";
+  if (existsSync(ctx.systemPaths.dpkgStatus)) return "sudo apt install clang";
+  if (ctx.systemPaths.rpmDbs.some((db) => existsSync(db))) return "sudo dnf install clang";
+  return "install clang using your system package manager";
+}
+
+function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
+  pathEntries: PathBinary[];
+  findings: MigrationFinding[];
+  actions: InternalAction[];
+  manualSteps: string[];
+} {
+  const findings: MigrationFinding[] = [];
+  const actions: InternalAction[] = [];
+  const manualSteps: string[] = [];
+  const seenFindingKeys = new Set<string>();
+  const opt = optDir(ctx);
+  const bin = binDir(ctx);
+  const win = isWin(ctx);
+  const exe = exeSuffix(ctx);
+  const paseoLink = join(bin, win ? "paseo-tp.cmd" : "paseo-tp");
+  const aliasLink = join(bin, win ? "paseo.cmd" : "paseo");
+  const uiLink = join(bin, "tpui");
+  const uiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
+  const installedBinary = installedPaseoIn(ctx);
+
+  const addManual = (cmd: string | null) => {
+    if (cmd && !manualSteps.includes(cmd)) manualSteps.push(cmd);
+  };
+
+  const addFinding = (finding: MigrationFinding, action?: InternalAction) => {
+    const dedupeKey = `${finding.id}:${finding.path ?? ""}:${finding.source ?? ""}`;
+    if (seenFindingKeys.has(dedupeKey)) return;
+    seenFindingKeys.add(dedupeKey);
+    findings.push(finding);
+    if (action) actions.push(action);
+    if (!finding.fixable && finding.manual_command) addManual(finding.manual_command);
+  };
+
+  // -------------------------------------------------------------------------
+  // 1. Scan PATH in exact precedence order
+  // -------------------------------------------------------------------------
+  const pathDirs = splitPathEnv(ctx);
+  const namesToScan = win
+    ? [
+        { logical: "paseo", files: ["paseo.exe", "paseo.cmd", "paseo.bat", "paseo.ps1"] },
+        { logical: "paseo-tp", files: ["paseo-tp.exe", "paseo-tp.cmd", "paseo-tp.bat", "paseo-tp.ps1"] },
+        { logical: "paseo-bun", files: ["paseo-bun.exe", "paseo-bun.cmd", "paseo-bun.bat", "paseo-bun.ps1"] },
+        { logical: "tp", files: ["tp.exe", "tp.cmd", "tp.bat"] },
+        { logical: "tpui", files: ["tpui.exe", "tpui.cmd"] },
+      ]
+    : [
+        { logical: "paseo", files: ["paseo"] },
+        { logical: "paseo-tp", files: ["paseo-tp"] },
+        { logical: "paseo-bun", files: ["paseo-bun"] },
+        { logical: "tp", files: ["tp"] },
+        { logical: "tpui", files: ["tpui"] },
+      ];
+
+  let tpBinDirIndex = -1;
+  const seenDirs = new Set<string>();
+  const pathEntries: PathBinary[] = [];
+
+  for (let dirIndex = 0; dirIndex < pathDirs.length; dirIndex++) {
+    const dir = pathDirs[dirIndex];
+    const dirKey = safeRealpath(dir) ?? resolve(dir);
+    const normKey = win ? dirKey.toLowerCase() : dirKey;
+    if (seenDirs.has(normKey)) continue;
+    seenDirs.add(normKey);
+    if (samePath(dir, bin, win) && tpBinDirIndex < 0) tpBinDirIndex = dirIndex;
+
+    for (const item of namesToScan) {
+      for (const file of item.files) {
+        const full = join(dir, file);
+        const info = safeLstat(full);
+        if (!info || info.isDirectory()) continue;
+        const classified = classifyBinary(full, ctx);
+        const inTpBin = samePath(dir, bin, win);
+        const shadowsTp =
+          !inTpBin &&
+          classified.kind !== "tp-managed" &&
+          (tpBinDirIndex < 0 || dirIndex < tpBinDirIndex);
+        pathEntries.push({
+          name: item.logical,
+          path: full,
+          dir_index: dirIndex,
+          kind: classified.kind,
+          target: classified.target,
+          shadows_tp: shadowsTp,
+        });
+      }
+    }
+  }
+
+  if (tpBinDirIndex < 0) {
+    const shellName = basename(ctx.env.SHELL ?? "");
+    const cmd = win
+      ? `setx PATH "${bin};%PATH%"`
+      : shellName === "fish"
+        ? `fish_add_path "${bin}"`
+        : `export PATH="${bin}:$PATH"`;
+    addFinding({
+      id: "path.missing_prefix_bin",
+      category: "path",
+      severity: "blocker",
+      summary: `${bin} is not on PATH`,
+      detail: `Commands installed by tp (tp, paseo-tp, paseo, tpui) will not be found in shells until ${bin} is added to PATH.`,
+      path: bin,
+      source: "path",
+      fixable: false,
+      action_id: null,
+      manual_command: cmd,
+    });
+  }
+
+  // Evaluate PATH shadowing and duplicate entries
+  for (const entry of pathEntries) {
+    const inTpBin = samePath(dirname(entry.path), bin, win);
+    if (inTpBin) continue;
+    const classified = classifyBinary(entry.path, ctx);
+    const removeHint = classified.manualRemove;
+
+    if (entry.name === "paseo" && entry.shadows_tp) {
+      addFinding({
+        id: "path.shadowed_paseo",
+        category: "path",
+        severity: "blocker",
+        summary: `Another paseo (${classified.kind}) shadows ${aliasLink} on PATH`,
+        detail: `${entry.path} appears earlier on PATH (position ${entry.dir_index + 1}) than ${bin}, so typing "paseo" runs ${entry.path} instead of TurboPaseo.`,
+        path: entry.path,
+        source: classified.kind,
+        fixable: false,
+        action_id: null,
+        manual_command: removeHint ?? `put "${bin}" earlier on PATH or remove "${entry.path}"`,
+      });
+    } else if (entry.name === "paseo" && classified.kind !== "tp-managed") {
+      addFinding({
+        id: "path.extra_paseo",
+        category: "path",
+        severity: "warning",
+        summary: `Another paseo (${classified.kind}) is still present on PATH`,
+        detail: `${entry.path} appears later on PATH than ${bin}. Scripts or services using absolute paths may still invoke it.`,
+        path: entry.path,
+        source: classified.kind,
+        fixable: false,
+        action_id: null,
+        manual_command: removeHint,
+      });
+    } else if (entry.name === "paseo-tp" && entry.shadows_tp) {
+      addFinding({
+        id: "path.shadowed_paseo_tp",
+        category: "path",
+        severity: "blocker",
+        summary: `Another paseo-tp (${classified.kind}) shadows ${paseoLink} on PATH`,
+        detail: `${entry.path} appears earlier on PATH than ${bin}, intercepting paseo-tp commands.`,
+        path: entry.path,
+        source: classified.kind,
+        fixable: false,
+        action_id: null,
+        manual_command: removeHint ?? `put "${bin}" earlier on PATH or remove "${entry.path}"`,
+      });
+    } else if (entry.name === "tp" && !samePath(entry.path, join(bin, `tp${exe}`), win)) {
+      addFinding({
+        id: entry.shadows_tp ? "path.shadowed_tp" : "path.duplicate_tp",
+        category: "path",
+        severity: entry.shadows_tp ? "blocker" : "warning",
+        summary: `${entry.shadows_tp ? "Another tp shadows" : "Duplicate tp alongside"} ${join(bin, `tp${exe}`)}`,
+        detail: `${entry.path} (${classified.kind}) is on PATH alongside ${join(bin, `tp${exe}`)}. Updates may replace one while shells execute the other.`,
+        path: entry.path,
+        source: classified.kind,
+        fixable: false,
+        action_id: null,
+        manual_command: removeHint,
+      });
+    } else if (entry.name === "tpui" && entry.shadows_tp && !win) {
+      addFinding({
+        id: "path.shadowed_tpui",
+        category: "path",
+        severity: "warning",
+        summary: `Another tpui (${classified.kind}) shadows ${uiLink} on PATH`,
+        detail: `${entry.path} appears earlier on PATH than ${bin}.`,
+        path: entry.path,
+        source: classified.kind,
+        fixable: false,
+        action_id: null,
+        manual_command: removeHint,
+      });
+    } else if (entry.name === "paseo-bun") {
+      addFinding({
+        id: "path.paseo_bun_present",
+        category: "path",
+        severity: "warning",
+        summary: `Paseo Bun binary found on PATH (${classified.kind})`,
+        detail: `${entry.path} shares ~/.paseo and port 6767 with TurboPaseo if started alongside it.`,
+        path: entry.path,
+        source: classified.kind,
+        fixable: false,
+        action_id: null,
+        manual_command: removeHint,
+      });
+    }
+  }
+
+  if (isOldTpVersion(ctx.tpVersion)) {
+    addFinding({
+      id: "path.old_tp_version",
+      category: "path",
+      severity: "warning",
+      summary: `tp ${ctx.tpVersion} predates single-step self-updates`,
+      detail: "tp v0.22.4-13 and older update only tp on the first run; run tp update twice to update both tp and Paseo.",
+      path: ctx.selfPath,
+      source: "tp",
+      fixable: false,
+      action_id: null,
+      manual_command: "tp update && tp update",
+    });
+  }
+
+  const apartPrefix = join(ctx.homeDir, ".local", "turbopaseo");
+  if (!samePath(ctx.prefix, apartPrefix, win) && existsSync(apartPrefix)) {
+    addFinding({
+      id: "path.legacy_apart_prefix",
+      category: "path",
+      severity: "warning",
+      summary: `Legacy separate-prefix TurboPaseo directory exists at ${apartPrefix}`,
+      detail: "Older installers used ~/.local/turbopaseo to avoid conflicting with bin/paseo. Having both prefixes causes confusion during updates.",
+      path: apartPrefix,
+      source: "legacy-tp-prefix",
+      fixable: false,
+      action_id: null,
+      manual_command: `rm -rf "${apartPrefix}"`,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. Check $TP_PREFIX installation and $TP_PREFIX/bin links
+  // -------------------------------------------------------------------------
+  if (installedBinary === undefined) {
+    addFinding({
+      id: "install.missing",
+      category: "links",
+      severity: "blocker",
+      summary: `TurboPaseo native release is not installed in ${opt}`,
+      detail: `No active paseo-tp release was found under ${opt}. Install it before switching launchers or services.`,
+      path: opt,
+      source: "tp",
+      fixable: false,
+      action_id: null,
+      manual_command: "tp install",
+    });
+  }
+
+  // Check bin/paseo-tp
+  const paseoLinkTarget = launcherTargetIn(paseoLink, ctx);
+  const paseoLinkInfo = safeLstat(paseoLink);
+  if (paseoLinkTarget === "") {
+    const classified = classifyBinary(paseoLink, ctx);
+    const writable = isUserWritablePath(paseoLink, ctx);
+    const actionId = "links.backup_and_link_paseo_tp";
+    const backupPreview = nextBackupPath(paseoLink);
+    addFinding(
+      {
+        id: "links.foreign_paseo_tp",
+        category: "links",
+        severity: "blocker",
+        summary: `${paseoLink} is owned by another installation (${classified.kind})`,
+        detail: `tp refuses to install or update while a non-tp file occupies ${paseoLink}.`,
+        path: paseoLink,
+        source: classified.kind,
+        fixable: writable,
+        action_id: writable ? actionId : null,
+        manual_command: writable ? null : `mv "${paseoLink}" "${backupPreview}" && tp install`,
+      },
+      writable
+        ? {
+            id: actionId,
+            finding_id: "links.foreign_paseo_tp",
+            kind: installedBinary !== undefined ? "backup_and_link" : "backup_file",
+            summary:
+              installedBinary !== undefined
+                ? `Back up ${paseoLink} to ${backupPreview} and link it to ${installedBinary}`
+                : `Back up ${paseoLink} to ${backupPreview} so tp install can proceed`,
+            path: paseoLink,
+            backup_path: backupPreview,
+            interrupts_daemon: false,
+            reversible: true,
+            apply: () => {
+              if (installedBinary !== undefined) {
+                const backupPath = backupAndReplaceLink(paseoLink, installedBinary, ctx);
+                return { backupPath, detail: `backed up to ${backupPath} and linked to ${installedBinary}` };
+              }
+              const backupPath = nextBackupPath(paseoLink);
+              renameSync(paseoLink, backupPath);
+              return { backupPath, detail: `backed up to ${backupPath}; run tp install to link paseo-tp` };
+            },
+          }
+        : undefined,
+    );
+  } else if (installedBinary !== undefined && paseoLinkTarget !== installedBinary) {
+    const writable = isUserWritablePath(paseoLink, ctx);
+    const actionId = "links.relink_paseo_tp";
+    const reason = !paseoLinkInfo
+      ? "missing"
+      : paseoLinkInfo.isSymbolicLink() && !existsSync(paseoLink)
+        ? "a broken symlink"
+        : "pointing outside the active release";
+    addFinding(
+      {
+        id: "links.stale_paseo_tp",
+        category: "links",
+        severity: "blocker",
+        summary: `${paseoLink} is ${reason}`,
+        detail: `Expected ${paseoLink} to point to ${installedBinary}.`,
+        path: paseoLink,
+        source: "tp",
+        fixable: writable,
+        action_id: writable ? actionId : null,
+        manual_command: writable ? null : "tp install",
+      },
+      writable
+        ? {
+            id: actionId,
+            finding_id: "links.stale_paseo_tp",
+            kind: "relink",
+            summary: `Link ${paseoLink} to ${installedBinary}`,
+            path: paseoLink,
+            backup_path: null,
+            interrupts_daemon: false,
+            reversible: true,
+            apply: () => {
+              linkBinary(paseoLink, installedBinary, ctx);
+              return { backupPath: null, detail: `linked to ${installedBinary}` };
+            },
+          }
+        : undefined,
+    );
+  }
+
+  // Check bin/paseo (dual-link alias from PR #47)
+  const aliasLinkTarget = launcherTargetIn(aliasLink, ctx);
+  const aliasLinkInfo = safeLstat(aliasLink);
+  if (aliasLinkTarget === "") {
+    const classified = classifyBinary(aliasLink, ctx);
+    const writable = isUserWritablePath(aliasLink, ctx);
+    const canFix = writable && installedBinary !== undefined;
+    const actionId = "links.backup_and_link_paseo";
+    const backupPreview = nextBackupPath(aliasLink);
+    addFinding(
+      {
+        id: "links.foreign_paseo",
+        category: "links",
+        severity: "warning",
+        summary: `${aliasLink} belongs to another installation (${classified.kind})`,
+        detail: `tp leaves a foreign ${aliasLink} in place so existing setups keep working, which means typing "paseo" still runs the previous installation instead of paseo-tp.`,
+        path: aliasLink,
+        source: classified.kind,
+        fixable: canFix,
+        action_id: canFix ? actionId : null,
+        manual_command: canFix ? null : `mv "${aliasLink}" "${backupPreview}" && tp install`,
+      },
+      canFix
+        ? {
+            id: actionId,
+            finding_id: "links.foreign_paseo",
+            kind: "backup_and_link",
+            summary: `Back up ${aliasLink} to ${backupPreview} and link it to ${installedBinary}`,
+            path: aliasLink,
+            backup_path: backupPreview,
+            interrupts_daemon: false,
+            reversible: true,
+            apply: () => {
+              const backupPath = backupAndReplaceLink(aliasLink, installedBinary!, ctx);
+              return { backupPath, detail: `backed up to ${backupPath} and linked to ${installedBinary}` };
+            },
+          }
+        : undefined,
+    );
+  } else if (installedBinary !== undefined && aliasLinkTarget !== installedBinary) {
+    const writable = isUserWritablePath(aliasLink, ctx);
+    const actionId = "links.relink_paseo";
+    const reason = !aliasLinkInfo
+      ? "missing"
+      : aliasLinkInfo.isSymbolicLink() && !existsSync(aliasLink)
+        ? "a broken symlink"
+        : "pointing outside the active release";
+    addFinding(
+      {
+        id: "links.stale_paseo",
+        category: "links",
+        severity: "warning",
+        summary: `${aliasLink} is ${reason}`,
+        detail: `Linking ${aliasLink} to ${installedBinary} lets both "paseo" and "paseo-tp" invoke TurboPaseo.`,
+        path: aliasLink,
+        source: "tp",
+        fixable: writable,
+        action_id: writable ? actionId : null,
+        manual_command: writable ? null : "tp install",
+      },
+      writable
+        ? {
+            id: actionId,
+            finding_id: "links.stale_paseo",
+            kind: "relink",
+            summary: `Link ${aliasLink} to ${installedBinary}`,
+            path: aliasLink,
+            backup_path: null,
+            interrupts_daemon: false,
+            reversible: true,
+            apply: () => {
+              linkBinary(aliasLink, installedBinary, ctx);
+              return { backupPath: null, detail: `linked to ${installedBinary}` };
+            },
+          }
+        : undefined,
+    );
+  }
+
+  // Check broken symlinks & paseo-bun inside $TP_PREFIX/bin
+  if (existsSync(bin)) {
+    for (const candidate of win ? ["paseo-bun.exe", "paseo-bun.cmd", "paseo.ps1", "paseo-tp.ps1"] : ["paseo-bun"]) {
+      const full = join(bin, candidate);
+      const info = safeLstat(full);
+      if (!info) continue;
+      const writable = isUserWritablePath(full, ctx);
+      const isBroken = info.isSymbolicLink() && !existsSync(full);
+      const actionId = `links.cleanup_${candidate.replace(/[^a-z0-9]/gi, "_")}`;
+      const backupPreview = isBroken ? null : nextBackupPath(full);
+      addFinding(
+        {
+          id: isBroken ? "links.broken_symlink" : "links.foreign_shim",
+          category: "links",
+          severity: "warning",
+          summary: isBroken ? `Broken symlink in ${bin}: ${candidate}` : `Conflicting shim/binary in ${bin}: ${candidate}`,
+          detail: isBroken
+            ? `${full} points to a missing target (${safeReadlink(full) ?? "unknown"}).`
+            : `${full} may intercept commands or launch an older Paseo installation.`,
+          path: full,
+          source: classifyBinary(full, ctx).kind,
+          fixable: writable,
+          action_id: writable ? actionId : null,
+          manual_command: writable ? null : `rm "${full}"`,
+        },
+        writable
+          ? {
+              id: actionId,
+              finding_id: isBroken ? "links.broken_symlink" : "links.foreign_shim",
+              kind: isBroken ? "remove_broken_link" : "backup_file",
+              summary: isBroken ? `Remove broken symlink ${full}` : `Back up ${full} to ${backupPreview}`,
+              path: full,
+              backup_path: backupPreview,
+              interrupts_daemon: false,
+              reversible: !isBroken,
+              apply: () => {
+                if (isBroken) {
+                  rmSync(full, { force: true });
+                  return { backupPath: null, detail: "removed dangling symlink" };
+                }
+                const backupPath = nextBackupPath(full);
+                renameSync(full, backupPath);
+                return { backupPath, detail: `backed up to ${backupPath}` };
+              },
+            }
+          : undefined,
+      );
+    }
+  }
+
+  // Check tpui launcher & desktop entry on Linux
+  if (!win && existsSync(join(opt, "current", "tpui"))) {
+    const expectedUi = join(opt, "current", "tpui");
+    const uiTarget = safeReadlink(uiLink);
+    const uiInfo = safeLstat(uiLink);
+    const uiForeign = uiInfo !== undefined && (uiTarget === undefined || !uiTarget.startsWith(opt + "/"));
+    const desktopMissing = existsSync(join(opt, "current", "tpui.desktop")) && !existsSync(uiEntry);
+    if (uiForeign) {
+      const writable = isUserWritablePath(uiLink, ctx);
+      const actionId = "links.backup_and_link_tpui";
+      const backupPreview = nextBackupPath(uiLink);
+      addFinding(
+        {
+          id: "links.foreign_tpui",
+          category: "links",
+          severity: "warning",
+          summary: `${uiLink} belongs to another installation`,
+          detail: `tp left ${uiLink} alone; the release's tpui is at ${expectedUi}.`,
+          path: uiLink,
+          source: classifyBinary(uiLink, ctx).kind,
+          fixable: writable,
+          action_id: writable ? actionId : null,
+          manual_command: writable ? null : `mv "${uiLink}" "${backupPreview}" && tp install`,
+        },
+        writable
+          ? {
+              id: actionId,
+              finding_id: "links.foreign_tpui",
+              kind: "backup_and_link",
+              summary: `Back up ${uiLink} to ${backupPreview} and link it to ${expectedUi}`,
+              path: uiLink,
+              backup_path: backupPreview,
+              interrupts_daemon: false,
+              reversible: true,
+              apply: () => {
+                const backupPath = nextBackupPath(uiLink);
+                renameSync(uiLink, backupPath);
+                linkUiFiles(ctx);
+                return { backupPath, detail: `backed up to ${backupPath} and linked tpui` };
+              },
+            }
+          : undefined,
+      );
+    } else if (uiTarget !== expectedUi || desktopMissing) {
+      const writable = isUserWritablePath(uiLink, ctx);
+      const actionId = "links.relink_tpui";
+      addFinding(
+        {
+          id: "links.stale_tpui",
+          category: "links",
+          severity: "warning",
+          summary: uiTarget !== expectedUi ? `${uiLink} is missing or stale` : `Desktop menu entry missing: ${uiEntry}`,
+          detail: "Relinking tpui updates bin/tpui and share/applications/tpui.desktop to the active release.",
+          path: uiTarget !== expectedUi ? uiLink : uiEntry,
+          source: "tp",
+          fixable: writable,
+          action_id: writable ? actionId : null,
+          manual_command: writable ? null : "tp install",
+        },
+        writable
+          ? {
+              id: actionId,
+              finding_id: "links.stale_tpui",
+              kind: "relink",
+              summary: `Update ${uiLink} and desktop menu entry`,
+              path: uiLink,
+              backup_path: null,
+              interrupts_daemon: false,
+              reversible: true,
+              apply: () => {
+                linkUiFiles(ctx);
+                return { backupPath: null, detail: "updated tpui link and desktop entry" };
+              },
+            }
+          : undefined,
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. System & package-manager installs (always read-only with manual commands)
+  // -------------------------------------------------------------------------
+  const checkSystemPackages = () => {
+    if (!ctx.probeSystemPackages) return;
+
+    // Arch / AUR (pacman)
+    if (ctx.platform === "linux" && existsSync(ctx.systemPaths.pacmanDb)) {
+      const res = ctx.runCommand("pacman", ["-Q", ...PACMAN_PACKAGES]);
+      for (const line of res.stdout.split("\n")) {
+        const pkg = line.trim().split(/\s+/)[0];
+        if (!pkg || !PACMAN_PACKAGES.includes(pkg)) continue;
+        const isTurbopaseo = pkg.startsWith("turbopaseo");
+        addFinding({
+          id: isTurbopaseo ? "packages.pacman_turbopaseo" : "packages.pacman_paseo",
+          category: "packages",
+          severity: isTurbopaseo ? "warning" : "blocker",
+          summary: `Arch/AUR package installed: ${pkg}`,
+          detail: isTurbopaseo
+            ? `System package "${pkg}" installs /usr/bin/tp and /usr/bin/paseo-tp. Running both the system package and a user ${ctx.prefix} tp installation causes conflicting versions and updates.`
+            : `System package "${pkg}" provides another Paseo installation that can shadow or conflict with TurboPaseo.`,
+          path: "/usr/bin/paseo",
+          source: "pacman",
+          fixable: false,
+          action_id: null,
+          manual_command: `sudo pacman -R ${pkg}`,
+        });
+      }
+    }
+
+    // Debian / Ubuntu (dpkg)
+    if (ctx.platform === "linux" && existsSync(ctx.systemPaths.dpkgStatus)) {
+      const res = ctx.runCommand("dpkg-query", ["-W", "-f=${Status}\t${Package}\n", ...DEB_RPM_PACKAGES]);
+      for (const line of res.stdout.split("\n")) {
+        const parts = line.trim().split("\t");
+        if (parts.length < 2) continue;
+        if (!parts[0].includes("install ok installed")) continue;
+        const pkg = parts[1].trim();
+        addFinding({
+          id: "packages.dpkg_paseo",
+          category: "packages",
+          severity: pkg === "turbopaseo" ? "warning" : "blocker",
+          summary: `Debian/Ubuntu package installed: ${pkg}`,
+          detail: `System package "${pkg}" can conflict with user-prefix tp installations.`,
+          path: null,
+          source: "dpkg",
+          fixable: false,
+          action_id: null,
+          manual_command: `sudo apt remove ${pkg}`,
+        });
+      }
+    }
+
+    // Fedora / RHEL / openSUSE (rpm)
+    if (ctx.platform === "linux" && ctx.systemPaths.rpmDbs.some((db) => existsSync(db))) {
+      for (const pkg of DEB_RPM_PACKAGES) {
+        const res = ctx.runCommand("rpm", ["-q", pkg]);
+        if (res.status === 0 && res.stdout.trim()) {
+          addFinding({
+            id: "packages.rpm_paseo",
+            category: "packages",
+            severity: pkg === "turbopaseo" ? "warning" : "blocker",
+            summary: `RPM package installed: ${pkg}`,
+            detail: `System package "${pkg}" can conflict with user-prefix tp installations.`,
+            path: null,
+            source: "rpm",
+            fixable: false,
+            action_id: null,
+            manual_command: `sudo dnf remove ${pkg}`,
+          });
+        }
+      }
+    }
+  };
+  checkSystemPackages();
+
+  // Homebrew filesystem check (fast, works on macOS and Linuxbrew)
+  for (const root of ctx.systemPaths.homebrewRoots) {
+    for (const sub of ["Cellar", "Caskroom"]) {
+      for (const name of BREW_NAMES) {
+        const pkgDir = join(root, sub, name);
+        if (!existsSync(pkgDir)) continue;
+        addFinding({
+          id: "packages.homebrew",
+          category: "packages",
+          severity: name === "turbopaseo" ? "warning" : "blocker",
+          summary: `Homebrew ${sub === "Caskroom" ? "cask" : "formula"} installed: ${name}`,
+          detail: `${pkgDir} provides another Paseo installation that can shadow ${bin}.`,
+          path: pkgDir,
+          source: "homebrew",
+          fixable: false,
+          action_id: null,
+          manual_command: `brew uninstall ${sub === "Caskroom" ? "--cask " : ""}${name}`,
+        });
+      }
+    }
+  }
+
+  // Nix profile check
+  for (const nixBin of ctx.systemPaths.nixProfileBins) {
+    for (const name of ["paseo", "paseo-bun", "paseo-tp"]) {
+      const full = join(nixBin, name);
+      if (!safeLstat(full)) continue;
+      addFinding({
+        id: "packages.nix_profile",
+        category: "packages",
+        severity: "warning",
+        summary: `Nix profile binary found: ${full}`,
+        detail: "Nix-managed binaries can shadow ~/.local/bin or keep older Paseo versions active.",
+        path: full,
+        source: "nix",
+        fixable: false,
+        action_id: null,
+        manual_command: `nix profile remove ${name}`,
+      });
+    }
+  }
+
+  // Flatpak Paseo desktop apps (exclude io.github.maci0.tpui)
+  for (const flatpakAppDir of ctx.systemPaths.flatpakDirs) {
+    for (const appId of safeReaddir(flatpakAppDir)) {
+      const lower = appId.toLowerCase();
+      if (lower.includes("paseo") && lower !== "io.github.maci0.tpui") {
+        addFinding({
+          id: "packages.flatpak_paseo",
+          category: "packages",
+          severity: "warning",
+          summary: `Flatpak Paseo app installed: ${appId}`,
+          detail: "The Paseo desktop app can start its own desktop-managed daemon on ~/.paseo.",
+          path: join(flatpakAppDir, appId),
+          source: "flatpak",
+          fixable: false,
+          action_id: null,
+          manual_command: `flatpak uninstall ${appId}`,
+        });
+      }
+    }
+  }
+
+  // npm / bun / pnpm / yarn global @getpaseo/cli checks
+  for (const npmRoot of ctx.systemPaths.globalNpmRoots) {
+    const pkgDir = join(npmRoot, "@getpaseo", "cli");
+    if (!existsSync(pkgDir)) continue;
+    const needsSudo = !win && pkgDir.startsWith("/usr/");
+    addFinding({
+      id: "packages.npm_global",
+      category: "packages",
+      severity: "warning",
+      summary: `Global npm package @getpaseo/cli installed at ${pkgDir}`,
+      detail: "Regular Node.js Paseo is still installed globally via npm and can shadow or be launched instead of TurboPaseo.",
+      path: pkgDir,
+      source: "npm-global",
+      fixable: false,
+      action_id: null,
+      manual_command: `${needsSudo ? "sudo " : ""}npm uninstall -g @getpaseo/cli`,
+    });
+  }
+
+  const bunRoot = ctx.env.BUN_INSTALL?.trim() || join(ctx.homeDir, ".bun");
+  const bunGlobalPkg = join(bunRoot, "install", "global", "node_modules", "@getpaseo", "cli");
+  if (existsSync(bunGlobalPkg)) {
+    addFinding({
+      id: "packages.bun_global",
+      category: "packages",
+      severity: "warning",
+      summary: `Global Bun package @getpaseo/cli installed at ${bunGlobalPkg}`,
+      detail: "Bun-installed Paseo can shadow ~/.local/bin if ~/.bun/bin appears earlier on PATH.",
+      path: bunGlobalPkg,
+      source: "bun-global",
+      fixable: false,
+      action_id: null,
+      manual_command: "bun remove -g @getpaseo/cli",
+    });
+  }
+
+  const pnpmRoots = [
+    ...(ctx.env.PNPM_HOME ? [ctx.env.PNPM_HOME] : []),
+    join(ctx.xdgDataHome, "pnpm"),
+    join(ctx.homeDir, "Library", "pnpm"),
+    ...(ctx.env.LOCALAPPDATA ? [join(ctx.env.LOCALAPPDATA, "pnpm")] : []),
+  ];
+  for (const pnpmRoot of pnpmRoots) {
+    const shim = join(pnpmRoot, win ? "paseo.cmd" : "paseo");
+    if (!safeLstat(shim)) continue;
+    addFinding({
+      id: "packages.pnpm_global",
+      category: "packages",
+      severity: "warning",
+      summary: `Global pnpm Paseo shim found at ${shim}`,
+      detail: "A pnpm global Paseo shim can shadow TurboPaseo or launch Node.js Paseo.",
+      path: shim,
+      source: "pnpm-global",
+      fixable: false,
+      action_id: null,
+      manual_command: "pnpm remove -g @getpaseo/cli",
+    });
+  }
+
+  const yarnPkg = join(ctx.xdgConfigHome, "yarn", "global", "node_modules", "@getpaseo", "cli");
+  if (existsSync(yarnPkg)) {
+    addFinding({
+      id: "packages.yarn_global",
+      category: "packages",
+      severity: "warning",
+      summary: `Global Yarn package @getpaseo/cli installed at ${yarnPkg}`,
+      detail: "A Yarn global Paseo installation can shadow TurboPaseo or launch Node.js Paseo.",
+      path: yarnPkg,
+      source: "yarn-global",
+      fixable: false,
+      action_id: null,
+      manual_command: "yarn global remove @getpaseo/cli",
+    });
+  }
+
+  // Version-manager shims (nvm, volta, asdf, mise, nodenv, proto) even when inactive on current PATH
+  const vmShimDirs: Array<{ manager: string; dir: string; cmd: string }> = [
+    { manager: "volta", dir: join(ctx.homeDir, ".volta", "bin"), cmd: "volta uninstall @getpaseo/cli" },
+    { manager: "asdf", dir: join(ctx.homeDir, ".asdf", "shims"), cmd: "npm uninstall -g @getpaseo/cli && asdf reshim nodejs" },
+    { manager: "mise", dir: join(ctx.xdgDataHome, "mise", "shims"), cmd: "npm uninstall -g @getpaseo/cli && mise reshim" },
+    { manager: "nodenv", dir: join(ctx.homeDir, ".nodenv", "shims"), cmd: "npm uninstall -g @getpaseo/cli && nodenv rehash" },
+    { manager: "proto", dir: join(ctx.homeDir, ".proto", "shims"), cmd: "npm uninstall -g @getpaseo/cli" },
+  ];
+  const nvmVersionsDir = join(ctx.homeDir, ".nvm", "versions", "node");
+  if (existsSync(nvmVersionsDir)) {
+    for (const ver of safeReaddir(nvmVersionsDir).sort()) {
+      vmShimDirs.push({
+        manager: "nvm",
+        dir: join(nvmVersionsDir, ver, "bin"),
+        cmd: `nvm exec ${ver} npm uninstall -g @getpaseo/cli`,
+      });
+    }
+  }
+  for (const vm of vmShimDirs) {
+    const shim = join(vm.dir, win ? "paseo.cmd" : "paseo");
+    if (!safeLstat(shim)) continue;
+    // Skip if already reported via PATH scan
+    if (pathEntries.some((e) => samePath(e.path, shim, win))) continue;
+    addFinding({
+      id: "packages.version_manager_shim",
+      category: "packages",
+      severity: "warning",
+      summary: `${vm.manager} Paseo shim found at ${shim}`,
+      detail: `When ${vm.manager} activates this environment, ${shim} can shadow TurboPaseo.`,
+      path: shim,
+      source: vm.manager,
+      fixable: false,
+      action_id: null,
+      manual_command: vm.cmd,
+    });
+  }
+
+  // Windows Scoop / Chocolatey / WinGet checks
+  if (win) {
+    const scoopShim = join(ctx.homeDir, "scoop", "shims", "paseo.exe");
+    if (existsSync(scoopShim)) {
+      addFinding({
+        id: "packages.scoop",
+        category: "packages",
+        severity: "warning",
+        summary: `Scoop Paseo shim found at ${scoopShim}`,
+        detail: "Scoop shims often precede user PATH entries on Windows.",
+        path: scoopShim,
+        source: "scoop",
+        fixable: false,
+        action_id: null,
+        manual_command: "scoop uninstall paseo",
+      });
+    }
+    if (ctx.env.ProgramData && existsSync(join(ctx.env.ProgramData, "chocolatey", "bin", "paseo.exe"))) {
+      addFinding({
+        id: "packages.chocolatey",
+        category: "packages",
+        severity: "warning",
+        summary: "Chocolatey Paseo shim found",
+        detail: "Chocolatey shims can shadow TurboPaseo on Windows.",
+        path: join(ctx.env.ProgramData, "chocolatey", "bin", "paseo.exe"),
+        source: "chocolatey",
+        fixable: false,
+        action_id: null,
+        manual_command: "choco uninstall paseo",
+      });
+    }
+  }
+
+  // Desktop app detection (Paseo.app / paseo-bun-desktop)
+  for (const appDir of ctx.systemPaths.desktopAppDirs) {
+    if (!existsSync(appDir)) continue;
+    for (const entry of safeReaddir(appDir)) {
+      const lower = entry.toLowerCase();
+      if (lower === "paseo.app" || lower === "sh.paseo.bun.desktop" || (lower.includes("paseo") && !lower.includes("tpui") && lower.endsWith(".desktop"))) {
+        addFinding({
+          id: "packages.desktop_app",
+          category: "packages",
+          severity: "info",
+          summary: `Paseo desktop application entry found: ${join(appDir, entry)}`,
+          detail: "Opening the Paseo or Paseo Bun desktop app can launch a desktop-managed daemon on ~/.paseo.",
+          path: join(appDir, entry),
+          source: "desktop-app",
+          fixable: false,
+          action_id: null,
+          manual_command: null,
+        });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. Shell RC files (read-only)
+  // -------------------------------------------------------------------------
+  for (const rel of SHELL_RC_FILES) {
+    const rcPath = join(ctx.homeDir, rel);
+    const info = safeStat(rcPath);
+    if (!info || !info.isFile() || info.size > 262_144) continue;
+    const text = read(rcPath);
+    if (!text) continue;
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      if (/^(?:alias\s+(?:paseo|paseo-tp|tp)\s*=|(?:function\s+)?(?:paseo|paseo-tp|tp)\s*\(\)|function\s+(?:paseo|paseo-tp|tp)\b)/.test(trimmed)) {
+        addFinding({
+          id: "shell.alias_or_function",
+          category: "shell",
+          severity: "warning",
+          summary: `Shell alias/function overrides paseo or tp in ${rcPath}:${i + 1}`,
+          detail: `Line ${i + 1} (${trimmed.slice(0, 80)}) can override PATH lookups for paseo, paseo-tp, or tp.`,
+          path: `${rcPath}:${i + 1}`,
+          source: "shell-rc",
+          fixable: false,
+          action_id: null,
+          manual_command: `review and remove or update line ${i + 1} in "${rcPath}"`,
+        });
+      } else if (trimmed.includes("paseo-bun") || trimmed.includes(".local/turbopaseo")) {
+        addFinding({
+          id: "shell.legacy_reference",
+          category: "shell",
+          severity: "warning",
+          summary: `Legacy Paseo reference in ${rcPath}:${i + 1}`,
+          detail: `Line ${i + 1} references paseo-bun or the legacy ~/.local/turbopaseo prefix.`,
+          path: `${rcPath}:${i + 1}`,
+          source: "shell-rc",
+          fixable: false,
+          action_id: null,
+          manual_command: `review line ${i + 1} in "${rcPath}"`,
+        });
+      } else if (/\b(?:export\s+|set\s+-gx\s+)(?:PASEO_HOME|PASEO_LISTEN|TP_PREFIX|PASEO_TP_DIR)\b/.test(trimmed)) {
+        addFinding({
+          id: "shell.env_override",
+          category: "shell",
+          severity: "info",
+          summary: `Shell config sets Paseo/tp environment variable in ${rcPath}:${i + 1}`,
+          detail: `Line ${i + 1} (${trimmed.slice(0, 80)}) changes the default home, port, or prefix in interactive shells.`,
+          path: `${rcPath}:${i + 1}`,
+          source: "shell-rc",
+          fixable: false,
+          action_id: null,
+          manual_command: null,
+        });
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. Running daemon & port conflicts
+  // -------------------------------------------------------------------------
+  const homeCfg = daemonConfig(ctx.paseoHome);
+  const pidLockPath = join(ctx.paseoHome, "paseo.pid");
+  const pidLock = parsePidLock(ctx.paseoHome);
+  let observed: ReturnType<typeof observeDaemon> | undefined;
+  if (installedBinary !== undefined) {
+    try {
+      observed = ctx.observeDaemonFn(installedBinary, ["--home", ctx.paseoHome]);
+    } catch {
+      // Fall back to direct PID lock inspection.
+    }
+  }
+
+  let runningPid: number | null = observed?.daemon.pid ?? null;
+  let runningListen: string | null = observed?.daemon.listen ?? null;
+  let desktopManaged = observed?.desktop === true;
+
+  if (pidLock) {
+    const alive = isLockAlive(pidLock, ctx);
+    if (!alive && runningPid === null) {
+      const writable = isUserWritablePath(pidLockPath, ctx);
+      const actionId = "daemon.remove_stale_pid";
+      addFinding(
+        {
+          id: "daemon.stale_pid_lock",
+          category: "daemon",
+          severity: "warning",
+          summary: `Stale daemon PID lock at ${pidLockPath} (PID ${pidLock.pid} is not running)`,
+          detail: "An abandoned paseo.pid file from a crashed process or earlier boot can confuse status checks.",
+          path: pidLockPath,
+          source: "paseo-home",
+          fixable: writable,
+          action_id: writable ? actionId : null,
+          manual_command: writable ? null : `rm "${pidLockPath}"`,
+        },
+        writable
+          ? {
+              id: actionId,
+              finding_id: "daemon.stale_pid_lock",
+              kind: "remove_stale_pid",
+              summary: `Remove stale PID lock ${pidLockPath}`,
+              path: pidLockPath,
+              backup_path: null,
+              interrupts_daemon: false,
+              reversible: false,
+              apply: () => {
+                const current = parsePidLock(ctx.paseoHome);
+                if (current && !isLockAlive(current, ctx)) {
+                  rmSync(pidLockPath, { force: true });
+                  return { backupPath: null, detail: `removed stale paseo.pid (PID ${current.pid})` };
+                }
+                return { backupPath: null, detail: "paseo.pid already cleared or now owned by a live process" };
+              },
+            }
+          : undefined,
+      );
+    } else if (alive && runningPid === null) {
+      runningPid = pidLock.pid;
+      runningListen = pidLock.listen;
+      desktopManaged = desktopManaged || pidLock.desktopManaged === true;
+    }
+  }
+
+  const runningExe = runningPid !== null ? ctx.processExecutableFn(runningPid) : null;
+  const runningCmd = runningPid !== null ? ctx.processCmdlineFn(runningPid) : null;
+  const runningService = runningPid !== null ? daemonServiceFromCgroup(runningPid, ctx) : null;
+  const optReal = safeRealpath(opt) ?? opt;
+  const runningInOpt = runningExe !== null && (isUnder(opt, runningExe) || isUnder(optReal, runningExe));
+  const activeRelease = currentReleaseName(ctx);
+  let runningRelease: string | undefined;
+  if (runningInOpt && runningExe) {
+    const base = isUnder(optReal, runningExe) ? optReal : opt;
+    const rel = runningExe.slice(resolve(base).length + 1).split(/[\\/]/)[0];
+    if (rel) runningRelease = rel;
+  }
+
+  if (runningPid !== null) {
+    if (desktopManaged) {
+      addFinding({
+        id: "daemon.desktop_managed",
+        category: "daemon",
+        severity: "blocker",
+        summary: `Running daemon (PID ${runningPid}) is managed by the Paseo desktop app`,
+        detail: "Stopping it without quitting the Paseo desktop app causes the app to respawn its own daemon. Quit the desktop app before switching.",
+        path: ctx.paseoHome,
+        source: "desktop-app",
+        fixable: false,
+        action_id: null,
+        manual_command: `quit the Paseo desktop app, then run: tp start --home "${ctx.paseoHome}"`,
+      });
+    } else if (!runningInOpt) {
+      const runtimeName = classifyDaemonRuntime(runningExe, runningCmd, ctx);
+      const selfAncestor = isAncestorOfSelf(runningPid, ctx);
+      const canSwitchDirectly =
+        options.includeDaemon &&
+        installedBinary !== undefined &&
+        !selfAncestor &&
+        runningService === null &&
+        ctx.switchDaemonFn !== undefined;
+      const actionId = "daemon.switch_to_turbopaseo";
+      const manualCmd = runningService
+        ? `systemctl --user restart ${runningService}`
+        : `tp restart --force --home "${ctx.paseoHome}"`;
+      addFinding(
+        {
+          id: "daemon.foreign_running",
+          category: "daemon",
+          severity: "blocker",
+          summary: `Daemon PID ${runningPid} for ${ctx.paseoHome} is running ${runtimeName}`,
+          detail: selfAncestor
+            ? "Switching the daemon interrupts running agents, and this command is running inside that daemon's process tree. Run the switch from an external terminal."
+            : runningService
+              ? `This daemon is managed by systemd service ${runningService}. Switching interrupts running agents and active turns.`
+              : "Switching from the running daemon to TurboPaseo interrupts running agents and in-flight turns (use --include-daemon to switch with tp migrate).",
+          path: runningExe ?? ctx.paseoHome,
+          source: runtimeName,
+          fixable: canSwitchDirectly,
+          action_id: canSwitchDirectly ? actionId : null,
+          manual_command: canSwitchDirectly ? null : manualCmd,
+        },
+        canSwitchDirectly
+          ? {
+              id: actionId,
+              finding_id: "daemon.foreign_running",
+              kind: "switch_daemon",
+              summary: `Stop ${runtimeName} (PID ${runningPid}) and start TurboPaseo on ${ctx.paseoHome} (interrupts active agents)`,
+              path: ctx.paseoHome,
+              backup_path: null,
+              interrupts_daemon: true,
+              reversible: false,
+              apply: () => {
+                ctx.switchDaemonFn!(installedBinary!, ["--home", ctx.paseoHome]);
+                return { backupPath: null, detail: `switched daemon on ${ctx.paseoHome} to TurboPaseo` };
+              },
+            }
+          : undefined,
+      );
+    } else if (runningRelease && activeRelease && runningRelease !== activeRelease) {
+      addFinding({
+        id: "daemon.old_release_running",
+        category: "daemon",
+        severity: "warning",
+        summary: `Running TurboPaseo daemon (PID ${runningPid}) uses older release ${runningRelease}`,
+        detail: `The active release is ${activeRelease}. Restarting switches the daemon while keeping terminals.`,
+        path: runningExe,
+        source: "tp",
+        fixable: false,
+        action_id: null,
+        manual_command: `tp restart --home "${ctx.paseoHome}"`,
+      });
+    }
+
+    if (runningListen === null) {
+      addFinding({
+        id: "daemon.not_ready",
+        category: "daemon",
+        severity: "warning",
+        summary: `Running daemon (PID ${runningPid}) has not published a ready endpoint`,
+        detail: `Check logs with "tp logs --home ${ctx.paseoHome}".`,
+        path: ctx.paseoHome,
+        source: "daemon",
+        fixable: false,
+        action_id: null,
+        manual_command: `tp logs --home "${ctx.paseoHome}"`,
+      });
+    }
+  }
+
+  const endpoint = runningListen ?? homeCfg.endpoint;
+  const listener = ctx.listenOwnershipFn(endpoint, runningPid, observed?.worker ?? null);
+  if (listener === "occupied") {
+    addFinding({
+      id: "daemon.port_occupied",
+      category: "daemon",
+      severity: "blocker",
+      summary: `Configured daemon port (${endpoint}) is already in use`,
+      detail: "Another process is listening on the configured address/port, so TurboPaseo cannot bind to it.",
+      path: endpoint,
+      source: "network",
+      fixable: false,
+      action_id: null,
+      manual_command: `check what listens on ${endpoint}, or test side-by-side with: PASEO_LISTEN=127.0.0.1:6770 tp start --home ~/.paseo-native`,
+    });
+  } else if (listener === "unverified") {
+    addFinding({
+      id: "daemon.listener_unverified",
+      category: "daemon",
+      severity: "warning",
+      summary: `Could not verify all listeners on ${endpoint} belong to this daemon`,
+      detail: "Another process may also be listening on the daemon port.",
+      path: endpoint,
+      source: "network",
+      fixable: false,
+      action_id: null,
+      manual_command: null,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. Service managers: systemd (Linux), launchd (macOS), Startup/Tasks (Windows)
+  // -------------------------------------------------------------------------
+  if (ctx.platform === "linux") {
+    const userSystemdDir = join(ctx.xdgConfigHome, "systemd", "user");
+    const userUnitNames: string[] = [];
+    if (existsSync(userSystemdDir)) {
+      const unitSet = new Set<string>();
+      for (const entry of safeReaddir(userSystemdDir)) {
+        if (/paseo.*\.service$/i.test(entry)) unitSet.add(entry);
+        else if (/paseo.*\.service\.d$/i.test(entry)) unitSet.add(entry.slice(0, -2));
+      }
+      for (const unit of Array.from(unitSet).sort()) {
+        const unitFile = join(userSystemdDir, unit);
+        const dropInDir = join(userSystemdDir, `${unit}.d`);
+        const filesToRead: string[] = [];
+        const unitInfo = safeLstat(unitFile);
+        if (unitInfo) {
+          // Skip masked units pointing to /dev/null
+          if (unitInfo.isSymbolicLink() && safeReadlink(unitFile) === "/dev/null") continue;
+          filesToRead.push(unitFile);
+        }
+        if (existsSync(dropInDir)) {
+          for (const conf of safeReaddir(dropInDir).sort()) {
+            if (conf.endsWith(".conf")) filesToRead.push(join(dropInDir, conf));
+          }
+        }
+        if (filesToRead.length === 0) continue;
+        userUnitNames.push(unit);
+
+        const effective = parseEffectiveSystemdExec(filesToRead);
+        const desiredExec = targetSystemdExec(ctx);
+        if (effective) {
+          const pointsToTp = isTargetSystemdExec(effective.value, ctx);
+          if (!pointsToTp) {
+            const rewrittenPreview = rewriteSystemdExecStart(effective.value, desiredExec);
+            const writable = isUserWritablePath(effective.file, ctx);
+            const canFix = writable && installedBinary !== undefined && rewrittenPreview !== null;
+            const actionId = `service.update_systemd_${unit.replace(/[^a-z0-9]/gi, "_")}`;
+            const backupPreview = nextBackupPath(effective.file);
+            addFinding(
+              {
+                id: "service.stale_systemd_user",
+                category: "service",
+                severity: "blocker",
+                summary: `systemd user service ${unit} runs another Paseo installation`,
+                detail: `${effective.file} sets ExecStart=${effective.value}. It should invoke ${desiredExec}.`,
+                path: effective.file,
+                source: "systemd-user",
+                fixable: canFix,
+                action_id: canFix ? actionId : null,
+                manual_command: canFix
+                  ? null
+                  : `update ExecStart in "${effective.file}" to "${desiredExec} daemon run --home ${ctx.paseoHome}", then run: systemctl --user daemon-reload && systemctl --user restart ${unit}`,
+              },
+              canFix
+                ? {
+                    id: actionId,
+                    finding_id: "service.stale_systemd_user",
+                    kind: "update_systemd_user",
+                    summary: `Back up ${effective.file} to ${backupPreview}, point ExecStart at ${desiredExec}, and run systemctl --user daemon-reload`,
+                    path: effective.file,
+                    backup_path: backupPreview,
+                    interrupts_daemon: false,
+                    reversible: true,
+                    apply: () => {
+                      const before = readFileSync(effective.file, "utf8");
+                      const updated = updateSystemdFileContent(before, desiredExec);
+                      if (!updated) fail("io", `could not rewrite ExecStart in ${effective.file}`);
+                      const backupPath = nextBackupPath(effective.file);
+                      replaceFile(backupPath, before);
+                      replaceFile(effective.file, updated);
+                      let reloadNote = "updated ExecStart";
+                      if (existsSync(ctx.systemPaths.systemdRuntime)) {
+                        const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
+                        reloadNote =
+                          reload.status === 0
+                            ? "updated ExecStart and ran systemctl --user daemon-reload"
+                            : "updated ExecStart (systemctl --user daemon-reload unavailable; run it manually)";
+                      }
+                      return { backupPath, detail: `${reloadNote}; restart with: systemctl --user restart ${unit}` };
+                    },
+                  }
+                : undefined,
+            );
+            // Always remind user how to restart the service unless --include-daemon will do it
+            if (!options.includeDaemon) {
+              addManual(`systemctl --user restart ${unit}`);
+            } else if (canFix && runningService === unit && !isAncestorOfSelf(runningPid ?? 0, ctx)) {
+              const restartActionId = `service.restart_systemd_${unit.replace(/[^a-z0-9]/gi, "_")}`;
+              addFinding(
+                {
+                  id: "service.restart_needed",
+                  category: "service",
+                  severity: "warning",
+                  summary: `systemd user service ${unit} needs restart after ExecStart update`,
+                  detail: `Restarting ${unit} interrupts running agents and active turns.`,
+                  path: effective.file,
+                  source: "systemd-user",
+                  fixable: true,
+                  action_id: restartActionId,
+                  manual_command: null,
+                },
+                {
+                  id: restartActionId,
+                  finding_id: "service.restart_needed",
+                  kind: "restart_systemd_user",
+                  summary: `Restart systemd user service ${unit} (interrupts active agents)`,
+                  path: effective.file,
+                  backup_path: null,
+                  interrupts_daemon: true,
+                  reversible: false,
+                  apply: () => {
+                    const res = ctx.runCommand("systemctl", ["--user", "restart", "--", unit]);
+                    if (res.status !== 0) fail("daemon", `systemctl --user restart ${unit} failed: ${res.stderr.trim()}`);
+                    return { backupPath: null, detail: `restarted ${unit}` };
+                  },
+                },
+              );
+            }
+          }
+        }
+
+        // Check NeedDaemonReload if systemd is live
+        if (existsSync(ctx.systemPaths.systemdRuntime) && ctx.probeSystemPackages) {
+          const show = ctx.runCommand("systemctl", ["--user", "show", "-p", "NeedDaemonReload", "--value", unit]);
+          if (show.status === 0 && show.stdout.trim() === "yes") {
+            const actionId = `service.daemon_reload_${unit.replace(/[^a-z0-9]/gi, "_")}`;
+            addFinding(
+              {
+                id: "service.need_daemon_reload",
+                category: "service",
+                severity: "warning",
+                summary: `systemd user unit ${unit} changed on disk and needs daemon-reload`,
+                detail: "systemd is still using the cached unit definition until daemon-reload runs.",
+                path: unitFile,
+                source: "systemd-user",
+                fixable: true,
+                action_id: actionId,
+                manual_command: null,
+              },
+              {
+                id: actionId,
+                finding_id: "service.need_daemon_reload",
+                kind: "systemd_daemon_reload",
+                summary: "Run systemctl --user daemon-reload",
+                path: unitFile,
+                backup_path: null,
+                interrupts_daemon: false,
+                reversible: true,
+                apply: () => {
+                  const res = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
+                  if (res.status !== 0) fail("io", `systemctl --user daemon-reload failed: ${res.stderr.trim()}`);
+                  return { backupPath: null, detail: "ran systemctl --user daemon-reload" };
+                },
+              },
+            );
+          }
+        }
+      }
+    }
+
+    if (userUnitNames.length > 1) {
+      addFinding({
+        id: "service.conflicting_systemd_units",
+        category: "service",
+        severity: "blocker",
+        summary: `Multiple Paseo systemd user services found: ${userUnitNames.join(", ")}`,
+        detail: "Running more than one Paseo service against the same home or port causes startup races and lock conflicts.",
+        path: userSystemdDir,
+        source: "systemd-user",
+        fixable: false,
+        action_id: null,
+        manual_command: `disable unused units, e.g.: systemctl --user disable --now ${userUnitNames.find((u) => u.includes("bun")) ?? userUnitNames[1]}`,
+      });
+    }
+
+    // Warn when user has both a systemd user service and custom tp config resource limits
+    if (userUnitNames.length > 0 && existsSync(ctx.tpConfigPath)) {
+      let tpCfg: Record<string, string> = {};
+      try {
+        tpCfg = JSON.parse(readFileSync(ctx.tpConfigPath, "utf8")) as Record<string, string>;
+      } catch {
+        // Invalid tp config is reported separately.
+      }
+      if (Object.keys(tpCfg).length > 0) {
+        addFinding({
+          id: "service.systemd_vs_tp_config",
+          category: "service",
+          severity: "info",
+          summary: `tp config limits in ${ctx.tpConfigPath} do not apply to systemd user services`,
+          detail: `Detected systemd user service (${userUnitNames.join(", ")}). Set MemoryMax/CPUQuota/BindPaths in a systemd drop-in instead, or stop using the service and start via "tp start".`,
+          path: ctx.tpConfigPath,
+          source: "systemd-user",
+          fixable: false,
+          action_id: null,
+          manual_command: null,
+        });
+      }
+    }
+
+    // System-wide systemd units (read-only!)
+    for (const sysDir of ctx.systemPaths.systemdSystemDirs) {
+      if (!existsSync(sysDir)) continue;
+      for (const entry of safeReaddir(sysDir)) {
+        if (!/paseo.*\.service$/i.test(entry)) continue;
+        const full = join(sysDir, entry);
+        addFinding({
+          id: "service.systemd_system_unit",
+          category: "service",
+          severity: "warning",
+          summary: `System-wide systemd unit found: ${full}`,
+          detail: "A system-level Paseo service can conflict on port 6767 or run an older Paseo binary. tp never modifies root-owned units.",
+          path: full,
+          source: "systemd-system",
+          fixable: false,
+          action_id: null,
+          manual_command: `sudo systemctl disable --now ${entry}`,
+        });
+      }
+    }
+  }
+
+  // macOS launchd plists
+  if (ctx.platform === "darwin") {
+    const userAgentsDir = join(ctx.homeDir, "Library", "LaunchAgents");
+    if (existsSync(userAgentsDir)) {
+      for (const entry of safeReaddir(userAgentsDir).sort()) {
+        if (!/paseo.*\.plist$/i.test(entry)) continue;
+        const full = join(userAgentsDir, entry);
+        const content = read(full);
+        if (!content) continue;
+        const programs = parseLaunchdProgramStrings(content);
+        const usesTp = programs.some((p) => p === paseoLink || p === join(opt, "current", "paseo-tp"));
+        if (!usesTp && programs.length > 0) {
+          const rewrittenPreview = rewriteLaunchdPlist(content, paseoLink);
+          const writable = isUserWritablePath(full, ctx);
+          const canFix = writable && installedBinary !== undefined && rewrittenPreview !== null;
+          const actionId = `service.update_launchd_${entry.replace(/[^a-z0-9]/gi, "_")}`;
+          const backupPreview = nextBackupPath(full);
+          addFinding(
+            {
+              id: "service.stale_launchd_agent",
+              category: "service",
+              severity: "blocker",
+              summary: `macOS LaunchAgent ${entry} runs another Paseo installation`,
+              detail: `${full} launches "${programs.slice(0, 2).join(" ")}" instead of ${paseoLink}.`,
+              path: full,
+              source: "launchd-user",
+              fixable: canFix,
+              action_id: canFix ? actionId : null,
+              manual_command: canFix ? null : `update ProgramArguments in "${full}" to "${paseoLink}" and reload with launchctl`,
+            },
+            canFix
+              ? {
+                  id: actionId,
+                  finding_id: "service.stale_launchd_agent",
+                  kind: "update_launchd_agent",
+                  summary: `Back up ${full} to ${backupPreview} and update ProgramArguments to ${paseoLink}`,
+                  path: full,
+                  backup_path: backupPreview,
+                  interrupts_daemon: false,
+                  reversible: true,
+                  apply: () => {
+                    const before = readFileSync(full, "utf8");
+                    const updated = rewriteLaunchdPlist(before, paseoLink);
+                    if (!updated) fail("io", `could not rewrite LaunchAgent ${full}`);
+                    const backupPath = nextBackupPath(full);
+                    replaceFile(backupPath, before);
+                    replaceFile(full, updated);
+                    return { backupPath, detail: `updated plist; reload with: launchctl kickstart -k gui/$(id -u)/${entry.replace(/\.plist$/, "")}` };
+                  },
+                }
+              : undefined,
+          );
+          addManual(`launchctl unload "${full}" && launchctl load "${full}"`);
+        }
+      }
+    }
+
+    for (const sysDir of ctx.systemPaths.launchdSystemDirs) {
+      if (!existsSync(sysDir)) continue;
+      for (const entry of safeReaddir(sysDir).sort()) {
+        if (!/paseo.*\.plist$/i.test(entry)) continue;
+        const full = join(sysDir, entry);
+        addFinding({
+          id: "service.launchd_system_plist",
+          category: "service",
+          severity: "warning",
+          summary: `System launchd plist found: ${full}`,
+          detail: "A system-wide launchd job may run an older Paseo daemon. tp never modifies root-owned plists.",
+          path: full,
+          source: "launchd-system",
+          fixable: false,
+          action_id: null,
+          manual_command: `sudo launchctl unload -w "${full}"`,
+        });
+      }
+    }
+  }
+
+  // Windows Startup folder & Scheduled Tasks
+  if (win) {
+    const startupDir = ctx.env.APPDATA
+      ? join(ctx.env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+      : null;
+    if (startupDir && existsSync(startupDir)) {
+      for (const entry of safeReaddir(startupDir)) {
+        if (/paseo/i.test(entry)) {
+          const full = join(startupDir, entry);
+          addFinding({
+            id: "service.windows_startup",
+            category: "service",
+            severity: "warning",
+            summary: `Windows Startup item references Paseo: ${entry}`,
+            detail: `${full} may launch an older Paseo installation at login.`,
+            path: full,
+            source: "windows-startup",
+            fixable: false,
+            action_id: null,
+            manual_command: `review or remove "${full}"`,
+          });
+        }
+      }
+    }
+    if (ctx.probeSystemPackages) {
+      const tasks = ctx.runCommand("schtasks", ["/Query", "/FO", "CSV", "/V"]);
+      if (tasks.status === 0) {
+        for (const line of tasks.stdout.split("\n")) {
+          if (/paseo/i.test(line) && !line.toLowerCase().includes("paseo-tp")) {
+            const taskName = /^"[^"]*","([^"]+)"/.exec(line)?.[1] ?? "Paseo task";
+            addFinding({
+              id: "service.windows_scheduled_task",
+              category: "service",
+              severity: "warning",
+              summary: `Windows Scheduled Task references Paseo: ${taskName}`,
+              detail: "This scheduled task appears to invoke an older Paseo command instead of paseo-tp.",
+              path: taskName,
+              source: "schtasks",
+              fixable: false,
+              action_id: null,
+              manual_command: `schtasks /Change /TN "${taskName}" /DISABLE`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. Home directory, config.json, external plugins (clang), mDNS, speech, env
+  // -------------------------------------------------------------------------
+  let parsedConfig: Record<string, unknown> | null = null;
+  const configPath = join(ctx.paseoHome, "config.json");
+  if (homeCfg.configError) {
+    addFinding({
+      id: "home.config_error",
+      category: "home",
+      severity: "blocker",
+      summary: homeCfg.configError,
+      detail: `${configPath} is not valid JSON; both Paseo and TurboPaseo fail to load invalid settings.`,
+      path: configPath,
+      source: "paseo-home",
+      fixable: false,
+      action_id: null,
+      manual_command: `fix JSON syntax in "${configPath}"`,
+    });
+  } else if (existsSync(configPath)) {
+    try {
+      const raw = JSON.parse(readFileSync(configPath, "utf8").replace(/^\uFEFF/, ""));
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        parsedConfig = raw as Record<string, unknown>;
+      }
+    } catch {
+      // Handled above.
+    }
+  }
+
+  const legacyDaemonJson = join(ctx.paseoHome, "daemon.json");
+  if (existsSync(legacyDaemonJson)) {
+    addFinding({
+      id: "home.legacy_daemon_json",
+      category: "home",
+      severity: "warning",
+      summary: `Unexpected daemon.json found in ${ctx.paseoHome}`,
+      detail: "Paseo reads settings from config.json, not daemon.json. Settings in daemon.json are ignored.",
+      path: legacyDaemonJson,
+      source: "paseo-home",
+      fixable: false,
+      action_id: null,
+      manual_command: `merge any needed settings from "${legacyDaemonJson}" into "${configPath}"`,
+    });
+  }
+
+  if (parsedConfig) {
+    const daemonObj = parsedConfig.daemon as Record<string, unknown> | undefined;
+    if (daemonObj && typeof daemonObj === "object" && daemonObj.serviceProxy !== undefined) {
+      addFinding({
+        id: "home.deprecated_service_proxy",
+        category: "home",
+        severity: "info",
+        summary: "Deprecated daemon.serviceProxy key present in config.json",
+        detail: "daemon.serviceProxy is ignored by Paseo 0.23.0-tp and will be removed in a future release.",
+        path: configPath,
+        source: "paseo-home",
+        fixable: false,
+        action_id: null,
+        manual_command: null,
+      });
+    }
+  }
+
+  if (existsSync(ctx.paseoHome)) {
+    if (!win) {
+      const homeInfo = safeStat(ctx.paseoHome);
+      if (homeInfo && (homeInfo.mode & 0o077) !== 0) {
+        const writable = isUserWritablePath(ctx.paseoHome, ctx);
+        const actionId = "home.fix_permissions";
+        addFinding(
+          {
+            id: "home.loose_permissions",
+            category: "home",
+            severity: "warning",
+            summary: `${ctx.paseoHome} is readable/writable by group or others (mode 0${(homeInfo.mode & 0o777).toString(8)})`,
+            detail: "Paseo stores credentials, tokens, and session history under PASEO_HOME and expects mode 0700.",
+            path: ctx.paseoHome,
+            source: "paseo-home",
+            fixable: writable,
+            action_id: writable ? actionId : null,
+            manual_command: writable ? null : `chmod 700 "${ctx.paseoHome}"`,
+          },
+          writable
+            ? {
+                id: actionId,
+                finding_id: "home.loose_permissions",
+                kind: "chmod_home",
+                summary: `Set ${ctx.paseoHome} permissions to 0700`,
+                path: ctx.paseoHome,
+                backup_path: null,
+                interrupts_daemon: false,
+                reversible: true,
+                apply: () => {
+                  chmodSync(ctx.paseoHome, 0o700);
+                  return { backupPath: null, detail: "changed directory mode to 0700" };
+                },
+              }
+            : undefined,
+        );
+      }
+    }
+    const hasExistingData = HOME_DATA_MARKERS.some((marker) => existsSync(join(ctx.paseoHome, marker)));
+    if (hasExistingData) {
+      addFinding({
+        id: "home.shared_data",
+        category: "home",
+        severity: "info",
+        summary: `Existing Paseo data detected in ${ctx.paseoHome}`,
+        detail: "TurboPaseo shares this home directory in place and keeps existing projects, agents, and workspaces.",
+        path: ctx.paseoHome,
+        source: "paseo-home",
+        fixable: false,
+        action_id: null,
+        manual_command: null,
+      });
+    }
+  }
+
+  // External plugins needing clang on native daemon
+  const serverPlugins = collectPluginServerEntries(ctx.paseoHome, parsedConfig);
+  if (serverPlugins.length > 0) {
+    const clangPath = findOnPath("clang", ctx);
+    const names = serverPlugins.map((p) => p.id).join(", ");
+    const hasRequired = serverPlugins.some((p) => p.required);
+    if (!clangPath) {
+      addFinding({
+        id: "plugins.missing_clang",
+        category: "plugins",
+        severity: hasRequired ? "blocker" : "warning",
+        summary: `External server plugin(s) (${names}) need clang on PATH`,
+        detail: "The native TurboPaseo daemon compiles external plugin server code with Porffor and clang; without clang those plugins will fail to start.",
+        path: serverPlugins[0].dir,
+        source: "plugins",
+        fixable: false,
+        action_id: null,
+        manual_command: installClangHint(ctx),
+      });
+    } else {
+      addFinding({
+        id: "plugins.server_compile_note",
+        category: "plugins",
+        severity: "info",
+        summary: `${serverPlugins.length} external server plugin(s) found (${names}); clang is available at ${clangPath}`,
+        detail: `First startup compiles external server plugins into ${join(ctx.paseoHome, "native-plugins")} (about 1 minute once, then cached).`,
+        path: serverPlugins[0].dir,
+        source: "plugins",
+        fixable: false,
+        action_id: null,
+        manual_command: null,
+      });
+    }
+  }
+
+  // .local mDNS / Avahi hostname caveat on static Linux builds
+  if (ctx.platform === "linux") {
+    const localHosts = findDotLocalHostnames(parsedConfig, ctx.env);
+    if (localHosts.length > 0) {
+      addFinding({
+        id: "environment.mdns_local_hostname",
+        category: "environment",
+        severity: "warning",
+        summary: `.local hostname(s) configured: ${localHosts.join(", ")}`,
+        detail: "Static Linux paseo-tp binaries resolve only /etc/hosts and DNS; Avahi/mDNS .local names do not resolve in them.",
+        path: configPath,
+        source: "config",
+        fixable: false,
+        action_id: null,
+        manual_command: `replace ${localHosts.join(", ")} with an IP/DNS name or add an entry to /etc/hosts`,
+      });
+    }
+  }
+
+  // transcribe.cpp speech worker library check
+  if (activeRelease && existsSync(join(opt, activeRelease, "transcribe.json")) && !existsSync(join(opt, activeRelease, "transcribe"))) {
+    addFinding({
+      id: "environment.transcribe_missing",
+      category: "environment",
+      severity: "warning",
+      summary: "transcribe.cpp library is missing from the active release",
+      detail: "Local GGUF speech/dictation models require the precompiled transcribe.cpp library.",
+      path: join(opt, activeRelease, "transcribe"),
+      source: "speech",
+      fixable: false,
+      action_id: null,
+      manual_command: "tp install",
+    });
+  }
+
+  // Environment variable caveats
+  if (ctx.env.PASEO_DESKTOP_MANAGED === "1") {
+    addFinding({
+      id: "environment.desktop_managed_env",
+      category: "environment",
+      severity: "warning",
+      summary: "PASEO_DESKTOP_MANAGED=1 is set in the current environment",
+      detail: "Starting a daemon with PASEO_DESKTOP_MANAGED=1 marks it as desktop-managed and blocks normal tp management.",
+      path: null,
+      source: "env",
+      fixable: false,
+      action_id: null,
+      manual_command: "unset PASEO_DESKTOP_MANAGED",
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 8. Stale standalone unpack directories & $OPT leftovers
+  // -------------------------------------------------------------------------
+  const unpackRoot = standaloneUnpackRoot(ctx);
+  if (existsSync(unpackRoot)) {
+    const entries = safeReaddir(unpackRoot).filter((name) => {
+      const full = join(unpackRoot, name);
+      return safeLstat(full)?.isDirectory() === true;
+    });
+    if (entries.length > 0) {
+      const procUsage = collectUsedPathsFromProc(ctx);
+      for (const entry of entries.sort()) {
+        const dir = join(unpackRoot, entry);
+        const dirReal = safeRealpath(dir) ?? dir;
+        const inUse = procUsage.executables.some((exePath) => isUnder(dir, exePath) || isUnder(dirReal, exePath));
+        if (inUse) {
+          addFinding({
+            id: "cleanup.standalone_unpack_in_use",
+            category: "cleanup",
+            severity: "warning",
+            summary: `Standalone paseo-tp unpack directory is still in use: ${dir}`,
+            detail: "A running process is executing from this standalone unpack folder instead of the tp-managed release.",
+            path: dir,
+            source: "standalone-unpack",
+            fixable: false,
+            action_id: null,
+            manual_command: `stop the standalone daemon, then remove "${dir}"`,
+          });
+        } else {
+          const canClean = procUsage.verified && isUserWritablePath(dir, ctx);
+          const actionId = `cleanup.unpack_${entry.replace(/[^a-z0-9]/gi, "_")}`;
+          addFinding(
+            {
+              id: "cleanup.stale_standalone_unpack",
+              category: "cleanup",
+              severity: "info",
+              summary: `Unused standalone paseo-tp unpack directory: ${dir}`,
+              detail: "Left behind from running a downloaded paseo-tp binary directly without tp.",
+              path: dir,
+              source: "standalone-unpack",
+              fixable: canClean,
+              action_id: canClean ? actionId : null,
+              manual_command: canClean ? null : `rm -rf "${dir}"`,
+            },
+            canClean
+              ? {
+                  id: actionId,
+                  finding_id: "cleanup.stale_standalone_unpack",
+                  kind: "clean_unpack_dir",
+                  summary: `Remove unused standalone unpack directory ${dir}`,
+                  path: dir,
+                  backup_path: null,
+                  interrupts_daemon: false,
+                  reversible: false,
+                  apply: () => {
+                    rmSync(dir, { recursive: true, force: true });
+                    return { backupPath: null, detail: "removed unused standalone unpack directory" };
+                  },
+                }
+              : undefined,
+          );
+        }
+      }
+    }
+  }
+
+  // Leftover .stage or transcribe.partial inside $OPT
+  const stageDir = join(opt, ".stage");
+  const lockFile = join(ctx.prefix, "opt", ".turbopaseo.lock");
+  if (existsSync(stageDir) && !existsSync(lockFile)) {
+    const writable = isUserWritablePath(stageDir, ctx);
+    const actionId = "cleanup.opt_stage";
+    addFinding(
+      {
+        id: "cleanup.opt_stage",
+        category: "cleanup",
+        severity: "warning",
+        summary: `Leftover partial install staging directory: ${stageDir}`,
+        detail: "An interrupted tp install/update left a .stage directory behind.",
+        path: stageDir,
+        source: "tp",
+        fixable: writable,
+        action_id: writable ? actionId : null,
+        manual_command: writable ? null : `rm -rf "${stageDir}"`,
+      },
+      writable
+        ? {
+            id: actionId,
+            finding_id: "cleanup.opt_stage",
+            kind: "clean_stage",
+            summary: `Remove leftover staging directory ${stageDir}`,
+            path: stageDir,
+            backup_path: null,
+            interrupts_daemon: false,
+            reversible: false,
+            apply: () => {
+              rmSync(stageDir, { recursive: true, force: true });
+              return { backupPath: null, detail: "removed leftover .stage directory" };
+            },
+          }
+        : undefined,
+    );
+  }
+
+  if (existsSync(opt)) {
+    let retainedCount = 0;
+    for (const entry of safeReaddir(opt)) {
+      if (entry.startsWith(".") || entry === "current") continue;
+      const full = join(opt, entry);
+      const info = safeLstat(full);
+      if (!info?.isDirectory()) continue;
+      if (releaseBinaryIn(full, ctx)) retainedCount++;
+      const partialTranscribe = join(full, "transcribe.partial");
+      if (existsSync(partialTranscribe) && !existsSync(lockFile)) {
+        const writable = isUserWritablePath(partialTranscribe, ctx);
+        const actionId = `cleanup.partial_transcribe_${entry.replace(/[^a-z0-9]/gi, "_")}`;
+        addFinding(
+          {
+            id: "cleanup.transcribe_partial",
+            category: "cleanup",
+            severity: "warning",
+            summary: `Leftover partial transcribe.cpp directory: ${partialTranscribe}`,
+            detail: "An interrupted transcribe.cpp extraction left a partial folder behind.",
+            path: partialTranscribe,
+            source: "tp",
+            fixable: writable,
+            action_id: writable ? actionId : null,
+            manual_command: writable ? null : `rm -rf "${partialTranscribe}"`,
+          },
+          writable
+            ? {
+                id: actionId,
+                finding_id: "cleanup.transcribe_partial",
+                kind: "clean_stage",
+                summary: `Remove leftover ${partialTranscribe}`,
+                path: partialTranscribe,
+                backup_path: null,
+                interrupts_daemon: false,
+                reversible: false,
+                apply: () => {
+                  rmSync(partialTranscribe, { recursive: true, force: true });
+                  return { backupPath: null, detail: "removed transcribe.partial" };
+                },
+              }
+            : undefined,
+        );
+      }
+    }
+    if (retainedCount > 2) {
+      addFinding({
+        id: "cleanup.unpruned_releases",
+        category: "cleanup",
+        severity: "info",
+        summary: `${retainedCount} retained releases in ${opt}`,
+        detail: "Older unused releases beyond active and rollback can be reclaimed.",
+        path: opt,
+        source: "tp",
+        fixable: false,
+        action_id: null,
+        manual_command: "tp prune --dry-run",
+      });
+    }
+  }
+
+  // Sort findings by severity (blocker -> warning -> info), preserving discovery order within severity
+  const rank: Record<Severity, number> = { blocker: 0, warning: 1, info: 2 };
+  findings.sort((a, b) => rank[a.severity] - rank[b.severity]);
+
+  return { pathEntries, findings, actions, manualSteps };
+}
+
+function toPublicAction(action: InternalAction): MigrationAction {
+  return {
+    id: action.id,
+    finding_id: action.finding_id,
+    kind: action.kind,
+    summary: action.summary,
+    path: action.path,
+    backup_path: action.backup_path,
+    interrupts_daemon: action.interrupts_daemon,
+    reversible: action.reversible,
+  };
+}
+
+export function formatMigrateText(report: MigrateReport): string {
+  const lines: string[] = [];
+  lines.push(`prefix: ${report.prefix}`);
+  lines.push(`home: ${report.home}`);
+  const summaryParts = [
+    `${report.counts.blockers} blocker${report.counts.blockers === 1 ? "" : "s"}`,
+    `${report.counts.warnings} warning${report.counts.warnings === 1 ? "" : "s"}`,
+    `${report.counts.info} info`,
+    `${report.counts.fixable} fixable`,
+  ];
+  lines.push(`summary: ${summaryParts.join(", ")}`);
+
+  if (report.path_entries.length > 0) {
+    lines.push("");
+    lines.push("PATH commands (in lookup order):");
+    for (const entry of report.path_entries) {
+      const tag = entry.shadows_tp ? " [SHADOWS tp]" : "";
+      const target = entry.target && entry.target !== entry.path ? ` -> ${entry.target}` : "";
+      lines.push(`  [${entry.dir_index + 1}] ${entry.name}: ${entry.path}${target} (${entry.kind})${tag}`);
+    }
+  }
+
+  if (report.findings.length === 0) {
+    lines.push("");
+    lines.push("No migration issues found.");
+  } else {
+    lines.push("");
+    lines.push("Findings:");
+    for (const f of report.findings) {
+      const badge = f.severity.toUpperCase().padEnd(7);
+      const fixTag = f.fixable ? " [fixable]" : "";
+      lines.push(`  ${badge} [${f.category}] ${f.summary}${fixTag}`);
+      lines.push(`          ${f.detail}`);
+      if (f.path) lines.push(`          path: ${f.path}`);
+      if (f.manual_command) lines.push(`          manual: ${f.manual_command}`);
+    }
+  }
+
+  if (report.applied.length > 0) {
+    lines.push("");
+    lines.push("Applied fixes:");
+    for (const item of report.applied) {
+      const detail = item.detail ? ` (${item.detail})` : "";
+      lines.push(`  FIXED   ${item.summary}${detail}`);
+    }
+  }
+
+  if (report.skipped.length > 0) {
+    lines.push("");
+    lines.push("Planned / skipped fixes:");
+    for (const item of report.skipped) {
+      const detail = item.detail ? ` — ${item.detail}` : "";
+      lines.push(`  SKIPPED ${item.summary}${detail}`);
+    }
+  }
+
+  if (report.manual_steps.length > 0) {
+    lines.push("");
+    lines.push("Manual steps:");
+    for (const step of report.manual_steps) {
+      lines.push(`  - ${step}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/** Runs migration inspection and optional safe fixes. Pure against `ctx` for deterministic testing. */
+export async function runMigrate(ctx: MigrateContext, options: MigrateOptions): Promise<MigrateReport> {
+  const { pathEntries, findings, actions, manualSteps } = inspectAndPlan(ctx, options);
+  const applied: MigrationOutcome[] = [];
+  const skipped: MigrationOutcome[] = [];
+  const effectiveManual = [...manualSteps];
+  const addManual = (cmd: string) => {
+    if (!effectiveManual.includes(cmd)) effectiveManual.push(cmd);
+  };
+
+  let shouldApplySafe = false;
+  let shouldApplyDaemon = false;
+  let previewPrinted = false;
+
+  if (options.dryRun) {
+    for (const action of actions) {
+      skipped.push({
+        id: action.id,
+        summary: action.summary,
+        path: action.path,
+        backup_path: action.backup_path,
+        detail: "dry-run",
+      });
+    }
+  } else if (actions.length > 0) {
+    const safeActions = actions.filter((a) => !a.interrupts_daemon);
+    const daemonActions = actions.filter((a) => a.interrupts_daemon);
+
+    if (options.fix) {
+      if (options.yes || !ctx.isInteractive) {
+        shouldApplySafe = true;
+        // Daemon-interrupting actions require explicit --yes in non-interactive mode.
+        shouldApplyDaemon = options.includeDaemon && options.yes;
+      } else {
+        // Interactive TTY with --fix (no --yes): show plan and confirm
+        note("\nPlanned safe fixes:");
+        for (const a of safeActions) note(`  - ${a.summary}`);
+        if (safeActions.length > 0) {
+          shouldApplySafe = await ctx.promptConfirmFn(`Apply ${safeActions.length} safe fix${safeActions.length === 1 ? "" : "es"}? [y/N] `);
+        }
+        if (options.includeDaemon && daemonActions.length > 0) {
+          note("\nDaemon-interrupting actions:");
+          for (const a of daemonActions) note(`  - ${a.summary}`);
+          shouldApplyDaemon = await ctx.promptConfirmFn(
+            "Warning: this interrupts running agents and active turns. Proceed? [y/N] ",
+          );
+        }
+      }
+    } else if (ctx.isInteractive) {
+      // Interactive inspect mode: show findings once, then offer to apply safe fixes.
+      const previewReport: MigrateReport = {
+        prefix: ctx.prefix,
+        home: ctx.paseoHome,
+        dry_run: false,
+        fix_requested: false,
+        include_daemon: options.includeDaemon,
+        changed: false,
+        counts: countFindings(findings),
+        path_entries: pathEntries,
+        findings,
+        actions: actions.map(toPublicAction),
+        applied: [],
+        skipped: [],
+        manual_steps: effectiveManual,
+      };
+      console.log(formatMigrateText(previewReport));
+      previewPrinted = true;
+      if (safeActions.length > 0) {
+        note("\nAvailable automatic fixes (safe and reversible):");
+        for (const a of safeActions) note(`  - ${a.summary}`);
+        shouldApplySafe = await ctx.promptConfirmFn(
+          `Apply ${safeActions.length} safe fix${safeActions.length === 1 ? "" : "es"} now? [y/N] `,
+        );
+      }
+      if (options.includeDaemon && daemonActions.length > 0) {
+        note("\nDaemon-interrupting actions:");
+        for (const a of daemonActions) note(`  - ${a.summary}`);
+        shouldApplyDaemon = await ctx.promptConfirmFn(
+          "Warning: this interrupts running agents and active turns. Proceed? [y/N] ",
+        );
+      }
+    }
+
+    const applyAll = () => {
+      for (const action of actions) {
+        const allowed = action.interrupts_daemon ? shouldApplyDaemon : shouldApplySafe;
+        if (!allowed) {
+          const reason = action.interrupts_daemon
+            ? options.fix && !options.yes && !ctx.isInteractive
+              ? "requires --yes in non-interactive mode (interrupts active agents)"
+              : "declined or --include-daemon not confirmed"
+            : options.fix
+              ? "declined by user"
+              : "inspect only (re-run with --fix to apply)";
+          skipped.push({
+            id: action.id,
+            summary: action.summary,
+            path: action.path,
+            backup_path: action.backup_path,
+            detail: reason,
+          });
+          if (action.interrupts_daemon) {
+            const finding = findings.find((f) => f.id === action.finding_id);
+            if (finding?.manual_command) addManual(finding.manual_command);
+          }
+          continue;
+        }
+
+        try {
+          const outcome = action.apply();
+          applied.push({
+            id: action.id,
+            summary: action.summary,
+            path: action.path,
+            backup_path: outcome.backupPath,
+            detail: outcome.detail,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          warn(`fix "${action.id}" failed: ${message}`);
+          skipped.push({
+            id: action.id,
+            summary: action.summary,
+            path: action.path,
+            backup_path: action.backup_path,
+            detail: `failed: ${message}`,
+          });
+        }
+      }
+    };
+
+    const anyAllowed = actions.some((a) => (a.interrupts_daemon ? shouldApplyDaemon : shouldApplySafe));
+    if (anyAllowed && ctx.withLock) ctx.withLock(applyAll);
+    else applyAll();
+  }
+
+  const finalReport: MigrateReport = {
+    prefix: ctx.prefix,
+    home: ctx.paseoHome,
+    dry_run: options.dryRun,
+    fix_requested: options.fix,
+    include_daemon: options.includeDaemon,
+    changed: applied.length > 0,
+    counts: countFindings(findings),
+    path_entries: pathEntries,
+    findings,
+    actions: actions.map(toPublicAction),
+    applied,
+    skipped,
+    manual_steps: effectiveManual,
+  };
+  if (previewPrinted) {
+    (finalReport as MigrateReport & { _previewPrinted?: boolean })._previewPrinted = true;
+  }
+  return finalReport;
+}
+
+function countFindings(findings: MigrationFinding[]) {
+  let blockers = 0;
+  let warnings = 0;
+  let info = 0;
+  let fixable = 0;
+  for (const f of findings) {
+    if (f.severity === "blocker") blockers++;
+    else if (f.severity === "warning") warnings++;
+    else info++;
+    if (f.fixable) fixable++;
+  }
+  return { blockers, warnings, info, fixable };
+}
+
+export function emitMigrateReport(report: MigrateReport): void {
+  const previewed = (report as MigrateReport & { _previewPrinted?: boolean })._previewPrinted === true;
+  if (previewed) {
+    delete (report as MigrateReport & { _previewPrinted?: boolean })._previewPrinted;
+    const lines: string[] = [];
+    if (report.applied.length > 0) {
+      lines.push("");
+      lines.push("Applied fixes:");
+      for (const item of report.applied) {
+        const detail = item.detail ? ` (${item.detail})` : "";
+        lines.push(`  FIXED   ${item.summary}${detail}`);
+      }
+    } else {
+      lines.push("");
+      lines.push("No changes made. Re-run with: tp migrate --fix");
+    }
+    if (report.skipped.length > 0 && report.applied.length > 0) {
+      lines.push("");
+      lines.push("Skipped fixes:");
+      for (const item of report.skipped) {
+        const detail = item.detail ? ` — ${item.detail}` : "";
+        lines.push(`  SKIPPED ${item.summary}${detail}`);
+      }
+    }
+    console.log(lines.join("\n"));
+    return;
+  }
+  result(report, formatMigrateText(report));
+}

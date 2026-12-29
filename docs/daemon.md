@@ -58,15 +58,16 @@ After installing `tp`, use the [setup wizard](tpui.md#setup-wizard) to switch da
 TurboPaseo shares `~/.paseo` and port `6767`, importing agents and workspaces on startup. A switch interrupts running agents.
 
 1. [Install](#installation) or run `tp update`. If an older `tp` refuses to update because another installation owns `bin/paseo`, rerun the installer.
-2. **Switch the daemon:**
-   - **Manual:** `paseo daemon stop` (or `paseo-bun daemon stop`), then `tp start`.
-   - For an existing systemd user service (`paseo.service`), set `ExecStart` as shown, then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`.
+2. Run `tp migrate` to check for conflicting system packages, shadowed `PATH` entries, foreign `bin/paseo` or `bin/paseo-tp` shims, broken symlinks, stale systemd or launchd services, missing `clang` for external server plugins, and stale unpack folders. In a terminal, `tp migrate` offers to apply safe, reversible fixes, backs up overwritten files with `.pre-tp-migrate.bak`, and prints manual commands for package-manager or privileged removals. Use `tp migrate --dry-run` to inspect only, or `tp migrate --fix --yes` to apply safe fixes non-interactively.
+3. **Switch the daemon:**
+   - **Manual:** Run `paseo daemon stop` (or `paseo-bun daemon stop`), then `tp start`, or run `tp migrate --fix --include-daemon --yes`.
+   - **systemd user service (`paseo.service`):** Run `tp migrate --fix` to back up the unit, update `ExecStart`, and reload systemd, then run `systemctl --user restart paseo.service`. To edit it manually instead, set `ExecStart` as shown, then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`.
      ```ini
      [Service]
      ExecStart=
      ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo-tp daemon run --home %h/.paseo"
      ```
-3. Verify with `tp doctor && tp status && paseo-tp --version`.
+4. Verify with `tp doctor && tp status && paseo-tp --version`.
 
 To test side by side, use a separate home and a free port, for example `PASEO_LISTEN=127.0.0.1:6770 tp start --home ~/.paseo-native`. To roll back, stop the native daemon (`tp stop` or revert `ExecStart`) and restart your previous daemon on `~/.paseo`.
 
@@ -80,13 +81,14 @@ tp config        # show the limits; change one with tp config set
 tp install dist/paseo-tp-linux-x64   # a local build
 tp remove        # delete the release and its links; ~/.paseo and tp stay
 tp doctor        # check the install, launchers and daemon target
+tp migrate       # inspect Paseo/Paseo Bun conflicts and offer safe fixes
 tp logs -n 50 -f # follow the daemon log after showing its last 50 lines
 tp releases      # list the active release and rollback target
 tp rollback      # switch to the previous release, or pass a tag from tp releases
 tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases on Linux
 ```
 
-`tp doctor`, `tp logs` and the lifecycle commands accept `--home`. They default to `PASEO_HOME` or `~/.paseo`. `tp stop` and `tp restart` require `--force` when they detect a daemon from another installation.
+`tp doctor`, `tp migrate`, `tp logs` and the lifecycle commands accept `--home`. They default to `PASEO_HOME` or `~/.paseo`. `tp stop` and `tp restart` require `--force` when they detect a daemon from another installation. `tp migrate` never stops or restarts a running daemon unless `--include-daemon` is passed and confirmed.
 
 `tp install` also downloads the precompiled `transcribe.cpp` library for the machine (Vulkan and CPU on Linux and Windows, Metal on Apple Silicon, CPU on Intel Macs) and checks its SHA-256. Each TurboPaseo build records the latest upstream release in `transcribe.json`.
 
@@ -290,8 +292,9 @@ On Linux, the optional [on-demand MCP proxy](../scripts/mcp-on-demand/README.md)
 Blender and SolidCraft without starting a copy of each server in every session.
 
 `tp` prints text in a terminal and JSON otherwise; `-o text` or `-o json` chooses. Results go to
-stdout, progress, hints and errors to stderr. `tp` never asks questions, and each kind of error has
-its own exit code. `tp schema` describes all commands, fields and codes in the format of
+stdout, progress, hints and errors to stderr. Non-interactive and JSON runs never prompt for input.
+In a terminal, `tp migrate` offers to apply safe fixes unless `--dry-run` or `--yes` is passed.
+Each kind of error has its own exit code. `tp schema` describes all commands, fields and codes in the format of
 [clispec](https://clispec.dev) 0.2, with one difference taken from its 0.3 draft: text output gets
 text errors, not JSON ones.
 

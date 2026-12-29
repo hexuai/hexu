@@ -42,6 +42,15 @@ const FORCE: Arg = { name: "--force", type: "boolean", description: "allow stopp
 const FOLLOW: Arg = { name: "--follow", short: "-f", type: "boolean", description: "keep reading new log output" };
 const LINES: Arg = { name: "--lines", short: "-n", type: "integer", default: "100", description: "number of recent lines" };
 const DRY_RUN: Arg = { name: "--dry-run", type: "boolean", description: "preview eligible releases" };
+const MIGRATE_DRY_RUN: Arg = { name: "--dry-run", type: "boolean", description: "inspect and show planned fixes without prompting or changing files" };
+const FIX: Arg = { name: "--fix", type: "boolean", description: "apply safe, reversible fixes for user-owned conflicts" };
+const APPLY: Arg = { name: "--apply", type: "boolean", description: "same as --fix" };
+const YES: Arg = { name: "--yes", short: "-y", type: "boolean", description: "apply fixes without asking for confirmation" };
+const INCLUDE_DAEMON: Arg = {
+  name: "--include-daemon",
+  type: "boolean",
+  description: "also switch a running daemon or restart an updated user service (interrupts active agents)",
+};
 const GLOBAL: Arg[] = [
   {
     name: "--output",
@@ -97,6 +106,43 @@ const SETTING: Field[] = [
   { name: "description", type: "string" },
 ];
 const NAME: Arg = { name: "name", type: "string", required: true, enum: ALL_SETTING_NAMES, description: "setting to use" };
+const PATH_BINARY: Field[] = [
+  { name: "name", type: "string" },
+  { name: "path", type: "string" },
+  { name: "dir_index", type: "integer" },
+  { name: "kind", type: "string" },
+  { name: "target", type: "string", nullable: true },
+  { name: "shadows_tp", type: "boolean" },
+];
+const MIGRATION_FINDING: Field[] = [
+  { name: "id", type: "string" },
+  { name: "category", type: "string" },
+  { name: "severity", type: "string", enum: ["blocker", "warning", "info"] },
+  { name: "summary", type: "string" },
+  { name: "detail", type: "string" },
+  { name: "path", type: "string", nullable: true },
+  { name: "source", type: "string", nullable: true },
+  { name: "fixable", type: "boolean" },
+  { name: "action_id", type: "string", nullable: true },
+  { name: "manual_command", type: "string", nullable: true },
+];
+const MIGRATION_ACTION: Field[] = [
+  { name: "id", type: "string" },
+  { name: "finding_id", type: "string" },
+  { name: "kind", type: "string" },
+  { name: "summary", type: "string" },
+  { name: "path", type: "string", nullable: true },
+  { name: "backup_path", type: "string", nullable: true },
+  { name: "interrupts_daemon", type: "boolean" },
+  { name: "reversible", type: "boolean" },
+];
+const MIGRATION_OUTCOME: Field[] = [
+  { name: "id", type: "string" },
+  { name: "summary", type: "string" },
+  { name: "path", type: "string", nullable: true },
+  { name: "backup_path", type: "string", nullable: true },
+  { name: "detail", type: "string", nullable: true },
+];
 const NETWORK: ErrorKind[] = ["not_found", "unavailable", "timeout", "checksum"];
 const INSTALL: ErrorKind[] = [...NETWORK, "conflict", "io", "locked"];
 const START: ErrorKind[] = ["not_found", "parse", "unsupported", "daemon", "io"];
@@ -178,6 +224,47 @@ export const COMMANDS: Command[] = [
       { name: "listener", type: "string" },
       { name: "issues", type: "array", items: { type: "string" } },
     ] },
+  },
+  {
+    name: "migrate",
+    description: "Audit existing Paseo installations for conflicts and offer safe fixes",
+    notes: "Inspects system packages, PATH precedence, symlinks, shell configs, daemons, services, plugins and home data. In a terminal, offers to apply safe, reversible fixes; non-interactive and JSON runs never prompt and apply fixes only with --fix or --apply. Stopping or restarting a running daemon requires --include-daemon (and --yes when non-interactive).",
+    examples: [
+      "tp migrate",
+      "tp migrate --dry-run",
+      "tp migrate --fix --yes",
+      "tp migrate --home ~/.paseo --json",
+    ],
+    effects: "idempotent",
+    args: [HOME, FIX, APPLY, YES, MIGRATE_DRY_RUN, INCLUDE_DAEMON],
+    errors: ["io", "daemon", "conflict", "locked"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "prefix", type: "string" },
+        { name: "home", type: "string" },
+        { name: "dry_run", type: "boolean" },
+        { name: "fix_requested", type: "boolean" },
+        { name: "include_daemon", type: "boolean" },
+        CHANGED,
+        {
+          name: "counts",
+          type: "object",
+          fields: [
+            { name: "blockers", type: "integer" },
+            { name: "warnings", type: "integer" },
+            { name: "info", type: "integer" },
+            { name: "fixable", type: "integer" },
+          ],
+        },
+        { name: "path_entries", type: "array", items: { type: "object", fields: PATH_BINARY } },
+        { name: "findings", type: "array", items: { type: "object", fields: MIGRATION_FINDING } },
+        { name: "actions", type: "array", items: { type: "object", fields: MIGRATION_ACTION } },
+        { name: "applied", type: "array", items: { type: "object", fields: MIGRATION_OUTCOME } },
+        { name: "skipped", type: "array", items: { type: "object", fields: MIGRATION_OUTCOME } },
+        { name: "manual_steps", type: "array", items: { type: "string" } },
+      ],
+    },
   },
   {
     name: "logs",
@@ -442,6 +529,10 @@ export type Invocation = {
 let format: "text" | "json" = process.stdout.isTTY ? "text" : "json";
 let quiet = false;
 
+export function outputFormat(): "text" | "json" {
+  return format;
+}
+
 /** Parses arguments in any order and sets output format before any failure. */
 export function parse(argv: string[]): Invocation {
   for (const [index, arg] of argv.entries()) {
@@ -450,7 +541,7 @@ export function parse(argv: string[]): Invocation {
   }
   const words: string[] = [];
   const options: Record<string, string> = {};
-  const local = [HOME, FORCE, FOLLOW, LINES, DRY_RUN];
+  const local = [HOME, FORCE, FOLLOW, LINES, DRY_RUN, FIX, APPLY, YES, INCLUDE_DAEMON];
   const known = [...GLOBAL, ...local];
   let onlyWords = false;
   for (let index = 0; index < argv.length; index++) {
@@ -514,7 +605,7 @@ export function parse(argv: string[]): Invocation {
   }
   for (const option of local) {
     const value = options[option.name];
-    if (value !== undefined && !command.args.includes(option)) {
+    if (value !== undefined && !command.args.some((candidate) => candidate.name === option.name)) {
       fail("usage", `tp ${command.name} takes no ${option.name}`, `usage: ${usageOf(command)}`);
     }
     args[option.name.slice(2)] = value;

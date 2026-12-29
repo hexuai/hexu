@@ -25,6 +25,7 @@ import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
 import { flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
+import { defaultMigrateContext, emitMigrateReport, runMigrate } from "./migrate.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import type { DaemonSettingName } from "./settings.ts";
 import { VERSION } from "./version.ts";
@@ -327,14 +328,13 @@ function activateRelease(release: string): void {
   if (!IS_WIN) linkUi();
 }
 
-/** Serializes installation changes across tp processes. */
-async function locked<T>(change: () => Promise<T>): Promise<T> {
+function acquireInstallLock(): string {
   const lock = join(PREFIX, "opt", ".turbopaseo.lock");
   mkdirSync(dirname(lock), { recursive: true });
   for (let attempt = 0; ; attempt++) {
     try {
       writeFileSync(lock, String(process.pid), { flag: "wx" });
-      break;
+      return lock;
     } catch (error) {
       if ((error as { code?: string }).code !== "EEXIST") throw error;
       const owner = Number(readFileSync(lock, "utf8"));
@@ -342,6 +342,20 @@ async function locked<T>(change: () => Promise<T>): Promise<T> {
       rmSync(lock, { force: true }); // left by a tp that was killed
     }
   }
+}
+
+function lockedSync<T>(change: () => T): T {
+  const lock = acquireInstallLock();
+  try {
+    return change();
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
+/** Serializes installation changes across tp processes. */
+async function locked<T>(change: () => Promise<T>): Promise<T> {
+  const lock = acquireInstallLock();
   try {
     return await change();
   } finally {
@@ -668,6 +682,17 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       return status(home);
     case "doctor":
       return doctor(directory, home);
+    case "migrate": {
+      const fix = args.fix === "true" || args.apply === "true";
+      const yes = args.yes === "true";
+      const dryRun = args["dry-run"] === "true";
+      const includeDaemon = args["include-daemon"] === "true";
+      const ctx = defaultMigrateContext(PREFIX, directory, SELF, VERSION);
+      ctx.withLock = lockedSync;
+      const migrateReport = await runMigrate(ctx, { fix, yes, dryRun, includeDaemon });
+      emitMigrateReport(migrateReport);
+      return;
+    }
     case "logs": {
       const config = daemonConfig(directory);
       if (config.configError) warn(config.configError);
