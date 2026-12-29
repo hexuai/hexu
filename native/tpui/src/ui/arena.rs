@@ -70,7 +70,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         name: None,
         split_content: None,
         split_pane_id: None,
-        move_targets: Vec::new(),
     };
     match rail.show(ui, state, p, "workspace_arena_tab", (left, cy), std::iter::once(entry)) {
         Some((_, Action::Select)) => state.active_view = ActiveView::Arena,
@@ -86,7 +85,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             _,
             Action::Rename(_)
             | Action::Split(_)
-            | Action::OpenInSplit
             | Action::MoveToPane(_)
             | Action::ShowOnlyPane
             | Action::CloseSplitPane(_),

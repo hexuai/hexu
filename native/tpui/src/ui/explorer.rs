@@ -112,10 +112,6 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
             state.open_content_in_split(content, axis);
         }
-        TabAction::OpenCuaInSplit => {
-            let content = PaneContent::cua(state.selected_workspace_id.clone());
-            state.open_content_in_split(content, SplitAxis::Horizontal);
-        }
         TabAction::MoveCuaToPane(pane_id) => {
             let content = PaneContent::cua(state.selected_workspace_id.clone());
             state.set_split_pane_content(pane_id, content);
@@ -207,7 +203,6 @@ enum TabAction {
     Switch,
     Refresh,
     SplitCua(SplitAxis),
-    OpenCuaInSplit,
     MoveCuaToPane(u64),
     ShowOnlyCua,
     CloseCuaPane(u64),
@@ -296,19 +291,6 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                     .split_layout
                     .as_ref()
                     .and_then(|layout| layout.pane_for_cua());
-                let other_panes: Vec<(u64, String)> = state
-                    .split_layout
-                    .as_ref()
-                    .map(|layout| {
-                        layout
-                            .pane_ids()
-                            .into_iter()
-                            .enumerate()
-                            .filter(|(_, pid)| Some(*pid) != cua_pane)
-                            .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 context_menu(&response, |ui| {
                     let row = |ui: &mut Ui, icon: Icon, label: &str| {
                         menu_row(
@@ -328,14 +310,8 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                     if row(ui, Icon::Rows2, "Split down") {
                         action = TabAction::SplitCua(SplitAxis::Vertical);
                     }
-                    if cua_pane.is_none() && row(ui, Icon::LayoutGrid, "Open in split") {
-                        action = TabAction::OpenCuaInSplit;
-                    }
-                    for (pane_id, pane_label) in &other_panes {
-                        let label = format!("Move to {pane_label}");
-                        if row(ui, Icon::ArrowLeftRight, &label) {
-                            action = TabAction::MoveCuaToPane(*pane_id);
-                        }
+                    if let Some(pane_id) = super::split::replace_rows(ui, state, p, cua_pane) {
+                        action = TabAction::MoveCuaToPane(pane_id);
                     }
                     if let Some(pane_id) = cua_pane {
                         menu_separator(ui, p);

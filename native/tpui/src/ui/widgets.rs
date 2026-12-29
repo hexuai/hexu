@@ -2383,6 +2383,18 @@ fn menu_scroll_bar(ui: &mut Ui, p: &Palette) {
     }
 }
 
+/// Scrolls the rows of a menu that is taller than `max_height`.
+pub(super) fn menu_scroll(ui: &mut Ui, p: &Palette, max_height: f32, rows: impl FnOnce(&mut Ui)) {
+    let style = ui.style().clone();
+    ui.scope(|ui| {
+        menu_scroll_bar(ui, p);
+        egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+            ui.set_style(style);
+            rows(ui);
+        });
+    });
+}
+
 /// The arrow button at the right end of a combo box, inside its edge.
 fn drop_button(ui: &Ui, rect: Rect) -> Rect {
     let inside = rect.shrink(2.0 * win2k::line(ui.pixels_per_point()));
@@ -2439,6 +2451,10 @@ pub struct MenuRow<'a> {
     pub swatch: Option<[Color32; 2]>,
     /// A radial quota ring (fraction `0.0..=1.0`, fill colour) in place of an icon.
     pub gauge: Option<(f32, Color32)>,
+    /// An agent's status, with the time of its animation, in place of an icon.
+    pub status: Option<(AgentStatus, f64)>,
+    /// A small dot before the label, such as the colour of a tab group.
+    pub dot: Option<Color32>,
     pub label: &'a str,
     pub detail: &'a str,
     /// Puts the detail at the right edge, for menus without check marks.
@@ -2465,8 +2481,12 @@ impl MenuRow<'_> {
             || self.project.is_some()
             || self.swatch.is_some()
             || self.gauge.is_some()
+            || self.status.is_some()
         {
             total += 22.0;
+        }
+        if self.dot.is_some() {
+            total += 10.0;
         }
         if !self.shortcut.is_empty() {
             total += 20.0 + 10.0 + width(self.shortcut, Weight::Medium, 11.0);
@@ -2596,6 +2616,9 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     if let Some((fraction, gauge_color)) = row.gauge {
         paint_quota_ring(ui, p, Pos2::new(left + 7.0, cy), 5.0, 1.7, fraction, gauge_color);
         left += 22.0;
+    } else if let Some((status, time)) = row.status {
+        paint_status_indicator(ui.painter(), Pos2::new(left + 7.0, cy), status, p, time);
+        left += 22.0;
     } else if let Some(brand) = row.brand {
         paint_brand_icon(ui, brand, Pos2::new(left + 7.0, cy), icon_size);
         left += 22.0;
@@ -2620,6 +2643,10 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     } else if let Some(swatch) = row.swatch {
         paint_swatch(ui, p, Pos2::new(left + 7.0, cy), swatch);
         left += 22.0;
+    }
+    if let Some(dot) = row.dot {
+        ui.painter().circle_filled(Pos2::new(left + 2.0, cy), 3.0, dot);
+        left += 10.0;
     }
     if row.selected {
         paint_icon(

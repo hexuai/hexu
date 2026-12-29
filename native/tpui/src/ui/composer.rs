@@ -93,7 +93,8 @@ const LEAST: f32 = 560.0;
 
 /// How wide a conversation and its message box are in a view `avail_w` wide.
 pub fn column_width(preset: ContentWidthPreset, avail_w: f32) -> f32 {
-    let most = (avail_w - 2.0 * column_margin()).max(200.0);
+    // A narrow pane gives up its margins too, down to 8 points.
+    let most = (avail_w - 2.0 * column_margin()).max((avail_w - 16.0).clamp(40.0, 200.0));
     (avail_w * preset.share()).max(LEAST).min(most).floor()
 }
 
@@ -1424,7 +1425,7 @@ fn show_status_pills(
             || cua_pane.is_some();
         let text = crate::ui::cua::cua_pane_title(state);
         let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Monitor), text)], open);
-        let label = "Open CUA computer-use panel (drag or right-click to split)";
+        let label = "Computer use. Drag or right-click it to split the view.";
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
         if resp.is_pointer_button_down_on()
             && ui.input(|i| i.pointer.primary_pressed())
@@ -1453,12 +1454,9 @@ fn show_status_pills(
             if row(ui, Icon::Rows2, "Split down") {
                 action = Some(PillAction::SplitCua(SplitAxis::Vertical));
             }
-            if cua_pane.is_none() && row(ui, Icon::LayoutGrid, "Open in split") {
-                action = Some(PillAction::SplitCua(SplitAxis::Horizontal));
-            }
             if let Some(pane_id) = cua_pane {
                 menu_separator(ui, p);
-                if row(ui, Icon::X, "Close split pane") {
+                if row(ui, Icon::X, "Close pane") {
                     action = Some(PillAction::CloseCuaPane(pane_id));
                 }
             }
@@ -3448,6 +3446,13 @@ mod tests {
         assert_eq!(widths(2000.0), [900.0, 1200.0, 1600.0, 1968.0]);
         assert_eq!(widths(1000.0), [560.0, 600.0, 800.0, 968.0]);
         assert_eq!(widths(400.0), [368.0; 4]);
+        // The start of the text stays in view in a pane of any width.
+        for avail_w in [60.0, 120.0, 175.0, 215.0, 240.0] {
+            for preset in ContentWidthPreset::ALL {
+                let (left, width) = conversation_column(preset, avail_w, false);
+                assert!(left >= 8.0 && left + width <= avail_w - 8.0, "{avail_w}: {left}, {width}");
+            }
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::icons::Icon;
 use crate::state::AppState;
 use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::tab_drag;
+use crate::ui::{split, tab_drag};
 use crate::ui::widgets::{
     FieldStyle, IconButton, MenuRow, cached_no_wrap_galley, context_menu, has_open_menu, hover_fill, menu_row,
     menu_separator, paint_icon, paint_spinner, paint_truncated_text, pointer_in, text_field, tooltip,
@@ -24,7 +24,7 @@ pub enum Action {
     Close,
     Rename(String),
     Split(SplitAxis),
-    OpenInSplit,
+    /// Shows the tab in place of what the pane has.
     MoveToPane(u64),
     ShowOnlyPane,
     CloseSplitPane(u64),
@@ -46,8 +46,6 @@ pub struct Tab<'a> {
     pub split_content: Option<PaneContent>,
     /// Split pane currently hosting this tab, if any.
     pub split_pane_id: Option<u64>,
-    /// Other existing split panes `(pane_id, label)` for "Move to pane".
-    pub move_targets: Vec<(u64, String)>,
 }
 
 /// The room that a strip of tabs takes in the tab bar.
@@ -318,16 +316,8 @@ impl Tab<'_> {
                 if item(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\")) {
                     action = Some(Action::Split(SplitAxis::Vertical));
                 }
-                if self.split_pane_id.is_none()
-                    && item(ui, Icon::LayoutGrid, "Open in split", "")
-                {
-                    action = Some(Action::OpenInSplit);
-                }
-                for (pane_id, pane_label) in &self.move_targets {
-                    let label = format!("Move to {pane_label}");
-                    if item(ui, Icon::ArrowLeftRight, &label, "") {
-                        action = Some(Action::MoveToPane(*pane_id));
-                    }
+                if let Some(pane_id) = split::replace_rows(ui, state, palette, self.split_pane_id) {
+                    action = Some(Action::MoveToPane(pane_id));
                 }
                 if let Some(pane_id) = self.split_pane_id {
                     if item(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {

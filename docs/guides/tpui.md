@@ -94,7 +94,7 @@ last. This also works with a stock Paseo 0.23.0 daemon.
 
 Terminal, browser, and CUA tabs split into panes the same way as agent tabs: drag any tab onto an
 edge or center of the viewport or an existing pane, right-click a tab for **Split right**,
-**Split down**, **Open in split**, **Move to pane**, or **Close pane**, or pick any agent,
+**Split down**, **Show in place of** another pane's tab, or **Close pane**, or pick any agent,
 terminal, browser tab, or CUA from a split pane's header selector. Multiple terminals and browser
 tabs can run side by side, and split shortcuts (`Ctrl+\`, `Ctrl+Shift+\`, `Ctrl+[`, `Ctrl+]`,
 `Ctrl+Shift+W`, `Ctrl+Alt+\`) and command palette split actions work across all pane types.
