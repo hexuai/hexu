@@ -9879,9 +9879,9 @@ impl AppState {
                 .and_then(|actions| actions.iter().find(|a| a.id == *id))
                 .map(|a| a.label.as_str())
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Allow")
+                .unwrap_or("Allow once")
                 .to_owned(),
-            _ => "Allow".to_owned(),
+            _ => "Allow once".to_owned(),
         };
         let timestamp_secs = if self.frame_now_secs > 0 {
             self.frame_now_secs

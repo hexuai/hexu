@@ -4279,7 +4279,7 @@ impl Choice<'_> {
 fn choices(request: &AgentPermissionRequest) -> Vec<Choice<'_>> {
     let Some(actions) = request.actions.as_deref().filter(|actions| !actions.is_empty()) else {
         let plain = |kind, label, behavior| Choice { kind, label, behavior, action_id: None };
-        return vec![plain(ButtonKind::Primary, "Allow", "allow"), plain(ButtonKind::Danger, "Deny", "deny")];
+        return vec![plain(ButtonKind::Primary, "Allow once", "allow"), plain(ButtonKind::Danger, "Deny", "deny")];
     };
     ordered_actions(actions)
         .into_iter()

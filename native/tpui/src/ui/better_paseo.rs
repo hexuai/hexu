@@ -1063,7 +1063,7 @@ enum KanbanAction {
     RespondPermission {
         agent_id: String,
         request_id: String,
-        behavior: &'static str,
+        answer: PermissionAnswer,
     },
     OpenTerminals(String),
 }
@@ -1454,8 +1454,7 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
         Some(KanbanAction::StopAgent(id)) => state.stop_agent(id),
         Some(KanbanAction::MarkRead(id)) => state.send_cmd(UiCommand::ClearAttention { agent_id: id }),
         Some(KanbanAction::ArchiveAgent(id)) => state.ask_to_archive_agent(id),
-        Some(KanbanAction::RespondPermission { agent_id, request_id, behavior }) => {
-            let answer = PermissionAnswer::from_behavior(behavior, None);
+        Some(KanbanAction::RespondPermission { agent_id, request_id, answer }) => {
             state.respond_permission(&agent_id, &request_id, answer);
         }
         Some(KanbanAction::OpenTerminals(id)) => {
@@ -1878,13 +1877,14 @@ fn task_card(
         {
             action = Some(KanbanAction::OpenAgent(id.to_owned()));
         }
-        let choices = [(ButtonKind::Primary, "Allow", "allow"), (ButtonKind::Danger, "Deny", "deny")];
-        for (kind, label, behavior) in choices.into_iter().filter(|_| opens.is_none()) {
+        let allow = request.auto_approve_answer().map(|answer| (ButtonKind::Primary, request.allow_label(), answer));
+        let deny = (ButtonKind::Danger, "Deny", PermissionAnswer::Deny { action_id: None, message: None });
+        for (kind, label, answer) in allow.into_iter().chain([deny]).filter(|_| opens.is_none()) {
             if TextButton::new(kind, label).show(&mut buttons, p).clicked() {
                 action = Some(KanbanAction::RespondPermission {
                     agent_id: id.to_owned(),
                     request_id: request.id.clone(),
-                    behavior,
+                    answer,
                 });
             }
         }
