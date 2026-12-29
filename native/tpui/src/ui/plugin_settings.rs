@@ -453,12 +453,13 @@ fn show_directory(
     }
     let busy = gallery.loading || gallery.installing.is_some();
     ui.horizontal(|ui| {
-        let width = (ui.available_width() - 44.0).max(80.0);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let width = (ui.available_width() - 32.0).max(80.0);
         if search_field(ui, p, "directory_search", &mut browse.query, "Search plugins, authors or categories", width).changed() {
             browse.page = 0;
         }
         ui.add_enabled_ui(!busy, |ui| {
-            if IconButton::new(Icon::RefreshCw, "Refresh plugin directory").show(ui, p).clicked() {
+            if IconButton::new(Icon::RefreshCw, "Refresh the directory").small().show(ui, p).clicked() {
                 action.plugin_action = Some(PluginAction::Browse);
             }
         });
