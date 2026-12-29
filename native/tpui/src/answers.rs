@@ -253,6 +253,7 @@ impl AppState {
         self.slash_commands.clear();
         self.stopping_work.clear();
         self.closing_tabs.clear();
+        self.cancelling_closed_tabs.clear();
         self.loss_question = None;
         if self.session_import.is_importing() {
             self.show_toast("The import stopped: the connection dropped");
