@@ -514,7 +514,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
             rows.switch(
                 &mut config.auto_archive_after_merge,
                 "Archive merged workspaces",
-                "Archives a clean workspace once its pull request is merged.",
+                "Archive a clean workspace once its pull request is merged.",
                 |on| json!({ "autoArchiveAfterMerge": on }),
             );
         });
@@ -531,7 +531,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
             rows.switch(
                 &mut config.default_system_prompt,
                 "Paseo system prompt",
-                "Tells agents they run in Paseo and how to use enabled tools, including progress reporting.",
+                "Tell agents they run in Paseo and how to use enabled tools, including progress reporting.",
                 |on| json!({ "defaultSystemPrompt": on }),
             );
             if let Some(saved) = &mut config.append_system_prompt {

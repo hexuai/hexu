@@ -376,10 +376,10 @@ fn show_navigation_bar(
 fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let hint = if let Some(ref label) = state.browser.registered_host_label {
         &format!(
-            "Browse local or web pages inside tpui with persistent logins.\nConnected as Paseo MCP browser host: {label}"
+            "Browse local or web pages inside TPUI with persistent logins.\nConnected as Paseo MCP browser host: {label}"
         )
     } else if state.browser.binary_path.is_some() {
-        "Browse local or web pages inside tpui with persistent logins."
+        "Browse local or web pages inside TPUI with persistent logins."
     } else {
         "Install Chromium or Google Chrome (or set PASEO_BROWSER_BIN) to enable the embedded browser."
     };

@@ -68,7 +68,7 @@ fn facts(state: &AppState) -> Vec<Fact> {
             facts.push(fact("Paseo daemon", info.version.clone()));
         }
     }
-    facts.push(fact("tpui", crate::releases::version().to_owned()));
+    facts.push(fact("TPUI", crate::releases::version().to_owned()));
     facts.push(fact("Workspaces", state.workspaces.len().to_string()));
     facts
 }
@@ -129,7 +129,7 @@ pub fn show_button(ui: &Ui, state: &mut AppState, p: &Palette, center: Pos2) {
                 state.show_toast("Copied diagnostics");
             }
             for (icon, label, url) in [
-                (Icon::Bug, "Report a tpui issue", "https://github.com/maci0/turbopaseo/issues"),
+                (Icon::Bug, "Report a TPUI issue", "https://github.com/maci0/turbopaseo/issues"),
                 (Icon::BookOpen, "Paseo documentation", "https://paseo.sh/docs"),
             ] {
                 let row = MenuRow { icon: Some(icon), label, ..Default::default() };

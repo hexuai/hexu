@@ -1385,7 +1385,7 @@ fn show_compiler(
     card(ui, p, |ui| {
         let title = "Run compiled plugins";
         let folder = home_relative(&AppConfig::aot_cache_dir());
-        setting_row(ui, p, title, &format!("Loads the libraries in {folder}."), |ui| {
+        setting_row(ui, p, title, &format!("Load the libraries in {folder}."), |ui| {
             action.config_changed |=
                 toggle_switch(ui, p, &mut config.experimental_aot_plugins, title);
         });
@@ -1423,7 +1423,7 @@ fn show_plugin_catalog(
         count if count > 0 && config.experimental_plugin_catalog => {
             format!("The daemon reports client bundles for {}.", plural(count, "plugin"))
         }
-        _ => "Lists the client bundles the daemon reports.".to_owned(),
+        _ => "List the client bundles the daemon reports.".to_owned(),
     };
     setting_row(ui, p, title, &subtitle, |ui| {
         if toggle_switch(ui, p, &mut config.experimental_plugin_catalog, title) {

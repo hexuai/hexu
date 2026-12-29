@@ -340,7 +340,7 @@ fn show_tpui_card(
                 ReleaseStatus::Idle => (
                     build
                         .note
-                        .unwrap_or("Looks for a new release on GitHub every 6 hours and installs it."),
+                        .unwrap_or("Look for a new release on GitHub every 6 hours, and install it."),
                     p.foreground_muted,
                 ),
             };

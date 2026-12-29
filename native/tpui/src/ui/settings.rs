@@ -1557,14 +1557,14 @@ fn show_skills_section(
     {
         let mut tpui_card = |ui: &mut Ui| {
             card(ui, p, |ui| {
-                skill_card_heading(ui, p, "tpui skills", Icon::Monitor, p.accent_bright);
+                skill_card_heading(ui, p, "TPUI skills", Icon::Monitor, p.accent_bright);
                 ui.label(muted(
                     p,
-                    "Let agents group open tabs, write plugins for tpui, and tidy names and project icons.",
+                    "Let agents group open tabs, write plugins for TPUI, and tidy names and project icons.",
                 ));
                 skill_card_footer(ui, p, "This computer", p.accent_bright);
                 action.install_tpui_skills |=
-                    TextButton::new(ButtonKind::Primary, "Install tpui skills")
+                    TextButton::new(ButtonKind::Primary, "Install TPUI skills")
                         .show(ui, p)
                         .clicked();
             });
@@ -1725,7 +1725,7 @@ fn show_notifications_section(
             row_rule(ui, p);
             ui.add_enabled_ui(config.desktop_alerts, |ui| {
                 let sound = &mut config.alerts.sound;
-                setting_row(ui, p, "Sound", "Plays with each notification.", |ui| {
+                setting_row(ui, p, "Sound", "Play one with each notification.", |ui| {
                     changed |= toggle_switch(ui, p, sound, "Sound");
                 });
                 row_rule(ui, p);
@@ -2009,7 +2009,7 @@ fn show_sidebar_section(
         );
         row_rule(ui, p);
         let nested_subtitle = if config.builtin_plugin_uis.use_nested_workspaces() {
-            "Places a project inside the one that contains it."
+            "Place a project inside the one that contains it."
         } else {
             "Nested projects are off in the plugin settings."
         };

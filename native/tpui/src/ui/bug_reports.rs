@@ -1684,12 +1684,12 @@ pub fn show_settings(
     let mut todo = Vec::new();
     section_heading(ui, p, "Bug reports", "What TPUI does after a crash, and with the bugs that you report.");
     card(ui, p, |ui| {
-        setting_row(ui, p, "Bug reports", "Keeps a log of each crash and can have an agent look for the cause.", |ui| {
+        setting_row(ui, p, "Bug reports", "Keep a log of each crash, and have an agent look for the cause.", |ui| {
             toggle_switch(ui, p, is_on, "Bug reports");
         });
         if *is_on {
             row_rule(ui, p);
-            setting_row(ui, p, "Crashes of the Paseo daemon", "Looks for them in its log when TPUI connects to the daemon of this computer. Fixes begin only when you say so.", |ui| {
+            setting_row(ui, p, "Crashes of the Paseo daemon", "Look for them in its log when TPUI connects to the daemon of this computer. Fixes begin only when you say so.", |ui| {
                 toggle_switch(ui, p, &mut settings.daemon, "Crashes of the Paseo daemon");
             });
         }
@@ -1730,7 +1730,7 @@ pub fn show_settings(
     card(ui, p, |ui| {
         show_repository(ui, p, settings);
         row_rule(ui, p);
-        setting_row(ui, p, "Look for known crashes first", "Searches GitHub for the Bug ID. If a pull request is open already, you are not asked.", |ui| {
+        setting_row(ui, p, "Look for known crashes first", "Search GitHub for the Bug ID. If a pull request is open already, you are not asked.", |ui| {
             toggle_switch(ui, p, &mut settings.look_up, "Look for known crashes first");
         });
         row_rule(ui, p);

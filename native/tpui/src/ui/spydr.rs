@@ -1721,9 +1721,11 @@ fn model_selects(
                         .find(|m| m.is_default == Some(true))
                         .and_then(|m| BrandIcon::for_model(&m.id, m.name(), &choice.provider))
                 })
-                .or_else(|| BrandIcon::for_provider(&choice.provider));
+                // The field beside it has the provider's mark.
+                .filter(|brand| Some(*brand) != BrandIcon::for_provider(&choice.provider));
             let menu_width = model_menu_width(ui, &choice.provider, models, true);
             let style = SelectStyle {
+                icon: Some(Icon::Sparkles),
                 brand: model_brand,
                 width: Some(width),
                 menu_width,

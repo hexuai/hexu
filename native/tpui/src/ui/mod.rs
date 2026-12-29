@@ -1296,8 +1296,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if action.install_tpui_skills {
         match crate::tabbar::install_local_skills() {
-            Ok(()) => state.show_toast("The tpui skills are installed. Reload your agent’s skills."),
-            Err(error) => state.show_toast(format!("Could not install all tpui skills. {error}")),
+            Ok(()) => state.show_toast("The TPUI skills are installed. Reload your agent’s skills."),
+            Err(error) => state.show_toast(format!("Could not install all TPUI skills. {error}")),
         }
         if !state.skills.busy() {
             state.skills.refresh(ui.ctx(), false);

@@ -761,7 +761,8 @@ pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, m
     let brand = known
         .and_then(|m| BrandIcon::for_model(&m.id, m.name(), provider))
         .or_else(|| model.and_then(|id| BrandIcon::for_model(id, name, provider)))
-        .or_else(|| BrandIcon::for_provider(provider));
+        // The provider's pill beside it has the provider's mark, as in the composer.
+        .filter(|brand| Some(*brand) != BrandIcon::for_provider(provider));
     let label = provider_name(providers, provider);
     let pill = |icon, brand, text: String, tooltip: String| Pill {
         icon,
