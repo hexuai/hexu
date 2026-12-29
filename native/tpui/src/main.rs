@@ -9,6 +9,7 @@ mod band;
 mod bench;
 mod browser;
 mod budgets;
+mod bug_reports;
 mod client;
 mod clipboard;
 mod compaction;
@@ -17,6 +18,7 @@ mod cron;
 #[path = "../mobile/src/connection.rs"]
 mod connection;
 mod cpu_limit;
+mod crash;
 mod daemon_socket;
 mod dictation;
 mod diff_cache;
@@ -54,6 +56,7 @@ mod plugins;
 mod processes;
 mod protocol;
 mod queue;
+mod redact;
 #[path = "../mobile/src/relay.rs"]
 mod relay;
 mod releases;
@@ -271,6 +274,7 @@ impl PaseoApp {
             let window = session.window;
             session.restore(&cc.egui_ctx, &mut state, &dir);
             state.spydr.dir = Some(dir.clone());
+            state.bug_reports.dir = Some(dir.clone());
             SessionKeeper::new(dir, window)
         });
         startup_perf::mark("after_session_restore");
@@ -291,6 +295,9 @@ impl PaseoApp {
                 let renderer = unsafe { gl.get_parameter_string(eframe::glow::RENDERER) };
                 format!("{renderer}, OpenGL")
             });
+        }
+        if let Some(gpu) = &state.frame_stats.gpu {
+            crash::set_gpu(gpu);
         }
         // After the eframe and GPU driver threads have spawned, so that only the UI thread is
         // promoted.
@@ -415,6 +422,7 @@ impl eframe::App for PaseoApp {
             startup_perf::mark("first_ui_start");
         }
         self.shown_at = Some(ui.input(|i| i.time));
+        crash::set_page(self.state.active_view);
         #[cfg(target_os = "ios")]
         ios_host::poll(&mut self.state);
         #[cfg(not(target_os = "ios"))]
@@ -492,6 +500,7 @@ impl eframe::App for PaseoApp {
             return;
         }
         self.save_session();
+        crash::finish();
     }
 }
 
@@ -1135,6 +1144,10 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    if let Some(dir) = session::state_dir().filter(|_| config.builtin_plugin_uis.use_bug_reports()) {
+        crash::install(&dir);
+    }
+    startup_perf::mark("after_crash_log");
     let preload = StartupPreload::spawn(url.clone(), config.ui_font_size);
 
     let session = session::state_dir().map(|dir| {

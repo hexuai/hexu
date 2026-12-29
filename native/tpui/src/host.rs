@@ -122,6 +122,37 @@ pub fn command(program: impl AsRef<OsStr>, envs: &[(&str, &str)]) -> Command {
     command
 }
 
+/// `command` as the computer runs it, with its folder, arguments and variables. The variables show up
+/// in its process list.
+pub fn on_computer(command: &Command) -> Command {
+    let mut host = Command::new("flatpak-spawn");
+    host.args(["--host", "--watch-bus"]);
+    if let Some(folder) = command.get_current_dir() {
+        host.arg(joined("--directory=", folder));
+    }
+    host.arg("env");
+    // `env` takes no more options after the first variable.
+    let (set, removed): (Vec<_>, Vec<_>) = command.get_envs().partition(|(_, value)| value.is_some());
+    host.args(removed.iter().flat_map(|(name, _)| [OsStr::new("-u"), name]));
+    host.args(set.iter().filter_map(|(name, value)| Some(joined(joined(name, "="), (*value)?))));
+    host.arg(command.get_program()).args(command.get_args());
+    host
+}
+
+fn joined(start: impl AsRef<OsStr>, end: impl AsRef<OsStr>) -> std::ffi::OsString {
+    let mut text = start.as_ref().to_owned();
+    text.push(end);
+    text
+}
+
+/// The file of this program, for other programs of the computer.
+pub fn own_program() -> Option<PathBuf> {
+    match FLATPAK.as_deref() {
+        Some(info) => Some(Path::new(&instance_value(info, "app-path")?).join("bin/tpui")),
+        None => std::env::current_exe().ok(),
+    }
+}
+
 /// Whether this Flatpak is installed for this user alone, who can then update it.
 pub fn is_flatpak_of_user() -> bool {
     let files = FLATPAK.as_deref().and_then(|info| instance_value(info, "app-path"));
@@ -131,8 +162,7 @@ pub fn is_flatpak_of_user() -> bool {
 
 /// Runs another tpui on the computer itself, from a Flatpak.
 pub fn tpui() -> Option<Command> {
-    let files = instance_value(FLATPAK.as_deref()?, "app-path")?;
-    Some(command(Path::new(&files).join("bin/tpui"), &[]))
+    is_flatpak().then(|| Some(command(own_program()?, &[])))?
 }
 
 /// Lets an app that the Finder started, which gets only the folders of the system, find programs
@@ -211,5 +241,17 @@ mod tests {
         assert_eq!(find("no-such-program-of-tpui"), None);
         let out = command(sh, &[("TPUI_TEST", "a b")]).args(["-c", "printf %s \"$TPUI_TEST\""]).output();
         assert_eq!(out.expect("ran").stdout, b"a b");
+    }
+
+    #[test]
+    fn a_program_keeps_its_folder_and_variables_outside_the_sandbox() {
+        let mut command = Command::new("git");
+        command.current_dir("/a b").env("ONE", "1 2").env_remove("TWO").args(["-c", "x=y", "status"]);
+        let host = on_computer(&command);
+        assert_eq!(host.get_program(), "flatpak-spawn");
+        let args: Vec<_> = host.get_args().collect();
+        let expected =
+            ["--host", "--watch-bus", "--directory=/a b", "env", "-u", "TWO", "ONE=1 2", "git", "-c", "x=y", "status"];
+        assert_eq!(args, expected);
     }
 }

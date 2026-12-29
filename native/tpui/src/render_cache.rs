@@ -223,6 +223,9 @@ pub fn record_composer_light(
 /// label), so that it is not baked while that shows.
 #[inline]
 pub fn mark_dynamic_animation() {
+    if crate::motion::is_calm() {
+        return;
+    }
     crate::pane::stays_live();
     mark_unbaked();
 }
@@ -230,6 +233,9 @@ pub fn mark_dynamic_animation() {
 /// Like [`mark_dynamic_animation`], for what [`crate::pane`] can paint anew by itself.
 #[inline]
 pub fn mark_unbaked() {
+    if crate::motion::is_calm() {
+        return;
+    }
     RECORDER.with(|r| {
         if let Some(rec) = r.borrow_mut().as_mut() {
             rec.has_unbaked_anim = true;
@@ -1000,6 +1006,7 @@ pub fn compute_frame_key(
         ActiveView::Map => 19,
         ActiveView::Sweep => 20,
         ActiveView::ImportSessions => 21,
+        ActiveView::BugReports => 22,
     };
     h = hash_u64(
         h,
@@ -1072,10 +1079,12 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.map) << 11)
         | (u64::from(state.config.builtin_plugin_uis.sweep) << 12)
         | (u64::from(state.config.use_better_paseo_sidebar_tasks_card()) << 13)
-        | (u64::from(state.config.builtin_plugin_uis.import_sessions) << 14);
+        | (u64::from(state.config.builtin_plugin_uis.import_sessions) << 14)
+        | (u64::from(state.config.builtin_plugin_uis.bug_reports) << 15);
     h = hash_u64(h, sections);
     h = hash_u64(h, state.graph.revision());
     h = hash_u64(h, state.spydr.awaiting() as u64);
+    h = hash_u64(h, state.bug_reports.revision);
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
     for id in &state.config.disabled_plugin_uis {
         h = fnv_bytes(h, id.as_bytes());
@@ -2373,7 +2382,7 @@ mod tests {
         assert_ne!(k0, k_resize);
         state.left_sidebar_width -= 10.0;
         // Pages of the sidebar that are turned off
-        for id in ["tpui-skills", "tpui-schedules", "tpui-agent-graph", "tpui-agent-arena", "tpui-resources", "tpui-map", "tpui-sweep", "tpui-import-sessions"] {
+        for id in ["tpui-skills", "tpui-schedules", "tpui-agent-graph", "tpui-agent-arena", "tpui-resources", "tpui-map", "tpui-sweep", "tpui-import-sessions", "tpui-bug-reports"] {
             state.config.builtin_plugin_uis.set_builtin_for(id, false);
             assert_ne!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state), "{id}");
             state.config.builtin_plugin_uis.set_builtin_for(id, true);

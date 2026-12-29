@@ -398,7 +398,7 @@ pub(super) fn show(
         .unwrap_or(0);
 
     let mut picked = None;
-    let time_now = ui.input(|i| i.time);
+    let time_now = if motion::is_calm() { 0.0 } else { ui.input(|i| i.time) };
     let prefs_before = prefs;
 
     ui.add_space(4.0);
@@ -1310,7 +1310,7 @@ fn paint_span_pill(
         );
     }
 
-    if running && bar.width() >= 12.0 {
+    if running && bar.width() >= 12.0 && !motion::is_calm() {
         // Animated progress shimmer traveling across the live span.
         let phase = (time_now * 0.85).fract() as f32;
         let sw = (bar.width() * 0.28).clamp(8.0, 32.0);

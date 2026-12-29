@@ -306,8 +306,13 @@ pub fn stays_live() {
 }
 
 /// Paints something that looks different in each frame, and stays in `area`. Only this is painted
-/// again while the part around it is kept. Keeps frames coming while it is in view.
+/// again while the part around it is kept. Keeps frames coming while it is in view. In low dopamine mode
+/// it is a still picture like everything else.
 pub fn moving(painter: &Painter, area: Rect, time: f64, paint: impl Fn(&Painter, f64) + 'static) {
+    if motion::is_calm() {
+        paint(painter, 0.0);
+        return;
+    }
     let is_noted = NOTES.with_borrow(Option::is_some);
     if !is_noted && painter.clip_rect().intersects(area) {
         widgets::keep_animated();

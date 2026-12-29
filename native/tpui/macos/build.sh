@@ -31,7 +31,7 @@ for arch in ${TPUI_ARCHS:-$(uname -m)}; do
     slices+=("$out/TPUI-$arch")
 done
 lipo -create "${slices[@]}" -output "$bundle/Contents/MacOS/TPUI"
-if [[ $profile == release ]]; then strip -x "$bundle/Contents/MacOS/TPUI"; fi
+if [[ $profile == release ]]; then strip -S "$bundle/Contents/MacOS/TPUI"; fi
 cp macos/Info.plist "$bundle/Contents/"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 plutil -replace CFBundleShortVersionString -string "$version" "$bundle/Contents/Info.plist"

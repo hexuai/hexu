@@ -58,13 +58,14 @@ enum SettingsSection {
     Skills,
     Budgets,
     Git,
+    BugReports,
     Plugins,
     Connection,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Appearance,
         Self::Typography,
         Self::Chat,
@@ -76,6 +77,7 @@ impl SettingsSection {
         Self::Skills,
         Self::Budgets,
         Self::Git,
+        Self::BugReports,
         Self::Plugins,
         Self::Connection,
         Self::Updates,
@@ -94,6 +96,7 @@ impl SettingsSection {
             Self::Skills => "Skills",
             Self::Budgets => "Budgets",
             Self::Git => "Git",
+            Self::BugReports => "Bug reports",
             Self::Plugins => "Plugins",
             Self::Connection => "Connection",
             Self::Updates => "Updates",
@@ -113,6 +116,7 @@ impl SettingsSection {
             Self::Skills => Icon::Blocks,
             Self::Budgets => Icon::Gauge,
             Self::Git => Icon::GitBranch,
+            Self::BugReports => Icon::Bug,
             Self::Plugins => Icon::Puzzle,
             Self::Connection => Icon::Plug,
             Self::Updates => Icon::CircleArrowUp,
@@ -168,6 +172,7 @@ pub struct SettingsAction {
     pub install_tpui_skills: bool,
     pub install_paseo_skills: bool,
     pub plugin_action: Option<PluginAction>,
+    pub bug_report: Option<crate::bug_reports::Action>,
 }
 
 /// The connection state shown in the Connection section.
@@ -187,6 +192,10 @@ pub fn open_connection_section() {
 
 pub fn open_agents_section() {
     remember(SECTION_KEY, SettingsSection::Agents);
+}
+
+pub fn open_bug_reports() {
+    remember(SECTION_KEY, SettingsSection::BugReports);
 }
 
 pub fn open_budgets_section() {
@@ -217,6 +226,7 @@ pub fn show_settings_screen(
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
     paseo_skills_host: Option<&str>,
+    bug_reports: super::bug_reports::SettingsView<'_>,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -248,6 +258,7 @@ pub fn show_settings_screen(
                 voice,
                 plugins_view,
                 paseo_skills_host,
+                bug_reports,
                 &mut action,
             );
             return;
@@ -289,6 +300,7 @@ pub fn show_settings_screen(
                 voice,
                 plugins_view,
                 paseo_skills_host,
+                bug_reports,
                 &mut action,
             );
         });
@@ -387,6 +399,7 @@ fn show_section_body(
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
     paseo_skills_host: Option<&str>,
+    bug_view: super::bug_reports::SettingsView<'_>,
     action: &mut SettingsAction,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -420,6 +433,13 @@ fn show_section_body(
         }
         SettingsSection::Budgets => show_budgets_section(ui, config, p, action),
         SettingsSection::Git => show_git_section(ui, p, &config.daemon_url, daemon, action),
+        SettingsSection::BugReports => {
+            let AppConfig { builtin_plugin_uis, bug_reports, .. } = config;
+            let is_on = &mut builtin_plugin_uis.bug_reports;
+            let (changed, todo) = super::bug_reports::show_settings(ui, p, is_on, bug_reports, daemon.providers, bug_view);
+            action.config_changed |= changed;
+            action.bug_report = todo;
+        }
         SettingsSection::Plugins => plugin_settings::show(ui, config, p, plugins_view, action),
         SettingsSection::Connection => {
             show_connection_section(
@@ -504,8 +524,23 @@ fn show_appearance_section(
     }
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     section_gap(ui);
-    section_heading(ui, p, "Motion", "Clicks and keys act at once, with or without motion.");
+    section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
+        let title = "Low dopamine mode";
+        let detail = "Shades of grey, no animations and no effects. Your theme and motion settings return when you turn it off.";
+        setting_row(ui, p, title, detail, |ui| {
+            action.config_changed |= toggle_switch(ui, p, &mut config.low_dopamine, title);
+        });
+    });
+    section_gap(ui);
+    let calm = config.low_dopamine;
+    let detail =
+        if calm { "Off in low dopamine mode." } else { "Clicks and keys act at once, with or without motion." };
+    section_heading(ui, p, "Motion", detail);
+    card(ui, p, |ui| {
+        if calm {
+            ui.disable();
+        }
         let title = "Animate the interface";
         let detail = "Pages, rows and menus glide into place, and a light circles the message box of a busy agent.";
         setting_row(ui, p, title, detail, |ui| {

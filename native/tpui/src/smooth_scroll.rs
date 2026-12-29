@@ -310,7 +310,7 @@ impl SmoothScrolling {
             if mag > GLIDE_MAX_SPEED {
                 speed *= GLIDE_MAX_SPEED / mag;
             }
-            self.glide = (mag >= GLIDE_START).then_some(speed);
+            self.glide = (mag >= GLIDE_START && !crate::motion::is_calm()).then_some(speed);
             self.glide_at = pointer;
             self.gesture_active = false;
             self.ema_vel = Vec2::ZERO;
@@ -405,6 +405,9 @@ impl SmoothScrolling {
         if self.wheel_remaining != Vec2::ZERO || self.wheel_vel != Vec2::ZERO {
             if drifted(self.wheel_at, pointer, WHEEL_DRIFT) {
                 self.wheel_remaining = Vec2::ZERO;
+                self.wheel_vel = Vec2::ZERO;
+            } else if crate::motion::is_calm() {
+                frame_delta += std::mem::take(&mut self.wheel_remaining);
                 self.wheel_vel = Vec2::ZERO;
             } else {
                 let mut step = Vec2::ZERO;
@@ -627,6 +630,25 @@ mod tests {
             "single notch must travel exact -120 pt, got {total}"
         );
         assert!(!s.is_active());
+    }
+
+    #[test]
+    fn low_dopamine_mode_scrolls_a_notch_in_one_step() {
+        let ctx = Context::default();
+        let mut s = SmoothScrolling::with(120.0, 2.5, true);
+        let dt = 1.0 / 120.0;
+        let wheel = Event::MouseWheel {
+            unit: MouseWheelUnit::Line,
+            delta: vec2(0.0, -1.0),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        };
+        crate::motion::set_calm(true);
+        let first = run_step(&ctx, &mut s, 0.0, dt, vec![wheel]);
+        let second = run_step(&ctx, &mut s, f64::from(dt), dt, Vec::new());
+        crate::motion::set_calm(false);
+        assert_eq!((first.y, second.y), (-120.0, 0.0));
     }
 
     #[test]

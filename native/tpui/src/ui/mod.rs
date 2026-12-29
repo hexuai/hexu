@@ -37,6 +37,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod split;
 pub mod spydr;
+pub mod bug_reports;
 pub mod statistics;
 mod storage;
 pub mod stroll;
@@ -98,13 +99,18 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);
 
+    if motion::set_calm(state.config.low_dopamine) {
+        theme::apply_calm(&ctx);
+        state.changes.everything();
+    }
+
     // 1. Read input snapshot in one lock and apply smooth scroll physics on init, active motion, or wheel input.
     let input_snap = crate::render_cache::snapshot_input(&ctx);
     if !state.scrolling.initialized() || state.scrolling.is_active() || input_snap.has_wheel {
         state.scrolling.apply(&ctx);
     }
     state.frame_now_secs = jiff::Timestamp::now().as_second();
-    motion::tick(input_snap.now_time, state.config.animate_interface);
+    motion::tick(input_snap.now_time, state.config.animates_interface());
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
@@ -118,6 +124,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);
+    crate::bug_reports::tick(state, &ctx);
     state.poll_browser_events(&ctx);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
@@ -365,6 +372,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
     show_loss_question(&ctx, state);
+    let is_covered = state.loss_question.is_some() || state.yolo_confirm_open || state.detach_confirm_agent.is_some() || state.command_center.open;
+    bug_reports::show_question(&ctx, state, is_covered);
+    bug_reports::show_stop_question(&ctx, state, is_covered);
     crate::markdown::show_file_preview(
         &ctx,
         &p,
@@ -591,6 +601,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         ActiveView::Map => workspace_map::show(ui, state),
         ActiveView::Sweep => sweep::show(ui, state),
         ActiveView::ImportSessions => session_import::show(ui, state),
+        ActiveView::BugReports => bug_reports::show(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Settings => show_settings(ui, state, p),
         ActiveView::Conversation => {
@@ -723,6 +734,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         &state.connection,
         ConnectionState::Connected(info) if info.features.speech_settings
     );
+    let bug_obstacle = crate::bug_reports::obstacle(state);
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -755,7 +767,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             aot_themes: &aot_themes,
         },
         paseo_skills_host,
+        bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref() },
     );
+    if let Some(action) = action.bug_report {
+        state.bug_reports.act(action);
+        ui.ctx().request_repaint();
+    }
     state.restart_requested |= action.restart;
     if let Some(patch) = action.daemon_patch {
         state.send_cmd(UiCommand::SetDaemonConfig(patch));
@@ -1292,6 +1309,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
     let field = match state.active_view {
         ActiveView::Conversation if state.selected_agent_id.is_some() => composer::composer_id(),
         ActiveView::NewWorkspace if !state.creating => new_workspace::prompt_id(),
+        ActiveView::BugReports if state.bug_reports.form.open => bug_reports::report_field(),
         _ => return false,
     };
     if state.command_center.open
@@ -1299,6 +1317,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
+        || bug_reports::is_question_open(state)
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
@@ -1533,6 +1552,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
+        || bug_reports::is_question_open(state)
+        || (state.active_view == ActiveView::Settings && bug_reports::is_confirming(ctx))
         || (state.active_view == ActiveView::Skills && state.skills.pending.is_some())
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
@@ -1820,7 +1841,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     }
 
     if stroll {
-        stroll::open(ctx);
+        if motion::is_calm() {
+            state.show_toast("No paseo in low dopamine mode");
+        } else {
+            stroll::open(ctx);
+        }
     }
     if toggle_vibe {
         state.toggle_vibe_mode(ctx);
@@ -2853,6 +2878,54 @@ mod tests {
         run_pass(&ctx, &mut state, Vec::new());
         frames_until_rest(&ctx, &mut state);
         (ctx, state)
+    }
+
+    #[test]
+    fn low_dopamine_mode_holds_a_busy_window_still_and_leaves_the_settings_alone() {
+        type Drawn = Vec<(Rect, Vec<(Pos2, Color32)>)>;
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.show_cpu_use = false;
+        state.frame_stats.show_hud = false;
+        assert!(state.has_any_running_agent());
+        let mut time = 100.0;
+        let mut frame = |state: &mut AppState| -> (Drawn, Duration) {
+            time += 0.1;
+            let input = egui::RawInput { time: Some(time), ..raw_input(Vec::new()) };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            let drawn = ctx.tessellate(out.shapes, out.pixels_per_point).into_iter().filter_map(|p| match p.primitive {
+                egui::epaint::Primitive::Mesh(m) => {
+                    Some((p.clip_rect, m.vertices.iter().map(|v| (v.pos, v.color)).collect()))
+                }
+                _ => None,
+            });
+            (drawn.collect(), delay)
+        };
+        // A second that passes on the wall clock changes how long the agent has been at it.
+        let mut is_still = |state: &mut AppState| {
+            for _ in 0..40 {
+                frame(state);
+            }
+            (0..3).any(|_| {
+                let ((before, _), (after, delay)) = (frame(state), frame(state));
+                before == after && delay > Duration::from_millis(33)
+            })
+        };
+        assert!(!is_still(&mut state), "a spinner turns");
+        state.config.low_dopamine = true;
+        assert!(is_still(&mut state));
+        assert!(!motion::is_on() && state.config.animate_interface);
+        assert!(state.vibe.is_potato());
+        assert!(!ctx.global_style().visuals.text_cursor.blink);
+        // A theme sets the style anew.
+        state.set_theme(&ctx, theme::ThemeKind::Midnight);
+        assert!(is_still(&mut state));
+        assert!(!ctx.global_style().visuals.text_cursor.blink);
+        state.config.low_dopamine = false;
+        assert!(!is_still(&mut state));
+        assert!(motion::is_on() && !state.vibe.is_potato());
+        assert!(ctx.global_style().visuals.text_cursor.blink);
     }
 
     fn card_left(out: &egui::FullOutput, state: &AppState) -> f32 {

@@ -287,7 +287,7 @@ fn connect(instance: Option<u32>) -> io::Result<UnixStream> {
 }
 
 /// The files of the bundled skills, by their path in a skills directory.
-const SKILL_FILES: [(&str, &[u8]); 5] = [
+const SKILL_FILES: [(&str, &[u8]); 7] = [
     (
         "tpui-tabbar/SKILL.md",
         include_bytes!("../skills/tpui-tabbar/SKILL.md"),
@@ -308,6 +308,8 @@ const SKILL_FILES: [(&str, &[u8]); 5] = [
         "paseo-tidy/scripts/tidy.ts",
         include_bytes!("../skills/paseo-tidy/scripts/tidy.ts"),
     ),
+    ("tpui-bug-triage/SKILL.md", crate::bug_reports::TRIAGE_SKILL.as_bytes()),
+    ("tpui-bug-fix/SKILL.md", crate::bug_reports::FIX_SKILL.as_bytes()),
 ];
 
 /// Installs every bundled skill it can. The error names each file it could not install.

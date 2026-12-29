@@ -12,6 +12,8 @@ pub enum AlertTarget {
     Window,
     Agent(String),
     Workspace(String),
+    /// A case of Bug reports.
+    BugReport(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

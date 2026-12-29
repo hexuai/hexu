@@ -6,7 +6,7 @@ use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, plural, relative_time};
 use crate::theme::{identity_color, ui_font, ui_row};
 use crate::ui::widgets::{
-    empty_state, lines_tooltip, page, page_header, paint_truncated_text, pulse_phase, search_field,
+    empty_state, lines_tooltip, page, page_header, paint_status_indicator, paint_truncated_text, pulse_phase, search_field,
 };
 use crate::icons::Icon;
 use egui::{Color32, CornerRadius, Key, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -196,8 +196,13 @@ fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect,
     };
     if let Some(mark) = mark.filter(|_| found) {
         let at = square.right_top() + Vec2::new(-1.0, 1.0);
-        ui.painter().circle_filled(at, 4.5, p.surface0);
-        ui.painter().circle_filled(at, 3.0, mark);
+        if crate::motion::is_calm() {
+            ui.painter().circle_filled(at, 7.0, p.surface0);
+            paint_status_indicator(ui.painter(), at, status, p, 0.0);
+        } else {
+            ui.painter().circle_filled(at, 4.5, p.surface0);
+            ui.painter().circle_filled(at, 3.0, mark);
+        }
     }
     let is_open = state.selected_workspace_id.as_deref() == Some(tile.id.as_str());
     if is_open || is_first || lit {

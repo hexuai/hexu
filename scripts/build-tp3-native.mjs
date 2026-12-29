@@ -125,11 +125,13 @@ function runTrainingWorkload(addonPath) {
       }
       if (typeof addon.createEventFd === "function" && typeof addon.createShmWatcher === "function") {
         const efd = addon.createEventFd();
-        let wakes = 0;
-        const watcher = addon.createShmWatcher(efd, () => { wakes++; }, true);
-        for (let i = 0; i < 64; i++) addon.signalEventFd(efd);
-        addon.stopShmWatcher(watcher);
-        addon.closeFd(efd);
+        if (efd >= 0) {
+          let wakes = 0;
+          const watcher = addon.createShmWatcher(efd, () => { wakes++; }, true);
+          for (let i = 0; i < 64; i++) addon.signalEventFd(efd);
+          addon.stopShmWatcher(watcher);
+          addon.closeFd(efd);
+        }
       }
       addon.closeFd(fd);
     }

@@ -86,6 +86,7 @@ enum Command {
     ToggleFocus,
     ToggleOverview,
     CycleTheme,
+    ToggleLowDopamine,
     Density(DensityPreset),
     ContentWidth(ContentWidthPreset),
     SidebarSort(SidebarSort),
@@ -119,6 +120,7 @@ enum Page {
     Map,
     Sweep,
     ImportSessions,
+    BugReports,
 }
 
 impl Page {
@@ -139,6 +141,7 @@ impl Page {
             Self::Map => ActiveView::Map,
             Self::Sweep => ActiveView::Sweep,
             Self::ImportSessions => ActiveView::ImportSessions,
+            Self::BugReports => ActiveView::BugReports,
         }
     }
 
@@ -164,12 +167,13 @@ impl Page {
             Self::Yolo => state.config.builtin_plugin_uis.use_yolo(),
             Self::Spydr => state.config.builtin_plugin_uis.use_spydr(),
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
+            Self::BugReports => state.config.builtin_plugin_uis.use_bug_reports(),
         }
     }
 }
 
 impl Command {
-    const ALL: [Self; 73] = [
+    const ALL: [Self; 75] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -210,6 +214,7 @@ impl Command {
         Self::StepWorkspace { back: true },
         Self::StepWorkspace { back: false },
         Self::NextFocusSet,
+        Self::Open(Page::BugReports),
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::ExplorerTab(ExplorerTab::Disk),
@@ -227,6 +232,7 @@ impl Command {
         Self::ToggleFocus,
         Self::ToggleOverview,
         Self::CycleTheme,
+        Self::ToggleLowDopamine,
         Self::Density(DensityPreset::Compact),
         Self::Density(DensityPreset::Default),
         Self::Density(DensityPreset::Comfortable),
@@ -268,6 +274,7 @@ impl Command {
         match self {
             Self::Open(page) => page.is_available(state),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
+            Self::Stroll => !state.config.low_dopamine,
             Self::ToggleTasksCard => {
                 state.use_builtin_better_paseo() && state.config.better_paseo.enabled
             }
@@ -369,6 +376,7 @@ impl Command {
             Self::StepWorkspace { back: true } => "Back to previous workspace",
             Self::StepWorkspace { back: false } => "Forward to next workspace",
             Self::NextFocusSet => "Next focus set",
+            Self::Open(Page::BugReports) => "Bug reports",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
@@ -388,6 +396,7 @@ impl Command {
             Self::ToggleFocus => "Toggle focus mode",
             Self::ToggleOverview => "Toggle conversation overview",
             Self::CycleTheme => "Cycle theme",
+            Self::ToggleLowDopamine => "Low dopamine mode",
             Self::Density(DensityPreset::Compact) => "Layout density: compact",
             Self::Density(DensityPreset::Default) => "Layout density: default",
             Self::Density(DensityPreset::Comfortable) => "Layout density: comfortable",
@@ -455,6 +464,7 @@ impl Command {
             Self::StepWorkspace { back: true } => "previous last history navigate return",
             Self::StepWorkspace { back: false } => "next history navigate",
             Self::NextFocusSet => "group limit switch projects sidebar",
+            Self::Open(Page::BugReports) => "report a bug crash log problem issue pull request fix broken",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
@@ -474,6 +484,7 @@ impl Command {
             Self::ToggleFocus => "zen distraction free fullscreen",
             Self::ToggleOverview => "outline summary toc",
             Self::CycleTheme => "appearance colors dark light next",
+            Self::ToggleLowDopamine => "calm focus greyscale grayscale monochrome colors animations motion effects",
             Self::Density(_) => "spacing padding row height",
             Self::ContentWidth(_) => "column reading narrow wide",
             Self::SidebarSort(_) => "order alphabetical name",
@@ -529,6 +540,7 @@ impl Command {
             Self::StepWorkspace { back: true } => Icon::ArrowLeft,
             Self::StepWorkspace { back: false } => Icon::ArrowRight,
             Self::NextFocusSet => Icon::Group,
+            Self::Open(Page::BugReports) => Icon::Bug,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
@@ -548,6 +560,7 @@ impl Command {
             Self::ToggleFocus => Icon::Maximize2,
             Self::ToggleOverview => Icon::Summary,
             Self::CycleTheme => Icon::Palette,
+            Self::ToggleLowDopamine => Icon::Eye,
             Self::Density(_) => Icon::ListChevronsDownUp,
             Self::ContentWidth(_) => Icon::TextWrap,
             Self::SidebarSort(_) => Icon::ListFilter,
@@ -608,6 +621,7 @@ impl Command {
                 state.dictation.is_recording() || state.dictation.is_transcribing()
             }
             Self::ToggleVibeMode => state.vibe.active,
+            Self::ToggleLowDopamine => state.config.low_dopamine,
             Self::ToggleYoloMode => state.yolo_mode,
             Self::ToggleBroadcastAll => state.broadcast.active,
             Self::UnsplitAll => state.is_split(),
@@ -625,6 +639,7 @@ impl Command {
                 Some(("Transcribing".into(), false))
             }
             Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
+            Self::ToggleLowDopamine if state.config.low_dopamine => Some(("On".into(), true)),
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ToggleBroadcastAll if state.broadcast.active => Some((
                 format!("{} tabs", state.broadcast_valid_targets().len()),
@@ -1048,7 +1063,8 @@ impl PaletteStateKey {
             | (u32::from(state.config.builtin_plugin_uis.use_agent_graph()) << 15)
             | (u32::from(state.config.builtin_plugin_uis.use_agent_arena()) << 16)
             | (u32::from(state.config.builtin_plugin_uis.use_resources()) << 17)
-            | (u32::from(state.config.builtin_plugin_uis.use_import_sessions()) << 18);
+            | (u32::from(state.config.builtin_plugin_uis.use_import_sessions()) << 18)
+            | (u32::from(state.config.builtin_plugin_uis.use_bug_reports()) << 19);
         let selected_pinned = state
             .selected_workspace_id
             .as_deref()
@@ -3580,6 +3596,10 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::ToggleVibeMode => state.toggle_vibe_mode(ctx),
         Command::ToggleYoloMode => state.request_toggle_yolo_mode(),
         Command::Stroll => crate::ui::stroll::open(ctx),
+        Command::ToggleLowDopamine => {
+            state.config.low_dopamine = !state.config.low_dopamine;
+            state.config.save();
+        }
         Command::ToggleHud => {
             state.frame_stats.show_hud = !state.frame_stats.show_hud;
             state.config.show_fps_hud = state.frame_stats.show_hud;

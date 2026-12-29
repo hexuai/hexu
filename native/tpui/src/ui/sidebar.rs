@@ -553,6 +553,11 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
     }
     if state.tools_open {
         show_nav(ui, state, p, pill);
+    } else if state.config.builtin_plugin_uis.use_bug_reports() && state.bug_reports.waiting() > 0 {
+        let waiting = NavFigure::Count(state.bug_reports.waiting());
+        if nav_row(ui, p, pill, density, Icon::Bug, "Bug reports", waiting, state.active_view == ActiveView::BugReports) {
+            state.open_view(ActiveView::BugReports);
+        }
     }
 }
 
@@ -602,6 +607,9 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     }
     if state.config.builtin_plugin_uis.use_spydr() {
         row(ui, Icon::GitFork, "Spydr", count(state.spydr.awaiting()), ActiveView::Spydr);
+    }
+    if state.config.builtin_plugin_uis.use_bug_reports() {
+        row(ui, Icon::Bug, "Bug reports", count(state.bug_reports.waiting()), ActiveView::BugReports);
     }
     if state.config.builtin_plugin_uis.use_resources() {
         let resource_figure = if state.sees_processes() {
@@ -2409,7 +2417,7 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
     );
     let graph_left = x + width + 12.0;
     let graph_width = (rect.right() - graph_left).min(112.0);
-    let traffic_right = if graph_width >= 52.0 {
+    let traffic_right = if graph_width >= 52.0 && !crate::motion::is_calm() {
         let graph = Rect::from_min_size(
             Pos2::new(graph_left, cy - 7.0),
             Vec2::new(graph_width, 14.0),

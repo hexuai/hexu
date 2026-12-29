@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf};
+use std::{env, path::PathBuf, process::Command};
 
 /// Where `make tpui-ghostty` puts the library.
 fn built_here() -> Option<PathBuf> {
@@ -22,8 +22,32 @@ fn pack_files() {
     std::fs::write(out.join("licenses.txt"), licenses).expect("OUT_DIR is writable");
 }
 
+/// The commit of a release build, with `-dirty` if files differ from it. Other builds have none, so
+/// that they are not built again after each commit.
+fn revision() -> String {
+    let git = |args: &[&str]| {
+        let output = Command::new("git").args(args).output().ok().filter(|output| output.status.success())?;
+        Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    println!("cargo:rerun-if-env-changed=TPUI_REVISION");
+    if let Ok(revision) = env::var("TPUI_REVISION") {
+        return revision;
+    }
+    if env::var("PROFILE").as_deref() != Ok("release") {
+        return String::new();
+    }
+    let log = git(&["rev-parse", "--git-path", "logs/HEAD"]).filter(|path| PathBuf::from(path).exists());
+    if let Some(log) = log {
+        println!("cargo:rerun-if-changed={log}");
+    }
+    let Some(commit) = git(&["rev-parse", "HEAD"]) else { return String::new() };
+    let is_dirty = git(&["status", "--porcelain", "--untracked-files=no", "--", "."]).is_none_or(|files| !files.is_empty());
+    if is_dirty { format!("{commit}-dirty") } else { commit }
+}
+
 fn main() {
     pack_files();
+    println!("cargo:rustc-env=TPUI_REVISION={}", revision());
     println!("cargo:rustc-check-cfg=cfg(tpui_ghostty)");
     println!("cargo:rerun-if-env-changed=TPUI_GHOSTTY_PREFIX");
     println!("cargo:rerun-if-changed=../ghostty/tpui.c");

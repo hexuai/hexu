@@ -583,6 +583,7 @@ pub struct BuiltinPluginUisConfig {
     pub sweep: bool,
     #[serde(default = "default_true")]
     pub import_sessions: bool,
+    pub bug_reports: bool,
 }
 
 impl Default for BuiltinPluginUisConfig {
@@ -607,6 +608,7 @@ impl Default for BuiltinPluginUisConfig {
             map: true,
             sweep: true,
             import_sessions: true,
+            bug_reports: true,
         }
     }
 }
@@ -680,6 +682,10 @@ impl BuiltinPluginUisConfig {
         self.enabled && self.import_sessions
     }
 
+    pub const fn use_bug_reports(&self) -> bool {
+        self.enabled && self.bug_reports
+    }
+
     pub fn has_builtin(plugin_id: &str) -> bool {
         matches!(
             plugin_id,
@@ -701,6 +707,7 @@ impl BuiltinPluginUisConfig {
                 | "tpui-map"
                 | "tpui-sweep"
                 | "tpui-import-sessions"
+                | "tpui-bug-reports"
         )
     }
 
@@ -724,6 +731,7 @@ impl BuiltinPluginUisConfig {
             "tpui-map" => self.use_map(),
             "tpui-sweep" => self.use_sweep(),
             "tpui-import-sessions" => self.use_import_sessions(),
+            "tpui-bug-reports" => self.use_bug_reports(),
             _ => false,
         }
     }
@@ -748,6 +756,7 @@ impl BuiltinPluginUisConfig {
             "tpui-map" => self.map = enabled,
             "tpui-sweep" => self.sweep = enabled,
             "tpui-import-sessions" => self.import_sessions = enabled,
+            "tpui-bug-reports" => self.bug_reports = enabled,
             _ => return false,
         }
         true
@@ -858,6 +867,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub alerts: AlertsConfig,
     pub budgets: crate::budgets::BudgetSettings,
+    #[serde(default)]
+    pub bug_reports: crate::bug_reports::Settings,
     pub chat_display: ChatDisplay,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
@@ -874,7 +885,10 @@ pub struct AppConfig {
     /// Shows the overview card beside a conversation when the window has room for it.
     #[serde(default = "default_true")]
     pub show_overview: bool,
-    /// Lets selections, pages, panels and menus move to their place.
+    /// Shows the app in shades of grey, without animations and effects.
+    #[serde(default)]
+    pub low_dopamine: bool,
+    /// Lets selections, pages, panels and menus move to their place. See [`AppConfig::animates_interface`].
     #[serde(default = "default_true")]
     pub animate_interface: bool,
     /// Moves the dust and the mark on the empty page of a new conversation.
@@ -953,6 +967,7 @@ impl Default for AppConfig {
             desktop_alerts: true,
             alerts: AlertsConfig::default(),
             budgets: crate::budgets::BudgetSettings::default(),
+            bug_reports: crate::bug_reports::Settings::default(),
             chat_display: ChatDisplay::Full,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
@@ -960,6 +975,7 @@ impl Default for AppConfig {
             disabled_plugin_uis: BTreeSet::new(),
             show_fps_hud: true,
             show_overview: true,
+            low_dopamine: false,
             animate_interface: true,
             animate_home: true,
             download_updates: true,
@@ -980,6 +996,11 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Whether the interface moves: low dopamine mode overrides the setting without changing it.
+    pub const fn animates_interface(&self) -> bool {
+        self.animate_interface && !self.low_dopamine
+    }
+
     pub fn alert_mode(&self) -> AlertMode {
         if !self.desktop_alerts {
             AlertMode::Quiet
@@ -1064,6 +1085,7 @@ impl AppConfig {
                         map: false,
                         sweep: false,
                         import_sessions: false,
+                        bug_reports: false,
                     };
                 }
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, true);
@@ -1119,6 +1141,7 @@ impl AppConfig {
             .clamp(*USER_BUBBLE_RANGE.start(), *USER_BUBBLE_RANGE.end());
         self.better_paseo.details_zoom_percent =
             self.better_paseo.details_zoom_percent.clamp(60, 190);
+        self.bug_reports.clamp();
         if self.daemon_url.trim().is_empty() {
             self.daemon_url = DEFAULT_DAEMON_URL.to_owned();
         }

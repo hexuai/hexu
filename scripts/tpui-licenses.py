@@ -32,13 +32,13 @@ def main() -> None:
         print(f"{path.name}:\n\n{text}\n")
 
     for package in sorted(packages, key=lambda package: (package["name"], package["version"])):
-        if package["source"] is None:
+        folder = Path(package["manifest_path"]).parent
+        if folder == ROOT:
             continue
         owner = f"{package['name']} {package['version']}"
         print(
             f"{'=' * 80}\n{owner} ({package['license'] or 'see below'}) {package['repository'] or ''}\n"
         )
-        folder = Path(package["manifest_path"]).parent
         # Workspace crates often keep licenses at the workspace root.
         files = texts(folder) or [path for parent in folder.parents[:2] for path in texts(parent)]
         files += [path for fonts in [folder / "fonts"] if fonts.is_dir() for path in texts(fonts)]

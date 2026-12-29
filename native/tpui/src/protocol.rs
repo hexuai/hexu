@@ -717,6 +717,8 @@ struct RawChoice {
     label: Option<String>,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default, rename = "isUnattended")]
+    is_unattended: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -725,6 +727,8 @@ pub struct AgentMode {
     pub id: String,
     pub label: String,
     pub description: Option<String>,
+    /// Whether the agent does everything without asking.
+    pub is_unattended: bool,
 }
 
 impl AgentMode {
@@ -733,13 +737,13 @@ impl AgentMode {
             Some(label) => sentence_label(label, false),
             None => sentence_label(&id, true),
         };
-        Self { id, label, description }
+        Self { id, label, description, is_unattended: false }
     }
 }
 
 impl From<RawChoice> for AgentMode {
     fn from(raw: RawChoice) -> Self {
-        Self::from_raw(raw.id, raw.label, raw.description)
+        Self { is_unattended: raw.is_unattended, ..Self::from_raw(raw.id, raw.label, raw.description) }
     }
 }
 

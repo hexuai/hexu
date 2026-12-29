@@ -16,8 +16,8 @@ be allowed to write to its folder. TPUI also restarts when you replace the file 
 ## Flatpak
 
 The [manifest](io.github.maci0.tpui.yml) lists the permissions. The sandbox is no protection: TPUI
-reads all your files and starts programs outside of it. `git`, `systemctl`, `skills`, `wl-paste` and
-the Chromium of browser tabs have to be installed on the computer.
+reads all your files and starts programs outside of it. `git`, `gh`, `systemctl`, `skills`, `wl-paste`
+and the Chromium of browser tabs have to be installed on the computer.
 
 What differs from other builds:
 

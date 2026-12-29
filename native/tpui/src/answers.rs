@@ -449,6 +449,16 @@ impl AppState {
     /// Passes on what a plugin tells the user: on the desktop while they look at another window.
     pub(crate) fn plugin_notification(&mut self, notification: PluginNotification) {
         let PluginNotification { plugin_id, notification_id, title, body, open, should_notify } = notification;
+        let target = match open {
+            Some(PluginNotificationTarget::Agent { agent_id }) => AlertTarget::Agent(agent_id),
+            Some(PluginNotificationTarget::Workspace { workspace_id }) => AlertTarget::Workspace(workspace_id),
+            Some(PluginNotificationTarget::Other) | None => AlertTarget::Window,
+        };
+        self.plugin_alert(format!("plugin:{plugin_id}/{notification_id}"), target, title, body, should_notify);
+    }
+
+    /// Tells the user something on the desktop, or in the window if they look at it.
+    pub(crate) fn plugin_alert(&mut self, id: String, target: AlertTarget, title: String, body: String, should_notify: bool) {
         let looks_here = self.presence.sent.as_ref().is_some_and(|(sent, _)| sent.focused);
         if looks_here || !should_notify || !self.config.alerts.plugins
             || !alerts::SUPPORTED || self.config.alert_mode() != AlertMode::Standard
@@ -456,18 +466,7 @@ impl AppState {
             self.show_toast(format!("{title}: {body}"));
             return;
         }
-        let target = match open {
-            Some(PluginNotificationTarget::Agent { agent_id }) => AlertTarget::Agent(agent_id),
-            Some(PluginNotificationTarget::Workspace { workspace_id }) => AlertTarget::Workspace(workspace_id),
-            Some(PluginNotificationTarget::Other) | None => AlertTarget::Window,
-        };
-        self.send_cmd(UiCommand::ShowAlert(Alert {
-            id: format!("plugin:{plugin_id}/{notification_id}"),
-            target,
-            title,
-            body,
-            sound: self.config.alerts.sound,
-        }));
+        self.send_cmd(UiCommand::ShowAlert(Alert { id, target, title, body, sound: self.config.alerts.sound }));
     }
 
     /// Shows a notification as the settings are now.
@@ -506,6 +505,11 @@ impl AppState {
                 self.command_center.open = false;
                 self.select_workspace(id);
             }
+            AlertTarget::BugReport(id) => {
+                self.command_center.open = false;
+                self.open_view(ActiveView::BugReports);
+                self.bug_reports.open_case = Some(id);
+            }
             AlertTarget::Workspace(_) | AlertTarget::Window => {}
         }
     }
@@ -514,6 +518,7 @@ impl AppState {
     pub fn work_while_hidden(&mut self, ctx: &egui::Context) {
         self.changed_while_hidden |= self.drain_daemon_events(ctx);
         crate::spydr::tick(self, ctx);
+        crate::bug_reports::tick(self, ctx);
         self.poll_statistics(ctx, false);
         self.report_presence(false, false);
     }
