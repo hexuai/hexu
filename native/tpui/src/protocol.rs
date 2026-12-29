@@ -3154,6 +3154,8 @@ pub struct CreateAgentParams {
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
     pub subscription_account_id: Option<String>,
+    /// Whether a new Codex chat uses Daybreak. Without it, `paseo-daybreak` decides.
+    pub daybreak: Option<bool>,
     pub initial_prompt: Option<String>,
     /// The id the first message gets in the history. The daemon picks one otherwise.
     pub client_message_id: Option<String>,
@@ -3172,6 +3174,23 @@ pub struct Sandbox {
     /// Fields for the config of the agent, over those that it has.
     pub config: serde_json::Map<String, Value>,
     pub env: BTreeMap<String, String>,
+}
+
+/// Where `paseo-daybreak` keeps in an agent whether it uses Daybreak.
+pub const DAYBREAK_KEY: &str = "paseo-daybreak.enabled";
+
+impl CreateAgentParams {
+    /// What plugins on the daemon read when the agent starts.
+    fn metadata(&self) -> Option<Value> {
+        let mut metadata = serde_json::Map::new();
+        if let Some(account) = self.subscription_account_id.as_ref().filter(|id| !id.trim().is_empty()) {
+            metadata.insert("subscriptions.account".into(), json!(account));
+        }
+        if let Some(on) = self.daybreak {
+            metadata.insert(DAYBREAK_KEY.into(), json!(on));
+        }
+        (!metadata.is_empty()).then_some(Value::Object(metadata))
+    }
 }
 
 pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> String {
@@ -3208,10 +3227,8 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
     {
         msg["workspaceId"] = json!(ws_id);
     }
-    if let Some(ref account_id) = params.subscription_account_id
-        && !account_id.trim().is_empty()
-    {
-        msg["metadata"] = json!({ "subscriptions.account": account_id });
+    if let Some(metadata) = params.metadata() {
+        msg["metadata"] = metadata;
     }
     if let Some(ref prompt) = params.initial_prompt
         && !prompt.trim().is_empty()
@@ -3378,10 +3395,8 @@ pub fn build_workspace_create(request_id: &str, params: &CreateWorkspaceParams) 
             config["thinkingOptionId"] = json!(thinking);
         }
         let mut agent_obj = json!({ "config": config });
-        if let Some(ref account_id) = ag.subscription_account_id
-            && !account_id.trim().is_empty()
-        {
-            agent_obj["metadata"] = json!({ "subscriptions.account": account_id });
+        if let Some(metadata) = ag.metadata() {
+            agent_obj["metadata"] = metadata;
         }
         if let Some(ref prompt) = ag.initial_prompt
             && !prompt.trim().is_empty()
@@ -4195,6 +4210,7 @@ mod tests {
                 mode_id: None,
                 thinking_option_id: Some("high".into()),
                 subscription_account_id: Some("work".into()),
+                daybreak: Some(false),
                 initial_prompt: Some("Hi".into()),
                 client_message_id: Some("m1".into()),
                 images: vec![("YWJj".into(), "image/png".into())],
@@ -4214,7 +4230,7 @@ mod tests {
         assert_eq!(msg["config"]["toolPolicy"], json!({ "unmatched": "deny" }));
         assert_eq!(msg["env"], json!({ "A": "b" }));
         assert_eq!(msg["config"]["thinkingOptionId"], "high");
-        assert_eq!(msg["metadata"]["subscriptions.account"], "work");
+        assert_eq!(msg["metadata"], json!({ "subscriptions.account": "work", "paseo-daybreak.enabled": false }));
         assert_eq!(msg["images"], json!([{ "data": "YWJj", "mimeType": "image/png" }]));
 
         let bare: Value = serde_json::from_str(&build_create_agent(
@@ -4227,6 +4243,7 @@ mod tests {
                 mode_id: None,
                 thinking_option_id: None,
                 subscription_account_id: None,
+                daybreak: None,
                 initial_prompt: None,
                 client_message_id: None,
                 images: Vec::new(),

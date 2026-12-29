@@ -1119,6 +1119,8 @@ fn show_additions(
         }
     } else if shown.live || shown.problem.is_some() && !shown.adds.is_empty() {
         ""
+    } else if entry.id == "nested-workspaces" && mode == PluginUiMode::Plugin {
+        "The plugin only rearranges the web page of Paseo. Once its interface is loaded, this app nests the projects in its own sidebar."
     } else if entry.id == "nested-workspaces" && mode == PluginUiMode::BuiltIn {
         "Turned off in Settings → Sidebar."
     } else if !entry.runs() {

@@ -446,9 +446,9 @@ impl CleanupState {
 // 4. paseo-daybreak (Codex Daybreak + hardware-key eligibility)
 // ---------------------------------------------------------------------------
 
-pub const DAYBREAK_KEY: &str = "paseo-daybreak.enabled";
 pub const DAYBREAK_ELIGIBLE_KEY: &str = "paseo-daybreak.eligible";
 pub const DAYBREAK_UNSUPPORTED_KEY: &str = "paseo-daybreak.unsupportedModels";
+pub use crate::protocol::DAYBREAK_KEY;
 pub const DAYBREAK_PENDING_KEY: &str = "paseo-daybreak.pending";
 pub const DAYBREAK_ERROR_KEY: &str = "paseo-daybreak.error";
 
