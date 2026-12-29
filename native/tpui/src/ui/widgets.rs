@@ -4085,13 +4085,8 @@ pub fn confirm_dialog(
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            let fill = if p.glass.is_some() {
-                Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 236)
-            } else {
-                p.surface1
-            };
             let shown = egui::Frame::new()
-                .fill(fill)
+                .fill(p.surface1)
                 .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
                 .corner_radius(CornerRadius::same(12))
                 .shadow(ui.visuals().window_shadow)

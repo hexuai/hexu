@@ -2407,13 +2407,8 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ctx, |ui| {
-            let fill = if p.glass.is_some() {
-                Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 236)
-            } else {
-                p.surface1
-            };
             let frame = egui::Frame::new()
-                .fill(fill)
+                .fill(p.surface1)
                 .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
                 .corner_radius(CornerRadius::same(12))
                 .shadow(ui.visuals().window_shadow)
