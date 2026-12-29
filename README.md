@@ -1,6 +1,6 @@
 # turbopaseo
 
-![turbopaseo](docs/logo.png)
+<img src="docs/logo.png" alt="turbopaseo" width="36" height="36">
 
 A native [Paseo](https://github.com/getpaseo/paseo) v0.23.0 port using Porffor.
 
