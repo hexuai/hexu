@@ -3628,7 +3628,7 @@ fn resolve_gitfile_parent(gitfile: &Path) -> Option<(String, String)> {
     Some((repo.to_str()?.to_owned(), wt.to_str()?.to_owned()))
 }
 
-fn discover_worktree_repos(home: &Path, places: &Places, scan_tmp: Option<&Path>) -> BTreeMap<String, String> {
+fn discover_worktree_repos(home: &Path, places: &Places, shared: &[PathBuf]) -> BTreeMap<String, String> {
     let mut repos: BTreeMap<String, String> = BTreeMap::new();
     let mut add_repo = |repo: &Path, wt_dir: &Path| {
         if !wt_dir.is_dir() {
@@ -3669,11 +3669,9 @@ fn discover_worktree_repos(home: &Path, places: &Places, scan_tmp: Option<&Path>
             }
         }
     }
-    // Top-level `/tmp` worktrees (depth 1 only).
-    if let Some(tmp_dir) = scan_tmp
-        && let Ok(entries) = std::fs::read_dir(tmp_dir)
-    {
-        for entry in entries.flatten() {
+    // Top-level worktrees in `/tmp` and `~/.cache` (depth 1 only).
+    for folder in shared {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
@@ -3901,20 +3899,20 @@ pub(crate) fn repo_worktrees(main: &Path, git_dir: &Path, ctx: &WorktreeContext)
 }
 
 fn collect_worktrees(home: &Path, ctx: &WorktreeContext) -> WorktreeSummary {
-    collect_worktrees_in(home, ctx, Some(Path::new("/tmp")))
+    collect_worktrees_in(home, ctx, &["/tmp".into(), home.join(".cache")])
 }
 
 fn collect_worktrees_in(
     home: &Path,
     ctx: &WorktreeContext,
-    scan_tmp: Option<&Path>,
+    shared: &[PathBuf],
 ) -> WorktreeSummary {
     let t0 = Instant::now();
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     let catalog = WorktreeCatalog::build(ctx);
-    let repo_map = discover_worktree_repos(home, &ctx.places, scan_tmp);
+    let repo_map = discover_worktree_repos(home, &ctx.places, shared);
 
     let mut summary = WorktreeSummary::default();
     let mut origin_counts: HashMap<&'static str, usize> = HashMap::new();
@@ -4176,7 +4174,7 @@ mod tests {
             agents: Vec::new(),
             active_process_cwds: Vec::new(),
         };
-        let summary = collect_worktrees_in(&root, &ctx, None);
+        let summary = collect_worktrees_in(&root, &ctx, &[]);
         assert_eq!(summary.live, 1);
         assert_eq!(summary.linked, 1);
         assert_eq!(summary.tracked_files, 1234);
@@ -4184,6 +4182,13 @@ mod tests {
             summary.repos[0].worktrees[0].link,
             Some(WorktreeLink::Workspace { ref id, active: true, .. }) if id == "wks_123"
         ));
+
+        // A worktree in a shared folder leads to a repository that is not known.
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_meta.display())).unwrap();
+        let unknown = WorktreeContext { places: Places::new(), ..ctx };
+        let shared = std::slice::from_ref(&root);
+        assert_eq!(collect_worktrees_in(&root, &unknown, &[]).live, 0);
+        assert_eq!(collect_worktrees_in(&root, &unknown, shared).live, 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

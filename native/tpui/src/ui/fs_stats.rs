@@ -1640,7 +1640,7 @@ fn show_compact_fs_card(ui: &mut Ui, p: &Palette, mounts: &[&MountedFs]) {
                 );
                 if let Some(ipct) = space.inode_pct() {
                     let tip = format!(
-                        "{} ({})\n{} free\nInodes: {} / {} ({:.0}%)",
+                        "{} ({})\n{} free\n{} of {} inodes used ({:.0}%)",
                         fs.mount_point,
                         fs.fstype,
                         format_memory(space.avail_bytes),
@@ -1648,7 +1648,7 @@ fn show_compact_fs_card(ui: &mut Ui, p: &Palette, mounts: &[&MountedFs]) {
                         format_compact_count(space.total_inodes),
                         ipct,
                     );
-                    text_tooltip(slot, p, &tip, ui_mono(11.5));
+                    text_tooltip(slot, p, &tip, ui_font(Weight::Regular, 11.5));
                 }
             }
         }

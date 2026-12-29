@@ -2783,6 +2783,12 @@ async fn browser_engine_loop(
                         }
                     }
                     BrowserCommand::Automation { request, fallback_workspace_id, reply } => {
+                        // What a page sent before the request, such as console messages, belongs in the answer.
+                        for _ in 0..cdp_event_rx.len() {
+                            if let Ok(event) = cdp_event_rx.try_recv() {
+                                engine.handle_cdp_event(event).await;
+                            }
+                        }
                         let response = engine.execute_automation(request, fallback_workspace_id).await;
                         let _ = reply.send(response);
                     }
@@ -3674,6 +3680,26 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         assert!(console_msgs.contains("clicked-ok"), "missing console log: {console_msgs}");
+
+        // Both requests wait in line, so the message has arrived when the engine turns to the second.
+        for i in 0..20 {
+            let ask = |command: Value| {
+                let request = json!({
+                    "type": "browser.automation.execute.request",
+                    "requestId": format!("req-said-{i}"),
+                    "command": command,
+                });
+                handle.execute_automation(request, None)
+            };
+            let said = ask(json!({
+                "command": "evaluate",
+                "args": { "browserId": browser_id, "function": format!("() => console.log('said-{i}')") },
+            }));
+            let logs = ask(json!({ "command": "logs", "args": { "browserId": browser_id, "maxEntries": 1 } }));
+            assert_eq!(said.blocking_recv().expect("evaluate reply")["ok"], true);
+            let logs = logs.blocking_recv().expect("logs reply");
+            assert_eq!(logs["result"]["console"][0]["message"], format!("said-{i}"), "{logs}");
+        }
 
         let closed = handle
             .execute_automation(

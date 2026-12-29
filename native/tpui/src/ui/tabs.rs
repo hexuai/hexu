@@ -6,6 +6,7 @@
 use crate::compaction;
 use crate::flow;
 use crate::icons::Icon;
+use crate::markdown::{InlineSpan, preview_job};
 use crate::motion::{self, Pill};
 use crate::protocol::{AgentStatus, AgentUsage, WorkspaceDescriptor};
 use crate::session::{kept_scroll, recall, remember};
@@ -14,7 +15,7 @@ use crate::state::{
     plural, provider_name, relative_time,
 };
 use crate::tabs_layout::{SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
-use crate::theme::{Palette, ui_font, ui_row};
+use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::paint_fade;
@@ -1588,7 +1589,7 @@ enum SnippetTone {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TabSnippet {
     prefix: Option<String>,
-    body: String,
+    body: Vec<InlineSpan>,
     tone: SnippetTone,
 }
 
@@ -1624,6 +1625,7 @@ fn clean_snippet(raw: &str, max_chars: usize) -> String {
 }
 
 fn latest_tab_snippet(state: &AppState, id: &str) -> Option<TabSnippet> {
+    let plain = |text: String| if text.is_empty() { Vec::new() } else { vec![InlineSpan::Text(text)] };
     if let Some(entry) = state.agents.get(id)
         && let Some(perms) = entry.snapshot.pending_permissions.as_ref()
         && let Some(perm) = perms.first()
@@ -1636,7 +1638,7 @@ fn latest_tab_snippet(state: &AppState, id: &str) -> Option<TabSnippet> {
             .unwrap_or(&perm.name);
         return Some(TabSnippet {
             prefix: Some("Needs approval".to_owned()),
-            body: clean_snippet(label, 140),
+            body: plain(clean_snippet(label, 140)),
             tone: SnippetTone::Warning,
         });
     }
@@ -1657,23 +1659,27 @@ fn latest_tab_snippet(state: &AppState, id: &str) -> Option<TabSnippet> {
                 };
                 return Some(TabSnippet {
                     prefix: Some(format!("Running {name}")),
-                    body,
+                    body: plain(body),
                     tone: SnippetTone::Running,
                 });
             }
             TimelineRowKind::Error { message } if offset < 2 && !message.trim().is_empty() => {
                 return Some(TabSnippet {
                     prefix: Some("Error".to_owned()),
-                    body: clean_snippet(message, 150),
+                    body: plain(clean_snippet(message, 150)),
                     tone: SnippetTone::Danger,
                 });
             }
             TimelineRowKind::Assistant { md, .. } => {
-                let cleaned = clean_snippet(&md.source, 170);
-                if !cleaned.is_empty() {
+                let mut body = md.preview_spans(170);
+                if body.is_empty() {
+                    // Only code, a table or an image.
+                    body = plain(clean_snippet(&md.source, 170));
+                }
+                if !body.is_empty() {
                     return Some(TabSnippet {
                         prefix: None,
-                        body: cleaned,
+                        body,
                         tone: SnippetTone::Normal,
                     });
                 }
@@ -1683,7 +1689,7 @@ fn latest_tab_snippet(state: &AppState, id: &str) -> Option<TabSnippet> {
                 if !cleaned.is_empty() {
                     fallback_user = Some(TabSnippet {
                         prefix: Some("You".to_owned()),
-                        body: cleaned,
+                        body: plain(cleaned),
                         tone: SnippetTone::Normal,
                     });
                 }
@@ -1861,12 +1867,8 @@ fn paint_tab_preview_card(
     // Live snippet
     let snippet = latest_tab_snippet(state, tab_id);
     let snippet_layout = snippet.as_ref().map(|snip| {
-        let mut body_job = egui::text::LayoutJob::simple(
-            snip.body.clone(),
-            ui_font(Weight::Regular, 11.5),
-            p.foreground_muted,
-            inner_w - 16.0,
-        );
+        let mut body_job = preview_job(&snip.body, ui_px(11.5), p.foreground_muted);
+        body_job.wrap.max_width = inner_w - 16.0;
         body_job.wrap.max_rows = 3;
         let body_galley = painter.layout_job(body_job);
         let prefix_h = if snip.prefix.is_some() { 15.0 } else { 0.0 };
@@ -3170,7 +3172,8 @@ fn menu_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::AgentSnapshot;
+    use crate::protocol::{AgentSnapshot, TimelineItem};
+    use crate::state::AgentTimeline;
 
     /// Two workspaces of a project with `count` agents each, all with an open tab.
     fn state_with_workspaces(count: usize) -> (egui::Context, AppState) {
@@ -3354,6 +3357,26 @@ mod tests {
         assert_eq!(urgent([Idle, Running].into_iter()), None);
         assert_eq!(urgent([Unread, Failed, Running].into_iter()), Some(Failed));
         assert_eq!(urgent([Unread, NeedsInput].into_iter()), Some(NeedsInput));
+    }
+
+    #[test]
+    fn a_tab_card_shows_the_markdown_of_the_last_reply_as_text() {
+        let (_ctx, mut state) = state_with_workspaces(1);
+        let mut last_reply = |text: &str| {
+            let mut tl = AgentTimeline::new("ws-main-0");
+            let item = TimelineItem::AssistantMessage { text: text.into(), message_id: None };
+            tl.push_item(item, "2026-12-29T10:00:00Z", Some(1));
+            state.timelines.insert("ws-main-0".into(), tl);
+            latest_tab_snippet(&state, "ws-main-0").map(|snippet| snippet.body)
+        };
+        assert_eq!(
+            last_reply("**Meet Afterburner.** A new theme"),
+            Some(vec![
+                InlineSpan::Bold("Meet Afterburner.".into()),
+                InlineSpan::Text(" A new theme".into()),
+            ])
+        );
+        assert_eq!(last_reply("```\nls\n```"), Some(vec![InlineSpan::Text("ls".into())]));
     }
 
     #[test]

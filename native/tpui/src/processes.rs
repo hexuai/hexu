@@ -172,7 +172,7 @@ pub struct ProcessInfo {
     pub vram: u64,
     /// TCP listening ports (`LISTEN`) held by this process.
     pub listening_ports: Vec<u16>,
-    /// Open `/tmp` or `.scratch` paths held by this process (for live scratch linking).
+    /// Open scratch files held by this process (for live scratch linking).
     pub open_scratch_paths: Vec<String>,
 }
 
@@ -761,7 +761,7 @@ fn inspect_tracked_pid_fds(
                     .filter(|l| l.starts_with("inotify wd:"))
                     .count() as u64;
             }
-        } else if (text.starts_with("/tmp/") || text.contains("/.scratch/"))
+        } else if crate::scratch::can_be_entry(text)
             && meta.open_scratch_paths.len() < 32
             && !text.ends_with(" (deleted)")
             && scratch_seen.insert(text.to_owned())

@@ -2,7 +2,7 @@ use super::*;
 use crate::config::AppConfig;
 use crate::protocol::AgentSnapshot;
 use crate::state::{AgentEntry, OnAgents};
-use crate::statistics::{Amount, Context, Row, SLOT_SECS};
+use crate::statistics::{Amount, Context, Prompts, Row, SLOT_SECS, Sent};
 use crate::theme::ThemeKind;
 use egui::{Event, Modifiers, PointerButton, Shape};
 use std::collections::HashMap;
@@ -119,6 +119,10 @@ fn sample() -> Data {
             row(10, 1, request),
             row(0, 0, request),
         ],
+        prompts: Prompts {
+            texts: vec!["Continue".into()],
+            sent: vec![Sent { slot: now / SLOT_SECS, context: 0, text: 0, count: 12 }],
+        },
         agents: HashMap::from([("s1".to_owned(), ("agent-1".to_owned(), "Fix the parser".to_owned()))]),
     }
 }
@@ -151,6 +155,26 @@ fn ranges_metrics_and_parts_can_be_picked() {
     let texts = app.click_text("Thinking");
     assert_eq!(app.state.statistics_page.part, Part::Effort);
     assert!(find(&texts, "High").is_some() && find(&texts, "Not recorded").is_some(), "{texts:?}");
+}
+
+#[test]
+fn favorites_are_shown_and_a_click_on_one_leaves_the_rest_out() {
+    let mut app = App::new(sample());
+    let texts = app.settle();
+    for text in ["Your favorites", "“Continue”", "sent 12 times", "67% of requests"] {
+        assert!(find(&texts, text).is_some(), "no {text} in {texts:?}");
+    }
+    // The agent is right below its title.
+    let title = find(&texts, "Agent").expect("title");
+    app.click(title.left_bottom() + Vec2::new(4.0, 12.0));
+    assert_eq!(app.state.statistics_page.filter.only, [(Part::Provider, "claude".into())]);
+    let texts = app.settle();
+    assert!(find(&texts, "100% of requests").is_some(), "{texts:?}");
+    app.state.statistics_page.filter.only.clear();
+    let texts = app.click_text("codex-auto-review");
+    // Prompts do not say which model they went to.
+    assert!(find(&texts, "“Continue”").is_none(), "{texts:?}");
+    assert!(find(&texts, "for one model or thinking level").is_some(), "{texts:?}");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use crate::client::UiCommand;
-use crate::config::{AgentStepsLevel, AppConfig, SendBehavior, SendShortcut};
+use crate::config::{AgentStepsLevel, AppConfig, ContentWidthPreset, SendBehavior, SendShortcut};
 use crate::icons::{BrandIcon, Icon};
 use crate::flow;
 use crate::motion;
@@ -80,11 +80,18 @@ pub struct Pill<'a> {
 
 pub(crate) const USAGE_PANEL_WIDTH: f32 = 272.0;
 
-/// Where the message box goes in the panel: centred, at most as wide as the conversation.
+/// How wide a conversation and its message box are in a view `avail_w` wide.
+pub fn column_width(preset: ContentWidthPreset, avail_w: f32) -> f32 {
+    /// Narrow views, such as split panes and phones, give up their margins before the text.
+    const LEAST: f32 = 560.0;
+    let most = (avail_w - 2.0 * SIDE_MARGIN).max(200.0);
+    (avail_w * preset.share()).max(LEAST).min(most).floor()
+}
+
+/// Where the message box goes in the panel: centred, as wide as the conversation.
 pub fn composer_column(ui: &Ui, state: &AppState) -> Rect {
     let avail_w = ui.available_width();
-    let max_w = state.config.content_width.max_width_px().unwrap_or(avail_w);
-    let width = (avail_w - 2.0 * SIDE_MARGIN).max(200.0).min(max_w).floor();
+    let width = column_width(state.config.content_width, avail_w);
     let side_pad = ((avail_w - width) * 0.5).floor();
     let origin = ui.cursor().min;
     Rect::from_min_size(
@@ -3150,6 +3157,14 @@ mod tests {
         let mut widths = [60.0, 40.0, 70.0];
         assert!(use_wider_pill(&mut widths, 2, 100.0, 360.0, 2.0));
         assert_eq!(widths, [60.0, 40.0, 100.0]);
+    }
+
+    #[test]
+    fn a_conversation_takes_its_share_of_the_view() {
+        let widths = |avail_w| ContentWidthPreset::ALL.map(|preset| column_width(preset, avail_w));
+        assert_eq!(widths(2000.0), [900.0, 1200.0, 1600.0, 1968.0]);
+        assert_eq!(widths(1000.0), [560.0, 600.0, 800.0, 968.0]);
+        assert_eq!(widths(400.0), [368.0; 4]);
     }
 
     #[test]

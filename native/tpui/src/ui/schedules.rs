@@ -1657,11 +1657,7 @@ fn show_upcoming_timeline(
                     );
                     let selected = expanded_id == Some(item.schedule.id.as_str());
                     let is_soonest = idx == 0;
-                    let color = if item.schedule.is_heartbeat() {
-                        p.accent_bright
-                    } else {
-                        p.dot_success
-                    };
+                    let color = p.dot_success;
                     if is_soonest || selected || resp.hovered() {
                         ui.painter()
                             .circle_filled(center, 7.5, color.gamma_multiply(0.22));
@@ -1710,12 +1706,7 @@ fn paint_schedule_dial(
             if let Some(progress) = cycle_progress(schedule, now_secs)
                 && progress > 0.01
             {
-                let arc_color = if schedule.is_heartbeat() {
-                    p.accent_bright
-                } else {
-                    p.dot_success
-                };
-                paint_progress_arc(ui.painter(), center, radius, progress, arc_color);
+                paint_progress_arc(ui.painter(), center, radius, progress, p.dot_success);
             }
             paint_icon(ui, icon, center, 13.0, p.foreground);
         }

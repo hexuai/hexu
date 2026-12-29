@@ -1,9 +1,10 @@
-//! Reads what coding agents keep about their requests and edits. Nothing there is changed.
+//! Reads what coding agents keep about their requests and edits, and Paseo about what the user has
+//! sent them. Nothing there is changed.
 
 use crate::agent_data::Homes;
 use crate::protocol::line_diff::unified_diff_stats;
 use crate::scratch::own_use;
-use crate::statistics::{Amount, Context, Event, prices};
+use crate::statistics::{Amount, Context, Event, prices, prompts};
 use memchr::memmem::Finder;
 use memchr::{memchr_iter, memrchr};
 use rusqlite::{Connection, OpenFlags};
@@ -33,6 +34,8 @@ pub enum Format {
     OpenCode,
     Antigravity,
     Microagent,
+    /// What the user has sent to agents of any provider.
+    Paseo,
 }
 
 impl Format {
@@ -43,6 +46,7 @@ impl Format {
             Self::OpenCode => "opencode",
             Self::Antigravity => "antigravity",
             Self::Microagent => "microagent",
+            Self::Paseo => "paseo",
         }
     }
 }
@@ -60,7 +64,8 @@ pub struct Source {
 /// How far a source has been read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Mark {
-    /// Bytes of a file, or milliseconds since 1970 in a database that is read by time.
+    /// Bytes of a file, milliseconds since 1970 in a database that is read by time, or the last row
+    /// of the history of Paseo.
     pub offset: i64,
     pub size: u64,
     pub modified: i64,
@@ -126,7 +131,7 @@ impl Lister {
             return;
         }
         let (mut size, mut modified) = (meta.len(), time_of(&meta));
-        if matches!(format, Format::OpenCode | Format::Antigravity)
+        if matches!(format, Format::OpenCode | Format::Antigravity | Format::Paseo)
             && let Ok(log) = log_of(&path).metadata()
         {
             size += log.len();
@@ -143,7 +148,7 @@ fn log_of(path: &Path) -> PathBuf {
     log.into()
 }
 
-/// Everything in the folders of agents that can hold token counts.
+/// Everything in the folders of agents that can hold token counts, and the history of Paseo.
 pub fn sources(homes: &Homes) -> Vec<Source> {
     let mut lister = Lister { sources: Vec::new(), seen: HashSet::new() };
     let lines = |format| move |name: &str| name.ends_with(".jsonl").then_some(format);
@@ -169,6 +174,11 @@ pub fn sources(homes: &Homes) -> Vec<Source> {
                 lister.walk(&home.join("conversations"), 0, &format);
             }
             "microagent" => lister.walk(&home.join("sessions"), 2, &lines(Format::Microagent)),
+            "paseo" => {
+                if let Some(home) = lister.enter(home) {
+                    lister.add(Format::Paseo, home.join("paseo.db"));
+                }
+            }
             _ => {}
         }
     }
@@ -176,7 +186,7 @@ pub fn sources(homes: &Homes) -> Vec<Source> {
 }
 
 /// FNV-1a with a last mix. Ids are kept, so this must never change.
-fn hash(parts: &[&str]) -> i64 {
+pub fn hash(parts: &[&str]) -> i64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in parts.iter().flat_map(|part| part.bytes().chain([0xff])) {
         hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
@@ -214,7 +224,7 @@ impl Events {
             amount.input + amount.cache_read + amount.cache_write + amount.cache_write_hour;
         let size_class = if amount.requests > 0 { prices::size_class(prompt) } else { 0 };
         let context = Arc::clone(&self.context);
-        self.list.push(Event { id, at, size_class, context, amount });
+        self.list.push(Event { id, at, size_class, context, amount, prompt: None });
     }
 }
 
@@ -278,6 +288,18 @@ impl Read for Counted<'_> {
     }
 }
 
+/// How much of a source is read after `mark`, in bytes.
+pub fn left(source: &Source, mark: &Mark) -> u64 {
+    match source.format {
+        Format::Claude | Format::Codex | Format::Microagent => {
+            source.size.checked_sub(mark.offset.cast_unsigned()).unwrap_or(source.size)
+        }
+        // Its messages are a small part of it.
+        Format::Paseo => 0,
+        _ => source.size,
+    }
+}
+
 /// Reads what is new in a source since `mark`. `Ok(None)` means it was stopped.
 pub fn read(
     source: &Source,
@@ -299,6 +321,12 @@ pub fn read(
         Format::Antigravity => {
             let events = antigravity(&source.path, conversations).map_err(|error| fail(&error))?;
             shared.read.fetch_add(source.size, Ordering::Relaxed);
+            events
+        }
+        Format::Paseo => {
+            let read = prompts::read(&source.path, mark.offset, shared)?;
+            let Some((events, newest)) = read else { return Ok(None) };
+            next.offset = newest;
             events
         }
         Format::Claude | Format::Codex | Format::CodexArchive | Format::Microagent => {

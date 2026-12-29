@@ -14,6 +14,10 @@ pub const UI_FONT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=21.0;
 pub const CONTENT_FONT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=21.0;
 pub const CODE_FONT_RANGE: std::ops::RangeInclusive<f32> = 9.0..=22.0;
 
+/// The widest a message of the user gets, in percent of the conversation's width.
+pub const DEFAULT_USER_BUBBLE_PERCENT: u8 = 60;
+pub const USER_BUBBLE_RANGE: std::ops::RangeInclusive<u8> = 40..=100;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ContentWidthPreset {
@@ -38,19 +42,20 @@ impl ContentWidthPreset {
 
     pub const fn detail(self) -> &'static str {
         match self {
-            Self::Narrow => "680 px",
-            Self::Default => "820 px",
-            Self::Wide => "1200 px",
-            Self::Full => "100%",
+            Self::Narrow => "45% of the view",
+            Self::Default => "60% of the view",
+            Self::Wide => "80% of the view",
+            Self::Full => "100% of the view",
         }
     }
 
-    pub const fn max_width_px(self) -> Option<f32> {
+    /// The share of its view that a conversation takes.
+    pub const fn share(self) -> f32 {
         match self {
-            Self::Narrow => Some(680.0),
-            Self::Default => Some(820.0),
-            Self::Wide => Some(1200.0),
-            Self::Full => None,
+            Self::Narrow => 0.45,
+            Self::Default => 0.60,
+            Self::Wide => 0.80,
+            Self::Full => 1.0,
         }
     }
 }
@@ -744,6 +749,10 @@ fn default_code_font_size() -> f32 {
     DEFAULT_CODE_FONT_SIZE
 }
 
+fn default_user_bubble_percent() -> u8 {
+    DEFAULT_USER_BUBBLE_PERCENT
+}
+
 fn default_true() -> bool {
     true
 }
@@ -767,6 +776,8 @@ pub struct AppConfig {
     #[serde(default = "default_code_font_size")]
     pub code_font_size: f32,
     pub content_width: ContentWidthPreset,
+    #[serde(default = "default_user_bubble_percent")]
+    pub user_bubble_percent: u8,
     #[serde(default)]
     pub density: DensityPreset,
     #[serde(default = "default_true")]
@@ -876,6 +887,7 @@ impl Default for AppConfig {
             content_font_size: DEFAULT_CONTENT_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
             content_width: ContentWidthPreset::Default,
+            user_bubble_percent: DEFAULT_USER_BUBBLE_PERCENT,
             density: DensityPreset::Compact,
             nested_workspaces: true,
             sidebar_sort: SidebarSort::StatusPriority,
@@ -1046,6 +1058,9 @@ impl AppConfig {
         self.code_font_size = self
             .code_font_size
             .clamp(*CODE_FONT_RANGE.start(), *CODE_FONT_RANGE.end());
+        self.user_bubble_percent = self
+            .user_bubble_percent
+            .clamp(*USER_BUBBLE_RANGE.start(), *USER_BUBBLE_RANGE.end());
         self.better_paseo.details_zoom_percent =
             self.better_paseo.details_zoom_percent.clamp(60, 190);
         if self.daemon_url.trim().is_empty() {
@@ -1563,5 +1578,15 @@ mod tests {
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Provider);
         assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
         assert!(!config.hide_whitespace);
+        assert_eq!(config.user_bubble_percent, DEFAULT_USER_BUBBLE_PERCENT);
+    }
+
+    #[test]
+    fn the_width_of_user_messages_stays_in_range() {
+        for (stored, used) in [(0, 40), (75, 75), (255, 100)] {
+            let mut config = AppConfig { user_bubble_percent: stored, ..AppConfig::default() };
+            config.clamp();
+            assert_eq!(config.user_bubble_percent, used);
+        }
     }
 }

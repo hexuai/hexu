@@ -513,6 +513,40 @@ impl App {
         app
     }
 
+    /// The graph of `n` agents that have found their places, half of them written to by others.
+    fn with_graph(n: usize) -> Self {
+        use crate::agent_graph::{HistoryRead, Speaker, Talk};
+        let mut app = Self::with_workspaces(n);
+        for i in 0..n {
+            let at = 1_796_100_000 + i as i64 * 60;
+            let from = if i % 4 == 0 { Speaker::You } else { Speaker::Agent(format!("ag-{}", i / 3)) };
+            let talks = if i % 2 == 0 { vec![Talk { from, at, text: "Look into it".into() }] } else { Vec::new() };
+            let entries = 40 + (i * 7919 % 97) as u64 * (i * 31 % 89) as u64;
+            let read = HistoryRead { entries, talks, growth: vec![(at, entries)], ..Default::default() };
+            app.state().graph.learn(format!("ag-{i}"), Some(read));
+        }
+        app.state().open_view(ActiveView::AgentGraph);
+        // Another thread draws the textures. The time stands still until then, or the picture would
+        // depend on how long that takes.
+        let began = app.time;
+        while !app.state.graph.view.is_ready() {
+            app.time = began;
+            app.frame(Vec::new());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.time = began;
+        while app.state.graph.galaxy.is_settling() {
+            app.frame(Vec::new());
+        }
+        // The time line ends at the same time in every run.
+        app.state.graph.galaxy.measure_activity(1_796_200_000);
+        // The camera comes to rest and starts to turn around everything.
+        for _ in 0..300 {
+            app.frame(Vec::new());
+        }
+        app
+    }
+
     /// One agent with `rows` rows of history on screen.
     fn with_history(rows: usize) -> Self {
         let mut app = Self::with_workspaces(4);
@@ -855,6 +889,12 @@ pub fn run(only: &str) {
         }
     });
 
+    bench.sweep("frame.graph", "agents", &[10, 100, 300, 1_000], |_| 16, App::with_graph, |app, _| {
+        for _ in 0..16 {
+            app.frame(Vec::new());
+        }
+    });
+
     let palette = |n: usize| {
         let mut app = App::with_workspaces(n);
         app.state().explorer.files = (0..n).map(|i| file(&format!("src/part_{}/module_{i}.rs", i % 40))).collect();
@@ -1080,6 +1120,27 @@ pub fn digest() {
             }
         });
     }
+    // Turning, near and far, flat, with one agent lit and chosen, and in the past.
+    alone(|| {
+        let mut app = App::with_graph(120);
+        let click = |x: f32, y: f32| {
+            let button = |pressed| egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            [pointer(x, y), button(true), button(false)]
+        };
+        for (scene, first, frames) in [
+            ("graph.turn", vec![], 40),
+            ("graph.near", vec![pointer(760.0, 400.0), wheel(500.0)], 40),
+            ("graph.flat", vec![key(egui::Key::Num2)], 80),
+            ("graph.lit", vec![pointer(700.0, 330.0)], 40),
+            ("graph.chosen", click(760.0, 400.0).to_vec(), 60),
+            ("graph.past", vec![key(egui::Key::Num3), key(egui::Key::F), key(egui::Key::Space)], 160),
+        ] {
+            show(scene, &mut app, first);
+            for _ in 1..frames {
+                show(scene, &mut app, Vec::new());
+            }
+        }
+    });
 }
 
 const MIXED: &str = "# One\n\nWith `code` at a start, a [link](https://example.com/a) and *more*:\n\n1. first `x`\n2. second\n   - nested **b**\n\n> quoted text\n> goes on\n\n```ts\nconst a = 1; // one\n\nfunction f(b: Cart) {\n  return `t ${b}`;\n}\n```\n\n`inline` first, then a long line that has to wrap somewhere because it does not fit on one row of the page at all, `even with code at the wrap` in it.\n\n| k | v |\n|---|--:|\n| `a` | 1 |\n\n";

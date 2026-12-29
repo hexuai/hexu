@@ -3,8 +3,8 @@ use crate::alerts;
 use crate::config::{
     AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
-    DEFAULT_DAEMON_URL, DEFAULT_UI_FONT_SIZE, DensityPreset, SendBehavior,
-    SendShortcut, SidebarSort, SidebarTrailing, UI_FONT_RANGE, WorkspaceNames,
+    DEFAULT_DAEMON_URL, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, SendBehavior,
+    SendShortcut, SidebarSort, SidebarTrailing, UI_FONT_RANGE, USER_BUBBLE_RANGE, WorkspaceNames,
 };
 use crate::icons::Icon;
 use crate::plugin_aot::{AotPluginStatusView, AotPluginTheme};
@@ -708,7 +708,7 @@ fn show_typography_section(
     });
 
     section_gap(ui);
-    section_heading(ui, p, "Reading width", "How wide a conversation may grow.");
+    section_heading(ui, p, "Reading width", "How wide a conversation and your messages in it are.");
     card(ui, p, |ui| {
         setting_row(ui, p, "Conversation width", config.content_width.detail(), |ui| {
             let choices = ContentWidthPreset::ALL.map(|c| (c, c.label()));
@@ -717,6 +717,15 @@ fn show_typography_section(
                 changed = true;
             }
         });
+        row_rule(ui, p);
+        let mut percent = f32::from(config.user_bubble_percent);
+        let range = f32::from(*USER_BUBBLE_RANGE.start())..=f32::from(*USER_BUBBLE_RANGE.end());
+        let text = ("Your messages", "The widest they get, as a share of the conversation.");
+        let default = f32::from(DEFAULT_USER_BUBBLE_PERCENT);
+        if slider_row(ui, p, text, &mut percent, range, default, (5.0, "%")) {
+            config.user_bubble_percent = percent.round() as u8;
+            changed = true;
+        }
     });
     action.config_changed |= changed;
 }
@@ -730,14 +739,26 @@ fn font_size_row(
     range: RangeInclusive<f32>,
     default: f32,
 ) -> bool {
-    const STEP: f32 = 0.5;
+    slider_row(ui, p, (title, subtitle), value, range, default, (0.5, " px"))
+}
+
+/// A setting with a slider, buttons for one step and a reset.
+fn slider_row(
+    ui: &mut Ui,
+    p: &Palette,
+    (title, subtitle): (&str, &str),
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    default: f32,
+    (step, unit): (f32, &str),
+) -> bool {
     let before = *value;
     setting_row(ui, p, title, subtitle, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         // The row runs right to left. The reset slot stays reserved so the slider never shifts.
         let is_default = (*value - default).abs() < f32::EPSILON;
         ui.add_enabled_ui(!is_default, |ui| {
-            let tip = format!("Reset to {default} px");
+            let tip = format!("Reset to {default}{unit}");
             let reset = IconButton::new(Icon::RotateCcw, &tip).small();
             if reset.show(ui, p).clicked() {
                 *value = default;
@@ -748,13 +769,13 @@ fn font_size_row(
             .show(ui, p)
             .clicked()
         {
-            *value += STEP;
+            *value += step;
         }
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui_row(48.0), 24.0), Sense::hover());
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
-            format!("{} px", *value),
+            format!("{}{unit}", *value),
             ui_font(Weight::Medium, 12.0),
             p.foreground,
         );
@@ -763,10 +784,10 @@ fn font_size_row(
             .show(ui, p)
             .clicked()
         {
-            *value -= STEP;
+            *value -= step;
         }
         ui.add_space(8.0);
-        slider(ui, p, value, range.clone(), STEP, title);
+        slider(ui, p, value, range.clone(), step, title);
         *value = value.clamp(*range.start(), *range.end());
     });
     (*value - before).abs() > f32::EPSILON

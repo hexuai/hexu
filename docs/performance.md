@@ -19,6 +19,24 @@
 
 ---
 
+## Favorites in the statistics
+
+2026-12-29, Ryzen 9 9950X, shared host at load 44–92. The favorite prompt comes from Paseo's database,
+here 7.8 GB with 2.0 million timeline rows. About 14,000 of them are messages. The first count reads the
+messages of each agent through the index on scope and type. Later counts read new rows only.
+
+| First count, release builds, one run each | Time from opening the page | Prompts |
+| --- | ---: | ---: |
+| Scan of all rows, run second with the file partly cached | 27.4 s | 8,815 |
+| By index | 3.3 s | 8,814 |
+
+One message arrived between the runs. Both builds dropped about 90 messages with an id that another
+message had. Ids are now compared together with the time.
+
+A report over 97,630 rows of usage gives the same numbers as before, now with favorites. Its maps use the
+fast hasher of the app. Over four alternating runs, at a load above 100, instructions went from 9.36 to
+8.05 G and cycles from 9.07 to 9.33 G, so there is no gain in time to claim.
+
 ## Closing a browser tab
 
 2026-12-29, Ryzen 9 9950X, shared host at load 140–240. The browser engine handles one command at a
@@ -128,6 +146,53 @@ The times are not comparable because of the load. On an idle four-core VM the se
 Threads read the worktrees, the folders and the history. The worktrees are read only while the tab is in
 view. One listing took 69 ms for `/tmp` with 32,430 entries and 78 ms for `~/.cache` with 419. In a picture
 of kept panels and one painted anew, the tab was the same.
+
+## Agent graph drawing
+
+2026-12-29, Ryzen 9 9950X with other builds running (load 100 to 180). Both binaries are
+`bench-fast` builds of the same tree. The picture is unchanged: `--bench-digest` gives the same 1,345
+hashes, 420 of them of the graph (turning, near, flat, lit, chosen and past, with 120 agents).
+
+The real window, 2419×1623 on the GPU in headless KWin, 100 agents, both binaries at the same time.
+`idle` and `hover` are the parts of `TPUI_SCRIPT`, 6 s each. Milliseconds are p50 / p95 / p99, counts
+are p50 of the UI thread.
+
+| Run | Whole frame (ms) | Layout (ms) | Instructions (M) | Cycles (M) | Allocations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| before, idle 1 | 5.18 / 6.13 / 7.04 | 3.43 / 4.01 / 4.53 | 23.5 | 27.5 | 2,383 |
+| after, idle 1 | 3.83 / 4.91 / 5.32 | 2.13 / 2.67 / 2.97 | 12.3 | 20.9 | 926 |
+| before, hover 1 | 4.95 / 5.89 / 6.77 | 3.27 / 3.84 / 4.16 | 23.6 | 26.0 | 2,384 |
+| after, hover 1 | 3.69 / 4.58 / 5.54 | 1.99 / 2.50 / 3.03 | 12.2 | 20.0 | 915 |
+| before, idle 2 | 5.31 / 6.68 / 7.22 | 3.52 / 4.28 / 4.66 | 23.5 | 28.1 | 2,384 |
+| after, idle 2 | 3.95 / 5.16 / 5.81 | 2.14 / 2.79 / 3.16 | 12.2 | 21.5 | 915 |
+| before, hover 2 | 5.35 / 6.77 / 7.37 | 3.56 / 4.34 / 4.55 | 23.5 | 28.4 | 2,384 |
+| after, hover 2 | 4.00 / 5.48 / 6.08 | 2.18 / 2.93 / 3.21 | 12.2 | 21.8 | 916 |
+
+Layout and tessellation without a window (`--bench-scale frame.graph=N`), two alternating runs each:
+
+| Agents | Instructions (M) | Cycles (M) | Allocations | Allocated (MB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 21.1 → 10.5 | 16.1, 16.4 → 5.6, 6.9 | 2,060 → 371 | 9.1 → 6.3 |
+| 300 | 31.1 → 15.7 | 29.6, 32.0 → 15.9, 15.4 | 3,723 → 378 | 13.4 → 9.7 |
+| 1,000 | 63.4 → 30.9 | 82.7, 61.0 → 45.0, 41.6 | 7,218 → 429 | 30.7 → 18.1 |
+
+What changed:
+
+- The sines, cosines and focal length of the camera are computed once per frame, not for each point.
+- The 900 specks of dust, the circles and the points of a planet are tables. Only the spin, place and
+  light of a planet are computed in each frame. The rest is kept per body, with its size step, tilt,
+  surface and colour as the key.
+- The bars of the time line are tessellated again only when their place, the count of past ones, the
+  scale, the tessellation options or the activity change.
+- All lines share one list of points, and the mesh takes over the memory of the last one.
+
+The whole frame is still about four times the budget of 1 ms. The UI thread has 120,000 cache misses
+per frame. The triangles are written, copied by the tessellator and copied again for the GPU. Drawing
+planets, lights and lines as instances with an own shader would avoid most of that. GPU time was not
+measured.
+
+Tried and rejected: inlining the projection of a point, and writing a sprite at once without sine and
+cosine when it is not turned. Instructions rose by 2–4 %, cycles stayed within the noise.
 
 ## TPUI frame time (after `64fff24`)
 

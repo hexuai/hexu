@@ -338,7 +338,7 @@ fn uuid_in(text: &str) -> Option<&str> {
 
 /// The id of a session in the handle that Paseo keeps. Plugins wrap theirs in JSON, and some
 /// providers go by the path of the transcript.
-fn session_id(handle: &str) -> Option<String> {
+pub(crate) fn session_id(handle: &str) -> Option<String> {
     if let Some(json) = handle.strip_prefix("plugin:") {
         let handle: Value = serde_json::from_str(json).ok()?;
         let ids = ["sessionId", "conversationId", "threadId"];

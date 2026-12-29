@@ -1,8 +1,9 @@
 //! What coding agents have used on this computer: tokens, what those cost at list prices, and the
 //! lines that they have written. It is counted from their own transcripts, and kept when those are
-//! deleted.
+//! deleted. What the user has sent them is counted from the history of Paseo.
 
 pub mod prices;
+mod prompts;
 pub mod readers;
 pub mod report;
 mod store;
@@ -15,6 +16,7 @@ use crate::session::state_dir;
 use crate::state::{AppState, ConnectionState};
 use crossbeam_channel::{Receiver, TryRecvError};
 use prices::Prices;
+use prompts::Prompt;
 use readers::{Mark, Shared};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -102,7 +104,7 @@ pub struct Context {
     pub us_only: bool,
 }
 
-/// One request or one edit.
+/// One request, one edit or one prompt.
 #[derive(Clone, Debug)]
 pub struct Event {
     /// The same for copies of it.
@@ -112,6 +114,8 @@ pub struct Event {
     pub size_class: u8,
     pub context: Arc<Context>,
     pub amount: Amount,
+    /// What the user sent. The amount is empty then, and the model is not known.
+    pub prompt: Option<Prompt>,
 }
 
 /// What was used in [`SLOT_SECS`] in one context.
@@ -125,6 +129,24 @@ pub struct Row {
     pub amount: Amount,
 }
 
+/// How often the user has sent a prompt in [`SLOT_SECS`] in one context.
+#[derive(Clone, Copy, Debug)]
+pub struct Sent {
+    pub slot: i64,
+    /// A position in [`Data::contexts`].
+    pub context: u32,
+    /// A position in [`Prompts::texts`].
+    pub text: u32,
+    pub count: u64,
+}
+
+/// The prompts that the user has sent more than once. One that was sent once is no favorite.
+#[derive(Clone, Debug, Default)]
+pub struct Prompts {
+    pub texts: Vec<String>,
+    pub sent: Vec<Sent>,
+}
+
 /// Everything that is known.
 #[derive(Clone, Debug, Default)]
 pub struct Data {
@@ -133,6 +155,7 @@ pub struct Data {
     pub projects: Vec<String>,
     /// The oldest first.
     pub rows: Vec<Row>,
+    pub prompts: Prompts,
     /// The agent in Paseo that had a session, and its title.
     pub agents: HashMap<String, (String, String)>,
 }
@@ -140,7 +163,7 @@ pub struct Data {
 impl Data {
     /// Names that are new are kept in the store, for when Paseo or a folder is gone.
     fn load(store: &mut Store, known: &Known) -> rusqlite::Result<Self> {
-        let (contexts, rows) = store.load()?;
+        let (contexts, rows, prompts) = store.load()?;
         let Names { mut agents, projects: kept } = store.names()?;
         let mut new = Names::default();
         let mut folders: HashMap<&str, String> = HashMap::new();
@@ -165,7 +188,7 @@ impl Data {
         }
         store.keep_names(&new)?;
         agents.extend(new.agents);
-        Ok(Self { contexts, projects, rows, agents })
+        Ok(Self { contexts, projects, rows, prompts, agents })
     }
 }
 
@@ -423,22 +446,17 @@ fn run(
     }
     let mut sources = readers::sources(homes);
     let mark_of = |path: &Path| path.to_str().and_then(|path| marks.get(path));
-    sources.retain(|source| {
-        mark_of(&source.path)
-            .is_none_or(|mark| (mark.size, mark.modified) != (source.size, source.modified))
+    sources.retain(|source| match mark_of(&source.path) {
+        Some(mark) => (mark.size, mark.modified) != (source.size, source.modified),
+        // The first look at the history of Paseo reads all of it, so it waits for the page.
+        None => is_shown || source.format != readers::Format::Paseo,
     });
     if sources.is_empty() {
         return if marks.is_empty() { show(&mut store).map_err(fail) } else { Ok(()) };
     }
     sources.sort_by_key(|source| Reverse(source.modified));
     let none = Mark::default();
-    let left = |source: &readers::Source| match source.format {
-        readers::Format::Claude | readers::Format::Codex | readers::Format::Microagent => {
-            let offset = mark_of(&source.path).map_or(0, |mark| mark.offset.cast_unsigned());
-            source.size.checked_sub(offset).unwrap_or(source.size)
-        }
-        _ => source.size,
-    };
+    let left = |source| readers::left(source, mark_of(&source.path).unwrap_or(&none));
     shared.total.store(sources.iter().map(left).sum(), Ordering::Relaxed);
     let conversations = readers::conversations(homes);
     let (mut shown, mut result) = (Instant::now(), Ok(()));

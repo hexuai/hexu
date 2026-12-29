@@ -412,7 +412,7 @@ fn show_file(
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, agent.is_some(), format!("{}, {figure}", entry.shown))
     });
-    copy_path_menu(&resp, p, &entry.path);
+    copy_path_menu(&resp, p, &entry.on_disk());
     let action = agent.filter(|_| resp.clicked()).map(|id| Action::OpenAgent(id.clone()));
     if resp.hovered() {
         lines_tooltip(resp, p, &describe_entry(files, entry, state.frame_now_secs));

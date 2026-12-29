@@ -5,6 +5,7 @@ use crate::agent_graph::{Vec3, chance};
 use egui::epaint::Vertex;
 use egui::{Color32, ColorImage, Mesh, Pos2, TextureId, Vec2};
 use std::f32::consts::{PI, TAU};
+use std::sync::{Arc, LazyLock};
 
 const WIDTH: usize = 1024;
 const HEIGHT: usize = 768;
@@ -235,11 +236,20 @@ fn lit(x: f32, y: f32) -> f32 {
 /// Collects everything that uses the texture, in the order it is drawn.
 pub struct Canvas {
     pub mesh: Mesh,
+    line: Vec<(Pos2, f32, Color32)>,
 }
 
 impl Canvas {
     pub fn new(texture: TextureId) -> Self {
-        Self { mesh: Mesh::with_texture(texture) }
+        Self::over(texture, Arc::default())
+    }
+
+    /// Takes over the memory of `last`, unless that picture is still in use.
+    pub fn over(texture: TextureId, last: Arc<Mesh>) -> Self {
+        let mut mesh = Arc::try_unwrap(last).unwrap_or_default();
+        mesh.clear();
+        mesh.texture_id = texture;
+        Self { mesh, line: Vec::new() }
     }
 
     pub fn sprite(&mut self, cell: Cell, at: Pos2, half: Vec2, turn: f32, color: Color32) {
@@ -261,62 +271,141 @@ impl Canvas {
         self.sprite(GLOW, at, Vec2::splat(radius), 0.0, color);
     }
 
-    /// A line of light through `points`, each with its width and colour.
-    pub fn beam(&mut self, points: &[(Pos2, f32, Color32)]) {
-        for (i, &(at, width, color)) in points.iter().enumerate() {
-            let (before, after) = (points[i.saturating_sub(1)].0, points[(i + 1).min(points.len() - 1)].0);
-            // The texture is dark at its edges, so the quad is wider than the line.
-            let side = (after - before).normalized().rot90() * width * 1.4;
-            let first = self.mesh.vertices.len() as u32;
-            for (out, v) in [(side, 0.0), (-side, 1.0)] {
-                self.mesh.vertices.push(Vertex { pos: at + out, uv: BEAM.uv(0.5, v), color });
-            }
-            if i > 0 {
-                self.mesh.add_triangle(first - 2, first - 1, first);
-                self.mesh.add_triangle(first - 1, first, first + 1);
-            }
-        }
+    /// Like [`Self::beam`], for points that are not in a list.
+    pub fn line(&mut self, points: impl Iterator<Item = (Pos2, f32, Color32)>) {
+        let mut line = std::mem::take(&mut self.line);
+        line.clear();
+        line.extend(points);
+        self.beam(&line);
+        self.line = line;
     }
 
-    /// A turning ball. `heat` makes it shine by itself.
-    pub fn planet(&mut self, at: Pos2, radius: f32, look: &Planet) {
-        let sectors: u32 = if radius > 70.0 { 56 } else if radius > 28.0 { 36 } else { 22 };
-        const RINGS: [f32; 7] = [0.0, 0.3, 0.55, 0.75, 0.89, 0.97, 1.0];
-        let (left, top) = surface_origin(look.surface);
+    /// A line of light through `points`, each with its width and colour.
+    pub fn beam(&mut self, points: &[(Pos2, f32, Color32)]) {
         let first = self.mesh.vertices.len() as u32;
-        let (tilt_sin, tilt_cos) = look.tilt.sin_cos();
-        for ring in 0..=RINGS.len() {
+        let last = points.len().saturating_sub(1);
+        let ends = [BEAM.uv(0.5, 0.0), BEAM.uv(0.5, 1.0)];
+        self.mesh.vertices.extend(points.iter().enumerate().flat_map(|(i, &(at, width, color))| {
+            let way = points[(i + 1).min(last)].0 - points[i.saturating_sub(1)].0;
+            let far = length(way);
+            let way = if far > 0.0 { way / far } else { way };
+            // The texture is dark at its edges, so the quad is wider than the line.
+            let side = way.rot90() * width * 1.4;
+            [Vertex { pos: at + side, uv: ends[0], color }, Vertex { pos: at - side, uv: ends[1], color }]
+        }));
+        self.mesh.indices.extend((1..points.len() as u32).flat_map(|i| {
+            let at = first + i * 2;
+            [at - 2, at - 1, at, at - 1, at, at + 1]
+        }));
+    }
+
+    /// A turning ball. `heat` makes it shine by itself. `wrap` keeps what only its spin moves.
+    pub fn planet(&mut self, at: Pos2, radius: f32, look: &Planet, wrap: &mut Wrap) {
+        let face = &FACES[if radius > 70.0 { 2 } else if radius > 28.0 { 1 } else { 0 }];
+        wrap.fit(face, look);
+        let left = surface_origin(look.surface).0 as f32;
+        let spin = look.spin.rem_euclid(1.0);
+        let first = self.mesh.vertices.len() as u32;
+        let rings = face.points.chunks_exact(face.sectors).zip(wrap.points.chunks_exact(face.sectors));
+        for (ring, (points, wrapped)) in rings.enumerate() {
             // One more ring outside, clear, makes the edge soft.
+            let is_edge = ring == RINGS.len();
+            let reach = if is_edge { radius + 1.0 } else { radius * RINGS[ring] };
+            self.mesh.vertices.extend(points.iter().zip(wrapped).map(|(point, &(across, v, day))| {
+                let color = if is_edge {
+                    Color32::TRANSPARENT
+                } else if look.heat == 0.0 {
+                    day.gamma_multiply(look.presence)
+                } else {
+                    // White in the middle, its own colour towards the edge.
+                    let own = look.color.lerp_to_gamma(Color32::WHITE, point.white);
+                    day.lerp_to_gamma(own, look.heat).gamma_multiply(look.presence)
+                };
+                let uv = Pos2::new((left + (across + spin) * TURN as f32) / WIDTH as f32, v);
+                Vertex { pos: at + point.way * reach, uv, color }
+            }));
+        }
+        self.mesh.indices.extend(face.triangles.iter().map(|corner| first + corner));
+    }
+}
+
+/// The same as `Vec2::length`, without a call into the C library.
+pub fn length(way: Vec2) -> f32 {
+    let (x, y) = (f64::from(way.x), f64::from(way.y));
+    (x * x + y * y).sqrt() as f32
+}
+
+/// How far from the middle of a planet its points lie.
+const RINGS: [f32; 7] = [0.0, 0.3, 0.55, 0.75, 0.89, 0.97, 1.0];
+
+/// The points of a planet for its size on the screen.
+static FACES: LazyLock<[Face; 3]> = LazyLock::new(|| [22, 36, 56].map(Face::new));
+
+struct Face {
+    sectors: usize,
+    /// Ring by ring, those of the soft edge last.
+    points: Vec<Point>,
+    triangles: Vec<u32>,
+}
+
+struct Point {
+    /// From the middle, with length 1.
+    way: Vec2,
+    /// Towards the viewer.
+    normal: [f32; 3],
+    lit: f32,
+    /// How white it is when it shines.
+    white: f32,
+}
+
+impl Face {
+    fn new(sectors: usize) -> Self {
+        let points = (0..=RINGS.len()).flat_map(|ring| {
             let out = RINGS[ring.min(RINGS.len() - 1)];
-            let reach = if ring == RINGS.len() { radius + 1.0 } else { radius * out };
-            for sector in 0..sectors {
+            (0..sectors).map(move |sector| {
                 let (y, x) = (TAU * sector as f32 / sectors as f32).sin_cos();
                 let (nx, ny) = (x * out, y * out);
                 let nz = (1.0 - out * out).max(0.0).sqrt();
-                let (tx, ty) = (nx * tilt_cos + ny * tilt_sin, ny * tilt_cos - nx * tilt_sin);
-                let across = 0.25 + tx.atan2(nz) / TAU + look.spin.rem_euclid(1.0);
-                let down = 0.5 + ty.clamp(-1.0, 1.0).asin() / PI;
-                let uv = Pos2::new(
-                    (left as f32 + across * TURN as f32) / WIDTH as f32,
-                    (top as f32 + 1.0 + down * (SURFACE_HEIGHT as f32 - 2.0)) / HEIGHT as f32,
-                );
-                let day = dim(look.color, lit(nx, ny));
-                // White in the middle, its own colour towards the edge.
-                let own = look.color.lerp_to_gamma(Color32::WHITE, 0.12 + 0.6 * nz.powi(2));
-                let mut color = day.lerp_to_gamma(own, look.heat);
-                color = color.gamma_multiply(look.presence);
-                if ring == RINGS.len() {
-                    color = Color32::TRANSPARENT;
-                }
-                self.mesh.vertices.push(Vertex { pos: at + Vec2::new(x, y) * reach, uv, color });
-                if ring > 0 {
-                    let below = first + (ring as u32 - 1) * sectors;
-                    let (a, b) = (below + sector, below + (sector + 1) % sectors);
-                    self.mesh.add_triangle(a, b, a + sectors);
-                    self.mesh.add_triangle(b, a + sectors, b + sectors);
-                }
-            }
+                Point { way: Vec2::new(x, y), normal: [nx, ny, nz], lit: lit(nx, ny), white: 0.12 + 0.6 * nz.powi(2) }
+            })
+        });
+        let triangles = (0..RINGS.len()).flat_map(|ring| {
+            (0..sectors).flat_map(move |sector| {
+                let below = ring * sectors;
+                let (a, b) = (below + sector, below + (sector + 1) % sectors);
+                [a, b, a + sectors, b, a + sectors, b + sectors].map(|corner| corner as u32)
+            })
+        });
+        Self { sectors, points: points.collect(), triangles: triangles.collect() }
+    }
+}
+
+/// How the surface lies on a planet that does not spin, kept from frame to frame.
+#[derive(Default)]
+pub struct Wrap {
+    /// Points per ring, lean, surface and colour that `points` are for.
+    of: Option<(usize, u32, usize, Color32)>,
+    /// Turns around the axis, the height in the texture and the colour by day.
+    points: Vec<(f32, f32, Color32)>,
+}
+
+impl Wrap {
+    fn fit(&mut self, face: &Face, look: &Planet) {
+        let of = Some((face.sectors, look.tilt.to_bits(), look.surface, look.color));
+        if self.of == of {
+            return;
         }
+        self.of = of;
+        let top = surface_origin(look.surface).1 as f32;
+        let (tilt_sin, tilt_cos) = look.tilt.sin_cos();
+        self.points.clear();
+        self.points.extend(face.points.iter().map(|point| {
+            let [nx, ny, nz] = point.normal;
+            let (tx, ty) = (nx * tilt_cos + ny * tilt_sin, ny * tilt_cos - nx * tilt_sin);
+            let down = 0.5 + ty.clamp(-1.0, 1.0).asin() / PI;
+            let v = (top + 1.0 + down * (SURFACE_HEIGHT as f32 - 2.0)) / HEIGHT as f32;
+            (0.25 + tx.atan2(nz) / TAU, v, dim(look.color, point.lit))
+        }));
     }
 }
 
@@ -367,13 +456,87 @@ mod tests {
             for spin in [0.0, 0.4, 0.999, 7.3, -0.2] {
                 let mut canvas = Canvas::new(TextureId::default());
                 let look = Planet { surface, color: Color32::RED, spin, tilt: 0.4, heat: 0.0, presence: 1.0 };
-                canvas.planet(Pos2::ZERO, 80.0, &look);
+                canvas.planet(Pos2::ZERO, 80.0, &look, &mut Wrap::default());
                 for vertex in &canvas.mesh.vertices {
                     let (px, py) = (vertex.uv.x * WIDTH as f32, vertex.uv.y * HEIGHT as f32);
                     assert!((x as f32..=(x + 2 * TURN) as f32).contains(&px), "{surface} {spin} {px}");
                     assert!((y as f32..=(y + SURFACE_HEIGHT) as f32).contains(&py), "{surface} {spin} {py}");
                 }
                 assert!(canvas.mesh.is_valid());
+            }
+        }
+    }
+
+    #[test]
+    fn lengths_are_those_of_the_library() {
+        for i in 0..20_000_u32 {
+            let way = Vec2::new((chance(i * 2) - 0.5) * 900.0, (chance(i * 2 + 1) - 0.5) * 0.7);
+            assert_eq!(length(way), way.length(), "{way:?}");
+        }
+        assert_eq!(length(Vec2::ZERO), 0.0);
+    }
+
+    /// The points of a planet, each worked out on its own.
+    fn planet_anew(at: Pos2, radius: f32, look: &Planet) -> Mesh {
+        let sectors: u32 = if radius > 70.0 { 56 } else if radius > 28.0 { 36 } else { 22 };
+        let (left, top) = surface_origin(look.surface);
+        let (tilt_sin, tilt_cos) = look.tilt.sin_cos();
+        let mut mesh = Mesh::default();
+        for ring in 0..=RINGS.len() {
+            let out = RINGS[ring.min(RINGS.len() - 1)];
+            let reach = if ring == RINGS.len() { radius + 1.0 } else { radius * out };
+            for sector in 0..sectors {
+                let (y, x) = (TAU * sector as f32 / sectors as f32).sin_cos();
+                let (nx, ny) = (x * out, y * out);
+                let nz = (1.0 - out * out).max(0.0).sqrt();
+                let (tx, ty) = (nx * tilt_cos + ny * tilt_sin, ny * tilt_cos - nx * tilt_sin);
+                let across = 0.25 + tx.atan2(nz) / TAU + look.spin.rem_euclid(1.0);
+                let down = 0.5 + ty.clamp(-1.0, 1.0).asin() / PI;
+                let uv = Pos2::new(
+                    (left as f32 + across * TURN as f32) / WIDTH as f32,
+                    (top as f32 + 1.0 + down * (SURFACE_HEIGHT as f32 - 2.0)) / HEIGHT as f32,
+                );
+                let own = look.color.lerp_to_gamma(Color32::WHITE, 0.12 + 0.6 * nz.powi(2));
+                let color = dim(look.color, lit(nx, ny)).lerp_to_gamma(own, look.heat).gamma_multiply(look.presence);
+                let color = if ring == RINGS.len() { Color32::TRANSPARENT } else { color };
+                mesh.vertices.push(Vertex { pos: at + Vec2::new(x, y) * reach, uv, color });
+                if ring > 0 {
+                    let below = (ring as u32 - 1) * sectors;
+                    let (a, b) = (below + sector, below + (sector + 1) % sectors);
+                    mesh.add_triangle(a, b, a + sectors);
+                    mesh.add_triangle(b, a + sectors, b + sectors);
+                }
+            }
+        }
+        mesh
+    }
+
+    #[test]
+    fn a_kept_planet_is_the_same_as_a_new_one() {
+        let first = (12.0, Planet { surface: 1, color: Color32::from_rgb(90, 160, 220), spin: 0.3, tilt: 0.2, heat: 0.0, presence: 0.8 });
+        // Each differs from the one before in one thing.
+        let changes: [fn(&mut (f32, Planet)); 9] = [
+            |_| {},
+            |(_, look)| look.spin = 41.7,
+            |(_, look)| look.presence = 0.35,
+            |(_, look)| look.heat = 0.6,
+            |(_, look)| look.surface = 3,
+            |(_, look)| look.color = Color32::from_rgb(230, 120, 40),
+            |(_, look)| look.tilt = -0.43,
+            |(radius, _)| *radius = 40.0,
+            |(radius, _)| *radius = 90.0,
+        ];
+        let (mut now, mut wrap) = (first, Wrap::default());
+        for (i, change) in changes.iter().enumerate() {
+            change(&mut now);
+            let mut canvas = Canvas::new(TextureId::default());
+            let kept = wrap.points.as_ptr();
+            canvas.planet(Pos2::new(310.0, 205.5), now.0, &now.1, &mut wrap);
+            let anew = planet_anew(Pos2::new(310.0, 205.5), now.0, &now.1);
+            assert_eq!(canvas.mesh.vertices, anew.vertices, "change {i}");
+            assert_eq!(canvas.mesh.indices, anew.indices, "change {i}");
+            if (1..4).contains(&i) {
+                assert_eq!(wrap.points.as_ptr(), kept, "change {i} needs no new surface");
             }
         }
     }

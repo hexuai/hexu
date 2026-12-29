@@ -394,13 +394,18 @@ fn spinner_arc(ctx: &egui::Context, radius: f32, color: Color32, anim_time: f64)
         if let Some((_, arc)) = arcs.iter().find(|(of, _)| *of == look) {
             return arc.clone();
         }
-        let mut arc = egui::Mesh::default();
-        let options = ctx.tessellation_options(|options| *options);
-        egui::epaint::Tessellator::new(scale, options, [1, 1], Vec::new())
-            .tessellate_shape(spinner_line(radius, color, anim_time), &mut arc);
+        let arc = tessellated(ctx, spinner_line(radius, color, anim_time));
         arcs.push((look, arc.clone()));
         arc
     })
+}
+
+/// The triangles of a shape without text and circles.
+pub fn tessellated(ctx: &egui::Context, shape: egui::Shape) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let options = ctx.tessellation_options(|options| *options);
+    egui::epaint::Tessellator::new(ctx.pixels_per_point(), options, [1, 1], Vec::new()).tessellate_shape(shape, &mut mesh);
+    mesh
 }
 
 fn spinner_line(radius: f32, color: Color32, anim_time: f64) -> egui::Shape {

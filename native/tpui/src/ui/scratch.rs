@@ -1,4 +1,4 @@
-//! The tab of the process list with what workspaces left in `/tmp`, `~/.cache` and `.scratch` folders.
+//! The tab of the process list with what workspaces left in shared and scratch folders.
 
 use crate::flow;
 use crate::clipboard::write_clipboard_text;
@@ -236,7 +236,7 @@ pub fn show_scratch(
     }
     if page.rows.is_empty() {
         let (title, detail) = if filter.trim().is_empty() {
-            ("No scratch files", "What agents leave in /tmp, ~/.cache and .scratch folders shows up here.")
+            ("No scratch files", "What agents leave in /tmp, /var/tmp, ~/.cache and scratch folders shows up here.")
         } else {
             ("No matching files", "Try a file, a workspace or a command.")
         };
@@ -451,7 +451,7 @@ fn show_entry(
         let center = Pos2::new(rect.right() - ACTION_W * 0.5, cy);
         let copy = copy_icon(ui, id, "Copy path").small();
         if copy.show_at(ui, p, center, id.with("copy")).clicked() {
-            write_clipboard_text(ui.ctx(), &entry.path);
+            write_clipboard_text(ui.ctx(), &entry.on_disk());
             mark_copied(ui, id);
         }
     }

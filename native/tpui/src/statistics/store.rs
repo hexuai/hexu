@@ -1,7 +1,7 @@
 //! Keeps the counts in a database of its own, because agents delete their old transcripts.
 
 use crate::statistics::readers::Mark;
-use crate::statistics::{Amount, Context, Event, Row, SLOT_SECS};
+use crate::statistics::{Amount, Context, Event, Prompts, Row, SLOT_SECS, Sent};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 use std::path::Path;
@@ -42,6 +42,16 @@ const NAMES: &str = "
     CREATE TABLE IF NOT EXISTS projects (
         folder TEXT PRIMARY KEY, project TEXT NOT NULL
     ) WITHOUT ROWID;
+";
+
+/// What the user has sent, by a hash of it. The text is kept from the second time on: one that was
+/// sent once is never shown. An older version of this app has no use for these either.
+const PROMPTS: &str = "
+    CREATE TABLE IF NOT EXISTS prompts (
+        prompt INTEGER NOT NULL, slot INTEGER NOT NULL, context INTEGER NOT NULL,
+        count INTEGER NOT NULL, PRIMARY KEY (prompt, slot, context)
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS prompt_texts (prompt INTEGER PRIMARY KEY, text TEXT NOT NULL);
 ";
 
 #[derive(Debug, Default)]
@@ -87,6 +97,7 @@ impl Store {
             begun.pragma_update(None, "user_version", LAYOUT)?;
         }
         begun.execute_batch(NAMES)?;
+        begun.execute_batch(PROMPTS)?;
         begun.commit()?;
         Ok(Some(Self { db, contexts: HashMap::new() }))
     }
@@ -127,6 +138,11 @@ impl Store {
         let mut sums: HashMap<(i64, i64, u8), Amount> = HashMap::new();
         {
             let mut see = begun.prepare_cached("INSERT OR IGNORE INTO seen (id) VALUES (?1)")?;
+            let mut sent_before = begun.prepare_cached("SELECT 1 FROM prompts WHERE prompt = ?1")?;
+            let mut send = begun.prepare_cached(
+                "INSERT INTO prompts VALUES (?1, ?2, ?3, 1) ON CONFLICT DO UPDATE SET count = count + 1",
+            )?;
+            let mut keep_text = begun.prepare_cached("INSERT OR IGNORE INTO prompt_texts VALUES (?1, ?2)")?;
             for event in events {
                 if see.execute([event.id])? == 0 {
                     continue;
@@ -141,6 +157,13 @@ impl Store {
                     }
                 };
                 let slot = event.at.div_euclid(SLOT_SECS);
+                if let Some(prompt) = &event.prompt {
+                    if sent_before.exists([prompt.key])? {
+                        keep_text.execute(params![prompt.key, prompt.text])?;
+                    }
+                    send.execute([prompt.key, slot, context])?;
+                    continue;
+                }
                 *sums.entry((slot, context, event.size_class)).or_default() += event.amount;
             }
             let mut count = begun.prepare_cached(
@@ -221,8 +244,9 @@ impl Store {
         begun.commit()
     }
 
-    /// Every sum, the oldest first, with the contexts that they refer to by position.
-    pub fn load(&self) -> rusqlite::Result<(Vec<Context>, Vec<Row>)> {
+    /// Every sum, the oldest first, and the prompts, with the contexts that both refer to by
+    /// position.
+    pub fn load(&self) -> rusqlite::Result<(Vec<Context>, Vec<Row>, Prompts)> {
         let mut query = self.db.prepare(
             "SELECT id, provider, vendor, model, effort, session, subagent, folder, fast, us_only
              FROM contexts",
@@ -270,7 +294,27 @@ impl Store {
                 },
             });
         }
-        Ok((contexts, sums))
+        let mut query = self.db.prepare(
+            "SELECT prompt, text, slot, context, count FROM prompts JOIN prompt_texts USING (prompt)
+             ORDER BY prompt",
+        )?;
+        let mut rows = query.query([])?;
+        let (mut prompts, mut last) = (Prompts::default(), None);
+        while let Some(row) = rows.next()? {
+            let Some(context) = positions.get(&row.get::<_, i64>(3)?) else { continue };
+            let prompt: i64 = row.get(0)?;
+            if last != Some(prompt) {
+                prompts.texts.push(row.get(1)?);
+                last = Some(prompt);
+            }
+            prompts.sent.push(Sent {
+                slot: row.get(2)?,
+                context: *context,
+                text: prompts.texts.len() as u32 - 1,
+                count: row.get::<_, i64>(4)?.max(0).cast_unsigned(),
+            });
+        }
+        Ok((contexts, sums, prompts))
     }
 }
 
