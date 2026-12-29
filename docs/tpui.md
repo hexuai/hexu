@@ -275,6 +275,12 @@ clean up. The menu beside **Refresh** limits the CPU of the daemon and its agent
 started over an hour ago and still runs on this computer, without their MCP servers. Click a
 subagent or an agent to open its chat.
 
+The page also lists agents and workspaces without activity for seven days, and projects without
+workspaces. Archive or remove them one at a time or all at once. Pinned, open and busy ones are left
+out. A worktree with uncommitted changes or commits that are not on its base branch is listed
+separately with the reason and cannot be archived there. After the subagents of an idle agent
+ended, that agent reloads. If ending them fails, they stay in the list with the error.
+
 ## Statistics
 
 **Statistics** counts the tokens that Claude Code, Codex, OpenCode, Antigravity and microagent
@@ -314,13 +320,32 @@ remove local models.
 ## Plugins and YOLO mode
 
 Open **YOLO mode** in the sidebar to control built-in auto-approval. Its switch in
-**Settings → Plugins** removes the built-in UI. To use the UI of an installed `paseo-yolo`, open its
+**Settings → Plugins** removes the built-in UI. When you turn it on, choose 15 minutes, 30 minutes,
+1 hour, or **Until turned off**; the page shows the time left, with **Add 15 min** and **Keep on**.
+Requests that arrive after the time is up wait for you. `/yolo` asks to turn it on, `/yolo off` turns
+it off, and `/yolo log` opens the page. If an installed `paseo-yolo` is on in the daemon, the page
+says so and can turn it off. To use the UI of an installed `paseo-yolo`, open its
 row there, choose **Plugin UI**, select **Turn on** to run compiled plugins, and compile the plugin
 if prompted.
 
 Open **Settings → Plugins → Browse** to search the connected daemon’s registry by name, author,
 or category. Select **Install**, review the source, then choose **Trust and install**. Plugins run
 with the daemon’s permissions.
+
+**Aliases** needs the `paseo-alias` plugin. Its page lists your slash commands, with a search from
+six on. An alias is in the list once the plugin stored it. If saving fails, or the aliases changed
+in another app meanwhile, your text stays in the form with the reason. In a chat,
+`/alias add <name> <text>`, `/alias remove <name>` and `/alias list` do the same.
+
+With `paseo-daybreak`, the New workspace page has the **Daybreak** switch for Codex, also when the
+plugin is set to **Plugin UI**. Other message box items of compiled plugins are only in chats.
+`nested-workspaces` changes only the web page of Paseo, so with either UI this app nests the projects
+in its own sidebar.
+
+**Subscriptions** shows the accounts of `paseo-subscriptions` with their limits. **Add account** signs
+in to Claude, Codex, Grok Build, Antigravity or Muse Code. The menu of an account signs in again,
+renames or removes it, or uses a banked reset after asking. API keys, Azure, Bedrock and Vertex
+accounts, proxies, shared session folders and the order of accounts are only on the plugin's own page.
 
 **Settings → Plugins** lists the plugins of the daemon, failed ones first with their error. The
 drawing beside each plugin shows which parts of the window it adds to. Click a row to list them,

@@ -48,8 +48,8 @@ pub enum Ask {
     /// Archives a workspace. The warnings of the daemon stop it unless it is forced.
     ArchiveWorkspace { workspace_id: String, force: bool },
     UndoArchive { workspace_id: String },
-    /// Takes a project off the list and archives its workspaces, whatever that stops or deletes.
-    RemoveProject { project_id: String },
+    /// Takes a project off the list and archives its workspaces. Lost work stops it unless it is forced.
+    RemoveProject { project_id: String, force: bool },
     /// The shells and watches an agent left running.
     BackgroundWork { agent_id: String },
     StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },
@@ -131,10 +131,10 @@ impl Ask {
                 "type": "workspace.archive.undo.request",
                 "workspaceId": workspace_id,
             }),
-            Self::RemoveProject { project_id } => json!({
+            Self::RemoveProject { project_id, force } => json!({
                 "type": "project.remove.request",
                 "projectId": project_id,
-                "force": true,
+                "force": force.then_some(true),
             }),
             Self::BackgroundWork { agent_id } => json!({
                 "type": "agent.background_work.list.request",
@@ -266,6 +266,9 @@ mod tests {
         let archive = |force| sent(&Ask::ArchiveWorkspace { workspace_id: "w".into(), force });
         assert_eq!(archive(true)["force"], true);
         assert_eq!(archive(false).get("force"), None);
+        let remove = |force| sent(&Ask::RemoveProject { project_id: "p".into(), force });
+        assert_eq!(remove(true)["force"], true);
+        assert_eq!(remove(false).get("force"), None);
     }
 
     #[test]

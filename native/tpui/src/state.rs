@@ -19,7 +19,7 @@ use crate::markdown::{CachedMarkdown, first_text};
 use crate::plugin_facts;
 use crate::plugins::{
     AliasesState, CleanupState, PluginCatalogEntry, PluginListItem, PluginLogEntry, ScanAgent,
-    StuckAgent, SubscriptionsStateView, expand_draft_alias,
+    AliasChange, AliasCommand, StuckAgent, SubscriptionsStateView, expand_draft_alias,
 };
 use crate::processes::{Owner, ProcessMonitor};
 use crate::protocol::{
@@ -2094,6 +2094,8 @@ pub struct NewWorkspaceDraft {
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
     pub subscription_account_id: Option<String>,
+    /// The Daybreak switch of a Codex draft, once it was used.
+    pub daybreak: Option<bool>,
     pub prompt: String,
     #[serde(skip)]
     pub branches: DaemonSearch<BranchItem>,
@@ -2850,6 +2852,8 @@ pub struct AppState {
     pub subscriptions: SubscriptionsStateView,
     pub subscriptions_refreshing: bool,
     pub subscriptions_revision: u64,
+    pub account_dialog: Option<crate::accounts::AccountDialog>,
+    pub account_changes: crate::accounts::AccountChanges,
     pub aliases: AliasesState,
     pub cleanup: CleanupState,
     cleanup_initial_scanned: bool,
@@ -2906,8 +2910,12 @@ pub struct AppState {
     open_first_later: bool,
     /// Automatically approves agent approval requests while active.
     pub yolo_mode: bool,
+    /// When YOLO mode turns itself off, in Unix seconds. Without it, it stays on.
+    pub yolo_until: Option<i64>,
     /// Shows the warning dialog before turning YOLO mode on.
     pub yolo_confirm_open: bool,
+    /// What the `paseo-yolo` plugin approves by itself on this daemon, once it answered.
+    pub yolo_plugin: Option<YoloPlugin>,
     /// An answer from the keyboard, until the card of the request takes it.
     pub approval_key: Option<ApprovalKey>,
     /// Whether a text field had the focus in the last frame.
@@ -2939,6 +2947,15 @@ pub struct AppState {
     pub browser: BrowserUiState,
     /// Last workspace id pushed to the WebSocket client for browser automation fallback.
     last_reported_browser_workspace: Option<String>,
+}
+
+/// What `paseo-yolo` answers about itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct YoloPlugin {
+    pub enabled: bool,
+    /// In Unix milliseconds.
+    pub expires_at: Option<i64>,
 }
 
 /// Record of a permission request automatically approved by YOLO mode.
@@ -3151,6 +3168,8 @@ impl AppState {
             subscriptions: SubscriptionsStateView::default(),
             subscriptions_refreshing: false,
             subscriptions_revision: 0,
+            account_dialog: None,
+            account_changes: Default::default(),
             aliases: AliasesState::default(),
             cleanup: CleanupState::default(),
             cleanup_initial_scanned: false,
@@ -3190,7 +3209,9 @@ impl AppState {
             on_agents: OnAgents::OpenFirst,
             open_first_later: false,
             yolo_mode: false,
+            yolo_until: None,
             yolo_confirm_open: false,
+            yolo_plugin: None,
             approval_key: None,
             was_editing: false,
             yolo_approved: HashSet::new(),
@@ -3404,6 +3425,16 @@ impl AppState {
         let command = from_command.then(|| std::mem::take(&mut self.composer_text));
         self.ask(Ask::Daybreak { agent_id: agent_id.to_owned(), value, command });
         self.show_toast(if value { "Turning Daybreak on" } else { "Turning Daybreak off" });
+    }
+
+    /// Whether the New workspace page has the Daybreak switch. It is there with the interface of
+    /// the plugin too, as compiled items of a message box know only the agent on screen.
+    pub fn offers_daybreak_for_draft(&self) -> bool {
+        let draft = &self.new_workspace;
+        if draft.provider != "codex" || !self.has_plugin("paseo-daybreak") {
+            return false;
+        }
+        self.use_builtin_daybreak() || self.lists_compiled("paseo-daybreak")
     }
 
     pub fn use_builtin_nested_workspaces(&self) -> bool {
@@ -4248,15 +4279,54 @@ impl AppState {
         }
     }
 
-    pub fn save_aliases_to_daemon(&self) {
+    /// Asks the plugin to store `change`. The list and the typed text stay until it did.
+    pub fn save_alias(&mut self, change: crate::plugins::AliasChange) {
+        if self.aliases.saving.is_some() {
+            return;
+        }
+        let is_connected = matches!(self.connection, ConnectionState::Connected(_));
+        if !is_connected || self.aliases.revision.is_empty() {
+            let reason = if is_connected { "the aliases are not loaded yet" } else { "the daemon is not connected" };
+            self.aliases.error = Some(format!("Not saved: {reason}."));
+            return;
+        }
+        let mut aliases = self.aliases.aliases.clone();
+        match &change.text {
+            Some(text) => _ = aliases.insert(change.name.clone(), text.clone()),
+            None => _ = aliases.remove(&change.name),
+        }
+        self.aliases.error = None;
+        self.aliases.saving = Some(change);
         self.send_cmd(UiCommand::PluginRpc {
             plugin_id: "paseo-alias".into(),
             method: "settings.aliases.write".into(),
-            input: json!({
-                "revision": self.aliases.revision,
-                "values": { "aliases": self.aliases.aliases }
-            }),
+            input: json!({ "revision": self.aliases.revision, "values": { "aliases": aliases } }),
         });
+    }
+
+    pub fn read_aliases(&mut self) {
+        self.aliases.load_error = None;
+        self.send_cmd(UiCommand::PluginRpc {
+            plugin_id: "paseo-alias".into(),
+            method: "settings.aliases.read".into(),
+            input: json!({}),
+        });
+    }
+
+    fn alias_not_saved(&mut self, reason: &str) {
+        if let Some(change) = self.aliases.saving.take() {
+            let verb = if change.text.is_some() { "saved" } else { "removed" };
+            let error = format!("/{} was not {verb}: {reason}", change.name);
+            if let Some(command) = self.aliases.unsent.take()
+                && self.composer_text.is_empty()
+            {
+                self.composer_text = command;
+            }
+            if self.active_view != ActiveView::Aliases {
+                self.show_toast(error.clone());
+            }
+            self.aliases.error = Some(error);
+        }
     }
 
     pub fn trigger_cleanup_scan(&mut self) {
@@ -4275,7 +4345,86 @@ impl AppState {
             });
         }
 
+        self.cleanup.last_message = None;
+        self.cleanup.error = None;
+        self.cleanup.missing_paths.clear();
+        let stale = self.find_stale();
+        let folders = stale.workspaces.iter().chain(&stale.kept).chain(&stale.projects).map(|item| item.folder.clone());
+        let folders: std::collections::BTreeSet<String> = folders.filter(|folder| !folder.is_empty()).collect();
+        if !folders.is_empty() {
+            self.send_cmd(UiCommand::PluginRpc {
+                plugin_id: "paseo-cleanup".into(),
+                method: "cleanup.missing_paths".into(),
+                input: json!({ "paths": folders }),
+            });
+        }
         self.trigger_claude_cleanup_scan();
+    }
+
+    /// The call by which the answer to a reload for the Cleanup page is known.
+    const CLEANUP_RELOAD: u64 = u64::MAX;
+
+    pub fn find_stale(&self) -> crate::stale::Stale {
+        let mut in_use: HashSet<&str> = self.pinned_ids.iter().map(String::as_str).collect();
+        in_use.extend(self.selected_agent_id.as_deref());
+        in_use.extend(self.selected_workspace_id.as_deref());
+        let opened = |id: &'_ String| self.visits.last(id);
+        crate::stale::find(&crate::stale::Facts {
+            agents: self.agents.values().map(|entry| &entry.snapshot).collect(),
+            workspaces: self.workspaces.values().collect(),
+            empty_projects: self.empty_projects.iter().collect(),
+            in_use,
+            opened: self.workspaces.keys().filter_map(|id| Some((id.as_str(), opened(id)?))).collect(),
+            missing: &self.cleanup.missing_paths,
+            now: self.frame_now_secs,
+        })
+    }
+
+    /// Archives agents that are still stale. A list can be older than what its agents do now.
+    pub fn archive_stale_agents(&mut self, ids: &[String]) {
+        let stale = self.find_stale().agents;
+        let targets = stale.into_iter().filter(|item| ids.contains(&item.id));
+        let targets: Vec<_> = targets.map(|item| ArchiveTarget::Agent(item.id)).collect();
+        if targets.is_empty() {
+            self.show_toast("Not archived: something happened there in the meantime");
+            return;
+        }
+        self.request_archives(targets, "agent");
+    }
+
+    /// Archives workspaces that are still stale. The daemon refuses one that would lose work.
+    pub fn archive_stale_workspaces(&mut self, ids: &[String]) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.show_toast("Not archived: the daemon is not connected");
+            return;
+        }
+        let stale = self.find_stale().workspaces;
+        for item in stale.into_iter().filter(|item| ids.contains(&item.id)) {
+            self.archive_workspace(item.id, false);
+        }
+    }
+
+    /// Removes projects that are still without workspaces. This app does not list background
+    /// workspaces, so the daemon has to refuse a removal that would lose their work.
+    pub fn remove_stale_projects(&mut self, ids: &[String]) {
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.show_toast("Not removed: the daemon is not connected");
+            return;
+        }
+        for item in self.find_stale().projects.into_iter().filter(|item| ids.contains(&item.id)) {
+            self.ask(Ask::RemoveProject { project_id: item.id, force: false });
+        }
+    }
+
+    /// Puts back the subagents that `stuck.purge` did not end.
+    fn restore_purged(&mut self, reason: &str) {
+        if let Some(agent) = self.cleanup.purging.take() {
+            self.cleanup.last_message = None;
+            self.cleanup.error = Some(format!("Could not end the subagents: {reason}"));
+            if !self.cleanup.stuck_agents.iter().any(|listed| listed.agent_id == agent.agent_id) {
+                self.cleanup.stuck_agents.push(agent);
+            }
+        }
     }
 
     fn trigger_claude_cleanup_scan(&mut self) {
@@ -4605,6 +4754,7 @@ impl AppState {
                 serde_json::json!({}),
             ),
             ActiveView::Cleanup => return self.trigger_cleanup_scan(),
+            ActiveView::Yolo => return self.ask_yolo_plugin("yolo.status"),
             _ => return,
         };
         self.send_cmd(UiCommand::PluginRpc {
@@ -5156,6 +5306,7 @@ impl AppState {
         };
         had_local = true;
         let _ = had_local;
+        self.expire_yolo_mode(jiff::Timestamp::now().as_second());
         let budget_start = Instant::now();
         let (mut agents_dirty, mut workspaces_dirty, mut listed, mut warm) =
             (false, false, false, false);
@@ -5332,6 +5483,7 @@ impl AppState {
                     self.bug_reports.disconnected();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.sortie_running = None;
+                    self.alias_not_saved("the connection dropped. Check the list once it is back.");
                     self.terminal_dock.observing = None;
                     self.terminal_dock.ready = false;
                     self.terminal_tabs.creating = false;
@@ -5341,6 +5493,7 @@ impl AppState {
                     self.cleanup.provider_failed += self.cleanup.provider_pending.len();
                     self.cleanup.provider_pending.clear();
                     self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
+                    self.restore_purged("the connection dropped. Rescan to see whether they ended.");
                     self.remote_resources.in_flight = false;
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
@@ -5356,6 +5509,7 @@ impl AppState {
                         self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
                         self.show_toast("The connection dropped before usage finished refreshing");
                     }
+                    self.accounts_disconnected();
                     if self.add_project.busy.take().is_some() {
                         let error = "The connection dropped before the daemon answered";
                         self.add_project.error = Some(error.to_owned());
@@ -5374,6 +5528,11 @@ impl AppState {
                 } => {
                     if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
+                    } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
+                        if let Err(reason) = output {
+                            self.cleanup.error =
+                                Some(format!("The subagents ended, but their agent did not reload: {reason}"));
+                        }
                     } else if self.aot_calls.remove(&call).is_some() {
                         if let Ok(output) = &output {
                             self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
@@ -6572,9 +6731,37 @@ impl AppState {
                         {
                             self.show_toast(format!("Could not load accounts: {reason}"));
                         }
-                    } else if method == "settings.aliases.read" && self.active_view != ActiveView::Aliases {
+                    } else if method == "stuck.purge" {
+                        self.restore_purged(&reason);
+                    } else if method == "stuck.list" {
+                        self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
+                        if self.active_view == ActiveView::Cleanup {
+                            self.show_toast(format!("Could not scan the transcripts: {reason}"));
+                        } else {
+                            log::warn!("could not scan for stuck subagents: {reason}");
+                        }
+                    } else if method == "cleanup.missing_paths" {
+                        // Older plugins lack it. The lists only leave out that a folder is missing.
+                        log::info!("could not look for missing folders: {reason}");
+                    } else if method == "settings.aliases.write" {
+                        if self.aliases.saving.is_some() {
+                            self.alias_not_saved(&reason);
+                        } else {
+                            self.show_toast(reason);
+                        }
+                    } else if method == "yolo.status" {
+                        log::warn!("could not ask paseo-yolo for its state: {reason}");
+                    } else if method == "yolo.disable" {
+                        self.show_toast(format!("The paseo-yolo plugin is still on: {reason}"));
+                    } else if plugin_id == crate::accounts::PLUGIN && method != "subscriptions.agents.account" {
+                        self.account_answered(&method, Err(&reason));
+                    } else if method == "settings.aliases.read" {
                         // Every connection asks for them, also where the plugin is not installed.
                         log::info!("could not read the aliases: {reason}");
+                        if self.active_view == ActiveView::Aliases {
+                            self.show_toast(format!("Could not load the aliases: {reason}"));
+                        }
+                        self.aliases.load_error = Some(reason);
                     } else {
                         self.show_toast(reason);
                     }
@@ -6584,11 +6771,7 @@ impl AppState {
                     settings_id,
                 } => {
                     if plugin_id == "paseo-alias" && settings_id == "aliases" {
-                        self.send_cmd(UiCommand::PluginRpc {
-                            plugin_id: "paseo-alias".into(),
-                            method: "settings.aliases.read".into(),
-                            input: json!({}),
-                        });
+                        self.read_aliases();
                     }
                 }
                 DaemonEvent::PluginNotification(notification) => self.plugin_notification(notification),
@@ -6943,6 +7126,7 @@ impl AppState {
             ("paseo-subscriptions", "subscriptions.state") => {
                 if let Ok(view) = serde_json::from_value::<SubscriptionsStateView>(output) {
                     self.subscriptions = view;
+                    self.accounts_read();
                     self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
                 }
                 if refresh_usage && std::mem::take(&mut self.subscriptions_refreshing) {
@@ -6951,6 +7135,7 @@ impl AppState {
                 }
             }
             ("paseo-subscriptions", _) => {
+                self.account_answered(method, Ok(&output));
                 // After any mutation RPC, refresh subscriptions state so UI stays exact.
                 self.send_cmd(UiCommand::PluginRpc {
                     plugin_id: "paseo-subscriptions".into(),
@@ -6959,6 +7144,35 @@ impl AppState {
                 });
             }
             ("paseo-alias", "settings.aliases.read") | ("paseo-alias", "settings.aliases.write") => {
+                let is_write = method == "settings.aliases.write";
+                let status = output.get("status").and_then(serde_json::Value::as_str).unwrap_or_default();
+                let reason = output.get("error").and_then(serde_json::Value::as_str).unwrap_or("the plugin gave no reason");
+                match (is_write, status) {
+                    (true, "conflict") => {
+                        self.alias_not_saved("the aliases changed in the meantime. Check the list and try again.");
+                        self.read_aliases();
+                        return;
+                    }
+                    (true, "invalid") => return self.alias_not_saved(reason),
+                    (true, _) => {
+                        if let (Some(_), Some(change)) = (self.aliases.unsent.take(), &self.aliases.saving) {
+                            let done = if change.text.is_some() { "Saved" } else { "Removed" };
+                            self.show_toast(format!("{done} /{}", change.name));
+                        }
+                        if let Some(AliasChange { name, text: Some(text) }) = self.aliases.saving.take()
+                            && name == self.aliases.new_name.trim().trim_start_matches('/')
+                            && text == self.aliases.new_expansion.trim()
+                        {
+                            self.aliases.new_name.clear();
+                            self.aliases.new_expansion.clear();
+                        }
+                    }
+                    (false, "invalid") => {
+                        self.aliases.load_error = Some(reason.to_owned());
+                        return;
+                    }
+                    (false, _) => self.aliases.load_error = None,
+                }
                 if let Some(rev) = output.get("revision").and_then(|v| v.as_str()) {
                     self.aliases.revision = rev.to_owned();
                 }
@@ -6992,10 +7206,42 @@ impl AppState {
                     .get("purged")
                     .and_then(|v| v.as_array())
                     .map_or(0, Vec::len);
-                self.cleanup.last_message = Some(match count {
-                    1 => "Ended 1 subagent.".to_owned(),
-                    count => format!("Ended {count} subagents."),
-                });
+                let purged = self.cleanup.purging.take();
+                self.cleanup.error = None;
+                self.cleanup.last_message = None;
+                if count == 0 {
+                    self.cleanup.error = Some("No subagent was ended. It may have finished by itself. Rescan to check.".to_owned());
+                    return;
+                }
+                let ended = format!("Ended {}.", plural(count, "subagent"));
+                // A reload would interrupt a turn that runs.
+                let agent = purged.filter(|agent| self.agents.contains_key(&agent.agent_id));
+                let runs = |agent: &StuckAgent| {
+                    agent.running || self.agents.get(&agent.agent_id).is_some_and(|entry| entry.snapshot.is_running())
+                };
+                match agent {
+                    Some(agent) if !runs(&agent) => {
+                        self.send_cmd(UiCommand::PluginReloadAgent {
+                            plugin_id: "paseo-cleanup".into(),
+                            agent_id: agent.agent_id,
+                            call: Self::CLEANUP_RELOAD,
+                        });
+                        self.cleanup.last_message = Some(ended);
+                    }
+                    Some(_) => {
+                        self.cleanup.last_message =
+                            Some(format!("{ended} The agent is running, so its list changes at its next reload."));
+                    }
+                    None => self.cleanup.last_message = Some(ended),
+                }
+            }
+            ("paseo-cleanup", "cleanup.missing_paths") => {
+                let missing = output.get("missing").cloned().unwrap_or_default();
+                self.cleanup.missing_paths = serde_json::from_value(missing).unwrap_or_default();
+                self.cleanup.stale.0 = Default::default();
+            }
+            ("paseo-yolo", "yolo.status" | "yolo.disable") => {
+                self.yolo_plugin = serde_json::from_value(output).ok();
             }
             ("paseo-daybreak", "daybreak.toggle") => {
                 self.show_toast("Daybreak updated");
@@ -8665,7 +8911,9 @@ impl AppState {
         self.voice_drafts = Default::default();
         self.staged_switches.clear();
         self.yolo_mode = false;
+        self.yolo_until = None;
         self.yolo_confirm_open = false;
+        self.yolo_plugin = None;
         self.yolo_approved.clear();
         self.yolo_audit_log.clear();
         self.yolo_total_approved = 0;
@@ -10568,6 +10816,22 @@ impl AppState {
             return;
         }
 
+        // Handle `/yolo [off|log]`
+        if self.config.builtin_plugin_uis.use_yolo() && (text == "/yolo" || text.starts_with("/yolo ")) {
+            match text["/yolo".len()..].trim() {
+                "" if self.yolo_mode => self.show_toast("YOLO mode is on already. Use /yolo off to turn it off."),
+                "" => self.yolo_confirm_open = true,
+                "off" => self.disable_yolo_mode(),
+                "log" => self.open_view(ActiveView::Yolo),
+                _ => {
+                    self.show_toast("Use /yolo, /yolo off or /yolo log");
+                    return;
+                }
+            }
+            self.composer_text.clear();
+            return;
+        }
+
         if self.use_builtin_daybreak()
             && let Some(args) = text.strip_prefix("/daybreak")
             && (args.is_empty() || args.starts_with(char::is_whitespace))
@@ -10581,6 +10845,32 @@ impl AppState {
                 _ => return self.show_toast("Use /daybreak on or /daybreak off"),
             };
             return self.set_daybreak(&agent_id, value, true);
+        }
+
+        if self.use_builtin_aliases()
+            && self.has_plugin("paseo-alias")
+            && let Some(command) = crate::plugins::parse_alias_command(&text)
+        {
+            let change = match command {
+                Err(error) => return self.show_toast(error),
+                Ok(AliasCommand::List) => {
+                    self.composer_text.clear();
+                    return self.open_view(ActiveView::Aliases);
+                }
+                Ok(AliasCommand::Change(change)) => change,
+            };
+            if change.text.is_none() && !self.aliases.aliases.contains_key(&change.name) {
+                return self.show_toast(format!("There is no alias /{}", change.name));
+            }
+            if self.aliases.saving.is_some() {
+                return self.show_toast("Another alias is being saved. Try again in a moment.");
+            }
+            self.save_alias(change);
+            if let Some(error) = self.aliases.error.clone() {
+                return self.show_toast(error);
+            }
+            self.aliases.unsent = Some(std::mem::take(&mut self.composer_text));
+            return;
         }
 
         if self.use_builtin_aliases()
@@ -10928,6 +11218,7 @@ impl AppState {
                             .any(|a| a.id == *id && a.family == *family && !a.disabled)
                     })
         });
+        let daybreak = self.new_workspace.daybreak.filter(|_| self.offers_daybreak_for_draft());
         let initial_prompt = Some(prompt.clone()).filter(|prompt| !prompt.is_empty());
         let client_message_id = self.new_message_id();
         self.new_workspace_sent_prompt = Some((prompt, client_message_id.clone()));
@@ -10939,6 +11230,7 @@ impl AppState {
             mode_id: self.new_workspace.mode_id.clone(),
             thinking_option_id: self.new_workspace.thinking_option_id.clone(),
             subscription_account_id,
+            daybreak,
             initial_prompt,
             client_message_id: Some(client_message_id),
             images: self.new_workspace_images.iter()
@@ -11018,6 +11310,56 @@ impl AppState {
         }
     }
 
+    /// Enables YOLO mode for `minutes`, or until it is turned off.
+    pub fn enable_yolo_mode_for(&mut self, minutes: Option<u32>) {
+        self.enable_yolo_mode();
+        if self.yolo_mode {
+            self.yolo_until = minutes.map(|minutes| jiff::Timestamp::now().as_second() + i64::from(minutes) * 60);
+        }
+    }
+
+    /// Moves the end of YOLO mode `minutes` further away, at most to a day from now.
+    pub fn extend_yolo_mode(&mut self, minutes: u32) {
+        let now = jiff::Timestamp::now().as_second();
+        if let Some(until) = &mut self.yolo_until {
+            *until = (*until + i64::from(minutes) * 60).min(now + 86_400);
+        }
+    }
+
+    /// Turns YOLO mode off once its time is over. Runs before any request is approved.
+    pub fn expire_yolo_mode(&mut self, now: i64) {
+        if self.yolo_mode && self.yolo_until.is_some_and(|until| now >= until) {
+            self.disable_yolo_mode();
+            self.show_toast("YOLO mode is off: its time is over");
+        }
+    }
+
+    /// Asks the `paseo-yolo` plugin whether it approves requests on the daemon.
+    pub fn ask_yolo_plugin(&self, method: &str) {
+        if self.has_plugin("paseo-yolo") {
+            self.send_cmd(UiCommand::PluginRpc { plugin_id: "paseo-yolo".into(), method: method.into(), input: json!({}) });
+        }
+    }
+
+    /// The commands that built-in plugin interfaces add to the message box of an agent.
+    pub fn builtin_slash_commands(&self, provider: Option<&str>) -> Vec<crate::answers::SlashCommand> {
+        let ui = &self.config.builtin_plugin_uis;
+        let daybreak = provider == Some("codex") && self.use_builtin_daybreak() && self.has_plugin("paseo-daybreak");
+        let all = [
+            (ui.use_yolo(), "yolo", "[off|log]", "Approve requests of agents without asking"),
+            (daybreak, "daybreak", "[on|off]", "Turn Daybreak on or off for this chat"),
+            (self.use_builtin_better_paseo(), "bp-timeline", "[1|2|3]", "Choose how much detail agent steps show"),
+        ];
+        let shown = all.into_iter().filter(|(is_on, ..)| *is_on);
+        shown
+            .map(|(_, name, hint, description)| crate::answers::SlashCommand {
+                name: name.into(),
+                description: description.into(),
+                argument_hint: hint.into(),
+            })
+            .collect()
+    }
+
     /// Enables YOLO mode and approves pending permission requests.
     pub fn enable_yolo_mode(&mut self) {
         self.yolo_confirm_open = false;
@@ -11025,6 +11367,7 @@ impl AppState {
             return;
         }
         self.yolo_mode = true;
+        self.yolo_until = None;
         let approved = self.auto_approve_all_pending_permissions();
         match approved {
             0 => self.show_toast("YOLO mode on"),
@@ -11037,6 +11380,7 @@ impl AppState {
         self.yolo_confirm_open = false;
         if self.yolo_mode {
             self.yolo_mode = false;
+            self.yolo_until = None;
             self.yolo_approved.clear();
             self.show_toast("YOLO mode off");
         }
@@ -15094,6 +15438,42 @@ mod tests {
         };
         assert_eq!(second.subscription_account_id, None);
         assert_eq!(second.workspace_id.as_deref(), Some("wks_existing"));
+    }
+
+    #[test]
+    fn a_codex_draft_sends_the_daybreak_switch_only_after_it_was_used() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://elsewhere.invalid/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        // Another computer, so its login files are not looked at.
+        let info = ServerInfo { hostname: "elsewhere.invalid".into(), ..Default::default() };
+        state.connection = ConnectionState::Connected(info);
+        let plugin = json!({ "id": "paseo-daybreak", "name": "Daybreak", "path": "/p", "enabled": true, "status": "running" });
+        state.plugins = vec![serde_json::from_value(plugin).unwrap()];
+        let mut created = |state: &mut AppState, provider: &str, daybreak| {
+            state.creating = false;
+            state.new_workspace =
+                NewWorkspaceDraft { provider: provider.into(), cwd: "/repo".into(), daybreak, prompt: "hi".into(), ..Default::default() };
+            state.create_new_agent(&ctx);
+            loop {
+                if let UiCommand::CreateWorkspace(made) = sent.try_recv().expect("a workspace") {
+                    return made.agent.expect("an agent").daybreak;
+                }
+            }
+        };
+        assert_eq!(created(&mut state, "codex", None), None);
+        assert_eq!(created(&mut state, "codex", Some(false)), Some(false));
+        assert_eq!(created(&mut state, "claude", Some(false)), None);
+        state.plugins.clear();
+        assert_eq!(created(&mut state, "codex", Some(false)), None);
     }
 
     #[test]

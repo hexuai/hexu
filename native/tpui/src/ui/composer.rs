@@ -2070,7 +2070,7 @@ fn daybreak_status(daybreak: Option<DaybreakState<'_>>) -> &'static str {
     }
 }
 
-fn daybreak_pill(
+pub(super) fn daybreak_pill(
     ui: &mut Ui,
     p: &Palette,
     pill: &Pill<'_>,
