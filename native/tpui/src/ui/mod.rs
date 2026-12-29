@@ -12,6 +12,7 @@ pub mod completions;
 pub mod daemon_settings;
 pub mod composer;
 pub mod composer_light;
+pub mod cua;
 pub mod curtain;
 pub mod disk;
 pub mod explorer;
@@ -647,6 +648,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         explorer::show_right_explorer(ui, state);
     } else {
         state.sync_board(false);
+        state.sync_cua(false);
     }
     let explorer_to = motion::mark(ui);
 

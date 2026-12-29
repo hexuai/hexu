@@ -1,0 +1,6 @@
+{
+  "id": "cua-driver",
+  "name": "CUA Driver",
+  "description": "Configure computer-use targets (this computer or private desktop) via @trycua/cua-driver.",
+  "requirements": { "paseo": ">=0.23.0" }
+}

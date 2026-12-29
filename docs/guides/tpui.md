@@ -123,6 +123,22 @@ workspace.
 
 ![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](../images/screenshots/tpui-board.png)
 
+### Computer use (CUA)
+
+Install the [CUA driver plugin](../../plugins/cua-driver/README.md) on the daemon host to show the
+**CUA** tab in the right pane, the **CUA** pill above the composer, and the **Explorer: CUA computer use**
+palette command.
+
+- Choose **Off**, **Let it choose**, **This computer**, or **Its own desktop** for the current agent
+  or as a workspace default.
+- **This computer** uses the host `cua-driver` binary and starts with **Enable local control** off.
+  Use **Take control** to pause agent input immediately and **Hand back** to resume.
+- **Its own desktop** runs an isolated Linux desktop container on Podman or Docker with **Shared**
+  or **Per-agent** isolation, optional read-only or read-write workspace mounts, and confirmed
+  **Reset desktop** cleanup.
+- Use **Screen preview** to capture an on-demand screenshot and **Diagnostics** to inspect
+  `cua-driver` health, permissions, or a custom socket override.
+
 ### Finding a workspace
 
 - A project with one workspace takes one row. Similarly named workspaces, such as
