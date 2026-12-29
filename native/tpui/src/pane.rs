@@ -27,14 +27,14 @@ use crate::ui::widgets;
 use crate::{flow, motion};
 use eframe::egui_wgpu;
 use egui::emath::TSTransform;
-use egui::epaint::{ClippedShape, Primitive, RectShape};
+use egui::epaint::{ClippedShape, Primitive, RectShape, TextShape};
 use egui::layers::{PaintList, ShapeIdx};
 use egui::output::IMEOutput;
 use egui::{
     Color32, CornerRadius, CursorIcon, Event, Id, IdMap, LayerId, Painter, Pos2, Rect, Sense, Shape, TextureHandle,
     TextureId, Ui, UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
 };
-pub use gpu::{render_state, use_gpu};
+pub use gpu::{render_state, texture_binding, use_gpu};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -103,9 +103,6 @@ impl Changes {
     }
 }
 
-/// Paints what moves on top of a kept part, as it is at a time.
-type Moving = Rc<dyn Fn(&Painter, f64)>;
-
 /// Something in a part that is not a plain shape.
 struct Mark {
     /// The shapes that stand for it in the paint list.
@@ -125,14 +122,24 @@ struct MovingPart {
     clip: Rect,
     /// It stays in here.
     area: Rect,
+    by: Vec2,
+    /// All pictures with it share this, so that one that is taken over goes on with the newest.
+    how: Rc<RefCell<How>>,
+}
+
+/// Paints what moves as it is at a time.
+type PaintAt = dyn Fn(&Painter, f64);
+
+/// How a [`MovingPart`] looks in each frame.
+#[derive(Clone)]
+struct How {
+    paint: Rc<PaintAt>,
     /// How far its clock is ahead of the frame.
     ahead: f64,
-    by: Vec2,
-    paint: Moving,
     moves: Moves,
 }
 
-/// What a [`MovingPart`] paints, as far as the GPU can do it without `paint`.
+/// What a [`MovingPart`] paints, as far as the GPU can do it without [`How::paint`].
 #[derive(Clone)]
 enum Moves {
     Anyhow,
@@ -141,7 +148,7 @@ enum Moves {
 }
 
 /// The fill of something that the pointer left.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Glow {
     since: f64,
     color: Color32,
@@ -177,6 +184,8 @@ struct Frame {
     all: bool,
     /// The panes that daemon events changed.
     stale: u8,
+    /// The panes that asked for this pass. What a row measured may give it another height now.
+    repeats: u8,
     /// Nothing is kept, because a click or key may start what moves whole parts.
     plain: bool,
     /// What is painted is not stored.
@@ -202,15 +211,19 @@ impl Frame {
 
 thread_local! {
     static FRAME: Cell<Frame> = const { Cell::new(Frame {
-        pass: 0, now: 0.0, scale: 1.0, all: true, stale: 0, plain: true, passing: false, typed: false,
+        pass: 0, now: 0.0, scale: 1.0, all: true, stale: 0, repeats: 0, plain: true, passing: false, typed: false,
         pointer: None, moved: false, scrolls: Vec2b::FALSE, hits_changed: false,
     }) };
     static KEPT: RefCell<IdMap<Rc<Kept>>> = RefCell::default();
+    /// Stays when a frame drops the kept parts.
+    static MADE: RefCell<IdMap<Made>> = RefCell::default();
     static NOTES: RefCell<Option<Notes>> = const { RefCell::new(None) };
     /// The part that is painted now.
     static OWNER: Cell<Option<Id>> = const { Cell::new(None) };
     /// Shortest repaint delay the part requested.
     static ASKED: Cell<Option<Duration>> = const { Cell::new(None) };
+    /// How often parts asked for another pass of this frame, and their panes.
+    static DISCARDS: Cell<(usize, u8)> = const { Cell::new((0, 0)) };
     /// The widgets that the pointer is over, those it was over in the last frame, and textures that
     /// were replaced.
     static HITS: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
@@ -403,10 +416,8 @@ fn add_moving(
     let part = || MovingPart {
         clip: painter.clip_rect(),
         area,
-        ahead: time - FRAME.get().now,
         by: Vec2::ZERO,
-        paint: Rc::new(paint),
-        moves,
+        how: Rc::new(RefCell::new(How { paint: Rc::new(paint), ahead: time - FRAME.get().now, moves })),
     };
     note(|n| n.marks.push(Mark { shapes, what: What::Moving(part()) }));
 }
@@ -442,6 +453,9 @@ pub struct Panes {
     look: Option<Look>,
     /// Last frame had an event earlier parts may not reflect yet.
     settles: bool,
+    /// The next pass of this frame can keep what this one stored, since only panes asked for it. Those
+    /// are painted again.
+    goes_on: bool,
     /// Consecutive full-repaint frame count.
     whole: u32,
     pointer: Option<Pos2>,
@@ -466,6 +480,7 @@ impl Panes {
         }
         if WINDOW.replace(self.window) != self.window {
             KEPT.take();
+            MADE.take();
             self.settles = true;
         }
         UI_THREAD.set(true);
@@ -539,20 +554,29 @@ impl Panes {
             ctx.interaction_snapshot(|s| s.hovered.iter().chain(&s.contains_pointer).copied().collect());
         // The order in a set says nothing.
         hits.sort_unstable_by_key(|id| id.value());
-        REPLACED.set(gpu::replaced_textures());
+        let replaced = gpu::replaced_textures();
+        if !replaced.is_empty() {
+            MADE.with_borrow_mut(|made| made.retain(|_, made| !made.picture.uses(&replaced)));
+        }
+        REPLACED.set(replaced);
+        let is_first = ctx.current_pass_index() == 0;
         let all = plain
             || had_events
             || work_done
             || changed
             || std::mem::replace(&mut self.settles, plain || changed)
-            || ctx.current_pass_index() > 0;
-        self.whole = if all && !plain { self.whole + 1 } else { 0 };
+            || !is_first && !self.goes_on;
+        if is_first || all {
+            self.whole = if all && !plain { self.whole + 1 } else { 0 };
+        }
+        let (_, repeats) = DISCARDS.take();
         let frame = Frame {
             pass: flow::pass().0,
             now,
             scale: ctx.pixels_per_point(),
             all,
             stale,
+            repeats: if is_first { 0 } else { repeats },
             plain,
             passing: self.whole > WHOLE,
             typed,
@@ -596,8 +620,10 @@ impl Panes {
         }
     }
 
-    /// Ends a frame. The glyph atlas may have been replaced after a part was kept with the old one.
-    pub fn end(&self, ctx: &egui::Context) {
+    /// Ends a pass, after everything that may ask for another. The glyph atlas may have been replaced
+    /// after a part was kept with the old one.
+    pub fn end(&mut self, ctx: &egui::Context) {
+        self.goes_on = !paints_whole() && discards(ctx) == DISCARDS.get().0;
         if !paints_whole() && self.look.is_some_and(|look| look.atlas.1 != ctx.fonts(|f| f.font_image_resolution())) {
             ctx.request_discard("the glyph atlas grew");
         }
@@ -606,6 +632,11 @@ impl Panes {
             count(|| format!("discarded by {cause}"));
         }
     }
+}
+
+/// How often this pass was asked to be done again.
+fn discards(ctx: &egui::Context) -> usize {
+    ctx.output(|o| o.request_discard_reasons.len())
 }
 
 /// Whether `key` does nothing but change text while a text field has the focus.
@@ -633,6 +664,7 @@ fn sweep(pass: u64) {
         for id in gone {
             kept.remove(&id);
         }
+        MADE.with_borrow_mut(|made| made.retain(|id, made| kept.contains_key(id) || made.pass + SWEEP > pass));
     });
 }
 
@@ -695,10 +727,88 @@ struct Kept {
     ime: Option<IMEOutput>,
     /// When the part has to be painted again.
     due: Option<f64>,
-    picture: Vec<Piece>,
-    /// How many frames showed it, and the picture with fewer draws that the later ones use.
+    picture: Rc<Picture>,
+    /// How many frames showed it.
     shows: Cell<u32>,
+}
+
+/// What a part looks like.
+struct Picture {
+    /// In the order of painting.
+    pieces: Vec<Piece>,
+    /// The same with fewer draws, for a panel that stays as it is.
     folded: OnceCell<Vec<Piece>>,
+}
+
+/// All that a picture was made from. A part that comes out the same takes the picture over.
+struct Made {
+    pass: u64,
+    shapes: Vec<ClippedShape>,
+    parts: Vec<Inner>,
+    around: Surroundings,
+    picture: Rc<Picture>,
+}
+
+/// A [`Mark`], as [`bake`] uses it.
+struct Inner {
+    shapes: Range<usize>,
+    what: InnerWhat,
+    area: Rect,
+    by: Vec2,
+}
+
+enum InnerWhat {
+    Part(Rc<Picture>),
+    Moving(Rect, Rc<RefCell<How>>),
+}
+
+impl Inner {
+    fn of(mark: &Mark) -> Self {
+        let shapes = mark.shapes.clone();
+        match &mark.what {
+            What::Part(part, by, _) => {
+                Self { shapes, what: InnerWhat::Part(Rc::clone(&part.picture)), area: part.area, by: *by }
+            }
+            What::Moving(MovingPart { clip, area, by, how }) => {
+                Self { shapes, what: InnerWhat::Moving(*clip, Rc::clone(how)), area: *area, by: *by }
+            }
+        }
+    }
+
+    fn is_from(&self, mark: &Mark) -> bool {
+        self.shapes == mark.shapes
+            && match (&self.what, &mark.what) {
+                (InnerWhat::Part(picture), What::Part(part, by, _)) => {
+                    Rc::ptr_eq(picture, &part.picture) && (self.area, self.by) == (part.area, *by)
+                }
+                (InnerWhat::Moving(clip, how), What::Moving(part)) => {
+                    let is_same_kind = match (&how.borrow().moves, &part.how.borrow().moves) {
+                        // Pictures leave one out that is over, so another has to be put in.
+                        (Moves::Glow(a), Moves::Glow(b)) => a == b,
+                        (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
+                    };
+                    is_same_kind && (*clip, self.area, self.by) == (part.clip, part.area, part.by)
+                }
+                _ => false,
+            }
+    }
+
+    /// Goes on with what moves in `mark`.
+    fn take_on(&self, mark: Mark) {
+        if let (InnerWhat::Moving(_, how), What::Moving(part)) = (&self.what, mark.what) {
+            how.swap(&part.how);
+        }
+    }
+}
+
+/// What else tells how shapes become triangles.
+#[derive(Clone, Copy, PartialEq)]
+struct Surroundings {
+    clip: Rect,
+    down: f32,
+    scale: f32,
+    atlas: (u32, [usize; 2]),
+    options: egui::epaint::TessellationOptions,
 }
 
 /// A piece of a kept part, in the order of painting.
@@ -716,7 +826,7 @@ impl Piece {
     }
 
     fn fades(&self) -> bool {
-        matches!(self, Self::Moving(part) if matches!(part.moves, Moves::Glow(_)) && !part.is_over())
+        matches!(self, Self::Moving(part) if matches!(part.how.borrow().moves, Moves::Glow(_)) && !part.is_over())
     }
 }
 
@@ -731,7 +841,7 @@ impl Kept {
         let has_grid_drift = (64.0 / f.scale).fract().abs() > 1e-4;
         let tol = if has_grid_drift { (f.scale / 64.0 + 0.005).max(0.01) } else { 0.01 };
         let is_whole = |v: f32| ((v * f.scale) - (v * f.scale).round()).abs() < tol;
-        if f.all {
+        if f.all || f.repeats & self.pane.bit() != 0 {
             return Err("everything");
         }
         if self.key != part.key {
@@ -773,9 +883,7 @@ impl Kept {
             }
         }
         REPLACED.with_borrow(|replaced| {
-            let uses = |group: &gpu::Group| replaced.iter().any(|texture| group.uses(*texture));
-            let is_old = |piece: &Piece| matches!(piece, Piece::Gpu(groups) if groups.iter().any(uses));
-            if !replaced.is_empty() && self.picture.iter().any(is_old) { Err("texture") } else { Ok(()) }
+            if !replaced.is_empty() && self.picture.uses(replaced) { Err("texture") } else { Ok(()) }
         })
     }
 
@@ -830,35 +938,79 @@ impl Kept {
         });
         if !is_nested {
             self.shows.set(self.shows.get() + 1);
-            let is_still = self.shows.get() > STILL
-                && by == Vec2::ZERO
-                && clip == self.clip
-                && (self.folded.get().is_some() || !self.picture.iter().any(Piece::fades));
-            let picture = if is_still { self.folded.get_or_init(|| self.fold(ui.ctx())) } else { &self.picture };
-            paint(ui, picture, by, clip);
+            let Picture { pieces, folded } = &*self.picture;
+            let is_in_place = by == Vec2::ZERO && clip == self.clip;
+            let pieces = match folded.get() {
+                Some(folded) if is_in_place => folded,
+                None if is_in_place && self.shows.get() > STILL && !pieces.iter().any(Piece::fades) => {
+                    folded.get_or_init(|| fold(ui.ctx(), pieces, self.clip))
+                }
+                _ => pieces,
+            };
+            paint(ui, pieces, by, clip);
         }
     }
+}
 
-    fn fold(&self, ctx: &egui::Context) -> Vec<Piece> {
-        let scale = FRAME.get().scale;
-        let mut folded: Vec<Piece> = Vec::with_capacity(self.picture.len());
-        for piece in self.picture.iter().filter(|piece| !piece.is_over()) {
-            match (piece, folded.last_mut()) {
-                // What was between them is over.
-                (Piece::Gpu(next), Some(Piece::Gpu(groups))) => {
-                    *groups = groups.iter().chain(&**next).cloned().collect();
-                }
-                _ => folded.push(piece.clone()),
+impl Picture {
+    fn uses(&self, textures: &[TextureId]) -> bool {
+        let uses = |group: &gpu::Group| textures.iter().any(|texture| group.uses(*texture));
+        self.pieces.iter().any(|piece| matches!(piece, Piece::Gpu(groups) if groups.iter().any(uses)))
+    }
+}
+
+fn fold(ctx: &egui::Context, pieces: &[Piece], clip: Rect) -> Vec<Piece> {
+    let scale = FRAME.get().scale;
+    let mut folded: Vec<Piece> = Vec::with_capacity(pieces.len());
+    for piece in pieces.iter().filter(|piece| !piece.is_over()) {
+        match (piece, folded.last_mut()) {
+            // What was between them is over.
+            (Piece::Gpu(next), Some(Piece::Gpu(groups))) => {
+                *groups = groups.iter().chain(&**next).cloned().collect();
             }
+            _ => folded.push(piece.clone()),
         }
-        for piece in &mut folded {
-            if let Piece::Gpu(groups) = piece
-                && let Some(fewer) = gpu::fold(ctx, groups, self.clip, scale)
-            {
-                *groups = [fewer].into();
-            }
+    }
+    for piece in &mut folded {
+        if let Piece::Gpu(groups) = piece
+            && let Some(fewer) = gpu::fold(ctx, groups, clip, scale)
+        {
+            *groups = [fewer].into();
         }
-        folded
+    }
+    folded
+}
+
+impl Made {
+    fn is_from(&self, shapes: &[ClippedShape], marks: &[Mark], around: &Surroundings) -> bool {
+        let moves = |at: usize| {
+            marks.iter().any(|mark| matches!(mark.what, What::Moving(_)) && mark.shapes.contains(&at))
+        };
+        self.around == *around
+            && self.shapes.len() == shapes.len()
+            && self.parts.len() == marks.len()
+            && self.parts.iter().zip(marks).all(|(old, mark)| old.is_from(mark))
+            && self.shapes.iter().zip(shapes).enumerate().all(|(at, (a, b))| {
+                a.clip_rect == b.clip_rect
+                    && a.transform_after_tessellation == b.transform_after_tessellation
+                    && (is_same_shape(&a.shape, &b.shape) || moves(at))
+            })
+    }
+}
+
+/// Like `==`, but does not look into texts and meshes that both share.
+fn is_same_shape(a: &Shape, b: &Shape) -> bool {
+    match (a, b) {
+        (Shape::Text(a), Shape::Text(b)) => {
+            let look = |t: &TextShape| {
+                let TextShape { pos, underline, fallback_color, override_text_color, opacity_factor, angle, .. } = *t;
+                (pos, underline, fallback_color, override_text_color, opacity_factor, angle)
+            };
+            look(a) == look(b) && (Arc::ptr_eq(&a.galley, &b.galley) || a.galley == b.galley)
+        }
+        (Shape::Mesh(a), Shape::Mesh(b)) => Arc::ptr_eq(a, b) || a == b,
+        (Shape::Vec(a), Shape::Vec(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| is_same_shape(a, b)),
+        _ => a == b,
     }
 }
 
@@ -920,12 +1072,12 @@ impl MovingPart {
 
     /// Whether nothing of it will show any more.
     fn is_over(&self) -> bool {
-        matches!(&self.moves, Moves::Glow(glow) if motion::afterglow(glow.since) == 0.0)
+        matches!(&self.how.borrow().moves, Moves::Glow(glow) if motion::afterglow(glow.since) == 0.0)
     }
 
     /// Asks for the frame in which it looks different.
     fn keep_going(&self) {
-        match self.moves {
+        match self.how.borrow().moves {
             Moves::Glow(_) => motion::keep_moving(),
             Moves::Anyhow | Moves::Spinner(_) => widgets::keep_animated(),
         }
@@ -937,10 +1089,11 @@ impl MovingPart {
         gpu::white()?;
         let clip = self.clip.translate(by).intersect(clip);
         let by = self.by + by;
-        Some(match &self.moves {
+        let how = self.how.borrow();
+        Some(match &how.moves {
             Moves::Anyhow => return None,
             Moves::Spinner(Spinner { center, radius, color }) => {
-                let mesh = widgets::spinner_arc(ctx, *radius, *color, FRAME.get().now + self.ahead);
+                let mesh = widgets::spinner_arc(ctx, *radius, *color, FRAME.get().now + how.ahead);
                 gpu::Moved { mesh, tint: None, by: center.to_vec2() + by, clip }
             }
             Moves::Glow(Glow { since, color, mesh }) => {
@@ -955,7 +1108,8 @@ impl MovingPart {
         let mut painter = ui.painter().clone();
         painter.set_clip_rect(self.clip.translate(-self.by));
         let from = next_shape(&painter);
-        (self.paint)(&painter, FRAME.get().now + self.ahead);
+        let How { paint, ahead, .. } = self.how.borrow().clone();
+        paint(&painter, FRAME.get().now + ahead);
         if self.by != Vec2::ZERO {
             let to = next_shape(&painter);
             let by = TSTransform::from_translation(self.by);
@@ -995,6 +1149,7 @@ struct Recording {
 
 struct Around {
     painted: PaintList,
+    discards: usize,
     notes: Option<Notes>,
     asked: Option<Duration>,
     widgets: (usize, usize),
@@ -1044,6 +1199,7 @@ fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
         let (ctx, layer) = (ui.ctx(), ui.layer_id());
         Box::new(Around {
             painted: ctx.graphics_mut(|g| std::mem::take(g.entry(layer))),
+            discards: discards(ctx),
             notes: NOTES.replace(Some(Notes::default())),
             asked: ASKED.take(),
             widgets: widget_counts(ctx, layer),
@@ -1094,8 +1250,8 @@ impl Recording {
         drop(self.before);
         let height = ctx.input(|i| i.viewport_rect().height());
         let (wide, down) = gpu::fit(area, [clip, wide], height, f.scale);
-        let baked = match bake(ctx, shapes, notes.marks, wide, down) {
-            Ok(baked) => baked,
+        let picture = match picture_of(ctx, id, shapes, notes.marks, wide, down) {
+            Ok(picture) => picture,
             // It paints with a callback of its own, which may do something else each time.
             Err((shapes, marks)) => {
                 put_back(ui, shapes, Notes { marks, ..notes });
@@ -1138,6 +1294,11 @@ impl Recording {
             o.ime = own.or(around.ime);
             own.map(|ime| IMEOutput { should_interrupt_composition: false, ..ime })
         });
+        let asked_again = discards(ctx) - around.discards;
+        if self.owner.is_none() && asked_again > 0 {
+            let (count, panes) = DISCARDS.get();
+            DISCARDS.set((count + asked_again, panes | pane.bit()));
+        }
         let live = moves || floats != floating || bar_left;
         let part = Rc::new(Kept {
             pane,
@@ -1159,9 +1320,8 @@ impl Recording {
             cursor: (cursor != around.cursor).then_some(cursor),
             ime,
             due: if live { Some(f.now) } else { asked.map(|delay| f.now + delay.as_secs_f64()) },
-            picture: baked,
+            picture,
             shows: Cell::new(0),
-            folded: OnceCell::new(),
         });
         KEPT.with_borrow_mut(|kept| kept.insert(id, Rc::clone(&part)));
         part.leave(ui, Vec2::ZERO, clip);
@@ -1294,29 +1454,72 @@ fn put_back(ui: &Ui, shapes: Vec<ClippedShape>, notes: Notes) {
         add_shapes(ui.ctx(), ui.layer_id(), shapes.by_ref().take(mark.shapes.start - at));
         if let Some(stand_in) = shapes.next() {
             let by = by + stand_in.transform_after_tessellation.translation;
-            paint(ui, &part.picture, by, stand_in.clip_rect);
+            paint(ui, &part.picture.pieces, by, stand_in.clip_rect);
         }
         at = mark.shapes.end;
     }
     add_shapes(ui.ctx(), ui.layer_id(), shapes);
 }
 
-/// Tessellates what a part painted, and puts it together with the parts in it. See [`gpu::fit`] for
-/// `down`. Gives the shapes back when it cannot be kept.
+/// The picture of what a part painted: the last one of part `id` if that painted the same. See
+/// [`gpu::fit`] for `down`. Gives the shapes back when it cannot be kept.
+fn picture_of(
+    ctx: &egui::Context,
+    id: Id,
+    shapes: Vec<ClippedShape>,
+    marks: Vec<Mark>,
+    clip: Rect,
+    down: f32,
+) -> Result<Rc<Picture>, (Vec<ClippedShape>, Vec<Mark>)> {
+    let made = MADE.with_borrow_mut(|made| made.remove(&id));
+    if shapes.iter().any(|s| matches!(s.shape, Shape::Callback(_) | Shape::Clear(_))) {
+        return Err((shapes, marks));
+    }
+    let around = Surroundings {
+        clip,
+        down,
+        scale: ctx.pixels_per_point(),
+        atlas: (widgets::frame_render_metrics(ctx).1, ctx.fonts(|f| f.font_image_resolution())),
+        options: ctx.tessellation_options(|options| *options),
+    };
+    let pass = FRAME.get().pass;
+    match made {
+        Some(made) if made.is_from(&shapes, &marks, &around) => {
+            #[cfg(any(test, feature = "bench"))]
+            count(|| "pictures taken over".into());
+            // Its texts may be other ones with the same content, which the next frame shares.
+            let made = Made { pass, shapes, ..made };
+            made.parts.iter().zip(marks).for_each(|(old, mark)| old.take_on(mark));
+            let picture = Rc::clone(&made.picture);
+            MADE.with_borrow_mut(|all| all.insert(id, made));
+            return Ok(picture);
+        }
+        made => drop(made),
+    }
+    let (kept_shapes, parts) = (shapes.clone(), marks.iter().map(Inner::of).collect());
+    let (pieces, is_final) = bake(ctx, shapes, marks, clip, down);
+    let picture = Rc::new(Picture { pieces, folded: OnceCell::new() });
+    if is_final {
+        let shapes = kept_shapes;
+        let made = Made { pass, shapes, parts, around, picture: Rc::clone(&picture) };
+        MADE.with_borrow_mut(|all| all.insert(id, made));
+    }
+    Ok(picture)
+}
+
+/// Tessellates what a part painted, and puts it together with the parts in it. Also returns whether
+/// that is all on the GPU, if there is one.
 fn bake(
     ctx: &egui::Context,
     mut shapes: Vec<ClippedShape>,
     marks: Vec<Mark>,
     clip: Rect,
     down: f32,
-) -> Result<Vec<Piece>, (Vec<ClippedShape>, Vec<Mark>)> {
-    if shapes.iter().any(|s| matches!(s.shape, Shape::Callback(_) | Shape::Clear(_))) {
-        return Err((shapes, marks));
-    }
+) -> (Vec<Piece>, bool) {
     // Moving overlays go on top unless occluded by later shapes.
     let is_moving = |mark: &Mark| match &mark.what {
         What::Moving(_) => true,
-        What::Part(part, ..) => part.picture.iter().any(|piece| matches!(piece, Piece::Moving(_))),
+        What::Part(part, ..) => part.picture.pieces.iter().any(|piece| matches!(piece, Piece::Moving(_))),
     };
     let bounds: Vec<Rect> = if marks.iter().any(is_moving) {
         let bounds = |s: &ClippedShape| {
@@ -1324,9 +1527,15 @@ fn bake(
         };
         let mut bounds: Vec<Rect> = shapes.iter().map(bounds).collect();
         for mark in &marks {
-            if let What::Part(part, by, clip) = &mark.what {
-                bounds[mark.shapes.start] = part.area.translate(*by).intersect(*clip);
-            }
+            let area = match &mark.what {
+                What::Part(part, by, clip) => part.area.translate(*by).intersect(*clip),
+                // It may be anywhere in its area later.
+                What::Moving(part) => {
+                    let shift = shapes.get(mark.shapes.start).map(|s| s.transform_after_tessellation.translation);
+                    part.area.translate(part.by + shift.unwrap_or_default()).intersect(part.clip)
+                }
+            };
+            bounds[mark.shapes.clone()].fill(area);
         }
         bounds
     } else {
@@ -1350,6 +1559,7 @@ fn bake(
             What::Moving(part) => vec![Piece::Moving(part.moved(shift, cut))],
             What::Part(part, by, _) => part
                 .picture
+                .pieces
                 .iter()
                 .filter(|piece| !piece.is_over())
                 .map(|piece| match piece {
@@ -1372,7 +1582,7 @@ fn bake(
         runs.push(rest.by_ref().take(end - at).filter(|s| !matches!(s.shape, Shape::Noop)).collect());
         at = end;
     }
-    let mut on_gpu = Vec::new();
+    let (mut on_gpu, mut is_final) = (Vec::new(), true);
     if gpu::is_used() {
         let tessellate = |run| if Vec::is_empty(&run) { Vec::new() } else { ctx.tessellate(run, scale) };
         let meshes: Vec<_> = runs.iter_mut().map(|run| tessellate(std::mem::take(run))).collect();
@@ -1380,6 +1590,7 @@ fn bake(
             Some(groups) => on_gpu = groups,
             // A texture is not there yet, or gone.
             None => {
+                is_final = false;
                 for (run, meshes) in runs.iter_mut().zip(meshes) {
                     run.extend(meshes.into_iter().filter_map(|p| match p.primitive {
                         Primitive::Mesh(mesh) => Some(ClippedShape::new(p.clip_rect, Shape::mesh(mesh))),
@@ -1424,5 +1635,5 @@ fn bake(
         picture.push(Piece::Gpu(groups.into()));
     }
     picture.extend(on_top);
-    Ok(picture)
+    (picture, is_final)
 }

@@ -649,3 +649,38 @@ fn the_settings_turn_the_plugin_off_and_show_what_is_missing() {
     settings_page(&mut screen, Vec::new());
     assert!(screen.find("Full auto").is_none());
 }
+
+#[test]
+fn completed_report_offers_github_recheck_and_direct_pr_linking() {
+    for width in [380.0, 900.0] {
+        let mut daemon = filed(true, false);
+        daemon.related_pulls.push(Link {
+            number: 29,
+            url: "https://github.com/o/n/pull/29".into(),
+            state: LinkState::Merged,
+        });
+        let mut screen = open(daemon);
+        screen.size.x = width;
+        screen.page(Vec::new());
+        assert!(screen.texts.contains("Issue #25, open"), "{}", screen.texts);
+        assert!(screen.texts.contains("Related pull request #29, merged"), "{}", screen.texts);
+        assert!(screen.texts.contains("Issue filed"), "related PR must not change standing to Merged");
+        for (_, label, at, _) in screen.nodes.iter().filter(|node| node.0 == egui::accesskit::Role::Button) {
+            assert!(at.x < width, "{label} is outside of a page of {width}");
+        }
+        screen.click("Check GitHub", Screen::page);
+        assert_eq!(screen.actions(), [Action::Refresh(ID.into())]);
+
+        screen.click("Link a pull request", Screen::page);
+        screen.page(Vec::new());
+        let is_field = |node: &&(egui::accesskit::Role, String, Pos2, bool)| node.0 == egui::accesskit::Role::TextInput;
+        let pos = screen.nodes.iter().find(is_field).expect("PR reference field").2;
+        screen.page(vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            screen.page(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        screen.page(vec![Event::Text("#35".into())]);
+        screen.click("Link", Screen::page);
+        assert_eq!(screen.actions(), [Action::LinkPull { id: ID.into(), reference: "#35".into() }]);
+    }
+}

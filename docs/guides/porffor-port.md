@@ -1,0 +1,719 @@
+# Porting Paseo to Porffor
+
+Follow Rust Anything's whole-application [workflow](https://github.com/erkamyaman/rust-anything/tree/9dde0cbec5d146f7d902fc3a61b66f96f15b92a1#how-it-works):
+record observable Paseo behavior, replay it against the Porffor AOT build of the same pinned TypeScript tree, then fix differences (`app record`, `app replay`, `app lift`).
+
+## Porffor alpha 30
+
+2026-12-28. The pin moved from alpha 28 to alpha 30 (`ec1cba0`). Checks of all 23 patches against unpatched alpha 30 left 8 retained and 3 new patches (4,101 lines before, about 760 now).
+
+| Patch | Verdict on alpha 30 |
+| --- | --- |
+| `01`, `04`, `05`, `06`, `10` | Kept: their checks fail without them. |
+| `08` | Kept for the release build: it covers OpenSSL 3.0 and libuv 1.48, which alpha 30 does not. |
+| `11` | Kept, rewritten: the alpha 28 version crashed `http.createServer` through an import cycle. |
+| `13` | Kept, two lines: Porffor now watches files through libuv but does not wake for unreferenced watchers. |
+| `26` | New: `node:ffi` still used the BigInt layout from before alpha 30. BigInts passed in calls with five or more arguments became `0`, which broke SQLite. |
+| `27` | New: Porffor now enforces `maxBuffer` but rejected an explicit `undefined`, which Node reads as no limit. Paseo's short commands failed, so OpenCode 2 was taken for version 1. |
+| `28` | New, also needed on alpha 28: the collector freed values held only by the closure of a generator that had not started. The daemon crashed, or could save another object's data, while writing state files. v0.22.4-10 and older have this fault. |
+| `02`, `07`, `09`, `24` | Dropped: their checks pass without them. |
+| `14` | Dropped: about 379,000 concurrent WebSocket upgrades had no failure without it. |
+| `03` | Dropped: a build that aborts on the out-of-bounds scan it guarded against ran the browser suite without aborting. |
+| `12`, `15` to `22` | Dropped: no measurable loss below, apart from CLI startup. Alpha 30 has its own call table, lazy root certificates and single-pass `JSON.stringify`. |
+
+v0.22.4-10 against alpha 30 before patch `27`, alternating, best of three rounds on a busy
+machine:
+
+| Metric | v0.22.4-10 | Alpha 30 |
+| --- | --- | --- |
+| Daemon start, CPU | 510 ms | 310 ms |
+| Daemon start, wall | 629 ms | 511 ms |
+| Idle CPU over 4 s | 30 ms | 10 ms |
+| `daemon status` with no daemon, CPU | 25 ms | 18 ms |
+| `--version`, CPU | 3.1 ms | 5.2 ms |
+| `--help`, CPU | 5.4 ms | 7.4 ms |
+| Idle worker, private memory | 88 MB | 81 MB |
+| Process tree, resident | 156 MB | 181 MB (the difference is mapped program code) |
+| CPU per request round, 5,000 agents | 81 ms | 83 ms |
+
+Without patch `16`, hosts with libuv older than 1.53 start child processes with `fork`
+instead of `posix_spawn`. Large chunked HTTP responses (patch `20`) were not measured.
+
+Worker memory under the same load on a copy of real state (agents, plugins and Git
+requests at a fixed pace):
+
+| Build | Run | Operations | Mean RSS, first half | Second half | At the end |
+| --- | --- | --- | --- | --- | --- |
+| Alpha 28 | 148 min | 47,771 | 628 MB | 906 MB | 1,008 MB |
+| Alpha 30 | 151 min | 54,115 | 333 MB | 301 MB | 322 MB |
+| Node.js | 151 min | 63,866 | 420 MB | 413 MB | 453 MB |
+
+Means exclude the first five minutes. About 10% of operations return errors on all three builds.
+
+Browser suite: all eight shards ran without a crash, and 70 of about 1,480 tests failed.
+Rerun with OpenCode 1 and longer time limits, all but these passed:
+
+- Six fail the same way on Node.js: `agent-consecutive-turns` (three), `composer-autocomplete:956`,
+  `new-workspace-isolation-memory:49` and `plugin-theme:98`.
+- `plugin-management:424` expects the app's "Allow plugin" dialog after a second install. A
+  compiled plugin starts sooner, so the dialog opens first and covers the button.
+- Tests that install a plugin with server code need more than their 10 s assertion limit for
+  the first compile.
+
+## External plugins without Node.js
+
+2026-12-28. The package ships Paseo's plugin compiler and Porffor, both compiled by Porffor,
+with `esbuild` and the plugin SDK sources (`plugin-runtime/`, 73 MB). The daemon bundles a
+plugin's server code and compiles it to an executable in `<PASEO_HOME>/native-plugins`, keyed
+by bundle and compiler revision. It needs `clang` and the headers of the libraries Porffor
+links. Builds run one at a time. Client-only plugins need no compile.
+
+At startup the daemon waits 15 s for plugins that are not required, then accepts clients;
+`paseo-tp plugin ls` shows the others as failed with "Plugin is still starting" until they run.
+Required plugins, schedules and resumed agents still wait. With an empty cache and seven
+plugins the first client connected after 15.9 s.
+
+Seven real plugins were loaded with `node`, `npm`, `bun` and `deno` blocked:
+
+| Metric | Result |
+| --- | --- |
+| Loaded and running | 7 of 7; calls to four of them returned valid results |
+| First load of a plugin with server code | 55 to 63 s with 16 jobs, longer on a busy machine |
+| Restart with cached plugins | 1 to 3 s |
+| Memory per plugin process | 22 to 58 MB (about 115 MB in Node.js) |
+| Peak compiler memory | 1.35 GB |
+
+A compiled plugin cannot start a worker from a string (`new Worker(code, { eval: true })`) or
+import a module by a path found at run time. `better-paseo` does both: it loads, but shows code
+without highlighting and cannot mark agents read.
+
+Local-folder installs now share the 5-minute client timeout of other sources, up from 60 s. The daemon finishes even when older clients time out. `plugin enable` keeps 60 s: it
+compiles only if Paseo or the plugin changed while the plugin was disabled.
+
+## v0.22.4-5–v0.22.4-8 performance updates
+
+2026-12-25. `v0.22.4-5` (Porffor patches `15`–`18`, `--compress-data`, and Paseo
+`f5a8be239`) vs `v0.22.4-3` and Node `v24.22.3` (alternating benchmarks):
+
+- CLI `--version` wall fell `55.8 → 27.3 ms` (2.05× faster), `daemon status` (running)
+  `164.6 → 78.6 ms` (2.09×), and idle 10 s daemon CPU `30 → 10 ms`.
+- HTTP `GET /` HTML fell `1.82 → 0.52 ms` p50 (3.53× rps, 7.5× less CPU; 1.83× faster than
+  Node's `0.95 ms`), and 2.52 MB Brotli fell `8.57 → 1.74 ms` p50 with `90 ms` CPU per 100
+  requests (10.1× less than `v0.22.4-3`'s `910 ms`; 33.9× less than Node's `3,050 ms`).
+- Git `checkoutDiff` (500 files, 50 modified) fell `669.3 → 211.4 ms` p50 (3.17× faster;
+  2.37× faster than Node's `502 ms`), `checkoutStatus` `22.7 → 19.1 ms`, and WS
+  `getDaemonStatus` burst (c=16) p95 `90.5 → 15.7 ms`.
+- `DT_RELR` shrank `paseo-worker` `.rela.dyn` from `2.19 MB` to `288 B` (+ `12 KB`
+  `.relr.dyn`, 178× smaller); `--compress-data` reduced `paseo` `.text` `35.30 → 32.47 MB`
+  and `paseo-daemon` `.text` `7.09 → 6.37 MB`.
+
+`v0.22.4-5` hit a 10 s daemon cold-start wall regression (`1,714 → 12,095 ms`, unchanged
+CPU): reporting real `process.versions.uv` (`1.48.0`, patch `16`) tripped the `uv >= 1.53.0`
+check in `packages/server/src/process-launcher/internal/platform-policy.ts`, switching the
+launcher from `"direct"` to `"proxy"` and recursively spawning `paseo-worker -e ...` until
+the 10 s `ETIMEDOUT` fallback.
+
+`v0.22.4-6` builds on `v0.22.4-5` with:
+
+- **Cold-start fix (`931c6e936`)**: `resolveProcessLauncherMode` in `platform-policy.ts`
+  returns `"direct"` when `process.versions.v8 === "0.0.0"`, since native Porffor binaries
+  use `posix_spawn` directly and cannot execute `process.execPath -e`.
+- **Round-2 Paseo optimizations (`f5a952a45`)**: zero-Commander argv subcommand selection
+  (7–14× faster `createCliForArgv`), request-scoped `git-metadata` deduplication and
+  parallelism (`checkoutStatus` 1.19–1.83× faster), and WS RPC fast paths (`getDaemonStatus`
+  burst `+29.5%`, `fetchAgents` `+16.1%`, single-socket delivery, forwarded `frameBytes`).
+- **Porffor patches `19`–`20`**: single-pass C `JSON.stringify` fast path (`19`: 89 KB diff
+  `2,533 → 373 µs`, 6.8× faster and 1.19× faster than Node 24, plus 3 parity fixes) and
+  `sendmsg` scatter-gather coalescing for `>= 16 KB` chunked HTTP writes (`20`: `-46.4%`
+  write syscalls).
+
+Verified `v0.22.4-6` vs `v0.22.4-3` and Node `v24.22.3` (alternating p50):
+
+- Daemon cold start returned to `1,570 ms` (vs `1,714 ms` `v0.22.4-3`, `6,799 ms` Node;
+  0 recursive `paseo-worker -e` / `ETIMEDOUT` warnings), with end RSS `225 MB` vs `605 MB`
+  Node (`218` vs `448 MB` PSS).
+- CLI `--version` `28.0 ms` (`4.0×` Node's `112.6 ms`), `checkoutStatus` `11.98 ms`
+  (`1.90×` `v0.22.4-3`, `2.88×` Node), `checkoutDiff` `188.6 ms` (`3.55×` `v0.22.4-3`,
+  `2.92×` Node), 2.52 MB Brotli `4.75 ms` / `160 ms` CPU per 100 req (`14.9×` less CPU than
+  Node's `2,380 ms`), and WS `getDaemonStatus` burst (`c=16`) `1,470 rps` / `21.0 ms` p95
+  (`3.20×` Node).
+- Passed isolated install checks (8/8 CLI replay, daemon/builtins/terminal-restart checks,
+  100/100 `10×10` CLI bursts, 600/600 TCP+Unix WS bursts) and headless Chrome/Playwright
+  web UI parity against Node (`GET /` 200, 0 page/console/HTTP errors, persistent `/ws`,
+  live workspace terminal prompt).
+
+`v0.22.4-7` adds:
+
+- **Build flags & Porffor patch `21`** (`Makefile`,
+  `patches/porffor/21-compiler-cold-unit-size-and-lazy-init.patch`): uncompressed `-Oz` for
+  CLI and helper workers (`paseo`, `paseo-terminal-worker`, `paseo-speech-worker`, `tp`),
+  uncompressed `-Os` for `paseo-daemon`, and `-O2 --compress-data` for `paseo-worker` with
+  patch `21` (cold-unit `-Oz`, single-run direct-into-`MEM` LZ4 decode cutting
+  `porf_data_init()` `43.4 → 23.3 ms` and `-50%` minor faults, and eliding `-631` CLI /
+  `-825` worker declaration-only `#mod_*` stubs). Total size across all 5 native binaries
+  fell `141.75 → 131.93 MB` (`-9.82 MB`, `-6.9%`), and CLI `--version` reached `13.84 ms`
+  median (`n=10`, `4.0×` `v0.22.4-3`, `8.1×` Node).
+- **Daemon boot overlap & `checkoutDiff` pipeline (`744d20b2f`)**: overlap background
+  terminal-worker launch with daemon assembly, HTTP listen, and parallelized 21-plugin
+  loading (deterministic publish order); bundle `checkoutDiff` tracked git queries into
+  `--raw --numstat --no-abbrev -z --patch` with overlapped untracked/index work (`7 → 4`
+  git spawns), concurrent worktree highlight preloading, and a bounded parser-keyed LRU
+  highlight cache (`256` entries / `2M` chars). On Node `v24.22.3`: daemon boot fell
+  `2,867.3 → 2,049.0 ms` (`createPaseoDaemon` `648.1 → 207.0 ms`), and `checkoutDiff` fell
+  `144.5 → 48.2 ms` p50 (`3.00×` faster, byte-for-byte identical JSON).
+- **Lazy-loaded daemon boot modules (`b2a4ba8d2`)**: defer `@getpaseo/highlight` (`69 → 0`),
+  `@getpaseo/client` (`52 → 0`), `@modelcontextprotocol/*` (`97 → 0`), and
+  `@agentclientprotocol/sdk` (`12 → 0`) behind cached static-specifier dynamic imports. On
+  Node `v24.22.3`, cold `bootstrap.js` import dropped `-328` modules (`2,060 → 1,732`),
+  `-1.03 s` wall (`3,165.9 → 2,131.2 ms`), and `-69 MB` RSS (`270.8 → 201.6 MB`; RSS delta
+  `227.1 → 158.2 MB`).
+
+Verified quiet-host `v0.22.4-7` vs `v0.22.4-3` and Node `v24.22.3` (alternating p50):
+
+- CLI: `--version` `12.20 ms` (`8.13×` Node), `--help` `15.70 ms` (`6.06×`), `ls --json`
+  `26.97 ms` (`6.04×`).
+- Daemon: cold start `1,243.7 ms` (`4.71×` Node wall / `6.41×` less CPU), idle RSS
+  `162.6 MB` (`2.92×` smaller than Node), post-workload end RSS `191.3 MB` (`3.14×`
+  smaller).
+- HTTP, WS, and git: 2.52 MB Brotli serial `1.51 ms` (`5.92×` Node, `20.3×` less CPU) and
+  `c=8` `260.9 rps` (`627 MB/s`, `2.77×` Node); WS connect `8.19 ms` cold / `4.38 ms` warm
+  (`1.85×`/`1.68×` Node); WS `getDaemonStatus` (`c=16`) `1,373 rps`; `checkoutStatus`
+  `15.02 ms` (`1.45×` Node); `checkoutDiff` `54.30 ms` (`12.50×` `v0.22.4-3`, `8.89×` Node).
+- Isolated release verification passed all checks (8/8 CLI replay, daemon/builtins/web-UI/
+  terminal-restart, lazy `/mcp` and `/_internal/mcp/agents` parity, 15/15 `agent logs
+  --follow` `EPIPE`, 100/100 `10×10` CLI burst, 600/600 TCP+Unix WS bursts, 6/6
+  `GIT_LITERAL_PATHSPECS=1` diff, 3/3 concurrent terminals across restart, interrupted
+  terminal-worker copy recovery, 0 launcher/import warnings).
+
+`v0.22.4-8` adds:
+
+- **Porffor patch `22` & patch `21` Zod v4 `-O2` fix (`d7bdb34`)**: defer `uv_default_loop()`,
+  non-eager runtime globals, and `Intl` (`I$init()`), and elide hoisted-const lazy module
+  stubs (`--version` `9.29 ms` median / `8.15 ms` min, `--help` `12.32 ms`, `-29` syscalls,
+  `0` `io_uring_setup` / `epoll_create1`); narrow patch `21`'s Zod `-Oz` glob off hot
+  `zod/v4/core` and `zod/v4/classic` to keep inbound WS validation at `-O2`.
+- **Round-4 daemon boot & SQLite startup (`maci0/paseo@f148411b0`)**: defer `464` more
+  eager boot modules (`1,732 → 1,268`: `undici`, `ajv`, `qrcode`, `markdown-it`, `node-pty`,
+  `voice`, `terminal`); fresh `openDaemonDatabase` `-22.4%`, warm `Agent storage
+  initialized` `-43.3%`; stay on SQLite's on-thread WAL checkpoint under Porffor (skipping
+  the doomed eval-worker spawn and CI-path warning); single-read buffer reuse in
+  `preparePorfforTerminalWorkerRuntime`, content-addressed write skip in `opencode/bridge`,
+  and earlier background terminal-worker launch overlapped with daemon keypair loading.
+
+[performance.md](../performance/performance.md#paseo-v0224-8) has the quiet-host comparison of `v0.22.4-8` with
+`v0.22.4-3` and Node `v24.22.3`, the 12-decade sweeps and the physical floor.
+
+Isolated release verification passed all checks: archive + `tp-linux-x64` SHA-256 and
+install, `strace` (`0` `io_uring_setup` / `epoll_create1`), 8/8 CLI replay,
+daemon/builtins/web-UI/terminal-restart, daemon log audit (5 files / 4,288 lines: `0`
+WAL-checkpointer, `/home/runner/work/`, launcher, or lazy-import errors), 15/15 `agent
+logs --follow` `EPIPE`, 100/100 `10×10` CLI burst, 600/600 TCP+Unix WS bursts,
+`GIT_LITERAL_PATHSPECS=1` diff suite, interrupted terminal-worker copy recovery, `/mcp`
+and `/_internal/mcp/agents` checks, and headless Chrome Playwright Web UI (`HTTP 200`,
+`0` page/console/HTTP errors, `/ws` connected, live xterm terminal prompt).
+
+## Single-submodule unification
+
+2026-12-25. `turbopaseo` now tracks a single `paseo` submodule on `maci0/paseo`
+(`0.22.4-bun`, pinned at `c0eccaaa281b7118cf1e9e1b74e6c5603a8a390c`), sharing the same
+branch as `maci0/paseo-bun`. All Porffor runtime changes live directly in that branch
+gated on `process.versions.v8 === "0.0.0"`, removing `work/paseo` and
+`patches/porffor-paseo/`. Only `patches/porffor/` and `patches/porffor-node-modules/`
+remain in this repository.
+
+## Paseo v0.22.4 rebase
+
+2026-12-24. Earlier dual-submodule layout pinned `c0accf5796c054f3c5a7efb20db2e85ea9af049e`, 647
+upstream commits after v0.20.1. The source patch has two layers:
+
+- **Porffor changes** (36 files), merged by hand onto the new code.
+- **Shared performance changes**, taken from Paseo Bun `0.22.4-bun.2` at
+  `99b3d4dbbea09e858c3a67832aebf849bd9c7e87`. They cover the files the v0.20.1 patch
+  already changed, plus the helpers those now import. Newer optimisations in the
+  Bun versions of these files grow the patch from 16,000 to about 43,000 added lines.
+  Bun AOT, desktop packaging, latency probes, and the newer file explorer and
+  session store changes stay out.
+
+Changes the new release needed:
+
+- The native plugin registry gains `mistral-vibe-provider` (21 built-ins).
+- Upstream's validator generator now deduplicates and initialises lazily. It runs once
+  per batch of 24, giving 13 modules of at most 608 KB with no run-time code
+  generation, and exports the type that the index module has to name.
+- Upstream installs its `zod-aot` fork from a tarball URL, which npm 12 refuses by
+  default. `make porffor-deps` passes `--allow-remote=root`; the lockfile hash still
+  applies.
+- Seven files changed by the v0.20.1 patch no longer exist upstream, so those edits are
+  gone: the old sidebar, agent list and sessions screens, with their tests.
+
+Verified under Node 26: typecheck of every package in the patch, lint and format of all
+353 changed source files, and the unit tests beside them, compared with untouched
+v0.22.4 on the same host. The client and app tests pass. On the server, 49 of 65 files
+passed in the first run and the other 16 were rerun on both trees. No test fails here
+that passes upstream. The same four tests fail on both: one in `bootstrap.smoke`, two in
+`plugins/builtin` and one in `workspace-directory`. Four files (`plugins/compiler`,
+`plugins/runtime`, `checkout-git`, `directory-suggestions`) reached the 15-minute limit
+on both trees with every completed test passing or, in one case, passing on a longer
+retry. One protocol test that runs `tsc` exceeds its fixed 30 s limit on both trees on
+this loaded host.
+
+### Native verification
+
+Porffor moved to alpha 28 (`728a70c`) the same day. Linux x64 binaries built with
+`-O2` passed, without Node on the daemon's path:
+
+- the eight recorded CLI cases;
+- `porffor-daemon-check.py --builtins --terminal-restart`, twice: start, status, agent
+  and provider listing, all built-in plugins, a terminal kept across a daemon restart,
+  and shutdown;
+- the PTY, bcrypt, terminal wire, SQLite, signal, stream, regular expression and Silero
+  VAD checks;
+- Paseo's stale-lock, ephemeral-port and Cursor tests driven through the native CLI.
+
+The smoke checks also pass on Ubuntu 24.04 with OpenSSL 3.0.13 and libuv 1.48.
+
+Paseo v0.22 connects the local CLI through a private Unix socket and hands accepted
+sockets to its HTTP server with `emit("connection")`. Porffor's HTTP server is built on
+uWebSockets and ignores that, so every local command timed out. On Porffor the socket
+now has its own HTTP server, which forwards requests and upgrades. The directory and
+socket permissions and the readiness check are unchanged.
+
+Known gap: SQLite's checkpoint worker runs from a source string, which Porffor cannot
+do. Paseo logs a warning and checkpoints on the daemon thread.
+
+The installed release archive was then checked further on the development host:
+
+| Check | Result |
+| --- | --- |
+| Full CLI suite | 50 of 52 pass. `44-usage` installs an external plugin and `46-daemon-terminal-worker-upgrade` cannot find `node-pty` in its own npm install. Both also fail on Node here, `44-usage` for a different reason. |
+| Browser app, 37 Playwright spec files | 352 tests pass. Most ran before the last two fixes below (validator, Claude command); five files were rerun after them. Four fail because they install an external plugin. One redraw-rate test fails about one run in three, on Node too. Two skip and three did not run after a failure. |
+| Claude (Haiku) | Run, follow-up, tool use, permission allow and deny, stop, resume after a daemon restart, `--output-schema`, and a `["node", "cli.js"]` command. |
+| OpenCode | Run and follow-up. |
+| Codex | Starts and reports provider errors. No completed turn: the account was at its usage limit. |
+| Relay | Paseo's end-to-end test against a local relay, 2 of 2. |
+| Speech | Piper to Whisper round trip. |
+
+These runs found five native faults, all fixed in the Paseo patch:
+
+- File and folder search returned nothing, because its worker runs from a source string.
+  The calls now use the daemon's own thread pool, where each stuck call holds one thread.
+- `paseo run --output-schema` failed, because ajv generates code. Porffor builds use an
+  interpreting validator, tested against ajv. OpenCode structured output and MCP clients
+  use it too, but were not run natively.
+- `agent logs --follow` and `agent attach` did not stop when their reader closed stdout.
+- A Claude command of `node` or `bun` made the worker launch itself.
+- Installing an external plugin started a second daemon in the same home. It now fails
+  with an error saying that only built-in plugins are supported.
+
+The [release workflow](https://github.com/maci0/turbopaseo/actions/runs/51597967634)
+passes on Ubuntu 24.04. Its first run failed because Porffor's TLS and UDP code needed
+OpenSSL 3.3 and libuv 1.49; compiler patch 08 now covers both.
+
+Later testing found three faults in the published v0.22.4 archive, fixed in v0.22.4-1:
+
+- `fs.watch` re-read every watched folder 20 times a second. With a 693-folder
+  repository open, the daemon used about a full core. With 1,063 folders, watcher setup
+  timed out and Paseo fell back to slower polling. Compiler patch 13 uses libuv instead.
+  Recursive watches, which Paseo uses on macOS and Windows, still poll.
+- The Paseo patch had dropped the removal of an interrupted terminal-worker copy, which
+  could stop new terminals from starting.
+- With `GIT_LITERAL_PATHSPECS` set in the daemon's environment, the diffs of committed
+  files came back empty.
+
+Side-by-side checks of `v0.22.4-1` against `@getpaseo/cli@0.22.4` confirmed those three
+fixes and matched on CLI help (35 top-level, 28 subcommands), replay cases, config,
+daemon lifecycle/signals, password auth, owner Unix socket HTTP/WS, built-in plugins
+(21/21), external-plugin rejection, `EPIPE`, git status/diff/commit/branch, `fs.watch`
+(0.00% idle CPU on 930 dirs), terminals across restart, HTTP/WS/Brotli assets,
+`directory_suggestions_request`, SQLite persistence, speech worker shutdown, and `tp`.
+Subschema `$id`, `$anchor`, and relative `$ref` resolution in `json-schema-validator.ts`
+is fixed for `v0.22.4-2` (79/79 assertions match `ajv`). Deeper parity testing (git
+binary/large/rename/delete/empty repo, WS multi-client/ping/128 KB payload, HTTP methods
+and path traversal, 20× malformed HTTP FD-leak check, 12-level/unicode/1050-file search,
+speech VAD PCM frames, 40× soak, projects, `worktree-include`, schedules, scripts,
+file download tokens, MCP endpoints, mock agent lifecycle, concurrent CLI bursts, and
+headless Chrome web UI) found two Porffor runtime bugs, fixed for `v0.22.4-3`:
+
+- Concurrent HTTP→WS upgrades could close newly accepted sockets with `1006`/`EPIPE`:
+  `porf_uws_detach` called `dup()` and closed `orig_fd` while libuv deferred
+  `EPOLL_CTL_DEL`, leaving a zombie epoll entry. Patch 14 deletes `orig_fd` from epoll
+  before closing and recycles `conn` after `us_socket_close` (`1800/1800` burst checks
+  pass across TCP and Unix sockets).
+- `agent logs --follow` hung when stdout closed after prior output: under glibc `_IOLBF`,
+  `fwrite` could return `n` after `write(1, ...)` failed with `EPIPE` while `fflush`
+  returned `0`. Patch 07 flushes stdio first and writes via `write(2)` so `EPIPE` always
+  reaches `'error'` listeners (`20/20` first-write and subsequent-write checks pass).
+
+Remaining minor differences: raw malformed HTTP requests hang under uWebSockets instead
+of returning `400 Bad Request` (no FD leak), and Porffor omits JS stack traces and uses
+shorter `JSON.parse` error text on CLI errors (the WAL checkpointer warning with the
+build host path is resolved in `v0.22.4-8`).
+
+[ugit](https://github.com/maci0/ugit) 0.5.0 cannot replace git under Paseo yet. Commits can
+silently leave out edits ([#1](https://github.com/maci0/ugit/issues/1)) or remove submodules
+([#15](https://github.com/maci0/ugit/issues/15)). Its issues 1 to 27 cover the
+differences found that its docs do not list.
+
+Not checked: Copilot, Pi and Gemini, which are not installed here, and the scheduled
+Porffor update workflow.
+
+To run Paseo's browser tests against a native daemon, set `PASEO_TEST_DAEMON` to the
+absolute path of `paseo-daemon`.
+
+### Suite and real-state verification
+
+On 2026-12-27 and 28 Paseo's own suites ran against `paseo-daemon` and `paseo` on the
+development host. The CLI and lifecycle suites, browser shard 8 and the last browser reruns
+used the final binaries; shards 1 to 7 used a build from before the last plugin SDK fixes
+(ACP JSON values, usage above 100%).
+
+| Check | Result |
+| --- | --- |
+| Browser app, all 8 shards | 1,498 tests: 1,481 pass (29 of them on a rerun), 15 skip, 2 fail. |
+| CLI suite | 51 of 52 pass. |
+| Daemon lifecycle suite | 19 pass, 1 skips. |
+| Copy of a real state folder, 190 active agents | Same plugins, agents, history, workspaces, timelines and search results as Node. Startup 4.6 s (Node: 22.8 s), memory 1.3 to 1.6 GB (Node: 1.6 to 1.8 GB). Eight agents resumed and the daemon stopped cleanly. |
+
+The two browser failures are frame-timing tests (`running-indicators`,
+`agent-timeline-scroll-smoothness`) that also fail here with unmodified Paseo on Node. The CLI
+failure is `15-provider`: in a new home OpenCode first downloads its plugin packages, which took
+longer than the test's 60 s limit, on Node too. It passes once they are installed.
+
+The state copy ran without network, in its own process namespace, with the rest of the disk
+read-only.
+
+These runs found faults in the fork, now fixed in `0.22.4-bun`:
+
+- The daemon exited when Git failed in a deleted workspace, or when a Claude query was
+  returned from an async function.
+- Workspace tabs painted a frame after the chat, the composer missed some caret moves, hovered
+  timestamps had the wrong color, and usage above a quota showed as 100%.
+- `daemon pair`, `daemon set-password`, onboarding and `hub` failed on a `readline` import
+  cycle; compiler patch 24 fixes it.
+
+External plugins ran in a Node.js 22+ process from `PATH` until alpha 30; see
+[External plugins without Node.js](#external-plugins-without-nodejs).
+
+Not covered natively: unit tests and test helpers that run the daemon in their own process,
+22 specs that need provider accounts, and the desktop, mobile, Windows and macOS suites.
+
+To repeat the browser tests, use a temporary `HOME`, a short `TMPDIR` outside any Git
+repository, `opencode-ai` 1.x and both Playwright Chromium builds.
+
+## Paseo v0.20.1 rebase
+
+Both submodules pin `ccec0727196aa4790a681349656ac01bdd51100e`.
+The Porffor and performance patches apply cleanly to that release, including the shared performance
+changes from
+[Paseo Bun revision 27](https://github.com/maci0/paseo-bun/tree/f256a32) at
+`fcf43fb0787ef0f3ff2a0d39d7afc39a280f021f`. The terminal frame decoder uses
+incremental buffering with the Porffor V8-compatible codec.
+
+## Paseo v0.20.0 rebase
+
+The v0.20.0 port pinned upstream commit `9859141ab5edeee07ab516303b527d9da64e7d6a`.
+The source patch carries the Porffor changes directly against that release,
+keeping the new upstream provider, authentication, and daemon APIs without the
+scriptc fork's compatibility edits. The native registry covers all 20 upstream
+built-ins.
+
+The patch applies to a pristine release checkout. The server and CLI
+typechecks and 40 focused protocol, authentication, and terminal runtime
+tests passed. The native CLI and supervisor linked, and the CLI matched all
+eight recorded Node cases. Porffor generated C for the complete daemon
+worker. A full native daemon lifecycle run and full suite verification for
+this release remain open.
+
+The terminal worker uses the compatible V8 binary codec on Porffor.
+Twelve codec tests passed against Node's serializer. The v0.20.0 Node
+client authenticated with the real Porffor terminal worker, created
+a shell, captured its output, and shut it down.
+
+Run `make porffor-parity-check` after building the installed binaries.
+It checks CLI transcripts against Node, exercises terminal retention and
+shutdown without Node on the daemon's runtime path, and runs the
+upstream ephemeral-port and Cursor ACP fixtures through the native CLI.
+Use `PORFFOR_TEST_CLI` to point at another installed candidate.
+
+Run `make porffor-cli-suite` to invoke the upstream local CLI suite.
+The test runner forwards the installed executable to the shared CLI and
+daemon helpers. Tests that construct their own installation or process
+fixture still use that fixture. Run the same upstream suite without
+`PASEO_TEST_CLI` for the Node baseline.
+
+On Linux, the build links a Porffor speech worker and packages the Sherpa C
+API and ONNX Runtime beside it. The daemon launches that executable and
+reuses Paseo's existing speech worker messages. Run `make
+porffor-speech-check` after the worker build to create a real Silero
+session, send PCM over IPC, close the session, and check worker shutdown.
+Set `PORFFOR_SPEECH_MODELS` to the installed models directory to synthesize
+speech with Piper Alba and transcribe the PCM with Whisper Tiny English. The
+VAD lifecycle and this round trip passed with both the test process and the
+staged Linux speech worker running as native executables. This check also
+caught Porffor's `mkdtemp` returning NUL bytes in place of the directory it
+created. The compiler patch returns the actual path.
+
+The Linux archive uses the Web UI from the checksum-pinned upstream
+v0.20.0 server release. `make porffor-web-ui` extracts those browser assets
+beside the daemon. To package a local browser build, run Paseo's
+`npm run build:daemon-web-ui` and set `PORFFOR_WEB_UI_DIR` to the resulting
+`packages/server/dist/server/web-ui` directory.
+
+Linux programs are static. [static-libs.sh](../../scripts/static-libs.sh) builds their libraries from
+[pinned sources](../../native/static/sources.sha256), and Zig links them with musl. The speech worker
+links glibc instead, because sherpa-onnx and ONNX Runtime publish their archives for nothing else.
+A static program cannot load a library, so patch `32` lets `node:ffi` call the functions that
+[native/static](../../native/static) lists: SQLite, the PTY library and the speech library. A new
+`node:ffi` function has to be added there.
+
+Porffor's synchronous `node:sqlite` binding uses that SQLite on Linux and the system's library
+elsewhere. `make porffor-sqlite-check` verifies bindings,
+transactions, iteration, and persistent read-only reopen. The native Paseo
+database layer also passed a real migration, write, close, and reopen.
+
+## Record and replay
+
+Use the same Paseo commit and dependency lockfile for the Node baseline and
+the Porffor build ([build instructions](../../README.md#porffor-port)). Record with the
+built Node CLI and replay with the Porffor binary itself.
+
+```sh
+set -e
+make porffor-deps
+make porffor-cli
+(cd paseo && npm run build --workspace=@getpaseo/cli)
+recording=$(mktemp)
+trap 'rm -f "$recording"' EXIT
+python3 scripts/porffor-replay.py record "$recording" paseo/packages/cli/bin/paseo
+python3 scripts/porffor-replay.py replay "$recording" builds/porffor/paseo-tp
+```
+
+Each run starts with an empty temporary home. The replay compares exit
+status, stdout and stderr bytes, and the presence and contents of
+`config.json` after each case. Only the temporary home path is normalized.
+Record again only when the pinned baseline changes, and review baseline
+differences before accepting them. Replay returns a failing exit status when
+any case differs.
+
+## v0.15.4 evidence and completion
+
+| Behavior | Evidence |
+| --- | --- |
+| CLI startup and discovery | Native binary passed Paseo's foundation test and matched the recorded version, help, daemon help and unknown-command cases. |
+| Local config and daemon absence | Native binary matched the recorded daemon status and config set, get and unset cases, including config writes. |
+| Installer | Native `tp` passed an isolated local archive install, status, launch and removal check. |
+| Daemon lifecycle | The native CLI and supervisor started the real worker, served status and listing requests, restarted the worker and shut down cleanly. A rebuilt CLI and a worker selectively relinked with the bcrypt fix also passed upstream password-protected status. |
+| Terminals and built-in plugins | The terminal retained real shell output across a daemon worker restart. All 13 built-in plugins loaded during the installed daemon check. |
+| Provider execution, external plugins, relay and speech | Native parity remains open. |
+
+Extend the recordings as native components become usable. Record the CLI
+results, protocol responses and persisted state from isolated daemon sessions.
+Use local fixtures for external side effects and capture what they receive.
+Cover both successful operations and intentional errors, and link each covered
+behavior to its recorded case or upstream test.
+
+The completion gate is a clean replay, the full pinned Paseo suite, and
+end-to-end tests that exercise the shipped native CLI and daemon. Run the
+original suite with `npm test` in `paseo` for the baseline. Exercise the
+same CLI and daemon scenarios with the Porffor artifacts and verify that the
+test processes use those artifacts. For a focused native check, run
+`python3 scripts/porffor-daemon-check.py /path/to/installed/paseo-tp`. It uses
+an isolated home and checks daemon readiness, status, agent and provider
+listing, and shutdown. `--terminal-restart` also verifies that a real shell's
+output is retained during a daemon worker restart. The native gate also
+requires zero runtime fallbacks to Node or scriptc and zero stubs. The
+default-built CLI matched the eight initial recordings, and changing one
+recorded result made the replay exit with status 1. The full suite has yet to
+pass with Porffor.
+
+The initial Node CLI unit run on the pinned tree reported 358 passes, 18
+failures and one skip. The command classification and endpoint description
+fixes brought their two focused suites to 26/26. The initial run also found
+daemon lifecycle timeouts and plugin scaffold failures in the CLI-only
+dependency install. Those results still need a full workspace rerun.
+
+## Native build and packaging constraints
+
+The first native worker build was killed at the environment's 16 GiB memory
+limit while compiling C. The validator generator now emits batches of 24
+validators, retaining the existing export names and dispatch table. In the
+CLI C output, the largest validator unit fell from roughly 70 MiB to
+16 MiB. This is translation-unit size, not the finished worker's peak memory
+or runtime behavior.
+
+The sibling worker launch follows the process and asset layout used by
+[paseo-bun](https://github.com/maci0/paseo-bun/blob/main/docs/bun.md).
+Porffor's pinned runtime lacks Node-API addon loading and accepts only
+compile-time-known code in `node:vm`. Terminal and plugin parity therefore
+require explicit coverage of PTY I/O, resize, shutdown, and the installed
+plugin lifecycle. A passing supervisor fixture covers IPC and process
+launch, with the full server behavior still to verify.
+
+The split validators passed all 879 protocol tests with
+`npm test --workspace=@getpaseo/protocol -- --maxWorkers=1 --testTimeout=15000`
+under Node. The serial retry accommodated cold imports while the native
+compiler was active.
+
+The split worker subsequently linked on Linux x64 in 17 minutes 14 seconds.
+The build used `-O0 --compress-data`, with C compiler parallelism adjusted
+between one and four processes. A smoke test copied the native CLI,
+supervisor, and worker into a fresh directory and launched `paseo daemon
+run` from an isolated home. The CLI saved the listen setting, launched the
+supervisor, and the supervisor spawned the real worker. The worker exited
+with status 1 before readiness because its computed `require("undici")`
+targets an unlinked package. The complete suite remains blocked on daemon
+startup.
+
+A static Undici probe initialized Porffor's built-in compatibility module,
+whose dispatcher stores options without applying them to fetch. Importing
+the actual Undici package by its entry path compiled and linked, then
+failed at runtime with `ReferenceError: MessagePort is not defined`. The
+proxy behavior remains part of the parity gate.
+
+The network patch removes the computed Undici load. On Porffor, the
+runtime fetch hook uses Paseo's existing CONNECT proxy agent and bypass
+rules; on Node, Paseo still configures the Undici dispatcher. A
+native probe passed a real loopback fetch and observed the expected CONNECT
+request at a local proxy. All 22 Paseo network tests passed under Node, and
+the daemon typecheck passed. A full worker rebuild is needed to verify the
+next startup stage.
+
+The native terminal build uses a sibling executable and the existing
+`forkpty` shim through Porffor FFI. On Unix a native thread wakes the event
+loop through a pipe when output is ready. The JavaScript thread reads it in
+batches spaced 10 ms apart while output continues. Windows polls every 10 ms.
+The worker reuses Paseo's authenticated socket and frame protocol.
+The vendored xterm sources replace the browser-oriented npm bundles
+after one of those bundles crashed during native initialization.
+`make porffor-pty-check` exercises a real shell, input, output, window
+resize, and exit. The detached native terminal worker also passed an
+authenticated wire probe that created a shell, captured its output, and
+shut the worker down. Terminal retention across a full daemon restart
+and worker upgrade remains open.
+
+The public [dsh-bun project](https://github.com/evinelias/dsh-bun) replaces
+incompatible addons at the FFI boundary and preserves Node-compatible API
+contracts around its runtime changes. Paseo Bun applies the same approach
+with an executable-relative distribution, worker dispatch, and isolated
+archive tests. This port uses separate executables for the same dispatch
+boundaries. Its next distribution checks cover assets outside the source
+checkout, detached terminal continuity, and the absence of Node or Bun on
+the runtime path.
+
+The next worker hit two Porffor runtime faults during initialization. Traces
+found the collector reading a closure environment past the allocation bounds,
+and `RegExp.source` reading and escaping UTF-16 patterns as bytes before
+LinkifyIt recombined them. The port now carries a closure scanner bounds guard
+and a Unicode regex source fix. The standalone native LinkifyIt reproducer and a
+Unicode regex round trip passed with regenerated builtins. The full worker
+with both changes and the native terminal launcher still needs a complete
+startup run.
+
+The Porffor launcher now stages a versioned copy of the terminal executable,
+PTY library and shell integration under the Paseo home. It reuses the same
+atomic copy and pruning logic as the Node worker. The eight runtime copy
+tests passed with the standard build umask. The real native terminal wire
+check also passed from a staged copy after its original distribution was
+moved aside.
+
+`make dist` now builds a Porffor candidate archive with the CLI,
+supervisor, daemon worker, terminal worker, PTY library and runtime
+assets. The layout follows the executable-relative approach from
+Paseo Bun and the public dsh-bun sidecar build. Archive generation,
+SHA-256 verification, and the extracted CLI version passed using the
+available binaries. A native version probe also resolved the version
+from metadata beside its executable. The archive is a candidate until the
+real daemon and the full parity suite pass.
+
+The rebuilt native worker passed the earlier initialization faults and
+launched the real terminal executable. The installed-daemon smoke test
+then exposed an OpenCode bridge lookup under the compiler checkout. The
+port now resolves the prebuilt bridge and its v2 files beside the
+executable and routes built-in plugins to the existing static registry.
+With those paths selected in a selective native relink, bootstrap
+initialized agent storage, registered the MCP route, and bound the main
+HTTP socket. A TypeError during the post-listen initialization still
+prevents the supervisor from reporting readiness.
+
+The post-listen exception arose while Paseo initialized WebSocket runtime
+metrics: Porffor's `node:perf_hooks` did not export `monitorEventLoopDelay`.
+The compiler patch adds an unreferenced timer and a bounded delay histogram.
+The native probe `make porffor-event-loop-delay-check` captured a deliberate
+stall and verified that disabling and resetting the monitor work. Full
+daemon readiness still needs verification with the rebuilt runtime.
+
+A diagnostic relink with the metrics initialization bypassed loaded all
+13 bundled plugins and served CLI status, agent listing, and provider
+listing. A later metrics callback surfaced a missing `process.uptime()`.
+The port now computes elapsed time from the monotonic clock. The timed
+native smoke check verifies both uptime and the stall histogram.
+
+The installed lifecycle check also showed POSIX `SIGTERM` killing the
+supervisor directly, because Porffor did not dispatch process signal events.
+The runtime patch queues libuv signal events for JavaScript. A focused
+native probe confirmed SIGTERM delivery, removal of a once listener, and
+natural exit when only a signal listener remains.
+
+The pinned workspace's Node `npm test` run hit its 15-minute limit in
+the server unit suite. Before that limit it reported missing Expo
+dependencies, SDK boundary failures, and additional client, protocol,
+and server failures. The full native suite remains open.
+
+The signal-aware native supervisor and the diagnostic worker passed the
+installed checks for startup, status, agent listing, provider listing,
+and clean shutdown. A separate CLI run opened a real PTY, wrote a marker
+in the shell, restarted the daemon worker, and captured the marker from
+the same terminal afterward. The diagnostic worker bypassed the event-loop delay monitor. The next
+full worker build included both metrics APIs and the versioned terminal
+launcher. Paired with the signal-aware supervisor, it passed the
+extended installed check with Node, Bun, and scriptc absent from
+`PATH`. The Linux x64 candidate archive made from that set passed
+its checksum and contents checks.
+
+The upstream CLI lifecycle harness now takes
+`PASEO_TEST_CLI` as an absolute path to the native CLI. For example,
+from `paseo/packages/cli` run:
+
+```sh
+PASEO_TEST_CLI=/path/to/paseo-tp ../../node_modules/.bin/vitest run --maxWorkers=1 \
+  src/commands/daemon/lifecycle.e2e.test.ts \
+  -t 'removed flags|empty explicit selectors|local status uses the credential'
+```
+
+The first run passed the removed-flags and empty-selector cases. The
+authenticated local status case reached its 60-second test timeout
+while the native worker build was running.
+
+The focused bcrypt probe found that Porffor's numeric-salt overload
+throws. Paseo now generates the salt explicitly, keeping its
+existing cost of 12. All 13 Node authentication tests passed with this
+change. The native probe verified a Node-generated low-cost hash, and
+the native cost-12 hash exceeded 35 seconds. Password authentication
+performance remains a parity blocker.
+
+A standalone `-O2` build hashed and verified an interoperable cost-12
+password in roughly eight seconds per operation. Optimizing only the
+bcrypt C unit in the complete worker did not bring the upstream
+password-protected status test within its original deadline.
+
+The bcrypt hot loop now runs its original Feistel rounds as native
+32-bit operations. Salt generation, work factor, password handling, and
+hash verification remain with bcryptjs. `make porffor-bcrypt-check`
+passed cost-12 Node interoperability vectors for ASCII, Unicode, and
+embedded NUL, plus asynchronous verification of a generated hash.
+
+The selective daemon relink successfully authenticated the password
+and processed hello just after the CLI's 1.5-second handshake deadline.
+The Porffor status command now allows five seconds for a password
+handshake and keeps the 1.5-second status RPC deadline. The
+rebuilt native CLI passed the upstream password-protected status case
+with a worker selectively relinked with the native bcrypt function.
+The same worker accepted a correct password and rejected an incorrect
+password through a native agent-list request. The pinned TypeScript
+compiler passed both server and CLI typechecks.
+
+The final candidate passed all three selected upstream CLI lifecycle
+cases in one run. It also passed the extended installed terminal
+restart and shutdown check with no Node, Bun, or scriptc on `PATH`.
+The Linux x64 archive checksum passed, and its extracted CLI reported
+Paseo 0.15.4. The archive uses the selectively relinked bcrypt worker.

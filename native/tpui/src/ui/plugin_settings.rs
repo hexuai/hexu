@@ -105,8 +105,8 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-cleanup",
         name: "Cleanup",
-        summary: "Scan for stuck subagents and review stalled work.",
-        adds: &[(Place::Page, "Page with the scan for stuck subagents")],
+        summary: "End stuck subagents and archive what was quiet for a week.",
+        adds: &[(Place::Page, "Page with stuck subagents and stale agents, workspaces and projects")],
         page: Some(ActiveView::Cleanup),
         standalone: false,
     },
@@ -1119,6 +1119,8 @@ fn show_additions(
         }
     } else if shown.live || shown.problem.is_some() && !shown.adds.is_empty() {
         ""
+    } else if entry.id == "nested-workspaces" && mode == PluginUiMode::Plugin {
+        "The plugin only rearranges the web page of Paseo. Once its interface is loaded, this app nests the projects in its own sidebar."
     } else if entry.id == "nested-workspaces" && mode == PluginUiMode::BuiltIn {
         "Turned off in Settings → Sidebar."
     } else if !entry.runs() {

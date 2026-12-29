@@ -13,7 +13,7 @@ for (const size of [16, 32, 48, 64, 128, 256, 512, 1024]) {
   const png = await render(size, size <= 32 ? compact : "");
   await Bun.write(`${size}x${size}/tpui.png`, png);
 }
-await Bun.write("../../../../docs/logo.png", Bun.file("1024x1024/tpui.png"));
+await Bun.write("../../../../docs/images/logo.png", Bun.file("1024x1024/tpui.png"));
 
 const ios = await render(1024, "#bleed {display:inline}");
 await Bun.write("../../mobile/ios/Assets.xcassets/AppIcon.appiconset/TPUI.png", ios);

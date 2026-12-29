@@ -1,10 +1,12 @@
 # Vendored egui
 
-`egui`, `egui-wgpu` and `egui_glow` 0.38.1 from crates.io, with [`local.patch`](local.patch):
+`egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1 from crates.io, with [`local.patch`](local.patch):
 
 - `egui` gets `Ui::interact_many`, which registers the widgets of a kept panel together instead of one by
   one (`pane.rs` does it in every frame), and `Context::map_request_repaint_callback`, which lets `frame_pacer.rs`
   pace continuous repaint delays without replacing `eframe`'s callback.
+- `epaint` keeps the plan that `harfrust` shapes a script in a face with, up to 32 for a face. It made one
+  for each text, a third of what a new text costs. Its glyph atlas starts 128 pixels high instead of 32.
 - Both renderers get `set_greyscale`, which makes the fragment shader draw every mesh in shades of grey:
   text, icons, pictures, browser pages and plugins alike. Zen mode uses it. egui has no hook for a shader
   of its own.
@@ -14,8 +16,8 @@
   winit holds each redraw back until the next refresh.
 
 The tests of `tpui` do not include those in these crates. Run them with
-`cargo test --manifest-path vendor/egui-wgpu/Cargo.toml --features winit,x11 --lib`, and delete the
-`Cargo.lock` that this writes.
+`cargo test --manifest-path vendor/egui-wgpu/Cargo.toml --features winit,x11 --lib` and
+`cargo test --manifest-path vendor/epaint/Cargo.toml --features default_fonts --lib`, and delete the `Cargo.lock` that each writes.
 
 `[patch.crates-io]` in [`../Cargo.toml`](../Cargo.toml) puts them in place of the published crates. To
 move to another egui version, change the versions and checksums in [`vendor.ts`](vendor.ts), then:

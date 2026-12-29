@@ -6,9 +6,9 @@ use crate::state::{ActiveView, AppState, ConnectionState, home_relative, parse_i
 use crate::ui::widgets::single_line_summary;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// How many sessions of each provider are asked for. The daemon ranks all of them for every request,
@@ -36,6 +36,8 @@ pub struct Session {
     pub at: Option<i64>,
     /// It ran in a folder for temporary files, as the runs of scripts and tests do.
     is_temporary: bool,
+    /// It was started from within Paseo (Paseo-managed folder or Paseo prompt marker).
+    is_paseo: bool,
     /// What a search looks through, in lower case.
     text: String,
 }
@@ -64,11 +66,18 @@ impl From<Entry> for Session {
         let title = [title, first.clone()].into_iter().find(|text| !text.is_empty());
         let title = title.unwrap_or_else(|| "Untitled session".to_owned());
         let preview = [last, first].into_iter().find(|text| !text.is_empty() && *text != title).unwrap_or_default();
+        let is_paseo = is_paseo_folder(&entry.cwd)
+            || has_paseo_marker(
+                entry.title.as_deref(),
+                entry.first_prompt_preview.as_deref(),
+                entry.last_prompt_preview.as_deref(),
+            );
         Self {
             key: format!("{}\0{}", entry.provider_id, entry.provider_handle_id),
             folder: home_relative(Path::new(&entry.cwd)),
             at: parse_iso_secs(&entry.last_activity_at),
             is_temporary: is_temporary(&entry.cwd),
+            is_paseo,
             provider: entry.provider_id,
             handle: entry.provider_handle_id,
             cwd: entry.cwd,
@@ -79,19 +88,233 @@ impl From<Entry> for Session {
     }
 }
 
-/// Whether a folder of the daemon's host, which may run another system, is for temporary files.
+/// Whether `path` (normalized with `/` separators) is equal to or inside `prefix`.
+fn is_in_folder(path: &str, prefix: &str) -> bool {
+    let prefix = prefix.trim_end_matches('/');
+    if prefix.is_empty() {
+        return false;
+    }
+    path.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Whether `path` (with `/` separators) contains a path segment matching `pred`.
+fn has_segment(path: &str, pred: impl Fn(&str) -> bool) -> bool {
+    path.split('/').any(pred)
+}
+
+/// Whether `path` (with `/` separators) contains consecutive path segments `a` then `b`.
+fn has_segment_pair(path: &str, a: &str, b: &str, case_insensitive: bool) -> bool {
+    let eq = |x: &str, y: &str| if case_insensitive { x.eq_ignore_ascii_case(y) } else { x == y };
+    let mut prev: Option<&str> = None;
+    for seg in path.split('/') {
+        if prev.is_some_and(|p| eq(p, a)) && eq(seg, b) {
+            return true;
+        }
+        prev = Some(seg);
+    }
+    false
+}
+
+/// Whether `folder` is equal to or inside `base` (handling both Unix paths and Windows drive paths).
+fn matches_base_folder(folder: &str, base: &str) -> bool {
+    let base = base.trim();
+    if base.is_empty() {
+        return false;
+    }
+    if folder.as_bytes().get(1) == Some(&b':') {
+        if base.as_bytes().get(1) != Some(&b':')
+            || !folder.as_bytes()[0].eq_ignore_ascii_case(&base.as_bytes()[0])
+        {
+            return false;
+        }
+        let path = folder[2..].replace('\\', "/").to_lowercase();
+        let prefix = base[2..].replace('\\', "/").to_lowercase();
+        return is_in_folder(&path, &prefix);
+    }
+    base.starts_with('/') && is_in_folder(folder, base)
+}
+
+fn xdg_cache_home() -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var("XDG_CACHE_HOME").ok().filter(|v| !v.is_empty())
+}
+
+fn paseo_home_override() -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var("PASEO_HOME").ok().filter(|v| !v.is_empty())
+}
+
+/// Whether a folder of the daemon's host, which may run another system, is for temporary or cache files.
 fn is_temporary(folder: &str) -> bool {
-    const FOLDERS: [&str; 7] =
-        ["/tmp", "/var/tmp", "/dev/shm", "/var/folders", "/private/tmp", "/private/var/tmp", "/private/var/folders"];
+    is_temporary_in(folder, xdg_cache_home().as_deref())
+}
+
+fn is_temporary_in(folder: &str, xdg_cache: Option<&str>) -> bool {
+    const FOLDERS: [&str; 8] = [
+        "/tmp",
+        "/var/tmp",
+        "/var/cache",
+        "/dev/shm",
+        "/var/folders",
+        "/private/tmp",
+        "/private/var/tmp",
+        "/private/var/folders",
+    ];
     const ON_A_DRIVE: [&str; 3] = ["/temp", "/tmp", "/windows/temp"];
-    let is_in = |path: &str, folder: &&str| {
-        path.strip_prefix(*folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
+    if xdg_cache.is_some_and(|base| matches_base_folder(folder, base)) {
+        return true;
+    }
     if folder.as_bytes().get(1) != Some(&b':') {
-        return FOLDERS.iter().any(|temporary| is_in(folder, temporary));
+        return FOLDERS.iter().any(|temporary| is_in_folder(folder, temporary))
+            || has_segment(folder, |seg| seg == ".cache")
+            || has_segment_pair(folder, "Library", "Caches", true);
     }
     let path = folder[2..].replace('\\', "/").to_lowercase();
-    ON_A_DRIVE.iter().any(|temporary| is_in(&path, temporary)) || format!("{path}/").contains("/appdata/local/temp/")
+    ON_A_DRIVE.iter().any(|temporary| is_in_folder(&path, temporary))
+        || format!("{path}/").contains("/appdata/local/temp/")
+        || has_segment(&path, |seg| seg == ".cache")
+}
+
+/// Whether a folder belongs to Paseo's own managed state (e.g. `~/.paseo/workspaces`, `~/.paseo/worktrees`, or `PASEO_HOME`).
+fn is_paseo_folder(folder: &str) -> bool {
+    is_paseo_folder_in(folder, paseo_home_override().as_deref())
+}
+
+fn is_paseo_folder_in(folder: &str, paseo_home: Option<&str>) -> bool {
+    if paseo_home.is_some_and(|base| matches_base_folder(folder, base)) {
+        return true;
+    }
+    if folder.as_bytes().get(1) != Some(&b':') {
+        return has_segment(folder, |seg| seg == ".paseo");
+    }
+    let path = folder[2..].replace('\\', "/").to_lowercase();
+    has_segment(&path, |seg| seg == ".paseo")
+}
+
+/// Whether raw session metadata carries a Paseo-injected prompt or envelope marker.
+fn has_paseo_marker(title: Option<&str>, first: Option<&str>, last: Option<&str>) -> bool {
+    const METADATA_PROMPT: &str = "Generate metadata for a coding agent based on the user prompt.";
+    const SYSTEM_BANNER: &str = "You are running in Paseo, a graphical user interface for agents.";
+    [title, first, last].into_iter().flatten().any(|text| {
+        text.contains("<paseo-message ")
+            || text.trim_start().starts_with(METADATA_PROMPT)
+            || text.contains(SYSTEM_BANNER)
+    })
+}
+
+/// Extracts every `(provider, handle)` key known for an agent snapshot.
+fn collect_snapshot_handles(snapshot: &AgentSnapshot, out: &mut HashSet<String>) {
+    let mut add = |provider: &str, handle: &str| {
+        if !provider.is_empty() && !handle.is_empty() {
+            out.insert(format!("{provider}\0{handle}"));
+        }
+    };
+    if let Some(session_id) = snapshot.runtime_info.as_ref().and_then(|info| info.session_id.as_deref()) {
+        add(&snapshot.provider, session_id);
+    }
+    if let Some(persistence) = snapshot.persistence.as_ref() {
+        let p_provider = persistence.get("provider").and_then(Value::as_str);
+        for field in ["sessionId", "nativeHandle"] {
+            if let Some(handle) = persistence.get(field).and_then(Value::as_str) {
+                add(&snapshot.provider, handle);
+                if let Some(other) = p_provider
+                    && other != snapshot.provider
+                {
+                    add(other, handle);
+                }
+            }
+        }
+    }
+}
+
+/// Computes an order-independent, zero-allocation fingerprint of every handle held by `agents`.
+fn active_handles_fingerprint(agents: &HashMap<String, crate::state::AgentEntry>) -> (usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut sum = 0u64;
+    let mut count = 0usize;
+    let mut mix = |provider: &str, handle: &str| {
+        if provider.is_empty() || handle.is_empty() {
+            return;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        provider.hash(&mut h);
+        0u8.hash(&mut h);
+        handle.hash(&mut h);
+        sum = sum.wrapping_add(h.finish());
+        count += 1;
+    };
+    for entry in agents.values() {
+        let snap = &entry.snapshot;
+        if let Some(sid) = snap.runtime_info.as_ref().and_then(|i| i.session_id.as_deref()) {
+            mix(&snap.provider, sid);
+        }
+        if let Some(p) = snap.persistence.as_ref() {
+            let p_provider = p.get("provider").and_then(Value::as_str);
+            for field in ["sessionId", "nativeHandle"] {
+                if let Some(h) = p.get(field).and_then(Value::as_str) {
+                    mix(&snap.provider, h);
+                    if let Some(other) = p_provider
+                        && other != snap.provider
+                    {
+                        mix(other, h);
+                    }
+                }
+            }
+        }
+    }
+    (count, sum)
+}
+
+/// Reads all provider session handles recorded in a local Paseo daemon's `paseo.db` (read-only).
+pub(crate) fn read_paseo_db_handles(db_path: &Path) -> HashSet<String> {
+    let mut handles = HashSet::new();
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(db) = rusqlite::Connection::open_with_flags(db_path, flags) else {
+        return handles;
+    };
+    let _ = db.busy_timeout(Duration::from_millis(500));
+    crate::timeline_cache::configure_read_only_db(&db, 32_768, false);
+    if crate::paseo_tables::create_views(&db).is_err() {
+        return handles;
+    }
+    let Ok(mut stmt) = db.prepare(
+        "SELECT provider, handle, json_extract(record, '$.provider') FROM paseo_sessions",
+    ) else {
+        return handles;
+    };
+    let Ok(rows) = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    }) else {
+        return handles;
+    };
+    for (provider, handle, agent_provider) in rows.flatten() {
+        if handle.is_empty() {
+            continue;
+        }
+        if !provider.is_empty() {
+            handles.insert(format!("{provider}\0{handle}"));
+        }
+        if let Some(other) = agent_provider
+            && !other.is_empty()
+            && other != provider
+        {
+            handles.insert(format!("{other}\0{handle}"));
+        }
+    }
+    handles
+}
+
+struct DbHandlesLoad {
+    server_id: String,
+    rx: Option<mpsc::Receiver<HashSet<String>>>,
 }
 
 /// What the lists were asked for.
@@ -174,11 +397,22 @@ pub struct SessionImport {
     waiting: VecDeque<Arc<Session>>,
     running: Option<(Arc<Session>, Instant)>,
     /// What `rows` and the counts were made for: the provider, the text, and whether temporary folders
-    /// are left out. `None` if a list changed.
+    /// are left out. `None` if a list or known Paseo handles changed.
     arranged: Option<(Option<String>, String, bool)>,
     rows: Vec<Arc<Session>>,
     counts: Vec<(String, usize)>,
     temporary: usize,
+    /// Sessions hidden client-side because they originated in Paseo.
+    paseo_hidden: usize,
+    /// Provider session keys (`provider\0handle`) from active Paseo agents.
+    active_handles: HashSet<String>,
+    active_fingerprint: Option<(usize, u64)>,
+    /// Provider session keys (`provider\0handle`) from archived Paseo agents.
+    archived_handles: HashSet<String>,
+    archived_revision: Option<u64>,
+    /// Provider session keys (`provider\0handle`) read asynchronously from the local `paseo.db`.
+    db_handles: HashSet<String>,
+    db_loader: Option<DbHandlesLoad>,
 }
 
 impl SessionImport {
@@ -203,16 +437,30 @@ impl SessionImport {
         !self.with_temporary && !self.only_here
     }
 
+    /// Whether `session` originated from within Paseo and should be excluded from import.
+    fn is_from_paseo(&self, session: &Session) -> bool {
+        if matches!(self.jobs.get(&session.key), Some(Job::Done { .. })) {
+            return false;
+        }
+        session.is_paseo
+            || self.active_handles.contains(&session.key)
+            || self.archived_handles.contains(&session.key)
+            || self.db_handles.contains(&session.key)
+    }
+
     /// Asks for more if so many sessions are left out that little is listed.
     fn fill_up(&mut self) {
-        let sessions = || self.listings.iter().flat_map(|listing| &listing.sessions);
-        let listed = sessions().filter(|session| !session.is_temporary).count();
-        if self.hides_temporary()
-            && listed < LIMITS[0] as usize
-            && sessions().any(|session| session.is_temporary)
-            && self.has_more()
-            && !self.is_loading()
-        {
+        let hides_temp = self.hides_temporary();
+        let mut listed = 0usize;
+        let mut skipped = false;
+        for session in self.listings.iter().flat_map(|listing| &listing.sessions) {
+            if self.is_from_paseo(session) || (hides_temp && session.is_temporary) {
+                skipped = true;
+            } else {
+                listed += 1;
+            }
+        }
+        if skipped && listed < LIMITS[0] as usize && self.has_more() && !self.is_loading() {
             self.show_more();
         }
     }
@@ -255,7 +503,7 @@ impl SessionImport {
     }
 
     pub fn in_paseo(&self) -> usize {
-        self.listings.iter().map(|listing| listing.in_paseo).sum()
+        self.listings.iter().map(|listing| listing.in_paseo).sum::<usize>() + self.paseo_hidden
     }
 
     /// Whether a provider filled its page, so that it may have more.
@@ -278,6 +526,7 @@ impl SessionImport {
     pub fn refresh(&mut self) {
         self.asked = None;
         self.typed_at = None;
+        self.db_loader = None;
     }
 
     /// Forgets everything of a daemon. Its late answers must not match a search of the next one.
@@ -325,9 +574,14 @@ impl SessionImport {
         self.counts.clear();
         self.rows.clear();
         self.temporary = 0;
+        self.paseo_hidden = 0;
         for listing in &self.listings {
             let before = self.rows.len();
             for session in listing.sessions.iter().filter(finds) {
+                if self.is_from_paseo(session) {
+                    self.paseo_hidden += 1;
+                    continue;
+                }
                 self.temporary += usize::from(session.is_temporary);
                 if !(hides && session.is_temporary) {
                     self.rows.push(session.clone());
@@ -369,11 +623,99 @@ impl AppState {
         }
     }
 
+    /// Keeps `session_import` in sync with active/archived Paseo agents and local `paseo.db` handles.
+    fn sync_import_known_paseo(&mut self, ctx: &egui::Context) {
+        self.ensure_archived_agents_listed(ctx);
+        let server_id = match &self.connection {
+            ConnectionState::Connected(info) => info.server_id.clone(),
+            _ => return,
+        };
+        let graph_rev = self.graph.revision();
+        let is_local = crate::local_diff::is_local_daemon(&self.daemon_url);
+        let import = &mut self.session_import;
+
+        // 1. Poll background local paseo.db read (if in flight).
+        if let Some(loader) = import.db_loader.as_mut()
+            && let Some(rx) = loader.rx.as_ref()
+        {
+            match rx.try_recv() {
+                Ok(handles) => {
+                    if handles != import.db_handles {
+                        import.db_handles = handles;
+                        import.arranged = None;
+                    }
+                    loader.rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    loader.rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        // 2. Spawn background read of local paseo.db once per connection/refresh (off the UI thread).
+        if !cfg!(test)
+            && is_local
+            && import.db_loader.as_ref().is_none_or(|loader| loader.server_id != server_id)
+        {
+            let (tx, rx) = mpsc::channel();
+            let expected_server = server_id.clone();
+            let repaint_ctx = ctx.clone();
+            let started = std::thread::Builder::new()
+                .name("import-paseo-db".into())
+                .spawn(move || {
+                    let Some(home) = crate::places::paseo_home() else {
+                        return;
+                    };
+                    if !expected_server.is_empty() {
+                        let actual = std::fs::read_to_string(home.join("server-id")).unwrap_or_default();
+                        if actual.trim() != expected_server {
+                            return;
+                        }
+                    }
+                    let handles = read_paseo_db_handles(&home.join("paseo.db"));
+                    if tx.send(handles).is_ok() {
+                        repaint_ctx.request_repaint();
+                    }
+                })
+                .is_ok();
+            import.db_loader = Some(DbHandlesLoad { server_id, rx: started.then_some(rx) });
+        }
+
+        // 3. Sync archived agent handles when the archive set changes.
+        if import.archived_revision != Some(graph_rev) {
+            let mut next = HashSet::new();
+            for entry in self.graph.archived.values() {
+                collect_snapshot_handles(&entry.snapshot, &mut next);
+            }
+            if next != import.archived_handles {
+                import.archived_handles = next;
+                import.arranged = None;
+            }
+            import.archived_revision = Some(graph_rev);
+        }
+
+        // 4. Sync active agent handles (zero-allocation fast path when unchanged).
+        let fp = active_handles_fingerprint(&self.agents);
+        if import.active_fingerprint != Some(fp) {
+            let mut next = HashSet::new();
+            for entry in self.agents.values() {
+                collect_snapshot_handles(&entry.snapshot, &mut next);
+            }
+            if next != import.active_handles {
+                import.active_handles = next;
+                import.arranged = None;
+            }
+            import.active_fingerprint = Some(fp);
+        }
+    }
+
     /// Asks for the sessions that the page is set to.
     pub fn follow_session_import(&mut self, ctx: &egui::Context) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             return;
         }
+        self.sync_import_known_paseo(ctx);
         let searches = self.features().import_session_search;
         let here = self.selected_directory().filter(|_| self.session_import.only_here).map(str::to_owned);
         let import = &mut self.session_import;
@@ -705,14 +1047,177 @@ pub mod tests {
     #[test]
     fn folders_for_temporary_files_are_known_on_every_system() {
         for folder in [
-            "/tmp", "/tmp/run-1", "/var/tmp/x", "/dev/shm/x", "/private/tmp/x", "/var/folders/ab/cd/T/x",
-            "C:\\Users\\dev\\AppData\\Local\\Temp\\x", "c:/users/dev/appdata/local/temp", "D:\\Temp\\x", "C:\\Windows\\Temp",
+            "/tmp", "/tmp/run-1", "/var/tmp/x", "/var/cache/x", "/dev/shm/x", "/private/tmp/x", "/var/folders/ab/cd/T/x",
+            "/home/maci/.cache", "/home/maci/.cache/paseo-cloud/agyw", "/home/maci/.cache/agy-listen/c0ae19ebdb",
+            "~/.cache/agy-listen/c0ae19ebdb", "/Users/dev/Library/Caches/tool", "/Library/Caches/tool",
+            "C:\\Users\\dev\\AppData\\Local\\Temp\\x", "c:/users/dev/appdata/local/temp", "C:\\Users\\dev\\.cache\\tool",
+            "D:\\Temp\\x", "C:\\Windows\\Temp",
         ] {
             assert!(is_temporary(folder), "{folder}");
         }
-        for folder in ["", "/", "/tmpfiles", "/home/dev/tmp", "/work/app", "C:\\work\\temp", "C:\\Templates", "C:", "é:"] {
+        assert!(is_temporary_in("/custom/xdg-cache/agy-listen", Some("/custom/xdg-cache")));
+        assert!(!is_temporary_in("/custom/xdg-cache-other/app", Some("/custom/xdg-cache")));
+        assert!(is_temporary_in("D:\\CacheHome\\sub", Some("d:\\cachehome")));
+        for folder in [
+            "", "/", "/tmpfiles", "/home/dev/tmp", "/home/dev/.cache-backup", "/home/dev/my.cache/app",
+            "/home/dev/cache-service", "/Users/dev/Library/CachesProject", "/work/app",
+            "C:\\work\\temp", "C:\\Templates", "C:", "é:",
+        ] {
             assert!(!is_temporary(folder), "{folder}");
         }
+    }
+
+    #[test]
+    fn cache_folders_are_hidden_until_temporary_folders_is_ticked() {
+        let (mut state, _sent) = connected(&["claude"]);
+        follow(&mut state);
+        let mut agy = entry("claude", "agy", 5);
+        agy["cwd"] = "/home/maci/.cache/agy-listen/c0ae19ebdb".into();
+        let mut cloud = entry("claude", "cloud", 4);
+        cloud["cwd"] = "/home/maci/.cache/paseo-cloud/agyw".into();
+        let mut project = entry("claude", "work", 3);
+        project["cwd"] = "/home/maci/Projects/turbopaseo".into();
+        answer(&mut state, "claude", &[agy, cloud, project]);
+        assert_eq!(titles(&mut state), ["Session work"]);
+        assert_eq!(state.session_import.temporary(), 2);
+        state.session_import.with_temporary = true;
+        assert_eq!(titles(&mut state), ["Session agy", "Session cloud", "Session work"]);
+    }
+
+    #[test]
+    fn paseo_folders_and_markers_are_detected_precisely() {
+        for folder in [
+            "/home/maci/.paseo",
+            "/home/maci/.paseo/workspaces/wks_ed9117dc36201fce",
+            "/home/maci/.paseo/worktrees/07p7us7j/catalog-dispatch",
+            "~/.paseo/workspaces/wks_1",
+            "C:\\Users\\dev\\.paseo\\workspaces\\wks_1",
+        ] {
+            assert!(is_paseo_folder(folder), "{folder}");
+        }
+        assert!(is_paseo_folder_in("/srv/paseo-data/workspaces/w1", Some("/srv/paseo-data")));
+        assert!(!is_paseo_folder_in("/srv/paseo-data-2/app", Some("/srv/paseo-data")));
+        for folder in [
+            "/home/maci/Projects/turbopaseo",
+            "/home/maci/Projects/paseo",
+            "/home/maci/.paseo-dev/app",
+            "/work/app",
+        ] {
+            assert!(!is_paseo_folder(folder), "{folder}");
+        }
+        assert!(has_paseo_marker(None, Some("hello\n\n<paseo-message kind=\"agent-message\" message-id=\"1\"/>"), None));
+        assert!(has_paseo_marker(None, Some("Generate metadata for a coding agent based on the user prompt."), None));
+        assert!(has_paseo_marker(None, None, Some("You are running in Paseo, a graphical user interface for agents.")));
+        assert!(!has_paseo_marker(Some("Fix bug"), Some("Please fix the import filter"), Some("Done")));
+    }
+
+    #[test]
+    fn paseo_started_sessions_are_excluded_while_external_sessions_remain() {
+        let (mut state, _sent) = connected(&["opencode", "claude"]);
+        // Active Paseo agent with runtime session ID.
+        let active: AgentSnapshot = serde_json::from_value(json!({
+            "id": "agent-active",
+            "provider": "claude",
+            "cwd": "/home/maci/Projects/turbopaseo",
+            "runtimeInfo": { "sessionId": "active-handle" },
+        })).unwrap();
+        state.agents.insert(active.id.clone(), state.agent_entry(active, None));
+        // Archived Paseo agent (e.g. Agent Arena "Judge: hi") with persistence sessionId.
+        let archived: AgentSnapshot = serde_json::from_value(json!({
+            "id": "agent-judge",
+            "provider": "opencode",
+            "cwd": "/home/maci/Projects/turbopaseo",
+            "title": "Judge: hi",
+            "archivedAt": "2026-12-29T09:28:51.962Z",
+            "persistence": { "provider": "opencode", "sessionId": "ses_judge_hi" },
+        })).unwrap();
+        state.graph.add_archived([state.agent_entry(archived, None)]);
+
+        // Local paseo.db with an archived/historical session handle.
+        let db_home = crate::paseo_tables::fixtures::home(crate::paseo_tables::fixtures::Layout::Fresh);
+        let db_handles = read_paseo_db_handles(&db_home.file);
+        assert!(!db_handles.is_empty(), "fixture DB should yield Paseo session handles");
+        state.session_import.db_handles = db_handles.clone();
+        let db_key = db_handles.iter().next().unwrap().clone();
+        let (db_provider, db_handle) = db_key.split_once('\0').unwrap();
+
+        follow(&mut state);
+
+        let mut in_paseo_ws = entry("opencode", "ws-sess", 10);
+        in_paseo_ws["cwd"] = "/home/maci/.paseo/workspaces/wks_ed9117dc36201fce".into();
+        in_paseo_ws["title"] = "Standalone design review · Astra retry".into();
+
+        let mut in_paseo_wt = entry("claude", "wt-sess", 9);
+        in_paseo_wt["cwd"] = "/home/maci/.paseo/worktrees/07p7us7j/branch".into();
+
+        let mut archived_judge = entry("opencode", "ses_judge_hi", 8);
+        archived_judge["cwd"] = "/home/maci/Projects/turbopaseo".into();
+        archived_judge["title"] = "Judge: hi".into();
+
+        let mut active_sess = entry("claude", "active-handle", 7);
+        active_sess["cwd"] = "/home/maci/Projects/turbopaseo".into();
+
+        let mut marked_sess = entry("claude", "marked-sess", 6);
+        marked_sess["cwd"] = "/home/maci/Projects/turbopaseo".into();
+        marked_sess["firstPromptPreview"] = "Task\n\n<paseo-message kind=\"agent-message\" message-id=\"m1\"/>".into();
+
+        let mut from_db = entry(db_provider, db_handle, 5);
+        from_db["cwd"] = "/home/maci/Projects/turbopaseo".into();
+
+        let mut external_a = entry("claude", "ext-1", 4);
+        external_a["cwd"] = "/home/maci/Projects/turbopaseo".into();
+        external_a["title"] = "External terminal session".into();
+
+        let mut external_b = entry("opencode", "ext-2", 3);
+        external_b["cwd"] = "/home/maci/Projects/paseo".into();
+        external_b["title"] = "External paseo repo work".into();
+
+        let mut claude_entries = vec![in_paseo_wt, active_sess, marked_sess, external_a];
+        let mut opencode_entries = vec![in_paseo_ws, archived_judge, external_b];
+        if db_provider == "claude" {
+            claude_entries.push(from_db);
+        } else if db_provider == "opencode" {
+            opencode_entries.push(from_db);
+        } else {
+            state.providers.push(ProviderSnapshotEntry { provider: db_provider.into(), ..Default::default() });
+            follow(&mut state);
+            answer(&mut state, db_provider, &[from_db]);
+        }
+        answer(&mut state, "claude", &claude_entries);
+        answer(&mut state, "opencode", &opencode_entries);
+
+        assert_eq!(titles(&mut state), ["External terminal session", "External paseo repo work"]);
+        assert_eq!(state.session_import.in_paseo(), 6);
+
+        // Paseo sessions stay hidden even when Temporary folders is ticked.
+        state.session_import.with_temporary = true;
+        assert_eq!(titles(&mut state), ["External terminal session", "External paseo repo work"]);
+    }
+
+    #[test]
+    fn older_sessions_fill_the_place_of_paseo_sessions_left_out() {
+        let (mut state, mut sent) = connected(&["claude"]);
+        let limits = |sent: &mut UnboundedReceiver<UiCommand>| -> Vec<u32> {
+            asks(sent)
+                .into_iter()
+                .filter_map(|ask| match ask {
+                    Ask::ImportableSessions { limit, .. } => Some(limit),
+                    _ => None,
+                })
+                .collect()
+        };
+        let page: Vec<Value> = (0..25)
+            .map(|n| {
+                let mut e = entry("claude", &format!("p{n}"), 59 - n % 60);
+                e["cwd"] = "/home/maci/.paseo/workspaces/wks_1".into();
+                e
+            })
+            .collect();
+        follow(&mut state);
+        assert_eq!(limits(&mut sent), [25]);
+        answer(&mut state, "claude", &page);
+        follow(&mut state);
+        assert_eq!(limits(&mut sent), [75]);
     }
 
     #[test]

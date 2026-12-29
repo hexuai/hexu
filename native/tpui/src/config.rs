@@ -958,6 +958,9 @@ pub struct AppConfig {
     /// Moves the dust and the mark on the empty page of a new conversation.
     #[serde(default = "default_true")]
     pub animate_home: bool,
+    /// Shows the duel stage in Agent arena. See [`AppConfig::show_arena_visualizations`].
+    #[serde(default = "default_true")]
+    pub arena_visualizations: bool,
     /// Draws no more frames than the display shows. Off, motion is drawn as fast as it can be.
     #[serde(default = "default_true")]
     pub vsync: bool,
@@ -1062,6 +1065,7 @@ impl Default for AppConfig {
             zen_mode: false,
             animate_interface: true,
             animate_home: true,
+            arena_visualizations: true,
             vsync: true,
             max_fps: None,
             download_updates: true,
@@ -1088,6 +1092,11 @@ impl AppConfig {
     /// Whether the interface moves: Zen mode overrides the setting without changing it.
     pub const fn animates_interface(&self) -> bool {
         self.animate_interface && !self.zen_mode
+    }
+
+    /// Whether Agent arena shows its duel stage: Zen mode overrides the setting without changing it.
+    pub const fn show_arena_visualizations(&self) -> bool {
+        self.arena_visualizations && !self.zen_mode
     }
 
     /// Clamped hold-Space dictation delay for empty message boxes.
@@ -2047,5 +2056,54 @@ mod tests {
             config.clamp();
             assert_eq!(config.max_fps, expected);
         }
+    }
+
+    #[test]
+    fn arena_visualizations_defaults_roundtrips_and_respects_zen_mode() {
+        let default = AppConfig::default();
+        assert!(default.arena_visualizations);
+        assert!(default.show_arena_visualizations());
+
+        // Missing field in older config files loads as true.
+        let old: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(old.arena_visualizations);
+        assert!(old.show_arena_visualizations());
+
+        for enabled in [false, true] {
+            let config = AppConfig {
+                arena_visualizations: enabled,
+                ..AppConfig::default()
+            };
+            let encoded = serde_json::to_string(&config).unwrap();
+            assert!(encoded.contains(&format!("\"arenaVisualizations\":{enabled}")));
+            let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded.arena_visualizations, enabled);
+        }
+
+        for (arena_visualizations, zen_mode, expected) in [
+            (true, false, true),
+            (false, false, false),
+            (true, true, false),
+            (false, true, false),
+        ] {
+            let config = AppConfig {
+                arena_visualizations,
+                zen_mode,
+                ..AppConfig::default()
+            };
+            assert_eq!(
+                config.show_arena_visualizations(),
+                expected,
+                "arena_visualizations={arena_visualizations}, zen_mode={zen_mode}"
+            );
+        }
+
+        // Turning Zen mode on and off leaves the saved preference untouched.
+        let mut config = AppConfig::default();
+        config.zen_mode = true;
+        assert!(!config.show_arena_visualizations());
+        assert!(config.arena_visualizations);
+        config.zen_mode = false;
+        assert!(config.show_arena_visualizations());
     }
 }

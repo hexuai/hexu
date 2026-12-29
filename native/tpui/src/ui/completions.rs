@@ -263,6 +263,9 @@ impl Completions<'_> {
             return offers;
         }
         let from_provider = state.slash_commands_for(self.agent_id);
+        let provider = self.agent_id.and_then(|id| Some(state.agents.get(id)?.snapshot.provider.clone()));
+        // The New workspace page does not run them.
+        let built_in = self.agent_id.map(|_| state.builtin_slash_commands(provider.as_deref())).unwrap_or_default();
         let from_plugins = state.plugin_slash_commands();
         let use_aliases = match self.agent_id {
             Some(_) => state.use_builtin_aliases(),
@@ -273,7 +276,14 @@ impl Completions<'_> {
             description: text.clone(),
             argument_hint: String::new(),
         });
-        let all = aliases.map(|c| (OfferKind::Alias, c))
+        let manages = self.agent_id.is_some() && state.use_builtin_aliases() && state.has_plugin("paseo-alias");
+        let alias = manages.then(|| SlashCommand {
+            name: "alias".into(),
+            description: "Define your own slash commands".into(),
+            argument_hint: "add | remove | list".into(),
+        });
+        let all = aliases.chain(alias).map(|c| (OfferKind::Alias, c))
+            .chain(built_in.into_iter().map(|c| (OfferKind::Plugin, c)))
             .chain(from_plugins.into_iter().map(|c| (OfferKind::Plugin, c)))
             .chain(from_provider.iter().cloned().map(|c| (OfferKind::Provider, c)));
         let offers = command_offers(&token.query, all);
