@@ -291,7 +291,7 @@ The screenshots show demo data.
 In **Settings → Skills**, use **Install TPUI skills** to install these skills on your computer, or
 **Install Paseo skills** to install the selected Paseo skills on the connected daemon:
 
-- [tabbar](native/tpui/skills/tabbar/SKILL.md) organizes the open tabs in groups.
+- [tpui-tabbar](native/tpui/skills/tpui-tabbar/SKILL.md) organizes the open tabs in groups.
 - [paseo-tidy](native/tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
   online hosts clear names, and adds missing project icons. It needs Bun.
 

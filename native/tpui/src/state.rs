@@ -2640,6 +2640,8 @@ pub struct YoloAuditEntry {
 }
 
 const YOLO_AUDIT_LIMIT: usize = 200;
+/// Above this, a start drops the marks of closed tabs whose agents are not listed.
+const MAX_CLOSED_TABS: usize = 1000;
 
 pub struct ApprovalKey {
     pub agent_id: String,
@@ -4905,7 +4907,7 @@ impl AppState {
                         self.agents.remove(&id);
                         self.staged_switches.remove(&id);
                         self.yolo_approved.retain(|(aid, _)| aid != &id);
-                        self.close_tab(&id);
+                        self.forget_tab(&id);
                         self.timelines.remove(&id);
                         self.evict_cached_timeline(&id);
                         agents_dirty = true;
@@ -5778,10 +5780,13 @@ impl AppState {
         let view = self.active_view;
         for id in self.open_tabs.clone() {
             if !self.agents.contains_key(&id) {
-                self.close_tab(&id);
+                self.forget_tab(&id);
             }
         }
-        self.closed_tabs.retain(|id| self.agents.contains_key(id));
+        // The list ends after the 200 latest agents. An older one can return to it, still closed.
+        if self.closed_tabs.len() > MAX_CLOSED_TABS {
+            self.closed_tabs.retain(|id| self.agents.contains_key(id));
+        }
         // The agent snapshot can arrive before the workspace snapshot.
         self.tab_order.retain(|_, ids| {
             ids.retain(|id| self.agents.contains_key(id));
@@ -6055,6 +6060,7 @@ impl AppState {
             self.staged_switches.remove(&id);
             self.yolo_approved.retain(|(aid, _)| aid != &id);
             self.close_tab(&id);
+            self.closed_tabs.remove(&id);
             self.timelines.remove(&id);
             self.evict_cached_timeline(&id);
         }
@@ -6613,7 +6619,7 @@ impl AppState {
             .collect();
         for aid in removed_agents {
             self.agents.remove(&aid);
-            self.close_tab(&aid);
+            self.forget_tab(&aid);
         }
         if self.selected_workspace_id.as_deref() == Some(&workspace_id) {
             self.selected_workspace_id = None;
@@ -7614,6 +7620,16 @@ impl AppState {
             }
         }
         self.subscribe_timelines();
+    }
+
+    /// Takes the tab of a missing agent out of the strip. If the agent returns, so does the tab,
+    /// unless the user had closed it.
+    fn forget_tab(&mut self, id: &str) {
+        let closed = self.closed_tabs.contains(id);
+        self.close_tab(id);
+        if !closed {
+            self.closed_tabs.remove(id);
+        }
     }
 
     /// Takes a tab out of the strip. Its draft stays, as the sidebar can open it again.
@@ -12136,6 +12152,51 @@ mod tests {
         events.send(workspaces(&["first", "second"])).unwrap();
         state.drain_daemon_events(&ctx);
         assert_eq!(state.selected_workspace_id, None);
+    }
+
+    #[test]
+    fn a_closed_tab_stays_closed_when_its_agent_is_missing_from_the_first_list() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let agent = |id: &str| AgentSnapshot {
+            id: id.into(),
+            workspace_id: Some("ws".into()),
+            ..Default::default()
+        };
+        state.on_agents = OnAgents::RestoreView;
+        state.selected_workspace_id = Some("ws".into());
+        state.open_tabs = vec!["listed".into(), "open".into()];
+        state.closed_tabs.insert("closed".into());
+        events.send(DaemonEvent::AgentsSnapshot(vec![(agent("listed"), None)])).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.workspace_tabs(), ["listed"]);
+
+        for id in ["closed", "open"] {
+            events.send(DaemonEvent::AgentUpsert(agent(id), None)).unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+        assert!(state.agents.contains_key("closed"));
+        assert_eq!(state.workspace_tabs(), ["listed", "open"], "only the user closes a tab for good");
+
+        for id in ["closed", "open"] {
+            events.send(DaemonEvent::AgentRemove(id.into())).unwrap();
+            events.send(DaemonEvent::AgentUpsert(agent(id), None)).unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.workspace_tabs(), ["listed", "open"]);
+
+        state.closed_tabs.extend((0..MAX_CLOSED_TABS).map(|n| format!("gone-{n}")));
+        state.load_restored_view();
+        assert_eq!(state.closed_tabs, HashSet::from(["closed".to_owned()]), "the marks have a limit");
     }
 
     #[test]

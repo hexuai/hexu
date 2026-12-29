@@ -1,5 +1,5 @@
 ---
-name: tabbar
+name: tpui-tabbar
 description: Organize open agent tabs in the TurboPaseo desktop tab bar. Use to list tabs, create or rename groups, change their colors, move tabs between groups, collapse or expand groups, and ungroup tabs.
 ---
 
