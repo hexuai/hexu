@@ -968,8 +968,7 @@ impl BugReports {
         if self.is_elsewhere() {
             return Some("Another TPUI window takes care of the bug reports".into());
         }
-        let missing = self.checks.iter().find(|check| !check.met && check.need.is_needed_for(step));
-        if let Some(check) = missing {
+        if let Some(check) = self.missing(step) {
             return Some(format!("{}: {}", check.need.label(), check.text));
         }
         if matches!(step, Step::Issue | Step::Pull) {
@@ -979,6 +978,16 @@ impl BugReports {
             let is_chosen = self.agent(settings, &state.providers).is_some();
             (!is_chosen).then(|| "Choose an agent in the settings first".to_owned())
         })
+    }
+
+    fn missing(&self, step: Step) -> Option<&Check> {
+        self.checks.iter().find(|check| !check.met && check.need.is_needed_for(step))
+    }
+
+    /// Whether the user can solve [`Self::problem`] in the settings of the plugin.
+    pub fn is_solved_in_settings(&self, step: Step, settings: &Settings, state: &AppState) -> bool {
+        let is_there = self.missing(step).is_some() || obstacle(state).is_none();
+        is_there && !self.is_elsewhere() && self.problem(step, settings, state).is_some()
     }
 
     /// The report of a crash as the agent gets it.

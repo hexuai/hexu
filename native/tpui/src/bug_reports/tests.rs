@@ -40,6 +40,11 @@ impl BugReports {
         self.questions.push_back(id.to_owned());
     }
 
+    /// The statistics do not name an agent.
+    pub fn forget_use(&mut self) {
+        self.used.clear();
+    }
+
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.todo)
     }

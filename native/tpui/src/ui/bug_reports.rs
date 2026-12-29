@@ -143,10 +143,7 @@ fn perform(ui: &Ui, state: &mut AppState, what: Do) {
             state.show_toast("Copied the report without private data");
         }
         Do::Edit { id, step, title, body, done } => state.bug_reports.edit(&id, step, &title, &body, done),
-        Do::Settings => {
-            crate::ui::settings::open_bug_reports();
-            state.open_view(crate::state::ActiveView::Settings);
-        }
+        Do::Settings => open_settings(state),
         Do::Form(open) => {
             state.bug_reports.form.open = open;
             if open {
@@ -156,6 +153,11 @@ fn perform(ui: &Ui, state: &mut AppState, what: Do) {
             }
         }
     }
+}
+
+fn open_settings(state: &mut AppState) {
+    crate::ui::settings::open_bug_reports();
+    state.open_view(crate::state::ActiveView::Settings);
 }
 
 /// The field for the description, where pictures can be pasted.
@@ -689,6 +691,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
         return;
     }
     let problem = |step: Step| reports.problem(step, settings, state);
+    let in_settings = |step: Step| reports.is_solved_in_settings(step, settings, state);
     card(ui, p, |ui| match case.stage {
         Stage::New => {
             heading(ui, p, if case.muted { "You are not asked about this crash" } else { "Have an agent look at this crash?" });
@@ -698,7 +701,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                 ui.add_space(6.0);
             }
             ui.label(muted(p, what_follows(settings)));
-            show_problem(ui, p, problem(Step::Cause).as_deref());
+            show_problem(ui, p, problem(Step::Cause).as_deref(), in_settings(Step::Cause), todo);
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(problem(Step::Cause).is_none(), |ui| {
@@ -795,7 +798,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                     show_draft(ui, p, case, step, todo);
                 }
             }
-            show_problem(ui, p, problem(step).as_deref());
+            show_problem(ui, p, problem(step).as_deref(), in_settings(step), todo);
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 let label = match step {
@@ -828,7 +831,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
             heading(ui, p, "It stopped");
             ui.add_space(6.0);
             icon_line(ui, p, Icon::CircleX, Tone::Danger.color(p), &case.note);
-            show_problem(ui, p, problem(case.step).as_deref().filter(|problem| *problem != case.note));
+            show_problem(ui, p, problem(case.step).as_deref().filter(|problem| *problem != case.note), in_settings(case.step), todo);
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(problem(case.step).is_none(), |ui| {
@@ -873,11 +876,22 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
     ui.add_space(16.0);
 }
 
-fn show_problem(ui: &mut Ui, p: &Palette, problem: Option<&str>) {
+/// `in_settings` adds the way to where the problem is solved, also if its text is shown elsewhere.
+fn show_problem(ui: &mut Ui, p: &Palette, problem: Option<&str>, in_settings: bool, todo: &mut Vec<Do>) {
     if let Some(problem) = problem {
         ui.add_space(8.0);
         icon_line(ui, p, Icon::TriangleAlert, Tone::Warning.color(p), problem);
     }
+    if in_settings {
+        ui.add_space(8.0);
+        if settings_button(ButtonKind::Secondary).show(ui, p).clicked() {
+            todo.push(Do::Settings);
+        }
+    }
+}
+
+fn settings_button(kind: ButtonKind) -> TextButton<'static> {
+    TextButton::new(kind, "Open the settings").icon(Icon::Settings)
 }
 
 /// The text that is published, to be changed.
@@ -1320,13 +1334,14 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ctx.data(|data| data.get_temp(panel)).filter(|(id, _, _): &(String, f64, bool)| *id == case.id).unwrap_or_else(|| (case.id.clone(), time, false));
     let settings = &state.config.bug_reports;
     let problem = state.bug_reports.problem(Step::Cause, settings, state);
+    let in_settings = state.bug_reports.is_solved_in_settings(Step::Cause, settings, state);
     let agent = state.bug_reports.agent(settings, &state.providers);
     let log = state.bug_reports.crash(&case.id);
     // It can open while the user types or clicks somewhere.
     let is_fresh = time - begun < 0.4;
     dialog_backdrop(ctx, &p, panel);
     let mut later = !is_fresh && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let (mut start, mut details) = (false, false);
+    let (mut start, mut details, mut to_settings) = (false, false, false);
     let width = (ctx.viewport_rect().width() - 32.0).min(DIALOG_WIDTH).floor() - 2.0 * PAD;
     let content = |ui: &mut Ui| {
         ui.set_width(width);
@@ -1361,8 +1376,12 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         checkbox(ui, &p, &mut mute, "Don’t ask again for this crash");
         ui.add_space(10.0);
         dialog_buttons(ui, |ui| {
-            let find = TextButton::new(ButtonKind::Primary, "Find the cause").icon(Icon::Search);
-            start = ui.add_enabled_ui(problem.is_none(), |ui| find.show(ui, &p)).inner.clicked();
+            if in_settings {
+                to_settings = settings_button(ButtonKind::Primary).show(ui, &p).clicked();
+            } else {
+                let find = TextButton::new(ButtonKind::Primary, "Find the cause").icon(Icon::Search);
+                start = ui.add_enabled_ui(problem.is_none(), |ui| find.show(ui, &p)).inner.clicked();
+            }
             later |= TextButton::new(ButtonKind::Secondary, "Not now").show(ui, &p).clicked();
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 details = TextButton::new(ButtonKind::Ghost, "Show details").show(ui, &p).clicked();
@@ -1379,13 +1398,16 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
             .show(ui, content);
     });
     ctx.data_mut(|data| data.insert_temp(panel, (id.clone(), begun, mute)));
-    if is_fresh || !(start || later || details) {
+    if is_fresh || !(start || later || details || to_settings) {
         return;
     }
     ctx.data_mut(|data| data.remove::<(String, f64, bool)>(panel));
     if details {
         state.open_view(crate::state::ActiveView::BugReports);
         state.bug_reports.open_case = Some(id.clone());
+    }
+    if to_settings {
+        open_settings(state);
     }
     if start {
         if mute {
