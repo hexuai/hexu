@@ -5293,11 +5293,12 @@ impl AppState {
         max_budget: Duration,
         max_events: usize,
     ) -> bool {
-        let mut had_local = self.poll_local_diff_events(ctx) | self.poll_timeline_cache(ctx, max_budget);
-        self.compacting.learn();
+        let mut had_local = self.poll_local_diff_events(ctx);
         if had_local {
             self.changes.everything();
         }
+        had_local |= self.poll_timeline_cache(ctx, max_budget);
+        self.compacting.learn();
         let Some(rx) = self.client.as_ref().map(|c| c.event_rx.clone()) else {
             return had_local;
         };
@@ -5334,8 +5335,22 @@ impl AppState {
             processed += 1;
             let updated = match &ev {
                 DaemonEvent::AgentDelta(delta) => Some(delta.id.clone()),
+                DaemonEvent::AgentFastDelta(delta) => Some(delta.id.to_string()),
                 DaemonEvent::AgentUpsert(snap, _) => Some(snap.id.clone()),
-                DaemonEvent::TimelineStreamItem { .. } | DaemonEvent::Rtt(_) => None,
+                DaemonEvent::WorkspaceFastDelta(delta) if self.only_lists(&delta.id) => {
+                    self.changes.listed(&delta.id, None);
+                    None
+                }
+                // No panel shows the graph or a terminal.
+                DaemonEvent::TimelineStreamItem { .. }
+                | DaemonEvent::Rtt(_)
+                | DaemonEvent::HistoryRead { .. }
+                | DaemonEvent::ArchivedAgentsListed { .. }
+                | DaemonEvent::TerminalFrame { .. } => None,
+                DaemonEvent::TimelineLoaded { agent_id, .. } | DaemonEvent::TimelineFailed { agent_id, .. } => {
+                    self.note_history(agent_id);
+                    None
+                }
                 _ => {
                     self.changes.everything();
                     None
@@ -6165,7 +6180,10 @@ impl AppState {
                         && let Some(entry) = self.agents.get_mut(&agent_id)
                     {
                         for row in &page.entries {
-                            agents_dirty |= note_quota_stop(&mut entry.snapshot, &row.item, &row.timestamp);
+                            if note_quota_stop(&mut entry.snapshot, &row.item, &row.timestamp) {
+                                agents_dirty = true;
+                                self.changes.everything();
+                            }
                             compaction::note_past(&entry.snapshot, &row.provider, &row.item, &row.timestamp);
                         }
                     }
@@ -9363,6 +9381,25 @@ impl AppState {
         self.split_layout.is_some()
     }
 
+    /// Whether the panels show a workspace only in the list of the sidebar.
+    fn only_lists(&self, workspace: &str) -> bool {
+        let is_in_it = |id: &String| {
+            self.agents.get(id).is_some_and(|entry| entry.snapshot.workspace_id.as_deref() == Some(workspace))
+        };
+        self.workspaces.contains_key(workspace)
+            && self.selected_workspace_id.as_deref() != Some(workspace)
+            && !self.selected_agent_id.iter().chain(&self.split_visible_agents()).any(is_in_it)
+    }
+
+    /// Notes that another history of an agent changes what shows it.
+    fn note_history(&mut self, agent: &str) {
+        use crate::pane::Pane;
+        self.changes.rows(agent, 0);
+        if self.shows_conversation(agent) {
+            [Pane::Composer, Pane::Explorer, Pane::Tabs].into_iter().for_each(|pane| self.changes.pane(pane));
+        }
+    }
+
     /// Marks UI regions changed by an agent update relative to `before`.
     fn note_agent_update(&mut self, id: &str, before: Option<AgentEntry>) {
         let (Some(mut before), Some(entry)) = (before, self.agents.get(id)) else {
@@ -9897,6 +9934,7 @@ impl AppState {
                 .or_insert_with(|| AgentTimeline::new(&hit.agent_id));
             if tl.apply_cached(&hit.agent_id, hit.timeline) {
                 changed = true;
+                self.note_history(&hit.agent_id);
             }
             if start.elapsed() >= max_budget {
                 ctx.request_repaint();
@@ -9918,6 +9956,7 @@ impl AppState {
         tl.fetching = true;
         tl.fetching_since = Some(Instant::now());
         tl.error = None;
+        self.changes.rows(agent_id, 0);
         self.send_cmd(UiCommand::FetchTimeline {
             agent_id: agent_id.to_owned(),
             before: None,
@@ -15042,6 +15081,8 @@ mod tests {
 
     #[test]
     fn a_new_status_of_another_agent_concerns_only_its_rows_and_the_tabs() {
+        use crate::pane::Changes;
+        use crate::turbopaseo::AgentFastDelta;
         let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
         let (events, event_rx) = crossbeam_channel::unbounded();
         let mut state = AppState::new(
@@ -15071,15 +15112,116 @@ mod tests {
         state.select_agent("shown".into());
 
         other.status = "running".into();
-        let mut expected = crate::pane::Changes::default();
+        let mut expected = Changes::default();
         expected.pane(crate::pane::Pane::Tabs);
         expected.listed("other", Some("ws"));
         assert_eq!(changes(&other, &mut state), expected);
 
         other.title = Some("Another title".into());
-        let mut expected = crate::pane::Changes::default();
-        expected.everything();
-        assert_eq!(changes(&other, &mut state), expected);
+        let mut everything = Changes::default();
+        everything.everything();
+        assert_eq!(changes(&other, &mut state), everything);
+
+        // An update that holds only what changed says the same.
+        let mut changes = |delta: AgentFastDelta| {
+            events.send(DaemonEvent::AgentFastDelta(delta)).unwrap();
+            state.drain_daemon_events(&ctx);
+            std::mem::take(&mut state.changes)
+        };
+        let ends = AgentFastDelta { id: "other".into(), status: Some("idle".into()), ..Default::default() };
+        assert_eq!(changes(ends), expected);
+        let shown = AgentFastDelta { id: "shown".into(), status: Some("running".into()), ..Default::default() };
+        assert_eq!(changes(shown), everything);
+    }
+
+    #[test]
+    fn an_update_of_a_workspace_that_is_not_open_concerns_only_its_row() {
+        use crate::pane::Changes;
+        use crate::turbopaseo::WorkspaceFastDelta;
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        for id in ["open", "other"] {
+            state.workspaces.insert(id.into(), WorkspaceDescriptor { id: id.into(), ..Default::default() });
+        }
+        state.selected_workspace_id = Some("open".into());
+        let mut row = Changes::default();
+        row.listed("other", None);
+        let mut everything = Changes::default();
+        everything.everything();
+        for (id, expected) in [("open", &everything), ("other", &row), ("new", &everything)] {
+            state.changes = Changes::default();
+            let delta = WorkspaceFastDelta { id: id.into(), status: Some("running".into()), ..Default::default() };
+            events.send(DaemonEvent::WorkspaceFastDelta(delta)).unwrap();
+            state.drain_daemon_events(&egui::Context::default());
+            assert_eq!(state.changes, *expected, "the workspace {id}");
+        }
+    }
+
+    #[test]
+    fn what_no_panel_shows_changes_none() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let frame = crate::protocol::TerminalFrame::Output(b"text".to_vec());
+        for event in [
+            DaemonEvent::HistoryRead { agent_id: "a".into(), read: None },
+            DaemonEvent::TerminalFrame { generation: 0, frame },
+        ] {
+            events.send(event).unwrap();
+            state.drain_daemon_events(&egui::Context::default());
+            assert_eq!(state.changes, crate::pane::Changes::default());
+        }
+    }
+
+    #[test]
+    fn a_loaded_history_concerns_only_what_shows_it() {
+        use crate::pane::{Changes, Pane};
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        for id in ["shown", "other"] {
+            let agent = AgentSnapshot { id: id.into(), status: "idle".into(), ..Default::default() };
+            events.send(DaemonEvent::AgentUpsert(agent, None)).unwrap();
+        }
+        state.drain_daemon_events(&ctx);
+        state.select_agent("shown".into());
+        for (id, panes) in [("shown", &[Pane::Composer, Pane::Explorer, Pane::Tabs][..]), ("other", &[])] {
+            for event in [
+                DaemonEvent::TimelineLoaded { agent_id: id.into(), page: TimelinePage::default() },
+                DaemonEvent::TimelineFailed { agent_id: id.into(), reason: "a test".into() },
+            ] {
+                state.changes = Changes::default();
+                events.send(event).unwrap();
+                state.drain_daemon_events(&ctx);
+                let mut expected = Changes::default();
+                expected.rows(id, 0);
+                panes.iter().for_each(|pane| expected.pane(*pane));
+                assert_eq!(state.changes, expected, "the history of {id}");
+            }
+        }
     }
 
     #[test]
