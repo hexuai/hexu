@@ -701,6 +701,13 @@ fn show_heading(
         ui.add_space(10.0);
         search_field(ui, p, "plugin_search", search, HINT, width);
     }
+    if starting > 0 {
+        ui.add_space(6.0);
+        ui.label(muted(
+            p,
+            "Plugins can take a few minutes to compile on the first start after installation or an update.",
+        ));
+    }
     ui.add_space(12.0);
 }
 
@@ -808,7 +815,8 @@ fn show_row(
 ) -> Option<String> {
     let summary = entry.summary(shown);
     let problem = shown.problem.as_ref().filter(|problem| !problem.failed);
-    let detail = if entry.plugin.is_some_and(is_starting) {
+    let starting = entry.plugin.is_some_and(is_starting);
+    let detail = if starting {
         "Starting on the daemon"
     } else {
         problem.map_or(summary.as_str(), |problem| &problem.text)
@@ -885,7 +893,7 @@ fn show_row(
     let top = cy - extra * 0.5 + ui_row(9.0) - first * 0.5;
     let cut = detail.elided;
     ui.painter().galley(Pos2::new(left, top), detail, p.foreground_muted);
-    (problem.is_some() || cut).then_some(summary)
+    (starting || problem.is_some() || cut).then_some(summary)
 }
 
 /// What a row holds at its right end: the switch, and the way out of a problem.
@@ -1280,8 +1288,8 @@ fn show_buttons(
         let Some(plugin) = entry.plugin else {
             return;
         };
-        // A failed plugin has these two beside its error.
-        if !failed {
+        // A failed plugin has its restart action beside the error.
+        if !failed && !is_starting(plugin) {
             let restart = PluginAction::Reload(entry.id.to_owned());
             button(ui, kind(), Icon::RotateCcw, "Restart", restart);
         }
@@ -1831,10 +1839,12 @@ mod tests {
         };
         assert!(is_starting(&starting));
         assert!(failure(&starting).is_none());
-        let mut section =
-            Section::with_settings(AppConfig::default(), vec![starting], 660.0);
+        let mut section = Section::with_settings(AppConfig::default(), vec![starting], 660.0);
         assert!(!section.has("Restart"));
         assert!(!section.has("Show the log"));
+        section.click("Alias details");
+        assert!(!section.has("Restart"));
+        assert!(section.has("Show the log"));
     }
 
     #[test]
