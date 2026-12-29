@@ -12,6 +12,7 @@ use crate::ui::widgets::{
     search_field,
 };
 use crate::icons::Icon;
+use crate::theme::Palette;
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::BTreeMap;
@@ -192,6 +193,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     state.workspace_map = map;
 }
 
+/// The outline of the open workspace's tile.
+fn open_edge(p: &Palette) -> Color32 {
+    p.foreground_muted
+}
+
 fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect, found: bool, is_first: bool) -> bool {
     let p = &state.palette;
     let response = ui.interact(cell, ui.scope_id().with(("map_tile", &tile.id)), Sense::click());
@@ -230,8 +236,8 @@ fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect,
     }
     let is_open = state.selected_workspace_id.as_deref() == Some(tile.id.as_str());
     if is_open || is_first || lit {
-        let edge = if is_first || lit { p.foreground } else { p.border_focus };
-        ui.painter().rect_stroke(square.expand(2.0), radius, Stroke::new(1.5, edge), StrokeKind::Outside);
+        let edge = if is_first || lit { p.foreground } else { open_edge(p) };
+        ui.painter().rect_stroke(square.expand(2.0), radius, Stroke::new(2.0, edge), StrokeKind::Outside);
     }
     let title = ws.title_across_projects();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
@@ -277,5 +283,19 @@ mod tests {
         assert_eq!(before[0], ("zoo".into(), "zoo/one".into()), "the older project comes first");
         assert_eq!(add("bee", "one", 3)[..2], before);
         assert_eq!(add("zoo", "two", 4)[0].1, "zoo/one zoo/two");
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+    use crate::theme::{ThemeKind, contrast};
+
+    #[test]
+    fn the_open_tile_outline_stands_out_in_every_theme() {
+        for theme in ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            assert!(contrast(open_edge(&p), p.surface0) >= 3.0, "{theme:?}");
+        }
     }
 }
