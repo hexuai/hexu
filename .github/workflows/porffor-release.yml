@@ -83,6 +83,7 @@ jobs:
           tar -xf "$zig_tar" -C "$RUNNER_TEMP"
           printf '%s\n' "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/zig-x86_64-linux-0.17.1/zig" version
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Install native build dependencies (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -159,7 +160,9 @@ jobs:
           make porffor-deps
           make dist
           make tp-check
-          if [ "$RUNNER_OS" = Linux ]; then make tpui-check; fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            (root="$PWD"; cd native/tpui && TPUI_GHOSTTY_PREFIX="$root/builds/ghostty-vt" CARGO_TARGET_DIR="$root/builds/tpui-target" cargo test --release --locked)
+          fi
       - name: Verify the installed archive
         id: archive_verification
         shell: bash
