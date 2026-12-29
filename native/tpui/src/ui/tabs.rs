@@ -1145,6 +1145,7 @@ fn paint_floating_tab(
         Stroke::new(1.0, border.gamma_multiply(0.85)),
         StrokeKind::Inside,
     );
+    let p = &p.on_selection();
     let cy = rect.center().y;
     let mark_pos = Pos2::new(rect.left() + 16.0, cy);
     let status = entry.snapshot.agent_status();
@@ -1169,6 +1170,15 @@ fn paint_floating_tab(
     paint_title(&painter, state, at, width, entry, vertical, p.foreground);
     if in_broadcast {
         painter.circle_filled(Pos2::new(rect.right() - 10.0, cy), 3.0, p.accent_bright);
+    }
+}
+
+/// The ground of a tab of the workspace in the Windows 2000 theme.
+pub(super) fn paint_classic_tab(ui: &Ui, p: &Palette, rect: Rect, active: bool, lit: bool) {
+    let shape = rect.with_min_y(rect.top() + if active { 1.0 } else { 3.0 });
+    crate::win2k::paint_tab(ui.painter(), shape, active);
+    if lit {
+        crate::win2k::paint_focus(ui.painter(), rect.shrink2(Vec2::new(3.0, 5.0)), p.foreground);
     }
 }
 
@@ -2761,8 +2771,10 @@ fn tab_trailing_width(state: &AppState, id: &str) -> f32 {
 }
 
 fn paint_background_badge(ctx: &egui::Context, painter: &egui::Painter, p: &Palette, center: Pos2) {
-    let badge = Rect::from_center_size(center, Vec2::splat(20.0));
-    painter.rect_filled(badge, CornerRadius::same(5), p.dot_running.gamma_multiply(0.18));
+    if !p.win2k {
+        let badge = Rect::from_center_size(center, Vec2::splat(20.0));
+        painter.rect_filled(badge, CornerRadius::same(5), p.dot_running.gamma_multiply(0.18));
+    }
     paint_icon_at(ctx, painter, Icon::SquareTerminal, center, 15.0, p.dot_running);
 }
 
@@ -2836,11 +2848,7 @@ fn show_tab(
         paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), lit && bare);
     }
     let fill = if classic {
-        let shape = rect.with_min_y(rect.top() + if active { 1.0 } else { 3.0 });
-        crate::win2k::paint_tab(ui.painter(), shape, active);
-        if lit {
-            crate::win2k::paint_focus(ui.painter(), rect.shrink2(Vec2::new(3.0, 5.0)), p.foreground);
-        }
+        paint_classic_tab(ui, p, rect, active, lit);
         crate::win2k::FACE
     } else {
         p.surface_sidebar.blend(if active {
@@ -2851,7 +2859,7 @@ fn show_tab(
             marked.blend(hover_fill(p))
         })
     };
-    let p = &if p.win2k && tab.vertical && active { p.on_selection() } else { *p };
+    let p = &p.when_selected(tab.vertical && active);
     if tab.in_broadcast {
         ui.painter().rect_stroke(
             rect,
@@ -3198,6 +3206,7 @@ fn menu_tab(
         };
         ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     }
+    let p = &p.when_selected(selected);
     let indent = if indented { 12.0 } else { 0.0 };
     let cy = rect.center().y;
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 15.0 + indent, cy));

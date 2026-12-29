@@ -1348,13 +1348,19 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 }
                 let inspected = view.inspected.as_deref() == Some(row.key.as_str());
                 let last = i + 1 == view.rows.len() && !inspected;
-                if let Some(picked) = show_row(ui, &list, row, last, inspected, &mut still_asking) {
+                let lines = if p.win2k {
+                    let below = view.rows[i + 1..].iter().map(|row| row.depth.into());
+                    win2k::lines_below(row.depth.into(), below)
+                } else {
+                    0
+                };
+                if let Some(picked) = show_row(ui, &list, row, lines, last, inspected, &mut still_asking) {
                     action = Some(picked);
                 }
                 if inspected
                     && let RowKind::Process { info, .. } = &row.kind
                 {
-                    show_inspected(ui, &p, info, row.depth, i + 1 == view.rows.len());
+                    show_inspected(ui, &p, info, row.depth, lines, i + 1 == view.rows.len());
                 }
             }
         });
@@ -1842,13 +1848,7 @@ fn show_database_summary_only(
     } else {
         Stroke::new(1.0, p.border)
     };
-    let fill = if selected {
-        p.surface_selected
-    } else if response.hovered() {
-        p.surface_hover
-    } else {
-        p.surface1
-    };
+    let fill = tile_fill(p, selected, response.hovered());
     let scrubbing = paint_tile(ui, p, response.rect, &tile, fill, border);
     paint_icon(
         ui,
@@ -2327,13 +2327,7 @@ fn show_summary(
         } else {
             Stroke::new(1.0, p.border)
         };
-        let fill = if selected {
-            p.surface_selected
-        } else if response.hovered() {
-            p.surface_hover
-        } else {
-            p.surface1
-        };
+        let fill = tile_fill(p, selected, response.hovered());
         let scrubbing = paint_tile(ui, p, response.rect, tile, fill, border);
         let disclosure = if selected {
             Icon::ChevronDown
@@ -2946,6 +2940,17 @@ fn disk_split(disk: DiskUse) -> String {
     let (_, size) = rate_unit(disk.total());
     let (read, written) = (rate_figure(disk.read, size), rate_figure(disk.written, size));
     format!("{read} read, {written} written")
+}
+
+/// The graphs of a tile need a light ground, so the frame alone marks it in the Windows 2000 theme.
+fn tile_fill(p: &Palette, selected: bool, hovered: bool) -> Color32 {
+    if selected && !p.win2k {
+        p.surface_selected
+    } else if hovered {
+        p.surface_hover
+    } else {
+        p.surface1
+    }
 }
 
 fn paint_tile(
@@ -3606,11 +3611,44 @@ pub(crate) fn format_uptime(started_at: i64) -> Option<String> {
 }
 
 /// The details of a process under its row.
-fn show_inspected(ui: &mut Ui, p: &Palette, info: &ProcessInfo, depth: u8, last: bool) {
+fn show_inspected(ui: &mut Ui, p: &Palette, info: &ProcessInfo, depth: u8, lines: u32, last: bool) {
     let bottom = if last { 7 } else { 0 };
     let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
     let inset = FIRST_CHEVRON_X + f32::from(depth) * INDENT + 14.0;
     let rect = show_process_details(ui, p, info, None, inset, radius);
+    paint_guides(ui, p, rect, None, depth, lines);
+}
+
+fn is_process(row: &Row) -> bool {
+    matches!(row.kind, RowKind::Process { .. })
+}
+
+/// The icon of a process that runs a terminal or a script.
+fn process_icon(row: &Row) -> Option<Icon> {
+    match &row.kind {
+        RowKind::Process { info, is_root: true } => match info.owner {
+            Owner::Terminal { .. } => Some(Icon::SquareTerminal),
+            Owner::Script { .. } => Some(Icon::Play),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The middle of the icon of a row `depth` deep.
+fn icon_x(rect: Rect, depth: u8) -> f32 {
+    rect.left() + FIRST_CHEVRON_X + f32::from(depth) * INDENT + 22.0
+}
+
+/// Paints a guide for each row around this one. The Windows 2000 theme joins the last one to the
+/// row at `end`; `lines` are those that go on below.
+fn paint_guides(ui: &Ui, p: &Palette, rect: Rect, end: Option<Pos2>, depth: u8, lines: u32) {
+    if p.win2k {
+        let center = Pos2::new(icon_x(rect, depth), end.map_or(rect.top(), |end| end.y));
+        let icon = Rect::from_center_size(center, Vec2::splat(16.0));
+        let to = end.map(|end| end.x);
+        return win2k::paint_tree_lines(ui.painter(), icon, to, rect.y_range(), INDENT, depth.into(), lines);
+    }
     for level in 0..depth {
         let x = rect.left() + FIRST_CHEVRON_X + f32::from(level) * INDENT;
         paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
@@ -3783,6 +3821,7 @@ fn show_row(
     ui: &mut Ui,
     list: &ListContext<'_>,
     row: &Row,
+    lines: u32,
     last: bool,
     inspected: bool,
     still_asking: &mut bool,
@@ -3793,7 +3832,7 @@ fn show_row(
     if !ui.is_rect_visible(rect) {
         return None;
     }
-    let is_leaf_process = row.open.is_none() && matches!(row.kind, RowKind::Process { .. });
+    let is_leaf_process = row.open.is_none() && is_process(row);
     let sense = if row.open.is_some() || is_leaf_process {
         Sense::click()
     } else {
@@ -3808,21 +3847,23 @@ fn show_row(
     }
     let is_lit = (hovered || has_open_menu(ui, &resp)) && !inspected;
     paint_hover(ui, p, resp.id, rect, radius, is_lit);
+    let p = &p.when_selected(inspected);
     flow::opens(&resp);
     let columns = Columns::new(rect, list.show_gpu, list.show_net, list.mode);
     let cy = rect.center().y;
-    for level in 0..row.depth {
-        let x = rect.left() + FIRST_CHEVRON_X + f32::from(level) * INDENT;
-        paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
-    }
     let mut left = rect.left() + FIRST_CHEVRON_X + f32::from(row.depth) * INDENT;
+    // Most processes have no icon, so their name begins there.
+    let gap = if process_icon(row).is_none() && is_process(row) { 3.0 } else { 0.0 };
+    paint_guides(ui, p, rect, Some(Pos2::new(left + 14.0 - gap, cy)), row.depth, lines);
     if let Some(open) = row.open {
         let tint = if hovered {
             p.foreground
         } else {
             p.foreground_muted
         };
-        paint_disclosure(ui, p, Pos2::new(left, cy), open, tint);
+        // The boxes of the Windows 2000 theme stand on the lines.
+        let x = if p.win2k { icon_x(rect, row.depth) - INDENT + 0.5 } else { left };
+        paint_disclosure(ui, p, Pos2::new(x, cy), open, tint);
     }
     left += 14.0;
 
@@ -3870,17 +3911,13 @@ fn show_row(
                 }
             }
             let command = format!("{} {}", info.name, info.args);
-            let (icon, name, detail) = match &info.owner {
-                Owner::Terminal { .. } if *is_root => {
-                    (Some(Icon::SquareTerminal), "Terminal", command.as_str())
-                }
-                Owner::Script { name, .. } if *is_root => {
-                    (Some(Icon::Play), name.as_str(), command.as_str())
-                }
-                _ => (None, info.name.as_str(), info.args.as_str()),
+            let (name, detail) = match &info.owner {
+                Owner::Terminal { .. } if *is_root => ("Terminal", command.as_str()),
+                Owner::Script { name, .. } if *is_root => (name.as_str(), command.as_str()),
+                _ => (info.name.as_str(), info.args.as_str()),
             };
             let mut x = left;
-            if let Some(icon) = icon {
+            if let Some(icon) = process_icon(row) {
                 paint_icon(ui, icon, icon_at, 14.0, p.foreground_muted);
                 x = name_at;
             }
@@ -3906,7 +3943,7 @@ fn show_row(
             title
         }
         RowKind::LeftoverAgent { label } => {
-            ui.painter().circle_filled(icon_at, 3.0, p.dot_idle);
+            paint_status_indicator(ui.painter(), icon_at, crate::protocol::AgentStatus::Idle, p, state.anim_time());
             paint_name(ui, p, name_at, cy, right, (label, ""), Weight::Regular);
             label
         }
@@ -3935,7 +3972,7 @@ fn show_row(
         }
     };
 
-    paint_figures(ui, list, &columns, cy, row, pid);
+    paint_figures(ui, p, list, &columns, cy, row, pid);
     if row.open.is_some() {
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), name)
@@ -4109,13 +4146,13 @@ pub(crate) fn paint_command(
 
 fn paint_figures(
     ui: &Ui,
+    p: &Palette,
     list: &ListContext<'_>,
     columns: &Columns,
     cy: f32,
     row: &Row,
     pid: Option<u32>,
 ) {
-    let p = list.p;
     let tone = cpu_tone(row.cpu, list.state.processes.snapshot.cores);
     let idle = row.cpu < 0.5;
     if columns.bars {

@@ -11,6 +11,7 @@ use crate::ui::widgets::{
     ButtonKind, TextButton, Tone, badge, card, confirm_dialog, copy_button, field_fill, muted, paint_hairline,
     paint_icon, paint_truncated_text, wrapped_galley,
 };
+use crate::win2k::{self, Edge};
 use egui::{CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::path::{Path, PathBuf};
@@ -462,7 +463,15 @@ fn compare(ui: &mut Ui, p: &Palette, chosen: Choice, runs: Option<Choice>) -> Op
         } else {
             Stroke::new(1.0, p.border_accent)
         };
-        painter.rect(button, 6, if is_chosen { p.surface2 } else { p.surface1 }, stroke, StrokeKind::Inside);
+        if p.win2k {
+            let edge = if is_chosen { Edge::Pressed } else { Edge::Raised };
+            win2k::paint_bevel(&painter, button, win2k::FACE, edge);
+            if resp.has_focus() {
+                win2k::paint_focus(&painter, button.shrink(4.0), p.foreground);
+            }
+        } else {
+            painter.rect(button, 6, if is_chosen { p.surface2 } else { p.surface1 }, stroke, StrokeKind::Inside);
+        }
         let is_running = runs == Some(choice);
         let middle = button.center().y;
         let name_y = if is_running { middle - ui_row(8.0) } else { middle };

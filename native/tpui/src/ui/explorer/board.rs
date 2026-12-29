@@ -310,11 +310,11 @@ fn composer(ui: &mut Ui, p: &Palette, workspace: &str, draft: &mut Draft) -> boo
         // Enter posts, Shift+Enter starts a new line.
         let enter = ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| take_enter(&mut i.events, |m| !m.shift));
         ui.horizontal_top(|ui| {
-            let width = ui.available_width() - ui_row(if pending { 84.0 } else { 64.0 });
-            let field = ui.vertical(|ui| growing_field_with_id(ui, p, id, &mut draft.text, "Post or @mention an agent", width));
-            name_field(&field.inner, "Message to the board");
             let button = TextButton::new(ButtonKind::Primary, "Post");
             let button = if pending { button.busy() } else { button };
+            let width = ui.available_width() - ui.spacing().item_spacing.x - button.width(ui);
+            let field = ui.vertical(|ui| growing_field_with_id(ui, p, id, &mut draft.text, "Post or @mention an agent", width));
+            name_field(&field.inner, "Message to the board");
             post = ui.add_enabled_ui(ready, |ui| button.show(ui, p).clicked()).inner;
         });
         post |= enter && ready;

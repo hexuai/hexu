@@ -497,7 +497,9 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
 
 /// A command for a terminal with a button that copies it.
 fn show_command(ui: &mut Ui, p: &Palette, command: &str) {
-    egui::Frame::new().fill(p.surface2).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
+    let frame = egui::Frame::new().corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 4));
+    let frame = if p.win2k { frame.fill(crate::win2k::WINDOW).stroke(Stroke::new(1.0, p.border)) } else { frame.fill(p.surface2) };
+    frame.show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 copy_button(ui, p, "Copy the command", command);

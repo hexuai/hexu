@@ -333,6 +333,65 @@ pub fn paint_tree_box(painter: &Painter, center: Pos2, closed: bool) {
     painter.add(Shape::mesh(mesh));
 }
 
+/// The bit of [`lines_below`] for the line under the icons at `level`.
+fn tree_bit(level: u16) -> u32 {
+    1_u32.checked_shl(level.into()).unwrap_or(0)
+}
+
+/// Which vertical lines of a tree go on below a row of `levels` levels, a bit for each level and
+/// one for the line to its own children. `below` are the levels of the rows that follow it.
+pub fn lines_below(levels: u16, below: impl IntoIterator<Item = u16>) -> u32 {
+    let mut below = below.into_iter().peekable();
+    let has_children = below.peek().is_some_and(|depth| *depth > levels);
+    let mut open = if has_children { tree_bit(levels) } else { 0 };
+    let mut left = levels;
+    for depth in below {
+        if left == 0 || depth == 0 {
+            break;
+        }
+        if depth <= left {
+            left = depth - 1;
+            open |= tree_bit(left);
+        }
+    }
+    open
+}
+
+/// Paints the lines of a tree around `icon`: one below each of the `levels` rows around it, `step`
+/// apart, the one that leads to it and ends at `to`, and the one to its children. `open` comes from
+/// [`lines_below`]. Without `to`, for what a row shows below itself, only those lines are painted.
+pub fn paint_tree_lines(
+    painter: &Painter,
+    icon: Rect,
+    to: Option<f32>,
+    y: egui::Rangef,
+    step: f32,
+    levels: u16,
+    open: u32,
+) {
+    let w = line(painter.ctx().pixels_per_point());
+    let dots = |rect| paint_dither(painter, rect, SHADOW);
+    let at = icon.center();
+    if open & tree_bit(levels) != 0 {
+        let x = at.x.floor();
+        dots(Rect::from_x_y_ranges(x..=x + w, icon.bottom()..=y.max));
+    }
+    for level in 0..levels {
+        let x = (at.x - f32::from(levels - level) * step).floor();
+        let goes_on = open & tree_bit(level) != 0;
+        if goes_on || (to.is_some() && level + 1 == levels) {
+            let bottom = if goes_on { y.max } else { at.y };
+            dots(Rect::from_x_y_ranges(x..=x + w, y.min..=bottom));
+        }
+    }
+    if let Some(to) = to
+        && levels > 0
+    {
+        let x = (at.x - step).floor();
+        dots(Rect::from_x_y_ranges(x..=to, at.y.floor()..=at.y.floor() + w));
+    }
+}
+
 /// A sunken disc of 12 pixels, with a dot in it when it is `picked`.
 fn round_mark(center: Pos2, picked: bool, ppp: f32) -> Shape {
     const SIDE: i32 = 12;
@@ -716,6 +775,7 @@ fastframe_icons::icons! {
         AdminTools => "admin-tools",
         Back => "back",
         Bell => "bell",
+        Book => "book",
         Branch => "branch",
         BrandAntigravity => "brand-antigravity",
         BrandClaude => "brand-claude",
@@ -728,6 +788,7 @@ fastframe_icons::icons! {
         BrandOpenCode => "brand-opencode",
         BrandPi => "brand-pi",
         BrandQwen => "brand-qwen",
+        Bug => "bug",
         Calendar => "calendar",
         Cards => "cards",
         CdAudio => "cd-audio",
@@ -740,12 +801,14 @@ fastframe_icons::icons! {
         CollapseAll => "collapse-all",
         Computer => "computer",
         Copy => "copy",
+        CopyToFolder => "copy-to-folder",
         Cut => "cut",
         Database => "database",
         DateTime => "date-time",
         DiskClean => "disk-clean",
         Display => "display",
         Down => "down",
+        Drive => "drive",
         Edit => "edit",
         Error => "error",
         ExpandAll => "expand-all",
@@ -764,8 +827,10 @@ fastframe_icons::icons! {
         Fonts => "fonts",
         Forward => "forward",
         FullScreen => "full-screen",
+        Gamepad => "gamepad",
         Gear => "gear",
         Globe => "globe",
+        Help => "help",
         Hourglass => "hourglass",
         Image => "image",
         ImageMissing => "image-missing",
@@ -780,21 +845,27 @@ fastframe_icons::icons! {
         LogOff => "log-off",
         LogOn => "log-on",
         Mail => "mail",
+        MemoryCard => "memory-card",
         Merge => "merge",
         Microphone => "microphone",
+        MonitorGraph => "monitor-graph",
         MoveToFolder => "move-to-folder",
+        Network => "network",
         NetworkConnection => "network-connection",
         NewFolder => "new-folder",
         NewWindow => "new-window",
+        Package => "package",
         Paint => "paint",
         PaneLeft => "pane-left",
         PaneRight => "pane-right",
         Paragraph => "paragraph",
+        Paste => "paste",
         Pause => "pause",
         Pin => "pin",
         Play => "play",
         Plug => "plug",
         PrintPreview => "print-preview",
+        Programs => "programs",
         Properties => "properties",
         PullRequest => "pull-request",
         PullRequestClosed => "pull-request-closed",
@@ -815,20 +886,23 @@ fastframe_icons::icons! {
         Smartphone => "smartphone",
         Speaker => "speaker",
         SpeakerOff => "speaker-off",
+        SplitColumns => "split-columns",
+        SplitRows => "split-rows",
         Stop => "stop",
         Sunrise => "sunrise",
         Swap => "swap",
         Terminal => "terminal",
         Text => "text",
         Trash => "trash",
+        Tree => "tree",
         Undo => "undo",
         Unlink => "unlink",
         Unpin => "unpin",
-        Up => "up",
         Update => "update",
         User => "user",
         Users => "users",
         View => "view",
+        ViewIcons => "view-icons",
         Warning => "warning",
         Wizard => "wizard",
         WordWrap => "word-wrap",
@@ -862,32 +936,52 @@ impl Win2kIcon {
     }
 }
 
+/// The drawing for `icon` in `tint`. The error sign is red, so an alert in amber gets the warning sign.
+pub fn drawing_in(icon: Icon, tint: Color32) -> Drawing {
+    let [r, g, b, _] = tint.to_array().map(u32::from);
+    let is_amber = r > g && g * 2 > r && g * 10 > b * 13;
+    match icon {
+        Icon::CircleAlert | Icon::CircleX if is_amber => Drawing::Art(Win2kIcon::Warning),
+        _ => drawing(icon),
+    }
+}
+
 pub const fn drawing(icon: Icon) -> Drawing {
     use Win2kIcon as W;
     let art = match icon {
+        Icon::Activity | Icon::Gauge => W::MonitorGraph,
         Icon::Archive => W::FileArchive,
         Icon::ArrowDown => W::Down,
         Icon::ArrowLeft => W::Back,
         Icon::ArrowLeftRight | Icon::ArrowRightLeft => W::Swap,
         Icon::ArrowRight => W::Forward,
-        Icon::ArrowUp => W::Up,
+        Icon::ArrowUp => W::Send,
         Icon::Bell => W::Bell,
+        Icon::BellDot => W::Question,
+        Icon::BellOff | Icon::VolumeX => W::SpeakerOff,
         Icon::Blocks => W::AddRemove,
+        Icon::BookOpen => W::Book,
         Icon::Bot => W::Robot,
         Icon::Brain => W::Lightbulb,
         Icon::BrushCleaning => W::DiskClean,
+        Icon::Bug => W::Bug,
         Icon::CalendarDays => W::Calendar,
+        Icon::ChartColumn => W::Chart,
         Icon::CircleAlert | Icon::CircleX => W::Error,
         Icon::CircleArrowUp => W::Update,
         Icon::CircleCheck => W::Check,
         Icon::CirclePause | Icon::Pause => W::Pause,
         Icon::CirclePlay | Icon::Play => W::Play,
+        Icon::CircleQuestionMark => W::Help,
         Icon::CircleStop => W::Stop,
         Icon::CircleUserRound => W::User,
+        Icon::ClipboardPaste => W::Paste,
         Icon::Clock => W::Clock,
         Icon::Cloud => W::Cloud,
+        Icon::Columns2 => W::SplitColumns,
         Icon::Copy => W::Copy,
-        Icon::Cpu => W::Chip,
+        Icon::Cpu | Icon::Microchip => W::Chip,
+        Icon::Database => W::Database,
         Icon::ExternalLink => W::NewWindow,
         Icon::Eye => W::PrintPreview,
         Icon::File => W::File,
@@ -899,18 +993,23 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::FolderOutput => W::MoveToFolder,
         Icon::FolderPen => W::Rename,
         Icon::FolderPlus => W::NewFolder,
-        Icon::Gauge => W::Chart,
         Icon::GitBranch | Icon::GitFork => W::Branch,
         Icon::GitMerge => W::Merge,
         Icon::GitPullRequest => W::PullRequest,
         Icon::GitPullRequestClosed => W::PullRequestClosed,
         Icon::GitPullRequestDraft => W::PullRequestDraft,
         Icon::Globe => W::Globe,
+        Icon::Gpu | Icon::Monitor => W::Display,
+        Icon::Group => W::Programs,
+        Icon::HardDrive => W::Drive,
         Icon::Hourglass => W::Hourglass,
         Icon::Image => W::Image,
         Icon::ImageOff => W::ImageMissing,
+        Icon::Import => W::CopyToFolder,
         Icon::Info => W::Info,
         Icon::KeyRound => W::Key,
+        Icon::LayoutGrid => W::ViewIcons,
+        Icon::Leaf => W::Tree,
         Icon::Link => W::Link,
         Icon::ListChecks => W::Properties,
         Icon::ListChevronsDownUp | Icon::ListCollapse => W::CollapseAll,
@@ -921,10 +1020,11 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::LogIn => W::LogOn,
         Icon::LogOut => W::LogOff,
         Icon::Maximize2 | Icon::Minimize2 => W::FullScreen,
+        Icon::MemoryStick => W::MemoryCard,
         Icon::MessageCircleQuestionMark => W::Question,
         Icon::MessageSquare => W::Chat,
         Icon::MicVocal => W::Microphone,
-        Icon::Monitor => W::Display,
+        Icon::Network => W::Network,
         Icon::Palette => W::Paint,
         Icon::PanelLeft => W::PaneLeft,
         Icon::PanelRight => W::PaneRight,
@@ -932,18 +1032,20 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Pilcrow => W::Paragraph,
         Icon::Pin => W::Pin,
         Icon::PinOff => W::Unpin,
+        Icon::Minus | Icon::SquareMinus => W::Remove,
         Icon::Plug => W::Plug,
         Icon::Plus => W::Add,
+        Icon::Puzzle => W::Package,
         Icon::Quote => W::Quote,
         Icon::RefreshCw => W::Refresh,
         Icon::RotateCcw => W::Restart,
         Icon::Route => W::NetworkConnection,
+        Icon::Rows2 => W::SplitRows,
         Icon::Scissors => W::Cut,
         Icon::Search => W::Search,
         Icon::Waypoints => W::Workgroup,
         Icon::Disc3 => W::CdAudio,
         Icon::Volume2 => W::Speaker,
-        Icon::VolumeX => W::SpeakerOff,
         Icon::Server => W::Server,
         Icon::Settings => W::Gear,
         Icon::ShieldCheck => W::Shield,
@@ -953,7 +1055,6 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Sparkles => W::Wizard,
         Icon::SquareDot => W::Edit,
         Icon::SquareKanban => W::FolderTasks,
-        Icon::SquareMinus => W::Remove,
         Icon::SquarePen => W::NewFolder,
         Icon::SquarePlus => W::Add,
         Icon::SquareSlash => W::Keyboard,
@@ -961,6 +1062,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
         Icon::Star => W::Favorites,
         Icon::Summary => W::View,
         Icon::Sunrise => W::Sunrise,
+        Icon::Swords => W::Gamepad,
         Icon::TextWrap => W::WordWrap,
         Icon::TimerReset => W::DateTime,
         Icon::Trash => W::Trash,
@@ -1295,5 +1397,30 @@ mod tests {
     }
 
     /// Icons that views name themselves.
-    const DIRECT: &[Win2kIcon] = &[Win2kIcon::Computer, Win2kIcon::Mail, Win2kIcon::Send];
+    const DIRECT: &[Win2kIcon] = &[Win2kIcon::Computer, Win2kIcon::Mail];
+
+    #[test]
+    fn lines_of_a_tree_end_at_the_last_row() {
+        // a, a/b, a/b/c, a/b/d, a/e, f
+        let depths = [0, 1, 2, 2, 1, 0];
+        let lines = |row: usize| lines_below(depths[row], depths[row + 1..].iter().copied());
+        assert_eq!([0, 1, 2, 3, 4, 5].map(lines), [0b1, 0b11, 0b11, 0b1, 0b0, 0b0]);
+        assert_eq!(lines_below(40, [40, 1]), 0b1, "levels past the bits have no line");
+        assert_eq!(lines_below(1, [2, 1]), 0b11, "the line to the children starts at the row itself");
+    }
+
+    #[test]
+    fn an_alert_that_only_warns_is_no_error() {
+        let p = crate::theme::Palette::for_theme(crate::theme::ThemeKind::Windows2000);
+        let art = |tint| match drawing_in(Icon::CircleX, tint) {
+            Drawing::Art(art) => art,
+            _ => panic!("no drawing"),
+        };
+        for warning in [p.status_warning, p.dot_warning, p.on_face().status_warning] {
+            assert_eq!(art(warning), Win2kIcon::Warning);
+        }
+        for error in [p.status_danger, p.dot_danger, p.foreground, p.foreground_muted] {
+            assert_eq!(art(error), Win2kIcon::Error);
+        }
+    }
 }

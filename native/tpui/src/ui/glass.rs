@@ -237,7 +237,7 @@ pub fn aurora_sample(u: f32, v: f32, g: GlassMaterial) -> Color32 {
             let s1 = smoothstep(0.24, 0.345, d) * (1.0 - smoothstep(0.355, 0.52, d));
             let s2 = smoothstep(0.68, 0.725, d) * (1.0 - smoothstep(0.735, 0.83, d));
             let s3 = smoothstep(0.07, 0.115, d) * (1.0 - smoothstep(0.125, 0.21, d));
-            let streak = (0.11 * s1 + 0.085 * s2 + 0.075 * s3) * (0.62 + 0.38 * (1.0 - v));
+            let streak = (0.066 * s1 + 0.051 * s2 + 0.045 * s3) * (0.62 + 0.38 * (1.0 - v));
 
             let mix_white = [0.92, 0.98, 1.0];
             let mut out = [0u8; 3];
@@ -517,6 +517,14 @@ pub fn paint_card_edge(
     }
 }
 
+/// The color of the main content card at `at`, below the sheen at its top. What fades into the card
+/// ends in it.
+pub fn card_color(screen: Rect, at: Pos2, p: &Palette, g: GlassMaterial) -> Color32 {
+    let u = ((at.x - screen.min.x) / screen.width().max(1.0)).clamp(0.0, 1.0);
+    let v = ((at.y - screen.min.y) / screen.height().max(1.0)).clamp(0.0, 1.0);
+    aurora_sample(u, v, g).blend(with_alpha(p.surface0, g.card_alpha))
+}
+
 /// Paints the main content card's translucent glass backdrop + subtle top optical sheen.
 pub fn paint_frosted_card_bg(painter: &Painter, card: Rect, radius: f32, p: &Palette, g: GlassMaterial) {
     let base = with_alpha(p.surface0, g.card_alpha);
@@ -584,6 +592,24 @@ fn corner_inset(y: f32, top: f32, bottom: f32, r: f32) -> f32 {
     }
 }
 
+/// How far down a corner its inner rows are, in radii: at 30 and 60 degrees of the arc.
+const CORNER: [f32; 2] = [0.134, 0.5];
+
+/// The width of the ring around a glass body.
+const EDGE: f32 = 1.0;
+
+/// A glass body with smooth edges. A mesh has hard ones, so it ends in a ring of its color `edge`,
+/// whose edges the tessellator smooths.
+fn smooth_body(rect: Rect, radius: f32, edge: Color32, body: impl FnOnce(Rect, f32) -> Mesh) -> [Shape; 2] {
+    let ring = Shape::rect_stroke(
+        rect,
+        CornerRadius::same(radius.round() as u8),
+        Stroke::new(EDGE, edge),
+        StrokeKind::Inside,
+    );
+    [ring, Shape::mesh(body(rect.shrink(EDGE), (radius - EDGE).max(0.0)))]
+}
+
 /// Builds a single minimal-vertex rounded-rect mesh with vertical Vista Aero gloss cap,
 /// body depth gradient, and top/bottom Fresnel highlights (20 verts, 18 tris).
 pub fn build_glass_rect_mesh(
@@ -611,12 +637,12 @@ pub fn build_glass_rect_mesh(
     // Normalized Y stops chosen to sample both rounded corners AND the Vista 48% gloss horizon.
     let mid_hi = (top + h * 0.47).clamp(top + 0.5, bottom - 0.5);
     let mid_lo = (top + h * 0.50).clamp(mid_hi, bottom - 0.5);
-    let top_c1 = top + r * 0.28;
-    let top_c2 = top + r * 0.72;
+    let top_c1 = top + r * CORNER[0];
+    let top_c2 = top + r * CORNER[1];
     let top_c3 = top + r;
     let bot_c1 = bottom - r;
-    let bot_c2 = bottom - r * 0.72;
-    let bot_c3 = bottom - r * 0.28;
+    let bot_c2 = bottom - r * CORNER[1];
+    let bot_c3 = bottom - r * CORNER[0];
 
     let color_at = |y: f32, upper_half: bool| -> Color32 {
         if upper_half {
@@ -683,10 +709,10 @@ pub fn build_glass_rect_mesh(
 
     // Tapered top specular Fresnel meniscus (fades smoothly to transparent toward rounded corners).
     if has_top_rim {
-        add_tapered_rim(&mut mesh, left, right, top + 0.75, top + 1.9, r, top_rim);
+        add_tapered_rim(&mut mesh, left, right, top, top + 1.1, r, top_rim);
     }
     if has_bot_rim {
-        add_tapered_rim(&mut mesh, left, right, bottom - 2.0, bottom - 0.75, r, bottom_rim);
+        add_tapered_rim(&mut mesh, left, right, bottom - 1.1, bottom, r, bottom_rim);
     }
     mesh
 }
@@ -751,12 +777,12 @@ pub fn build_liquid_glass_rect_mesh(
     let right = rect.right();
 
     let mid = (top + h * 0.52).clamp(top + 0.5, bottom - 0.5);
-    let top_c1 = top + r * 0.28;
-    let top_c2 = top + r * 0.72;
+    let top_c1 = top + r * CORNER[0];
+    let top_c2 = top + r * CORNER[1];
     let top_c3 = top + r;
     let bot_c1 = bottom - r;
-    let bot_c2 = bottom - r * 0.72;
-    let bot_c3 = bottom - r * 0.28;
+    let bot_c2 = bottom - r * CORNER[1];
+    let bot_c3 = bottom - r * CORNER[0];
 
     let color_at = |y: f32| -> Color32 {
         if y <= mid {
@@ -820,10 +846,10 @@ pub fn build_liquid_glass_rect_mesh(
     }
 
     if has_top_rim {
-        add_tapered_rim_gradient(&mut mesh, left, right, top + 0.75, top + 1.85, r, top_rim, top_rim);
+        add_tapered_rim_gradient(&mut mesh, left, right, top, top + 1.1, r, top_rim, top_rim);
     }
     if has_bot_rim {
-        add_tapered_rim_gradient(&mut mesh, left, right, bottom - 1.9, bottom - 0.75, r, bot_left_rim, bot_right_rim);
+        add_tapered_rim_gradient(&mut mesh, left, right, bottom - 1.1, bottom, r, bot_left_rim, bot_right_rim);
     }
     mesh
 }
@@ -880,8 +906,8 @@ fn rounded_top_gradient_mesh(rect: Rect, radius: f32, top_col: Color32, bot_col:
 
     let stops = [
         top,
-        (top + r * 0.25).min(bottom),
-        (top + r * 0.65).min(bottom),
+        (top + r * CORNER[0]).min(bottom),
+        (top + r * CORNER[1]).min(bottom),
         (top + r).min(bottom),
         bottom,
     ];
@@ -933,18 +959,22 @@ pub fn glass_pill_shape(rect: Rect, radius: f32, fill: Color32, g: GlassMaterial
             let upper_mid = fill.blend(scale_alpha(g.sheen_mid, 1.0));
             let lower_mid = fill.blend(scale_alpha(g.tint_bottom, 0.55));
             let bottom = fill.blend(scale_alpha(g.rim_bottom, 0.48));
-            let mesh = build_glass_rect_mesh(
-                rect,
-                r,
-                top,
-                upper_mid,
-                lower_mid,
-                bottom,
-                scale_alpha(g.rim_top, 0.85),
-                scale_alpha(g.rim_bottom, 0.65),
-            );
+            let edge = upper_mid.lerp_to_gamma(lower_mid, 0.5);
+            let [ring, body] = smooth_body(rect, r, edge, |rect, r| {
+                build_glass_rect_mesh(
+                    rect,
+                    r,
+                    top,
+                    upper_mid,
+                    lower_mid,
+                    bottom,
+                    scale_alpha(g.rim_top, 0.85),
+                    scale_alpha(g.rim_bottom, 0.65),
+                )
+            });
             Shape::Vec(vec![
-                Shape::mesh(mesh),
+                ring,
+                body,
                 Shape::rect_stroke(
                     rect,
                     cr,
@@ -960,19 +990,22 @@ pub fn glass_pill_shape(rect: Rect, radius: f32, fill: Color32, g: GlassMaterial
             let bottom = with_alpha(fill.lerp_to_gamma(Color32::from_rgb(0xE2, 0xEE, 0xFF), 0.35), 218);
             let prism_left = Color32::from_rgba_unmultiplied(0x88, 0xD2, 0xFF, 115);
             let prism_right = Color32::from_rgba_unmultiplied(0xD2, 0xB8, 0xFF, 110);
-            let mesh = build_liquid_glass_rect_mesh(
-                rect,
-                r,
-                top,
-                mid,
-                bottom,
-                scale_alpha(Color32::WHITE, 0.95),
-                prism_left,
-                prism_right,
-            );
+            let [ring, body] = smooth_body(rect, r, mid, |rect, r| {
+                build_liquid_glass_rect_mesh(
+                    rect,
+                    r,
+                    top,
+                    mid,
+                    bottom,
+                    scale_alpha(Color32::WHITE, 0.95),
+                    prism_left,
+                    prism_right,
+                )
+            });
             let inner_cr = CornerRadius::same((r - 1.0).max(0.0).round() as u8);
             Shape::Vec(vec![
-                Shape::mesh(mesh),
+                ring,
+                body,
                 Shape::rect_stroke(
                     rect,
                     cr,
@@ -1081,8 +1114,9 @@ pub fn paint_glass_control(
         }
     };
 
-    let mesh = build_glass_rect_mesh(rect, r, top, upper_mid, lower_mid, bottom, top_rim, bot_rim);
-    painter.add(Shape::mesh(mesh));
+    painter.extend(smooth_body(rect, r, upper_mid.lerp_to_gamma(lower_mid, 0.5), |rect, r| {
+        build_glass_rect_mesh(rect, r, top, upper_mid, lower_mid, bottom, top_rim, bot_rim)
+    }));
     if border.a() > 0 {
         let cr = CornerRadius::same(r.round() as u8);
         painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
@@ -1171,9 +1205,11 @@ fn paint_liquid_glass_control(
             )
         }
         GlassStyle::Pill => {
+            // The tints of active buttons are translucent, and their channels dark by themselves.
+            let base = p.surface1.blend(base_fill);
             let top = with_alpha(Color32::WHITE, 232);
-            let mid = with_alpha(base_fill.lerp_to_gamma(Color32::WHITE, 0.55), 214);
-            let bottom = with_alpha(base_fill.lerp_to_gamma(p.surface2, 0.28), 218);
+            let mid = with_alpha(base.lerp_to_gamma(Color32::WHITE, 0.55), 214);
+            let bottom = with_alpha(base.lerp_to_gamma(p.surface2, 0.28), 218);
             (
                 top,
                 mid,
@@ -1186,24 +1222,18 @@ fn paint_liquid_glass_control(
             )
         }
         GlassStyle::Field => {
-            let top = with_alpha(p.surface2, 168);
-            let mid = with_alpha(p.surface0, 198);
-            let bottom = with_alpha(Color32::WHITE, 212);
-            (
-                top,
-                mid,
-                bottom,
-                Color32::from_rgba_unmultiplied(0x10, 0x24, 0x44, 24),
-                scale_alpha(Color32::WHITE, 0.78),
-                scale_alpha(Color32::WHITE, 0.78),
-                Color32::TRANSPARENT,
-                Color32::TRANSPARENT,
-            )
+            // Without a border around it, a seam between a mesh and its ring would show.
+            painter.rect_filled(rect, CornerRadius::same(radius.round() as u8), with_alpha(p.surface0, 202));
+            let half = Rect::from_min_size(rect.min, Vec2::new(rect.width(), rect.height() * 0.5));
+            let shade = with_alpha(p.surface4, 74);
+            painter.add(Shape::mesh(rounded_top_gradient_mesh(half, radius, shade, Color32::TRANSPARENT)));
+            return;
         }
     };
 
-    let mesh = build_liquid_glass_rect_mesh(rect, radius, top, mid, bottom, top_rim, bot_l, bot_r);
-    painter.add(Shape::mesh(mesh));
+    painter.extend(smooth_body(rect, radius, mid, |rect, r| {
+        build_liquid_glass_rect_mesh(rect, r, top, mid, bottom, top_rim, bot_l, bot_r)
+    }));
     let cr = CornerRadius::same(radius.round() as u8);
     if outer_border.a() > 0 {
         painter.rect_stroke(rect, cr, Stroke::new(1.0, outer_border), StrokeKind::Inside);
@@ -1236,6 +1266,38 @@ pub fn paint_glass_overlay_chrome(painter: &Painter, rect: Rect, radius: f32, g:
     paint_top_specular_rim(painter, rect, radius, scale_alpha(g.rim_top, 0.85 * strength));
 }
 
+/// Adds a disc that is shaded from `middle` to the color of `rim` at each angle. Its last point
+/// outwards fades, as a mesh has hard edges otherwise.
+fn add_disc(mesh: &mut Mesh, center: Pos2, radius: f32, middle: (Pos2, Color32), rim: impl Fn(f32) -> Color32) {
+    const SEGS: u32 = 12;
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(middle.0, middle.1);
+    for i in 0..SEGS {
+        let angle = TAU * i as f32 / SEGS as f32;
+        let out = Vec2::angled(angle);
+        mesh.colored_vertex(center + out * (radius - 0.5), rim(angle));
+        mesh.colored_vertex(center + out * (radius + 0.5), Color32::TRANSPARENT);
+    }
+    for i in 0..SEGS {
+        let (a, b) = (base + 1 + 2 * i, base + 1 + 2 * ((i + 1) % SEGS));
+        mesh.add_triangle(base, a, b);
+        mesh.add_triangle(a, a + 1, b);
+        mesh.add_triangle(b, a + 1, b + 1);
+    }
+}
+
+/// Adds an ellipse of light, brightest at `top`, that fades towards its edge.
+fn add_glint(mesh: &mut Mesh, center: Pos2, radii: Vec2, top: (Pos2, Color32)) {
+    const SEGS: u32 = 10;
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(top.0, top.1);
+    for i in 0..SEGS {
+        let at = Vec2::angled(TAU * i as f32 / SEGS as f32) * radii;
+        mesh.colored_vertex(center + at, Color32::TRANSPARENT);
+        mesh.add_triangle(base, base + 1 + i, base + 1 + (i + 1) % SEGS);
+    }
+}
+
 /// Paints a glowing Vista Aero gel orb or a smooth macOS Liquid Glass optical lens bead.
 pub fn paint_glass_orb(
     painter: &Painter,
@@ -1248,10 +1310,7 @@ pub fn paint_glass_orb(
     if radius <= 1.0 {
         return;
     }
-    const SEGS: u32 = 16;
     let mut mesh = Mesh::default();
-    mesh.reserve_vertices((SEGS + 2 + 16) as usize);
-    mesh.reserve_triangles((SEGS + 14) as usize);
 
     match g.kind {
         GlassKind::VistaAero => {
@@ -1259,36 +1318,17 @@ pub fn paint_glass_orb(
             let inner = fill.lerp_to_gamma(g.glow_accent, 0.22 + 0.16 * glow);
             let rim = fill.lerp_to_gamma(g.aurora_base, 0.22);
             let center_shift = Pos2::new(center.x, center.y + radius * 0.14);
-            mesh.colored_vertex(center_shift, inner);
-            for i in 0..=SEGS {
-                let a = TAU * (i as f32 / SEGS as f32);
-                let pt = center + Vec2::angled(a) * radius;
-                let bottom = a.sin().max(0.0);
-                let edge_col = rim.lerp_to_gamma(g.glow_accent, bottom * (0.24 + 0.14 * glow));
-                mesh.colored_vertex(pt, edge_col);
-            }
-            for i in 1..=SEGS {
-                mesh.add_triangle(0, i, i + 1);
-            }
+            add_disc(&mut mesh, center, radius, (center_shift, inner), |a| {
+                rim.lerp_to_gamma(g.glow_accent, a.sin().max(0.0) * (0.24 + 0.14 * glow))
+            });
 
             // Upper specular dome reflection (classic Vista Aero glass orb highlight).
             let dome_center = Pos2::new(center.x, center.y - radius * 0.34);
             let rx = radius * 0.72;
             let ry = radius * 0.48;
-            let dome_base = mesh.vertices.len() as u32;
-            let dome_segs: u32 = 14;
-            mesh.colored_vertex(
-                Pos2::new(dome_center.x, dome_center.y - ry * 0.25),
-                scale_alpha(Color32::WHITE, 0.68 + 0.18 * glow),
-            );
-            for i in 0..=dome_segs {
-                let a = TAU * (i as f32 / dome_segs as f32);
-                let pt = Pos2::new(dome_center.x + a.cos() * rx, dome_center.y + a.sin() * ry);
-                mesh.colored_vertex(pt, Color32::TRANSPARENT);
-            }
-            for i in 1..=dome_segs {
-                mesh.add_triangle(dome_base, dome_base + i, dome_base + i + 1);
-            }
+            let top = Pos2::new(dome_center.x, dome_center.y - ry * 0.25);
+            let shine = scale_alpha(Color32::WHITE, 0.68 + 0.18 * glow);
+            add_glint(&mut mesh, dome_center, Vec2::new(rx, ry), (top, shine));
 
             painter.add(Shape::mesh(mesh));
             painter.circle_stroke(
@@ -1302,36 +1342,16 @@ pub fn paint_glass_orb(
             let inner = fill.lerp_to_gamma(Color32::WHITE, 0.18 + 0.10 * glow);
             let rim = fill.lerp_to_gamma(Color32::from_rgb(0xC8, 0xDC, 0xF8), 0.16);
             let center_shift = Pos2::new(center.x, center.y - radius * 0.08);
-            mesh.colored_vertex(center_shift, inner);
-            for i in 0..=SEGS {
-                let a = TAU * (i as f32 / SEGS as f32);
-                let pt = center + Vec2::angled(a) * radius;
-                let top = (-a.sin()).max(0.0);
-                let edge_col = rim.lerp_to_gamma(Color32::WHITE, top * (0.28 + 0.12 * glow));
-                mesh.colored_vertex(pt, edge_col);
-            }
-            for i in 1..=SEGS {
-                mesh.add_triangle(0, i, i + 1);
-            }
+            add_disc(&mut mesh, center, radius, (center_shift, inner), |a| {
+                rim.lerp_to_gamma(Color32::WHITE, (-a.sin()).max(0.0) * (0.28 + 0.12 * glow))
+            });
 
             // Soft upper-left optical glint (gentle crescent, not Vista's bold dome).
             let glint_center = Pos2::new(center.x - radius * 0.12, center.y - radius * 0.36);
             let rx = radius * 0.56;
             let ry = radius * 0.34;
-            let dome_base = mesh.vertices.len() as u32;
-            let dome_segs: u32 = 14;
-            mesh.colored_vertex(
-                glint_center,
-                scale_alpha(Color32::WHITE, 0.52 + 0.18 * glow),
-            );
-            for i in 0..=dome_segs {
-                let a = TAU * (i as f32 / dome_segs as f32);
-                let pt = Pos2::new(glint_center.x + a.cos() * rx, glint_center.y + a.sin() * ry);
-                mesh.colored_vertex(pt, Color32::TRANSPARENT);
-            }
-            for i in 1..=dome_segs {
-                mesh.add_triangle(dome_base, dome_base + i, dome_base + i + 1);
-            }
+            let shine = scale_alpha(Color32::WHITE, 0.52 + 0.18 * glow);
+            add_glint(&mut mesh, glint_center, Vec2::new(rx, ry), (glint_center, shine));
 
             painter.add(Shape::mesh(mesh));
             // Subtle cool outer ring keeps light glass beads crisp on pale surfaces.
@@ -1367,17 +1387,10 @@ pub fn paint_glass_meter(painter: &Painter, rect: Rect, fraction: f32, fill: Col
                 let upper_mid = fill.blend(scale_alpha(Color32::WHITE, 0.14));
                 let lower_mid = fill;
                 let bottom = fill.lerp_to_gamma(Color32::WHITE, 0.16);
-                let mesh = build_glass_rect_mesh(
-                    filled,
-                    radius,
-                    top,
-                    upper_mid,
-                    lower_mid,
-                    bottom,
-                    scale_alpha(Color32::WHITE, 0.65),
-                    Color32::TRANSPARENT,
-                );
-                painter.add(Shape::mesh(mesh));
+                painter.extend(smooth_body(filled, radius, upper_mid, |rect, r| {
+                    let rim = scale_alpha(Color32::WHITE, 0.65);
+                    build_glass_rect_mesh(rect, r, top, upper_mid, lower_mid, bottom, rim, Color32::TRANSPARENT)
+                }));
             }
         }
         GlassKind::LiquidGlass => {
@@ -1396,17 +1409,10 @@ pub fn paint_glass_meter(painter: &Painter, rect: Rect, fraction: f32, fill: Col
                 let top = fill.blend(scale_alpha(Color32::WHITE, 0.26));
                 let mid = fill;
                 let bottom = fill.lerp_to_gamma(g.glow_accent, 0.20);
-                let mesh = build_liquid_glass_rect_mesh(
-                    filled,
-                    radius,
-                    top,
-                    mid,
-                    bottom,
-                    scale_alpha(Color32::WHITE, 0.60),
-                    Color32::TRANSPARENT,
-                    Color32::TRANSPARENT,
-                );
-                painter.add(Shape::mesh(mesh));
+                painter.extend(smooth_body(filled, radius, mid, |rect, r| {
+                    let (rim, none) = (scale_alpha(Color32::WHITE, 0.60), Color32::TRANSPARENT);
+                    build_liquid_glass_rect_mesh(rect, r, top, mid, bottom, rim, none, none)
+                }));
             }
         }
     }
@@ -1549,6 +1555,28 @@ mod tests {
         let m4 = cached_backdrop_mesh(r2, g2);
         assert!(!Arc::ptr_eq(&m3, &m4));
         assert_eq!(*m4, build_backdrop_mesh(r2, g2, 20, 12));
+    }
+
+    #[test]
+    fn text_is_readable_on_every_part_of_the_backdrop() {
+        use crate::theme::ThemeKind;
+        let steps = || (0..=40u8).map(|i| f32::from(i) / 40.0);
+        for theme in [ThemeKind::VistaAero, ThemeKind::LiquidGlass] {
+            let p = Palette::for_theme(theme);
+            let g = p.glass.expect("the material of the theme");
+            let text = [
+                p.foreground, p.foreground_muted, p.foreground_extra_muted, p.accent_bright,
+                p.status_success, p.status_warning, p.status_danger, p.status_merged,
+                p.diff_add_text, p.diff_del_text,
+            ];
+            for (u, v) in steps().flat_map(|u| steps().map(move |v| (u, v))) {
+                let under = aurora_sample(u, v, g);
+                for color in text {
+                    let ratio = crate::theme::contrast(color, under);
+                    assert!(ratio >= 4.5, "{theme:?}: {color:?} on {under:?} at {u}, {v}: {ratio}");
+                }
+            }
+        }
     }
 
     #[test]

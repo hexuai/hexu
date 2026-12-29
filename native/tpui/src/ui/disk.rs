@@ -297,6 +297,7 @@ fn show_worktree(
     }
     let hot = opens.is_some() && (resp.hovered() || resp.has_focus());
     paint_hover(ui, p, id, rect, CornerRadius::same(6), hot);
+    let p = &p.when_selected(is_current);
 
     let name = if worktree.branch.is_empty() { &worktree.name } else { &worktree.branch };
     let (figure, bytes) = match state.worktrees.size(&worktree.path) {

@@ -34,7 +34,7 @@ The [macOS app](../../native/tpui/macos/) links the client into a Swift AppKit s
 
 ## Setup wizard
 
-It shows on the first start and in **Settings → Setup wizard**. A small preview window shows what the theme,
+It shows on the first start, in **Settings → Setup wizard** and in the command palette. A small preview window shows what the theme,
 spacing, sidebar and alert options change. **Enable
 dictation** picks and downloads the speech model for your language and computer. **Show advanced
 settings** has provider, model and device.
@@ -101,9 +101,9 @@ installed monospaced font and a terminal text size. Lines, blocks and
 prompt arrows are drawn to the pixel, so they join in every font. Text too close to its
 own background colour turns light or dark.
 
-**Ctrl+\`** slides the workspace's one Quick Terminal down over the page and back up; so does the
+**Ctrl+\`** or **Quick terminal** in the command palette slides the workspace's one Quick Terminal down over the page and back up; so does the
 backtick key alone when no text field or terminal has the focus. Its shell runs
-until `exit`. It is dark and slightly see-through in every theme. With it off in **Settings → Plugins**, its shell shows as a tab.
+until `exit`. It is dark in every theme and slightly see-through, except in Windows 2000. With it off in **Settings → Plugins**, its shell shows as a tab.
 
 ## Skills
 

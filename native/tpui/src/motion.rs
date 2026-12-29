@@ -517,6 +517,8 @@ impl Pill {
 
     /// Paints selection pill with theme material (Liquid Glass gel capsule when enabled).
     pub fn paint_styled(self, ui: &Ui, p: &Palette, radius: u8, fill: Color32) {
+        // Light glass takes the color of the fill, and the channels of a translucent one are dark.
+        let fill = if p.glass.is_some() && !p.dark { p.surface1.blend(fill) } else { fill };
         self.paint_inner(ui, p.glass, radius, fill);
     }
 

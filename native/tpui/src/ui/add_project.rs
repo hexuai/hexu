@@ -525,7 +525,7 @@ fn show_list(
                 ui.painter().rect_filled(rect, CornerRadius::same(6), selected_fill(p));
             }
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), !selected && resp.hovered());
-            paint_choice(ui, p, choice, rect, dialog.tab == AddProjectTab::Existing);
+            paint_choice(ui, &p.when_selected(selected), choice, rect, dialog.tab == AddProjectTab::Existing);
             let enabled = ui.is_enabled();
             resp.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, &choice.title)

@@ -19,7 +19,7 @@ use crate::ui::better_paseo::{
     BlockDetailsTarget, WorkFilter, format_cost, format_tokens, insert_quote_into_composer,
     resolve_tool_icon, thinking_name, tool_copy_text,
 };
-use crate::ui::composer::column_width;
+use crate::ui::composer::conversation_column;
 use crate::ui::execution_timeline;
 use crate::ui::find;
 use crate::ui::fit;
@@ -662,8 +662,7 @@ pub fn show_timeline_for(
     }
 
     let avail_w = ui.available_width();
-    let content_w = column_width(opts.content_width, avail_w);
-    let side_pad = ((avail_w - content_w) * 0.5).floor();
+    let (side_pad, content_w) = conversation_column(opts.content_width, avail_w, overview_shown);
     let (toggled, wanted_top, first) = (Cell::new(false), Cell::new(None), Cell::new(None));
     let list = egui::Id::unique(("timeline_flow", pane_id, &agent_id));
     let anchor = Anchor::of(ui, list);
@@ -1044,8 +1043,8 @@ fn show_provider_subagent_timeline(
         .or_else(|| state.agents.get(parent_id).map(|a| a.snapshot.provider.clone()));
 
     let avail_w = ui.available_width();
-    let content_w = column_width(opts.content_width, avail_w);
-    let side_pad = ((avail_w - content_w) * 0.5).floor();
+    let overview_shown = crate::ui::overview::is_shown(state, avail_w);
+    let (side_pad, content_w) = conversation_column(opts.content_width, avail_w, overview_shown);
 
     let provider_tag = sub_provider
         .as_deref()
@@ -1247,13 +1246,14 @@ fn save_execution_selection(ui: &Ui, id: egui::Id, row: Option<u64>) {
 /// Fades rows out above the composer, which they would otherwise be cut off at.
 fn paint_bottom_fade(ui: &Ui, p: &Palette, view: Rect) {
     const HEIGHT: f32 = 16.0;
-    let clear = p.surface0.gamma_multiply(0.0);
+    let screen = ui.ctx().content_rect();
+    let page = |at| p.glass.map_or(p.surface0, |g| super::glass::card_color(screen, at, p, g));
     let top = view.bottom() - HEIGHT;
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(Pos2::new(view.left(), top), clear);
-    mesh.colored_vertex(Pos2::new(view.right(), top), clear);
-    mesh.colored_vertex(view.left_bottom(), p.surface0);
-    mesh.colored_vertex(view.right_bottom(), p.surface0);
+    mesh.colored_vertex(Pos2::new(view.left(), top), Color32::TRANSPARENT);
+    mesh.colored_vertex(Pos2::new(view.right(), top), Color32::TRANSPARENT);
+    mesh.colored_vertex(view.left_bottom(), page(view.left_bottom()));
+    mesh.colored_vertex(view.right_bottom(), page(view.right_bottom()));
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(1, 2, 3);
     ui.painter().add(Shape::mesh(mesh));
@@ -1339,8 +1339,11 @@ fn scroll_to_bottom_button(
     let arrow = Pos2::new(rect.left() + 17.0, center.y);
     let progress = (1.0 - below / scroll_range.max(1.0)).clamp(0.0, 1.0);
     let ring = if unseen { tint } else { p.accent };
-    painter.circle_stroke(arrow, 9.5, Stroke::new(1.5, ring.gamma_multiply(0.22)));
-    if progress > 0.0 {
+    // The Windows 2000 theme has a scroll bar that says the same.
+    if !p.win2k {
+        painter.circle_stroke(arrow, 9.5, Stroke::new(1.5, ring.gamma_multiply(0.22)));
+    }
+    if progress > 0.0 && !p.win2k {
         let steps = (32.0 * progress).ceil() as usize;
         let arc = (0..=steps)
             .map(|i| {
@@ -3053,6 +3056,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
             let shown = home_relative(Path::new(relative_path(path, ctx.cwd)));
             let file_key = work_card_file_key(id, path);
             let mut file_open = recall::<bool>(&file_key).unwrap_or(false);
+            let mut to_panel = false;
             let resp = work_card_row(ui, p, widget.with(path), &shown, file_open, |ui, inner, hot| {
                 let cy = inner.center().y;
                 let name = path.rsplit('/').next().unwrap_or(path);
@@ -3063,7 +3067,14 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
                 } else {
                     paint_file_icon(ui, FileIcon::for_name(name), slot, 16.0);
                 }
-                let mut right = inner.right() - paint_diff_stats(ui, p, inner.right(), cy, file.stats);
+                let mut right = inner.right();
+                if file_open && !inline {
+                    let button = IconButton::new(Icon::PanelRight, "Open in the details panel").small();
+                    let at = Pos2::new(right - 8.0, cy);
+                    to_panel = button.show_at(ui, p, at, widget.with((path, "panel"))).clicked();
+                    right -= 24.0;
+                }
+                right -= paint_diff_stats(ui, p, right, cy, file.stats);
                 if file.edits > 1 {
                     let at = Pos2::new(right, cy);
                     let font = ui_font(Weight::Regular, 12.0);
@@ -3099,13 +3110,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
                     menu_row(ui, p, row).clicked()
                 };
                 if !inline && item(Icon::PanelRight, "Open in the details panel") {
-                    let target = BlockDetailsTarget::EditedFile {
-                        agent_id: ctx.agent_id.to_owned(),
-                        path: path.clone(),
-                        row_ids: file.row_ids.clone(),
-                        show_full_file: false,
-                    };
-                    *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
+                    to_panel = true;
                 } else if item(Icon::Copy, "Copy path") {
                     copied_path = true;
                     *ctx.action.borrow_mut() = Some(TimelineAction::Toast("Copied".to_owned()));
@@ -3114,8 +3119,17 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
             if copied_path {
                 ui.ctx().copy_text(path.clone());
             }
+            if to_panel {
+                let target = BlockDetailsTarget::EditedFile {
+                    agent_id: ctx.agent_id.to_owned(),
+                    path: path.clone(),
+                    row_ids: file.row_ids.clone(),
+                    show_full_file: false,
+                };
+                *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
+            }
             if file_open {
-                show_work_card_file_diff(ui, group, ctx, id, path, &file.row_ids, !inline);
+                show_work_card_file_diff(ui, group, ctx, id, path, &file.row_ids);
             }
         }
         ui.add_space(4.0);
@@ -3164,7 +3178,6 @@ fn show_work_card_file_diff(
     card_id: u64,
     path: &str,
     row_ids: &[u64],
-    can_open_panel: bool,
 ) {
     let p = ctx.p;
     let style = ctx.detail_style();
@@ -3176,28 +3189,6 @@ fn show_work_card_file_diff(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            if can_open_panel {
-                let size = Vec2::new(ui.available_width(), ui_row(28.0));
-                let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
-                let mut buttons = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(bar.shrink2(Vec2::new(8.0, 0.0)))
-                        .layout(Layout::right_to_left(Align::Center)),
-                );
-                buttons.spacing_mut().item_spacing.x = 2.0;
-                let open_btn = IconButton::new(Icon::PanelRight, "Open in side panel").small();
-                if open_btn.show(&mut buttons, p).clicked() {
-                    let target = BlockDetailsTarget::EditedFile {
-                        agent_id: ctx.agent_id.to_owned(),
-                        path: path.to_owned(),
-                        row_ids: row_ids.to_vec(),
-                        show_full_file: false,
-                    };
-                    *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
-                }
-                copy_button(&mut buttons, p, "Copy path", path);
-                hairline(ui, p);
-            }
             scrolling_body(ui, &format!("work_file/{card_id:016x}/{path}"), |ui| {
                 let edits = group.iter().filter(|row| row_ids.contains(&row.id));
                 for (i, row) in edits.enumerate() {

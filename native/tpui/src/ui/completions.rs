@@ -468,7 +468,8 @@ fn show_list(
                         continue;
                     }
                     let radius = CornerRadius::same(7);
-                    let fill = selected_fill(p).blend(p.accent_bright.gamma_multiply(0.09));
+                    let glow = if p.win2k { 0.0 } else { 0.09 };
+                    let fill = selected_fill(p).blend(p.accent_bright.gamma_multiply(glow));
                     let hot = i != selected && resp.hovered();
                     if i == selected {
                         ui.painter().rect_filled(rect, radius, fill);

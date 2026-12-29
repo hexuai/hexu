@@ -1242,6 +1242,15 @@ pub enum DiffTreeRow {
     },
 }
 
+impl DiffTreeRow {
+    /// How many folders of the tree the row is in.
+    pub const fn depth(&self) -> u16 {
+        match self {
+            Self::Folder { depth, .. } | Self::File { depth, .. } => *depth,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DiffTreeFingerprint {
     file_count: usize,

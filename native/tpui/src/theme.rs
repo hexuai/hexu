@@ -272,9 +272,9 @@ impl GlassMaterial {
         Self {
             kind: GlassKind::VistaAero,
             aurora_base: Color32::from_rgb(0x07, 0x13, 0x21),
-            aurora_teal: Color32::from_rgb(0x0F, 0x7C, 0x9E),
-            aurora_cyan: Color32::from_rgb(0x3C, 0xD6, 0xF6),
-            aurora_emerald: Color32::from_rgb(0x1F, 0xD1, 0xA5),
+            aurora_teal: Color32::from_rgb(0x09, 0x4A, 0x5F),
+            aurora_cyan: Color32::from_rgb(0x24, 0x80, 0x94),
+            aurora_emerald: Color32::from_rgb(0x13, 0x7D, 0x63),
             sheen_top: rgba_translucent(0xEE, 0xFA, 0xFF, 72),
             sheen_mid: rgba_translucent(0xBE, 0xEA, 0xFF, 18),
             rim_top: rgba_translucent(0xE8, 0xF8, 0xFF, 172),
@@ -440,6 +440,7 @@ impl Palette {
             foreground: WHITE,
             foreground_muted: WHITE,
             foreground_extra_muted: QUIET,
+            accent: Color32::from_rgb(0xA6, 0xCA, 0xF0),
             accent_bright: WHITE,
             surface_sidebar: win2k::SELECTION,
             surface1: win2k::SELECTION,
@@ -452,16 +453,15 @@ impl Palette {
         }
     }
 
-    /// The palette for what is drawn on the desktop of the Windows 2000 theme.
-    pub const fn on_desktop(self) -> Self {
-        Self {
-            dark: true,
-            surface0: win2k::DESKTOP,
-            foreground: Color32::WHITE,
-            foreground_muted: Color32::from_rgb(0xE4, 0xEC, 0xF6),
-            accent_bright: Color32::from_rgb(0xA6, 0xCA, 0xF0),
-            ..self
-        }
+    /// [`Self::on_selection`] for a row, a chip or a tile that is `selected`.
+    pub const fn when_selected(self, selected: bool) -> Self {
+        if selected { self.on_selection() } else { self }
+    }
+
+    /// The palette for a menu, a tooltip or a raised button, whose surface stays the same on a
+    /// selected row.
+    pub const fn on_own_surface(self) -> Self {
+        if self.win2k { Self::windows_2000() } else { self }
     }
 
     /// Builds a full `Palette` from a plugin-contributed theme (such as `win2k-theme`).
@@ -629,6 +629,10 @@ impl Palette {
             row.status_danger = self.status_text(self.status_danger, under);
             row.foreground_muted = self.status_text(self.foreground_muted, under);
             row.foreground_extra_muted = row.foreground_muted;
+            if self.glass.is_some() {
+                // The glass of the row lies over the lines of the tree.
+                row.tree_guide = Color32::TRANSPARENT;
+            }
         }
         row
     }
@@ -799,17 +803,17 @@ impl Palette {
         p.border_focus = rgba_translucent(0x7C, 0xDC, 0xFF, 200);
         p.tree_guide = rgba_translucent(0xC8, 0xEC, 0xFF, 48);
         p.foreground = Color32::from_rgb(0xF2, 0xF9, 0xFF);
-        p.foreground_muted = Color32::from_rgb(0xB4, 0xD1, 0xE6);
-        p.foreground_extra_muted = Color32::from_rgb(0x8D, 0xB2, 0xCC);
+        p.foreground_muted = Color32::from_rgb(0xC6, 0xDD, 0xEC);
+        p.foreground_extra_muted = Color32::from_rgb(0xA5, 0xC5, 0xDB);
         p.accent = Color32::from_rgb(0x14, 0x6C, 0xB8);
         p.accent_hover = Color32::from_rgb(0x1A, 0x79, 0xCA);
         p.accent_bright = Color32::from_rgb(0x74, 0xDB, 0xFF);
         p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
         p.destructive = Color32::from_rgb(0xD4, 0x4E, 0x5C);
         p.status_success = Color32::from_rgb(0x5A, 0xE0, 0xA8);
-        p.status_danger = Color32::from_rgb(0xFF, 0x85, 0x92);
+        p.status_danger = Color32::from_rgb(0xFF, 0xA8, 0xB1);
         p.status_warning = Color32::from_rgb(0xFF, 0xD2, 0x6A);
-        p.status_merged = Color32::from_rgb(0xB8, 0xA0, 0xFF);
+        p.status_merged = Color32::from_rgb(0xCA, 0xB8, 0xFF);
         p.dot_running = Color32::from_rgb(0x66, 0xD8, 0xFF);
         p.dot_rate_limit = Color32::from_rgb(0xB8, 0x98, 0xFF);
         p.dot_warning = Color32::from_rgb(0xFF, 0xC8, 0x4A);
@@ -817,7 +821,7 @@ impl Palette {
         p.dot_success = Color32::from_rgb(0x3E, 0xDB, 0x96);
         p.dot_idle = Color32::from_rgb(0x6A, 0x8C, 0xAB);
         p.diff_add_text = Color32::from_rgb(0x5A, 0xE8, 0xAC);
-        p.diff_del_text = Color32::from_rgb(0xFF, 0x88, 0x94);
+        p.diff_del_text = Color32::from_rgb(0xFF, 0xA8, 0xB1);
         p.diff_add_bg = rgba_translucent(0x28, 0xD8, 0x90, 34);
         p.diff_del_bg = rgba_translucent(0xFF, 0x68, 0x78, 30);
         p
@@ -847,12 +851,12 @@ impl Palette {
         p.foreground_extra_muted = Color32::from_rgb(0x4B, 0x57, 0x6E);
         p.accent = Color32::from_rgb(0x09, 0x5A, 0xC8);
         p.accent_hover = Color32::from_rgb(0x07, 0x4D, 0xAE);
-        p.accent_bright = Color32::from_rgb(0x09, 0x56, 0xC0);
+        p.accent_bright = Color32::from_rgb(0x08, 0x54, 0xBC);
         p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
         p.destructive = Color32::from_rgb(0xC2, 0x2A, 0x36);
-        p.status_success = Color32::from_rgb(0x16, 0x76, 0x44);
-        p.status_danger = Color32::from_rgb(0xB4, 0x26, 0x32);
-        p.status_warning = Color32::from_rgb(0x88, 0x54, 0x0A);
+        p.status_success = Color32::from_rgb(0x10, 0x66, 0x3A);
+        p.status_danger = Color32::from_rgb(0xAA, 0x22, 0x2E);
+        p.status_warning = Color32::from_rgb(0x7A, 0x4A, 0x08);
         p.status_merged = Color32::from_rgb(0x68, 0x3C, 0xBF);
         p.dot_running = Color32::from_rgb(0x0E, 0x78, 0xE6);
         p.dot_rate_limit = Color32::from_rgb(0x78, 0x4A, 0xDE);
@@ -860,8 +864,8 @@ impl Palette {
         p.dot_danger = Color32::from_rgb(0xDF, 0x32, 0x3E);
         p.dot_success = Color32::from_rgb(0x1F, 0x9C, 0x56);
         p.dot_idle = Color32::from_rgb(0x62, 0x70, 0x88);
-        p.diff_add_text = Color32::from_rgb(0x12, 0x73, 0x3A);
-        p.diff_del_text = Color32::from_rgb(0xB2, 0x1E, 0x2A);
+        p.diff_add_text = Color32::from_rgb(0x0F, 0x65, 0x34);
+        p.diff_del_text = Color32::from_rgb(0xA8, 0x1C, 0x28);
         p.diff_add_bg = rgba_translucent(0x1A, 0xA4, 0x54, 28);
         p.diff_del_bg = rgba_translucent(0xDE, 0x2B, 0x37, 24);
         p
@@ -1409,6 +1413,24 @@ mod tests {
             let under = p.surface_sidebar.blend(crate::ui::widgets::selected_fill(&p));
             for color in [row.status_warning, row.status_danger] {
                 assert!(contrast(color, under) >= 4.5, "{theme:?} {color:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_on_a_dark_selection_is_readable_and_menus_keep_their_colours() {
+        for theme in ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            assert_eq!(p.when_selected(false), p, "{theme:?}");
+            let on = p.when_selected(true);
+            assert_eq!(on.on_own_surface(), p, "{theme:?}");
+            let under = p.surface1.blend(crate::ui::widgets::selected_fill(&p));
+            assert!(contrast(on.foreground, under) >= 4.5, "{theme:?}");
+            if p.win2k {
+                let quiet = [on.foreground_muted, on.foreground_extra_muted, on.accent, on.accent_bright, on.meter()];
+                for color in quiet.into_iter().chain([on.status_success, on.status_warning, on.status_danger]) {
+                    assert!(contrast(color, under) >= 4.5, "{color:?}");
+                }
             }
         }
     }

@@ -165,13 +165,16 @@ fn is_backtick_key(key: egui::Key, physical_key: Option<egui::Key>) -> bool {
     key == egui::Key::Backtick || physical_key == Some(egui::Key::Backtick)
 }
 
-pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
-    let usable = cfg!(tpui_ghostty)
+/// Whether there is a shell to show here.
+pub fn is_usable(state: &AppState) -> bool {
+    cfg!(tpui_ghostty)
         && matches!(state.connection, ConnectionState::Connected(_))
-        && state
-            .config
-            .builtin_plugin_uis
-            .uses_builtin_for("quick-terminal");
+        && state.config.builtin_plugin_uis.uses_builtin_for("quick-terminal")
+        && current_scope(state).is_some()
+}
+
+pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
+    let usable = is_usable(state);
     let scope_cwd = current_scope(state);
     if !usable
         || state
@@ -192,9 +195,6 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
     {
         return;
     }
-    let Some((scope, cwd)) = scope_cwd else {
-        return;
-    };
     let is_open = state.quick_terminal.open.is_some();
     // A text field and the shell of a terminal tab keep plain backtick/tilde.
     let typing = ctx.text_edit_focused()
@@ -244,11 +244,17 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         }
         pressed
     });
-    if !pressed {
-        return;
+    if pressed {
+        toggle(ctx, state);
     }
+}
 
-    if is_open {
+/// Shows the shell of the workspace, or puts it away and the keys back where they went before.
+pub fn toggle(ctx: &egui::Context, state: &mut AppState) {
+    let Some((scope, cwd)) = current_scope(state) else {
+        return;
+    };
+    if state.quick_terminal.open.is_some() {
         let focus = state.quick_terminal.previous_focus;
         state.quick_terminal.hide();
         ctx.memory_mut(|memory| {
@@ -351,10 +357,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: 
     let up = ((1.0 - part) * down.height() * scale).round() / scale;
     let pane = down.translate(egui::vec2(0.0, -up));
     let view = pane.intersect(shown);
-    let radius = super::CARD_RADIUS as u8;
+    let win2k = state.palette.win2k;
+    let radius = if win2k { 0 } else { super::CARD_RADIUS as u8 };
     let look = Look {
         palette: palette(&state.palette),
-        opacity: OPACITY,
+        opacity: if win2k { 1.0 } else { OPACITY },
         corners: egui::CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 },
     };
     let layer = layer_id();
@@ -365,9 +372,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: 
         .fade_in(false)
         .show(ctx, |ui| {
             ui.allocate_rect(view, egui::Sense::hover());
-            let below = egui::Rect::from_x_y_ranges(view.x_range(), view.bottom()..=shown.bottom());
-            let shadow = egui::Shadow { offset: [0, 4], blur: 20, spread: 0, color: egui::Color32::from_black_alpha(90) };
-            ui.painter().with_clip_rect(below).add(shadow.as_shape(view, 0.0));
+            if !win2k {
+                let below = egui::Rect::from_x_y_ranges(view.x_range(), view.bottom()..=shown.bottom());
+                let shadow = egui::Shadow { offset: [0, 4], blur: 20, spread: 0, color: egui::Color32::from_black_alpha(90) };
+                ui.painter().with_clip_rect(below).add(shadow.as_shape(view, 0.0));
+            }
 
             let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("console").max_rect(pane));
             ui.set_clip_rect(view);
@@ -390,8 +399,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: 
                 }
                 None => terminal::show_leaving(&ui, state, pane, look),
             }
-            let edge = egui::Stroke::new(1.0, look.palette.border_focus);
-            ui.painter().hline(view.x_range(), view.bottom() - 0.5, edge);
+            if win2k {
+                crate::win2k::paint_bevel(ui.painter(), view, egui::Color32::TRANSPARENT, crate::win2k::Edge::Window);
+            } else {
+                let edge = egui::Stroke::new(1.0, look.palette.border_focus);
+                ui.painter().hline(view.x_range(), view.bottom() - 0.5, edge);
+            }
         });
 }
 
@@ -519,6 +532,21 @@ mod tests {
         window.state.config.animate_interface = false;
         assert_eq!(window.toggle().map(|(rect, _)| rect), Some(all));
         assert_eq!(window.toggle(), None);
+    }
+
+    #[test]
+    fn it_covers_the_page_in_the_windows_2000_theme() {
+        let mut window = Window::new();
+        window.state.palette = Palette::for_theme(ThemeKind::Windows2000);
+        let place = |window: &Window| window.ctx.memory(|m| m.layer_id_at(egui::pos2(700.0, 200.0)));
+        window.rest();
+        assert_ne!(place(&window), Some(layer_id()));
+        window.toggle();
+        window.rest();
+        assert_eq!(place(&window), Some(layer_id()));
+        window.toggle();
+        window.rest();
+        assert_ne!(place(&window), Some(layer_id()));
     }
 
     #[test]

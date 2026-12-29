@@ -734,118 +734,33 @@ fn show_appearance_section(
     });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MaxFpsPreset {
-    Uncapped,
-    Fps60,
-    Fps120,
-    Fps144,
-    Fps240,
-    Fps360,
-    Custom,
-}
-
+/// How many frames a second are drawn at most: one of the usual rates, or any other by the slider.
 fn show_max_fps_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
-    let mut changed = false;
-    let detail = if config.vsync {
-        "Cap animated frames per second. With VSync on, the display refresh rate also caps presented frames; lower caps still apply."
-    } else {
-        "Cap animated frames per second. Idle frames still sleep without repainting."
-    };
-    let current = match config.effective_max_fps() {
-        None => MaxFpsPreset::Uncapped,
-        Some(60) => MaxFpsPreset::Fps60,
-        Some(120) => MaxFpsPreset::Fps120,
-        Some(144) => MaxFpsPreset::Fps144,
-        Some(240) => MaxFpsPreset::Fps240,
-        Some(360) => MaxFpsPreset::Fps360,
-        Some(_) => MaxFpsPreset::Custom,
-    };
-    setting_row(ui, p, "Max FPS", detail, |ui| {
-        const CHOICES: &[(MaxFpsPreset, &str)] = &[
-            (MaxFpsPreset::Uncapped, "Uncapped"),
-            (MaxFpsPreset::Fps60, "60"),
-            (MaxFpsPreset::Fps120, "120"),
-            (MaxFpsPreset::Fps144, "144"),
-            (MaxFpsPreset::Fps240, "240"),
-            (MaxFpsPreset::Fps360, "360"),
-            (MaxFpsPreset::Custom, "Custom"),
-        ];
-        if let Some(next) = segmented_control(ui, p, CHOICES, current) {
-            config.max_fps = match next {
-                MaxFpsPreset::Uncapped => None,
-                MaxFpsPreset::Fps60 => Some(60),
-                MaxFpsPreset::Fps120 => Some(120),
-                MaxFpsPreset::Fps144 => Some(144),
-                MaxFpsPreset::Fps240 => Some(240),
-                MaxFpsPreset::Fps360 => Some(360),
-                MaxFpsPreset::Custom => Some(config.effective_max_fps().unwrap_or(120)),
-            };
-            changed = true;
-        }
+    const CHOICES: &[(Option<u32>, &str)] = &[
+        (None, "Uncapped"),
+        (Some(60), "60"),
+        (Some(120), "120"),
+        (Some(144), "144"),
+        (Some(240), "240"),
+        (Some(360), "360"),
+    ];
+    let before = config.effective_max_fps();
+    let mut cap = before;
+    setting_row(ui, p, "Max FPS", "Limits the frame rate of animations.", |ui| {
+        cap = segmented_control(ui, p, CHOICES, cap).unwrap_or(cap);
     });
-
-    if let Some(mut fps) = config.effective_max_fps() {
+    if let Some(fps) = cap {
         row_rule(ui, p);
-        let before = fps;
-        let min = *crate::config::MAX_FPS_RANGE.start();
-        let max = *crate::config::MAX_FPS_RANGE.end();
-        let step = if ui.input(|i| i.modifiers.shift) { 10 } else { 1 };
-        let mut reset_uncapped = false;
-        setting_row(
-            ui,
-            p,
-            "Custom limit",
-            "Fine-tune the cap between 15 and 1000 FPS (Shift+click +/- for steps of 10).",
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                // Row runs right to left.
-                if IconButton::new(Icon::RotateCcw, "Reset to Uncapped")
-                    .small()
-                    .show(ui, p)
-                    .clicked()
-                {
-                    reset_uncapped = true;
-                    return;
-                }
-                if IconButton::new(Icon::Plus, "Increase Max FPS")
-                    .small()
-                    .show(ui, p)
-                    .clicked()
-                {
-                    fps = fps.saturating_add(step).min(max);
-                }
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(ui_row(58.0), 24.0), Sense::hover());
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    format!("{fps} FPS"),
-                    ui_font(Weight::Medium, 12.0),
-                    p.foreground,
-                );
-                if IconButton::new(Icon::Minus, "Decrease Max FPS")
-                    .small()
-                    .show(ui, p)
-                    .clicked()
-                {
-                    fps = fps.saturating_sub(step).max(min);
-                }
-                ui.add_space(8.0);
-                let mut slider_val = fps as f32;
-                slider(ui, p, &mut slider_val, min as f32..=max as f32, 1.0, "Max FPS");
-                fps = (slider_val.round() as u32).clamp(min, max);
-            },
-        );
-        if reset_uncapped {
-            config.max_fps = None;
-            changed = true;
-        } else if fps != before {
-            config.max_fps = Some(fps);
-            changed = true;
+        let mut value = fps as f32;
+        let range = *crate::config::MAX_FPS_RANGE.start() as f32..=*crate::config::MAX_FPS_RANGE.end() as f32;
+        let step = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
+        let texts = ("Custom limit", "From 15 to 1000. Shift-click a button for steps of 10.");
+        if slider_row(ui, p, texts, &mut value, range, 60.0, (step, " FPS")) {
+            cap = Some(value.round() as u32);
         }
     }
-    changed
+    config.max_fps = if cap == before { config.max_fps } else { cap };
+    cap != before
 }
 
 /// A miniature of the app in the colours of a theme above its name. A theme that is light or dark
@@ -898,10 +813,10 @@ pub(super) fn theme_card(
         .rect_stroke(rect, radius, stroke, StrokeKind::Inside);
 
     let cy = preview.bottom() + label_h * 0.5;
-    let label_max_w = (rect.width() - if selected { 40.0 } else { 24.0 }).max(1.0);
+    let label_max_w = (rect.width() - if selected { 38.0 } else { 22.0 }).max(1.0);
     paint_truncated_text(
         ui.painter(),
-        rect.left() + 12.0,
+        rect.left() + 11.0,
         cy,
         label_max_w,
         name,
@@ -916,7 +831,7 @@ pub(super) fn theme_card(
         paint_icon(
             ui,
             Icon::Check,
-            Pos2::new(rect.right() - 19.0, cy),
+            Pos2::new(rect.right() - 17.0, cy),
             14.0,
             p.accent_bright,
         );
@@ -1227,14 +1142,12 @@ fn slider_row(
         {
             *value += step;
         }
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui_row(48.0), 24.0), Sense::hover());
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            format!("{}{unit}", *value),
-            ui_font(Weight::Medium, 12.0),
-            p.foreground,
-        );
+        let font = ui_font(Weight::Medium, 12.0);
+        let longest = ui.painter().layout_no_wrap(format!("{}{unit}", range.end()), font.clone(), p.foreground);
+        let width = ui_row(48.0).max(longest.size().x.ceil() + 4.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
+        let text = format!("{}{unit}", *value);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, font, p.foreground);
         if IconButton::new(Icon::Minus, "Smaller")
             .small()
             .show(ui, p)
@@ -2684,7 +2597,7 @@ pub(super) fn setting_row_with(
     paint_truncated_text(
         ui.painter(),
         rect.left(),
-        cy - ui_row(9.0),
+        if subtitle.is_empty() { cy } else { cy - ui_row(9.0) },
         max_width,
         title,
         ui_font(Weight::Medium, 13.0),

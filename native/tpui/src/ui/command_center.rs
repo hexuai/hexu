@@ -70,6 +70,7 @@ enum Command {
     Open(Page),
     ExplorerTab(ExplorerTab),
     TerminalTabs,
+    ToggleQuickTerminal,
     BrowserTabs,
     NextAttention,
     StepWorkspace { back: bool },
@@ -95,6 +96,7 @@ enum Command {
     ZoomReset,
     Refresh,
     Settings,
+    SetupWizard,
     LocalDaemonControl,
     LocalDaemonStart,
     LocalDaemonStop,
@@ -275,7 +277,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 79] = [
+    const ALL: [Self; 80] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -325,6 +327,7 @@ impl Command {
         Self::ExplorerTab(ExplorerTab::Sortie),
         Self::ExplorerTab(ExplorerTab::Cua),
         Self::TerminalTabs,
+        Self::ToggleQuickTerminal,
         Self::BrowserTabs,
         Self::NextAttention,
         Self::NextTab,
@@ -358,8 +361,9 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 12] = [
+    const SYSTEM: [Self; 13] = [
         Self::Settings,
+        Self::SetupWizard,
         Self::LocalDaemonControl,
         Self::LocalDaemonStart,
         Self::LocalDaemonStop,
@@ -389,6 +393,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Sortie) => state.sortie_available(),
             Self::ExplorerTab(ExplorerTab::Cua) => state.cua_available(),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
+            Self::ToggleQuickTerminal => super::quick_terminal::is_usable(state),
             Self::Stroll => !state.config.zen_mode,
             Self::ToggleTasksCard => {
                 state.use_builtin_better_paseo() && state.config.better_paseo.enabled
@@ -500,6 +505,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Sortie) => "Explorer: Sortie sessions",
             Self::ExplorerTab(ExplorerTab::Cua) => "Explorer: CUA computer use",
             Self::TerminalTabs => "Workspace terminals",
+            Self::ToggleQuickTerminal => "Quick terminal",
             Self::BrowserTabs => "Workspace browsers",
             Self::NextAttention => "Next agent needing attention",
             Self::NextTab => "Next tab",
@@ -533,6 +539,7 @@ impl Command {
             Self::ZoomReset => "Reset zoom",
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
+            Self::SetupWizard => "Setup wizard",
             Self::LocalDaemonControl => "Local daemon: Control panel (tp)",
             Self::LocalDaemonStart => "Local daemon: Start",
             Self::LocalDaemonStop => "Local daemon: Stop",
@@ -598,6 +605,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Sortie) => "workspace sortie vm shell session logs",
             Self::ExplorerTab(ExplorerTab::Cua) => "cua computer use desktop screen control driver private",
             Self::TerminalTabs => "shell console bash",
+            Self::ToggleQuickTerminal => "shell console bash quake drop down slide",
             Self::BrowserTabs => "web browser tab preview url page",
             Self::NextAttention => "inbox unread failed waiting question approval",
             Self::NextTab => "switch forward",
@@ -622,6 +630,7 @@ impl Command {
             Self::ZoomReset => "scale 100% default",
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
+            Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate",
             Self::LocalDaemonControl => "tp daemon control status limits config releases migrate",
             Self::LocalDaemonStart => "tp start launch local daemon",
             Self::LocalDaemonStop => "tp stop halt shutdown local daemon",
@@ -683,7 +692,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Board) => Icon::MessageSquare,
             Self::ExplorerTab(ExplorerTab::Sortie) => Icon::Server,
             Self::ExplorerTab(ExplorerTab::Cua) => Icon::Monitor,
-            Self::TerminalTabs => Icon::SquareTerminal,
+            Self::TerminalTabs | Self::ToggleQuickTerminal => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
             Self::NextAttention => Icon::Bell,
             Self::NextTab => Icon::ArrowRight,
@@ -706,6 +715,7 @@ impl Command {
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => Icon::Type,
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
+            Self::SetupWizard => Icon::Sparkles,
             Self::LocalDaemonControl => Icon::SquareTerminal,
             Self::LocalDaemonStart => Icon::Play,
             Self::LocalDaemonStop => Icon::CircleStop,
@@ -750,6 +760,7 @@ impl Command {
             Self::Stroll => "Ctrl+Shift+P",
             Self::ToggleVibeMode => "Ctrl+Shift+J",
             Self::ToggleZen => "Ctrl+Shift+H",
+            Self::ToggleQuickTerminal => "Ctrl+`",
             Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => "Ctrl+Shift+Y",
             _ => "",
         }
@@ -2598,9 +2609,10 @@ fn show_search(
             Stroke::new(1.0, p.border),
             StrokeKind::Inside,
         );
+        let p = &p.on_selection();
         let text_top = row_galley_top(ui.painter(), cy, &galley);
         ui.painter()
-            .galley(Pos2::new(chip_rect.left() + 7.0, text_top), galley, p.foreground);
+            .galley_with_override_text_color(Pos2::new(chip_rect.left() + 7.0, text_top), galley, p.foreground);
         paint_icon(
             ui,
             Icon::X,
@@ -2709,6 +2721,8 @@ fn show_scope_bar(
 
     for scope in CommandScope::ALL {
         let active = scope == active_scope;
+        let on_bar = p;
+        let p = &p.when_selected(active);
         let label = scope.label();
         let text_color = if active {
             p.foreground
@@ -2755,7 +2769,7 @@ fn show_scope_bar(
             Sense::click(),
         );
         let bare = !active || pill.select(ui, resp.id, pill_rect);
-        paint_hover(ui, p, resp.id, pill_rect, CornerRadius::same(6), bare && resp.hovered());
+        paint_hover(ui, on_bar, resp.id, pill_rect, CornerRadius::same(6), bare && resp.hovered());
         let mut cx = pill_rect.left() + 8.0;
         if has_chat_icon {
             let tint = if active { p.accent_bright } else { p.foreground_muted };
@@ -3714,6 +3728,11 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::Open(page) => state.open_view(page.view()),
         Command::TerminalTabs => state.open_terminal_tabs(),
+        Command::ToggleQuickTerminal => {
+            // The field of the palette is gone by the time the shell gives the keys back.
+            ctx.memory_mut(|memory| memory.request_focus(super::composer::composer_id()));
+            super::quick_terminal::toggle(ctx, state);
+        }
         Command::BrowserTabs => state.open_browser_view(),
         Command::ExplorerTab(ExplorerTab::Sortie) => {
             state.open_view(ActiveView::Conversation);
@@ -3805,6 +3824,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
+        Command::SetupWizard => super::setup::open(state),
         Command::LocalDaemonControl => {
             crate::ui::settings::open_local_daemon_section();
             state.active_view = ActiveView::Settings;

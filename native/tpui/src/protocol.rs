@@ -880,6 +880,9 @@ pub struct ProviderInstanceSettings {
     pub fields: Vec<ProviderConfigField>,
     #[serde(default)]
     pub values: serde_json::Map<String, Value>,
+    /// Which secrets have a value. The values are never sent.
+    #[serde(default)]
+    pub secret_status: BTreeMap<String, bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -922,6 +925,13 @@ pub enum ProviderConfigField {
         description: Option<String>,
         #[serde(default)]
         default: Option<bool>,
+        #[serde(default)]
+        visible_when: Option<ProviderConfigVisibility>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Secret {
+        key: String,
+        label: String,
         #[serde(default)]
         visible_when: Option<ProviderConfigVisibility>,
     },

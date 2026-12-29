@@ -280,6 +280,11 @@ impl Bars {
     }
 }
 
+/// The sign of an agent that waits. The alert is the error sign in the Windows 2000 theme.
+fn waiting_icon() -> Icon {
+    if crate::win2k::is_active() { Icon::MessageCircleQuestionMark } else { Icon::CircleAlert }
+}
+
 fn focal(view: Rect) -> f32 {
     view.height().max(view.width() * 0.6)
 }
@@ -1380,7 +1385,7 @@ impl Scene<'_> {
             return (Icon::Archive, SOFT_INK, "Archived");
         }
         match body.status {
-            AgentStatus::NeedsInput => (Icon::CircleAlert, self.p.dot_warning, "Waiting for you"),
+            AgentStatus::NeedsInput => (waiting_icon(), self.p.dot_warning, "Waiting for you"),
             AgentStatus::Running => (Icon::Zap, self.p.dot_running, "Working"),
             AgentStatus::Failed => (Icon::CircleX, self.p.dot_danger, "Failed"),
             AgentStatus::RateLimited => (Icon::Gauge, self.p.dot_rate_limit, "Rate limited"),
@@ -1617,17 +1622,17 @@ impl Scene<'_> {
     }
 
     fn show_legend(&self, ui: &Ui) {
-        const LINES: [(Icon, &str); 7] = [
+        let lines = [
             (Icon::Circle, "Size: length of the history"),
             (Icon::Zap, "Shines while it works"),
-            (Icon::CircleAlert, "Halo: waits for you, or is done"),
+            (waiting_icon(), "Halo: waits for you, or is done"),
             (Icon::Gauge, "Ring: context window in use"),
             (Icon::CircleDot, "Moons: background tasks"),
             (Icon::MessageSquare, "Moving lights: messages"),
             (Icon::GitFork, "Pale line: started that agent"),
         ];
         let row = ui_row(20.0);
-        let tall = LINES.len() as f32 * row + 14.0;
+        let tall = lines.len() as f32 * row + 14.0;
         let timeline = self.time_line_rect();
         // Beside the time line if space permits, otherwise above.
         let is_beside = timeline.left() - self.view.left() > 236.0;
@@ -1642,7 +1647,7 @@ impl Scene<'_> {
         let painter = ui.painter().with_clip_rect(clip);
         ui.interact(rect.intersect(clip), ui.scope_id().with("legend"), Sense::click_and_drag());
         plate(&painter, rect);
-        for (at, (icon, text)) in LINES.into_iter().enumerate() {
+        for (at, (icon, text)) in lines.into_iter().enumerate() {
             let y = rect.top() + 7.0 + (at as f32 + 0.5) * row;
             if y >= clip.top() + row * 0.5 {
                 paint_icon(ui, icon, Pos2::new(rect.left() + 16.0, y), 12.0, WARM);

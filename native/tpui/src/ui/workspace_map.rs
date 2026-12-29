@@ -8,11 +8,11 @@ use crate::state::{ActiveView, AppState, plural, relative_time};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, contrast, identity_color, ui_font, ui_row};
 use crate::ui::widgets::{
-    empty_state, lines_tooltip, page, page_header, paint_project_icon, paint_status_indicator, paint_truncated_text, pulse_phase,
+    empty_state, lines_tooltip, page, page_header, paint_cached_text, paint_project_icon, paint_status_indicator, paint_truncated_text, pulse_phase,
     search_field,
 };
 use crate::icons::Icon;
-use egui::{Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
+use egui::{Align2, Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::BTreeMap;
 
@@ -110,12 +110,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             }
             entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         });
-        show_legend(ui, &p);
-        ui.add_space(8.0);
         if map.blocks.is_empty() {
             empty_state(ui, &p, Icon::LayoutGrid, "No workspaces yet", "", None);
             return;
         }
+        ui.scope(|ui| show_legend(ui, &p, !map.query.trim().is_empty()));
+        ui.add_space(16.0);
         let query = map.query.trim().to_ascii_lowercase();
         let finds = |id: &str| {
             query.is_empty()
@@ -217,55 +217,71 @@ impl Marker {
             fill = fill.gamma_multiply(0.45 + 0.55 * pulse_phase(time));
         }
         ui.painter().rect_filled(square, radius, fill);
-        let mark = match status {
-            AgentStatus::NeedsInput => Some(p.dot_warning),
-            AgentStatus::Failed => Some(p.dot_danger),
-            AgentStatus::RateLimited => Some(p.dot_rate_limit),
-            AgentStatus::Unread => Some(p.dot_success),
-            AgentStatus::Running => Some(p.dot_running),
-            AgentStatus::Idle => None,
-        };
-        if let Some(mark) = mark.filter(|_| found) {
-            let at = square.right_top() + Vec2::new(-1.0, 1.0);
-            if crate::motion::is_calm() {
-                ui.painter().circle_filled(at, 7.0, p.surface0);
-                paint_status_indicator(ui.painter(), at, status, p, 0.0);
-            } else {
-                ui.painter().circle_filled(at, 4.5, p.surface0);
-                ui.painter().circle_filled(at, 3.0, mark);
-            }
-        }
         if let Some(edge) = edge {
             ui.painter().rect_stroke(square.expand(2.0), radius, Stroke::new(2.0, edge), StrokeKind::Outside);
+        }
+        if found {
+            paint_mark(ui, p, square.right_top() + Vec2::new(-1.0, 1.0), status);
         }
     }
 }
 
-fn show_legend(ui: &mut Ui, p: &Palette) {
-    egui::CollapsingHeader::new("Map legend").show(ui, |ui| {
-        ui.label("Tile color identifies the project. Larger tiles indicate more recent activity.");
-        ui.horizontal_wrapped(|ui| {
-            for (label, status, found, edge) in [
-                ("Idle", AgentStatus::Idle, true, None),
-                ("Running", AgentStatus::Running, true, None),
-                ("Needs input", AgentStatus::NeedsInput, true, None),
-                ("Failed", AgentStatus::Failed, true, None),
-                ("Rate limited", AgentStatus::RateLimited, true, None),
-                ("Unread", AgentStatus::Unread, true, None),
-                ("Open workspace", AgentStatus::Idle, true, Some(open_edge(p))),
-                ("First match, hover, or focus", AgentStatus::Idle, true, Some(p.foreground)),
-                ("Outside search results", AgentStatus::Idle, false, None),
-            ] {
-                ui.horizontal(|ui| {
-                    let (sample, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                    Marker { size: 14.0, color: p.accent_bright, status, found, edge }
-                        .paint(ui, p, sample.center(), 0.0);
-                    ui.label(label);
-                });
+/// Says what the marks on the tiles mean, and which tile the Enter key opens during a search.
+fn show_legend(ui: &mut Ui, p: &Palette, searching: bool) {
+    const OUTLINE: f32 = 14.0;
+    let dot = if crate::motion::is_calm() { 14.0 } else { 7.0 };
+    let font = ui_font(Weight::Regular, 12.0);
+    ui.spacing_mut().item_spacing = Vec2::new(16.0, 2.0);
+    ui.horizontal_wrapped(|ui| {
+        let mut entry = |label: &str, mark: f32, paint: &dyn Fn(&Ui, Pos2)| {
+            let text = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), p.foreground_muted).size().x;
+            let size = Vec2::new(mark + 6.0 + text.ceil(), ui_row(20.0));
+            let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+            paint(ui, Pos2::new(rect.left() + mark * 0.5, rect.center().y));
+            let at = Pos2::new(rect.left() + mark + 6.0, rect.center().y);
+            paint_cached_text(ui.painter(), at, Align2::LEFT_CENTER, label, font.clone(), p.foreground_muted);
+        };
+        for (label, status) in [
+            ("Running", AgentStatus::Running),
+            ("Needs input", AgentStatus::NeedsInput),
+            ("Failed", AgentStatus::Failed),
+            ("Rate limited", AgentStatus::RateLimited),
+            ("Unread", AgentStatus::Unread),
+        ] {
+            entry(label, dot, &|ui, at| paint_mark(ui, p, at, status));
+        }
+        let outline = |color: Color32| {
+            move |ui: &Ui, at: Pos2| {
+                let square = Rect::from_center_size(at, Vec2::splat(OUTLINE));
+                ui.painter().rect_stroke(square, CornerRadius::same(3), Stroke::new(2.0, color), StrokeKind::Inside);
             }
-        });
-        ui.label("Running tiles pulse when motion is enabled. Hovering or focusing enlarges a tile and adds a bright outline.");
+        };
+        entry("Open", OUTLINE, &outline(open_edge(p)));
+        if searching {
+            entry("First match, opens with Enter", OUTLINE, &outline(p.foreground));
+        }
     });
+}
+
+/// What the agents of a workspace are up to, as a dot or as a shape while the window is calm.
+/// Nothing for idle ones.
+fn paint_mark(ui: &Ui, p: &Palette, at: Pos2, status: AgentStatus) {
+    let color = match status {
+        AgentStatus::NeedsInput => p.dot_warning,
+        AgentStatus::Failed => p.dot_danger,
+        AgentStatus::RateLimited => p.dot_rate_limit,
+        AgentStatus::Unread => p.dot_success,
+        AgentStatus::Running => p.dot_running,
+        AgentStatus::Idle => return,
+    };
+    if crate::motion::is_calm() {
+        ui.painter().circle_filled(at, 7.0, p.surface0);
+        paint_status_indicator(ui.painter(), at, status, p, 0.0);
+    } else {
+        ui.painter().circle_filled(at, 4.5, p.surface0);
+        ui.painter().circle_filled(at, 3.0, color);
+    }
 }
 
 fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect, found: bool, is_first: bool) -> bool {

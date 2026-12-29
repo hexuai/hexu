@@ -366,8 +366,7 @@ fn show_tab(ui: &mut Ui, p: &Palette, label: &str, filled: bool, active: bool) -
     if resp.has_focus() {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border_focus), StrokeKind::Inside);
     }
-    let on_tab = if active { p.on_selection() } else { *p };
-    let p = &on_tab;
+    let p = &p.when_selected(active);
     let cy = rect.center().y;
     let (icon, tint) = if filled {
         (Icon::CircleCheck, p.accent_bright)
@@ -390,8 +389,7 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     let width = ui.available_width();
     let badge_w = if index < DIGIT_KEYS.len() { 26.0 } else { 0.0 };
     let text_w = (width - TEXT_X - badge_w).max(40.0);
-    let on_row = if picked { p.on_selection() } else { *p };
-    let p = &on_row;
+    let p = &p.when_selected(picked);
     let label = wrapped_galley(ui, &option.label, ui_font(Weight::Medium, 13.0), p.foreground, text_w);
     let filled = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
     let description = filled(&option.description).map(|text| {
@@ -498,21 +496,12 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
 
 /// Radio button (single-select) or checkbox (multi-select).
 fn paint_mark(ui: &Ui, p: &Palette, center: Pos2, picked: bool, multi: bool) {
-    if p.win2k {
-        if multi {
-            let rect = Rect::from_center_size(center, Vec2::splat(13.0));
-            let rect = Rect::from_min_size(rect.min.round(), rect.size());
-            win2k::paint_bevel(ui.painter(), rect, win2k::WINDOW, win2k::Edge::Sunken);
-            if picked {
-                win2k::paint_glyph(ui.painter(), win2k::Glyph::Tick, rect.center(), Color32::BLACK);
-            }
-        } else {
-            win2k::paint_radio(ui.painter(), center, picked);
-        }
-        return;
-    }
     if multi {
         paint_checkbox(ui, p, center, picked);
+        return;
+    }
+    if p.win2k {
+        win2k::paint_radio(ui.painter(), center, picked);
         return;
     }
     let edge = if picked { p.accent_bright } else { p.foreground_extra_muted };

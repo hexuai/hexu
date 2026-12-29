@@ -243,12 +243,8 @@ fn frame_ppp_and_ctx_uid(ctx: &egui::Context) -> (f32, u64) {
 /// Paints an icon on whole pixels. Even sizes stay sharp inside even-sized controls. All icons
 /// share one GPU sprite atlas, so they batch into one `TextureId`.
 pub fn paint_icon(ui: &Ui, icon: Icon, center: Pos2, size: f32, tint: Color32) {
-    if win2k::is_active() {
-        match win2k::drawing(icon) {
-            Drawing::Art(art) => return paint_win2k_icon(ui.painter(), art, center, size, tint.a()),
-            Drawing::Glyph(glyph) => return win2k::paint_glyph(ui.painter(), glyph, center, tint),
-            Drawing::Tinted => {}
-        }
+    if paint_classic_icon(ui.painter(), icon, center, size, tint) {
+        return;
     }
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ui.ctx());
@@ -258,6 +254,19 @@ pub fn paint_icon(ui: &Ui, icon: Icon, center: Pos2, size: f32, tint: Color32) {
         return;
     }
     icon.image(tint, size).paint_at(ui, rect);
+}
+
+/// Paints the drawing that the Windows 2000 theme has for an icon. Returns whether it has one.
+fn paint_classic_icon(painter: &egui::Painter, icon: Icon, center: Pos2, size: f32, tint: Color32) -> bool {
+    if !win2k::is_active() {
+        return false;
+    }
+    match win2k::drawing_in(icon, tint) {
+        Drawing::Art(art) => paint_win2k_icon(painter, art, center, size, tint.a()),
+        Drawing::Glyph(glyph) => win2k::paint_glyph(painter, glyph, center, tint),
+        Drawing::Tinted => return false,
+    }
+    true
 }
 
 /// The chevron of an [`egui::CollapsingHeader`], as on all other rows that fold.
@@ -278,6 +287,9 @@ pub fn paint_icon_at(
     size: f32,
     tint: Color32,
 ) {
+    if paint_classic_icon(painter, icon, center, size, tint) {
+        return;
+    }
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ctx);
     let rect = snapped_square_ppp(ppp, center, size);
@@ -680,7 +692,8 @@ impl<'a> IconButton<'a> {
             paint_tool_button(ui, rect, hot, held, latched);
             let shift = if held || latched { win2k::line(ui.pixels_per_point()) } else { 0.0 };
             let center = rect.center() + Vec2::splat(shift);
-            paint_icon(ui, self.icon, center, self.icon_size, p.foreground);
+            let tint = if hot || held || latched { p.on_own_surface().foreground } else { p.foreground };
+            paint_icon(ui, self.icon, center, self.icon_size, tint);
             if resp.has_focus() {
                 win2k::paint_focus(ui.painter(), rect.shrink(2.0), Color32::BLACK);
             }
@@ -916,6 +929,7 @@ pub fn side_tooltip(resp: Response, p: &Palette, text: &str) -> Response {
 
 /// The content of a tooltip: one line of text, with each of its keyboard shortcuts in a key cap.
 pub fn tooltip_text(ui: &mut Ui, p: &Palette, text: &str, shortcut: Option<&str>) {
+    let p = &p.on_own_surface();
     egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -943,10 +957,11 @@ pub fn text_tooltip(resp: Response, p: &Palette, text: &str, font: FontId) -> Re
     if text.is_empty() || !resp.contains_pointer() {
         return resp;
     }
+    let ink = p.on_own_surface().foreground;
     resp.on_hover_ui(|ui| {
         ui.set_max_width(520.0);
         egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
-            let galley = wrapped_galley(ui, text, font, p.foreground, ui.available_width());
+            let galley = wrapped_galley(ui, text, font, ink, ui.available_width());
             ui.label(galley);
         });
     })
@@ -957,13 +972,14 @@ pub fn lines_tooltip(resp: Response, p: &Palette, lines: &[(String, bool)]) -> R
     if lines.is_empty() || !resp.contains_pointer() {
         return resp;
     }
+    let ink = p.on_own_surface().foreground;
     resp.on_hover_ui(|ui| {
         ui.set_max_width(520.0);
         egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (line, is_code) in lines {
                 let font = if *is_code { ui_mono(12.0) } else { ui_font(Weight::Regular, 12.0) };
-                let galley = wrapped_galley(ui, line, font, p.foreground, ui.available_width());
+                let galley = wrapped_galley(ui, line, font, ink, ui.available_width());
                 ui.label(galley);
             }
         });
@@ -972,6 +988,7 @@ pub fn lines_tooltip(resp: Response, p: &Palette, lines: &[(String, bool)]) -> R
 
 /// A keyboard shortcut in a bordered cap.
 pub fn key_cap(ui: &mut Ui, p: &Palette, keys: &str) {
+    let p = &p.on_own_surface();
     let galley = cached_no_wrap_galley(
         ui.painter(),
         keys,
@@ -1086,19 +1103,24 @@ impl<'a> TextButton<'a> {
         self
     }
 
+    fn galley(&self, ui: &Ui) -> Arc<egui::Galley> {
+        cached_no_wrap_galley(ui.painter(), self.label, ui_font(Weight::Medium, 13.0), Color32::PLACEHOLDER)
+    }
+
+    const fn icon_width(&self) -> f32 {
+        if self.busy || self.icon.is_some() { 20.0 } else { 0.0 }
+    }
+
+    /// How wide [`Self::show`] makes it.
+    pub fn width(&self, ui: &Ui) -> f32 {
+        (self.galley(ui).size().x + self.icon_width() + 2.0 * self.kind.padding()).ceil()
+    }
+
     pub fn show(self, ui: &mut Ui, p: &Palette) -> Response {
-        let galley = cached_no_wrap_galley(
-            ui.painter(),
-            self.label,
-            ui_font(Weight::Medium, 13.0),
-            Color32::PLACEHOLDER,
-        );
-        let icon_w = if self.busy || self.icon.is_some() { 20.0 } else { 0.0 };
+        let galley = self.galley(ui);
+        let icon_w = self.icon_width();
         let pad = self.kind.padding();
-        let size = Vec2::new(
-            (galley.size().x + icon_w + 2.0 * pad).ceil(),
-            ui_row(CONTROL_HEIGHT),
-        );
+        let size = Vec2::new(self.width(ui), ui_row(CONTROL_HEIGHT));
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         crate::render_cache::record_widget(&resp);
         if p.win2k {
@@ -1187,6 +1209,8 @@ impl<'a> TextButton<'a> {
     ) {
         let w = win2k::line(ui.pixels_per_point());
         let held = resp.is_pointer_button_down_on() && resp.hovered();
+        let is_flat = self.kind == ButtonKind::Ghost && !(held || resp.hovered() || resp.has_focus());
+        let p = &if is_flat { *p } else { p.on_own_surface() };
         if self.kind == ButtonKind::Ghost {
             paint_tool_button(ui, rect, resp.hovered() || resp.has_focus(), held, false);
         } else {
@@ -1204,8 +1228,12 @@ impl<'a> TextButton<'a> {
         let text = if self.kind == ButtonKind::Danger { p.status_danger } else { p.foreground };
         let shift = if held { w } else { 0.0 };
         let (mut x, cy) = (rect.left() + pad + shift, rect.center().y + shift);
-        if let Some(icon) = self.icon {
-            paint_icon(ui, icon, Pos2::new(x + 7.0, cy), 14.0, text);
+        let mark = Pos2::new(x + 7.0, cy);
+        if self.busy {
+            paint_spinner(ui.painter(), mark, 5.5, text, ui.input(|i| i.time));
+            x += 20.0;
+        } else if let Some(icon) = self.icon {
+            paint_icon(ui, icon, mark, 14.0, text);
             x += 20.0;
         }
         let y = row_galley_top(ui.painter(), cy, &galley);
@@ -1253,6 +1281,10 @@ impl Tone {
 
 /// The box of a checkbox, 14 px wide.
 pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
+    if p.win2k {
+        paint_classic_box(ui, center, win2k::WINDOW, checked);
+        return;
+    }
     let rect = Rect::from_center_size(center, Vec2::splat(14.0));
     let (fill, edge) =
         if checked { (p.accent, p.accent) } else { (Color32::TRANSPARENT, p.foreground_extra_muted) };
@@ -1300,7 +1332,9 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     if p.win2k {
         let fill = if tone == Tone::Neutral { win2k::FACE } else { win2k::WINDOW.blend(fill) };
-        win2k::paint_bevel(ui.painter(), rect, fill, Edge::SunkenThin);
+        // A bevel would lose its white half on a white page.
+        let frame = Stroke::new(1.0, win2k::SHADOW);
+        ui.painter().rect(rect, CornerRadius::ZERO, fill, frame, StrokeKind::Inside);
     } else if let Some(g) = p.glass
         && g.kind == crate::theme::GlassKind::LiquidGlass
     {
@@ -2417,6 +2451,7 @@ pub fn menu_caption(ui: &mut Ui, p: &Palette, text: &str) {
 
 /// A remark between the rows of a menu, in line with their text.
 pub fn menu_note(ui: &mut Ui, p: &Palette, text: &str) {
+    let p = &p.on_own_surface();
     // As wide as the menu, but no note makes a menu wider than 236.
     let menu = if ui.is_sizing_pass() { ui.min_rect().width() } else { ui.available_width() };
     let width = (menu - 16.0).max(220.0);
@@ -2447,6 +2482,7 @@ pub fn menu_row_height() -> f32 {
 
 /// Full-width menu row (checkmark when selected).
 pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
+    let p = &p.on_own_surface();
     let width = if ui.is_sizing_pass() { row.natural_width(ui) } else { ui.available_width() };
     let size = Vec2::new(width, menu_row_height());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -3102,21 +3138,17 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
     let off_fill = if p.dark { p.surface3 } else { p.surface4 };
     let fill = off_fill.lerp_to_gamma(p.accent, on);
     if let Some(g) = p.glass {
-        super::glass::paint_glass_control(
-            ui.painter(),
-            rect,
-            10.0,
-            p,
-            g,
-            if on > 0.5 {
-                super::glass::GlassStyle::PrimaryButton
+        if on > 0.5 {
+            let style = super::glass::GlassStyle::PrimaryButton;
+            super::glass::paint_glass_control(ui.painter(), rect, 10.0, p, g, style, fill, on * 0.6);
+        } else {
+            // A field is as white as the knob in a light theme.
+            if p.dark {
+                let style = super::glass::GlassStyle::Field;
+                super::glass::paint_glass_control(ui.painter(), rect, 10.0, p, g, style, fill, 0.0);
             } else {
-                super::glass::GlassStyle::Field
-            },
-            fill,
-            on * 0.6,
-        );
-        if on <= 0.5 {
+                ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+            }
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(10),
@@ -3151,17 +3183,25 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
 
 /// A check box at the right end of `rect`.
 fn paint_check_box(ui: &Ui, rect: Rect, resp: &Response, on: bool) {
-    const SIZE: f32 = 13.0;
-    let center = Pos2::new(rect.right() - SIZE * 0.5 - 1.0, rect.center().y);
-    let square = snapped_square(ui, center, SIZE);
+    let center = Pos2::new(rect.right() - CLASSIC_BOX * 0.5 - 1.0, rect.center().y);
     let fill = if resp.is_pointer_button_down_on() { win2k::FACE } else { win2k::WINDOW };
+    let square = paint_classic_box(ui, center, fill, on);
+    if resp.has_focus() {
+        win2k::paint_focus(ui.painter(), square.expand(2.0), Color32::BLACK);
+    }
+}
+
+/// The width of a checkbox in the Windows 2000 theme.
+const CLASSIC_BOX: f32 = 13.0;
+
+/// Paints that checkbox. Returns its place, which is on whole pixels.
+fn paint_classic_box(ui: &Ui, center: Pos2, fill: Color32, on: bool) -> Rect {
+    let square = snapped_square(ui, center, CLASSIC_BOX);
     win2k::paint_bevel(ui.painter(), square, fill, Edge::Sunken);
     if on {
         win2k::paint_glyph(ui.painter(), Glyph::Tick, square.center(), Color32::BLACK);
     }
-    if resp.has_focus() {
-        win2k::paint_focus(ui.painter(), square.expand(2.0), Color32::BLACK);
-    }
+    square
 }
 
 /// A bordered surface that spans the available width.
@@ -3960,9 +4000,6 @@ pub fn dialog_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
 /// A tinted message with an icon.
 pub fn notice(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, message: &str) {
     let tint = tone.color(p);
-    // An alert is an error in the Windows 2000 theme.
-    let is_warning = p.win2k && icon == Icon::CircleAlert && matches!(tone, Tone::Warning);
-    let icon = if is_warning { Icon::TriangleAlert } else { icon };
     let (fill, border) = if p.win2k {
         (win2k::INFO, Color32::BLACK)
     } else {

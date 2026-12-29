@@ -749,7 +749,7 @@ fn attention_row(
         return;
     }
     let selected = state.selected_agent_id.as_deref() == Some(id);
-    let p = &if p.win2k && selected { p.on_selection() } else { *p };
+    let p = &p.when_selected(selected);
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
@@ -813,8 +813,10 @@ fn attention_row(
     } else {
         None
     };
-    let background = p.surface_sidebar.blend(super::widgets::selected_fill(p));
-    let text_color = p.status_text(color, background);
+    // One colour is readable on both kinds of row, except where the selection is dark.
+    let on_selection = selected || !p.win2k;
+    let fill = if on_selection { super::widgets::selected_fill(p) } else { egui::Color32::TRANSPARENT };
+    let text_color = p.status_text(color, p.surface_sidebar.blend(fill));
     let tag_text = quiet_label
         .as_deref()
         .or(count.as_deref())
@@ -1733,10 +1735,16 @@ fn show_list(
                     }
                     _ => None,
                 };
+                let lines = if p.win2k {
+                    crate::win2k::lines_below(row_depth(row), rows[i + 1..].iter().map(row_depth))
+                } else {
+                    0
+                };
                 let slip = glides.row(ui, key, y, slot.top(), || {
                     let mut look = FxHasher::default();
                     row.kind.hash(&mut look);
                     jump.hash(&mut look);
+                    lines.hash(&mut look);
                     let is_changed = match &row.kind {
                         SidebarRowKind::GroupHeader { collapse_key, .. } => {
                             let busy = group_busy.as_ref().and_then(|busy| busy.get(collapse_key));
@@ -1760,7 +1768,7 @@ fn show_list(
                         ..Part::new(Pane::Sidebar, key)
                     };
                     pane::slot(ui, part, || {
-                        draw_row(ui, state, row, jump, group_busy.as_ref(), slot, p, pill, actions);
+                        draw_row(ui, state, row, jump, group_busy.as_ref(), slot, p, pill, lines, actions);
                     });
                 });
                 if pill.place() != before {
@@ -1865,6 +1873,17 @@ fn apply_actions(
     }
 }
 
+/// How many rows of the tree a row is in.
+fn row_depth(row: &SidebarRow) -> u16 {
+    match &row.kind {
+        SidebarRowKind::GroupHeader { depth, .. } => *depth,
+        SidebarRowKind::Workspace { guide_depth, .. }
+        | SidebarRowKind::Bundle { guide_depth, .. }
+        | SidebarRowKind::Agent { guide_depth, .. } => *guide_depth,
+    }
+    .into()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_row(
     ui: &Ui,
@@ -1875,6 +1894,7 @@ fn draw_row(
     slot: Rect,
     p: &Palette,
     pill: &Pill,
+    lines: u32,
     actions: &mut ListActions,
 ) {
     match &row.kind {
@@ -1896,11 +1916,11 @@ fn draw_row(
             crate::render_cache::record_widget(&resp);
             let hot = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
             paint_row_fill(ui, p, pill, id, slot, false, hot, compact);
-            paint_tree_guides(ui, slot, *depth, row_spacing, p);
-
             let cy = slot.center().y;
+            paint_tree_guides(ui, slot, cy, *depth, row_spacing, lines, p);
+
             let indent = f32::from(*depth) * INDENT_STEP;
-            let mut left = slot.left() + 16.0;
+            let mut left = slot.left() + if p.win2k { 18.0 } else { 16.0 };
             let is_pinned_section = collapse_key == "Pinned" && identity.is_none();
             if is_pinned_section {
                 let center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy);
@@ -1940,23 +1960,21 @@ fn draw_row(
                 ui.painter(),
                 left,
                 cy,
-                right - 20.0 - left,
+                right - if p.win2k { 4.0 } else { 20.0 } - left,
                 label,
                 ui_font(Weight::Medium, 13.0),
                 tint,
             );
-            if p.win2k || *collapsed || hot || is_pinned_section {
+            if p.win2k {
+                paint_tree_box(ui, slot, cy, *depth, *collapsed);
+            } else if *collapsed || hot || is_pinned_section {
                 let chevron = if *collapsed {
                     Icon::ChevronRight
                 } else {
                     Icon::ChevronDown
                 };
                 let center = Pos2::new(left + label_w + 10.0, cy);
-                if p.win2k {
-                    crate::win2k::paint_tree_box(ui.painter(), center, *collapsed);
-                } else {
-                    paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
-                }
+                paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
             }
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -1998,14 +2016,15 @@ fn draw_row(
             }
         }
         SidebarRowKind::Workspace { .. } => {
-            draw_workspace_row(ui, state, row, jump, slot, p, pill, actions);
+            draw_workspace_row(ui, state, row, jump, slot, p, pill, lines, actions);
         }
-        SidebarRowKind::Agent { .. } => draw_agent_row(ui, state, row, jump, slot, p, pill, actions),
-        SidebarRowKind::Bundle { .. } => draw_bundle_row(ui, state, row, slot, p, pill, actions),
+        SidebarRowKind::Agent { .. } => draw_agent_row(ui, state, row, jump, slot, p, pill, lines, actions),
+        SidebarRowKind::Bundle { .. } => draw_bundle_row(ui, state, row, slot, p, pill, lines, actions),
     }
 }
 
 /// One row for related workspaces, with a dot for the status of each.
+#[allow(clippy::too_many_arguments)]
 fn draw_bundle_row(
     ui: &Ui,
     state: &AppState,
@@ -2013,6 +2032,7 @@ fn draw_bundle_row(
     slot: Rect,
     p: &Palette,
     pill: &Pill,
+    lines: u32,
     actions: &mut ListActions,
 ) {
     const DOT_STEP: f32 = 7.0;
@@ -2027,15 +2047,16 @@ fn draw_bundle_row(
     let hot = resp.hovered() || resp.has_focus();
     let selected = is_shown(state, row) && state.active_view == ActiveView::Conversation;
     let p = &p.in_row(selected);
-    paint_row_fill(ui, p, pill, id, slot, selected, hot, density == DensityPreset::Compact);
-    paint_tree_guides(ui, slot, *guide_depth, density.sidebar_row_spacing(), p);
-
+    paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), selected, hot, density == DensityPreset::Compact);
     let cy = slot.center().y;
+    paint_tree_guides(ui, slot, cy, *guide_depth, density.sidebar_row_spacing(), lines, p);
+
     let indent = f32::from(*guide_depth) * INDENT_STEP;
     let chevron = if *collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
     let center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy);
     if p.win2k {
-        crate::win2k::paint_tree_box(ui.painter(), center, *collapsed);
+        paint_tree_box(ui, slot, cy, *guide_depth, *collapsed);
+        paint_icon(ui, Icon::Group, center, 16.0, p.foreground_muted);
     } else {
         paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
     }
@@ -2049,7 +2070,7 @@ fn draw_bundle_row(
         ui.painter().circle_filled(Pos2::new(right - 2.5, cy), 2.5, super::tabs::dot_color(p, status));
         right -= DOT_STEP;
     }
-    let left = slot.left() + TEXT_COLUMN_X + indent - 2.0;
+    let left = slot.left() + TEXT_COLUMN_X + indent;
     let tint = if hot || selected { p.foreground } else { p.foreground.lerp_to_gamma(p.foreground_muted, 0.4) };
     paint_truncated_text(ui.painter(), left, cy, right - 6.0 - left, label, ui_font(Weight::Regular, 13.0), tint);
     resp.widget_info(|| {
@@ -2061,7 +2082,6 @@ fn draw_bundle_row(
     }
 }
 
-/// Paints one vertical guide per ancestor, under the centre of that ancestor's icon.
 /// A dashed ring and how much a workspace waits for, nothing for 0. Returns the room it took.
 fn paint_waiting_count(ui: &Ui, p: &Palette, right: f32, cy: f32, count: usize) -> f32 {
     if count == 0 {
@@ -2074,7 +2094,16 @@ fn paint_waiting_count(ui: &Ui, p: &Palette, right: f32, cy: f32, count: usize) 
     width + 23.0
 }
 
-fn paint_tree_guides(ui: &Ui, slot: Rect, levels: u8, row_spacing: f32, p: &Palette) {
+/// Paints one vertical guide per ancestor, under the centre of that ancestor's icon. The Windows
+/// 2000 theme joins them to the icon at the height `icon_y`; `lines` are those that go on below.
+fn paint_tree_guides(ui: &Ui, slot: Rect, icon_y: f32, levels: u8, row_spacing: f32, lines: u32, p: &Palette) {
+    if p.win2k {
+        let center = Pos2::new(slot.left() + ICON_COLUMN_X + f32::from(levels) * INDENT_STEP, icon_y);
+        let icon = Rect::from_center_size(center, Vec2::splat(16.0));
+        let y = Rangef::new(slot.top(), slot.bottom() + row_spacing);
+        let to = Some(icon.left());
+        return crate::win2k::paint_tree_lines(ui.painter(), icon, to, y, INDENT_STEP, levels.into(), lines);
+    }
     for level in 0..levels {
         let x = slot.left() + ICON_COLUMN_X + f32::from(level) * INDENT_STEP;
         let y = Rangef::new(slot.top(), slot.bottom() + row_spacing);
@@ -2082,6 +2111,22 @@ fn paint_tree_guides(ui: &Ui, slot: Rect, levels: u8, row_spacing: f32, p: &Pale
     }
 }
 
+/// The box of the Windows 2000 theme that opens a row `levels` deep, in front of its icon.
+fn paint_tree_box(ui: &Ui, slot: Rect, icon_y: f32, levels: u8, closed: bool) -> Rect {
+    let x = slot.left() + ICON_COLUMN_X - INDENT_STEP + f32::from(levels) * INDENT_STEP;
+    let center = Pos2::new(x.floor() + 0.5, icon_y);
+    crate::win2k::paint_tree_box(ui.painter(), center, closed);
+    Rect::from_center_size(center, Vec2::splat(16.0))
+}
+
+/// The part of a row that is filled while it is selected. A tree of the Windows 2000 theme leaves
+/// its lines out.
+fn beside_tree(slot: Rect, levels: u8, p: &Palette) -> Rect {
+    let lines = if p.win2k { ICON_COLUMN_X - 11.0 - ROW_INSET_X + f32::from(levels) * INDENT_STEP } else { 0.0 };
+    slot.with_min_x(slot.left() + lines)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_workspace_row(
     ui: &Ui,
     state: &AppState,
@@ -2090,6 +2135,7 @@ fn draw_workspace_row(
     slot: Rect,
     p: &Palette,
     pill: &Pill,
+    lines: u32,
     actions: &mut ListActions,
 ) {
     let SidebarRowKind::Workspace {
@@ -2147,15 +2193,15 @@ fn draw_workspace_row(
     let selected = starts_agent || shows_tab || (shows_agent && !agent_selected);
     let p = &p.in_row(selected);
     let lit = hovered || has_open_menu(ui, &resp);
-    paint_row_fill(ui, p, pill, id, slot, selected, lit, compact);
-    paint_tree_guides(ui, slot, *guide_depth, density.sidebar_row_spacing(), p);
+    paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), selected, lit, compact);
 
-    let two_line = density.is_two_line_sidebar();
+    let two_line = density.is_two_line_sidebar() && !meta.is_empty();
     let title_y = if two_line {
         slot.center().y - ui_row(8.0)
     } else {
         slot.center().y
     };
+    paint_tree_guides(ui, slot, title_y, *guide_depth, density.sidebar_row_spacing(), lines, p);
     let indent = f32::from(*guide_depth) * INDENT_STEP;
     let icon_center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, title_y);
     let anim_time = state.anim_time();
@@ -2163,7 +2209,16 @@ fn draw_workspace_row(
     let waiting_on = state.workspace_waiting_on(workspace_id);
 
     let mut toggled_expand = false;
-    if *expandable && (p.win2k || *collapsed || hovered) {
+    if *expandable && p.win2k {
+        let place = paint_tree_box(ui, slot, title_y, *guide_depth, *collapsed);
+        let box_resp = ui.interact(place, id.with("expand"), Sense::click());
+        flow::opens_below(slot, &box_resp);
+        if box_resp.clicked() {
+            actions.toggle_group = Some(collapse_key.clone());
+            toggled_expand = true;
+        }
+    }
+    if *expandable && !p.win2k && (*collapsed || hovered) {
         let chevron = if *collapsed {
             Icon::ChevronRight
         } else {
@@ -2171,12 +2226,8 @@ fn draw_workspace_row(
         };
         let chev_rect = Rect::from_center_size(icon_center, Vec2::splat(18.0));
         let chev_resp = ui.interact(chev_rect, id.with("expand"), Sense::click());
-        if p.win2k {
-            crate::win2k::paint_tree_box(ui.painter(), icon_center, *collapsed);
-        } else {
-            let tint = if chev_resp.hovered() { p.foreground } else { p.foreground_muted };
-            paint_icon(ui, chevron, icon_center, 12.0, tint);
-        }
+        let tint = if chev_resp.hovered() { p.foreground } else { p.foreground_muted };
+        paint_icon(ui, chevron, icon_center, 12.0, tint);
         flow::opens_below(slot, &chev_resp);
         if chev_resp.clicked() {
             actions.toggle_group = Some(collapse_key.clone());
@@ -2292,7 +2343,7 @@ fn draw_workspace_row(
         }
     }
 
-    let left = slot.left() + TEXT_COLUMN_X + indent - if *inside_project_group { 2.0 } else { 0.0 };
+    let left = slot.left() + TEXT_COLUMN_X + indent;
     let unread = matches!(status, AgentStatus::NeedsInput | AgentStatus::Unread);
     let weight = if unread || is_active_ws {
         Weight::Medium
@@ -2313,7 +2364,7 @@ fn draw_workspace_row(
         ui_font(weight, 13.0),
         title_color,
     );
-    if two_line && !meta.is_empty() {
+    if two_line {
         fit::paint_text(
             ui.painter(),
             left,
@@ -2410,6 +2461,7 @@ fn draw_workspace_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_agent_row(
     ui: &Ui,
     state: &AppState,
@@ -2418,6 +2470,7 @@ fn draw_agent_row(
     slot: Rect,
     p: &Palette,
     pill: &Pill,
+    lines: u32,
     actions: &mut ListActions,
 ) {
     let SidebarRowKind::Agent {
@@ -2468,20 +2521,20 @@ fn draw_agent_row(
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
     let lit = hovered || has_open_menu(ui, &resp);
-    paint_row_fill(ui, p, pill, id, slot, selected, lit, compact);
-    paint_tree_guides(ui, slot, *guide_depth, density.sidebar_row_spacing(), p);
+    paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), selected, lit, compact);
 
-    let two_line = density.is_two_line_sidebar();
+    let status = state.agent_status(agent_id);
+    let waiting_for_quota = status == AgentStatus::RateLimited;
+    let two_line = density.is_two_line_sidebar() && (waiting_for_quota || !meta.is_empty());
     let title_y = if two_line {
         slot.center().y - ui_row(8.0)
     } else {
         slot.center().y
     };
+    paint_tree_guides(ui, slot, title_y, *guide_depth, density.sidebar_row_spacing(), lines, p);
     let indent = f32::from(*guide_depth) * INDENT_STEP;
     let icon_center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, title_y);
     let anim_time = state.anim_time();
-    let status = state.agent_status(agent_id);
-    let waiting_for_quota = status == AgentStatus::RateLimited;
     if *inside_project_group {
         let shake = motion::paint_moment(ui.painter(), p, icon_center, agent_id);
         paint_status_indicator(ui.painter(), icon_center + shake, status, p, anim_time);
@@ -2564,7 +2617,7 @@ fn draw_agent_row(
         }
     }
 
-    let left = slot.left() + TEXT_COLUMN_X + indent - if *inside_project_group { 2.0 } else { 0.0 };
+    let left = slot.left() + TEXT_COLUMN_X + indent;
     if waiting_for_quota && !two_line {
         let text = ui.painter().layout_no_wrap(
             "Quota limit".into(),
@@ -2602,7 +2655,7 @@ fn draw_agent_row(
         ui_font(weight, if *is_subagent { 12.0 } else { 13.0 }),
         title_color,
     );
-    if two_line && (waiting_for_quota || !meta.is_empty()) {
+    if two_line {
         fit::paint_text(
             ui.painter(),
             left,
@@ -3122,6 +3175,40 @@ mod tests {
             out.shapes.iter().rev().find_map(|shape| row_fill(&shape.shape)),
             Some(p.surface_sidebar_selected),
         );
+    }
+
+    #[test]
+    fn what_an_inbox_row_asks_for_is_readable_in_every_theme() {
+        use crate::theme::{ThemeKind, contrast};
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        for (theme, open) in ThemeKind::ALL.into_iter().flat_map(|theme| [(theme, false), (theme, true)]) {
+            let p = Palette::for_theme(theme);
+            state.palette = p;
+            state.selected_agent_id = open.then(|| "agent-0".to_owned());
+            let fill = if open { super::super::widgets::selected_fill(&p) } else { egui::Color32::TRANSPARENT };
+            let under = p.surface_sidebar.blend(fill);
+            for (status, label) in [
+                (AgentStatus::NeedsInput, "Reply"),
+                (AgentStatus::Failed, "Failed"),
+                (AgentStatus::Unread, "Done"),
+                (AgentStatus::Running, "Working"),
+            ] {
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let pill = Pill::new(ui, egui::Id::unique("inbox"));
+                    attention_row(ui, &state, &pill, &mut ListActions::default(), "agent-0", status);
+                });
+                out.textures_delta.clear();
+                let color = out.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let own = text.galley.job.sections[0].format.color;
+                        Some(if own == egui::Color32::PLACEHOLDER { text.fallback_color } else { own })
+                    }
+                    _ => None,
+                });
+                let color = color.unwrap_or_else(|| panic!("no {label}"));
+                assert!(contrast(color, under) >= 4.5, "{label} in {theme:?}, open {open}: {color:?} on {under:?}");
+            }
+        }
     }
 
     #[test]

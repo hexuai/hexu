@@ -61,6 +61,14 @@ impl Rows<'_> {
         }
     }
 
+    /// A setting that belongs to the row above it.
+    fn below(&mut self, title: &str, hint: &str, control: impl FnOnce(&mut Ui)) {
+        self.ui.add_space(8.0);
+        let row = self.ui.available_rect_before_wrap();
+        let beside_icon = egui::UiBuilder::new().max_rect(row.with_min_x(row.left() + ICON_COLUMN));
+        self.ui.scope_builder(beside_icon, |ui| setting_row(ui, self.p, title, hint, control));
+    }
+
     fn switch(&mut self, on: &mut Option<bool>, title: &str, hint: &str, patch: impl FnOnce(bool) -> Value) {
         let Some(on) = on else {
             return;
@@ -657,33 +665,22 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                                     .to_owned();
                                 let hint = description.as_deref().unwrap_or("");
                                 let mut picked: Option<String> = None;
-                                rows.ui.add_space(6.0);
-                                let sub_row = rows.ui.available_rect_before_wrap();
-                                let indented = egui::UiBuilder::new()
-                                    .max_rect(sub_row.with_min_x(sub_row.left() + ICON_COLUMN));
-                                rows.ui.scope_builder(indented, |ui| {
-                                    setting_row(ui, rows.p, label, hint, |ui| {
-                                        let id = format!("provider_setting_{}_{}", entry.provider, key);
-                                        let style = SelectStyle { width: Some(210.0), ..Default::default() };
-                                        select(ui, rows.p, &id, &current_label, style, |ui| {
-                                            for opt in options {
-                                                if menu_row(
-                                                    ui,
-                                                    rows.p,
-                                                    MenuRow {
-                                                        label: &opt.label,
-                                                        detail: opt.description.as_deref().unwrap_or(""),
-                                                        selected: opt.value == current,
-                                                        ..Default::default()
-                                                    },
-                                                )
-                                                .clicked()
-                                                {
-                                                    picked = Some(opt.value.clone());
-                                                    ui.close();
-                                                }
+                                rows.below(label, hint, |ui| {
+                                    let id = format!("provider_setting_{}_{}", entry.provider, key);
+                                    let style = SelectStyle { width: Some(210.0), ..Default::default() };
+                                    select(ui, p, &id, &current_label, style, |ui| {
+                                        for opt in options {
+                                            let row = MenuRow {
+                                                label: &opt.label,
+                                                detail: opt.description.as_deref().unwrap_or(""),
+                                                selected: opt.value == current,
+                                                ..Default::default()
+                                            };
+                                            if menu_row(ui, p, row).clicked() {
+                                                picked = Some(opt.value.clone());
+                                                ui.close();
                                             }
-                                        });
+                                        }
                                     });
                                 });
                                 if let Some(next_value) = picked
@@ -709,18 +706,26 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                                     .unwrap_or_else(|| default.unwrap_or(false));
                                 let hint = description.as_deref().unwrap_or("");
                                 let mut changed = false;
-                                rows.ui.add_space(6.0);
-                                let sub_row = rows.ui.available_rect_before_wrap();
-                                let indented = egui::UiBuilder::new()
-                                    .max_rect(sub_row.with_min_x(sub_row.left() + ICON_COLUMN));
-                                rows.ui.scope_builder(indented, |ui| {
-                                    setting_row(ui, rows.p, label, hint, |ui| {
-                                        changed = toggle_switch(ui, rows.p, &mut checked, label);
-                                    });
+                                rows.below(label, hint, |ui| {
+                                    changed = toggle_switch(ui, p, &mut checked, label);
                                 });
                                 if changed {
                                     updated = Some((key.clone(), Value::Bool(checked)));
                                 }
+                            }
+                            ProviderConfigField::Secret { key, label, visible_when } => {
+                                if !settings.is_visible(visible_when.as_ref()) {
+                                    continue;
+                                }
+                                let is_set = settings.secret_status.get(key) == Some(&true);
+                                rows.below(label, "Can only be entered in the Paseo app.", |ui| {
+                                    let state = if is_set { "Set" } else { "Missing" };
+                                    let color = if is_set { p.foreground_muted } else { Tone::Warning.color(p) };
+                                    let name = format!("{label}: {state}");
+                                    ui.label(muted(p, state).color(color)).widget_info(|| {
+                                        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &name)
+                                    });
+                                });
                             }
                             ProviderConfigField::Unknown => {}
                         }
@@ -1143,6 +1148,17 @@ mod tests {
                 }
             })]
         );
+
+        // What this window cannot enter is named, with whether it is there.
+        let secret = json!({ "type": "secret", "key": "apiKey", "label": "API key", "visibleWhen": { "key": "extraFlag", "equals": true } });
+        let settings = page.providers[0].instance_settings.as_mut().unwrap();
+        settings.fields.push(serde_json::from_value(secret).unwrap());
+        page.pass(Vec::new());
+        assert!(page.shows("API key: Missing"));
+        let settings = page.providers[0].instance_settings.as_mut().unwrap();
+        settings.secret_status.insert("apiKey".to_owned(), true);
+        page.pass(Vec::new());
+        assert!(page.shows("API key: Set"));
 
         // Open the select menu and pick "Send immediately".
         page.click("Queue");

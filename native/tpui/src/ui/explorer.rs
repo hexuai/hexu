@@ -165,8 +165,14 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         let cua = state.cua_available() || state.explorer.active_tab == ExplorerTab::Cua;
         let extra = usize::from(board) + usize::from(sortie) + usize::from(cua);
         let width = ui.available_width();
-        let compact = width < if extra >= 2 { ui_row(520.0) } else if sortie || cua { ui_row(500.0) } else if board { ui_row(445.0) } else { 380.0 };
-        let icons = extra > 0 && width < ui_row(300.0);
+        let compact = width < match extra {
+            0 => 380.0,
+            1 if board => ui_row(445.0),
+            1 => ui_row(500.0),
+            _ => ui_row(520.0),
+        };
+        // Where not all names fit, no tab has one.
+        let icons = width < [0.0, 300.0, 390.0, 440.0].map(ui_row)[extra];
         if compact {
             ui.spacing_mut().item_spacing.x = 2.0;
         }
@@ -192,9 +198,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 ExplorerTab::Cua => "CUA computer use",
                 _ => label,
             };
-            let icon_only = icons || (sortie || cua) && width < ui_row(390.0)
-                && matches!(tab, ExplorerTab::Disk | ExplorerTab::Processes);
-            let response = if icon_only {
+            let response = if icons {
                 IconButton::new(icon, tip).active(active).show(ui, p)
             } else {
                 let count = if extra > 0 && compact { 0 } else { count };
@@ -1780,31 +1784,22 @@ fn paint_branch_pill(
 }
 
 fn show_change_balance(ui: &mut Ui, p: &Palette, complete: bool, added: u32, removed: u32) {
-    if !complete {
-        ui.horizontal(|ui| {
-            ui.add_space(MARGIN);
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-            paint_spinner(
-                ui.painter(),
-                rect.center(),
-                5.0,
-                p.foreground_muted,
-                ui.input(|i| i.time),
-            );
-            ui.label(muted(p, "Loading diff lines"));
-        });
-        return;
-    }
-
     let total = f64::from(added) + f64::from(removed);
     let width = ui.available_width() - 2.0 * MARGIN;
-    if total == 0.0 || width < 8.0 {
+    if complete && total == 0.0 || width < 8.0 {
         return;
     }
 
     let (slot, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), Sense::hover());
     let track = Rect::from_center_size(slot.center(), Vec2::new(width, 4.0));
+    if !complete {
+        // As tall as the balance, so that the rows below stay in place when it comes.
+        ui.painter().rect_filled(track, 2.0, p.surface3);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), "Loading diff lines"));
+        tooltip(response, p, "Loading diff lines", None);
+        return;
+    }
     let gap = if added > 0 && removed > 0 { 2.0 } else { 0.0 };
     let available = width - gap;
     let add_width = if gap > 0.0 {
@@ -2113,8 +2108,13 @@ fn show_changes_tree_rows(
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     tab_scroll(ui, "changes/tree", area, |ui, area| {
         area.show_rows(ui, row_h, rows.len(), |ui, range| {
-            for row in &rows[range] {
-                if let Some(picked) = show_diff_tree_row(ui, p, row, row_h, reviewed) {
+            for at in range {
+                let lines = if p.win2k {
+                    crate::win2k::lines_below(rows[at].depth(), rows[at + 1..].iter().map(DiffTreeRow::depth))
+                } else {
+                    0
+                };
+                if let Some(picked) = show_diff_tree_row(ui, p, &rows[at], row_h, reviewed, lines) {
                     action = Some(picked);
                 }
             }
@@ -2129,6 +2129,7 @@ fn show_diff_tree_row(
     row: &DiffTreeRow,
     row_h: f32,
     reviewed: &std::collections::BTreeSet<String>,
+    lines: u32,
 ) -> Option<ChangeTreeAction> {
     let size = Vec2::new(ui.available_width(), row_h);
     let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -2147,26 +2148,25 @@ fn show_diff_tree_row(
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
             paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
-            paint_tree_indent_guides(ui, slot, *depth, p);
+            paint_tree_indent_guides(ui, slot, *depth, lines, p);
 
             let cy = slot.center().y;
-            let icon_center = Pos2::new(
-                slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5,
-                cy,
-            );
-            let chevron = if *collapsed {
-                Icon::ChevronRight
+            let icon_center = tree_icon_center(slot, *depth, p);
+            if p.win2k {
+                let at = Pos2::new((icon_center.x - TREE_INDENT_STEP).floor() + 0.5, cy);
+                crate::win2k::paint_tree_box(ui.painter(), at, *collapsed);
+                paint_icon(ui, if *collapsed { Icon::Folder } else { Icon::FolderOpen }, icon_center, 16.0, p.foreground);
             } else {
-                Icon::ChevronDown
-            };
-            paint_icon(ui, chevron, icon_center, 14.0, p.foreground_muted);
+                let chevron = if *collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
+                paint_icon(ui, chevron, icon_center, 14.0, p.foreground_muted);
+            }
 
             let mut right = slot.right() - 10.0;
             if slot.width() >= 330.0 && (*additions > 0 || *deletions > 0) {
                 right = paint_diffstat_bar(ui.painter(), p, right, cy, *additions, *deletions);
             }
             right = paint_trailing_diff_stats(ui.painter(), p, right, cy, *additions, *deletions);
-            let left = slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT + TREE_ICON_GAP;
+            let left = icon_center.x + TREE_ICON_SLOT * 0.5 + TREE_ICON_GAP;
             let name_color = if hot { p.foreground } else { p.foreground.gamma_multiply(0.86) };
             fit::paint_text(
                 ui.painter(),
@@ -2233,13 +2233,10 @@ fn show_diff_tree_row(
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
             paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
-            paint_tree_indent_guides(ui, slot, *depth, p);
+            paint_tree_indent_guides(ui, slot, *depth, lines, p);
 
             let cy = slot.center().y;
-            let icon_center = Pos2::new(
-                slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5,
-                cy,
-            );
+            let icon_center = tree_icon_center(slot, *depth, p);
             paint_file_icon(ui, FileIcon::for_name(name), icon_center, 16.0);
 
             let badge_center = Pos2::new(slot.right() - 10.0 - 7.0, cy);
@@ -2262,7 +2259,7 @@ fn show_diff_tree_row(
                 *additions,
                 *deletions,
             );
-            let left = slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT + TREE_ICON_GAP;
+            let left = icon_center.x + TREE_ICON_SLOT * 0.5 + TREE_ICON_GAP;
             let name_color = if is_reviewed {
                 p.foreground.gamma_multiply(if hot { 0.78 } else { 0.56 })
             } else if hot {
@@ -2342,7 +2339,20 @@ fn show_diff_tree_row(
     action
 }
 
-fn paint_tree_indent_guides(ui: &Ui, slot: Rect, depth: u16, p: &Palette) {
+/// Where the icon of a row stands. A folder of the Windows 2000 theme has a box in front of it.
+fn tree_icon_center(slot: Rect, depth: u16, p: &Palette) -> Pos2 {
+    let steps = f32::from(depth) + if p.win2k { 1.0 } else { 0.0 };
+    Pos2::new(slot.left() + TREE_LEFT_PAD + steps * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5, slot.center().y)
+}
+
+fn paint_tree_indent_guides(ui: &Ui, slot: Rect, depth: u16, lines: u32, p: &Palette) {
+    if p.win2k {
+        let icon = Rect::from_center_size(tree_icon_center(slot, depth, p), Vec2::splat(16.0));
+        let to = Some(icon.left());
+        return crate::win2k::paint_tree_lines(
+            ui.painter(), icon, to, slot.y_range(), TREE_INDENT_STEP, depth, lines,
+        );
+    }
     for level in 0..depth {
         let x = (slot.left() + TREE_LEFT_PAD + f32::from(level) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5)
             .floor();

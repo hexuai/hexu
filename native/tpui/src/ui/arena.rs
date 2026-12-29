@@ -10,7 +10,7 @@ use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
 use crate::sound::effects::Effects;
 use crate::state::{ActiveView, AppState, model_name, provider_name};
 
-use super::composer::{DISC, composer_frame, fit_pills, send_disc, take_send_key};
+use super::composer::{DISC, composer_frame, composer_text_well, fit_pills, send_disc, take_send_key};
 use super::new_workspace::{agent_pills, provider_menu};
 use super::plugins::PAGE_WIDTH;
 use super::widgets::{
@@ -611,11 +611,13 @@ fn show_setup(ui: &mut Ui, state: &mut AppState) {
     let mut picked = false;
     composer_frame(&p, focused, config.density.composer_pad_v()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
-            let font = egui::FontId::proportional(config.content_font_size);
-            let area = egui::ScrollArea::vertical().id_salt(id).max_height(message_box_height(ui, font.size));
-            let hint = "What should the agents answer?";
-            area.show(ui, |ui| message_editor(ui, &p, &mut session.prompt, id, font, hint, 2));
+        composer_text_well(ui, &p, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
+                let font = egui::FontId::proportional(config.content_font_size);
+                let area = egui::ScrollArea::vertical().id_salt(id).max_height(message_box_height(ui, font.size));
+                let hint = "What should the agents answer?";
+                area.show(ui, |ui| message_editor(ui, &p, &mut session.prompt, id, font, hint, 2));
+            });
         });
         ui.add_space(8.);
         let size = vec2(ui.available_width(), DISC.max(ui_row(CONTROL_HEIGHT)));

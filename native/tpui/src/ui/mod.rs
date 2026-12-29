@@ -80,7 +80,7 @@ use crate::motion::{self, PageAt};
 use crate::pane::{self, Pane};
 use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
-use crate::theme::{self, Palette, ui_font, ui_px, ui_row};
+use crate::theme::{self, Palette, ui_font, ui_mono, ui_px, ui_row};
 use crate::win2k::{self, Edge};
 use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
@@ -906,6 +906,7 @@ fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool
     if state.palette == on_page {
         state.palette = *p;
     }
+    quick_terminal::show(ui.ctx(), state, page, page);
     toast_anchor
 }
 
@@ -1267,7 +1268,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ui.ctx().request_repaint();
     }
     if action.start_setup {
-        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        setup::open(state);
         ui.ctx().request_repaint();
     }
     state.restart_requested |= action.restart;
@@ -1930,29 +1931,42 @@ fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     let p = state.palette;
-    let mut warning = "Commands, file edits, tool calls and plans of every agent are approved without asking you. Agents can change or delete any of your files while this is on.".to_owned();
+    const WARNING: &str = "Commands, file edits, tool calls and plans of every agent are approved without asking you. Agents can change or delete any of your files while this is on.";
     let mut waiting = state
         .sorted_agent_ids
         .iter()
         .filter_map(|id| state.agents.get(id)?.snapshot.pending_permissions.as_deref())
         .flatten()
         .filter(|request| request.auto_approve_answer().is_some());
-    if let Some(first) = waiting.next() {
-        warning = format!("{warning}\n\nApproves now: {}", single_line_summary(&question::short_title(first), 120));
-        if let Some(subject) = question::subject(first) {
-            warning = format!("{warning}\n{}", single_line_summary(subject, 120));
-        }
-        match waiting.count() {
-            0 => {}
-            more => warning = format!("{warning}\nand {more} more"),
-        }
-    }
+    let first = waiting.next().map(|first| {
+        let title = single_line_summary(&question::short_title(first), 120);
+        let command = question::subject(first).map(|subject| single_line_summary(subject, 120));
+        (title, command, waiting.count())
+    });
     const MINUTES: [(Option<u32>, &str); 4] =
         [(Some(15), "15 min"), (Some(30), "30 min"), (Some(60), "1 hour"), (None, "Until turned off")];
     let mut minutes: Option<u32> = crate::session::recall("yolo/minutes").unwrap_or_default();
     let content = |ui: &mut egui::Ui| {
-        notice(ui, &p, Icon::TriangleAlert, Tone::Warning, &warning);
-        ui.add_space(6.0);
+        notice(ui, &p, Icon::TriangleAlert, Tone::Warning, WARNING);
+        ui.add_space(8.0);
+        if let Some((title, command, more)) = &first {
+            let more = if *more > 0 { format!(" and {more} more") } else { String::new() };
+            ui.add(egui::Label::new(muted(&p, format!("Approves now: {title}{more}"))).wrap());
+            ui.add_space(4.0);
+            if let Some(command) = command {
+                egui::Frame::new()
+                    .fill(if p.win2k { win2k::WINDOW } else { p.surface2 })
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let text = RichText::new(command).font(ui_mono(12.0)).color(p.foreground);
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                ui.add_space(8.0);
+            }
+        }
         ui.add(egui::Label::new(muted(&p, "Questions still wait for your answer.")).wrap());
         ui.add_space(12.0);
         ui.label(muted(&p, "Stays on for"));
@@ -3762,7 +3776,7 @@ mod tests {
         let entry = state.agents.get_mut("agent-0").expect("agent");
         entry.snapshot.pending_permissions = Some(vec![request("a", "psql -f 042.sql"), request("b", "rm -r old")]);
         state.yolo_confirm_open = true;
-        let mut shown = false;
+        let mut texts = Vec::new();
         for _ in 0..3 {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
@@ -3770,10 +3784,18 @@ mod tests {
             };
             let mut out = ctx.run_ui(input, |ui| show_yolo_confirm_modal(ui.ctx(), &mut state));
             out.textures_delta.clear();
-            shown = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
-                if t.galley.text().ends_with("Approves now: Run database migration\npsql -f 042.sql\nand 1 more")));
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
         }
-        assert!(shown);
+        for text in ["Approves now: Run database migration and 1 more", "psql -f 042.sql"] {
+            assert!(texts.iter().any(|shown| shown == text), "{text} is missing in {texts:?}");
+        }
     }
 
     #[test]

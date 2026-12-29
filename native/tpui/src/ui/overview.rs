@@ -1,6 +1,6 @@
-//! A card on the conversation: the workspace's changes, the context used, the tasks and the
-//! subagents of the agent on screen. Sits beside the conversation when margins allow, and floats
-//! at the top-right otherwise.
+//! A card with the workspace's changes, the context used, the tasks and the subagents of the agent
+//! on screen. The conversation makes room for it. In a view too narrow for that it floats at the
+//! top right.
 
 use crate::compaction;
 use crate::config::ContentWidthPreset;
@@ -11,7 +11,7 @@ use crate::state::{
     ActiveView, AppState, ExplorerTab, format_compact_count, format_duration_secs, relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::composer::{changed_lines, column_width, latest_todos, usage_tone};
+use crate::ui::composer::{changed_lines, conversation_column, latest_todos, usage_tone};
 use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row};
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
@@ -25,6 +25,8 @@ use std::time::Duration;
 
 const WIDTH: f32 = 272.0;
 const MARGIN: f32 = 12.0;
+/// What the card takes off the right of the conversation.
+pub const SPACE: f32 = WIDTH + 2.0 * MARGIN;
 /// Narrowest conversation viewport that can hold the card cleanly.
 const MIN_WIDTH: f32 = WIDTH + 2.0 * MARGIN + 64.0;
 /// A compaction that is further away is only marked on the bar.
@@ -32,14 +34,15 @@ const SOON: Duration = Duration::from_secs(3600);
 /// Tasks and subagents listed at once.
 const LISTED: usize = 6;
 
-/// True if the card fits in conversation viewport `width` (beside or floating).
+/// True if the card fits in conversation viewport `width`, beside the text or over it.
 pub fn fits(width: f32) -> bool {
     width >= MIN_WIDTH
 }
 
-/// True if the card fits beside the conversation column without overlapping it.
-pub fn fits_beside(preset: ContentWidthPreset, width: f32) -> bool {
-    (width - column_width(preset, width)) * 0.5 >= WIDTH + 2.0 * MARGIN
+/// True if the card covers a part of the conversation in viewport `width`.
+fn floats(preset: ContentWidthPreset, width: f32) -> bool {
+    let (left, column) = conversation_column(preset, width, true);
+    left + column > width - SPACE
 }
 
 /// True if card is visible at `width`.
@@ -66,7 +69,7 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
         return;
     };
     let p = state.palette;
-    let floating = !fits_beside(state.config.content_width, view.width());
+    let floating = floats(state.config.content_width, view.width());
     let at = Pos2::new(view.right() - MARGIN - WIDTH, view.top() + MARGIN);
     let area = Rect::from_min_size(at, Vec2::new(WIDTH, (view.height() - 2.0 * MARGIN).max(0.0)));
     let mut action = None;
@@ -436,10 +439,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_card_never_covers_the_conversation() {
-        assert!(!fits_beside(ContentWidthPreset::Default, 1477.0));
-        assert!(fits_beside(ContentWidthPreset::Default, 1478.0));
-        assert!(!fits_beside(ContentWidthPreset::Full, 4000.0));
+    fn the_card_covers_the_conversation_only_in_a_narrow_view() {
+        for preset in ContentWidthPreset::ALL {
+            assert!(!floats(preset, 896.0));
+            assert!(!floats(preset, 4000.0));
+            assert!(floats(preset, 895.0), "too little room is left for text");
+        }
     }
 
     #[test]
@@ -450,11 +455,7 @@ mod tests {
         for preset in [ContentWidthPreset::Wide, ContentWidthPreset::Full] {
             state.config.content_width = preset;
             for width in [900.0, 1100.0] {
-                assert!(!fits_beside(preset, width));
-                assert!(
-                    is_shown(&state, width),
-                    "overview should float for {preset:?} at {width}px"
-                );
+                assert!(is_shown(&state, width), "{preset:?} at {width}px");
             }
         }
 
@@ -487,8 +488,8 @@ mod tests {
         state.config.content_width = ContentWidthPreset::Wide;
         state.config.show_overview = true;
         state.show_right_explorer = false;
-        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 800.0));
-        assert!(!fits_beside(state.config.content_width, view.width()));
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 800.0));
+        assert!(floats(state.config.content_width, view.width()));
         assert!(is_shown(&state, view.width()));
 
         let under_clicks = std::cell::Cell::new(0usize);

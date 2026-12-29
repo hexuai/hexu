@@ -28,6 +28,8 @@ const ROW_HEIGHT: f32 = 28.0;
 const COMPACT_ROW_HEIGHT: f32 = 32.0;
 const BAR_HEIGHT: f32 = 10.0;
 const MINI_BAR_W: f32 = 46.0;
+/// Where the lines of the grid are, as shares of the track.
+const GRID: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 const MINI_BAR_H: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,12 +105,12 @@ impl Event<'_> {
 
     fn icon(&self) -> Icon {
         if self.failed {
-            return Icon::TriangleAlert;
+            return Icon::CircleX;
         }
         match self.kind {
             EventKind::Reasoning => Icon::Brain,
             EventKind::Assistant => Icon::MessageSquare,
-            EventKind::Error => Icon::TriangleAlert,
+            EventKind::Error => Icon::CircleX,
             EventKind::Marker => Icon::Zap,
             EventKind::Tool => tool_icon(self.label),
         }
@@ -500,7 +502,7 @@ pub(super) fn show(
                     Stroke::new(1.0, grid_color),
                 ));
                 let tw = track_x_range.1 - track_x_range.0;
-                for frac in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
+                for frac in GRID {
                     let gx = (track_x_range.0 + tw * frac).round() + 0.5;
                     shapes.push(Shape::line_segment(
                         [pos2(gx, rows_top), pos2(gx, rows_bottom)],
@@ -1076,11 +1078,13 @@ fn show_waterfall_row(
 
     // 1. Semantic icon inside a subtle tinted badge.
     let icon_center = pos2(rect.left() + 14.0, cy);
-    painter.rect_filled(
-        Rect::from_center_size(icon_center, vec2(18.0, 18.0)),
-        CornerRadius::same(5),
-        accent.gamma_multiply(if p.dark { 0.16 } else { 0.12 } + 0.08 * glow),
-    );
+    if !p.win2k {
+        painter.rect_filled(
+            Rect::from_center_size(icon_center, vec2(18.0, 18.0)),
+            CornerRadius::same(5),
+            accent.gamma_multiply(if p.dark { 0.16 } else { 0.12 } + 0.08 * glow),
+        );
+    }
     paint_icon_at(ui.ctx(), painter, event.icon(), icon_center, 11.5, accent);
 
     // 2. Right-hand micro badge inside the label column (Retry / Failed / Running).
@@ -1355,6 +1359,7 @@ fn paint_span_pill(
     }
 }
 
+/// Paints a time beside its bar, on the side where no line of the grid runs through it.
 #[allow(clippy::too_many_arguments)]
 fn paint_bar_timing(
     painter: &egui::Painter,
@@ -1379,16 +1384,22 @@ fn paint_bar_timing(
     let galley = cached_no_wrap_galley(painter, timing, font.clone(), color);
     let text_w = galley.size().x;
     let gap = 6.0;
-    if bar_right + gap + text_w <= track_right {
+    let (right, left) = (bar_right + gap, bar_left - gap - text_w);
+    let fits_left = left >= track_left;
+    let is_crossed = |from: f32| {
+        let mut lines = GRID.iter().map(|share| track_left + (track_right - track_left) * share);
+        lines.any(|line| line > from - 2.0 && line < from + text_w + 2.0)
+    };
+    if right + text_w <= track_right && !(fits_left && is_crossed(right) && !is_crossed(left)) {
         paint_cached_text(
             painter,
-            pos2(bar_right + gap, cy),
+            pos2(right, cy),
             Align2::LEFT_CENTER,
             timing,
             font,
             color,
         );
-    } else if bar_left - gap - text_w >= track_left {
+    } else if fits_left {
         paint_cached_text(
             painter,
             pos2(bar_left - gap, cy),

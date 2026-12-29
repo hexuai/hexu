@@ -62,7 +62,7 @@ impl Step {
             Self::Daemon => {
                 let folder = daemon::data_folder();
                 let hint = format!(
-                    "Your projects and conversations are in {folder}. Either daemon can run your agents with them, and you can change back."
+                    "Your projects and conversations are in {folder}. Either daemon works with them, and you can change back."
                 );
                 return (daemon.question(), hint);
             }
@@ -111,6 +111,11 @@ fn beside(avail: f32) -> Option<Beside> {
     let preview = (room - COLUMN).clamp(470.0, 520.0);
     let column = (room - preview).min(COLUMN);
     (column >= 600.0).then(|| Beside { column, preview, shift: ((preview + GAP) * 0.5).round() })
+}
+
+/// Opens the wizard with the settings as they are.
+pub(super) fn open(state: &mut AppState) {
+    state.setup = Some(Box::new(Wizard::new(&state.config)));
 }
 
 impl Wizard {
