@@ -127,7 +127,10 @@ Linux and macOS can also use
 
 **Inbox** lists agents waiting for input, failures, rate limits and unread results. Its count
 excludes finished work; when only unread results remain, **Finished** counts them.
-**Working** lists running agents. **Tools** has tasks, schedules, resources and statistics.
+**Working** lists running agents. If a running agent produces no activity for 3 minutes, the
+conversation footer, sidebar row, and tab preview flag it as quiet (`quiet <duration>`) with a
+**Stop** confirmation control. Tool calls left open on an idle agent appear as **Unfinished**
+instead of running. **Tools** has tasks, schedules, resources and statistics.
 Unused pages can be turned off in **Settings → Plugins**; schedules still run without theirs.
 The sidebar header shows the active workspace or worktree with its project icon; hover for its
 branch and path, or click to switch workspaces. The window title follows the active workspace,
