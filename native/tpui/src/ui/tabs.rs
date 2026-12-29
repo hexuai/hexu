@@ -40,7 +40,6 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 pub(super) const HEIGHT: f32 = 28.0;
-const LEFT_TAB_HEIGHT: f32 = 34.0;
 /// Space around the tabs on the left. Their scroll bar lies in it, clear of the close buttons.
 const LEFT_TABS_MARGIN: f32 = 8.0;
 pub(super) const GAP: f32 = 4.0;
@@ -326,8 +325,10 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                 .as_deref()
                 .filter(|_| state.active_view == ActiveView::Conversation);
 
+            let density = state.config.density;
+            ui.spacing_mut().item_spacing.y = 0.0;
             show_left_header(ui, state, &p, raw_tabs.len());
-            ui.add_space(4.0);
+            ui.add_space(density.sidebar_section_gap());
             if entries.is_empty() {
                 let label = if state.tab_filter_query().is_some() && !state.workspace_tabs().is_empty() {
                     "No matching tabs"
@@ -377,19 +378,22 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             }
 
             let reveal_id = ui.scope_id().with("revealed_tab");
-            let previous = ui.data_mut(|data| {
-                let previous = data.remove_temp::<String>(reveal_id);
-                if let Some(id) = selected {
-                    data.insert_temp(reveal_id, id.to_owned());
+            let reveal = ui.data_mut(|data| {
+                let previous = data.remove_temp::<(String, crate::config::DensityPreset)>(reveal_id);
+                let current = selected.map(|id| (id.to_owned(), density));
+                let changed = current != previous;
+                if let Some(current) = current {
+                    data.insert_temp(reveal_id, current);
                 }
-                previous
+                changed && rail_drag.is_none()
             });
-            let reveal = previous.as_deref() != selected && rail_drag.is_none();
             let auto_scroll_id = ui.scope_id().with("left_tabs_drag_scroll");
             let drag_scroll: Option<f32> = ui.data_mut(|d| d.remove_temp(auto_scroll_id));
             let mut slot_rects: Vec<Rect> = Vec::with_capacity(slots.len());
 
-            ui.spacing_mut().item_spacing.y = GAP;
+            let row_h = ui_row(density.sidebar_row_height());
+            let group_h = ui_row(density.sidebar_row_height().min(32.0));
+            ui.spacing_mut().item_spacing.y = density.sidebar_row_spacing();
             let scroll_view = ui.available_rect_before_wrap();
             let scroll_out = egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -418,12 +422,15 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                 let is_dragged_group = rail_drag.as_ref().is_some_and(|rd| {
                                     matches!(&rd.source, DragSource::Group { group_id: gid } if gid == group_id)
                                 });
+                                if !slot_rects.is_empty() {
+                                    ui.add_space(density.sidebar_group_gap());
+                                }
                                 let y = ui.cursor().top();
                                 let drop_target_chip = *collapsed
                                     && rail_drag.as_ref().is_some_and(|rd| {
                                         matches!(&rd.source, DragSource::Tab { id } if !state.tab_groups.is_pinned(id))
                                             && rd.pointer_y >= y + 5.0
-                                            && rd.pointer_y <= y + HEIGHT - 5.0
+                                            && rd.pointer_y <= y + group_h - 5.0
                                     });
                                 if drop_target_chip {
                                     hovered_collapsed_group = Some(group_id.clone());
@@ -434,7 +441,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                     &p,
                                     group,
                                     members,
-                                    full_w,
+                                    Vec2::new(full_w, group_h),
                                     is_dragged_group || drop_target_chip,
                                     true,
                                 );
@@ -462,20 +469,12 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                 });
                                 let entry = &state.agents[id];
                                 let row_w = (full_w - indent).max(40.0);
-                                let place = place_elsewhere(state, entry);
-                                let row_h = left_tab_height(place.is_some());
-                                let title = cached_no_wrap_galley(
-                                    ui.painter(),
-                                    entry.snapshot.display_title(),
-                                    ui_font(Weight::Regular, 13.0),
-                                    p.foreground,
-                                );
                                 let tab = Tab {
                                     id,
                                     entry,
                                     width: row_w,
-                                    cut: row_w
-                                        < MARK_W + title.size().x + tab_trailing_width(state, id),
+                                    height: row_h,
+                                    strip_cut: false,
                                     active,
                                     in_split,
                                     in_broadcast,
@@ -484,7 +483,6 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                                     is_last: visual_tabs.last().is_some_and(|last| last == id),
                                     is_only: visual_tabs.len() == 1,
                                     vertical: true,
-                                    place: place.as_deref(),
                                 };
                                 let (from, before, top) =
                                     (motion::mark(ui), pill.place(), ui.cursor().top());
@@ -577,7 +575,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                     in_split,
                     in_broadcast,
                     group_color,
-                    place_elsewhere(state, entry).as_deref(),
+                    true,
                 );
             }
 
@@ -828,7 +826,7 @@ pub fn show_tabs(
                                     p,
                                     group,
                                     members,
-                                    *width,
+                                    Vec2::new(*width, HEIGHT),
                                     is_dragged_group || drop_target_chip,
                                     false,
                                 );
@@ -867,7 +865,8 @@ pub fn show_tabs(
                                 id,
                                 entry: &state.agents[id],
                                 width: tab_widths[*tab_idx],
-                                cut: tab_widths[*tab_idx] < natural[*tab_idx]
+                                height: HEIGHT,
+                                strip_cut: tab_widths[*tab_idx] < natural[*tab_idx]
                                     || natural[*tab_idx] >= ui_row(WIDEST),
                                 active: is_active,
                                 in_split,
@@ -877,7 +876,6 @@ pub fn show_tabs(
                                 is_last,
                                 is_only: visual_tabs.len() == 1,
                                 vertical: false,
-                                place: None,
                             };
                             let (from, before, left) = (motion::mark(ui), pill.place(), ui.cursor().left());
                             let (key, place) = (strip.with(id), left - content_left);
@@ -980,7 +978,7 @@ pub fn show_tabs(
             in_split,
             in_broadcast,
             group_color,
-            None,
+            false,
         );
     }
 
@@ -1129,7 +1127,7 @@ fn paint_floating_tab(
     in_split: bool,
     in_broadcast: bool,
     group_color: Option<Color32>,
-    place: Option<&str>,
+    vertical: bool,
 ) {
     let layer = LayerId::new(Order::Foreground, Id::unique("tpui_dragged_tab"));
     let painter = ctx.layer_painter(layer).with_clip_rect(clip_row.expand2(Vec2::new(2.0, 2.0)));
@@ -1160,7 +1158,6 @@ fn paint_floating_tab(
         };
         paint_icon_at(ctx, &painter, icon, mark_pos, 14.0, p.foreground_muted);
     }
-    let title = entry.snapshot.display_title();
     let mut tail = if in_broadcast || in_split { 18.0 } else { 10.0 };
     if entry.snapshot.background_tasks() > 0 {
         let center = Pos2::new(rect.right() - tail - BACKGROUND_W * 0.5, cy);
@@ -1169,7 +1166,7 @@ fn paint_floating_tab(
     }
     let at = Pos2::new(rect.left() + MARK_W, cy);
     let width = (rect.width() - MARK_W - tail).max(0.0);
-    paint_title(&painter, p, at, width, title, place, p.foreground);
+    paint_title(&painter, state, at, width, entry, vertical, p.foreground);
     if in_broadcast {
         painter.circle_filled(Pos2::new(rect.right() - 10.0, cy), 3.0, p.accent_bright);
     }
@@ -2250,11 +2247,11 @@ fn show_group_chip(
     p: &Palette,
     group: &TabGroup,
     visible_members: &[String],
-    width: f32,
+    size: Vec2,
     highlighted: bool,
     vertical: bool,
 ) -> (Rect, Option<Action>) {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
     crate::render_cache::record_widget(&resp);
     if resp.is_pointer_button_down_on()
         && ui.input(|i| i.pointer.primary_pressed())
@@ -2266,8 +2263,8 @@ fn show_group_chip(
             group.id.clone(),
             pos,
             Vec2::new(
-                (pos.x - rect.left()).clamp(0.0, width),
-                (pos.y - rect.top()).clamp(0.0, HEIGHT),
+                (pos.x - rect.left()).clamp(0.0, size.x),
+                (pos.y - rect.top()).clamp(0.0, size.y),
             ),
         );
     }
@@ -2646,8 +2643,9 @@ struct Tab<'a> {
     id: &'a str,
     entry: &'a AgentEntry,
     width: f32,
-    /// Whether the title may be cut short.
-    cut: bool,
+    height: f32,
+    /// Whether the top strip had to shorten this tab.
+    strip_cut: bool,
     active: bool,
     /// Whether the tab is currently displayed in any split pane.
     in_split: bool,
@@ -2659,24 +2657,52 @@ struct Tab<'a> {
     is_last: bool,
     is_only: bool,
     vertical: bool,
-    /// Where the agent works, on a second line.
-    place: Option<&'a str>,
 }
 
-/// The height of a tab on the left, which has a second line when its agent works elsewhere.
-fn left_tab_height(has_place: bool) -> f32 {
-    if has_place { ui_row(44.0) } else { LEFT_TAB_HEIGHT }
-}
-
-/// Paints the title of a tab and below it the place, both cut to `width`.
-fn paint_title(painter: &egui::Painter, p: &Palette, at: Pos2, width: f32, title: &str, place: Option<&str>, color: Color32) {
-    let apart = if place.is_some() { ui_row(8.0) } else { 0.0 };
+/// Returns whether a side tab needs a tooltip for its full title.
+fn paint_title(
+    painter: &egui::Painter,
+    state: &AppState,
+    at: Pos2,
+    width: f32,
+    entry: &AgentEntry,
+    vertical: bool,
+    color: Color32,
+) -> bool {
+    let title = entry.snapshot.display_title();
     let font = ui_font(Weight::Regular, 13.0);
-    fit::paint_text(painter, at.x, at.y - apart, width, title, font, color);
-    if let Some(place) = place {
-        let font = ui_font(Weight::Regular, 11.0);
-        fit::paint_text(painter, at.x, at.y + apart, width, place, font, p.foreground_muted);
+    if !vertical {
+        fit::paint_text(painter, at.x, at.y, width, title, font, color);
+        return false;
     }
+
+    const LABEL_GAP: f32 = 6.0;
+    let stacked = state.config.density.is_two_line_sidebar();
+    let place = place_elsewhere(state, entry);
+    let detail_font = ui_font(Weight::Regular, 11.0);
+    let muted = state.palette.foreground_muted;
+    let room = if !stacked && let Some(place) = &place {
+        // Reserve up to 40% for the workspace, plus any space the title leaves.
+        let size = cached_no_wrap_galley(painter, place, detail_font.clone(), muted).size();
+        fit::lacks(painter, |measure| measure(title, &font) + LABEL_GAP + size.x - width);
+        width - LABEL_GAP - size.x.min(width * 0.4)
+    } else {
+        fit::lacks(painter, |measure| measure(title, &font) - width);
+        width
+    };
+    let y = if stacked { at.y - ui_row(8.0) } else { at.y };
+    let label = truncated_galley(painter, title, font, color, room);
+    let used = label.size().x + LABEL_GAP;
+    let cut = label.elided;
+    let pos = Pos2::new(at.x, row_galley_top(painter, y, &label));
+    painter.galley(pos, label, color);
+    if stacked {
+        let detail = place.unwrap_or_else(|| crate::sidebar_tree::agent_meta(state, entry).into());
+        fit::paint_text(painter, at.x, at.y + ui_row(9.0), width, &detail, detail_font, muted);
+    } else if let Some(place) = place {
+        paint_truncated_text(painter, at.x + used, at.y, width - used, &place, detail_font, muted);
+    }
+    cut
 }
 
 /// Room after the title of a tab. A cut title runs on below the hidden close button.
@@ -2734,8 +2760,7 @@ fn show_tab(
     let Tab { id, entry, active, .. } = *tab;
     let mut action = None;
     let title = entry.snapshot.display_title();
-    let height = if tab.vertical { left_tab_height(tab.place.is_some()) } else { HEIGHT };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab.width, height), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab.width, tab.height), Sense::click_and_drag());
     crate::render_cache::record_widget(&resp);
     let cy = rect.center().y;
     let close_rect = Rect::from_center_size(Pos2::new(rect.right() - 14.0, cy), Vec2::splat(20.0));
@@ -2751,7 +2776,7 @@ fn show_tab(
             pos,
             Vec2::new(
                 (pos.x - rect.left()).clamp(0.0, tab.width),
-                (pos.y - rect.top()).clamp(0.0, height),
+                (pos.y - rect.top()).clamp(0.0, tab.height),
             ),
         );
         // A finger may be about to scroll, and Ctrl+Click is for multi-send. Both wait for the release.
@@ -2850,7 +2875,7 @@ fn show_tab(
     paint_mark(ui, state, p, entry, Pos2::new(rect.left() + 16.0, cy));
     let background = entry.snapshot.background_tasks();
     let pinned = state.tab_groups.is_pinned(id);
-    let runs_on = tab.cut && !tab.vertical && !pinned && background == 0;
+    let runs_on = tab.strip_cut && !pinned && background == 0;
     let tail = title_tail(runs_on, tab_trailing_width(state, id));
     let color = if hot || tab.in_broadcast || tab.in_split {
         p.foreground
@@ -2858,7 +2883,9 @@ fn show_tab(
         p.foreground_muted
     };
     let at = Pos2::new(rect.left() + MARK_W, cy);
-    paint_title(ui.painter(), p, at, tab.width - MARK_W - tail + 1.0, title, tab.place, color);
+    let width = tab.width - MARK_W - tail + 1.0;
+    let cut = (!tab.vertical || ui.is_rect_visible(rect))
+        && paint_title(ui.painter(), state, at, width, entry, tab.vertical, color);
     if background > 0 {
         let center = Pos2::new(rect.right() - tail + BACKGROUND_W * 0.5, cy);
         paint_background_badge(ui.ctx(), ui.painter(), p, center);
@@ -2920,7 +2947,7 @@ fn show_tab(
                 .hover_pos()
                 .is_some_and(|pos| close_rect.contains(pos))
         });
-    if active && (background > 0 || tab.cut || tab.in_broadcast || tab.in_split) {
+    if active && (background > 0 || tab.strip_cut || cut || tab.in_broadcast || tab.in_split) {
         let mut tip = accessible_title.to_owned();
         if tab.in_broadcast {
             tip.push_str("\nGets multi-send messages. Ctrl+Click takes it out.");
@@ -3224,6 +3251,7 @@ fn menu_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DensityPreset;
     use crate::protocol::{AgentSnapshot, TimelineItem};
     use crate::state::AgentTimeline;
 
@@ -3312,6 +3340,81 @@ mod tests {
     }
 
     #[test]
+    fn left_tabs_follow_sidebar_density_when_it_changes() {
+        let (ctx, mut state) = state_with_workspaces(3);
+        state.tab_groups.create_group(Some("ws-main-2".into()), None);
+        state.agents.get_mut("ws-main-0").unwrap().snapshot.model = Some("test/Model".into());
+        for density in DensityPreset::ALL {
+            state.config.density = density;
+            let shapes = left_tabs(&ctx, &mut state, Pos2::new(900.0, 300.0));
+            let top = |label: &str| {
+                shapes.iter().find_map(|shape| match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
+                    _ => None,
+                }).expect(label)
+            };
+            let height = ui_row(density.sidebar_row_height());
+            let step = height + density.sidebar_row_spacing();
+            let group = ui_row(density.sidebar_row_height().min(32.0));
+            assert_eq!(top("main task 1") - top("main task 0"), step, "{density:?}");
+            assert_eq!(
+                top("main task 2") - top("main task 1"),
+                step + density.sidebar_group_gap() + group + density.sidebar_row_spacing(),
+                "{density:?}"
+            );
+            let selected = shapes.iter().find_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.rect.width() > 100.0 && r.rect.height() == height => Some(r.rect),
+                _ => None,
+            }).expect("selected tab");
+            assert_eq!(selected.top(), crate::ui::sidebar::BAR_HEIGHT + density.sidebar_section_gap());
+            assert_eq!(
+                texts(&shapes).iter().any(|label| label.ends_with(" · Model")),
+                density.is_two_line_sidebar()
+            );
+        }
+    }
+
+    #[test]
+    fn changing_density_keeps_the_selected_side_tab_in_view() {
+        let (ctx, mut state) = state_with_workspaces(30);
+        state.set_workspace_tab_order((0..30).map(|i| format!("ws-main-{i}")).collect());
+        state.select_agent("ws-main-12".into());
+        for density in [DensityPreset::Compact, DensityPreset::Comfortable, DensityPreset::Default] {
+            state.config.density = density;
+            let shapes = left_tabs(&ctx, &mut state, Pos2::new(900.0, 300.0));
+            let visible = shapes.iter().any(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == "main task 12" => {
+                    let bounds = t.visual_bounding_rect();
+                    bounds.top() >= crate::ui::sidebar::BAR_HEIGHT && bounds.bottom() <= 400.0
+                }
+                _ => false,
+            });
+            assert!(visible, "{density:?}");
+        }
+    }
+
+    #[test]
+    fn mixed_workspace_labels_share_the_title_line_until_comfortable() {
+        let (ctx, mut state) = state_with_workspaces(1);
+        state.selected_workspace_id = None;
+        for density in DensityPreset::ALL {
+            state.config.density = density;
+            let shapes = left_tabs(&ctx, &mut state, Pos2::new(900.0, 300.0));
+            let [title, place] = ["main task 0", "App"].map(|label| {
+                shapes.iter().find_map(|shape| match shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                    _ => None,
+                }).expect(label)
+            });
+            if density.is_two_line_sidebar() {
+                assert!(title.bottom() < place.top());
+            } else {
+                assert!(title.right() < place.left() && title.y_range().contains(place.center().y));
+            }
+        }
+    }
+
+    #[test]
     fn left_header_keeps_the_project_icon_and_name_before_the_tab_count() {
         let (ctx, mut state) = state_with_workspaces(1);
         crate::media::install_fast_image_loaders(&ctx);
@@ -3352,8 +3455,9 @@ mod tests {
         let (ctx, mut state) = state_with_workspaces(1);
         let id = "ws-main-0";
         let shapes = left_tabs(&ctx, &mut state, Pos2::new(900.0, 300.0));
+        let height = ui_row(state.config.density.sidebar_row_height());
         let tab = shapes.iter().find_map(|shape| match shape {
-            egui::Shape::Rect(shape) if shape.rect.width() > 100.0 && shape.rect.height() == LEFT_TAB_HEIGHT => Some(shape.rect),
+            egui::Shape::Rect(shape) if shape.rect.width() > 100.0 && shape.rect.height() == height => Some(shape.rect),
             _ => None,
         });
         let tab = tab.expect("the selected tab");
@@ -3391,7 +3495,8 @@ mod tests {
             shapes.iter().filter_map(rect).collect::<Vec<_>>()
         };
         let is_bar = |rect: Rect| (1.5..=10.5).contains(&rect.width()) && rect.height() > 40.0;
-        let is_tab = |rect: Rect| rect.width() > 100.0 && rect.height() == LEFT_TAB_HEIGHT;
+        let height = ui_row(state.config.density.sidebar_row_height());
+        let is_tab = |rect: Rect| rect.width() > 100.0 && rect.height() == height;
 
         let shapes = left_tabs(&ctx, &mut state, Pos2::new(100.0, 200.0));
         let bar = *rects(&shapes, &is_bar).first().expect("a list this long scrolls");
