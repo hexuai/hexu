@@ -12,7 +12,8 @@ cargo build --locked --profile "$profile" --example tpui_appkit
 swiftc -swift-version 6 -O -import-objc-header macos/Bridge.h macos/main.swift \
     "$out/examples/libtpui_appkit.a" -o "$bundle/Contents/MacOS/TPUI" \
     -framework CoreText -framework OpenGL -framework ApplicationServices \
-    -framework CoreVideo -framework Carbon -framework QuartzCore -framework Metal -liconv
+    -framework CoreVideo -framework Carbon -framework QuartzCore -framework Metal \
+    -framework AudioToolbox -framework AVFoundation -liconv
 cp macos/Info.plist "$bundle/Contents/"
 cp ../ghostty/LICENSE "$bundle/Contents/Resources/libghostty-vt-LICENSE"
 for size in 16 32 128 256 512; do

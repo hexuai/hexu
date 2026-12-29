@@ -10,6 +10,7 @@
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSMicrophoneUsageDescription</key><string>Turn what you say into messages for your agents.</string>
     <key>NSLocalNetworkUsageDescription</key><string>Connect to your Paseo daemon on the local network.</string>
 </dict>
 </plist>

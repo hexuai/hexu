@@ -493,7 +493,9 @@ choose which UI the app shows, open the plugin's page, read its log, or restart 
 
 Choose a sound in the top bar or press **S** to cycle through nine styles. They crossfade
 over two seconds. Vibe plays [recorded notes](native/tpui/assets/instruments) and synthesizes
-other instruments locally.
+other instruments locally. On macOS and Windows, music and dictation use the default sound devices
+and need no other program. On Linux they use the programs of PipeWire, PulseAudio or ALSA, or
+FFmpeg. macOS asks once whether TPUI may use the microphone.
 
 | Style | Sound |
 | --- | --- |

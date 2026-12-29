@@ -7,7 +7,9 @@ use base64::Engine as _;
 use crossbeam_channel::{Receiver, bounded};
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
+#[cfg(not(any(target_os = "macos", windows)))]
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -64,12 +66,14 @@ enum MicEvent {
     Unavailable(String),
 }
 
+#[cfg(not(any(target_os = "macos", windows)))]
 struct BackendSpec {
     label: &'static str,
     program: &'static str,
     args: &'static [&'static str],
 }
 
+#[cfg(not(any(target_os = "macos", windows)))]
 fn candidate_backends() -> &'static [BackendSpec] {
     #[cfg(target_os = "linux")]
     {
@@ -116,79 +120,16 @@ fn candidate_backends() -> &'static [BackendSpec] {
             },
         ]
     }
-    #[cfg(target_os = "macos")]
-    {
-        &[
-            BackendSpec {
-                label: "FFmpeg",
-                program: "ffmpeg",
-                args: &[
-                    "-loglevel",
-                    "quiet",
-                    "-f",
-                    "avfoundation",
-                    "-i",
-                    ":0",
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "16000",
-                    "-f",
-                    "s16le",
-                    "pipe:1",
-                ],
-            },
-            BackendSpec {
-                label: "SoX",
-                program: "rec",
-                args: &[
-                    "-q",
-                    "-t",
-                    "raw",
-                    "-e",
-                    "signed-integer",
-                    "-b",
-                    "16",
-                    "-r",
-                    "16000",
-                    "-c",
-                    "1",
-                    "-",
-                ],
-            },
-        ]
-    }
-    #[cfg(target_os = "windows")]
-    {
-        &[BackendSpec {
-            label: "FFmpeg",
-            program: "ffmpeg",
-            args: &[
-                "-loglevel",
-                "quiet",
-                "-f",
-                "dshow",
-                "-i",
-                "audio=default",
-                "-ac",
-                "1",
-                "-ar",
-                "16000",
-                "-f",
-                "s16le",
-                "pipe:1",
-            ],
-        }]
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    #[cfg(not(target_os = "linux"))]
     {
         &[]
     }
 }
 
-/// Active OS microphone capture subprocess and background reader thread.
+/// The thread that reads the microphone.
 struct MicCapture {
     stop: Arc<AtomicBool>,
+    /// The program that records, where the thread does not open the device itself.
     child: Arc<Mutex<Option<Child>>>,
     rx: Receiver<MicEvent>,
 }
@@ -237,10 +178,44 @@ fn run_capture_loop(
     tx: crossbeam_channel::Sender<MicEvent>,
     ctx: Option<egui::Context>,
 ) {
+    if let Err(reason) = capture(&stop, &child_slot, &tx, ctx.as_ref())
+        && !stop.load(Ordering::Acquire)
+    {
+        let _ = tx.try_send(MicEvent::Unavailable(reason));
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Reads the microphone until `stop`. Fails when it gives no sound at all.
+#[cfg(any(target_os = "macos", windows))]
+fn capture(
+    stop: &AtomicBool,
+    _: &Mutex<Option<Child>>,
+    tx: &crossbeam_channel::Sender<MicEvent>,
+    ctx: Option<&egui::Context>,
+) -> Result<(), String> {
+    let mut microphone = crate::sound_device::Microphone::open().map_err(|err| err.to_string())?;
+    if send_frames(&mut microphone, "System", stop, tx, ctx) {
+        Ok(())
+    } else {
+        Err("no sound came from it".into())
+    }
+}
+
+/// Reads the microphone until `stop`. Fails when no program here gives any sound.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn capture(
+    stop: &AtomicBool,
+    child_slot: &Mutex<Option<Child>>,
+    tx: &crossbeam_channel::Sender<MicEvent>,
+    ctx: Option<&egui::Context>,
+) -> Result<(), String> {
     let mut last_err = String::from("No supported microphone capture tool found");
     for spec in candidate_backends() {
         if stop.load(Ordering::Acquire) {
-            return;
+            return Ok(());
         }
         let spawned = Command::new(spec.program)
             .args(spec.args)
@@ -264,25 +239,7 @@ fn run_capture_loop(
             *guard = Some(child);
         }
 
-        let mut buf = vec![0u8; FRAME_BYTES];
-        let mut got_any_frame = false;
-
-        while !stop.load(Ordering::Acquire) {
-            match read_exact_or_stop(&mut stdout, &mut buf, &stop) {
-                Ok(true) => {
-                    if !got_any_frame {
-                        got_any_frame = true;
-                        let _ = tx.try_send(MicEvent::BackendReady(spec.label.to_owned()));
-                    }
-                    let frame = analyze_pcm16_frame(&buf);
-                    let _ = tx.try_send(MicEvent::Frame(frame));
-                    if let Some(ref ctx) = ctx {
-                        ctx.request_repaint();
-                    }
-                }
-                Ok(false) | Err(_) => break,
-            }
-        }
+        let got_any_frame = send_frames(&mut stdout, spec.label, stop, tx, ctx);
 
         if let Ok(mut guard) = child_slot.lock()
             && let Some(mut c) = guard.take()
@@ -292,17 +249,39 @@ fn run_capture_loop(
         }
 
         if got_any_frame || stop.load(Ordering::Acquire) {
-            return;
+            return Ok(());
         }
         last_err = format!("{} exited without audio input", spec.label);
     }
+    Err(last_err)
+}
 
-    if !stop.load(Ordering::Acquire) {
-        let _ = tx.try_send(MicEvent::Unavailable(last_err));
-        if let Some(ref ctx) = ctx {
-            ctx.request_repaint();
+/// Sends what the microphone gives until `stop` or its end. Returns whether it gave anything.
+fn send_frames(
+    reader: &mut impl std::io::Read,
+    label: &str,
+    stop: &AtomicBool,
+    tx: &crossbeam_channel::Sender<MicEvent>,
+    ctx: Option<&egui::Context>,
+) -> bool {
+    let mut buf = vec![0u8; FRAME_BYTES];
+    let mut got_any_frame = false;
+    while !stop.load(Ordering::Acquire) {
+        match read_exact_or_stop(reader, &mut buf, stop) {
+            Ok(true) => {
+                if !got_any_frame {
+                    got_any_frame = true;
+                    let _ = tx.try_send(MicEvent::BackendReady(label.to_owned()));
+                }
+                let _ = tx.try_send(MicEvent::Frame(analyze_pcm16_frame(&buf)));
+                if let Some(ctx) = ctx {
+                    ctx.request_repaint();
+                }
+            }
+            Ok(false) | Err(_) => break,
         }
     }
+    got_any_frame
 }
 
 fn read_exact_or_stop(
