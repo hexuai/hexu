@@ -983,6 +983,8 @@ fn widgets_registered_together_are_known_as_if_one_by_one() {
     ];
     let known = |together: bool, accessible: bool| {
         let ctx = egui::Context::default();
+        // Only debug builds report two widgets with one id by themselves.
+        ctx.options_mut(|options| options.warn_on_id_clash = true);
         if accessible {
             ctx.enable_accesskit();
         }
