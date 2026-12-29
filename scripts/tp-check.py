@@ -19,8 +19,11 @@ case "$1" in --unpack=*) ;; *) exit 1 ;; esac
 mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1
 printf '#!/bin/sh\\necho %s\\n' > paseo-tp
 chmod 755 paseo-tp
+ln -s paseo-tp paseo
 printf '{"version":"1.2.3"}' > package.json
 """
+# Older releases have the program only as `paseo`.
+OLD_PASEO = PASEO.replace("ln -s paseo-tp paseo", "mv paseo-tp paseo")
 UI = """#!/bin/sh
 [ "$1" = desktop-files ] || exit 1
 printf '[Desktop Entry]\\nExec=tpui\\nIcon=tpui\\n' > "$2/tpui.desktop"
@@ -88,6 +91,8 @@ def check_install(tp: str) -> None:
         release("v1.2.3-1", PASEO % "one", UI)
         done = run("install")
         assert done.returncode == 0 and json.loads(done.stdout)["changed"], done
+        assert f"left {other}, not a turbopaseo link" in done.stderr, done
+        assert str(other) not in run("doctor").stdout
         assert installed() == ("one", has_ui)
         assert other.read_text(encoding="utf-8") == "other install"
         commands = ["paseo-tp", "tpui"][: len(names)]
@@ -97,7 +102,7 @@ def check_install(tp: str) -> None:
         assert json.loads(run("install").stdout)["changed"] is False
 
         latest = "v1.2.3-2"
-        release(latest, PASEO.replace("paseo-tp", "paseo") % "two", "#!/bin/sh\nexit 127\n")
+        release(latest, OLD_PASEO % "two", "#!/bin/sh\nexit 127\n")
         done = run("install")
         assert done.returncode == 0 and ("left out tpui" in done.stderr) == has_ui, done
         assert installed() == ("two", False)
@@ -105,7 +110,16 @@ def check_install(tp: str) -> None:
         other.unlink()
         (links / "paseo-tp").rename(other)
         assert json.loads(run("install").stdout)["changed"] is True
-        assert installed() == ("two", False) and not other.is_symlink()
+        assert installed() == ("two", False)
+        assert os.readlink(other) == os.readlink(links / "paseo-tp") == str(opt / "current/paseo")
+        assert str(other) not in run("doctor").stdout
+        other.unlink()
+        assert str(other) in run("doctor").stdout
+        assert run("rollback").returncode == 0
+        assert os.readlink(other) == os.readlink(links / "paseo-tp") == str(opt / "current/paseo-tp")
+        assert os.readlink(opt / "current/paseo") == "paseo-tp"
+        assert run("rollback").returncode == 0 and installed() == ("two", False)
+        other.unlink()
         other.symlink_to("/another/installation/paseo")
 
         latest = "v1.2.3-3"
@@ -136,6 +150,15 @@ def check_install(tp: str) -> None:
         assert run("remove").returncode == 0
         assert os.readlink(other) == "/another/installation/paseo"
         assert not (links / "paseo-tp").is_symlink()
+
+        other.unlink()
+        assert run("install", str(local)).returncode == 0
+        assert os.readlink(other) == os.readlink(links / "paseo-tp") == str(opt / "current/paseo-tp")
+        assert run("remove").returncode == 0 and os.listdir(links) == []
+        (links / "paseo-tp").write_text("other", encoding="utf-8")
+        done = run("install", str(local))
+        assert done.returncode == 4 and os.listdir(links) == ["paseo-tp"], done
+        assert (links / "paseo-tp").read_text(encoding="utf-8") == "other"
     server.shutdown()
 
 

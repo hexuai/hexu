@@ -439,9 +439,12 @@ jobs:
               TP_PREFIX="$prefix" "./tp-$HOST_NAME$exe" install "$archive"
               candidate="$prefix/opt/turbopaseo/paseo-$version-porffor-$HOST_NAME/paseo-tp.exe"
               test "$("$candidate" --version)" = "$version"
+              test "$("${candidate%-tp.exe}.exe" --version)" = "$version"
             else
               PATH=/usr/bin:/bin TP_PREFIX="$prefix" "./tp-$HOST_NAME" install "$archive"
               test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo-tp" --version)" = "$version"
+              test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo" --version)" = "$version"
+              test "$(readlink "$(dirname "$(readlink -f "$prefix/bin/paseo")")/paseo")" = paseo-tp
               if [ "$HOST_NAME" = linux-x64 ]; then
                 # Without a display it has to start, load its libraries and say so.
                 (env -u DISPLAY -u WAYLAND_DISPLAY "$prefix/bin/tpui" 2>&1 || true) | tee "$RUNNER_TEMP/tpui.log"

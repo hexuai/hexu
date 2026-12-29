@@ -40,6 +40,7 @@ package_turbopaseo() {
   install -dm755 "${pkgdir}/usr/lib" "${pkgdir}/usr/bin"
   "${_root}/dist/paseo-tp-${_arch_name}" --unpack="${pkgdir}/usr/lib/turbopaseo"
   ln -s ../lib/turbopaseo/paseo-tp "${pkgdir}/usr/bin/paseo-tp"
+  ln -s paseo-tp "${pkgdir}/usr/bin/paseo"
   install -Dm755 "${_root}/dist/tp-${_arch_name}" "${pkgdir}/usr/bin/tp"
 }
 

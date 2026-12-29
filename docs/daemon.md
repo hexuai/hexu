@@ -17,15 +17,15 @@ On Windows, download `tp-windows-x64.exe` from the
 The script installs `tp`, which installs the latest
 [release](https://github.com/maci0/turbopaseo/releases). Both verify each file against its
 `.sha256` asset. Under `~/.local` (override with `TP_PREFIX`), `tp` places the release in
-`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo-tp` (`bin/paseo-tp.cmd` on Windows). On Linux x64 it also
+`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo-tp` (`bin/paseo-tp.cmd` on Windows), with `bin/paseo` as a second name for it. On Linux x64 it also
 installs [tpui](tpui.md), links it as `bin/tpui` and adds it to the desktop's menu.
 
 Each program ships as a separate file.
 
 | File | Contents | Needs on Linux |
 |---|---|---|
-| `tp-<host>` | the installer | nothing, it is static |
-| `paseo-tp-<host>` | the daemon and the `paseo-tp` command | nothing, its programs are static |
+| `tp-<host>` | installs, updates and configures Paseo, and starts and stops its daemon | nothing, it is static |
+| `paseo-tp-<host>` | the daemon and the `paseo-tp` command, also called `paseo` | nothing, its programs are static |
 | `tpui-linux-x64` | the desktop client | glibc 2.28 or newer and the graphics driver, which works only with the system's C library |
 
 `paseo-tp` also runs without `tp`: `./paseo-tp-linux-x64 daemon start`. On its first start it
@@ -86,7 +86,7 @@ tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases
 
 `tp install` also downloads the precompiled `transcribe.cpp` library for the machine (Vulkan and CPU on Linux and Windows, Metal on Apple Silicon, CPU on Intel Macs) and checks its SHA-256. Each TurboPaseo build records the latest upstream release in `transcribe.json`.
 
-`tp` removes only its own old `bin/paseo` launcher. Update scripts and services that used it to call `paseo-tp`. The new name also works after rollback to an older release.
+`tp` leaves a `bin/paseo` of another installation alone and warns; use `paseo-tp` there. It refuses to install over a `bin/paseo-tp` that is not its own. Both names also work after rollback to an older release.
 
 With `tp` v0.22.4-13 or older, run `tp update` twice because the first run updates only `tp`. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets.
 
