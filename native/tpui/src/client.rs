@@ -171,6 +171,10 @@ pub enum UiCommand {
     },
     Archive(ArchiveTarget),
     DetachAgent(String),
+    UpdateAgentMetadata {
+        agent_id: String,
+        patch: Value,
+    },
     SetWorkspacePin {
         workspace_id: String,
         pinned: bool,
@@ -1603,6 +1607,16 @@ async fn run_client_loop(
                                     requests.detaches.insert(request_id, (agent_id, deadline));
                                     pending_ops.push(TpC2sOp::RawJson(message));
                                 }
+                                UiCommand::UpdateAgentMetadata { agent_id, patch } => {
+                                    let request_id = next_req_id("meta");
+                                    let message = crate::protocol::wrap_session(json!({
+                                        "type": "agent.metadata.update.request",
+                                        "agentId": agent_id,
+                                        "patch": patch,
+                                        "requestId": request_id,
+                                    }));
+                                    pending_ops.push(TpC2sOp::RawJson(message));
+                                }
                                 UiCommand::Archive(target) => {
                                     pending_ops.push(TpC2sOp::RawJson(requests.archive(target)));
                                 }
@@ -2527,6 +2541,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::DetachAgent(_)
+        | UiCommand::UpdateAgentMetadata { .. }
         | UiCommand::PluginRpc { .. }
         | UiCommand::PluginCall { .. }
         | UiCommand::PluginReloadAgent { .. }

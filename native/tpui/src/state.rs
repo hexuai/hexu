@@ -6166,6 +6166,25 @@ impl AppState {
         }
     }
 
+    /// Clears an agent's self-reported progress indicator locally and on the daemon.
+    pub fn clear_agent_progress(&mut self, agent_id: &str) {
+        let workspace = self.agents.get_mut(agent_id).and_then(|entry| {
+            entry
+                .snapshot
+                .metadata
+                .remove(crate::protocol::AGENT_PROGRESS_METADATA_KEY);
+            entry.snapshot.workspace_id.clone()
+        });
+        self.changes.listed(agent_id, workspace.as_deref());
+        self.changes.pane(crate::pane::Pane::Composer);
+        if let Some(client) = &self.client {
+            let _ = client.cmd_tx.send(UiCommand::UpdateAgentMetadata {
+                agent_id: agent_id.to_owned(),
+                patch: serde_json::json!({ crate::protocol::AGENT_PROGRESS_METADATA_KEY: null }),
+            });
+        }
+    }
+
     /// Archives an agent. The daemon does the same to its subagents in that workspace, and the ones
     /// in other workspaces stand on their own from then on.
     pub fn archive_agent(&mut self, agent_id: String) {

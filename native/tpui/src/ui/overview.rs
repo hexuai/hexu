@@ -14,7 +14,7 @@ use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
     IconButton, MENU_ROW_HEIGHT, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
-    paint_meter_mark, paint_truncated_text, tooltip,
+    paint_meter_mark, paint_truncated_text, pointer_in, tooltip,
 };
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
@@ -47,6 +47,7 @@ pub fn is_shown(state: &AppState, width: f32) -> bool {
 
 enum Action {
     Close,
+    ClearProgress,
     Explorer(ExplorerTab),
     Browser,
     Link(Link),
@@ -85,6 +86,7 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
             state.config.show_overview = false;
             state.config.save();
         }
+        Some(Action::ClearProgress) => state.clear_agent_progress(&agent_id),
         Some(Action::Explorer(tab)) => {
             state.focus_mode = false;
             state.show_right_explorer = true;
@@ -166,7 +168,34 @@ fn show_sections(
     if let Some(progress) = agent.and_then(AgentSnapshot::progress) {
         menu_separator(ui, p);
         let pct = format!("{}%", progress.percent);
-        let rect = heading(ui, p, "Progress", &pct);
+        let section_top = ui.cursor().top();
+        let hovered_row = pointer_in(
+            ui,
+            Rect::from_min_size(
+                Pos2::new(ui.cursor().left(), section_top),
+                Vec2::new(ui.available_width(), ui_row(26.0) + 10.0),
+            ),
+        );
+        let rect = heading(ui, p, "Progress", if hovered_row { "" } else { &pct });
+        if hovered_row {
+            let right_pct = Pos2::new(rect.right() - 26.0, rect.center().y);
+            paint_cached_text(
+                ui.painter(),
+                right_pct,
+                Align2::RIGHT_CENTER,
+                &pct,
+                ui_font(Weight::Medium, 12.0),
+                p.foreground_extra_muted,
+            );
+            let clear_at = Pos2::new(rect.right() - 12.0, rect.center().y);
+            if IconButton::new(Icon::X, "Clear progress")
+                .small()
+                .show_at(ui, p, clear_at, ui.scope_id().with("clear_progress"))
+                .clicked()
+            {
+                *action = Some(Action::ClearProgress);
+            }
+        }
         let share = f32::from(progress.percent) / 100.0;
         let color = if progress.percent >= 100 { p.status_success } else { p.meter() };
         let bar = meter(ui, p, share, color);
@@ -188,7 +217,12 @@ fn show_sections(
             hover_rect = hover_rect.union(status_resp.rect);
         }
         let tip = progress_tooltip(&progress, jiff::Timestamp::now().as_second());
-        let resp = ui.interact(hover_rect, ui.scope_id().with("progress"), Sense::hover());
+        let tip_rect = if hovered_row {
+            Rect::from_min_max(hover_rect.min, Pos2::new(rect.right() - 24.0, hover_rect.bottom()))
+        } else {
+            hover_rect
+        };
+        let resp = ui.interact(tip_rect, ui.scope_id().with("progress"), Sense::hover());
         tooltip(resp, p, &tip, None);
     }
 
