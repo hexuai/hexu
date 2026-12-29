@@ -4,6 +4,12 @@ Run `./macos/build.sh` from `native/tpui` with Xcode and Rust 1.98 or newer.
 The script builds the Rust desktop entry point as a static library, links the Swift AppKit shell and signs `target/bench-fast/TPUI.app` ad hoc for local use.
 The app uses the existing TPUI config, session and daemon settings.
 
+`make tpui-dmg` in the root of the repository writes a disk image for Apple silicon and Intel to
+`dist/`, with an optimized build for macOS 13 or newer. It needs both Rust targets
+(`rustup target add aarch64-apple-darwin x86_64-apple-darwin`) and Zig 0.17 or newer. The app is not
+notarized, so macOS blocks the first start of a downloaded one. Allow it in **System Settings → Privacy
+& Security → Open Anyway**.
+
 Run the desktop UI suite with `cargo test --locked --profile bench-fast --bin tpui ui::`. To test menus with an isolated profile, start the mobile fixture and run from `native/tpui`.
 
 ```sh

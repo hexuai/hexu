@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Prints the licenses of the crates, icons and prices that tpui contains."""
+"""Prints the licenses of the crates, icons and prices that tpui contains, and those in the arguments."""
 
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / "native" / "tpui"
@@ -50,6 +51,10 @@ def main() -> None:
         owner = path.parent.relative_to(assets)
         print(f"{'=' * 80}\n{owner}\n")
         show(path, str(owner))
+    for path in map(Path, sys.argv[1:]):
+        owner = path.parent.name
+        print(f"{'=' * 80}\n{owner}\n")
+        show(path, owner)
 
 
 main()

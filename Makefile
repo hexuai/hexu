@@ -452,7 +452,7 @@ TPUI_GHOSTTY_DIR ?= ghostty-vt
 TPUI_GHOSTTY_PREFIX ?= $(BUILD_DIR)/$(TPUI_GHOSTTY_DIR)
 ZIG ?= zig
 # On Linux, `zig cc` links the client against a glibc of 2018, so that one build runs on every
-# common distribution. HOST_TARGET=aarch64-linux-gnu HOST_NAME=linux-arm64 builds it for ARM.
+# common distribution.
 TPUI_ZIG_TARGET ?= $(if $(filter Linux,$(UNAME_S)),$(HOST_TARGET).2.28)
 ifeq ($(UNAME_S),Linux)
   TPUI_RUST_TARGET := $(subst -linux-,-unknown-linux-,$(HOST_TARGET))
@@ -481,13 +481,32 @@ $(TPUI_GHOSTTY_BUILT): | $(TPUI_GHOSTTY_SOURCE)/.ready
 	rm -f "$(TPUI_GHOSTTY_PREFIX)"/.built-*
 	touch "$@"
 
-tpui: tpui-ghostty
-	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
-	  $(CARGO) build --release --locked $(TPUI_CARGO_TARGET)
+# The keyboard libraries that src/host.rs loads where the system lacks them, and the runtime of the
+# AppImage.
+ifeq ($(HOST_NAME),linux-x64)
+  TPUI_PARTS := $(BUILD_DIR)/tpui-parts
+  TPUI_PARTS_LIST := $(ROOT)/native/tpui/linux/parts.sha256
+  TPUI_CARGO_ENV += TPUI_KEYBOARD_LIBRARIES="$(TPUI_PARTS)/usr/lib/x86_64-linux-gnu"
+$(TPUI_PARTS)/.ready: $(TPUI_PARTS_LIST)
+	rm -rf "$(TPUI_PARTS)"
+	mkdir -p "$(TPUI_PARTS)"
+	@set -eu; cd "$(TPUI_PARTS)"; while read -r sum url; do \
+	  file=$$(basename "$$url"); \
+	  curl -fsSL --retry 3 "$$url" -o "$$file"; \
+	  printf '%s  %s\n' "$$sum" "$$file" | $(SHA256SUM) -c -; \
+	  case "$$file" in *.deb) ar p "$$file" data.tar.xz | tar -xJ ;; esac; \
+	done < "$(TPUI_PARTS_LIST)"
+	touch "$@"
+endif
+
+tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 	mkdir -p "$(BUILD_DIR)/tpui"
+	$(PYTHON) scripts/tpui-licenses.py "$(ROOT)/native/ghostty/LICENSE" \
+	  $(foreach name,libxkbcommon0 libxcb-xkb1,$(TPUI_PARTS:%="%/usr/share/doc/$(name)/copyright")) > "$(BUILD_DIR)/tpui/tpui-licenses.txt"
+	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
+	  TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" $(CARGO) build --release --locked $(TPUI_CARGO_TARGET)
 	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
 	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
-	$(PYTHON) scripts/tpui-licenses.py > "$(BUILD_DIR)/tpui/tpui-licenses.txt"
 
 tpui-check: tpui-ghostty
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
@@ -498,7 +517,7 @@ tpui-tree: tpui
 	rm -rf "$(TPUI_TREE)"
 	install -Dm755 "$(BUILD_DIR)/tpui/tpui" -t "$(TPUI_TREE)/bin"
 	install -Dm644 "$(ROOT)/native/tpui/assets/tpui.desktop" -t "$(TPUI_TREE)/share/applications"
-	install -Dm644 "$(BUILD_DIR)/tpui/tpui-licenses.txt" "$(ROOT)/native/ghostty/LICENSE" -t "$(TPUI_TREE)/share/licenses/tpui"
+	install -Dm644 "$(BUILD_DIR)/tpui/tpui-licenses.txt" -t "$(TPUI_TREE)/share/licenses/tpui"
 	@set -eu; for size in 16 32 48 64 128 256 512; do \
 	  install -Dm644 "$(ROOT)/native/tpui/assets/icons/$${size}x$$size/tpui.png" \
 	    -t "$(TPUI_TREE)/share/icons/hicolor/$${size}x$$size/apps"; \
@@ -510,18 +529,9 @@ define sha256_beside
 	cd "$(DIST_DIR)" && $(SHA256SUM) "$(notdir $(1))" > "$(notdir $(1)).sha256"
 endef
 
-APPIMAGE_ARCH := $(firstword $(subst -, ,$(HOST_TARGET)))
-APPIMAGE_RUNTIME_SHA256_x86_64 := 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
-APPIMAGE_RUNTIME_SHA256_aarch64 := 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
-APPIMAGE_RUNTIME := $(BUILD_DIR)/appimage-runtime-20251108-$(APPIMAGE_ARCH)
-$(APPIMAGE_RUNTIME):
-	mkdir -p "$(@D)"
-	curl -fsSL "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$(APPIMAGE_ARCH)" -o "$@.part"
-	printf '%s  %s\n' "$(APPIMAGE_RUNTIME_SHA256_$(APPIMAGE_ARCH))" "$@.part" | $(SHA256SUM) -c -
-	mv "$@.part" "$@"
-
 # An AppImage is its runtime followed by a squashfs of the files.
-tpui-appimage: tpui-tree $(APPIMAGE_RUNTIME)
+tpui-appimage: tpui-tree
+	@test "$(HOST_NAME)" = linux-x64 || { echo "the AppImage is for linux-x64 only"; exit 1; }
 	@mkdir -p "$(DIST_DIR)"
 	@set -eu; stage=$$(mktemp -d "$(BUILD_DIR)/tpui/AppDir.XXXXXX"); trap 'rm -rf "$$stage" "$$stage.squashfs"' EXIT; \
 	  chmod 755 "$$stage"; \
@@ -531,7 +541,7 @@ tpui-appimage: tpui-tree $(APPIMAGE_RUNTIME)
 	  ln -s tpui.png "$$stage/.DirIcon"; \
 	  ln -s usr/bin/tpui "$$stage/AppRun"; \
 	  mksquashfs "$$stage" "$$stage.squashfs" -root-owned -noappend -comp zstd -b 1M -quiet -no-progress; \
-	  cat "$(APPIMAGE_RUNTIME)" "$$stage.squashfs" > "$(TPUI_PACKAGE).AppImage"
+	  cat "$(TPUI_PARTS)/runtime-x86_64" "$$stage.squashfs" > "$(TPUI_PACKAGE).AppImage"
 	chmod 755 "$(TPUI_PACKAGE).AppImage"
 	$(call sha256_beside,$(TPUI_PACKAGE).AppImage)
 

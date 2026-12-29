@@ -1048,7 +1048,7 @@ fn run_headless_bench() {
 fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     host::add_homebrew_to_path();
-    // A tpui in a Flatpak starts these on the computer itself.
+    // A tpui in a Flatpak starts the first two on the computer itself.
     #[cfg(target_os = "linux")]
     match std::env::args().nth(1).as_deref() {
         Some("host-processes") => {
@@ -1057,6 +1057,14 @@ fn main() -> eframe::Result {
         }
         Some("host-end") => {
             processes::end_listed(std::env::args().skip(2));
+            return Ok(());
+        }
+        Some("desktop-files") => {
+            let folder = std::env::args_os().nth(2).unwrap_or_else(|| ".".into());
+            if let Err(error) = host::write_desktop_files(std::path::Path::new(&folder)) {
+                eprintln!("tpui: {}: {error}", folder.display());
+                std::process::exit(1);
+            }
             return Ok(());
         }
         _ => {}
@@ -1071,6 +1079,8 @@ fn main() -> eframe::Result {
     }
     startup_perf::init_at_main();
     env_logger::init();
+    #[cfg(tpui_keyboard_libraries)]
+    host::load_keyboard_libraries();
     perf::boost_ui_thread_priority();
     startup_perf::mark("after_env_logger");
     let mut config = AppConfig::load_fast();

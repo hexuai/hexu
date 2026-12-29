@@ -200,6 +200,14 @@ needs OpenGL and Wayland or X11. To build the client standalone, run `make tpui`
 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and the binary is at
 `builds/tpui/tpui`.
 
+[Releases](https://github.com/maci0/turbopaseo/releases) also have the client alone, without a daemon:
+
+- `tpui-<version>-linux-x64.AppImage` needs glibc 2.28 or newer. Make it executable and start it.
+- `tpui-<version>-linux-x64.flatpak` installs with `flatpak install --user <file>` and starts with
+  `flatpak run io.github.maci0.tpui`. [What differs](native/tpui/linux/README.md#flatpak) in it.
+- `tpui-<version>-macos.dmg` is for Apple silicon and Intel with macOS 13 or newer. The app is not
+  notarized: after the first start fails, allow it in **System Settings → Privacy & Security**.
+
 If your daemon is already running, skip the start command. Otherwise, start one of these daemons.
 
 - Regular [Paseo](https://github.com/getpaseo/paseo): `paseo daemon start`

@@ -44,6 +44,69 @@ pub fn appimage() -> Option<PathBuf> {
     (inside && file.is_absolute()).then_some(file)
 }
 
+/// The keyboard libraries that a release carries. The last one needs the others, and the first in its
+/// own version.
+#[cfg(tpui_keyboard_libraries)]
+const KEYBOARD_LIBRARIES: [&[u8]; 3] = [
+    include_bytes!(concat!(env!("TPUI_KEYBOARD_LIBRARIES"), "/libxkbcommon.so.0")),
+    include_bytes!(concat!(env!("TPUI_KEYBOARD_LIBRARIES"), "/libxcb-xkb.so.1")),
+    include_bytes!(concat!(env!("TPUI_KEYBOARD_LIBRARIES"), "/libxkbcommon-x11.so.0")),
+];
+
+/// Loads the keyboard libraries where the computer lacks them. winit looks for them by name on X11
+/// and panics without them. Desktops without Qt or GNOME can do without.
+#[cfg(tpui_keyboard_libraries)]
+pub fn load_keyboard_libraries() {
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty());
+    // SAFETY: the name ends with a zero byte, and the library does nothing when loaded.
+    if on_wayland || !unsafe { libc::dlopen(c"libxkbcommon-x11.so.0".as_ptr(), libc::RTLD_NOW) }.is_null() {
+        return;
+    }
+    // Open until all are loaded: the loader takes a second file of the same path for the first one.
+    let mut files = Vec::new();
+    for library in KEYBOARD_LIBRARIES {
+        match load(library) {
+            Ok(file) => files.push(file),
+            Err(error) => return log::warn!("could not load the keyboard libraries: {error}"),
+        }
+    }
+}
+
+/// Loads a library from memory, through a file that is only there.
+#[cfg(tpui_keyboard_libraries)]
+fn load(library: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    // SAFETY: the name ends with a zero byte.
+    let fd = unsafe { libc::memfd_create(c"keyboard".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: the descriptor is new and has no other owner.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.write_all(library)?;
+    let path = std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    // SAFETY: the path ends with a zero byte, and these libraries do nothing when loaded.
+    if unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) }.is_null() {
+        // SAFETY: `dlopen` failed, so there is a message, valid until the next call.
+        let message = unsafe { std::ffi::CStr::from_ptr(libc::dlerror()) };
+        return Err(Error::other(message.to_string_lossy()));
+    }
+    Ok(file)
+}
+
+/// Writes what a desktop's menu needs, and the licenses, into `folder`. `tp` installs with it.
+#[cfg(target_os = "linux")]
+pub fn write_desktop_files(folder: &Path) -> std::io::Result<()> {
+    std::fs::write(folder.join("tpui.desktop"), include_bytes!("../assets/tpui.desktop"))?;
+    std::fs::write(folder.join("tpui.png"), include_bytes!("../assets/icons/512x512/tpui.png"))?;
+    let licenses = include_str!(concat!(env!("OUT_DIR"), "/licenses.txt"));
+    if licenses.is_empty() {
+        return Ok(()); // not a release build
+    }
+    std::fs::write(folder.join("tpui-licenses.txt"), licenses)
+}
+
 /// `program` of the computer, with `envs` set for it. They show up in its process list.
 pub fn command(program: impl AsRef<OsStr>, envs: &[(&str, &str)]) -> Command {
     if !is_flatpak() {
