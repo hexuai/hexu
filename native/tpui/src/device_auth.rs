@@ -58,7 +58,7 @@ impl DeviceIdentity {
         if cfg!(test) {
             return None;
         }
-        crate::config::AppConfig::config_path()
+        crate::config::AppConfig::config_path_opt()?
             .parent()
             .map(|dir| dir.join("device-key.json"))
     }

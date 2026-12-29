@@ -32,7 +32,7 @@ jobs:
           - name: windows
             os: windows-2022
     name: check (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.name == 'linux' && vars.TURBOPASEO_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.os }}
     timeout-minutes: 30
     # Optional, as GitHub often has no Mac for hours.
     continue-on-error: ${{ matrix.name == 'macos' }}
@@ -43,6 +43,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
       - name: Check tpui (--locked)
         working-directory: native/tpui
         run: cargo check --locked --tests
@@ -51,13 +53,15 @@ jobs:
         working-directory: native/tpui
         run: |
           # Ubuntu 24.04 requires an AppArmor profile for Chrome to create its sandbox.
-          sudo cp -a /opt/google/chrome /opt/tpui-ci-chrome
-          sudo apparmor_parser -r <<'PROFILE'
+          if [ -d /opt/google/chrome ] && command -v apparmor_parser >/dev/null 2>&1; then
+            sudo cp -a /opt/google/chrome /opt/tpui-ci-chrome
+            sudo apparmor_parser -r <<'PROFILE'
           abi <abi/4.0>,
           include <tunables/global>
           profile tpui-ci-chrome /opt/tpui-ci-chrome/chrome flags=(unconfined) {
             userns,
           }
           PROFILE
-          export PASEO_BROWSER_BIN=/opt/tpui-ci-chrome/chrome
+            export PASEO_BROWSER_BIN=/opt/tpui-ci-chrome/chrome
+          fi
           cargo test --locked -- --skip a_real_process_is_found_and_ended

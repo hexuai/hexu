@@ -750,16 +750,53 @@ fn restored_images(state: &mut AppState, names: &[String], dir: &Path) -> Vec<Pa
 // Saving
 // ---------------------------------------------------------------------------
 
-/// `$XDG_STATE_HOME/tpui`, or its default below the home directory.
+/// Checks whether `path` is absolute for the target platform.
+/// Recognizes Windows drive (`C:\...`) and UNC (`\\server\...`) paths on Unix, and POSIX leading
+/// `/` paths on Windows, so cross-platform path resolution tests run on every OS.
+pub(crate) fn is_absolute_for_platform(path: &Path, is_windows: bool) -> bool {
+    if is_windows == cfg!(windows) {
+        return path.is_absolute();
+    }
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if is_windows {
+        let has_drive = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        let is_unc = bytes.len() >= 2 && bytes[0] == b'\\' && bytes[1] == b'\\';
+        has_drive || is_unc
+    } else {
+        bytes.starts_with(b"/")
+    }
+}
+
+/// `$XDG_STATE_HOME/tpui`, `%LOCALAPPDATA%\tpui` on Windows, or `~/.local/state/tpui`.
 pub fn state_dir() -> Option<PathBuf> {
-    let absolute = |name: &str| {
-        let path = PathBuf::from(std::env::var_os(name)?);
-        path.is_absolute().then_some(path)
+    resolve_state_dir(
+        cfg!(windows),
+        std::env::var_os("XDG_STATE_HOME").as_deref(),
+        std::env::var_os("LOCALAPPDATA").as_deref(),
+        std::env::home_dir().as_deref(),
+    )
+}
+
+fn resolve_state_dir(
+    is_windows: bool,
+    xdg_state: Option<&std::ffi::OsStr>,
+    local_appdata: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    let absolute = |raw: Option<&std::ffi::OsStr>| {
+        let path = PathBuf::from(raw?);
+        is_absolute_for_platform(&path, is_windows).then_some(path)
     };
-    // Windows does not set `HOME`.
-    let home = || std::env::home_dir().filter(|home| home.is_absolute());
-    let base = absolute("XDG_STATE_HOME").or_else(|| Some(home()?.join(".local/state")));
-    Some(base?.join("tpui"))
+    let base = absolute(xdg_state)
+        .or_else(|| is_windows.then(|| absolute(local_appdata)).flatten())
+        .or_else(|| {
+            let home = home.filter(|h| is_absolute_for_platform(h, is_windows))?;
+            Some(home.join(".local").join("state"))
+        })?;
+    Some(base.join("tpui"))
 }
 
 fn image_dir(dir: &Path) -> PathBuf {
@@ -1516,5 +1553,38 @@ mod tests {
         // From here on the position is the user's.
         assert_eq!(offset_with(300.0), 200.0);
         assert_eq!(offset_with(2_000.0), 200.0);
+    }
+
+    #[test]
+    fn windows_state_dir_uses_local_appdata_and_never_falls_back_to_relative_path() {
+        use std::ffi::OsStr;
+        let local = OsStr::new(r"C:\Users\Alice\AppData\Local");
+        let home = Path::new(r"C:\Users\Alice");
+        assert_eq!(
+            resolve_state_dir(true, None, Some(local), Some(home)),
+            Some(PathBuf::from(r"C:\Users\Alice\AppData\Local").join("tpui"))
+        );
+        // Explicit XDG_STATE_HOME still overrides when absolute.
+        let xdg = OsStr::new(r"D:\State");
+        assert_eq!(
+            resolve_state_dir(true, Some(xdg), Some(local), Some(home)),
+            Some(PathBuf::from(r"D:\State").join("tpui"))
+        );
+        // Without LOCALAPPDATA, falls back to <home>/.local/state/tpui.
+        assert_eq!(
+            resolve_state_dir(true, None, None, Some(home)),
+            Some(PathBuf::from(r"C:\Users\Alice").join(".local").join("state").join("tpui"))
+        );
+        // Relative env values and missing home must never produce a path relative to Desktop/cwd.
+        assert_eq!(
+            resolve_state_dir(true, Some(OsStr::new("relative")), Some(OsStr::new("also-rel")), None),
+            None
+        );
+        // Unix ignores LOCALAPPDATA and uses XDG_STATE_HOME or ~/.local/state.
+        assert_eq!(
+            resolve_state_dir(false, None, Some(local), Some(Path::new("/home/alice"))),
+            Some(PathBuf::from("/home/alice").join(".local").join("state").join("tpui"))
+        );
+        assert_eq!(resolve_state_dir(false, Some(OsStr::new("relative")), None, None), None);
     }
 }

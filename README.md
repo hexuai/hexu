@@ -17,11 +17,11 @@
 
 ### Connect TPUI to an existing daemon
 
-Leave [Paseo](https://github.com/getpaseo/paseo) v0.23.0 or [Paseo Bun](https://github.com/maci0/paseo-bun) (archived) running. [Download or build TPUI](docs/guides/tpui.md#install-or-build) for Linux, macOS or Windows. It connects to `ws://127.0.0.1:6767/ws` by default, and automatically upgrades to the local TP3 Unix socket and shared-memory ring (`SHM`) when connected to a same-host TurboPaseo daemon on Linux or macOS. Use `tpui --url ws://<host>:<port>/ws` for another endpoint.
+Leave [Paseo](https://github.com/getpaseo/paseo) v0.23.0 or [Paseo Bun](https://github.com/maci0/paseo-bun) (archived) running. [Download or build TPUI](docs/guides/tpui.md#install-or-build) for Linux, macOS or Windows. On Windows x64, `tpui-windows-x64.exe` is a single standalone file you can place anywhere writable (including your Desktop) and double-click: no installer, no console window, no runtime DLLs, and automatic SHA-256 self-updates in place. TPUI connects to `ws://127.0.0.1:6767/ws` by default, and automatically upgrades to the local TP3 Unix socket and shared-memory ring (`SHM`) when connected to a same-host TurboPaseo daemon on Linux or macOS. Use `tpui --url ws://<host>:<port>/ws` for another endpoint.
 
 ### Try the experimental native daemon
 
-The Porffor build runs its CLI, daemon, terminal and speech workers without Node.js. On Linux x64 and macOS, this installs `tp` and `paseo-tp` alongside any existing `paseo` command. It also installs TPUI: as `tpui` on Linux x64, and as `TPUI.app` on macOS 13 or newer.
+The Porffor build runs its CLI, daemon, terminal and speech workers without Node.js. On Linux x64 and macOS, this installs `tp` and `paseo-tp` alongside any existing `paseo` command and seeds the [bundled Paseo plugins](docs/guides/daemon.md#bundled-plugins). It also installs TPUI: as `tpui` on Linux x64, and as `TPUI.app` on macOS 13 or newer.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
@@ -82,7 +82,7 @@ Build from the pinned [Paseo fork](https://github.com/maci0/paseo/tree/0.23.0-tp
 
 ```sh
 git submodule sync
-git submodule update --init paseo
+git submodule update --init
 make porffor-deps
 make                 # CLI
 make daemon          # daemon and workers

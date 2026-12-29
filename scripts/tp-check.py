@@ -226,6 +226,80 @@ def check_transcribe(folder: Path, run) -> None:
         server.shutdown()
 
 
+def check_bundled_plugins(folder: Path, paseo_home: Path, tp: str, base_env: dict[str, str]) -> None:
+    """Checks bundled plugin seeding, update refresh, user preservation and deletion respect in native tp."""
+    folder.mkdir(parents=True, exist_ok=True)
+    env = {**base_env, "PASEO_HOME": str(paseo_home)}
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [tp, *args],
+            check=False,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def make_release(name: str, ver: str) -> str:
+        program = folder / name
+        program.write_text(
+            f"{PASEO % name}"
+            "mkdir -p plugins/sortie plugins/paseo-alias plugins/user-owned\n"
+            'printf \'{"id":"sortie"}\' > plugins/sortie/paseo-plugin.json\n'
+            f"printf 'sortie-{ver}\\n' > plugins/sortie/index.server.ts\n"
+            'printf \'{"id":"paseo-alias"}\' > plugins/paseo-alias/paseo-plugin.json\n'
+            f"printf 'alias-{ver}\\n' > plugins/paseo-alias/index.server.ts\n"
+            'printf \'{"id":"user-owned"}\' > plugins/user-owned/paseo-plugin.json\n'
+            f"printf 'bundled-user-{ver}\\n' > plugins/user-owned/index.server.ts\n",
+            encoding="utf-8",
+        )
+        line = f"{hashlib.sha256(program.read_bytes()).hexdigest()}  {name}\n"
+        Path(f"{program}.sha256").write_text(line, encoding="utf-8")
+        return str(program)
+
+    plugins_dir = paseo_home / "plugins"
+    user_dir = plugins_dir / "user-owned"
+    user_dir.mkdir(parents=True, exist_ok=True)
+    (user_dir / "index.server.ts").write_text("custom-user\n", encoding="utf-8")
+
+    done = run("install", make_release("plugins-v1", "v1"))
+    assert done.returncode == 0, done
+    assert (plugins_dir / "sortie" / "index.server.ts").read_text(encoding="utf-8") == "sortie-v1\n"
+    assert (plugins_dir / "sortie" / ".turbopaseo-bundled").is_file()
+    assert (plugins_dir / "paseo-alias" / "index.server.ts").read_text(encoding="utf-8") == "alias-v1\n"
+    assert (user_dir / "index.server.ts").read_text(encoding="utf-8") == "custom-user\n"
+    assert not (user_dir / ".turbopaseo-bundled").exists()
+    state = json.loads((plugins_dir / ".turbopaseo-seeded.json").read_text(encoding="utf-8"))
+    assert state["seeded"] == ["paseo-alias", "sortie"], state
+    assert (os.stat(plugins_dir / ".turbopaseo-seeded.json").st_mode & 0o777) == 0o600
+    cfg = json.loads((paseo_home / "config.json").read_text(encoding="utf-8"))
+    assert cfg["pluginsEnabled"] is True
+    assert set(cfg["plugins"]) == {"paseo-alias", "sortie"}, cfg
+
+    # User deletes paseo-alias; next release must update sortie and NOT re-seed paseo-alias.
+    for child in (plugins_dir / "paseo-alias").iterdir():
+        child.unlink()
+    (plugins_dir / "paseo-alias").rmdir()
+
+    done2 = run("install", make_release("plugins-v2", "v2"))
+    assert done2.returncode == 0, done2
+    assert (plugins_dir / "sortie" / "index.server.ts").read_text(encoding="utf-8") == "sortie-v2\n"
+    assert not (plugins_dir / "paseo-alias").exists()
+    assert (user_dir / "index.server.ts").read_text(encoding="utf-8") == "custom-user\n"
+
+    # Explicit `tp plugins sync` is idempotent.
+    sync_out = run("plugins", "sync", "--home", str(paseo_home))
+    assert sync_out.returncode == 0, sync_out
+    sync_data = json.loads(sync_out.stdout)
+    assert sync_data["changed"] is False, sync_data
+    assert sync_data["unchanged"] == ["sortie"], sync_data
+    assert sync_data["skipped_user"] == ["user-owned"], sync_data
+    assert sync_data["skipped_removed"] == ["paseo-alias"], sync_data
+    assert run("remove").returncode == 0
+
+
 def main() -> None:
     tp = str(Path(sys.argv[1]).resolve())
     if not tp.endswith(".exe"):
@@ -322,7 +396,8 @@ def main() -> None:
         if os.name == "nt":
             assert str(release / "paseo.exe") in cli.read_text(encoding="utf-8")
         else:
-            assert cli.resolve() == release / "paseo"
+            # The temporary folder of macOS is behind a link.
+            assert cli.resolve() == (release / "paseo").resolve()
         assert data("remove")["changed"]
         assert original.read_text(encoding="utf-8") == "other install"
         assert not cli.exists() and not cli.is_symlink()
@@ -466,6 +541,7 @@ def main() -> None:
 
         if os.name == "posix":
             check_transcribe(Path(root) / "transcribe", run)
+            check_bundled_plugins(Path(root) / "bundled-plugins", Path(root) / "plugins-home", tp, env)
     print("tp-check: passed")
 
 

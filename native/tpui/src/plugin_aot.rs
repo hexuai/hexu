@@ -3863,7 +3863,12 @@ impl AotPluginHost {
             entry.status = AotLoadStatus::Failed(err.clone());
             return Err(err);
         };
-        let cache_dir = AppConfig::aot_cache_dir();
+        let Some(cache_dir) = AppConfig::aot_cache_dir_opt() else {
+            let err = "could not resolve an absolute plugin cache directory".to_owned();
+            let entry = self.entries.entry(plugin_id).or_default();
+            entry.status = AotLoadStatus::Failed(err.clone());
+            return Err(err);
+        };
         if let Err(e) = std::fs::create_dir_all(&cache_dir) {
             let err = format!("{} could not be created: {e}", cache_dir.display());
             let entry = self.entries.entry(plugin_id).or_default();

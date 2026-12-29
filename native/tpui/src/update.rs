@@ -371,6 +371,7 @@ pub fn probe(exe: &Path) -> io::Result<()> {
 fn probe_command(exe: &Path) -> Command {
     let mut command = Command::new(exe);
     crate::host::clear_appimage_env(&mut command);
+    crate::host::without_console(&mut command);
     command
         .arg("--version")
         .env_remove("DISPLAY")
@@ -521,5 +522,16 @@ mod tests {
         std::fs::write(&standalone, "img").unwrap();
         assert_eq!(watch_target(&standalone), standalone);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renamed_standalone_desktop_exe_preserves_exact_filename_on_restart() {
+        for name in ["tpui-windows-x64.exe", "TurboPaseo.exe", "TPUI.exe"] {
+            let desktop_exe = PathBuf::from(format!("/Users/Alice/Desktop/{name}"));
+            assert_eq!(watch_target(&desktop_exe), desktop_exe);
+            assert_eq!(resolve_tp_target(&desktop_exe), desktop_exe);
+            let cmd = restart_command(&desktop_exe, "ws://127.0.0.1:6767/ws", None, "dark", "update");
+            assert_eq!(cmd.get_program(), desktop_exe.as_os_str());
+        }
     }
 }

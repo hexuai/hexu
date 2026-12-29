@@ -144,7 +144,12 @@ impl Package {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn of_this_process() -> Option<Self> {
-        let path = std::env::current_exe().ok()?;
+        Self::for_windows(std::env::current_exe().ok())
+    }
+
+    #[cfg(any(all(windows, target_arch = "x86_64"), test))]
+    fn for_windows(exe: Option<PathBuf>) -> Option<Self> {
+        let path = exe?;
         (!is_in_tp_prefix(&path)).then_some(Self::File { path, asset: "tpui-windows-x64.exe" })
     }
 
@@ -222,24 +227,118 @@ fn swap(old: &Path, new: &Path) -> std::io::Result<()> {
     std::fs::rename(new, old)
 }
 
+/// Windows file attribute helpers using `kernel32` directly so `Cargo.lock` stays unchanged.
+#[cfg(windows)]
+mod win_attrs {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::path::Path;
+
+    pub const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+    pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+    pub const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
+    #[cfg(test)]
+    pub const INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileAttributesW(file_name: *const u16, file_attributes: u32) -> i32;
+        #[cfg(test)]
+        fn GetFileAttributesW(file_name: *const u16) -> u32;
+    }
+
+    fn wide_null(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Marks staging and set-aside files as hidden and temporary so Explorer never shows stray
+    /// icons on the Desktop during self-update.
+    pub fn hide_temp(path: &Path) {
+        let wide = wide_null(path);
+        // SAFETY: `wide` is a null-terminated UTF-16 path string.
+        let _ = unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY) };
+    }
+
+    /// Restores normal file attributes after moving a staged update into the executable's place.
+    pub fn show_normal(path: &Path) {
+        let wide = wide_null(path);
+        // SAFETY: `wide` is a null-terminated UTF-16 path string.
+        let _ = unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_NORMAL) };
+    }
+
+    #[cfg(test)]
+    pub fn get(path: &Path) -> Option<u32> {
+        let wide = wide_null(path);
+        // SAFETY: `wide` is a null-terminated UTF-16 path string.
+        let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        (attrs != INVALID_FILE_ATTRIBUTES).then_some(attrs)
+    }
+}
+
 /// Windows renames the file of a running program, but does not replace or delete it.
 #[cfg(windows)]
 fn swap(old: &Path, new: &Path) -> std::io::Result<()> {
     let free = set_aside(old).find(|file| !file.exists() || std::fs::remove_file(file).is_ok());
     let aside = free.ok_or_else(|| std::io::Error::other("too many old versions still run"))?;
-    rename_scanned(old, &aside)?;
-    rename_scanned(new, old).inspect_err(|_| {
-        if let Err(error) = rename_scanned(&aside, old) {
-            log::error!("{} is now {}: {error}", old.display(), aside.display());
+    win_attrs::hide_temp(new);
+    win_attrs::hide_temp(old);
+    if let Err(error) = rename_scanned(old, &aside) {
+        win_attrs::show_normal(old);
+        return Err(error);
+    }
+    win_attrs::hide_temp(&aside);
+    match rename_scanned(new, old) {
+        Ok(()) => {
+            win_attrs::show_normal(old);
+            Ok(())
         }
-    })
+        Err(error) => {
+            if let Err(restore_error) = rename_scanned(&aside, old) {
+                log::error!("{} is now {}: {restore_error}", old.display(), aside.display());
+            } else {
+                win_attrs::show_normal(old);
+            }
+            Err(error)
+        }
+    }
 }
 
 /// The names that replaced builds of `program` get. Each window that still runs one keeps its name.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn set_aside(program: &Path) -> impl Iterator<Item = PathBuf> {
     let name = program.file_name().unwrap_or_default().to_string_lossy().into_owned();
     (0..10).map(move |count| program.with_file_name(format!(".{name}.{count}.old")))
+}
+
+/// Removes old executables set aside beside `program`, retrying briefly when an antivirus scanner
+/// or an exiting previous instance still holds a handle open.
+#[cfg(any(windows, test))]
+fn cleanup_old_with(
+    program: &Path,
+    max_wait: Duration,
+    step: Duration,
+    mut remove: impl FnMut(&Path) -> std::io::Result<()>,
+) {
+    let mut remaining: Vec<PathBuf> = set_aside(program).filter(|file| file.exists()).collect();
+    if remaining.is_empty() {
+        return;
+    }
+    let deadline = Instant::now() + max_wait;
+    loop {
+        remaining.retain(|file| match remove(file) {
+            Ok(()) => false,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => file.exists(),
+        });
+        if remaining.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(step);
+    }
+}
+
+#[cfg(windows)]
+fn cleanup_old(program: &Path) {
+    cleanup_old_with(program, Duration::from_secs(5), Duration::from_millis(200), std::fs::remove_file);
 }
 
 /// Renames a file that a virus scanner may have open for a moment, since it is new or just ran.
@@ -346,7 +445,14 @@ pub fn is_newer(tag: &str, than: &str) -> bool {
 /// Writes a file of the release `tag` to the new file `to`, and compares it with its published sum.
 fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<()> {
     let _ = std::fs::remove_file(to);
-    let mut out = File::create_new(to).map_err(failed(to.display()))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::attributes(
+        &mut options,
+        win_attrs::FILE_ATTRIBUTE_HIDDEN | win_attrs::FILE_ATTRIBUTE_TEMPORARY,
+    );
+    let mut out = options.open(to).map_err(failed(to.display()))?;
     let agent = agent(base, 10);
     let url = format!("{base}/{REPO}/releases/download/{tag}/{asset}");
     let get = |url: &str, limit| {
@@ -491,6 +597,11 @@ impl Releases {
         let (on, ctx) = (is_on.clone(), ctx.clone());
         let work = move || {
             crate::perf::make_thread_idle();
+            #[cfg(windows)]
+            if let Package::File { path, .. } = &package {
+                // Clean up previous `.old` files right after startup (retrying briefly for AV locks).
+                cleanup_old(path);
+            }
             let mut wait = FIRST_CHECK;
             loop {
                 let trigger = match woken.recv_timeout(wait) {
@@ -501,7 +612,7 @@ impl Releases {
                 #[cfg(windows)]
                 if let Package::File { path, .. } = &package {
                     // Those that still run stay.
-                    set_aside(path).for_each(|file| drop(std::fs::remove_file(file)));
+                    cleanup_old(path);
                 }
                 wait = INTERVAL;
                 let auto_download = on.load(Ordering::Relaxed);
@@ -611,11 +722,28 @@ mod windows_tests {
             replace(&program, &new).expect("replaced");
             assert!(program.exists() && !new.exists());
             assert_eq!(olds(), count);
+            let prog_attrs = win_attrs::get(&program).expect("program attributes");
+            assert_eq!(
+                prog_attrs & (win_attrs::FILE_ATTRIBUTE_HIDDEN | win_attrs::FILE_ATTRIBUTE_TEMPORARY),
+                0,
+                "replaced executable must stay visible"
+            );
+            for aside in set_aside(&program).filter(|file| file.exists()) {
+                let attrs = win_attrs::get(&aside).expect("aside attributes");
+                assert_ne!(attrs & win_attrs::FILE_ATTRIBUTE_HIDDEN, 0, "aside must be hidden");
+                assert_ne!(attrs & win_attrs::FILE_ATTRIBUTE_TEMPORARY, 0, "aside must be temporary");
+            }
         }
         assert!(running.iter_mut().all(|child| child.try_wait().expect("a status").is_none()));
         // Without a new build the old one comes back.
         assert!(swap(&program, &new).is_err());
         assert!(program.exists());
+        let restored_attrs = win_attrs::get(&program).expect("restored program attributes");
+        assert_eq!(
+            restored_attrs & (win_attrs::FILE_ATTRIBUTE_HIDDEN | win_attrs::FILE_ATTRIBUTE_TEMPORARY),
+            0,
+            "rolled-back executable must stay visible"
+        );
         for mut child in running {
             drop(child.stdin.take());
             child.wait().expect("it ends");
@@ -623,6 +751,8 @@ mod windows_tests {
         std::fs::copy(&program, &new).expect("a new build");
         replace(&program, &new).expect("replaced");
         assert_eq!(olds(), 2, "the names are used again");
+        cleanup_old(&program);
+        assert_eq!(olds(), 0, "cleanup removes old executables once exited");
         std::fs::remove_dir_all(&folder).expect("nothing is in use");
     }
 }
@@ -799,6 +929,101 @@ mod tests {
             })
         );
         assert_eq!(Package::for_linux(true, None, None), Some(Package::Flatpak));
+    }
+
+    #[test]
+    fn windows_package_classification_preserves_renamed_desktop_exe_and_skips_tp_prefix() {
+        for name in ["tpui-windows-x64.exe", "TurboPaseo.exe", "TPUI.exe"] {
+            let desktop_exe = PathBuf::from(format!("/Users/Alice/Desktop/{name}"));
+            assert_eq!(
+                Package::for_windows(Some(desktop_exe.clone())),
+                Some(Package::File {
+                    path: desktop_exe,
+                    asset: "tpui-windows-x64.exe",
+                })
+            );
+        }
+        assert_eq!(
+            Package::for_windows(Some(PathBuf::from(
+                "/Users/Alice/.local/opt/turbopaseo/paseo-1/tpui.exe"
+            ))),
+            None
+        );
+        assert_eq!(Package::for_windows(None), None);
+    }
+
+    #[test]
+    fn renamed_standalone_exe_updates_in_place_and_keeps_desktop_clean() {
+        let root = std::env::temp_dir().join(format!("tpui-releases-renamed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let desktop = root.join("Desktop");
+        let state = root.join("LocalAppData/tpui");
+        std::fs::create_dir_all(&desktop).expect("desktop dir");
+        let renamed = desktop.join("TurboPaseo.exe");
+        std::fs::write(&renamed, "old").expect("old exe");
+        std::fs::set_permissions(&renamed, Permissions::from_mode(0o750)).expect("mode");
+
+        let package = Package::for_windows(Some(renamed.clone())).expect("standalone package");
+        assert_eq!(
+            package,
+            Package::File {
+                path: renamed.clone(),
+                asset: "tpui-windows-x64.exe",
+            }
+        );
+        let (base, _) = serve(
+            "v0.23.0-tp-10",
+            vec![
+                ("tpui-windows-x64.exe".into(), NEW.into()),
+                ("tpui-windows-x64.exe.sha256".into(), sum(NEW)),
+            ],
+        );
+        assert_eq!(
+            check_with(&package, &base, "v0.23.0-tp-9", &state, true, |_| {}),
+            Ok(CheckOutcome::Installed { tag: "v0.23.0-tp-10".into() })
+        );
+        assert_eq!(std::fs::read(&renamed).expect("updated exe"), NEW);
+        let entries: Vec<String> = std::fs::read_dir(&desktop)
+            .expect("desktop")
+            .map(|e| e.expect("entry").file_name().into_string().expect("name"))
+            .collect();
+        assert_eq!(entries, ["TurboPaseo.exe"], "Desktop must contain only the user's renamed executable");
+        assert!(state.join(INSTALLED).exists(), "update state belongs in state_dir, not Desktop");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_old_retries_transient_av_locks_and_bounds_persistent_locks() {
+        let root = std::env::temp_dir().join(format!("tpui-releases-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("folder");
+        let exe = root.join("TurboPaseo.exe");
+        let old0 = root.join(".TurboPaseo.exe.0.old");
+        let old1 = root.join(".TurboPaseo.exe.1.old");
+        std::fs::write(&exe, "new").unwrap();
+        std::fs::write(&old0, "old0").unwrap();
+        std::fs::write(&old1, "old1").unwrap();
+
+        let mut attempts = 0usize;
+        cleanup_old_with(&exe, Duration::from_millis(200), Duration::from_millis(5), |path| {
+            attempts += 1;
+            if attempts <= 2 {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "av scan"));
+            }
+            std::fs::remove_file(path)
+        });
+        assert!(!old0.exists() && !old1.exists(), "both .old files should be removed after transient lock");
+        assert!(attempts >= 4);
+
+        // Persistent lock must stop cleanly once max_wait elapses.
+        std::fs::write(&old0, "still running").unwrap();
+        let mut locked_tries = 0usize;
+        cleanup_old_with(&exe, Duration::from_millis(20), Duration::from_millis(5), |_| {
+            locked_tries += 1;
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "in use"))
+        });
+        assert!(old0.exists() && locked_tries >= 2);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
