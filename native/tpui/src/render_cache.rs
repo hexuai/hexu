@@ -1053,9 +1053,9 @@ pub fn compute_frame_key(
         | ((state.config.sidebar_trailing as u64) << 56)
         | ((state.config.workspace_names as u64) << 60)
         | (u64::from(state.config.hide_whitespace) << 61)
-        | (u64::from(state.config.desktop_alerts) << 62)
         | (u64::from(state.config.builtin_plugin_uis.yolo) << 63);
     h = hash_u64(h, flags);
+    h = hash_u64(h, state.config.alert_mode() as u64);
     h = hash_u64(h, u64::from(state.config.builtin_plugin_uis.statistics));
     let sections = u64::from(state.inbox_open)
         | (u64::from(state.working_open) << 1)

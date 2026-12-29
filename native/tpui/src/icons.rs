@@ -18,6 +18,7 @@ fastframe_icons::icons! {
         ArrowRightLeft => "lucide/arrow-right-left",
         ArrowUp => "lucide/arrow-up",
         Bell => "lucide/bell",
+        BellDot => "lucide/bell-dot",
         BellOff => "lucide/bell-off",
         Blocks => "lucide/blocks",
         BookOpen => "lucide/book-open",

@@ -3,7 +3,7 @@
 use crate::alerts::{self, Alert, AlertTarget};
 use crate::ask::{Ask, CommandTarget};
 use crate::client::{Presence, UiCommand};
-use crate::config::SendBehavior;
+use crate::config::{AlertMode, SendBehavior};
 use crate::protocol::{AttentionReason, BackgroundWorkItem, PluginNotification, PluginNotificationTarget};
 use crate::plugin_aot::{AotPluginCommand, PluginUiEvent};
 use crate::queue::{MessageQueue, Sender};
@@ -409,12 +409,16 @@ impl AppState {
         if reason != AttentionReason::Permission && self.spydr.owns(&agent_id) {
             return;
         }
-        let wanted = match reason {
-            AttentionReason::Finished => self.config.alerts.finished,
-            AttentionReason::Error => self.config.alerts.error,
-            AttentionReason::Permission => self.config.alerts.permission,
+        let wanted = match self.config.alert_mode() {
+            AlertMode::Quiet => false,
+            AlertMode::NeedsInput => reason == AttentionReason::Permission,
+            AlertMode::Standard => match reason {
+                AttentionReason::Finished => self.config.alerts.finished,
+                AttentionReason::Error => self.config.alerts.error,
+                AttentionReason::Permission => self.config.alerts.permission,
+            },
         };
-        let Some(entry) = self.agents.get(&agent_id).filter(|_| wanted && self.shows_alerts()) else {
+        let Some(entry) = self.agents.get(&agent_id).filter(|_| wanted && alerts::SUPPORTED) else {
             return;
         };
         // YOLO mode has approved it.
@@ -438,15 +442,13 @@ impl AppState {
         }));
     }
 
-    fn shows_alerts(&self) -> bool {
-        alerts::SUPPORTED && self.config.desktop_alerts
-    }
-
     /// Passes on what a plugin tells the user: on the desktop while they look at another window.
     pub(crate) fn plugin_notification(&mut self, notification: PluginNotification) {
         let PluginNotification { plugin_id, notification_id, title, body, open, should_notify } = notification;
         let looks_here = self.presence.sent.as_ref().is_some_and(|(sent, _)| sent.focused);
-        if looks_here || !should_notify || !self.config.alerts.plugins || !self.shows_alerts() {
+        if looks_here || !should_notify || !self.config.alerts.plugins
+            || !alerts::SUPPORTED || self.config.alert_mode() != AlertMode::Standard
+        {
             self.show_toast(format!("{title}: {body}"));
             return;
         }
@@ -531,7 +533,7 @@ impl AppState {
             self.presence.sent = Some((presence.clone(), Instant::now()));
             self.send_cmd(UiCommand::Presence(presence));
         }
-        let alerts = self.shows_alerts();
+        let alerts = alerts::SUPPORTED && self.config.desktop_alerts;
         if self.presence.no_alerts == alerts {
             self.presence.no_alerts = !alerts;
             self.send_cmd(UiCommand::SetAlerts(alerts));
@@ -628,6 +630,27 @@ mod tests {
     }
 
     #[test]
+    fn needs_input_only_alerts_for_requests_and_preserves_standard_choices() {
+        let (mut state, mut sent, _events) = state();
+        state.config.alerts.permission = false;
+        state.config.alerts.sound = false;
+        let standard = state.config.alerts;
+        state.config.set_alert_mode(AlertMode::NeedsInput);
+        for reason in [AttentionReason::Finished, AttentionReason::Error, AttentionReason::Permission] {
+            state.alert("a1".into(), reason, format!("{reason:?}"));
+        }
+        let [alert] = alerts(&mut sent).try_into().expect("only the request");
+        assert_eq!(alert.body, "Permission");
+        assert!(!alert.sound);
+
+        state.config.set_alert_mode(AlertMode::Quiet);
+        state.alert("a1".into(), AttentionReason::Permission, String::new());
+        assert!(alerts(&mut sent).is_empty());
+        state.config.set_alert_mode(AlertMode::Standard);
+        assert_eq!(state.config.alerts, standard);
+    }
+
+    #[test]
     fn a_plugin_reports_on_the_desktop_unless_the_user_looks_here() {
         let (mut state, mut sent, _events) = state();
         let notification: PluginNotification = serde_json::from_value(serde_json::json!({
@@ -640,6 +663,11 @@ mod tests {
         let [alert] = alerts(&mut sent).try_into().expect("one alert");
         assert_eq!(alert.target, AlertTarget::Workspace("ws1".into()));
         assert!(state.toast.is_none());
+        state.config.set_alert_mode(AlertMode::NeedsInput);
+        state.plugin_notification(notification.clone());
+        assert!(alerts(&mut sent).is_empty());
+        state.config.set_alert_mode(AlertMode::Standard);
+        state.toast = None;
         state.report_presence(true, false);
         state.plugin_notification(notification);
         assert!(alerts(&mut sent).is_empty());

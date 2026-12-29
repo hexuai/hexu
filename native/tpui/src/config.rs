@@ -247,10 +247,39 @@ impl WorkspaceNames {
     }
 }
 
-/// Which desktop notifications are shown while [`AppConfig::desktop_alerts`] is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertMode {
+    Standard,
+    NeedsInput,
+    Quiet,
+}
+
+impl AlertMode {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::NeedsInput, Self::Quiet];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::NeedsInput => "Needs input",
+            Self::Quiet => "Quiet",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Standard => Self::NeedsInput,
+            Self::NeedsInput => Self::Quiet,
+            Self::Quiet => Self::Standard,
+        }
+    }
+}
+
+/// Desktop notification preferences.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AlertsConfig {
+    /// Overrides the event filters without changing Standard mode's saved choices.
+    needs_input_only: bool,
     pub permission: bool,
     pub error: bool,
     pub finished: bool,
@@ -260,7 +289,14 @@ pub struct AlertsConfig {
 
 impl Default for AlertsConfig {
     fn default() -> Self {
-        Self { permission: true, error: true, finished: true, plugins: true, sound: true }
+        Self {
+            needs_input_only: false,
+            permission: true,
+            error: true,
+            finished: true,
+            plugins: true,
+            sound: true,
+        }
     }
 }
 
@@ -821,6 +857,21 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn alert_mode(&self) -> AlertMode {
+        if !self.desktop_alerts {
+            AlertMode::Quiet
+        } else if self.alerts.needs_input_only {
+            AlertMode::NeedsInput
+        } else {
+            AlertMode::Standard
+        }
+    }
+
+    pub fn set_alert_mode(&mut self, mode: AlertMode) {
+        self.desktop_alerts = mode != AlertMode::Quiet;
+        self.alerts.needs_input_only = mode == AlertMode::NeedsInput;
+    }
+
     pub const fn use_better_paseo_kanban(&self) -> bool {
         self.builtin_plugin_uis.use_better_paseo() && self.better_paseo.use_kanban_board()
     }
@@ -1349,7 +1400,7 @@ mod tests {
         }));
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Changes);
         assert_eq!(config.workspace_names, WorkspaceNames::Branch);
-        let expected = AlertsConfig { permission: true, error: false, finished: false, plugins: false, sound: true };
+        let expected = AlertsConfig { error: false, finished: false, plugins: false, ..AlertsConfig::default() };
         assert_eq!((config.desktop_alerts, config.alerts), (true, expected));
     }
 
@@ -1365,19 +1416,21 @@ mod tests {
         let path = dir.join("config.json");
         let mut config = AppConfig::default();
         config.queue_save(path.clone());
-        config.desktop_alerts = false;
-        config.queue_save(path.clone());
-        AppConfig::flush_saves();
-
-        let saved = std::fs::read_to_string(&path).unwrap();
+        for mode in [AlertMode::NeedsInput, AlertMode::Quiet, AlertMode::Standard] {
+            config.set_alert_mode(mode);
+            config.queue_save(path.clone());
+            AppConfig::flush_saves();
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(serde_json::from_str::<AppConfig>(&saved).unwrap().alert_mode(), mode);
+        }
         std::fs::remove_dir_all(dir).unwrap();
-        assert!(!serde_json::from_str::<AppConfig>(&saved).unwrap().desktop_alerts);
     }
 
     #[test]
     fn a_config_from_before_these_settings_still_loads() {
         let old = json!({ "sidebarTrailing": "provider", "desktopAlerts": false });
         let config: AppConfig = serde_json::from_value(old).unwrap();
+        assert_eq!(config.alert_mode(), AlertMode::Quiet);
         assert_eq!(config.sidebar_trailing, SidebarTrailing::Provider);
         assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
         assert!(!config.hide_whitespace);

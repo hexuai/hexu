@@ -687,7 +687,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .filter(|(pid, _)| state.lists_compiled(pid))
         .collect();
     let previous_budgets = state.config.budgets;
-    let previous_desktop_alerts = state.config.desktop_alerts;
+    let previous_alert_mode = state.config.alert_mode();
     let paseo_skills_host = match &state.connection {
         ConnectionState::Connected(info) if info.features.skill_management => {
             Some(if info.hostname.is_empty() {
@@ -818,7 +818,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.rebuild_sorted_workspaces();
         state.sidebar_tree.mark_dirty();
         state.config.save();
-        if previous_desktop_alerts != state.config.desktop_alerts {
+        if previous_alert_mode != state.config.alert_mode() {
             crate::config::AppConfig::flush_saves();
         }
     }
@@ -2449,6 +2449,52 @@ mod tests {
         assert!(!state.yolo_mode);
     }
 
+    fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
+        run_pass(ctx, state, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            run_pass(ctx, state, vec![egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notification_settings_select_each_mode() {
+        use crate::config::AlertMode;
+
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        state.active_view = ActiveView::Settings;
+        state.show_right_explorer = false;
+        let choose = |label: &str, state: &mut AppState| {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            let pos = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label}"));
+            click_at(&ctx, state, pos);
+        };
+        choose("Notifications", &mut state);
+        for mode in [AlertMode::Quiet, AlertMode::NeedsInput, AlertMode::Standard] {
+            choose(mode.label(), &mut state);
+            assert_eq!(state.config.alert_mode(), mode);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sidebar_bell_cycles_notification_modes() {
+        use crate::config::AlertMode;
+
+        let (ctx, mut state) = test_ctx_and_state();
+        run_pass(&ctx, &mut state, Vec::new());
+        let bell = Pos2::new(state.left_sidebar_width - 23.0, 820.0 - 78.0);
+        for mode in [AlertMode::NeedsInput, AlertMode::Quiet, AlertMode::Standard] {
+            click_at(&ctx, &mut state, bell);
+            assert_eq!(state.config.alert_mode(), mode);
+        }
+    }
+
     #[test]
     fn sidebar_yolo_button_opens_warning_and_disables_directly_when_on() {
         let (ctx, mut state) = test_ctx_and_state();
@@ -2457,23 +2503,8 @@ mod tests {
         // Bottom-left footer button next to restart/self-update (fifth from right edge of sidebar).
         let sidebar_w = state.left_sidebar_width - 1.0;
         let yolo_center = Pos2::new(sidebar_w - 8.0 - 12.0 - 4.0 * 25.0, 820.0 - 20.0);
-        let click = |pos: Pos2, state: &mut AppState| {
-            run_pass(&ctx, state, vec![egui::Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                run_pass(
-                    &ctx,
-                    state,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    }],
-                );
-            }
-        };
 
-        click(yolo_center, &mut state);
+        click_at(&ctx, &mut state, yolo_center);
         assert!(state.yolo_confirm_open, "clicking the bottom-left YOLO button should show the warning");
         assert!(!state.yolo_mode);
 
@@ -2482,7 +2513,7 @@ mod tests {
         run_pass(&ctx, &mut state, Vec::new());
         assert!(state.yolo_mode);
 
-        click(yolo_center, &mut state);
+        click_at(&ctx, &mut state, yolo_center);
         assert!(!state.yolo_mode);
         assert!(!state.yolo_confirm_open);
     }
