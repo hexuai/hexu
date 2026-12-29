@@ -102,7 +102,7 @@ To test side by side, use a separate home and a free port: `PASEO_LISTEN=127.0.0
 ## Commands
 
 ```
-tp status        # installed release, link target, daemon and its limits
+tp status        # installed release, daemon health, uptime, resources, service and limits
 tp update        # update tp, paseo-tp and tpui to the latest release; also tp upgrade
 tp update --check            # check for available updates without installing
 tp update --only tpui        # update one component: tp, paseo-tp, or tpui
@@ -119,6 +119,8 @@ tp rollback      # switch to the previous release, or pass a tag from tp release
 tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases on Linux
 tp plugins sync  # seed or refresh bundled plugins in PASEO_HOME/plugins
 ```
+
+`tp status` reports the installed release, resolved binary path, selected home, detected user service (`paseo.service` on Linux or LaunchAgent on macOS), and daemon health (`running (healthy)`, `running (unresponsive)`, `running (not ready)`, or `stopped`). For a running daemon, it includes uptime and start timestamp, RSS/swap memory, cumulative CPU time, thread and open FD counts (Linux), active provider and relay summary, and active cgroup v2 limits and usage. Pass `--json` for machine-readable output (see `tp schema status`); all fields are read-only and health probing uses a 250 ms local `/api/health` timeout.
 
 `tp doctor`, `tp migrate`, `tp logs`, `tp plugins sync` and the lifecycle commands accept `--home` (default `PASEO_HOME` or `~/.paseo`). `tp stop` and `tp restart` need `--force` for a daemon of another installation. `tp migrate` stops or restarts a running daemon only with `--include-daemon` and confirmation.
 
