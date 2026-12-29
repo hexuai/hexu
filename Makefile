@@ -82,10 +82,10 @@ $(MUSL_LIBS)/.ready:
 	touch "$@"
 
 # What node:ffi finds in a static program.
-$(LINKED_LIB): $(ROOT)/native/static/programs.c $(ROOT)/native/pty/pty.c $(MUSL_LIBS)/.ready
+$(LINKED_LIB): $(ROOT)/native/static/programs.c $(ROOT)/native/static/sqlite-checkpoint.c $(ROOT)/native/pty/pty.c $(MUSL_LIBS)/.ready
 	rm -rf "$@" "$(@D)/linked"
 	mkdir -p "$(@D)/linked"
-	cd "$(@D)/linked" && $(MUSL_CC) -std=c11 -O2 -Wall -Wextra -c "$(ROOT)/native/static/programs.c" "$(ROOT)/native/pty/pty.c"
+	cd "$(@D)/linked" && $(MUSL_CC) -std=c11 -O2 -Wall -Wextra -I"$(MUSL_LIBS)/include" -c "$(ROOT)/native/static/programs.c" "$(ROOT)/native/static/sqlite-checkpoint.c" "$(ROOT)/native/pty/pty.c"
 	ar rcs "$@" "$(@D)"/linked/*.o
 endif
 
