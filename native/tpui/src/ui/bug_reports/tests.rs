@@ -1,6 +1,6 @@
 use super::*;
 use crate::bug_reports::prompts::{self, FollowUp};
-use crate::bug_reports::{Draft, Run, needs};
+use crate::bug_reports::{Draft, needs};
 use crate::crash::CrashLog;
 use egui::{Event, Key, Modifiers};
 
@@ -313,7 +313,7 @@ fn a_draft_says_so_and_can_be_made_ready() {
         let mut open = case(Step::Pull, Stage::Done);
         open.push();
         open.pull_link = Some(Link { number: 8, url: "https://github.com/o/n/pull/8".into(), ..Link::default() });
-        open.status = Some(crate::bug_reports::github::PullStatus { draft, ..Default::default() });
+        open.status = Some(crate::bug_reports::github::PullStatus { draft, failed: vec!["tests".into()], ..Default::default() });
         open.run = Some(Run::of("agent-0"));
         let mut screen = Screen::new(vec![open]);
         screen.state.bug_reports.open_case = Some(ID.into());
@@ -324,8 +324,30 @@ fn a_draft_says_so_and_can_be_made_ready() {
     assert!(screen.texts.contains("Pull request #8, open") && screen.find("Ready for review").is_none());
     screen = with(true);
     assert!(screen.texts.contains("Pull request #8, draft"));
+    let at = |screen: &Screen, label: &str| screen.find(label).unwrap_or_else(|| panic!("no {label}")).0;
+    let (ready, fix) = (at(&screen, "Ready for review"), at(&screen, "Fix the failed checks"));
+    assert!((ready.y - fix.y).abs() < 1.0 && ready.x < fix.x, "{ready:?} {fix:?}");
     screen.click("Ready for review", Screen::page);
     assert!(screen.actions().iter().any(|action| matches!(action, Action::Ready(id) if id == ID)));
+}
+
+#[test]
+fn an_agent_that_is_gone_leaves_no_empty_row() {
+    let below = |run: Option<Run>| {
+        let mut done = case(Step::Pull, Stage::Done);
+        done.do_all();
+        done.triage = Some(Default::default());
+        done.note = "The pull request is open".into();
+        done.pull_link = Some(Link { number: 8, url: "https://github.com/o/n/pull/8".into(), ..Link::default() });
+        done.run = run;
+        let mut screen = Screen::new(vec![done]);
+        screen.state.bug_reports.open_case = Some(ID.into());
+        screen.page(Vec::new());
+        (screen.find("On GitHub").expect("the section").0.y, screen.find("Open the chat").is_some())
+    };
+    let (none, gone, there) = (below(None), below(Some(Run::of("gone"))), below(Some(Run::of("agent-0"))));
+    assert_eq!(gone, none);
+    assert!(there.1 && there.0 > none.0, "{there:?} {none:?}");
 }
 
 #[test]

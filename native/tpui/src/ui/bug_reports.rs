@@ -3,7 +3,7 @@
 use crate::bug_reports::github::{Link, LinkState, PullStatus};
 use crate::bug_reports::needs::{AgentChoice, Check};
 use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
-use crate::bug_reports::{Action, BugReports, Case, Consent, Level, Progress, Settings, Stage, Step, obstacle};
+use crate::bug_reports::{Action, BugReports, Case, Consent, Level, Progress, Run, Settings, Stage, Step, obstacle};
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
 use crate::state::{AppState, format_duration_secs, home_relative, model_name, plural, provider_name, relative_time};
@@ -683,9 +683,14 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
     show_removal(ui, p, case, todo);
 }
 
+/// The run of an agent that the daemon still knows.
+fn run_with_chat<'a>(state: &AppState, case: &'a Case) -> Option<&'a Run> {
+    case.run.as_ref().filter(|run| state.agents.contains_key(&run.agent))
+}
+
 /// The buttons that lead to the chat of the agent.
 fn chat_button(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, kind: ButtonKind, todo: &mut Vec<Do>) {
-    let Some(run) = case.run.as_ref().filter(|run| state.agents.contains_key(&run.agent)) else { return };
+    let Some(run) = run_with_chat(state, case) else { return };
     if TextButton::new(kind, "Open the chat").icon(Icon::MessageSquare).show(ui, p).clicked() {
         todo.push(Do::Chat(run.agent.clone()));
     }
@@ -879,7 +884,7 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
             icon_line(ui, p, icon, tone.color(p), &case.note);
             let extra: Vec<Step> = case.extra_steps().filter(|step| case.pull_link.is_none() || *step != Step::Pull).collect();
             let is_known = case.triage.is_none() && case.is_crash;
-            if extra.is_empty() && !is_known && case.run.is_none() {
+            if extra.is_empty() && !is_known && run_with_chat(state, case).is_none() {
                 return;
             }
             ui.add_space(12.0);
@@ -1126,21 +1131,20 @@ fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
             todo.push(Do::Act(Action::Refresh(case.id.clone())));
         }
     });
-    if own && *draft && !case.is_under_way() {
-        ui.add_space(8.0);
-        let ready = TextButton::new(ButtonKind::Secondary, "Ready for review").icon(Icon::GitPullRequest).show(ui, p);
-        let ready = tooltip(ready, p, "Tells the maintainers that you have looked at the draft", None);
-        if ready.clicked() {
-            todo.push(Do::Act(Action::Ready(case.id.clone())));
-        }
-    }
-    if !own || case.is_under_way() || (failed.is_empty() && *comments == 0) {
+    if !own || case.is_under_way() || (!*draft && failed.is_empty() && *comments == 0) {
         return;
     }
     ui.add_space(8.0);
     let can_begin = state.bug_reports.problem(Step::Fix, &state.config.bug_reports, state).is_none();
-    ui.add_enabled_ui(can_begin, |ui| {
-        ui.horizontal_wrapped(|ui| {
+    ui.horizontal_wrapped(|ui| {
+        if *draft {
+            let ready = TextButton::new(ButtonKind::Secondary, "Ready for review").icon(Icon::GitPullRequest).show(ui, p);
+            let ready = tooltip(ready, p, "Tells the maintainers that you have looked at the draft", None);
+            if ready.clicked() {
+                todo.push(Do::Act(Action::Ready(case.id.clone())));
+            }
+        }
+        ui.add_enabled_ui(can_begin, |ui| {
             let follow = |what: FollowUp| Do::Act(Action::FollowUp { id: case.id.clone(), what, wish: String::new() });
             if !failed.is_empty() && TextButton::new(ButtonKind::Secondary, "Fix the failed checks").icon(Icon::Wrench).show(ui, p).clicked() {
                 todo.push(follow(FollowUp::Checks));
