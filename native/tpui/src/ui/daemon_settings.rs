@@ -132,8 +132,8 @@ fn agent_shell_button_label(
     match saved {
         Some(path) => shell_basename(path).to_owned(),
         None => match inherited {
-            Some(default) => format!("System default ({})", shell_basename(default)),
-            None => "System default".to_owned(),
+            Some(default) => format!("Default ({})", shell_basename(default)),
+            None => "Default".to_owned(),
         },
     }
 }
@@ -150,8 +150,8 @@ fn show_agent_shell_row(
     let editing_custom = draft.is_some();
     let button_label = agent_shell_button_label(saved.as_deref(), inherited, editing_custom);
     let hint = match saved.as_deref() {
-        Some(path) => format!("Agents start with {path}. Terminals keep your default shell."),
-        None => "Shell used when starting agents. Terminals keep your default shell.".to_owned(),
+        Some(path) => format!("Agents run commands with {path}. Codex and terminals use your login shell."),
+        None => "Agents run commands with it. Codex and terminals use your login shell.".to_owned(),
     };
     let mut selected_patch: Option<Option<String>> = None;
     let mut open_custom = false;
@@ -163,7 +163,7 @@ fn show_agent_shell_row(
                 ui,
                 rows.p,
                 MenuRow {
-                    label: "System default",
+                    label: "Default",
                     detail: default_detail,
                     selected: saved.is_none() && !editing_custom,
                     ..Default::default()
@@ -753,7 +753,7 @@ mod tests {
             default_system_prompt: Some(false),
             append_system_prompt: Some(String::new()),
             agent_shell: Some(None),
-            default_agent_shell: Some("/bin/zsh".into()),
+            default_agent_shell: Some("/bin/bash".into()),
             available_agent_shells: Some(vec!["/bin/bash".into(), "/bin/sh".into(), "/bin/zsh".into()]),
             ..Default::default()
         }
