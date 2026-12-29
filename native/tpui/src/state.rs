@@ -5484,15 +5484,23 @@ impl AppState {
                     refresh_usage,
                     reason,
                 } => {
-                    if plugin_id == "paseo-subscriptions"
-                        && method == "subscriptions.state"
-                        && refresh_usage
-                    {
+                    let reads_accounts =
+                        plugin_id == "paseo-subscriptions" && method == "subscriptions.state";
+                    if reads_accounts && refresh_usage {
                         if std::mem::take(&mut self.subscriptions_refreshing) {
                             self.subscriptions_revision =
                                 self.subscriptions_revision.wrapping_add(1);
                         }
                         self.show_toast(format!("Could not refresh usage: {reason}"));
+                    } else if reads_accounts {
+                        // The accounts last read stay, and the next ping asks again.
+                        log::warn!("could not read the subscription accounts: {reason}");
+                        // Without any, the open page would only say that there are none.
+                        if self.active_view == ActiveView::Subscriptions
+                            && self.subscriptions.accounts.is_empty()
+                        {
+                            self.show_toast(format!("Could not load accounts: {reason}"));
+                        }
                     } else {
                         self.show_toast(reason);
                     }
@@ -10959,6 +10967,74 @@ mod tests {
             .unwrap();
         state.drain_daemon_events(&ctx);
         assert!(!state.subscriptions_refreshing);
+    }
+
+    #[test]
+    fn a_failed_background_read_of_the_accounts_keeps_them_and_stays_quiet() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        state.plugins = vec![
+            serde_json::from_value(json!({ "id": "paseo-subscriptions", "enabled": true, "status": "running" }))
+                .expect("plugin"),
+        ];
+        let toast_after_failure = |state: &mut AppState, method: &str| {
+            state.toast = None;
+            events
+                .send(DaemonEvent::PluginRpcFailed {
+                    plugin_id: "paseo-subscriptions".into(),
+                    method: method.into(),
+                    refresh_usage: false,
+                    reason: "timed out".into(),
+                })
+                .unwrap();
+            state.drain_daemon_events(&ctx);
+            state.toast.take().map(|(message, _)| message)
+        };
+
+        // Nothing is loaded: only the page that would show the accounts reports it.
+        state.active_view = ActiveView::Conversation;
+        assert_eq!(toast_after_failure(&mut state, "subscriptions.state"), None);
+        state.active_view = ActiveView::Subscriptions;
+        assert_eq!(
+            toast_after_failure(&mut state, "subscriptions.state").as_deref(),
+            Some("Could not load accounts: timed out")
+        );
+
+        state.handle_plugin_rpc_response(
+            "paseo-subscriptions",
+            "subscriptions.state",
+            false,
+            json!({ "accounts": [{ "id": "a", "family": "claude", "label": "Work" }] }),
+        );
+        assert_eq!(state.subscriptions.accounts.len(), 1);
+        // A usage refresh the user asked for goes on when a background read fails.
+        state.subscriptions_refreshing = true;
+        assert_eq!(toast_after_failure(&mut state, "subscriptions.state"), None);
+        assert!(state.subscriptions_refreshing);
+        assert_eq!(state.subscriptions.accounts.len(), 1);
+
+        // The next ping asks again.
+        while sent.try_recv().is_ok() {}
+        state.refresh_subscriptions();
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(UiCommand::PluginRpc { method, .. }) if method == "subscriptions.state"
+        ));
+
+        // A change the user made still reports its failure.
+        assert_eq!(
+            toast_after_failure(&mut state, "subscriptions.accounts.priority").as_deref(),
+            Some("timed out")
+        );
     }
 
     #[test]
