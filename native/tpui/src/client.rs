@@ -4676,6 +4676,9 @@ fn handle_inbound_session_value(
                         && let Some(item_val) = payload.get("item")
                         && let Ok(item) = TimelineItem::deserialize(item_val)
                     {
+                        if let Some(band) = &requests.band {
+                            band.hear_subagent(&parent_agent_id, &subagent_id, &item);
+                        }
                         let at = seq.map(|seq| TimelineCursor { epoch, seq });
                         emit(
                             tx,
@@ -5708,6 +5711,37 @@ mod tests {
         let gone = json!({ "type": "agent_update", "payload": { "kind": "remove", "agentId": "a" } });
         receive(&mut requests, &gone);
         assert!(band.seats().is_empty());
+    }
+
+    #[test]
+    fn live_subagent_activity_plays_on_the_parent_groove_without_starting_a_turn() {
+        use crate::band::Touch;
+        let band = Arc::new(Band::default());
+        let mut requests = Requests { band: Some(Arc::clone(&band)), ..Requests::default() };
+        let call = json!({"type": "tool_call", "callId": "c", "name": "Read", "status": "running"});
+        let history = json!({
+            "type": "agent.provider_subagents.timeline.get.response",
+            "payload": {"parentAgentId": "a", "subagentId": "one", "rows": [{"item": call}]}
+        });
+        let (events, _) = receive(&mut requests, &history);
+        assert!(matches!(events.as_slice(), [DaemonEvent::ProviderSubagentTimelineLoaded { .. }]));
+        assert!(band.seats().is_empty());
+
+        let thought = json!({"type": "reasoning", "text": "…"});
+        for (child, item) in [("one", &thought), ("one", &call), ("one", &call), ("two", &call)] {
+            let live = json!({
+                "type": "agent.provider_subagents.update",
+                "payload": {"kind": "timeline", "parentAgentId": "a", "subagentId": child, "item": item}
+            });
+            let (events, _) = receive(&mut requests, &live);
+            assert!(matches!(events.as_slice(), [DaemonEvent::ProviderSubagentTimelineItem { .. }]));
+        }
+        let score = band.score();
+        let touches: Vec<_> = score.notes.iter().map(|note| note.touch).collect();
+        assert_eq!(touches, [Touch::Think, Touch::Look, Touch::Look]);
+        assert_eq!(score.working, 0);
+        assert_eq!(band.tally().looks, 2);
+        assert!(matches!(&*band.seats(), [seat] if seat.id == "a"));
     }
 
     #[test]
