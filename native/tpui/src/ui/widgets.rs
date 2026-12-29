@@ -1589,7 +1589,7 @@ pub struct ProjectMark<'a> {
 }
 
 impl ProjectMark<'_> {
-    fn paint(self, ui: &Ui, center: Pos2) {
+    pub(super) fn paint(self, ui: &Ui, center: Pos2) {
         let fallback = (identity_color(self.name), identity_initial(self.name));
         paint_project_icon(ui, center, 16.0, self.image, fallback);
     }
