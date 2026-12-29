@@ -427,12 +427,16 @@ impl Palette {
 
     /// The colours for a row that may be selected. Its fill needs stronger quiet text.
     pub fn in_row(&self, selected: bool) -> Self {
+        self.in_row_on(selected, self.surface_sidebar.blend(crate::ui::widgets::selected_fill(self)))
+    }
+
+    pub fn in_row_on(&self, selected: bool, under: Color32) -> Self {
         let mut row = *self;
         if selected {
-            let under = self.surface_sidebar.blend(crate::ui::widgets::selected_fill(self));
             row.status_warning = self.status_text(self.status_warning, under);
             row.status_danger = self.status_text(self.status_danger, under);
-            row.foreground_extra_muted = self.foreground_muted;
+            row.foreground_muted = self.status_text(self.foreground_muted, under);
+            row.foreground_extra_muted = row.foreground_muted;
         }
         row
     }

@@ -633,6 +633,7 @@ fn show_card_details(
             }
             let hot = resp.hovered() || resp.has_focus();
             paint_hover(ui, p, resp.id, rect.shrink2(Vec2::new(4.0, 0.0)), CornerRadius::same(6), hot);
+            let p = &p.in_row_on(hot, ui.stack().bg_color().blend(super::widgets::hover_fill(p)));
             let cy = rect.center().y;
             let slot = Pos2::new(rect.left() + 20.0, cy);
             let icon = tool_row_icon(name, detail.as_ref(), by_program);

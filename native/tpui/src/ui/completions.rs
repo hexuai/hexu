@@ -437,11 +437,14 @@ fn show_list(
                         continue;
                     }
                     let radius = CornerRadius::same(7);
+                    let fill = selected_fill(p).blend(p.accent_bright.gamma_multiply(0.09));
+                    let hot = i != selected && resp.hovered();
                     if i == selected {
-                        let tint = p.accent_bright.gamma_multiply(0.09);
-                        ui.painter().rect_filled(rect, radius, selected_fill(p).blend(tint));
+                        ui.painter().rect_filled(rect, radius, fill);
                     }
-                    paint_hover(ui, p, resp.id, rect, radius, i != selected && resp.hovered());
+                    paint_hover(ui, p, resp.id, rect, radius, hot);
+                    let under = ui.stack().bg_color().blend(if hot { super::widgets::hover_fill(p) } else { fill });
+                    let p = &p.in_row_on(i == selected || hot, under);
                     let (left, cy, right) = (rect.left() + PAD + ICON_W, rect.center().y, rect.right() - PAD);
                     let icon_at = Pos2::new(rect.left() + PAD + 8.0, cy);
                     let ink = if i == selected { p.accent_bright } else { p.foreground_muted };

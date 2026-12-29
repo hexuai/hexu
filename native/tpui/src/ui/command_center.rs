@@ -2795,10 +2795,13 @@ fn show_sections(
                     .as_mut()
                     .and_then(|m| m.score(scored.row.label(state)))
                     .map_or_else(Vec::new, |(_, idx)| idx);
+                let hot = resp.hovered();
+                let fill = if selected { selected_fill(p) } else { hover_fill(p) };
+                let p = &p.in_row_on(selected || hot, p.surface1.blend(fill));
                 if let Item::Conversation { agent_id, .. } = &item {
                     paint_conversation(ui, state, p, agent_id, clean_query, rect, selected);
                 } else {
-                    paint_item(ui, state, &p.in_row(selected), &item, &matches, rect, asks);
+                    paint_item(ui, state, p, &item, &matches, rect, asks);
                 }
             }
             if resp.clicked() {

@@ -1676,6 +1676,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let cy = rect.center().y;
     let mut left = rect.left() + 8.0;
     let mut right = rect.right() - 8.0;
+    let p = &p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p)));
     let icon_tint = if row.danger && hot {
         p.status_danger
     } else {
