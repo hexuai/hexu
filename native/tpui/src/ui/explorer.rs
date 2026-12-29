@@ -43,7 +43,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub(super) const MARGIN: f32 = 8.0;
+pub(crate) const MARGIN: f32 = 8.0;
 const FILE_ROW_HEIGHT: f32 = 28.0;
 const DIFF_HEADER_HEIGHT: f32 = 32.0;
 const CAN_SCROLL: &str = "explorer can scroll";
@@ -105,6 +105,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         TabAction::None => {}
     }
     state.sync_board(true);
+    state.sync_cua(true);
     let mut well;
     let ui = if p.win2k {
         let frame = ui.available_rect_before_wrap().shrink2(Vec2::new(2.0, 0.0));
@@ -128,12 +129,13 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ExplorerTab::Processes => processes::show(ui, state),
         ExplorerTab::Board => board::show(ui, state, p),
         ExplorerTab::Sortie => sortie::show(ui, state, p),
+        ExplorerTab::Cua => crate::ui::cua::show(ui, state, p),
     }
 }
 
 /// Shows the main scroll area of a tab, and keeps whether it can scroll for the keys of the next
 /// frame.
-pub(super) fn tab_scroll<R>(
+pub(crate) fn tab_scroll<R>(
     ui: &mut Ui,
     key: &str,
     area: egui::ScrollArea,
@@ -160,9 +162,11 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         let processes = state.workspace_spawned_processes().len();
         let board = state.features().workspace_board || state.explorer.active_tab == ExplorerTab::Board;
         let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
+        let cua = state.cua_available() || state.explorer.active_tab == ExplorerTab::Cua;
+        let extra = usize::from(board) + usize::from(sortie) + usize::from(cua);
         let width = ui.available_width();
-        let compact = width < if sortie { ui_row(500.0) } else if board { ui_row(445.0) } else { 380.0 };
-        let icons = (board || sortie) && width < ui_row(300.0);
+        let compact = width < if extra >= 2 { ui_row(520.0) } else if sortie || cua { ui_row(500.0) } else if board { ui_row(445.0) } else { 380.0 };
+        let icons = extra > 0 && width < ui_row(300.0);
         if compact {
             ui.spacing_mut().item_spacing.x = 2.0;
         }
@@ -174,20 +178,32 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             (ExplorerTab::Processes, "Processes", processes, Icon::Cpu),
             (ExplorerTab::Board, "Board", 0, Icon::MessageSquare),
             (ExplorerTab::Sortie, "Sortie", 0, Icon::Server),
+            (ExplorerTab::Cua, "CUA", 0, Icon::Monitor),
         ] {
-            if tab == ExplorerTab::Board && !board || tab == ExplorerTab::Sortie && !sortie {
+            if tab == ExplorerTab::Board && !board
+                || tab == ExplorerTab::Sortie && !sortie
+                || tab == ExplorerTab::Cua && !cua
+            {
                 continue;
             }
             let active = state.explorer.active_tab == tab;
-            let tip = if tab == ExplorerTab::Board { "Messaging board" } else { label };
-            let icon_only = icons || sortie && width < ui_row(390.0)
+            let tip = match tab {
+                ExplorerTab::Board => "Messaging board",
+                ExplorerTab::Cua => "CUA computer use",
+                _ => label,
+            };
+            let icon_only = icons || (sortie || cua) && width < ui_row(390.0)
                 && matches!(tab, ExplorerTab::Disk | ExplorerTab::Processes);
             let response = if icon_only {
                 IconButton::new(icon, tip).active(active).show(ui, p)
             } else {
-                let count = if (board || sortie) && compact { 0 } else { count };
+                let count = if extra > 0 && compact { 0 } else { count };
                 let button = tab_button(ui, p, &pill, label, count, active, compact);
-                if tab == ExplorerTab::Board { tooltip(button, p, tip, None) } else { button }
+                if matches!(tab, ExplorerTab::Board | ExplorerTab::Cua) {
+                    tooltip(button, p, tip, None)
+                } else {
+                    button
+                }
             };
             if response.clicked() && !active {
                 state.explorer.active_tab = tab;
@@ -1105,6 +1121,7 @@ fn show_changes_header_or_turn_edits(ui: &mut Ui, state: &mut AppState) -> bool 
         font_size: state.config.content_font_size,
         code_font_size: state.config.code_font_size,
         wrap: true,
+        raw: false,
     };
     egui::ScrollArea::vertical().id_salt((key, id)).show(ui, |ui| {
         egui::Frame::new().inner_margin(10).show(ui, |ui| {

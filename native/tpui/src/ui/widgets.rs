@@ -687,7 +687,6 @@ impl<'a> IconButton<'a> {
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
             return tooltip(resp, p, self.tooltip, self.shortcut);
         }
-        let glow = motion::hover(resp.id, hot);
         let radius = if self.size < 20.0 { 4 } else { 6 };
         let pulses = self.pulse && self.warning;
         let time = ui.input(|i| i.time);
@@ -701,36 +700,31 @@ impl<'a> IconButton<'a> {
                 let ring = Stroke::new(1.0, color.gamma_multiply(0.15 + 0.45 * phase));
                 painter.rect_stroke(rect, corners, ring, StrokeKind::Inside);
             });
-        } else if self.active || self.accent || self.warning || glow > 0.0 {
+        } else if self.active || self.accent || self.warning {
             let fill = if self.warning {
                 p.dot_warning.gamma_multiply(if hot { 0.3 } else { 0.18 })
             } else if self.accent {
-                p.accent_bright.gamma_multiply(0.18 + 0.12 * glow)
-            } else if self.active {
-                selected_fill(p)
+                p.accent_bright.gamma_multiply(0.18 + 0.12 * motion::hover(resp.id, hot))
             } else {
-                hover_fill(p).gamma_multiply(glow)
+                selected_fill(p)
             };
             if let Some(g) = p.glass {
-                let style = if self.active || self.accent || self.warning {
-                    super::glass::GlassStyle::Pill
-                } else {
-                    super::glass::GlassStyle::Hover
-                };
                 super::glass::paint_glass_control(
                     ui.painter(),
                     rect,
                     f32::from(radius),
                     p,
                     g,
-                    style,
+                    super::glass::GlassStyle::Pill,
                     fill,
-                    if self.active || self.accent || self.warning { 1.0 } else { glow },
+                    1.0,
                 );
             } else {
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(radius), fill);
             }
+        } else {
+            paint_hover(ui, p, resp.id, rect, CornerRadius::same(radius), hot);
         }
         paint_focus_ring(ui, p, rect, &resp);
         let tint = if self.danger && hot {

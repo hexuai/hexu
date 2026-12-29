@@ -21,6 +21,7 @@ struct Window {
     delay: Duration,
     /// The colors of the filled rectangles under the texts of the last frame.
     fills: Vec<Color32>,
+    cursor: CursorIcon,
 }
 
 impl Window {
@@ -31,7 +32,8 @@ impl Window {
         state.selected_agent_id = Some("agent".into());
         let (panes, changes) = Default::default();
         let (texts, images, rects, shapes, fills) = Default::default();
-        Self { ctx, state, panes, changes, time: 0.0, texts, images, rects, shapes, delay: Duration::ZERO, fills }
+        let (delay, cursor) = (Duration::ZERO, CursorIcon::Default);
+        Self { ctx, state, panes, changes, time: 0.0, texts, images, rects, shapes, delay, fills, cursor }
     }
 
     fn frame(&mut self, events: Vec<Event>, mut body: impl FnMut(&mut Ui)) {
@@ -56,6 +58,7 @@ impl Window {
             _ => None,
         };
         self.texts = out.shapes.iter().filter_map(text).collect();
+        self.cursor = out.platform_output.cursor_icon;
         let fill = |s: &ClippedShape| if let Shape::Rect(rect) = &s.shape { Some(rect.fill) } else { None };
         let texts = out.shapes.iter().rposition(|s| matches!(s.shape, Shape::Text(_))).unwrap_or(0);
         self.fills = out.shapes[..texts].iter().filter_map(fill).collect();
@@ -383,6 +386,115 @@ fn a_row_the_pointer_left_is_not_painted_again_while_its_fill_fades() {
     }
 }
 
+/// A panel is painted once for one reason, not again until the scroll bar is highlighted anew.
+#[test]
+fn a_kept_scroll_bar_stays_highlighted() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            egui::ScrollArea::vertical().show(ui, |ui| ui.allocate_space(vec2(300.0, 2000.0)));
+            0.0
+        });
+    };
+    window.frame(vec![Event::PointerMoved(pos2(50.0, 50.0))], body);
+    (0..50).for_each(|_| window.frame(Vec::new(), body));
+    painted.set(0);
+    window.changes.pane(Pane::Sidebar);
+    (0..50).for_each(|_| window.frame(Vec::new(), body));
+    assert_eq!(painted.get(), 1);
+}
+
+#[test]
+fn a_tooltip_waits_for_the_pointer_without_painting_its_part() {
+    let button = |ui: &mut Ui| drop(ui.add_sized([200.0, 40.0], egui::Button::new("Button")).on_hover_text("Tooltip"));
+    // How often a second of movement painted it, and how long after that the tooltip came.
+    let run = |kept: bool| {
+        let mut window = Window::new();
+        let painted = Cell::new(0);
+        let body = |ui: &mut Ui| {
+            if !kept {
+                return button(ui);
+            }
+            show(ui, Pane::Sidebar, VIEW, |ui| {
+                painted.set(painted.get() + 1);
+                button(ui);
+                0.0
+            });
+        };
+        let moves = |window: &mut Window, x| window.frame(vec![Event::PointerMoved(pos2(x, 20.0))], body);
+        window.settle(body);
+        moves(&mut window, 20.0);
+        window.settle(body);
+        painted.set(0);
+        (0..100).for_each(|i| moves(&mut window, 20.0 + i as f32));
+        assert_eq!(window.top_of("Tooltip"), None);
+        let (painted, rests) = (painted.get(), window.time);
+        while window.top_of("Tooltip").is_none() {
+            window.frame(Vec::new(), body);
+            assert!(window.time < rests + 5.0, "no tooltip");
+        }
+        (painted, window.time - rests)
+    };
+    let ((painted, kept), (_, plain)) = (run(true), run(false));
+    assert!(painted <= 3, "painted {painted} times in a second of movement");
+    assert!((kept - plain).abs() < 0.025, "it came after {kept} s instead of {plain} s");
+}
+
+/// A tooltip is refused while another one is open and after a click. The part has to be painted again then.
+#[test]
+fn a_kept_part_shows_the_tooltip_that_was_refused_at_first() {
+    let run = |kept: bool| {
+        let mut window = Window::new();
+        let body = |ui: &mut Ui| {
+            for (pane, name, x) in [(Pane::Sidebar, "A", 0.0), (Pane::Conversation, "B", 200.0)] {
+                let place = Rect::from_min_size(pos2(x, 0.0), vec2(200.0, 300.0));
+                let buttons = |ui: &mut Ui| {
+                    for (at, name) in [(10.0, format!("{name}1")), (60.0, format!("{name}2"))] {
+                        let button = Rect::from_min_size(place.min + vec2(10.0, at), vec2(100.0, 30.0));
+                        ui.put(button, egui::Button::new("Button")).on_hover_text(name);
+                    }
+                };
+                if kept {
+                    show(ui, pane, place, |ui| {
+                        buttons(ui);
+                        0.0
+                    });
+                } else {
+                    buttons(&mut ui.new_child(UiBuilder::new().id_salt(name).max_rect(place)));
+                }
+            }
+        };
+        window.settle(body);
+        let mut waits = Vec::new();
+        let mut wait = |window: &mut Window, text: &str| {
+            let from = window.time;
+            while window.top_of(text).is_none() && window.time < from + 2.0 {
+                window.frame(Vec::new(), body);
+            }
+            waits.push((text.to_owned(), ((window.time - from) * 100.0).round() as i32));
+        };
+        for (at, text) in [(pos2(30.0, 25.0), "A1"), (pos2(30.0, 75.0), "A2"), (pos2(230.0, 25.0), "B1")] {
+            window.frame(vec![Event::PointerMoved(at)], body);
+            wait(&mut window, text);
+        }
+        for pressed in [true, false] {
+            let pos = pos2(230.0, 25.0);
+            let click = Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            window.frame(vec![click], body);
+        }
+        (0..100).for_each(|_| window.frame(Vec::new(), body));
+        assert_eq!(window.top_of("B1"), None);
+        window.frame(vec![Event::PointerMoved(pos2(232.0, 25.0))], body);
+        wait(&mut window, "B1");
+        waits
+    };
+    let (kept, plain) = (run(true), run(false));
+    assert!(plain.iter().all(|(_, wait)| *wait < 100), "{plain:?}");
+    assert!(kept.iter().zip(&plain).all(|(kept, plain)| (kept.1 - plain.1).abs() < 3), "{kept:?} instead of {plain:?}");
+}
+
 #[test]
 fn a_button_in_a_kept_part_takes_a_click() {
     let mut window = Window::new();
@@ -456,6 +568,195 @@ fn a_panel_is_kept_under_a_resting_pointer() {
     window.settle(body);
     painted.set(0);
     window.settle(body);
+    assert_eq!(painted.get(), 0);
+}
+
+#[test]
+fn a_text_under_the_pointer_changes_the_cursor_without_being_painted() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            (0..5).for_each(|i| drop(ui.add(egui::Label::new(format!("Text {i}")).selectable(true))));
+            0.0
+        });
+    };
+    window.settle(body);
+    painted.set(0);
+    let mut cursors = Vec::new();
+    for at in [pos2(10.0, 8.0), pos2(10.0, 30.0), pos2(300.0, 200.0), pos2(10.0, 8.0)] {
+        window.frame(vec![Event::PointerMoved(at)], body);
+        window.settle(body);
+        cursors.push(window.cursor);
+    }
+    assert_eq!(cursors, [CursorIcon::Text, CursorIcon::Text, CursorIcon::Default, CursorIcon::Text]);
+    assert_eq!(painted.get(), 0);
+}
+
+#[test]
+fn a_widget_over_a_row_does_not_have_it_painted() {
+    let mut window = Window::new();
+    let (row_painted, lit) = (Cell::new(0), Cell::new(false));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            row(ui, row_part("row"), |ui| {
+                row_painted.set(row_painted.get() + 1);
+                let (_, own) = ui.allocate_exact_size(vec2(60.0, 40.0), Sense::click());
+                lit.set(own.hovered());
+                0.0
+            });
+            let over = Rect::from_min_size(pos2(120.0, 0.0), vec2(80.0, 40.0));
+            let _ = ui.interact(over, ui.id().with("over"), Sense::click()).hovered();
+            0.0
+        });
+    };
+    let mut moves = |x| {
+        row_painted.set(0);
+        window.frame(vec![Event::PointerMoved(pos2(x, 20.0))], body);
+        window.settle(body);
+        (row_painted.get(), lit.get())
+    };
+    moves(90.0);
+    // Over the other widget, which is inside of the row's rectangle, and back.
+    assert_eq!([moves(150.0), moves(90.0)], [(0, false); 2]);
+    assert_eq!([moves(20.0), moves(90.0)], [(1, true), (1, false)]);
+}
+
+#[test]
+fn an_area_that_a_part_asked_for_has_it_painted() {
+    let mut window = Window::new();
+    let (painted, lit) = (Cell::new(0), Cell::new(false));
+    let area = Rect::from_min_size(pos2(50.0, 50.0), vec2(40.0, 20.0));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            lit.set(ui.rect_contains_pointer(area));
+            0.0
+        });
+    };
+    let mut moves = |x| {
+        painted.set(0);
+        window.frame(vec![Event::PointerMoved(pos2(x, 60.0))], body);
+        window.settle(body);
+        (painted.get(), lit.get())
+    };
+    moves(10.0);
+    assert_eq!([moves(20.0), moves(60.0), moves(70.0), moves(20.0)], [(0, false), (1, true), (0, true), (1, false)]);
+}
+
+#[test]
+fn a_disabled_widget_in_a_kept_part_leaves_the_pointer_to_what_is_under_it() {
+    let mut window = Window::new();
+    let (painted, lit) = (Cell::new(0), Cell::new(false));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            let place = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 40.0));
+            lit.set(ui.interact(place, ui.id().with("under"), Sense::click()).hovered());
+            ui.add_enabled_ui(false, |ui| ui.put(place.shrink(5.0), egui::Button::new("Off")));
+            0.0
+        });
+    };
+    window.settle(body);
+    window.frame(vec![Event::PointerMoved(pos2(100.0, 20.0))], body);
+    window.settle(body);
+    painted.set(0);
+    for _ in 0..9 {
+        window.frame(Vec::new(), body);
+        assert!(lit.get());
+    }
+    assert_eq!(painted.get(), 0);
+}
+
+/// Whatever asks for the pointer looks the same as in a window that keeps nothing.
+#[test]
+fn what_is_kept_follows_the_pointer() {
+    let widgets = |ui: &mut Ui, i: usize| {
+        let row = ui.interact(ui.max_rect().with_max_y(ui.max_rect().top() + 50.0), ui.id().with("row"), Sense::hover());
+        if row.hovered() {
+            ui.set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter().rect_filled(row.rect, 0, Color32::RED);
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new("Text").selectable(true));
+            let _ = ui.button("Button").on_hover_cursor(CursorIcon::Help);
+            let (plain, _) = ui.allocate_exact_size(vec2(40.0, 20.0), Sense::hover());
+            if ui.rect_contains_pointer(plain) {
+                ui.painter().rect_filled(plain, 0, Color32::GREEN);
+            }
+            let (off, both) = (ui.add_enabled(false, egui::Button::new("Off")), ui.label("A") | ui.label("B"));
+            ui.painter().rect_filled(off.rect, 0, if off.contains_pointer() { Color32::BLUE } else { Color32::BLACK });
+            ui.painter().rect_filled(both.rect, 0, if both.hovered() { Color32::GOLD } else { Color32::BLACK });
+            write(ui, pos2(300.0, row.rect.top()), i);
+        });
+    };
+    let run = |kept: bool| {
+        let mut window = Window::new();
+        let painted = Cell::new(0);
+        let body = |ui: &mut Ui| {
+            let rows = |ui: &mut Ui| {
+                for i in 0..5 {
+                    let place = Rect::from_min_size(pos2(0.0, 50.0 * i as f32), vec2(400.0, 50.0));
+                    let mut child = ui.new_child(UiBuilder::new().id_salt(i).max_rect(place));
+                    let mut paint = || {
+                        painted.set(painted.get() + 1);
+                        widgets(&mut child, i);
+                    };
+                    if kept {
+                        slot(ui, Part { place, ..row_part(&format!("row {i}")) }, paint);
+                    } else {
+                        paint();
+                    }
+                }
+            };
+            if kept {
+                show(ui, Pane::Conversation, VIEW, |ui| {
+                    rows(ui);
+                    0.0
+                });
+            } else {
+                rows(ui);
+            }
+        };
+        window.settle(body);
+        painted.set(0);
+        let mut seen = Vec::new();
+        for step in 0..400 {
+            // Goes over all of it, without a period that is as long as a widget.
+            let at = pos2((step * 37 % 211) as f32 * 1.9, (step * 53 % 263) as f32);
+            window.frame(vec![Event::PointerMoved(at)], body);
+            window.settle(body);
+            seen.push((at, window.cursor, window.fills.clone(), window.texts.clone()));
+        }
+        (seen, painted.get())
+    };
+    let ((kept, painted), (plain, _)) = (run(true), run(false));
+    for (kept, plain) in kept.iter().zip(&plain) {
+        assert_eq!(kept, plain);
+    }
+    let cursors = [CursorIcon::Default, CursorIcon::Text, CursorIcon::PointingHand, CursorIcon::Help];
+    assert!(cursors.iter().all(|cursor| plain.iter().any(|(_, seen, ..)| seen == cursor)), "not all of it was reached");
+    assert!(painted < 2000, "painted {painted} rows");
+}
+
+/// The surface around a button must not lie on top of it once the panel is kept.
+#[test]
+fn a_panel_is_kept_while_the_pointer_moves_over_a_button() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            ui.add_sized([200.0, 40.0], egui::Button::new("Button"));
+            0.0
+        });
+    };
+    window.settle(body);
+    window.frame(vec![Event::PointerMoved(pos2(20.0, 20.0))], body);
+    window.settle(body);
+    painted.set(0);
+    (21..60).for_each(|x| window.frame(vec![Event::PointerMoved(pos2(x as f32, 20.0))], body));
     assert_eq!(painted.get(), 0);
 }
 
@@ -696,12 +997,12 @@ fn widgets_registered_together_are_known_as_if_one_by_one() {
                 // The last has the id of the third one, far from it.
                 let widgets = ids.into_iter().zip(senses).enumerate().map(|(n, (id, sense))| {
                     let rect = Rect::from_min_size(pos2(10.0, 20.0 + 60.0 * n as f32), vec2(40.0, 20.0));
-                    (rect, id, sense)
+                    (rect, id, sense, true)
                 });
                 if together {
                     ui.interact_many(widgets);
                 } else {
-                    widgets.for_each(|(rect, id, sense)| drop(ui.interact(rect, id, sense)));
+                    widgets.for_each(|(rect, id, sense, _)| drop(ui.interact(rect, id, sense)));
                 }
                 clicked = ui.ctx().read_response(ids[0]).is_some_and(|r| r.clicked());
             });

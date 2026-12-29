@@ -122,30 +122,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) -> Ui {
     ui.new_child(egui::UiBuilder::new().id_salt("win2k_client").max_rect(area))
 }
 
-/// What the caption calls the window: the open conversation or view.
-fn title(state: &AppState) -> Cow<'_, str> {
-    if state.vibe.active {
-        return Cow::Borrowed("Vibe mode - TurboPaseo");
-    }
-    let name = match state.active_view {
-        ActiveView::Conversation => state
-            .selected_agent_id
-            .as_ref()
-            .and_then(|id| state.agents.get(id))
-            .map(|agent| agent.snapshot.display_title()),
-        ActiveView::NewWorkspace => Some("New Workspace"),
-        ActiveView::Terminal => Some("Terminal"),
-        ActiveView::Browser => Some("Browser"),
-        ActiveView::AotPlugin => {
-            state.selected_aot_screen.as_ref().map(|(plugin, _)| state.plugin_name(plugin))
-        }
-        ActiveView::Settings => Some("Settings"),
-        view => command_center::Page::ordered().find(|page| page.view() == view).map(|page| page.label()),
-    };
-    match name {
-        Some(name) if !name.is_empty() => Cow::Owned(format!("{name} - TurboPaseo")),
-        _ => Cow::Borrowed("TurboPaseo"),
-    }
+/// What the caption calls the window: kept in sync with the OS window title.
+fn title(state: &AppState) -> String {
+    super::window_title(state)
 }
 
 fn show_caption(ui: &Ui, state: &AppState, p: &Palette, bar: Rect, look: Look) {

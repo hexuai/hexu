@@ -1,5 +1,6 @@
-//! A card beside the conversation, where the window is wide enough for one: the workspace's
-//! changes, the context used, the tasks and the subagents of the agent on screen.
+//! A card on the conversation: the workspace's changes, the context used, the tasks and the
+//! subagents of the agent on screen. Sits beside the conversation when margins allow, and floats
+//! at the top-right otherwise.
 
 use crate::compaction;
 use crate::config::ContentWidthPreset;
@@ -24,17 +25,20 @@ use std::time::Duration;
 
 const WIDTH: f32 = 272.0;
 const MARGIN: f32 = 12.0;
+/// Narrowest conversation viewport that can hold the card cleanly.
+const MIN_WIDTH: f32 = WIDTH + 2.0 * MARGIN + 64.0;
 /// A compaction that is further away is only marked on the bar.
 const SOON: Duration = Duration::from_secs(3600);
 /// Tasks and subagents listed at once.
 const LISTED: usize = 6;
 
-/// True if card fits beside conversation in `width` without overlapping.
-pub fn fits(state: &AppState, width: f32) -> bool {
-    fits_beside(state.config.content_width, width)
+/// True if the card fits in conversation viewport `width` (beside or floating).
+pub fn fits(width: f32) -> bool {
+    width >= MIN_WIDTH
 }
 
-fn fits_beside(preset: ContentWidthPreset, width: f32) -> bool {
+/// True if the card fits beside the conversation column without overlapping it.
+pub fn fits_beside(preset: ContentWidthPreset, width: f32) -> bool {
     (width - column_width(preset, width)) * 0.5 >= WIDTH + 2.0 * MARGIN
 }
 
@@ -43,8 +47,9 @@ pub fn is_shown(state: &AppState, width: f32) -> bool {
     let selected = state.selected_agent_id.as_ref();
     state.config.show_overview
         && state.active_view == ActiveView::Conversation
+        && state.block_details.is_none()
         && selected.is_some_and(|id| state.agents.contains_key(id))
-        && fits(state, width)
+        && fits(width)
 }
 
 enum Action {
@@ -55,29 +60,44 @@ enum Action {
     Link(Link),
 }
 
-/// Draws card at top-right of `view`.
+/// Draws card at top-right of `view`, beside the conversation or floating over it.
 pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
     let Some(agent_id) = state.selected_agent_id.clone() else {
         return;
     };
     let p = state.palette;
+    let floating = !fits_beside(state.config.content_width, view.width());
     let at = Pos2::new(view.right() - MARGIN - WIDTH, view.top() + MARGIN);
-    let area = Rect::from_min_size(at, Vec2::new(WIDTH, view.height() - 2.0 * MARGIN));
+    let area = Rect::from_min_size(at, Vec2::new(WIDTH, (view.height() - 2.0 * MARGIN).max(0.0)));
     let mut action = None;
     // The conversation is painted in each frame while it scrolls, and the card stays where it is.
     let id = egui::Id::unique("overview_card");
+    let height_id = id.with("height");
+    let prev_height = ui.data(|d| d.get_temp::<f32>(height_id)).unwrap_or(0.0);
     let mut key = FxHasher::default();
     agent_id.hash(&mut key);
+    floating.hash(&mut key);
+    prev_height.to_bits().hash(&mut key);
     let part = pane::Part { place: area, key: key.finish(), ..pane::Part::new(Pane::Conversation, id) };
     pane::area(ui, part, |ui| {
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(area));
-        let shadow = egui::Shadow {
-            offset: [0, 4],
-            blur: 18,
-            spread: 0,
-            color: egui::Color32::from_black_alpha(if p.dark { 70 } else { 18 }),
+        // Catch clicks, drags, and hovers behind the card's controls so interactions never reach
+        // conversation items underneath.
+        if prev_height > 0.0 {
+            let backdrop = Rect::from_min_size(at, Vec2::new(WIDTH, prev_height.min(area.height())));
+            ui.interact(backdrop, id.with("backdrop"), Sense::click_and_drag());
+        }
+        let shadow = if floating {
+            ui.visuals().popup_shadow
+        } else {
+            egui::Shadow {
+                offset: [0, 4],
+                blur: 18,
+                spread: 0,
+                color: egui::Color32::from_black_alpha(if p.dark { 70 } else { 18 }),
+            }
         };
-        egui::Frame::new()
+        let frame = egui::Frame::new()
             .fill(p.surface1)
             .stroke(ui.visuals().window_stroke)
             .corner_radius(CornerRadius::same(12))
@@ -88,6 +108,11 @@ pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 show_sections(ui, state, &p, &agent_id, &mut action);
             });
+        let measured = frame.response.rect.height();
+        if (measured - prev_height).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(height_id, measured));
+            ui.ctx().request_discard("overview card resized");
+        }
     });
     match action {
         Some(Action::Close) => {
@@ -415,6 +440,114 @@ mod tests {
         assert!(!fits_beside(ContentWidthPreset::Default, 1477.0));
         assert!(fits_beside(ContentWidthPreset::Default, 1478.0));
         assert!(!fits_beside(ContentWidthPreset::Full, 4000.0));
+    }
+
+    #[test]
+    fn is_shown_allows_wide_and_full_on_desktop_and_hides_when_off_or_tiny() {
+        let (_ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.config.show_overview = true;
+
+        for preset in [ContentWidthPreset::Wide, ContentWidthPreset::Full] {
+            state.config.content_width = preset;
+            for width in [900.0, 1100.0] {
+                assert!(!fits_beside(preset, width));
+                assert!(
+                    is_shown(&state, width),
+                    "overview should float for {preset:?} at {width}px"
+                );
+            }
+        }
+
+        // Exact lower viewport threshold.
+        assert!(is_shown(&state, 360.0));
+        assert!(!is_shown(&state, 359.0));
+        assert!(!is_shown(&state, 320.0));
+
+        // Hides when user turns it off.
+        state.config.show_overview = false;
+        assert!(!is_shown(&state, 900.0));
+        assert!(!is_shown(&state, 1600.0));
+
+        // Hides while Block Details or another screen is open.
+        state.config.show_overview = true;
+        state.block_details = Some(crate::ui::better_paseo::BlockDetailsTarget::Row {
+            agent_id: "agent-0".into(),
+            row_id: 1,
+            from: None,
+        });
+        assert!(!is_shown(&state, 1100.0));
+        state.block_details = None;
+        state.active_view = ActiveView::Settings;
+        assert!(!is_shown(&state, 1100.0));
+    }
+
+    #[test]
+    fn floating_card_blocks_clicks_and_hovers_behind_it() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.config.content_width = ContentWidthPreset::Wide;
+        state.config.show_overview = true;
+        state.show_right_explorer = false;
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 800.0));
+        assert!(!fits_beside(state.config.content_width, view.width()));
+        assert!(is_shown(&state, view.width()));
+
+        let under_clicks = std::cell::Cell::new(0usize);
+        let under_hovered = std::cell::Cell::new(false);
+        let mut run = |state: &mut AppState, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(view), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let under = Rect::from_min_size(Pos2::ZERO, Vec2::new(view.width(), 220.0));
+                let resp = ui.interact(under, egui::Id::unique("under_message"), Sense::click());
+                under_hovered.set(resp.hovered());
+                if resp.clicked() {
+                    under_clicks.set(under_clicks.get() + 1);
+                }
+                show_overview(ui, state, view);
+            });
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        // Settle layout and backdrop height.
+        let mut files_pos = None;
+        for _ in 0..3 {
+            let shapes = run(&mut state, Vec::new());
+            files_pos = shapes.into_iter().find_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Files" => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            });
+        }
+        let files_at = files_pos.expect("Files shortcut should render in Overview card");
+        let click = |state: &mut AppState, run: &mut dyn FnMut(&mut AppState, Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape>, pos: Pos2| {
+            let btn = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(state, vec![egui::Event::PointerMoved(pos)]);
+            run(state, vec![btn(true)]);
+            run(state, vec![btn(false)]);
+        };
+
+        // Clicking non-button heading area on the card must not click or hover the message behind.
+        let card_header = Pos2::new(view.right() - MARGIN - WIDTH + 40.0, view.top() + MARGIN + 18.0);
+        click(&mut state, &mut run, card_header);
+        assert_eq!(under_clicks.get(), 0, "clicking card background must not click through");
+        assert!(!under_hovered.get(), "hovering card background must not hover message behind");
+
+        // Clicking an Overview action triggers it without clicking through.
+        click(&mut state, &mut run, files_at);
+        assert_eq!(under_clicks.get(), 0, "clicking card button must not click through");
+        assert!(state.show_right_explorer);
+        assert_eq!(state.explorer.active_tab, ExplorerTab::Files);
+
+        // Clicking outside the card still reaches the conversation underneath.
+        let outside = Pos2::new(view.left() + 40.0, view.top() + 40.0);
+        click(&mut state, &mut run, outside);
+        assert_eq!(under_clicks.get(), 1, "clicking outside the card should reach conversation");
     }
 
     #[test]
