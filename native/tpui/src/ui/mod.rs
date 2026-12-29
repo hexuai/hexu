@@ -595,6 +595,7 @@ fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool
     if state.palette == on_page {
         state.palette = *p;
     }
+    quick_terminal::show(ui.ctx(), state, page, page);
     toast_anchor
 }
 
