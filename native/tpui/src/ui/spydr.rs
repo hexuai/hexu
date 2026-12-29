@@ -1062,7 +1062,6 @@ impl Page<'_> {
             levels(ui, draft);
         }
         ui.add_space(12.0);
-        label(ui, "Model");
         model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model);
         ui.add_space(12.0);
         self.show_numbers(ui, width, settings);
@@ -1465,11 +1464,20 @@ fn model_selects(
     id: &str,
     choice: &mut ModelChoice,
 ) {
+    // The columns of the form's other pair.
     let room = ui.available_width();
-    let width = if room < 360.0 { room } else { (room - 8.0) * 0.5 };
+    let width = if room < 460.0 { room } else { (room - 12.0) * 0.5 };
+    let labelled = |ui: &mut Ui, text: &str, add: &mut dyn FnMut(&mut Ui)| {
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.label(muted(p, text));
+            ui.add_space(4.0);
+            add(ui);
+        });
+    };
     ui.push_id(id, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+            ui.spacing_mut().item_spacing = Vec2::new(12.0, 8.0);
             let name = provider_name(providers, &choice.provider);
             let text = if choice.provider.is_empty() { "Choose a provider" } else { &name };
             let brand = (!choice.provider.is_empty())
@@ -1479,7 +1487,7 @@ fn model_selects(
                 .then(|| Icon::for_provider(&choice.provider));
             let style = SelectStyle { icon, brand, width: Some(width), ..Default::default() };
             let mut picked = None;
-            select(ui, p, "provider", text, style, |ui| {
+            labelled(ui, "Provider", &mut |ui| { select(ui, p, "provider", text, style.clone(), |ui| {
                 for provider in providers.iter().filter(|provider| available(provider)) {
                     let label = provider_name(providers, &provider.provider);
                     let brand = BrandIcon::for_provider(&provider.provider);
@@ -1497,7 +1505,7 @@ fn model_selects(
                 if !providers.iter().any(available) {
                     menu_message(ui, p, "No enabled providers");
                 }
-            });
+            }); });
             let entry = providers.iter().find(|entry| entry.provider == choice.provider);
             let models = entry.and_then(|entry| entry.models.as_deref()).unwrap_or_default();
             let model = choice.model.as_deref();
@@ -1519,8 +1527,10 @@ fn model_selects(
                 ..Default::default()
             };
             let mut model = None;
-            select(ui, p, "model", text, style, |ui| {
-                model = model_menu(ui, p, models, choice.model.as_deref(), true, 0.0);
+            labelled(ui, "Model", &mut |ui| {
+                select(ui, p, "model", text, style.clone(), |ui| {
+                    model = model_menu(ui, p, models, choice.model.as_deref(), true, 0.0);
+                });
             });
             if let Some(model) = model {
                 choice.model = model;
