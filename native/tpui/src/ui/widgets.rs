@@ -1,5 +1,5 @@
 use super::mode_rates;
-use crate::icons::{BrandIcon, FileIcon, Icon};
+use crate::icons::{BrandIcon, FileIcon, Icon, Under};
 use crate::flow;
 use crate::motion::{self, Hover};
 use crate::pane;
@@ -309,7 +309,7 @@ pub fn paint_win2k_icon(painter: &egui::Painter, icon: Win2kIcon, center: Pos2, 
     }
 }
 
-/// Paints a file-type icon in its own colours, darkened where they are pale on a light theme.
+/// Paints a file-type icon in its own colours, moved away from the surface where they are close to it.
 pub fn paint_file_icon(ui: &Ui, icon: FileIcon, center: Pos2, size: f32) {
     if win2k::is_active() {
         return paint_win2k_icon(ui.painter(), win2k::file_drawing(icon), center, size, 255);
@@ -317,13 +317,17 @@ pub fn paint_file_icon(ui: &Ui, icon: FileIcon, center: Pos2, size: f32) {
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ui.ctx());
     let rect = snapped_square_ppp(ppp, center, size);
-    let dark = ui.visuals().dark_mode;
-    if let Some(entry) = crate::icon_atlas::file_icon_entry(ui.ctx(), ctx_uid, icon, dark, size, ppp)
+    let under = match (ui.visuals().dark_mode, super::glass::is_active()) {
+        (false, _) => Under::Light,
+        (true, false) => Under::Dark,
+        (true, true) => Under::Glass,
+    };
+    if let Some(entry) = crate::icon_atlas::file_icon_entry(ui.ctx(), ctx_uid, icon, under, size, ppp)
     {
         ui.painter().image(entry.tex_id, rect, entry.uv, Color32::WHITE);
         return;
     }
-    icon.image_on(dark, size).paint_at(ui, rect);
+    icon.image_on(under, size).paint_at(ui, rect);
 }
 
 /// Paints a provider or model brand mark in its own colours, darkened on light themes.
