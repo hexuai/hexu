@@ -989,7 +989,7 @@ fn io_throttle_menu(ui: &mut Ui, p: &Palette, limit: &CpuLimit, control: &IoThro
     let text = if ui.available_width() < ui_row(200.0) {
         String::new()
     } else if control.pending {
-        "I/O · Applying…".to_owned()
+        "I/O · Applying".to_owned()
     } else {
         match control.mode {
             IoThrottleMode::Off => "Auto I/O · Off".to_owned(),

@@ -49,6 +49,8 @@ pub struct Board {
     pub drafts: HashMap<String, Draft>,
     pub query: String,
     pub matches: Vec<usize>,
+    /// Where the row of each match ends, for this width, text size and pixel density.
+    pub row_ends: (Option<[u32; 3]>, Vec<f32>),
     pub members_open: bool,
     pub detail: Option<u64>,
     pub follow: bool,
@@ -68,6 +70,7 @@ impl Board {
             self.follow = true;
         }
         self.matches.clear();
+        self.row_ends.0 = None;
         self.feed = None;
         self.error = None;
         UiCommand::WatchBoard(self.workspace.clone().map(|id| (self.watch, id)))
@@ -107,6 +110,7 @@ impl Board {
 
     pub fn filter(&mut self) {
         self.matches.clear();
+        self.row_ends.0 = None;
         let Some(feed) = &self.feed else { return };
         let query = self.query.trim().to_lowercase();
         if query.is_empty() {

@@ -474,7 +474,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     bug_reports::show_question(&ctx, state, is_covered);
     bug_reports::show_stop_question(&ctx, state, is_covered);
     show_remove_host_confirm_modal(&ctx, state);
-    show_lan_pairing_incoming_modal(&ctx, state);
+    show_lan_pairing_incoming(&ctx, state);
     crate::markdown::show_file_preview(
         &ctx,
         &p,
@@ -1503,8 +1503,9 @@ fn show_remove_host_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
-/// Displays an incoming LAN pairing PIN when another daemon on the network asks to pair.
-fn show_lan_pairing_incoming_modal(ctx: &egui::Context, state: &mut AppState) {
+/// Shows the PIN for another daemon on the network that asks to pair. It stays in a corner, as a
+/// request from outside must not interrupt what is being typed.
+fn show_lan_pairing_incoming(ctx: &egui::Context, state: &mut AppState) {
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -1523,15 +1524,16 @@ fn show_lan_pairing_incoming_modal(ctx: &egui::Context, state: &mut AppState) {
     let mut deny_clicked = false;
     let area = egui::Area::new(egui::Id::unique("lan_pairing_incoming_modal"))
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO);
+        .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-16.0, sidebar::BAR_HEIGHT + 16.0));
     area.show(ctx, |ui| {
         egui::Frame::NONE
             .fill(p.surface1)
             .stroke(Stroke::new(1.0, p.border))
             .corner_radius(CornerRadius::same(12))
+            .shadow(ui.visuals().window_shadow)
             .inner_margin(egui::Margin::same(20))
             .show(ui, |ui| {
-                ui.set_width(400.0);
+                ui.set_width(320.0);
                 ui.spacing_mut().item_spacing.y = 10.0;
                 ui.label(
                     egui::RichText::new("Pairing request")
@@ -1541,8 +1543,8 @@ fn show_lan_pairing_incoming_modal(ctx: &egui::Context, state: &mut AppState) {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(format!(
-                            "{} ({}) wants to pair with this daemon.",
-                            req.requester_label, req.requester_address
+                            "{} wants to pair with this daemon.",
+                            req.requester_label
                         ))
                         .font(ui_font(Weight::Regular, 13.0))
                         .color(p.foreground),
@@ -1551,16 +1553,10 @@ fn show_lan_pairing_incoming_modal(ctx: &egui::Context, state: &mut AppState) {
                 );
                 ui.label(muted(
                     &p,
-                    &format!("Requester key: {}", req.requester_fingerprint),
+                    format!("{} · key {}", req.requester_address, req.requester_fingerprint),
                 ));
                 if req.include_relay {
-                    notice(
-                        ui,
-                        &p,
-                        Icon::Info,
-                        Tone::Info,
-                        "This device also requested encrypted Paseo relay access.",
-                    );
+                    ui.label(muted(&p, "It will also be able to connect through the relay."));
                 }
                 egui::Frame::NONE
                     .fill(p.surface0)
@@ -1571,9 +1567,11 @@ fn show_lan_pairing_incoming_modal(ctx: &egui::Context, state: &mut AppState) {
                         ui.vertical_centered(|ui| {
                             ui.label(muted(&p, "Enter this PIN on the other device"));
                             ui.add_space(4.0);
+                            let half = req.pin.len() / 2;
+                            let (a, b) = req.pin.split_at_checked(half).unwrap_or((&req.pin, ""));
                             ui.label(
-                                egui::RichText::new(&req.pin)
-                                    .font(egui::FontId::monospace(28.0))
+                                egui::RichText::new(format!("{a} {b}"))
+                                    .font(crate::theme::ui_mono(28.0))
                                     .color(p.foreground),
                             );
                         });
@@ -1582,9 +1580,7 @@ fn show_lan_pairing_incoming_modal(ctx: &egui::Context, state: &mut AppState) {
                 let secs = remaining_secs % 60;
                 ui.label(muted(
                     &p,
-                    &format!(
-                        "Expires in {mins}:{secs:02}. Never share this PIN with a device you do not recognize."
-                    ),
+                    format!("Expires in {mins}:{secs:02}. Deny it if it is not yours."),
                 ));
                 ui.horizontal(|ui| {
                     deny_clicked = TextButton::new(ButtonKind::Danger, "Deny")

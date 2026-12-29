@@ -270,12 +270,12 @@ pub(super) fn show_missing(ui: &mut Ui, p: &Palette, connected: bool) {
 
 
 const WORKSPACE_SANDBOX_MODES: [(&str, &str, &str); 6] = [
-    ("none", "Off", "No per-workspace containment"),
-    ("auto", "Auto", "Linux cgroup/systemd, Windows Job Object, macOS process-group"),
-    ("cgroup", "Linux cgroup v2", "Child cgroups under tp's delegated daemon cgroup"),
-    ("systemd", "Linux systemd slice", "Per-workspace transient systemd user slices"),
-    ("job", "Windows Job Object", "Nested per-workspace Windows Job Objects"),
-    ("process-group", "Process group", "Best-effort process-group & env tracking (no hard caps)"),
+    ("none", "Off", "Workspaces share the limits of the daemon"),
+    ("auto", "Auto", "The best way this system has"),
+    ("cgroup", "Control group", "Linux, inside the group of the daemon"),
+    ("systemd", "systemd slice", "Linux, a user slice for each workspace"),
+    ("job", "Job object", "Windows"),
+    ("process-group", "Process group", "Any system, but without limits"),
 ];
 
 fn workspace_sandbox_mode_label(mode: &str) -> &str {
@@ -292,27 +292,20 @@ fn show_workspace_sandbox_section(
     draft: &mut Option<WorkspaceSandboxLimitsDraft>,
 ) -> Option<Value> {
     section_gap(ui);
-    section_heading(
-        ui,
-        p,
-        "Workspace containment",
-        "Isolate each workspace's agents, terminals, and scripts for clean teardown and optional resource caps.",
-    );
+    let about = "Everything a workspace starts is kept together, so that archiving ends all of it.";
+    section_heading(ui, p, "Workspace limits", about);
     rows(ui, p, |rows| {
         rows.separate();
+        let has_limits = ws.enforces_resource_limits != Some(false);
         let active_hint = match ws.active_backend.as_deref() {
-            Some("none") | None if ws.mode == "none" => {
-                "Disabled. Choose Auto to isolate each workspace using the host OS backend.".to_owned()
-            }
-            Some(backend) if ws.enforces_resource_limits == Some(false) => {
-                format!("Active backend: {backend} (best-effort teardown only; resource caps not enforced).")
-            }
-            Some(backend) => format!("Active backend: {backend}."),
-            None => format!("Configured mode: {}.", ws.mode),
+            _ if ws.mode == "none" => "Agents, terminals and scripts of a workspace have no limits of their own.".to_owned(),
+            Some(backend) if has_limits => format!("Uses: {}.", workspace_sandbox_mode_label(backend)),
+            Some(backend) => format!("Uses: {}. It cannot limit anything.", workspace_sandbox_mode_label(backend)),
+            None => "Applies when the next workspace starts something.".to_owned(),
         };
         let current_label = workspace_sandbox_mode_label(&ws.mode).to_owned();
         let mut selected_mode: Option<String> = None;
-        setting_row(rows.ui, rows.p, "Containment mode", &active_hint, |ui| {
+        setting_row(rows.ui, rows.p, "Keep together with", &active_hint, |ui| {
             let style = SelectStyle { width: Some(210.0), ..Default::default() };
             select(ui, rows.p, "workspace_sandbox_mode", &current_label, style, |ui| {
                 for (id, label, detail) in WORKSPACE_SANDBOX_MODES {
@@ -357,78 +350,28 @@ fn show_workspace_sandbox_section(
         let mut current = draft.clone().unwrap_or_else(|| saved.clone());
         let mut edited = false;
         let width = ((rows.ui.available_width() - 12.0) / 2.0).max(120.0);
-
-        rows.ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            ui.vertical(|ui| {
-                field_label(ui, rows.p, "Memory cap (e.g. 4G, 25%)");
-                if text_field(
-                    ui,
-                    rows.p,
-                    "ws_sandbox_memory",
-                    &mut current.memory,
-                    "unlimited",
-                    width,
-                    FieldStyle { mono: true, ..Default::default() },
-                )
-                .changed()
-                {
-                    edited = true;
+        let mut pair = |ui: &mut Ui, fields: [(&str, &str, &str, &mut String); 2]| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                for (id, label, example, value) in fields {
+                    ui.vertical(|ui| {
+                        field_label(ui, rows.p, label);
+                        let hint = format!("No limit, or {example}");
+                        let style = FieldStyle { mono: true, ..Default::default() };
+                        edited |= text_field(ui, rows.p, id, value, &hint, width, style).changed();
+                    });
                 }
             });
-            ui.vertical(|ui| {
-                field_label(ui, rows.p, "CPU cap (e.g. 50%, 2)");
-                if text_field(
-                    ui,
-                    rows.p,
-                    "ws_sandbox_cpu",
-                    &mut current.cpu,
-                    "unlimited",
-                    width,
-                    FieldStyle { mono: true, ..Default::default() },
-                )
-                .changed()
-                {
-                    edited = true;
-                }
-            });
-        });
-        rows.ui.add_space(6.0);
-        rows.ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            ui.vertical(|ui| {
-                field_label(ui, rows.p, "Swap cap (e.g. 0, 2G)");
-                if text_field(
-                    ui,
-                    rows.p,
-                    "ws_sandbox_swap",
-                    &mut current.swap,
-                    "unlimited",
-                    width,
-                    FieldStyle { mono: true, ..Default::default() },
-                )
-                .changed()
-                {
-                    edited = true;
-                }
-            });
-            ui.vertical(|ui| {
-                field_label(ui, rows.p, "Tasks limit (>= 16)");
-                if text_field(
-                    ui,
-                    rows.p,
-                    "ws_sandbox_tasks",
-                    &mut current.tasks,
-                    "unlimited",
-                    width,
-                    FieldStyle { mono: true, ..Default::default() },
-                )
-                .changed()
-                {
-                    edited = true;
-                }
-            });
-        });
+        };
+        pair(rows.ui, [
+            ("ws_sandbox_memory", "Memory", "4G, 25%", &mut current.memory),
+            ("ws_sandbox_cpu", "CPU", "2, 50%", &mut current.cpu),
+        ]);
+        rows.ui.add_space(14.0);
+        pair(rows.ui, [
+            ("ws_sandbox_swap", "Swap", "0, 2G", &mut current.swap),
+            ("ws_sandbox_tasks", "Processes and threads", "512", &mut current.tasks),
+        ]);
 
         if edited {
             current.error = None;
@@ -440,12 +383,12 @@ fn show_workspace_sandbox_section(
         }
 
         if let Some(err) = draft.as_ref().and_then(|d| d.error.as_deref()) {
-            rows.ui.add_space(6.0);
-            rows.ui.label(egui::RichText::new(err).color(rows.p.destructive).small());
+            rows.ui.add_space(12.0);
+            notice(rows.ui, rows.p, Icon::TriangleAlert, Tone::Danger, err);
         }
 
         if draft.is_some() {
-            rows.ui.add_space(8.0);
+            rows.ui.add_space(16.0);
             let (save, discard) = rows
                 .ui
                 .horizontal(|ui| {
@@ -465,7 +408,7 @@ fn show_workspace_sandbox_section(
                 } else {
                     match tasks_trimmed.parse::<u32>() {
                         Ok(n) if n >= 16 => Ok(Some(n)),
-                        _ => Err("Tasks limit must be an integer >= 16, or blank for unlimited."),
+                        _ => Err("The limit of processes and threads is a number from 16. Leave it empty for no limit."),
                     }
                 };
                 match parsed_tasks {
