@@ -217,28 +217,29 @@ impl Marker {
             fill = fill.gamma_multiply(0.45 + 0.55 * pulse_phase(time));
         }
         ui.painter().rect_filled(square, radius, fill);
-        if found {
-            paint_mark(ui, p, square.right_top() + Vec2::new(-1.0, 1.0), status);
-        }
         if let Some(edge) = edge {
             ui.painter().rect_stroke(square.expand(2.0), radius, Stroke::new(2.0, edge), StrokeKind::Outside);
+        }
+        if found {
+            paint_mark(ui, p, square.right_top() + Vec2::new(-1.0, 1.0), status);
         }
     }
 }
 
 /// Says what the marks on the tiles mean, and which tile the Enter key opens during a search.
 fn show_legend(ui: &mut Ui, p: &Palette, searching: bool) {
-    const MARK: f32 = 14.0;
+    const OUTLINE: f32 = 14.0;
+    let dot = if crate::motion::is_calm() { 14.0 } else { 7.0 };
     let font = ui_font(Weight::Regular, 12.0);
     ui.spacing_mut().item_spacing = Vec2::new(16.0, 2.0);
     ui.horizontal_wrapped(|ui| {
-        let mut entry = |label: &str, paint: &dyn Fn(&Ui, Pos2)| {
+        let mut entry = |label: &str, mark: f32, paint: &dyn Fn(&Ui, Pos2)| {
             let text = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), p.foreground_muted).size().x;
-            let size = Vec2::new(MARK + 6.0 + text.ceil(), ui_row(20.0));
+            let size = Vec2::new(mark + 6.0 + text.ceil(), ui_row(20.0));
             let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
-            paint(ui, Pos2::new(rect.left() + MARK * 0.5, rect.center().y));
-            let at = Pos2::new(rect.left() + MARK + 6.0, rect.center().y);
+            paint(ui, Pos2::new(rect.left() + mark * 0.5, rect.center().y));
+            let at = Pos2::new(rect.left() + mark + 6.0, rect.center().y);
             paint_cached_text(ui.painter(), at, Align2::LEFT_CENTER, label, font.clone(), p.foreground_muted);
         };
         for (label, status) in [
@@ -248,17 +249,17 @@ fn show_legend(ui: &mut Ui, p: &Palette, searching: bool) {
             ("Rate limited", AgentStatus::RateLimited),
             ("Unread", AgentStatus::Unread),
         ] {
-            entry(label, &|ui, at| paint_mark(ui, p, at, status));
+            entry(label, dot, &|ui, at| paint_mark(ui, p, at, status));
         }
         let outline = |color: Color32| {
             move |ui: &Ui, at: Pos2| {
-                let square = Rect::from_center_size(at, Vec2::splat(MARK));
+                let square = Rect::from_center_size(at, Vec2::splat(OUTLINE));
                 ui.painter().rect_stroke(square, CornerRadius::same(3), Stroke::new(2.0, color), StrokeKind::Inside);
             }
         };
-        entry("Open", &outline(open_edge(p)));
+        entry("Open", OUTLINE, &outline(open_edge(p)));
         if searching {
-            entry("First match, opens with Enter", &outline(p.foreground));
+            entry("First match, opens with Enter", OUTLINE, &outline(p.foreground));
         }
     });
 }
