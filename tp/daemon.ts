@@ -396,11 +396,11 @@ function paseo(prefix: string[], binary: string, args: string[]): Reply {
   const env = process.platform === "win32" && args[0] === "start" ? windowsAgentEnv(process.env) : undefined;
   const run = spawnSync(command, rest, { env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   const output = (run.stdout ?? "").trim();
-  if (run.status !== 0) fail("daemon", `paseo daemon ${args[0]} failed${output ? `: ${output}` : ""}`, "see: paseo daemon status");
+  if (run.status !== 0) fail("daemon", `paseo-tp daemon ${args[0]} failed${output ? `: ${output}` : ""}`, "see: paseo-tp daemon status");
   try {
     return JSON.parse(output) as Reply;
   } catch {
-    fail("daemon", `paseo daemon ${args[0]} did not answer with JSON`);
+    fail("daemon", `paseo-tp daemon ${args[0]} did not answer with JSON`);
   }
 }
 

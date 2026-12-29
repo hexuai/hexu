@@ -69,7 +69,7 @@ by bundle and compiler revision. It needs `clang` and the headers of the librari
 links. Builds run one at a time. Client-only plugins need no compile.
 
 At startup the daemon waits 15 s for plugins that are not required, then accepts clients;
-`paseo plugin ls` shows the others as failed with "Plugin is still starting" until they run.
+`paseo-tp plugin ls` shows the others as failed with "Plugin is still starting" until they run.
 Required plugins, schedules and resumed agents still wait. With an empty cache and seven
 plugins the first client connected after 15.9 s.
 
@@ -485,7 +485,7 @@ make porffor-cli
 recording=$(mktemp)
 trap 'rm -f "$recording"' EXIT
 python3 scripts/porffor-replay.py record "$recording" paseo/packages/cli/bin/paseo
-python3 scripts/porffor-replay.py replay "$recording" builds/porffor/paseo
+python3 scripts/porffor-replay.py replay "$recording" builds/porffor/paseo-tp
 ```
 
 Each run starts with an empty temporary home. The replay compares exit
@@ -517,7 +517,7 @@ end-to-end tests that exercise the shipped native CLI and daemon. Run the
 original suite with `npm test` in `paseo` for the baseline. Exercise the
 same CLI and daemon scenarios with the Porffor artifacts and verify that the
 test processes use those artifacts. For a focused native check, run
-`python3 scripts/porffor-daemon-check.py /path/to/installed/paseo`. It uses
+`python3 scripts/porffor-daemon-check.py /path/to/installed/paseo-tp`. It uses
 an isolated home and checks daemon readiness, status, agent and provider
 listing, and shutdown. `--terminal-restart` also verifies that a real shell's
 output is retained during a daemon worker restart. The native gate also
@@ -675,7 +675,7 @@ The upstream CLI lifecycle harness now takes
 from `paseo/packages/cli` run:
 
 ```sh
-PASEO_TEST_CLI=/path/to/paseo ../../node_modules/.bin/vitest run --maxWorkers=1 \
+PASEO_TEST_CLI=/path/to/paseo-tp ../../node_modules/.bin/vitest run --maxWorkers=1 \
   src/commands/daemon/lifecycle.e2e.test.ts \
   -t 'removed flags|empty explicit selectors|local status uses the credential'
 ```

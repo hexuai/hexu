@@ -123,7 +123,7 @@ help:
 	@echo "host binary:  $(HOST_NAME)  ($(HOST_TARGET))"
 	@echo "output dir:   $(BUILD_DIR)"
 	@echo
-	@echo "make                  Porffor CLI ($(BUILD_DIR)/porffor/paseo)"
+	@echo "make                  Porffor CLI ($(BUILD_DIR)/porffor/paseo-tp)"
 	@echo "make host             link the Porffor CLI"
 	@echo "make daemon           link the Porffor supervisor, daemon and terminal worker"
 	@echo "make tp               Porffor install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
@@ -220,7 +220,7 @@ porffor-build: porffor-compiler porffor-patches
 
 porffor-cli: porffor-build
 	mkdir -p "$(BUILD_DIR)/porffor"
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) packages/cli/src/index.ts -o "$(BUILD_DIR)/porffor/paseo$(EXE)"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) packages/cli/src/index.ts -o "$(BUILD_DIR)/porffor/paseo-tp$(EXE)"
 	cp "$(PASEO)/packages/server/package.json" "$(BUILD_DIR)/porffor/"
 
 porffor-supervisor: porffor-build
@@ -453,7 +453,7 @@ porffor-worker-c: porffor-build porffor-xterm
 	cd "$(PASEO)" && $(PORF) c $(PORFFOR_WORKER_OPT) $(PORFFOR_TERMINAL_ALIASES) packages/server/src/server/daemon-worker.ts -o "$(BUILD_DIR)/porffor/paseo-worker.c"
 
 # The Node harness drives the candidate with its real daemon.
-PORFFOR_TEST_CLI ?= $(BUILD_DIR)/porffor/paseo$(EXE)
+PORFFOR_TEST_CLI ?= $(BUILD_DIR)/porffor/paseo-tp$(EXE)
 PORFFOR_TEST_RUNTIME_PATH ?= $(if $(EXE),$(PATH),/usr/bin:/bin)
 PORFFOR_DAEMON_TEST_FLAGS ?= --terminal-restart
 PORFFOR_TEST_SPEECH_WORKER ?= $(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)
@@ -707,7 +707,7 @@ porffor-package: porffor-web-ui
 	  $(call copy_porffor_assets,$$dest) \
 	  cp -R "$(PORFFOR_WEB_UI_DIR)" "$$dest/web-ui"; \
 	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
-	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo$(EXE) paseo-daemon$(EXE) paseo-worker$(EXE) paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
+	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo-tp$(EXE) paseo-daemon$(EXE) paseo-worker$(EXE) paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
 	  if [ -n "$(EXE)" ] && [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
 	  $(if $(MUSL_LIBS),cp -R "$(MUSL_LIBS)/licenses" "$$dest/"; cp "$(GLIBC_LIBS)/licenses"/* "$$dest/licenses/"; cp "$(PORFFOR_DIR)/LICENSE" "$$dest/licenses/porffor-LICENSE";) \
 	  cp "$(ROOT)/native/single/paseo-tp.zig" "$$stage/"; \
