@@ -526,6 +526,18 @@ fn parse_command(cmdline: &[u8], comm: &str) -> (String, String) {
     (clean(name.trim_start_matches('-')), clean(args))
 }
 
+fn is_daemon_command(name: &str, args: &str) -> bool {
+    name == "paseo-daemon"
+        || ((name.contains("paseo") || args.contains("paseo")) && DAEMON_MARKS.iter().any(|mark| args.contains(mark)))
+}
+
+/// Whether the command of `pid` starts a daemon of Paseo.
+pub fn is_daemon(proc: &Path, pid: u32) -> bool {
+    let cmdline = std::fs::read(proc.join(pid.to_string()).join("cmdline")).unwrap_or_default();
+    let (name, args) = parse_command(&cmdline, "");
+    is_daemon_command(&name, &args)
+}
+
 #[derive(Clone, Debug)]
 struct Known {
     stat: Stat,
@@ -538,9 +550,7 @@ struct Known {
 
 impl Known {
     fn is_daemon(&self) -> bool {
-        self.name == "paseo-daemon"
-            || ((self.name.contains("paseo") || self.args.contains("paseo"))
-                && DAEMON_MARKS.iter().any(|mark| self.args.contains(mark)))
+        is_daemon_command(&self.name, &self.args)
     }
 
     fn total_time(&self) -> u64 {
@@ -1703,6 +1713,20 @@ mod tests {
         assert_eq!(owners[&22], agent_a);
         assert_eq!(owners[&30], agent("b"));
         assert_eq!(owners[&40], None);
+    }
+
+    #[test]
+    fn the_command_of_a_service_tells_whether_it_runs_the_daemon() {
+        let is_daemon = |command: &str| {
+            let (name, args) = parse_command(command.replace(' ', "\0").as_bytes(), "comm");
+            is_daemon_command(&name, &args)
+        };
+        assert!(is_daemon("node --disable-warning=DEP0040 /usr/lib/node_modules/.bin/paseo daemon run --home /home/me/.paseo"));
+        assert!(is_daemon("/usr/bin/paseo-bun daemon run"));
+        assert!(is_daemon("/home/me/.local/opt/turbopaseo/v1/paseo-daemon"));
+        // They can have a daemon among their children.
+        assert!(!is_daemon("/usr/bin/konsole"));
+        assert!(!is_daemon("tmux new-session -s paseo"));
     }
 
     #[test]

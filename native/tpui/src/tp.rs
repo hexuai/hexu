@@ -1,7 +1,7 @@
 //! The `tp` command, and moving this computer from another Paseo to the daemon of TurboPaseo. All of
 //! it runs programs, so it belongs on a worker thread.
 
-use crate::{cpu_limit, host};
+use crate::{cpu_limit, host, processes};
 use serde::Deserialize;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -138,7 +138,8 @@ fn service_of(proc: &Path, pid: u32) -> Option<String> {
         return None;
     }
     let (path, _) = cpu_limit::read(proc, pid)?;
-    let group = cpu_limit::find_group(&path, |main| main == pid).ok()??;
+    // The service can run a supervisor, of which the daemon is a child.
+    let group = cpu_limit::find_group(&path, |main| main == pid || processes::is_daemon(proc, main)).ok()??;
     group.service().map(str::to_owned)
 }
 
