@@ -14,7 +14,7 @@
 //! Otherwise it is painted from before. With wgpu its geometry stays on the GPU and nothing is
 //! copied. Its widgets are registered again, so that hits do not depend on what was kept. Shimmers
 //! ([`moving`]) are painted over it in every frame. So are spinners ([`spinner`]), of which all that look
-//! the same are drawn from one arc on the GPU.
+//! the same are drawn from one arc on the GPU, and the fills that fade where the pointer was ([`fading`]).
 //!
 //! `TPUI_PANES=0` paints everything in every frame.
 
@@ -27,11 +27,11 @@ use crate::ui::widgets;
 use crate::{flow, motion};
 use eframe::egui_wgpu;
 use egui::emath::TSTransform;
-use egui::epaint::{ClippedShape, Primitive};
+use egui::epaint::{ClippedShape, Primitive, RectShape};
 use egui::layers::{PaintList, ShapeIdx};
 use egui::output::IMEOutput;
 use egui::{
-    Color32, CursorIcon, Event, Id, IdMap, LayerId, Painter, Pos2, Rect, Sense, Shape, TextureHandle,
+    Color32, CornerRadius, CursorIcon, Event, Id, IdMap, LayerId, Painter, Pos2, Rect, Sense, Shape, TextureHandle,
     TextureId, Ui, UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
 };
 pub use gpu::{render_state, use_gpu};
@@ -129,8 +129,24 @@ struct MovingPart {
     ahead: f64,
     by: Vec2,
     paint: Moving,
-    /// Tells that `paint` paints the arc of a spinner.
-    spinner: Option<Spinner>,
+    moves: Moves,
+}
+
+/// What a [`MovingPart`] paints, as far as the GPU can do it without `paint`.
+#[derive(Clone)]
+enum Moves {
+    Anyhow,
+    Spinner(Spinner),
+    Glow(Glow),
+}
+
+/// The fill of something that the pointer left.
+#[derive(Clone)]
+struct Glow {
+    since: f64,
+    color: Color32,
+    /// Its triangles in white.
+    mesh: Arc<egui::Mesh>,
 }
 
 #[derive(Clone, Copy)]
@@ -325,19 +341,38 @@ pub fn stays_live() {
 /// again while the part around it is kept. Keeps frames coming while it is in view. In Zen mode
 /// it is a still picture like everything else.
 pub fn moving(painter: &Painter, area: Rect, time: f64, paint: impl Fn(&Painter, f64) + 'static) {
-    add_moving(painter, area, time, None, paint);
+    add_moving(painter, area, time, Moves::Anyhow, paint);
 }
 
 /// [`moving`] for a `paint` that paints the arc of `spinner`, which is on the GPU while it is kept.
 pub fn spinner(painter: &Painter, area: Rect, time: f64, spinner: Spinner, paint: impl Fn(&Painter, f64) + 'static) {
-    add_moving(painter, area, time, Some(spinner), paint);
+    add_moving(painter, area, time, Moves::Spinner(spinner), paint);
+}
+
+/// Paints the fill of something that the pointer left at `since`, a time of [`motion::now`]. It fades
+/// without the part around it being painted again.
+pub fn fading(painter: &Painter, rect: Rect, radius: CornerRadius, color: Color32, since: f64) {
+    let paint = move |painter: &Painter, _| {
+        painter.rect_filled(rect, radius, color.gamma_multiply(motion::afterglow(since)));
+    };
+    // A painter that fades itself would do so only in this frame.
+    if NOTES.with_borrow(Option::is_none) || painter.opacity() < 1.0 {
+        paint(painter, 0.0);
+        motion::keep_moving();
+        return;
+    }
+    let white = RectShape::filled(rect, radius, Color32::WHITE);
+    let mesh = Arc::new(widgets::tessellated(painter.ctx(), white.into()));
+    debug_assert!(mesh.vertices.iter().all(|v| [Color32::WHITE, Color32::TRANSPARENT].contains(&v.color)));
+    let moves = Moves::Glow(Glow { since, color, mesh });
+    add_moving(painter, rect, FRAME.get().now, moves, paint);
 }
 
 fn add_moving(
     painter: &Painter,
     area: Rect,
     time: f64,
-    spinner: Option<Spinner>,
+    moves: Moves,
     paint: impl Fn(&Painter, f64) + 'static,
 ) {
     if motion::is_calm() {
@@ -357,7 +392,7 @@ fn add_moving(
         ahead: time - FRAME.get().now,
         by: Vec2::ZERO,
         paint: Rc::new(paint),
-        spinner,
+        moves,
     };
     note(|n| n.marks.push(Mark { shapes, what: What::Moving(part()) }));
 }
@@ -654,6 +689,16 @@ enum Piece {
     Moving(MovingPart),
 }
 
+impl Piece {
+    fn is_over(&self) -> bool {
+        matches!(self, Self::Moving(part) if part.is_over())
+    }
+
+    fn fades(&self) -> bool {
+        matches!(self, Self::Moving(part) if matches!(part.moves, Moves::Glow(_)) && !part.is_over())
+    }
+}
+
 impl Kept {
     /// Why the part cannot be painted from before at `place`, cut off at `clip`.
     fn check(&self, f: &Frame, part: &Part, clip: Rect) -> Result<(), &'static str> {
@@ -759,7 +804,10 @@ impl Kept {
         });
         if !is_nested {
             self.shows.set(self.shows.get() + 1);
-            let is_still = self.shows.get() > STILL && by == Vec2::ZERO && clip == self.clip;
+            let is_still = self.shows.get() > STILL
+                && by == Vec2::ZERO
+                && clip == self.clip
+                && (self.folded.get().is_some() || !self.picture.iter().any(Piece::fades));
             let picture = if is_still { self.folded.get_or_init(|| self.fold(ui.ctx())) } else { &self.picture };
             paint(ui, picture, by, clip);
         }
@@ -767,14 +815,24 @@ impl Kept {
 
     fn fold(&self, ctx: &egui::Context) -> Vec<Piece> {
         let scale = FRAME.get().scale;
-        let fold = |piece: &Piece| match piece {
-            Piece::Gpu(groups) => {
-                let fewer = gpu::fold(ctx, groups, self.clip, scale);
-                Piece::Gpu(fewer.map_or_else(|| Arc::clone(groups), |g| [g].into()))
+        let mut folded: Vec<Piece> = Vec::with_capacity(self.picture.len());
+        for piece in self.picture.iter().filter(|piece| !piece.is_over()) {
+            match (piece, folded.last_mut()) {
+                // What was between them is over.
+                (Piece::Gpu(next), Some(Piece::Gpu(groups))) => {
+                    *groups = groups.iter().chain(&**next).cloned().collect();
+                }
+                _ => folded.push(piece.clone()),
             }
-            piece => piece.clone(),
-        };
-        self.picture.iter().map(fold).collect()
+        }
+        for piece in &mut folded {
+            if let Piece::Gpu(groups) = piece
+                && let Some(fewer) = gpu::fold(ctx, groups, self.clip, scale)
+            {
+                *groups = [fewer].into();
+            }
+        }
+        folded
     }
 }
 
@@ -787,45 +845,41 @@ fn moved(shape: &ClippedShape, by: Vec2, clip: Rect) -> ClippedShape {
 }
 
 fn paint(ui: &Ui, picture: &[Piece], by: Vec2, clip: Rect) {
-    // The kept triangles and the arcs over them that were not drawn yet.
-    let (mut kept, mut arcs): (Option<&Arc<[gpu::Group]>>, Vec<gpu::Moved>) = (None, Vec::new());
-    let draw = |kept: Option<&Arc<[gpu::Group]>>, arcs: Vec<gpu::Moved>| {
-        if kept.is_some() || !arcs.is_empty() {
-            let groups = kept.map_or_else(Default::default, Arc::clone);
-            let white = if arcs.is_empty() { None } else { gpu::white() };
-            let (home, arcs_home, frame) = (clip.min - by, clip.min, FRAME.get().pass);
-            let paint = gpu::Paint { groups, home, arcs, arcs_home, white, frame, slot: Default::default() };
-            let shape = Shape::Callback(egui_wgpu::Callback::new_paint_callback(clip, paint));
-            ui.painter().with_clip_rect(clip).add(shape);
+    // What the next callback draws.
+    let mut steps = Vec::new();
+    let draw = |steps: &mut Vec<gpu::Step>| {
+        if steps.is_empty() {
+            return;
         }
+        let (steps, home, frame) = (std::mem::take(steps), clip.min, FRAME.get().pass);
+        let paint = gpu::Paint { steps, by, home, white: gpu::white(), frame, slot: Default::default() };
+        let shape = Shape::Callback(egui_wgpu::Callback::new_paint_callback(clip, paint));
+        ui.painter().with_clip_rect(clip).add(shape);
     };
     for piece in picture {
         match piece {
             Piece::Shape(shape, _) => {
-                draw(kept.take(), std::mem::take(&mut arcs));
+                draw(&mut steps);
                 add_shapes(ui.ctx(), ui.layer_id(), [moved(shape, by, clip)]);
             }
-            Piece::Gpu(groups) => {
-                if kept.is_some() || !arcs.is_empty() {
-                    draw(kept.take(), std::mem::take(&mut arcs));
-                }
-                kept = Some(groups);
-            }
+            Piece::Gpu(groups) => steps.push(gpu::Step::Kept(Arc::clone(groups))),
             Piece::Moving(part) => {
-                if !part.is_in_view(by, clip) {
+                if part.is_over() || !part.is_in_view(by, clip) {
                     continue;
                 }
-                widgets::keep_animated();
-                if let Some(arc) = part.arc(ui.ctx(), by, clip) {
-                    arcs.push(arc);
-                } else {
-                    draw(kept.take(), std::mem::take(&mut arcs));
-                    part.moved(by, clip).paint(ui);
+                part.keep_going();
+                match (part.triangles(ui.ctx(), by, clip), steps.last_mut()) {
+                    (Some(arc), Some(gpu::Step::Moved(arcs))) => arcs.push(arc),
+                    (Some(arc), _) => steps.push(gpu::Step::Moved(vec![arc])),
+                    (None, _) => {
+                        draw(&mut steps);
+                        part.moved(by, clip).paint(ui);
+                    }
                 }
             }
         }
     }
-    draw(kept, arcs);
+    draw(&mut steps);
 }
 
 impl MovingPart {
@@ -838,12 +892,36 @@ impl MovingPart {
         self.clip.translate(by).intersect(clip).intersects(self.area.translate(self.by + by))
     }
 
-    /// The arc of a spinner for [`gpu`], after it is moved by `by` and cut off at `clip`. `None` for
-    /// anything else, or without wgpu.
-    fn arc(&self, ctx: &egui::Context, by: Vec2, clip: Rect) -> Option<gpu::Moved> {
-        let Spinner { center, radius, color } = self.spinner.filter(|_| gpu::white().is_some())?;
-        let mesh = widgets::spinner_arc(ctx, radius, color, FRAME.get().now + self.ahead);
-        Some(gpu::Moved { mesh, by: center.to_vec2() + self.by + by, clip: self.clip.translate(by).intersect(clip) })
+    /// Whether nothing of it will show any more.
+    fn is_over(&self) -> bool {
+        matches!(&self.moves, Moves::Glow(glow) if motion::afterglow(glow.since) == 0.0)
+    }
+
+    /// Asks for the frame in which it looks different.
+    fn keep_going(&self) {
+        match self.moves {
+            Moves::Glow(_) => motion::keep_moving(),
+            Moves::Anyhow | Moves::Spinner(_) => widgets::keep_animated(),
+        }
+    }
+
+    /// Its triangles for [`gpu`], after it is moved by `by` and cut off at `clip`. `None` for what only
+    /// `paint` can do, or without wgpu.
+    fn triangles(&self, ctx: &egui::Context, by: Vec2, clip: Rect) -> Option<gpu::Moved> {
+        gpu::white()?;
+        let clip = self.clip.translate(by).intersect(clip);
+        let by = self.by + by;
+        Some(match &self.moves {
+            Moves::Anyhow => return None,
+            Moves::Spinner(Spinner { center, radius, color }) => {
+                let mesh = widgets::spinner_arc(ctx, *radius, *color, FRAME.get().now + self.ahead);
+                gpu::Moved { mesh, tint: None, by: center.to_vec2() + by, clip }
+            }
+            Moves::Glow(Glow { since, color, mesh }) => {
+                let tint = Some(color.gamma_multiply(motion::afterglow(*since)));
+                gpu::Moved { mesh: Arc::clone(mesh), tint, by, clip }
+            }
+        })
     }
 
     fn paint(&self, ui: &Ui) {
@@ -1233,6 +1311,7 @@ fn bake(
             What::Part(part, by, _) => part
                 .picture
                 .iter()
+                .filter(|piece| !piece.is_over())
                 .map(|piece| match piece {
                     Piece::Shape(shape, texture) => Piece::Shape(moved(shape, by + shift, cut), texture.clone()),
                     Piece::Gpu(groups) => {
@@ -1286,10 +1365,12 @@ fn bake(
         let Some((range, pieces)) = between.next() else {
             continue;
         };
-        for piece in pieces {
+        // What moves under something in its own part stays there.
+        let top = pieces.iter().rposition(|piece| !matches!(piece, Piece::Moving(_))).map_or(0, |at| at + 1);
+        for (at, piece) in pieces.into_iter().enumerate() {
             match piece {
                 Piece::Gpu(part) => groups.extend(part.iter().cloned()),
-                Piece::Moving(part) if !is_covered(&part, range.end) => on_top.push(Piece::Moving(part)),
+                Piece::Moving(part) if at >= top && !is_covered(&part, range.end) => on_top.push(Piece::Moving(part)),
                 piece => {
                     if !groups.is_empty() {
                         picture.push(Piece::Gpu(std::mem::take(&mut groups).into()));

@@ -81,6 +81,15 @@ struct Touch {
     since: f64,
 }
 
+/// How the hover of a widget shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hover {
+    On,
+    /// The pointer left at this time of [`now`]. [`afterglow`] tells how strongly it still shows.
+    Left(f64),
+    Off,
+}
+
 struct Pop {
     layer: LayerId,
     seen: bool,
@@ -186,8 +195,8 @@ impl Motion {
         shown
     }
 
-    /// How strongly a hover still shows: 1 under the pointer at once, then fading.
-    fn hover(&mut self, id: Id, hot: bool) -> f32 {
+    /// Whether the hover of a widget shows.
+    fn point(&mut self, id: Id, hot: bool) -> Hover {
         let now = self.now;
         let (at, seen) = find(&mut self.hovers, id);
         if hot {
@@ -199,23 +208,40 @@ impl Motion {
                 None if self.on => self.hovers.push(Touch { id, held: true, seen, since: now }),
                 None => {}
             }
-            return 1.0;
+            return Hover::On;
         }
         let Some(at) = at else {
-            return 0.0;
+            return Hover::Off;
         };
         let touch = &mut self.hovers[at];
         touch.seen = seen;
         if std::mem::take(&mut touch.held) {
             touch.since = now;
         }
-        let left = 1.0 - (now - touch.since + LEAD) as f32 / AFTERGLOW;
-        if left <= 0.0 || !self.on {
+        let since = touch.since;
+        if self.afterglow(since) == 0.0 {
             self.hovers.swap_remove(at);
-            return 0.0;
+            return Hover::Off;
         }
-        MOVING.set(true);
-        left * left
+        Hover::Left(since)
+    }
+
+    /// How strongly a hover still shows that ended at `since`.
+    fn afterglow(&self, since: f64) -> f32 {
+        let left = 1.0 - (self.now - since + LEAD) as f32 / AFTERGLOW;
+        if self.on { left.max(0.0) * left } else { 0.0 }
+    }
+
+    /// How strongly a hover still shows: 1 under the pointer at once, then fading.
+    fn hover(&mut self, id: Id, hot: bool) -> f32 {
+        match self.point(id, hot) {
+            Hover::On => 1.0,
+            Hover::Off => 0.0,
+            Hover::Left(since) => {
+                MOVING.set(true);
+                self.afterglow(since)
+            }
+        }
     }
 
     /// The scale of a control: smaller while it is held down, and past its size when let go.
@@ -390,6 +416,16 @@ pub fn settle(id: Id, key: u64, target: Rect) -> Rect {
 /// How strongly the hover fill of a widget shows.
 pub fn hover(id: Id, hot: bool) -> f32 {
     MOTION.with_borrow_mut(|m| m.hover(id, hot))
+}
+
+/// Like [`hover`], for a fill that fades on its own ([`crate::pane::fading`]).
+pub fn point(id: Id, hot: bool) -> Hover {
+    MOTION.with_borrow_mut(|m| m.point(id, hot))
+}
+
+/// How strongly the hover fill of a widget still shows that the pointer left at `since`.
+pub fn afterglow(since: f64) -> f32 {
+    MOTION.with_borrow(|m| m.afterglow(since))
 }
 
 /// The place in the paint order where what comes next begins.

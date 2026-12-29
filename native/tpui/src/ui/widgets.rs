@@ -1,6 +1,6 @@
 use crate::icons::{BrandIcon, FileIcon, Icon};
 use crate::flow;
-use crate::motion;
+use crate::motion::{self, Hover};
 use crate::pane;
 use crate::protocol::{AgentModelDefinition, AgentStatus, ThinkingOption};
 use crate::session::{kept_scroll, restore_focus};
@@ -1132,9 +1132,10 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
 /// Paints the hover fill of the row or button `id`. It shows at once, and fades when the pointer
 /// has left.
 pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadius, hot: bool) {
-    let glow = motion::hover(id, hot);
-    if glow > 0.0 {
-        ui.painter().rect_filled(rect, radius, hover_fill(p).gamma_multiply(glow));
+    match motion::point(id, hot) {
+        Hover::On => _ = ui.painter().rect_filled(rect, radius, hover_fill(p)),
+        Hover::Left(since) => pane::fading(ui.painter(), rect, radius, hover_fill(p), since),
+        Hover::Off => {}
     }
 }
 

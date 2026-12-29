@@ -25,8 +25,8 @@ use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu,
     hairline,
-    has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_icon, paint_project_icon, paint_status_badge,
-    paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, search_field,
+    has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
+    paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, search_field,
     select, menu_caption,
 };
 use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -919,12 +919,8 @@ fn paint_row_fill(
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
     // The row under the pointer stays lit until the pill is there.
     let bare = !selected || pill.select(ui, id, rect);
-    let glow = motion::hover(id, hovered && bare);
-    if glow > 0.0 {
-        let radius = CornerRadius::same(if compact { 5 } else { 6 });
-        let fill = hover_fill(p).gamma_multiply(glow);
-        ui.painter().rect_filled(rect, radius, fill);
-    }
+    let radius = CornerRadius::same(if compact { 5 } else { 6 });
+    paint_hover(ui, p, id, rect, radius, hovered && bare);
 }
 
 fn row_action_button<'a>(icon: Icon, tooltip: &'a str, compact: bool) -> IconButton<'a> {

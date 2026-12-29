@@ -3,7 +3,7 @@
 use eframe::egui_wgpu::{self, RenderState};
 use eframe::wgpu;
 use egui::epaint::{Mesh, Primitive, Vertex};
-use egui::{ClippedPrimitive, PaintCallbackInfo, Pos2, Rect, TextureHandle, TextureId, Vec2};
+use egui::{ClippedPrimitive, Color32, PaintCallbackInfo, Pos2, Rect, TextureHandle, TextureId, Vec2};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -418,9 +418,11 @@ pub fn white() -> Option<wgpu::BindGroup> {
     })
 }
 
-/// Triangles without a texture that are new in each frame, and are drawn in several places.
+/// Triangles without a texture that look different in each frame.
 pub struct Moved {
     pub mesh: Arc<Mesh>,
+    /// The color of what is white in `mesh`.
+    pub tint: Option<Color32>,
     pub by: Vec2,
     pub clip: Rect,
 }
@@ -437,18 +439,17 @@ struct Slots {
 struct Slot {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    /// What to draw, and where it is cut off.
-    draws: Vec<(Range<u32>, Rect)>,
+    /// What to draw in each step, and where it is cut off.
+    draws: Vec<Vec<(Range<u32>, Rect)>>,
 }
 
 impl Slots {
-    /// Puts `arcs` together, so that all that are cut off at the same rectangle take one draw. Returns
-    /// which slot has them.
-    fn put(&mut self, arcs: &[Moved], frame: u64, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
+    /// Puts the triangles of `steps` together. Returns which slot has them.
+    fn put(&mut self, steps: &[&[Moved]], frame: u64, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
         if self.frame != frame {
             (self.frame, self.used) = (frame, 0);
         }
-        let Joined { vertices, indices, draws } = join(arcs);
+        let Joined { vertices, indices, draws } = join(steps);
         let write = |old: Option<&wgpu::Buffer>, usage, content: &[u8]| {
             let size = content.len() as u64;
             let buffer = old.filter(|buffer| buffer.size() >= size).cloned().unwrap_or_else(|| {
@@ -482,41 +483,64 @@ impl Slots {
 struct Joined {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
-    draws: Vec<(Range<u32>, Rect)>,
+    draws: Vec<Vec<(Range<u32>, Rect)>>,
 }
 
-fn join(arcs: &[Moved]) -> Joined {
-    let sum = |of: fn(&Mesh) -> usize| arcs.iter().map(|arc| of(&arc.mesh)).sum();
+/// Puts the triangles of all steps into one mesh. In a step, those next to each other that are cut off
+/// at the same rectangle take one draw.
+fn join(steps: &[&[Moved]]) -> Joined {
+    let sum = |of: fn(&Mesh) -> usize| steps.iter().copied().flatten().map(|moved| of(&moved.mesh)).sum();
     let mut vertices = Vec::with_capacity(sum(|mesh| mesh.vertices.len()));
     let mut indices = Vec::with_capacity(sum(|mesh| mesh.indices.len()));
-    let mut draws: Vec<(Range<u32>, Rect)> = Vec::new();
-    for Moved { mesh, by, clip } in arcs {
-        let (first, from) = (vertices.len() as u32, indices.len() as u32);
-        vertices.extend(mesh.vertices.iter().map(|v| Vertex { pos: v.pos + *by, ..*v }));
-        indices.extend(mesh.indices.iter().map(|i| i + first));
-        let to = indices.len() as u32;
-        match draws.last_mut() {
-            Some((range, same)) if same == clip => range.end = to,
-            _ => draws.push((from..to, *clip)),
+    let mut add = |step: &&[Moved]| {
+        let mut draws: Vec<(Range<u32>, Rect)> = Vec::new();
+        for Moved { mesh, tint, by, clip } in *step {
+            let (first, from) = (vertices.len() as u32, indices.len() as u32);
+            let color = |color| tint.filter(|_| color == Color32::WHITE).unwrap_or(color);
+            vertices.extend(mesh.vertices.iter().map(|v| Vertex { pos: v.pos + *by, color: color(v.color), ..*v }));
+            indices.extend(mesh.indices.iter().map(|i| i + first));
+            let to = indices.len() as u32;
+            match draws.last_mut() {
+                Some((range, same)) if same == clip => range.end = to,
+                _ => draws.push((from..to, *clip)),
+            }
         }
-    }
+        draws
+    };
+    let draws = steps.iter().map(&mut add).collect();
     Joined { vertices, indices, draws }
 }
 
-/// Draws groups in order, and `arcs` over them.
+pub enum Step {
+    Kept(Arc<[Group]>),
+    Moved(Vec<Moved>),
+}
+
+/// Draws one step over the other.
 pub struct Paint {
-    pub groups: Arc<[Group]>,
-    /// Where the callback was when the groups were put together. Motion moves the callback.
+    pub steps: Vec<Step>,
+    /// How far what is kept is moved.
+    pub by: Vec2,
+    /// Where the callback was when it was made. Motion moves the callback.
     pub home: Pos2,
-    pub arcs: Vec<Moved>,
-    /// Where the callback was when `arcs` was put together.
-    pub arcs_home: Pos2,
-    /// From [`white`], when there are `arcs`.
+    /// From [`white`].
     pub white: Option<wgpu::BindGroup>,
-    /// Which of [`Slots`] has them.
+    /// Which of [`Slots`] has what moves.
     pub slot: AtomicUsize,
     /// Changes with each frame.
     pub frame: u64,
+}
+
+impl Paint {
+    fn moved(&self) -> Vec<&[Moved]> {
+        let mut all = Vec::new();
+        for step in &self.steps {
+            if let Step::Moved(moved) = step {
+                all.push(moved.as_slice());
+            }
+        }
+        all
+    }
 }
 
 impl egui_wgpu::CallbackTrait for Paint {
@@ -528,9 +552,10 @@ impl egui_wgpu::CallbackTrait for Paint {
         _: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if !self.arcs.is_empty() {
+        let moved = self.moved();
+        if !moved.is_empty() {
             let slots = resources.entry::<Slots>().or_insert_with(Slots::default);
-            self.slot.store(slots.put(&self.arcs, self.frame, device, queue), Relaxed);
+            self.slot.store(slots.put(&moved, self.frame, device, queue), Relaxed);
         }
         Vec::new()
     }
@@ -542,60 +567,80 @@ impl egui_wgpu::CallbackTrait for Paint {
         resources: &egui_wgpu::CallbackResources,
     ) {
         let [width, height] = info.screen_size_px;
-        let scale = info.pixels_per_point;
+        let page = overlap(pixels(info.clip_rect, info.pixels_per_point), [0, 0, width as i32, height as i32]);
         let away = info.viewport.min - self.home;
-        let page = overlap(pixels(info.clip_rect, scale), [0, 0, width as i32, height as i32]);
-        let (mut chunk, mut bound) = (None, None);
-        let (mut viewport, mut scissor) = (None, None);
-        #[cfg(feature = "bench")]
-        super::count_draws(&self.groups);
-        for group in &*self.groups {
-            let by = (group.by + away) * scale;
-            let outer = pixels(group.clip.translate(away), scale);
-            let [dx, dy] = [by.x.round() as i32, by.y.round() as i32];
-            let baked = &group.baked;
-            let shift = |r: Pixels| [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
-            let outer = overlap(outer, page);
-            for draw in &baked.draws[group.draws.clone()] {
-                let cut = overlap(shift(draw.clip), outer);
-                if is_empty(overlap(shift(draw.area), cut)) {
-                    continue;
+        let slot = resources.get::<Slots>().and_then(|slots| slots.all.get(self.slot.load(Relaxed)));
+        let mut moved = slot.iter().flat_map(|slot| &slot.draws);
+        for step in &self.steps {
+            match step {
+                Step::Kept(groups) => draw_kept(groups, self.by + away, &info, page, pass),
+                Step::Moved(_) => {
+                    if let (Some(white), Some(slot), Some(draws)) = (&self.white, slot, moved.next()) {
+                        pass.set_bind_group(1, white, &[]);
+                        slot.draw(draws, away, &info, page, pass);
+                    }
                 }
-                if chunk != Some(Arc::as_ptr(&baked.chunk)) {
-                    chunk = Some(Arc::as_ptr(&baked.chunk));
-                    pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
-                    pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
-                }
-                if viewport != Some(by) {
-                    viewport = Some(by);
-                    pass.set_viewport(by.x, by.y, width as f32, height as f32, 0.0, 1.0);
-                }
-                if bound != Some(&draw.bind_group) {
-                    bound = Some(&draw.bind_group);
-                    pass.set_bind_group(1, &draw.bind_group, &[]);
-                }
-                if scissor != Some(cut) {
-                    scissor = Some(cut);
-                    let [left, top, right, bottom] = cut.map(|v| v as u32);
-                    pass.set_scissor_rect(left, top, right - left, bottom - top);
-                }
-                let start = baked.at[1].0;
-                pass.draw_indexed(start + draw.indices.start..start + draw.indices.end, baked.at[0].0 as i32, 0..1);
             }
         }
+    }
+}
 
-        let (Some(white), Some(slots)) = (&self.white, resources.get::<Slots>()) else {
-            return;
-        };
-        let Some(slot) = slots.all.get(self.slot.load(Relaxed)) else {
-            return;
-        };
-        let away = info.viewport.min - self.arcs_home;
+fn draw_kept(groups: &[Group], away: Vec2, info: &PaintCallbackInfo, page: Pixels, pass: &mut wgpu::RenderPass<'static>) {
+    let ([width, height], scale) = (info.screen_size_px, info.pixels_per_point);
+    let (mut chunk, mut bound) = (None, None);
+    let (mut viewport, mut scissor) = (None, None);
+    #[cfg(feature = "bench")]
+    super::count_draws(groups);
+    for group in groups {
+        let by = (group.by + away) * scale;
+        let outer = pixels(group.clip.translate(away), scale);
+        let [dx, dy] = [by.x.round() as i32, by.y.round() as i32];
+        let baked = &group.baked;
+        let shift = |r: Pixels| [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
+        let outer = overlap(outer, page);
+        for draw in &baked.draws[group.draws.clone()] {
+            let cut = overlap(shift(draw.clip), outer);
+            if is_empty(overlap(shift(draw.area), cut)) {
+                continue;
+            }
+            if chunk != Some(Arc::as_ptr(&baked.chunk)) {
+                chunk = Some(Arc::as_ptr(&baked.chunk));
+                pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
+                pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
+            }
+            if viewport != Some(by) {
+                viewport = Some(by);
+                pass.set_viewport(by.x, by.y, width as f32, height as f32, 0.0, 1.0);
+            }
+            if bound != Some(&draw.bind_group) {
+                bound = Some(&draw.bind_group);
+                pass.set_bind_group(1, &draw.bind_group, &[]);
+            }
+            if scissor != Some(cut) {
+                scissor = Some(cut);
+                let [left, top, right, bottom] = cut.map(|v| v as u32);
+                pass.set_scissor_rect(left, top, right - left, bottom - top);
+            }
+            let start = baked.at[1].0;
+            pass.draw_indexed(start + draw.indices.start..start + draw.indices.end, baked.at[0].0 as i32, 0..1);
+        }
+    }
+}
+
+impl Slot {
+    fn draw(
+        &self,
+        draws: &[(Range<u32>, Rect)],
+        away: Vec2,
+        info: &PaintCallbackInfo,
+        page: Pixels,
+        pass: &mut wgpu::RenderPass<'static>,
+    ) {
+        let ([width, height], scale) = (info.screen_size_px, info.pixels_per_point);
         pass.set_viewport(away.x * scale, away.y * scale, width as f32, height as f32, 0.0, 1.0);
-        pass.set_bind_group(1, white, &[]);
-        pass.set_vertex_buffer(0, slot.vertices.slice(..));
-        pass.set_index_buffer(slot.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for (range, clip) in &slot.draws {
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (range, clip) in draws {
             let cut = overlap(pixels(clip.translate(away), scale), page);
             if !is_empty(cut) {
                 let [left, top, right, bottom] = cut.map(|v| v as u32);
@@ -654,18 +699,35 @@ mod tests {
     #[test]
     fn moved_triangles_take_one_draw_per_clip_and_keep_their_place() {
         let mut mesh = Mesh::default();
-        mesh.add_colored_rect(span(0.0, 10.0), egui::Color32::RED);
+        mesh.add_colored_rect(span(0.0, 10.0), Color32::WHITE);
+        mesh.vertices[0].color = Color32::TRANSPARENT;
         let mesh = Arc::new(mesh);
         let (list, page) = (span(0.0, 300.0), span(0.0, 900.0));
-        let arc = |y, clip| Moved { mesh: Arc::clone(&mesh), by: Vec2::new(5.0, y), clip };
-        let joined = join(&[arc(20.0, list), arc(40.0, list), arc(60.0, page)]);
-        assert_eq!(joined.draws, [(0..12, list), (12..18, page)]);
+        let moved = |y, clip, tint| Moved { mesh: Arc::clone(&mesh), tint, by: Vec2::new(5.0, y), clip };
+        let below = [moved(20.0, list, None), moved(40.0, list, Some(Color32::RED)), moved(60.0, page, None)];
+        let joined = join(&[&below, &[moved(80.0, page, None)]]);
+        assert_eq!(joined.draws, [vec![(0..12, list), (12..18, page)], vec![(18..24, page)]]);
         let tops = |indices: &[u32]| {
             let y = |i: &u32| joined.vertices[*i as usize].pos.y;
             indices.iter().map(y).fold(f32::INFINITY, f32::min)
         };
-        assert_eq!(joined.indices.chunks(6).map(tops).collect::<Vec<_>>(), [20.0, 40.0, 60.0]);
-        assert!(join(&[]).draws.is_empty());
+        assert_eq!(joined.indices.chunks(6).map(tops).collect::<Vec<_>>(), [20.0, 40.0, 60.0, 80.0]);
+        let colors = |of: usize| joined.vertices[4 * of..][..4].iter().map(|v| v.color).collect::<Vec<_>>();
+        assert_eq!(colors(0)[..2], [Color32::TRANSPARENT, Color32::WHITE]);
+        assert_eq!(colors(1)[..2], [Color32::TRANSPARENT, Color32::RED]);
+    }
+
+    #[test]
+    fn a_tinted_fill_is_the_same_as_one_painted_in_the_color() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_max(pos2(8.0, 20.5), pos2(240.0, 48.25));
+        let fill = |color| crate::ui::widgets::tessellated(&ctx, egui::Shape::rect_filled(rect, 6.0, color));
+        let mesh = Arc::new(fill(Color32::WHITE));
+        for color in [Color32::from_white_alpha(1), Color32::from_black_alpha(9), Color32::from_rgb(20, 80, 250)] {
+            let moved = Moved { mesh: Arc::clone(&mesh), tint: Some(color), by: Vec2::ZERO, clip: rect };
+            let (joined, painted) = (join(&[&[moved]]), fill(color));
+            assert_eq!((joined.vertices, joined.indices), (painted.vertices, painted.indices));
+        }
     }
 
     #[test]

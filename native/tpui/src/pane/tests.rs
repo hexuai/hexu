@@ -16,6 +16,8 @@ struct Window {
     /// The textures of its images.
     images: Vec<TextureId>,
     delay: Duration,
+    /// The colors of the filled rectangles under the texts of the last frame.
+    fills: Vec<Color32>,
 }
 
 impl Window {
@@ -25,8 +27,8 @@ impl Window {
         let mut state = AppState::new(url, None, theme, text, None, config);
         state.selected_agent_id = Some("agent".into());
         let (panes, changes) = Default::default();
-        let (texts, images) = Default::default();
-        Self { ctx, state, panes, changes, time: 0.0, texts, images, delay: Duration::ZERO }
+        let (texts, images, fills) = Default::default();
+        Self { ctx, state, panes, changes, time: 0.0, texts, images, delay: Duration::ZERO, fills }
     }
 
     fn frame(&mut self, events: Vec<Event>, mut body: impl FnMut(&mut Ui)) {
@@ -51,6 +53,9 @@ impl Window {
             _ => None,
         };
         self.texts = out.shapes.iter().filter_map(text).collect();
+        let fill = |s: &ClippedShape| if let Shape::Rect(rect) = &s.shape { Some(rect.fill) } else { None };
+        let texts = out.shapes.iter().rposition(|s| matches!(s.shape, Shape::Text(_))).unwrap_or(0);
+        self.fills = out.shapes[..texts].iter().filter_map(fill).collect();
         self.images = out.shapes.iter().map(|s| s.shape.texture_id()).filter(|id| *id != TextureId::default()).collect();
     }
 
@@ -310,6 +315,56 @@ fn the_pointer_has_a_part_painted_when_it_enters_or_leaves_something() {
         // The first frame with the pointer in the panel may paint it for its widgets.
         assert!(painted.get() == expected || x == 10.0, "at {x}: {} times", painted.get());
         assert_eq!(hot.get(), is_hot, "at {x}");
+    }
+}
+
+#[test]
+fn a_row_the_pointer_left_is_not_painted_again_while_its_fill_fades() {
+    let mut window = Window::new();
+    let p = window.state.palette;
+    let (painted, on, down) = (Cell::new(0), Cell::new(true), Cell::new(0.0));
+    let place = Rect::from_min_size(pos2(50.0, 50.0), vec2(100.0, 20.0));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW.translate(vec2(0.0, down.get())), |ui| {
+            ui.advance_cursor_after_rect(Rect::from_min_size(Pos2::ZERO, vec2(1.0, place.top())));
+            row(ui, Part::new(Pane::Sidebar, Id::unique("row")), |ui| {
+                painted.set(painted.get() + 1);
+                let (rect, response) = ui.allocate_exact_size(place.size(), Sense::hover());
+                widgets::paint_hover(ui, &p, Id::unique("fill"), rect, CornerRadius::same(6), response.hovered());
+                write(ui, rect.min, "row");
+                1.0
+            });
+            0.0
+        });
+    };
+    let mut frame = |events| {
+        motion::tick(window.time, on.get());
+        window.frame(events, body);
+        (window.fills.clone(), motion::is_moving())
+    };
+    let go = |x| vec![Event::PointerMoved(pos2(x, 65.0))];
+    // It fades in a panel that moves too.
+    for (motion, by) in [(true, 0.0), (true, 10.0), (false, 0.0)] {
+        on.set(motion);
+        down.set(0.0);
+        (0..4).for_each(|_| _ = frame(go(20.0)));
+        (0..4).for_each(|_| _ = frame(go(60.0)));
+        assert_eq!(frame(Vec::new()), (vec![widgets::hover_fill(&p)], false));
+        painted.set(0);
+        let (fills, moves) = frame(go(300.0));
+        assert_eq!(painted.take(), 1);
+        assert_eq!((fills.len(), moves), (usize::from(motion), motion));
+        let mut last = fills.first().map_or(0, |fill| fill.a());
+        let mut frames = 0;
+        down.set(by);
+        while let (fills, true) = frame(Vec::new()) {
+            assert!(fills.len() == 1 && fills[0].a() <= last, "{fills:?} after {last}");
+            last = fills[0].a();
+            frames += 1;
+            assert!(frames < 25, "it never ends");
+        }
+        assert!(!motion || frames > 15, "it faded in {frames} frames");
+        assert_eq!((frame(Vec::new()), painted.get()), ((Vec::new(), false), 0));
     }
 }
 
