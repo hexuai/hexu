@@ -419,6 +419,8 @@ them to one agent or to the open workspace.
 The page is also behind **Import a session** on the New workspace page and in the palette. Turn it off
 in **Settings → Plugins**.
 
+![Sessions of Claude Code, Codex and OpenCode, two of them ticked](docs/tpui-import.png)
+
 #### Agents and changes
 
 - Ctrl+Shift+I opens the next agent needing attention without answering a request.

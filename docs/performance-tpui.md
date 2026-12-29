@@ -66,6 +66,27 @@ scans and O(N^2) history/deduplication loops across 22 workloads in the
 | `stream.code` | 100,000 B | 20.61 M -> 5.59 M | 3.7x | 4,893 -> 1,646 | O(doc) -> O(delta) |
 | `find.type` (10K rows) | 10,000 | 226.1 M -> 10.6 M -> 6.50 M | 34.8x total | 35,222 -> 942 | O(rows*matches) -> O(rows+matches) |
 
+### Import Page
+
+A release of `0e0081b` lays out only the rows in view, and arranges the list again when the search or
+a filter changes:
+
+| Workload | 10 sessions | 1,000 | 10,000 |
+| --- | ---: | ---: | ---: |
+| `frame.import` (pointer over the rows) | 1.37 M instructions, 0.16 ms CPU | 1.42 M, 0.16 ms | 1.48 M, 0.22 ms |
+| `import.type` (a letter of the search) | 1.80 M, 0.27 ms | 2.05 M, 0.36 ms | 3.96 M, 0.87 ms |
+
+Whole frames of the window with 600 sessions (2419x1623, 320 agents, one 6 to 8 s run beside a
+conversation in the same build) missed the 1 ms budget on a host with a load of 67 to 118. A calm host
+was not measured. Pages are painted anew in every frame, unlike the five panels of `pane.rs`, so an
+idle import page takes 2.4 times the instructions of an idle conversation:
+
+| Interaction | Import page p50 / p95 | Conversation p50 / p95 | Instructions at p50 |
+| --- | ---: | ---: | ---: |
+| Only spinners move | 1.46 / 2.61 ms | 0.93 / 1.71 ms | 3.35 M, 1.41 M |
+| Pointer over the rows | 1.99 / 2.97 ms | 1.55 / 2.67 ms | 3.43 M, 1.79 M |
+| Scrolling | 1.78 / 2.62 ms | 1.76 / 2.59 ms | 3.60 M, 2.70 M |
+
 ### Pickers, Streaming, and Skills Scanning
 
 ![Measured speedups across TPUI, pickers, Find, streaming, and skills](perf-tpui-speedups.svg)
