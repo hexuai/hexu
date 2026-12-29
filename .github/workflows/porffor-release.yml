@@ -263,7 +263,7 @@ jobs:
   build:
     if: ${{ !inputs.tpui_only }}
     name: Build and verify ${{ matrix.label }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.host == 'linux-x64' && vars.TURBOPASEO_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -318,7 +318,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake pkg-config zstd libsqlite3-0
+          sudo apt-get install -y build-essential clang cmake pkg-config zstd libsqlite3-0 libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
