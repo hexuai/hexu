@@ -300,8 +300,12 @@ shows the same tabs and shells, and a shell takes the size and colours of the cl
 last. This works with a stock Paseo 0.23.0 daemon as well.
 
 Agents can use the same tabs through Paseo's own tools, also with a stock daemon: `browser_*` to read
-and click pages, once browser tools are turned on in the daemon's settings, and `capture_terminal` and
-`send_terminal_keys` for terminals. A page that an agent opens with a click becomes a tab in the background.
+and click pages with the frames in them, and `capture_terminal` and `send_terminal_keys` for terminals.
+Browser tools are off until you turn them on in the daemon's settings or on an empty browser tab. A page
+that an agent opens with a click becomes a tab in the background.
+
+A page can ask you something with `confirm` or `prompt` after you click or type in it. While an agent
+operates the tab, such questions are answered with no and reported to the agent.
 
 Code and terminals use JetBrains Mono, which is built in. **Settings → Text and layout** offers every
 monospaced font installed on the computer instead, and has a text size for terminals. Lines, blocks and

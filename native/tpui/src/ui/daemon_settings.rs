@@ -1,7 +1,7 @@
 //! How the daemon runs agents. These settings apply to every window and phone connected to it.
 
 use crate::icons::{BrandIcon, Icon};
-use crate::protocol::{DaemonConfig, ProviderSnapshotEntry};
+use crate::protocol::{DaemonConfig, ProviderSnapshotEntry, browser_tools_patch};
 use crate::state::plural;
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
@@ -385,11 +385,8 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
                 ),
             ] {
                 rows.switch(on, title, hint, |on| {
-                    if key == "browser" && has_legacy_browser_tools {
-                        json!({
-                            "tools": { "groups": { "browser": on } },
-                            "browserTools": { "enabled": on },
-                        })
+                    if key == "browser" {
+                        browser_tools_patch(on, has_legacy_browser_tools)
                     } else {
                         json!({ "tools": { "groups": { key: on } } })
                     }

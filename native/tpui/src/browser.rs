@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command as TokioCommand};
@@ -60,6 +61,17 @@ pub struct BrowserTabSummary {
     pub can_go_forward: bool,
     pub width: u32,
     pub height: u32,
+    /// The question of the page that waits for the user.
+    pub dialog: Option<PageDialog>,
+}
+
+/// A `confirm`, `prompt` or `beforeunload` dialog of a page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageDialog {
+    pub kind: String,
+    pub message: String,
+    /// What the field of a `prompt` starts with.
+    pub default_text: String,
 }
 
 /// Decoded RGBA viewport frame ready for `egui::TextureHandle` upload.
@@ -76,6 +88,8 @@ pub struct BrowserFrame {
 pub enum BrowserEvent {
     TabsChanged(Vec<BrowserTabSummary>),
     TabActivated(String),
+    /// What a page told the user with `alert`. It is closed already.
+    Alert(String),
     Frame(BrowserFrame),
     Status {
         binary: Option<String>,
@@ -178,6 +192,11 @@ pub enum BrowserCommand {
         browser_id: String,
         text: String,
     },
+    AnswerDialog {
+        browser_id: String,
+        accept: bool,
+        text: String,
+    },
     Automation {
         request: Value,
         fallback_workspace_id: Option<String>,
@@ -196,6 +215,14 @@ pub struct BrowserHandle {
 }
 
 impl BrowserHandle {
+    /// A handle without an engine, and what it would send to one.
+    #[cfg(test)]
+    pub fn for_tests() -> (Self, tokio_mpsc::UnboundedReceiver<BrowserCommand>) {
+        let (cmd_tx, commands) = tokio_mpsc::unbounded_channel();
+        let identity = BrowserHostIdentity::generate();
+        (Self { cmd_tx, closing: watch::channel(HashSet::new()).0, identity }, commands)
+    }
+
     pub fn send(&self, cmd: BrowserCommand) {
         let _ = self.cmd_tx.send(cmd);
     }
@@ -728,7 +755,10 @@ fn now_millis_f64() -> f64 {
 /// Request ID of dialog answers, whose replies nobody waits for (`next_id` starts at 1).
 const DIALOG_ANSWER_ID: u64 = 0;
 
-/// Whether a JavaScript dialog of this type is accepted. No person can answer it in a headless page.
+/// Sessions of the tabs whose dialogs the user answers.
+type UserSessions = Arc<Mutex<HashSet<String>>>;
+
+/// Whether a JavaScript dialog of this type is accepted when nobody is asked.
 fn accepts_dialog(dialog_type: &str) -> bool {
     matches!(dialog_type, "alert" | "beforeunload")
 }
@@ -807,6 +837,7 @@ fn is_singleton_lock_live(lock_path: &Path) -> bool {
 impl CdpClient {
     async fn launch(
         cdp_event_tx: tokio_mpsc::UnboundedSender<CdpIncomingEvent>,
+        user_sessions: UserSessions,
         profile_override: Option<&Path>,
     ) -> Result<Self, String> {
         let binary = find_browser_binary().ok_or_else(|| {
@@ -893,16 +924,20 @@ impl CdpClient {
                                 .get("sessionId")
                                 .and_then(Value::as_str)
                                 .map(ToOwned::to_owned);
-                            let params = val.get("params").cloned().unwrap_or(Value::Null);
+                            let mut params = val.get("params").cloned().unwrap_or(Value::Null);
+                            let dialog_type = (method == "Page.javascriptDialogOpening")
+                                .then(|| params.get("type").and_then(Value::as_str).unwrap_or("alert").to_owned());
+                            let asks_user = |sid: &String| user_sessions.lock().unwrap().contains(sid);
                             // Answered here, not in the engine: an open dialog holds up the reply to
                             // the click that opened it, and the engine is waiting for that reply.
-                            if method == "Page.javascriptDialogOpening" {
-                                let dialog_type =
-                                    params.get("type").and_then(Value::as_str).unwrap_or("alert");
+                            if let Some(dialog_type) = dialog_type
+                                && (dialog_type == "alert" || !session_id.as_ref().is_some_and(asks_user))
+                            {
+                                params["answered"] = json!(true);
                                 let mut answer = json!({
                                     "id": DIALOG_ANSWER_ID,
                                     "method": "Page.handleJavaScriptDialog",
-                                    "params": { "accept": accepts_dialog(dialog_type) },
+                                    "params": { "accept": accepts_dialog(&dialog_type) },
                                 });
                                 if let Some(ref sid) = session_id {
                                     answer["sessionId"] = json!(sid);
@@ -939,6 +974,21 @@ impl CdpClient {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
+        let reply = self.post(session_id, method, params)?;
+        tokio::time::timeout(Duration::from_secs(20), reply)
+            .await
+            .map_err(|_| format!("CDP command {method} timed out"))?
+            .map_err(|_| format!("CDP command {method} canceled"))?
+    }
+
+    /// Sends a command. Commands arrive in the order of their `post`, also when nobody waits for
+    /// the reply.
+    fn post(
+        &self,
+        session_id: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<oneshot::Receiver<Result<Value, String>>, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut msg = json!({
             "id": id,
@@ -956,10 +1006,7 @@ impl CdpClient {
                 reply: tx,
             })
             .map_err(|_| "Browser DevTools channel closed".to_owned())?;
-        tokio::time::timeout(Duration::from_secs(20), rx)
-            .await
-            .map_err(|_| format!("CDP command {method} timed out"))?
-            .map_err(|_| format!("CDP command {method} canceled"))?
+        Ok(rx)
     }
 }
 
@@ -1024,6 +1071,31 @@ impl DialogEvent {
     }
 }
 
+/// Where the scripts of a frame run: the session of its process and its context there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FrameContext {
+    session_id: String,
+    context_id: String,
+}
+
+/// A frame whose contents are in the last snapshot.
+#[derive(Clone, Debug)]
+struct SnapshotFrame {
+    context: FrameContext,
+    /// The frame around it in `BrowserTab::frames`, or `None` for the page.
+    parent: Option<usize>,
+    /// Its element in `runtime.frames` of the parent.
+    index: usize,
+}
+
+/// An element of the last snapshot.
+#[derive(Clone, Debug)]
+struct ElementRef {
+    fingerprint: Value,
+    /// The frame it is in, by its place in `BrowserTab::frames`, or `None` for the page.
+    frame: Option<usize>,
+}
+
 struct BrowserTab {
     browser_id: String,
     workspace_id: String,
@@ -1041,7 +1113,14 @@ struct BrowserTab {
     screencast_active: bool,
     /// An agent acted here last, so pages opened from here stay in the background.
     agent_driven: bool,
-    refs: HashMap<String, Value>,
+    /// The question that waits for the user. Until the answer no script of the page runs.
+    dialog: Option<PageDialog>,
+    /// The size the tab gets once the user has answered.
+    size_after_dialog: Option<(u32, u32, f32)>,
+    /// The script contexts of the page and its frames, by frame ID.
+    contexts: HashMap<String, FrameContext>,
+    frames: Vec<SnapshotFrame>,
+    refs: HashMap<String, ElementRef>,
     console: VecDeque<ConsoleEntry>,
     dialogs: VecDeque<DialogEvent>,
 }
@@ -1059,6 +1138,7 @@ impl BrowserTab {
             can_go_forward: self.can_go_forward,
             width: self.width,
             height: self.height,
+            dialog: self.dialog.clone(),
         }
     }
 
@@ -1075,6 +1155,7 @@ struct Engine {
     tabs: HashMap<String, BrowserTab>,
     tab_order: Vec<String>,
     session_to_browser: HashMap<String, String>,
+    user_sessions: UserSessions,
     closing: watch::Sender<HashSet<String>>,
     active_browser_id: Option<String>,
     screencast_browser_id: Option<String>,
@@ -1114,7 +1195,7 @@ impl Engine {
         if self.cdp.is_some() {
             return Ok(());
         }
-        match CdpClient::launch(self.cdp_event_tx.clone(), self.profile_override.as_deref()).await {
+        match CdpClient::launch(self.cdp_event_tx.clone(), self.user_sessions.clone(), self.profile_override.as_deref()).await {
             Ok(client) => {
                 // Reports pages that links and scripts open, and pages that close themselves.
                 let _ = client
@@ -1156,17 +1237,81 @@ impl Engine {
         if let Err(ref e) = res
             && (e.contains("DevTools connection closed") || e.contains("DevTools channel closed"))
         {
-            self.cdp = None;
-            self.tabs.clear();
-            self.tab_order.clear();
-            self.session_to_browser.clear();
-            self.active_browser_id = None;
-            self.screencast_browser_id = None;
-            self.last_error = Some(e.clone());
-            self.emit_tabs();
-            self.emit_status();
+            self.lose_browser(e.clone());
         }
         res
+    }
+
+    /// Forgets a Chromium that is gone.
+    fn lose_browser(&mut self, error: String) {
+        self.cdp = None;
+        self.tabs.clear();
+        self.tab_order.clear();
+        self.session_to_browser.clear();
+        self.user_sessions.lock().unwrap().clear();
+        self.active_browser_id = None;
+        self.screencast_browser_id = None;
+        self.last_error = Some(error);
+        self.emit_tabs();
+        self.emit_status();
+    }
+
+    /// Sends a command without waiting for the reply, which can take as long as a dialog is open.
+    fn post(&mut self, session_id: &str, method: &str, params: Value) {
+        let sent = self.cdp.as_ref().map(|cdp| cdp.post(Some(session_id), method, params));
+        if let Some(Err(error)) = sent {
+            self.lose_browser(error);
+        }
+    }
+
+    /// Lets the user answer the dialogs of a tab, or has them answered at once.
+    fn ask_user(&self, browser_id: &str, ask: bool) {
+        if let Some(tab) = self.tabs.get(browser_id) {
+            let mut sessions = self.user_sessions.lock().unwrap();
+            if ask {
+                sessions.insert(tab.session_id.clone());
+            } else {
+                sessions.remove(&tab.session_id);
+            }
+        }
+    }
+
+    /// Notes that the user acts in a tab, and returns its session.
+    fn user_acts(&mut self, browser_id: &str) -> Option<String> {
+        let tab = self.tabs.get_mut(browser_id)?;
+        if std::mem::take(&mut tab.agent_driven) {
+            self.ask_user(browser_id, true);
+        }
+        self.tabs.get(browser_id).map(|tab| tab.session_id.clone())
+    }
+
+    /// Closes the dialog that waits for the user, if one is open.
+    async fn answer_dialog(&mut self, browser_id: &str, accept: bool, text: &str) {
+        let Some(tab) = self.tabs.get_mut(browser_id) else { return };
+        if tab.dialog.take().is_none() {
+            return;
+        }
+        let size = tab.size_after_dialog.take();
+        let sid = tab.session_id.clone();
+        let answer = json!({ "accept": accept, "promptText": text });
+        self.post(&sid, "Page.handleJavaScriptDialog", answer);
+        self.emit_tabs();
+        if let Some((width, height, dpr)) = size {
+            let _ = self.resize_tab(browser_id, width, height, dpr).await;
+        }
+    }
+
+    /// Before the engine loads a page for the user. It waits for the page and could not pass a
+    /// question on, so dialogs are answered at once until `end_navigation`.
+    async fn begin_navigation(&mut self, browser_id: &str) {
+        self.ask_user(browser_id, false);
+        self.answer_dialog(browser_id, false, "").await;
+    }
+
+    fn end_navigation(&self, browser_id: &str) {
+        if self.tabs.get(browser_id).is_some_and(|tab| !tab.agent_driven) {
+            self.ask_user(browser_id, true);
+        }
     }
 
     async fn open_tab(
@@ -1228,14 +1373,15 @@ impl Engine {
         };
         // The page may have loaded before it was attached, and then no event tells.
         if let Some(sid) = self.tabs.get(&browser_id).map(|t| t.session_id.clone()) {
-            let loading = self
-                .cdp_call(
-                    Some(&sid),
-                    "Runtime.evaluate",
-                    json!({ "expression": "document.readyState !== 'complete'", "returnByValue": true }),
-                )
-                .await
-                .is_ok_and(|v| v.pointer("/result/value") == Some(&Value::Bool(true)));
+            let asked = self.cdp_call(
+                Some(&sid),
+                "Runtime.evaluate",
+                json!({ "expression": "document.readyState !== 'complete'", "returnByValue": true }),
+            );
+            // A dialog of the page that opened this one can hold up both.
+            let answer = tokio::time::timeout(PATIENCE, asked).await;
+            let loading = answer
+                .is_ok_and(|v| v.is_ok_and(|v| v.pointer("/result/value") == Some(&Value::Bool(true))));
             if let Some(tab) = self.tabs.get_mut(&browser_id) {
                 tab.is_loading = loading;
             }
@@ -1270,6 +1416,7 @@ impl Engine {
             .await;
         let _ = self.cdp_call(Some(&session_id), "DOM.enable", json!({})).await;
         let _ = self.cdp_call(Some(&session_id), "Log.enable", json!({})).await;
+        let _ = self.cdp_call(Some(&session_id), "Target.setAutoAttach", attach_to_frames()).await;
         let _ = self
             .cdp_call(
                 Some(&session_id),
@@ -1300,6 +1447,10 @@ impl Engine {
             dpr: 1.0,
             screencast_active: false,
             agent_driven: !activate,
+            dialog: None,
+            size_after_dialog: None,
+            contexts: HashMap::new(),
+            frames: Vec::new(),
             refs: HashMap::new(),
             console: VecDeque::new(),
             dialogs: VecDeque::new(),
@@ -1324,6 +1475,7 @@ impl Engine {
         if activate {
             self.emit(BrowserEvent::TabActivated(browser_id.to_owned()));
         }
+        self.end_navigation(browser_id);
     }
 
     fn is_closing(&self, browser_id: &str) -> bool {
@@ -1351,7 +1503,8 @@ impl Engine {
     fn forget_tab(&mut self, browser_id: &str) -> Option<BrowserTab> {
         let tab = self.tabs.remove(browser_id)?;
         self.tab_order.retain(|id| id != browser_id);
-        self.session_to_browser.remove(&tab.session_id);
+        self.session_to_browser.retain(|_, id| id != browser_id);
+        self.user_sessions.lock().unwrap().remove(&tab.session_id);
         if self.active_browser_id.as_deref() == Some(browser_id) {
             self.active_browser_id = self.tab_order.last().cloned();
         }
@@ -1434,16 +1587,16 @@ impl Engine {
                 }
             }
         }
-        if let Ok(eval) = self
-            .cdp_call(
-                Some(&sid),
-                "Runtime.evaluate",
-                json!({
-                    "expression": "JSON.stringify({ url: location.href, title: document.title })",
-                    "returnByValue": true,
-                }),
-            )
-            .await
+        // A dialog of the page would hold this up, and its event waits behind this call.
+        let asked = self.cdp_call(
+            Some(&sid),
+            "Runtime.evaluate",
+            json!({
+                "expression": "JSON.stringify({ url: location.href, title: document.title })",
+                "returnByValue": true,
+            }),
+        );
+        if let Ok(Ok(eval)) = tokio::time::timeout(PATIENCE, asked).await
             && let Some(raw) = eval.pointer("/result/value").and_then(Value::as_str)
             && let Ok(meta) = serde_json::from_str::<Value>(raw)
             && let Some(tab) = self.tabs.get_mut(browser_id)
@@ -1686,6 +1839,51 @@ impl Engine {
             return;
         };
         match event.method.as_str() {
+            // Frames of other sites have a process and a session of their own.
+            "Target.attachedToTarget" => {
+                let is_frame = event.params.pointer("/targetInfo/type").and_then(Value::as_str) == Some("iframe");
+                if let Some(frame) = event.params.get("sessionId").and_then(Value::as_str).filter(|_| is_frame) {
+                    self.session_to_browser.insert(frame.to_owned(), browser_id);
+                    self.post(frame, "Runtime.enable", json!({}));
+                    self.post(frame, "Target.setAutoAttach", attach_to_frames());
+                }
+            }
+            "Target.detachedFromTarget" => {
+                if let Some(frame) = event.params.get("sessionId").and_then(Value::as_str) {
+                    self.session_to_browser.remove(frame);
+                    if let Some(tab) = self.tabs.get_mut(&browser_id) {
+                        tab.contexts.retain(|_, context| context.session_id != frame);
+                    }
+                }
+            }
+            "Runtime.executionContextCreated" => {
+                let text = |path: &str| event.params.pointer(path).and_then(Value::as_str).map(ToOwned::to_owned);
+                if event.params.pointer("/context/auxData/isDefault") == Some(&Value::Bool(true))
+                    && let Some(frame_id) = text("/context/auxData/frameId")
+                    && let Some(context_id) = text("/context/uniqueId")
+                    && let Some(tab) = self.tabs.get_mut(&browser_id)
+                {
+                    tab.contexts.insert(frame_id, FrameContext { session_id: sid.to_owned(), context_id });
+                }
+            }
+            "Runtime.executionContextDestroyed" => {
+                let gone = event.params.get("executionContextUniqueId").and_then(Value::as_str);
+                if let Some(tab) = self.tabs.get_mut(&browser_id) {
+                    tab.contexts.retain(|_, context| Some(context.context_id.as_str()) != gone);
+                }
+            }
+            "Runtime.executionContextsCleared" => {
+                if let Some(tab) = self.tabs.get_mut(&browser_id) {
+                    tab.contexts.retain(|_, context| context.session_id != sid);
+                }
+            }
+            "Page.javascriptDialogClosed" => {
+                if let Some(tab) = self.tabs.get_mut(&browser_id)
+                    && tab.dialog.take().is_some()
+                {
+                    self.emit_tabs();
+                }
+            }
             "Page.screencastFrame" => {
                 let frame_session_id = event.params.get("sessionId").and_then(Value::as_i64);
                 if let Some(ack_id) = frame_session_id {
@@ -1765,7 +1963,18 @@ impl Engine {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned);
+                if event.params.get("answered").is_none() {
+                    if let Some(tab) = self.tabs.get_mut(&browser_id) {
+                        let default_text = default_value.unwrap_or_default();
+                        tab.dialog = Some(PageDialog { kind: dtype, message, default_text });
+                        self.emit_tabs();
+                    }
+                    return;
+                }
                 let accept = accepts_dialog(&dtype);
+                if dtype == "alert" && self.tabs.get(&browser_id).is_some_and(|tab| !tab.agent_driven) {
+                    self.emit(BrowserEvent::Alert(message.clone()));
+                }
                 if let Some(tab) = self.tabs.get_mut(&browser_id) {
                     if tab.dialogs.len() >= MAX_DIALOG_EVENTS {
                         tab.dialogs.pop_front();
@@ -2003,6 +2212,15 @@ impl Engine {
                         Vec::new(),
                     );
                 }
+                let question = self.tabs.get(&browser_id).and_then(|tab| tab.dialog.as_ref());
+                if let Some(question) = question.filter(|_| command_name != "close_tab") {
+                    let message = format!(
+                        "The page asks the user a question, and does nothing until they answer: {:?}",
+                        question.message
+                    );
+                    return error_payload(&request_id, "browser_denied", &message, true, Vec::new());
+                }
+                self.ask_user(&browser_id, false);
                 if let Some(tab) = self.tabs.get_mut(&browser_id) {
                     tab.agent_driven = true;
                 }
@@ -2042,26 +2260,12 @@ impl Engine {
         match command {
             "snapshot" => {
                 self.refresh_tab_metadata(browser_id).await;
-                let eval = self
-                    .cdp_call(
-                        Some(&sid),
-                        "Runtime.evaluate",
-                        json!({ "expression": ARIA_SNAPSHOT_SCRIPT, "returnByValue": true }),
-                    )
-                    .await
-                    .map_err(|e| ("browser_unknown_error", e, false))?;
-                let raw = eval
-                    .pointer("/result/value")
-                    .and_then(Value::as_str)
-                    .unwrap_or("{}");
-                let parsed: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({}));
-                let (rendered, truncated, stats, refs_map) = format_aria_snapshot(&parsed);
+                let (rendered, truncated, stats) = self.snapshot(browser_id).await?;
                 let (url, title, ws_id) = {
                     let tab = self
                         .tabs
-                        .get_mut(browser_id)
+                        .get(browser_id)
                         .ok_or(("browser_tab_closed", "Browser tab closed".into(), false))?;
-                    tab.refs = refs_map;
                     (tab.url.clone(), tab.title.clone(), tab.workspace_id.clone())
                 };
                 let mut res = json!({
@@ -2163,9 +2367,9 @@ impl Engine {
             "fill" => {
                 let ref_id = args.get("ref").and_then(Value::as_str).unwrap_or("");
                 let value = args.get("value").and_then(Value::as_str).unwrap_or("");
-                let fp = self.lookup_ref_fingerprint(browser_id, ref_id)?;
-                let script = build_fill_script(ref_id, &fp, value);
-                self.eval_ref_action(&sid, &script).await?;
+                let target = self.lookup_ref(browser_id, ref_id)?;
+                let script = build_fill_script(ref_id, &target.fingerprint, value);
+                self.eval_ref_action(browser_id, target.frame, &script).await?;
                 Ok(json!({
                     "command": "fill",
                     "browserId": browser_id,
@@ -2175,9 +2379,9 @@ impl Engine {
             "select" => {
                 let ref_id = args.get("ref").and_then(Value::as_str).unwrap_or("");
                 let value = args.get("value").and_then(Value::as_str).unwrap_or("");
-                let fp = self.lookup_ref_fingerprint(browser_id, ref_id)?;
-                let script = build_select_script(ref_id, &fp, value);
-                self.eval_ref_action(&sid, &script).await?;
+                let target = self.lookup_ref(browser_id, ref_id)?;
+                let script = build_select_script(ref_id, &target.fingerprint, value);
+                self.eval_ref_action(browser_id, target.frame, &script).await?;
                 Ok(json!({
                     "command": "select",
                     "browserId": browser_id,
@@ -2281,19 +2485,21 @@ impl Engine {
                     .clamp(100, 30_000);
                 let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
                 loop {
+                    self.handle_queued_events().await;
                     if let Some(needle) = text {
                         let expr = format!(
                             "(document.body?.innerText || document.documentElement?.textContent || '').includes({})",
                             serde_json::to_string(needle).unwrap_or_else(|_| "\"\"".into())
                         );
-                        if let Ok(eval) = self
+                        if self
                             .cdp_call(
                                 Some(&sid),
                                 "Runtime.evaluate",
                                 json!({ "expression": expr, "returnByValue": true }),
                             )
                             .await
-                            && eval.pointer("/result/value") == Some(&Value::Bool(true))
+                            .is_ok_and(|eval| eval.pointer("/result/value") == Some(&Value::Bool(true)))
+                            || self.a_frame_shows(browser_id, needle).await
                         {
                             return Ok(json!({
                                 "command": "wait",
@@ -2421,18 +2627,15 @@ impl Engine {
                     .unwrap_or_default();
                 let resolved_paths = resolve_upload_paths(&raw_paths, cwd)
                     .map_err(|e| ("browser_denied", e, false))?;
-                let fp = self.lookup_ref_fingerprint(browser_id, ref_id)?;
+                let target = self.lookup_ref(browser_id, ref_id)?;
+                let sid = self.session_of(browser_id, target.frame).unwrap_or(sid);
                 let expr = format!(
                     "(() => {{ const r = window.__PASEO_BROWSER_AUTOMATION__?.resolve({}, {}); return r?.ok ? r.element : null; }})()",
                     serde_json::to_string(ref_id).unwrap_or_else(|_| "\"\"".into()),
-                    fp,
+                    target.fingerprint,
                 );
                 let eval = self
-                    .cdp_call(
-                        Some(&sid),
-                        "Runtime.evaluate",
-                        json!({ "expression": expr, "returnByValue": false }),
-                    )
+                    .evaluate_in(browser_id, target.frame, &expr, json!({}))
                     .await
                     .map_err(|e| ("browser_unknown_error", e, false))?;
                 let object_id = eval
@@ -2524,29 +2727,15 @@ impl Engine {
             "evaluate" => {
                 let function_src = args.get("function").and_then(Value::as_str).unwrap_or("");
                 let ref_id = args.get("ref").and_then(Value::as_str);
-                let script = if let Some(r) = ref_id {
-                    let fp = self.lookup_ref_fingerprint(browser_id, r)?;
-                    format!(
-                        "(async () => {{ try {{ const res = window.__PASEO_BROWSER_AUTOMATION__?.resolve({}, {}); if (!res || !res.ok) return JSON.stringify({{ staleRef: true }}); const fn = ({}); const out = await fn(res.element); const json = JSON.stringify(out === undefined ? null : out); return JSON.stringify({{ ok: true, resultJson: json ?? 'null' }}); }} catch (e) {{ return JSON.stringify({{ error: String(e && e.message ? e.message : e) }}); }} }})()",
-                        serde_json::to_string(r).unwrap_or_else(|_| "\"\"".into()),
-                        fp,
-                        function_src,
-                    )
-                } else {
-                    format!(
-                        "(async () => {{ try {{ const fn = ({}); const out = typeof fn === 'function' ? await fn() : await fn; const json = JSON.stringify(out === undefined ? null : out); return JSON.stringify({{ ok: true, resultJson: json ?? 'null' }}); }} catch (e) {{ return JSON.stringify({{ error: String(e && e.message ? e.message : e) }}); }} }})()",
-                        function_src,
-                    )
-                };
+                let target = ref_id.map(|r| self.lookup_ref(browser_id, r)).transpose()?;
+                let element = ref_id.zip(target.as_ref().map(|target| &target.fingerprint));
+                let script = build_evaluate_script(function_src, element);
                 let eval = self
-                    .cdp_call(
-                        Some(&sid),
-                        "Runtime.evaluate",
-                        json!({
-                            "expression": script,
-                            "returnByValue": true,
-                            "awaitPromise": true,
-                        }),
+                    .evaluate_in(
+                        browser_id,
+                        target.and_then(|target| target.frame),
+                        &script,
+                        json!({ "returnByValue": true, "awaitPromise": true }),
                     )
                     .await
                     .map_err(|e| ("browser_unknown_error", e, false))?;
@@ -2649,11 +2838,11 @@ impl Engine {
         }
     }
 
-    fn lookup_ref_fingerprint(
+    fn lookup_ref(
         &self,
         browser_id: &str,
         ref_id: &str,
-    ) -> Result<Value, (&'static str, String, bool)> {
+    ) -> Result<ElementRef, (&'static str, String, bool)> {
         self.tabs
             .get(browser_id)
             .and_then(|t| t.refs.get(ref_id))
@@ -2665,70 +2854,244 @@ impl Engine {
             ))
     }
 
+    /// The session that runs the scripts of the page, or of one of its frames.
+    fn session_of(&self, browser_id: &str, frame: Option<usize>) -> Option<String> {
+        let tab = self.tabs.get(browser_id)?;
+        match frame {
+            Some(frame) => tab.frames.get(frame).map(|frame| frame.context.session_id.clone()),
+            None => Some(tab.session_id.clone()),
+        }
+    }
+
+    /// Runs a script in the page, or in one of the frames of the last snapshot.
+    async fn evaluate_in(
+        &mut self,
+        browser_id: &str,
+        frame: Option<usize>,
+        expression: &str,
+        mut params: Value,
+    ) -> Result<Value, String> {
+        let sid = self.session_of(browser_id, frame).ok_or("The frame is gone")?;
+        params["expression"] = json!(expression);
+        if let Some(frame) = frame {
+            params["uniqueContextId"] = json!(self.tabs[browser_id].frames[frame].context.context_id);
+        }
+        self.cdp_call(Some(&sid), "Runtime.evaluate", params).await
+    }
+
+    /// Reads the page and the frames in it, and remembers the elements that commands can name.
+    async fn snapshot(
+        &mut self,
+        browser_id: &str,
+    ) -> Result<(String, bool, Value), (&'static str, String, bool)> {
+        if let Some(tab) = self.tabs.get_mut(browser_id) {
+            tab.frames.clear();
+            tab.refs.clear();
+        }
+        let mut budget = json!({ "nodes": 1500, "refs": 500, "text": 80_000, "firstRef": 0 });
+        let page = self
+            .snapshot_document(browser_id, None, &budget)
+            .await
+            .map_err(|e| ("browser_unknown_error", e, false))?;
+        // The document of `frames[i]` is `documents[i + 1]`.
+        budget = page.get("budget").cloned().unwrap_or(budget);
+        let mut documents = vec![page];
+        let patience = tokio::time::Instant::now() + PATIENCE;
+        let deadline = tokio::time::Instant::now() + FRAMES_PATIENCE;
+        let mut next = 0;
+        while next < documents.len() {
+            let parent = next.checked_sub(1);
+            let count = documents[next].get("frames").and_then(Value::as_u64).unwrap_or(0);
+            for index in 0..count as usize {
+                if documents.len() > MAX_FRAMES || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                let Some(context) = self.frame_context(browser_id, parent, index, patience).await else {
+                    continue;
+                };
+                let Some(tab) = self.tabs.get_mut(browser_id) else { break };
+                tab.frames.push(SnapshotFrame { context, parent, index });
+                let frame = tab.frames.len() - 1;
+                let read = self.snapshot_document(browser_id, Some(frame), &budget);
+                match tokio::time::timeout(PATIENCE, read).await {
+                    Ok(Ok(document)) => {
+                        budget = document.get("budget").cloned().unwrap_or(budget);
+                        documents.push(document);
+                    }
+                    _ => {
+                        if let Some(tab) = self.tabs.get_mut(browser_id) {
+                            tab.frames.pop();
+                        }
+                    }
+                }
+            }
+            next += 1;
+        }
+        let tab = self
+            .tabs
+            .get_mut(browser_id)
+            .ok_or(("browser_tab_closed", "Browser tab closed".to_owned(), false))?;
+        for (i, document) in documents.iter().enumerate() {
+            for found in document.get("refs").and_then(Value::as_array).into_iter().flatten() {
+                if let (Some(id), Some(fingerprint)) = (found["ref"].as_str(), found.get("fingerprint")) {
+                    let element = ElementRef { fingerprint: fingerprint.clone(), frame: i.checked_sub(1) };
+                    tab.refs.insert(id.to_owned(), element);
+                }
+            }
+        }
+        let merged = join_documents(documents, &tab.frames);
+        let (rendered, truncated, stats, _) = format_aria_snapshot(&merged);
+        Ok((rendered, truncated, stats))
+    }
+
+    async fn snapshot_document(
+        &mut self,
+        browser_id: &str,
+        frame: Option<usize>,
+        budget: &Value,
+    ) -> Result<Value, String> {
+        let script = format!("({ARIA_SNAPSHOT_SCRIPT})({budget})");
+        let eval = self
+            .evaluate_in(browser_id, frame, &script, json!({ "returnByValue": true }))
+            .await?;
+        let raw = eval.pointer("/result/value").and_then(Value::as_str);
+        match raw.and_then(|raw| serde_json::from_str(raw).ok()) {
+            Some(document) => Ok(document),
+            None if frame.is_some() => Err("The frame could not be read".to_owned()),
+            None => Ok(json!({})),
+        }
+    }
+
+    /// Where the scripts of a frame run, which is known shortly after the frame has loaded.
+    async fn frame_context(
+        &mut self,
+        browser_id: &str,
+        parent: Option<usize>,
+        index: usize,
+        patience: tokio::time::Instant,
+    ) -> Option<FrameContext> {
+        let element = format!("window.__PASEO_BROWSER_AUTOMATION__.frames[{index}]");
+        let found = self.evaluate_in(browser_id, parent, &element, json!({})).await.ok()?;
+        let object = found.pointer("/result/objectId")?;
+        let sid = self.session_of(browser_id, parent)?;
+        let node = self
+            .cdp_call(Some(&sid), "DOM.describeNode", json!({ "objectId": object }))
+            .await
+            .ok()?;
+        let frame_id = node.pointer("/node/frameId")?.as_str()?;
+        loop {
+            self.handle_queued_events().await;
+            if let Some(context) = self.tabs.get(browser_id)?.contexts.get(frame_id) {
+                return Some(context.clone());
+            }
+            if tokio::time::Instant::now() >= patience {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Whether a frame of the page that has a size contains the text.
+    async fn a_frame_shows(&mut self, browser_id: &str, needle: &str) -> bool {
+        let Some(tab) = self.tabs.get(browser_id) else { return false };
+        let page = &tab.target_id;
+        let frames = tab.contexts.iter().filter(|(id, _)| *id != page);
+        let contexts: Vec<FrameContext> = frames.map(|(_, context)| context.clone()).take(MAX_FRAMES).collect();
+        let script = format!(
+            "innerWidth > 0 && innerHeight > 0 && (document.body?.innerText || '').includes({})",
+            json!(needle)
+        );
+        let deadline = tokio::time::Instant::now() + FRAMES_PATIENCE;
+        for FrameContext { session_id, context_id } in contexts {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let params = json!({ "expression": script, "uniqueContextId": context_id, "returnByValue": true });
+            let asked = self.cdp_call(Some(&session_id), "Runtime.evaluate", params);
+            if let Ok(Ok(answer)) = tokio::time::timeout(PATIENCE, asked).await
+                && answer.pointer("/result/value") == Some(&Value::Bool(true))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Scrolls to an element, and returns its center in the page.
     async fn resolve_ref_center(
         &mut self,
         browser_id: &str,
         ref_id: &str,
     ) -> Result<(f64, f64), (&'static str, String, bool)> {
-        let fp = self.lookup_ref_fingerprint(browser_id, ref_id)?;
-        let sid = self
-            .tabs
-            .get(browser_id)
-            .map(|t| t.session_id.clone())
-            .ok_or(("browser_tab_not_found", "Browser tab not found".into(), false))?;
+        let target = self.lookup_ref(browser_id, ref_id)?;
         let script = format!(
-            "(() => {{ const r = window.__PASEO_BROWSER_AUTOMATION__?.resolve({}, {}); if (!r || !r.ok) return JSON.stringify({{ ok: false }}); const el = r.element; el.scrollIntoView?.({{ block: 'center', inline: 'center' }}); const rect = el.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return JSON.stringify({{ ok: false }}); return JSON.stringify({{ ok: true, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }}); }})()",
-            serde_json::to_string(ref_id).unwrap_or_else(|_| "\"\"".into()),
-            fp,
+            "(() => {{ const r = window.__PASEO_BROWSER_AUTOMATION__?.resolve({}, {}); if (!r || !r.ok) return null; const el = r.element; el.scrollIntoView?.({{ block: 'center', inline: 'center' }}); const rect = el.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return null; return [rect.left + rect.width / 2, rect.top + rect.height / 2]; }})()",
+            json!(ref_id),
+            target.fingerprint,
         );
-        let eval = self
-            .cdp_call(
-                Some(&sid),
-                "Runtime.evaluate",
-                json!({ "expression": script, "returnByValue": true }),
-            )
-            .await
-            .map_err(|e| ("browser_unknown_error", e, false))?;
-        let raw = eval
-            .pointer("/result/value")
-            .and_then(Value::as_str)
-            .unwrap_or("{}");
-        let parsed: Value = serde_json::from_str(raw).unwrap_or_else(|_| json!({}));
-        if parsed.get("ok") != Some(&Value::Bool(true)) {
-            return Err((
-                "browser_stale_ref",
-                format!("Element ref {ref_id} is stale or not visible; call browser_snapshot again."),
-                false,
-            ));
+        let mut center = self.center_in_page(browser_id, ref_id, target.frame, &script).await?;
+        // The frames around an element scroll later than the element.
+        for _ in 0..20 {
+            if target.frame.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(16)).await;
+            let now = self.center_in_page(browser_id, ref_id, target.frame, &script).await?;
+            if std::mem::replace(&mut center, now) == now {
+                break;
+            }
         }
-        let x = parsed.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-        let y = parsed.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+        Ok(center)
+    }
+
+    async fn center_in_page(
+        &mut self,
+        browser_id: &str,
+        ref_id: &str,
+        frame: Option<usize>,
+        script: &str,
+    ) -> Result<(f64, f64), (&'static str, String, bool)> {
+        let stale = || {
+            let message = format!("Element ref {ref_id} is stale or not visible; call browser_snapshot again.");
+            ("browser_stale_ref", message, false)
+        };
+        let by_value = || json!({ "returnByValue": true });
+        let numbers = |eval: &Value| -> Vec<f64> {
+            let values = eval.pointer("/result/value").and_then(Value::as_array);
+            values.into_iter().flatten().filter_map(Value::as_f64).collect()
+        };
+        let eval = self.evaluate_in(browser_id, frame, script, by_value()).await.map_err(|error| {
+            if frame.is_some() { stale() } else { ("browser_unknown_error", error, false) }
+        })?;
+        let [mut x, mut y] = numbers(&eval)[..] else { return Err(stale()) };
+        let mut inner = frame;
+        while let Some(frame) = inner {
+            let tab = self.tabs.get(browser_id).ok_or_else(stale)?;
+            let SnapshotFrame { parent, index, .. } = *tab.frames.get(frame).ok_or_else(stale)?;
+            let script = format!(
+                "(() => {{ const el = window.__PASEO_BROWSER_AUTOMATION__?.frames[{index}]; if (!el?.isConnected) return null; const rect = el.getBoundingClientRect(), style = getComputedStyle(el); const sx = rect.width / (el.offsetWidth || 1), sy = rect.height / (el.offsetHeight || 1); return [rect.left + (el.clientLeft + parseFloat(style.paddingLeft)) * sx, rect.top + (el.clientTop + parseFloat(style.paddingTop)) * sy, sx, sy]; }})()"
+            );
+            let eval = self.evaluate_in(browser_id, parent, &script, by_value()).await.map_err(|_| stale())?;
+            let [left, top, scale_x, scale_y] = numbers(&eval)[..] else { return Err(stale()) };
+            (x, y) = (left + x * scale_x, top + y * scale_y);
+            inner = parent;
+        }
         Ok((x, y))
     }
 
     async fn eval_ref_action(
         &mut self,
-        sid: &str,
+        browser_id: &str,
+        frame: Option<usize>,
         script: &str,
     ) -> Result<(), (&'static str, String, bool)> {
-        let eval = self
-            .cdp_call(
-                Some(sid),
-                "Runtime.evaluate",
-                json!({ "expression": script, "returnByValue": true }),
-            )
-            .await
-            .map_err(|e| ("browser_unknown_error", e, false))?;
-        let val = eval.pointer("/result/value");
-        if val.and_then(|v| v.get("ok")) == Some(&Value::Bool(true)) {
-            Ok(())
-        } else {
-            Err((
-                "browser_stale_ref",
-                "Element ref is stale; call browser_snapshot again.".into(),
-                false,
-            ))
-        }
+        let stale = ("browser_stale_ref", "Element ref is stale; call browser_snapshot again.".to_owned(), false);
+        let eval = match self.evaluate_in(browser_id, frame, script, json!({ "returnByValue": true })).await {
+            Ok(eval) => eval,
+            Err(_) if frame.is_some() => return Err(stale),
+            Err(error) => return Err(("browser_unknown_error", error, false)),
+        };
+        if eval.pointer("/result/value/ok") == Some(&Value::Bool(true)) { Ok(()) } else { Err(stale) }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2744,18 +3107,7 @@ impl Engine {
         delta_x: f64,
         delta_y: f64,
     ) -> Result<(), (&'static str, String, bool)> {
-        let mut params = json!({
-            "type": event_type,
-            "x": x,
-            "y": y,
-            "button": button,
-            "clickCount": click_count,
-            "modifiers": modifiers,
-        });
-        if event_type == "mouseWheel" {
-            params["deltaX"] = json!(delta_x);
-            params["deltaY"] = json!(delta_y);
-        }
+        let params = mouse_event(event_type, x, y, button, click_count, modifiers, delta_x, delta_y);
         self.cdp_call(Some(sid), "Input.dispatchMouseEvent", params)
             .await
             .map(|_| ())
@@ -2773,23 +3125,128 @@ impl Engine {
         text: Option<&str>,
         modifiers: u32,
     ) -> Result<(), (&'static str, String, bool)> {
-        let mut params = json!({
-            "type": event_type,
-            "key": key,
-            "code": code,
-            "windowsVirtualKeyCode": key_code,
-            "nativeVirtualKeyCode": key_code,
-            "modifiers": modifiers,
-        });
-        if let Some(txt) = text {
-            params["text"] = json!(txt);
-            params["unmodifiedText"] = json!(txt);
-        }
+        let params = key_event(event_type, key, code, key_code, text, modifiers);
         self.cdp_call(Some(sid), "Input.dispatchKeyEvent", params)
             .await
             .map(|_| ())
             .map_err(|e| ("browser_unknown_error", e, false))
     }
+}
+
+/// How many frames of a page are read.
+const MAX_FRAMES: usize = 50;
+
+/// How long a page or frame may take to answer when the engine can go on without the answer.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// How long all frames of a page may take together.
+const FRAMES_PATIENCE: Duration = Duration::from_secs(5);
+
+/// Attaches to the frames that have a process of their own, and only to those.
+fn attach_to_frames() -> Value {
+    json!({
+        "autoAttach": true,
+        "waitForDebuggerOnStart": false,
+        "flatten": true,
+        "filter": [{ "type": "iframe" }],
+    })
+}
+
+/// Joins the snapshot of a page with those of its frames. The document of `frames[i]` is
+/// `documents[i + 1]`.
+fn join_documents(mut documents: Vec<Value>, frames: &[SnapshotFrame]) -> Value {
+    fn fill_frames(node: &mut Value, document: Option<usize>, frames: &[SnapshotFrame], roots: &mut [Value]) {
+        if let Some(index) = node.get("frame").and_then(Value::as_u64) {
+            let is_inside = |frame: &SnapshotFrame| frame.parent == document && frame.index as u64 == index;
+            if let Some(inner) = frames.iter().position(is_inside) {
+                let mut root = roots[inner + 1].take();
+                fill_frames(&mut root, Some(inner), frames, roots);
+                node["children"] = root["children"].take();
+            }
+        } else if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
+            for child in children {
+                fill_frames(child, document, frames, roots);
+            }
+        }
+    }
+    let mut roots: Vec<Value> = documents
+        .iter_mut()
+        .map(|document| document.get_mut("root").map(Value::take).unwrap_or_default())
+        .collect();
+    let mut root = roots[0].take();
+    fill_frames(&mut root, None, frames, &mut roots);
+
+    let stat = |document: &Value, name: &str| document["stats"][name].as_u64().unwrap_or(0);
+    let total = |name: &str| documents.iter().map(|document| stat(document, name)).sum::<u64>();
+    let mut stats = json!({ "textLength": 0 });
+    for name in ["nodeCount", "refCount", "iframeCount"] {
+        stats[name] = json!(total(name));
+    }
+    stats["maxDepth"] = json!(documents.iter().map(|document| stat(document, "maxDepth")).max());
+    let refs = documents.iter().filter_map(|document| document["refs"].as_array()).flatten();
+    json!({
+        "marker": documents[0]["marker"],
+        "root": root,
+        "refs": refs.collect::<Vec<_>>(),
+        "truncated": documents.iter().any(|document| document["truncated"] == true),
+        "stats": stats,
+    })
+}
+
+/// The script that calls the function of an agent, with an element if it named one. The function is
+/// read outside of the script's own names, which would hide variables of the page.
+fn build_evaluate_script(function: &str, element: Option<(&str, &Value)>) -> String {
+    let element = element.map_or(String::new(), |(ref_id, fingerprint)| {
+        format!(
+            "const found = window.__PASEO_BROWSER_AUTOMATION__?.resolve({}, {fingerprint}); if (!found?.ok) return JSON.stringify({{ staleRef: true }}); args.push(found.element);",
+            json!(ref_id)
+        )
+    });
+    format!(
+        "(async (read) => {{ try {{ const args = []; {element} const value = read(); const out = typeof value === 'function' ? await value(...args) : await value; return JSON.stringify({{ ok: true, resultJson: JSON.stringify(out === undefined ? null : out) ?? 'null' }}); }} catch (e) {{ return JSON.stringify({{ error: String(e && e.message ? e.message : e) }}); }} }})(() => (\n{function}\n))"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mouse_event(
+    event_type: &str,
+    x: f64,
+    y: f64,
+    button: &str,
+    click_count: u32,
+    modifiers: u32,
+    delta_x: f64,
+    delta_y: f64,
+) -> Value {
+    let mut event = json!({
+        "type": event_type,
+        "x": x,
+        "y": y,
+        "button": button,
+        "clickCount": click_count,
+        "modifiers": modifiers,
+    });
+    if event_type == "mouseWheel" {
+        event["deltaX"] = json!(delta_x);
+        event["deltaY"] = json!(delta_y);
+    }
+    event
+}
+
+fn key_event(event_type: &str, key: &str, code: &str, key_code: i32, text: Option<&str>, modifiers: u32) -> Value {
+    let mut event = json!({
+        "type": event_type,
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": key_code,
+        "nativeVirtualKeyCode": key_code,
+        "modifiers": modifiers,
+    });
+    if let Some(text) = text {
+        event["text"] = json!(text);
+        event["unmodifiedText"] = json!(text);
+    }
+    event
 }
 
 async fn browser_engine_loop(
@@ -2808,6 +3265,7 @@ async fn browser_engine_loop(
         tabs: HashMap::new(),
         tab_order: Vec::new(),
         session_to_browser: HashMap::new(),
+        user_sessions: UserSessions::default(),
         closing,
         active_browser_id: None,
         screencast_browser_id: None,
@@ -2844,65 +3302,75 @@ async fn browser_engine_loop(
                         }
                     }
                     BrowserCommand::Navigate { browser_id, url } => {
+                        engine.begin_navigation(&browser_id).await;
                         let _ = engine.navigate_tab(&browser_id, &url).await;
+                        engine.end_navigation(&browser_id);
                     }
                     BrowserCommand::Back { browser_id } => {
+                        engine.begin_navigation(&browser_id).await;
                         let _ = engine.navigate_history(&browser_id, -1).await;
+                        engine.end_navigation(&browser_id);
                     }
                     BrowserCommand::Forward { browser_id } => {
+                        engine.begin_navigation(&browser_id).await;
                         let _ = engine.navigate_history(&browser_id, 1).await;
+                        engine.end_navigation(&browser_id);
                     }
                     BrowserCommand::Reload { browser_id } => {
+                        engine.begin_navigation(&browser_id).await;
                         let _ = engine.reload_tab(&browser_id).await;
+                        engine.end_navigation(&browser_id);
                     }
                     BrowserCommand::Resize { browser_id, width, height, dpr } => {
-                        let _ = engine.resize_tab(&browser_id, width, height, dpr).await;
+                        match engine.tabs.get_mut(&browser_id) {
+                            Some(tab) if tab.dialog.is_some() => tab.size_after_dialog = Some((width, height, dpr)),
+                            _ => drop(engine.resize_tab(&browser_id, width, height, dpr).await),
+                        }
                     }
                     BrowserCommand::SetScreencast { browser_id } => {
                         engine.set_screencast(browser_id).await;
                     }
                     BrowserCommand::Mouse { browser_id, kind, x, y, button, clicks, modifiers, delta_x, delta_y } => {
-                        if let Some(tab) = engine.tabs.get_mut(&browser_id) {
-                            if kind == BrowserMouseKind::Pressed {
-                                tab.agent_driven = false;
-                            }
-                            let sid = tab.session_id.clone();
-                            let event_type = match kind {
-                                BrowserMouseKind::Moved => "mouseMoved",
-                                BrowserMouseKind::Pressed => "mousePressed",
-                                BrowserMouseKind::Released => "mouseReleased",
-                                BrowserMouseKind::Wheel => "mouseWheel",
-                            };
-                            let _ = engine
-                                .dispatch_cdp_mouse(&sid, event_type, x, y, button.as_cdp(), clicks, modifiers, delta_x, delta_y)
-                                .await;
+                        let event_type = match kind {
+                            BrowserMouseKind::Moved => "mouseMoved",
+                            BrowserMouseKind::Pressed => "mousePressed",
+                            BrowserMouseKind::Released => "mouseReleased",
+                            BrowserMouseKind::Wheel => "mouseWheel",
+                        };
+                        let sid = if kind == BrowserMouseKind::Pressed {
+                            engine.user_acts(&browser_id)
+                        } else {
+                            engine.tabs.get(&browser_id).map(|tab| tab.session_id.clone())
+                        };
+                        if let Some(sid) = sid {
+                            let event = mouse_event(event_type, x, y, button.as_cdp(), clicks, modifiers, delta_x, delta_y);
+                            engine.post(&sid, "Input.dispatchMouseEvent", event);
                         }
                     }
                     BrowserCommand::Key { browser_id, kind, key, code, key_code, text, modifiers } => {
-                        if let Some(tab) = engine.tabs.get_mut(&browser_id) {
-                            tab.agent_driven = false;
-                            let sid = tab.session_id.clone();
+                        if let Some(sid) = engine.user_acts(&browser_id) {
                             let event_type = match kind {
                                 BrowserKeyKind::Down => "rawKeyDown",
                                 BrowserKeyKind::Up => "keyUp",
                             };
-                            let _ = engine
-                                .dispatch_cdp_key(&sid, event_type, &key, &code, key_code, text.as_deref(), modifiers)
-                                .await;
+                            let event = key_event(event_type, &key, &code, key_code, text.as_deref(), modifiers);
+                            engine.post(&sid, "Input.dispatchKeyEvent", event);
                             if kind == BrowserKeyKind::Down
                                 && let Some(ref txt) = text
                                 && (modifiers & (2 | 4)) == 0
                             {
-                                let _ = engine
-                                    .dispatch_cdp_key(&sid, "char", &key, &code, key_code, Some(txt.as_str()), modifiers)
-                                    .await;
+                                let event = key_event("char", &key, &code, key_code, Some(txt.as_str()), modifiers);
+                                engine.post(&sid, "Input.dispatchKeyEvent", event);
                             }
                         }
                     }
                     BrowserCommand::InsertText { browser_id, text } => {
-                        if let Some(sid) = engine.tabs.get(&browser_id).map(|t| t.session_id.clone()) {
-                            let _ = engine.cdp_call(Some(&sid), "Input.insertText", json!({ "text": text })).await;
+                        if let Some(sid) = engine.user_acts(&browser_id) {
+                            engine.post(&sid, "Input.insertText", json!({ "text": text }));
                         }
+                    }
+                    BrowserCommand::AnswerDialog { browser_id, accept, text } => {
+                        engine.answer_dialog(&browser_id, accept, &text).await;
                     }
                     BrowserCommand::Automation { request, fallback_workspace_id, reply } => {
                         // What a page sent before the request, such as console messages, belongs in the answer.
@@ -3275,11 +3743,12 @@ fn build_select_script(ref_id: &str, fingerprint: &Value, value: &str) -> String
     )
 }
 
-const ARIA_SNAPSHOT_SCRIPT: &str = r#"(() => {
+/// Reads one document. Its budget is what the documents before it have left.
+const ARIA_SNAPSHOT_SCRIPT: &str = r#"(BUDGET) => {
   const MARKER = "__PASEO_ARIA_SNAPSHOT__";
-  const MAX_NODES = 1500;
-  const MAX_REFS = 500;
-  const MAX_TEXT_LENGTH = 80000;
+  const MAX_NODES = BUDGET.nodes;
+  const MAX_REFS = BUDGET.refs;
+  const MAX_TEXT_LENGTH = BUDGET.text;
   const ACTIONABLE_ROLES = new Set([
     'button','checkbox','combobox','link','menuitem','option','radio',
     'searchbox','slider','spinbutton','switch','tab','textbox','treeitem'
@@ -3397,6 +3866,7 @@ const ARIA_SNAPSHOT_SCRIPT: &str = r#"(() => {
   }
   const runtime = {
     refs: new Map(),
+    frames: [],
     resolve(ref, fp) {
       const el = this.refs.get(ref);
       if (!el || !el.isConnected || !fpMatches(el, fp)) return { ok: false, reason: 'stale_ref' };
@@ -3430,7 +3900,7 @@ const ARIA_SNAPSHOT_SCRIPT: &str = r#"(() => {
   }
   function assignRef(el, node) {
     if (refCount >= MAX_REFS) { truncated = true; return; }
-    const ref = '@e' + (++refCount);
+    const ref = '@e' + (BUDGET.firstRef + ++refCount);
     runtime.refs.set(ref, el);
     node.ref = ref;
     node.fingerprint = fingerprintFor(el, node.role, node.name);
@@ -3461,6 +3931,7 @@ const ARIA_SNAPSHOT_SCRIPT: &str = r#"(() => {
       ? { kind: 'role', role, name, tagName: dom.tagName.toLowerCase(), attributes: stateAttrs(dom, role), children }
       : { kind: 'group', children };
     fileInputs.delete(dom);
+    if (dom.tagName.toLowerCase() === 'iframe' && role) node.frame = runtime.frames.push(dom) - 1;
     if (role && ACTIONABLE_ROLES.has(role) && vis === 'box' && !dis) assignRef(dom, node);
     return node;
   }
@@ -3490,9 +3961,16 @@ const ARIA_SNAPSHOT_SCRIPT: &str = r#"(() => {
       return { ref, fingerprint: fingerprintFor(el, role, nameFor(el, role)) };
     }),
     truncated,
+    frames: runtime.frames.length,
+    budget: {
+      nodes: MAX_NODES - nodeCount,
+      refs: MAX_REFS - refCount,
+      text: textBudget,
+      firstRef: BUDGET.firstRef + refCount
+    },
     stats: { nodeCount, refCount, textLength: 0, iframeCount, maxDepth }
   });
-})()"#;
+}"#;
 
 #[cfg(test)]
 mod tests {
@@ -3951,18 +4429,36 @@ mod tests {
         std::thread::spawn(move || {
             use std::io::{Read, Write};
             for mut stream in listener.incoming().flatten() {
-                let mut request = [0u8; 512];
-                let read = stream.read(&mut request).unwrap_or(0);
-                let page = if request[..read].starts_with(b"GET /second") {
-                    "<title>Second</title><button onclick='window.close()'>Close me</button>"
-                } else {
-                    "<title>First</title><h1>-</h1>\
-                     <button onclick=\"document.querySelector('h1').textContent = 'got ' + confirm('Sure?')\">Ask</button>\
-                     <a href=/second target=_blank>Link</a>"
-                };
-                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
-                let response = format!("{head}\r\nContent-Length: {}\r\n\r\n{page}", page.len());
-                let _ = stream.write_all(response.as_bytes());
+                // Chromium also opens connections on which it asks nothing yet.
+                std::thread::spawn(move || {
+                    let mut request = [0u8; 512];
+                    let read = stream.read(&mut request).unwrap_or(0);
+                    let page = if request[..read].starts_with(b"GET /second") {
+                        "<title>Second</title><button onclick='window.close()'>Close me</button>"
+                    } else if request[..read].starts_with(b"GET /outer") {
+                        "<title>Outer</title><script>var out = 'global', args = 1, value = 2, read = 3</script>\
+                         <div style='height: 900px'>Outer text</div>\
+                         <iframe src=/middle title=Middle style='width: 500px; height: 300px; margin-left: 40px; border: 7px solid; padding: 9px'></iframe>"
+                    } else if request[..read].starts_with(b"GET /middle") {
+                        // 127.0.0.1 and localhost are two sites, so the inner frame has its own process.
+                        "<div style='height: 500px'>Middle text</div><button onclick='this.textContent = \"Pressed\"'>Near</button>\
+                         <iframe title=Inner style='width: 400px; height: 200px; transform: scale(0.8)'></iframe>\
+                         <script>document.querySelector('iframe').src = '//localhost:' + location.port + '/inner'</script>"
+                    } else if request[..read].starts_with(b"GET /inner") {
+                        "<div style='height: 400px'>Inner text</div><button onclick='this.textContent = \"Reached\"'>Far</button>\
+                         <input aria-label=Name><select aria-label=Size><option>S<option>L</select><input type=file aria-label=File>"
+                    } else if request[..read].starts_with(b"GET /prompt") {
+                        "<title>Prompt</title><h1>-</h1><button style='position: fixed; inset: 0; width: 100%' \
+                         onclick=\"document.querySelector('h1').textContent = 'got ' + prompt('Name?', 'Ann')\">Ask</button>"
+                    } else {
+                        "<title>First</title><h1>-</h1>\
+                         <button onclick=\"document.querySelector('h1').textContent = 'got ' + confirm('Sure?')\">Ask</button>\
+                         <a href=/second target=_blank>Link</a>"
+                    };
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
+                    let response = format!("{head}\r\nContent-Length: {}\r\n\r\n{page}", page.len());
+                    let _ = stream.write_all(response.as_bytes());
+                });
             }
         });
         let profile = std::env::temp_dir().join(format!("tpui-cdp-test-{}", new_uuid_v4()));
@@ -4010,6 +4506,131 @@ mod tests {
         assert_eq!(clicked["dialogs"][0]["message"], "Sure?");
         assert_eq!(clicked["dialogs"][0]["action"], "dismissed");
         agent_command(&browser.handle, "wait", json!({ "browserId": id, "text": "got false" }));
+    }
+
+    /// The ref of the element that a snapshot describes with `text`.
+    fn ref_of(snapshot: &Value, text: &str) -> String {
+        let yaml = snapshot["result"]["snapshot"].as_str().unwrap();
+        let line = yaml.lines().find(|line| line.contains(text)).unwrap_or_else(|| panic!("no {text} in {yaml}"));
+        let (_, found) = line.split_once("[ref=").unwrap_or_else(|| panic!("no ref in {line}"));
+        found.split(']').next().unwrap().to_owned()
+    }
+
+    #[test]
+    fn agents_read_and_operate_the_frames_of_a_page() {
+        let Some((browser, _events, url)) = engine_with_pages() else { return };
+        let on = |command: &str, args: Value| agent_command(&browser.handle, command, args);
+        let id = on("new_tab", json!({ "url": format!("{url}outer") }))["result"]["browserId"].clone();
+        on("wait", json!({ "browserId": id, "text": "Inner text" }));
+        let snapshot = on("snapshot", json!({ "browserId": id }));
+        let yaml = snapshot["result"]["snapshot"].as_str().unwrap();
+        let depth = |text: &str| {
+            let line = yaml.lines().find(|line| line.contains(text)).unwrap_or_else(|| panic!("no {text} in {yaml}"));
+            line.len() - line.trim_start().len()
+        };
+        assert!(depth("Middle\"") < depth("Middle text"), "{yaml}");
+        assert!(depth("Middle text") < depth("Inner text"), "{yaml}");
+        assert_eq!(snapshot["result"]["stats"]["iframeCount"], 2);
+        let refs: Vec<&str> = yaml.split("[ref=").skip(1).map(|rest| rest.split(']').next().unwrap()).collect();
+        assert_eq!(refs.iter().collect::<HashSet<_>>().len(), refs.len(), "{yaml}");
+
+        let (near, far) = (ref_of(&snapshot, "\"Near\""), ref_of(&snapshot, "\"Far\""));
+        on("click", json!({ "browserId": id, "ref": near }));
+        on("wait", json!({ "browserId": id, "text": "Pressed" }));
+        let snapshot = on("snapshot", json!({ "browserId": id }));
+        assert_eq!(ref_of(&snapshot, "\"Far\""), far);
+        on("click", json!({ "browserId": id, "ref": far }));
+        on("wait", json!({ "browserId": id, "text": "Reached" }));
+
+        let (name, size) = (ref_of(&snapshot, "\"Name\""), ref_of(&snapshot, "\"Size\""));
+        let value_of = |element: &str| {
+            let args = json!({ "browserId": id, "ref": element, "function": "(el) => el.value + ' in ' + el.ownerDocument.location.pathname" });
+            on("evaluate", args)["result"]["resultJson"].clone()
+        };
+        on("fill", json!({ "browserId": id, "ref": name, "value": "Ann" }));
+        on("type", json!({ "browserId": id, "ref": name, "text": "a" }));
+        on("select", json!({ "browserId": id, "ref": size, "value": "L" }));
+        assert_eq!(value_of(&name), "\"Anna in /inner\"");
+        assert_eq!(value_of(&size), "\"L in /inner\"");
+        on("hover", json!({ "browserId": id, "ref": name }));
+    }
+
+    #[test]
+    fn agents_read_page_globals_with_any_name() {
+        let Some((browser, _events, url)) = engine_with_pages() else { return };
+        let on = |command: &str, args: Value| agent_command(&browser.handle, command, args);
+        let id = on("new_tab", json!({ "url": format!("{url}outer") }))["result"]["browserId"].clone();
+        for (function, expected) in [
+            ("() => [out, args, value, read]", "[\"global\",1,2,3]"),
+            ("[out, args, value, read] // no function", "[\"global\",1,2,3]"),
+            ("async () => { await null; return out }", "\"global\""),
+            ("() => {}", "null"),
+        ] {
+            let answer = on("evaluate", json!({ "browserId": id, "function": function }));
+            assert_eq!(answer["result"]["resultJson"], expected, "{function}");
+        }
+    }
+
+    #[test]
+    fn a_question_after_a_click_of_the_user_waits_for_their_answer() {
+        let Some((browser, events, url)) = engine_with_pages() else { return };
+        let handle = &browser.handle;
+        let url = format!("{url}prompt");
+        handle.send(BrowserCommand::OpenTab { workspace_id: "ws-test".into(), url: url.clone(), activate: true });
+        let id = agent_tabs(handle, 1)[0]["browserId"].as_str().unwrap().to_owned();
+        let click = || {
+            for kind in [BrowserMouseKind::Moved, BrowserMouseKind::Pressed, BrowserMouseKind::Released] {
+                handle.send(BrowserCommand::Mouse {
+                    browser_id: id.clone(),
+                    kind,
+                    x: 200.0,
+                    y: 200.0,
+                    button: BrowserMouseButton::Left,
+                    clicks: 1,
+                    modifiers: 0,
+                    delta_x: 0.0,
+                    delta_y: 0.0,
+                });
+            }
+        };
+        let question = |is_open: bool| loop {
+            let event = events.recv_timeout(Duration::from_secs(30)).expect("the question");
+            if let BrowserEvent::TabsChanged(tabs) = event
+                && tabs[0].dialog.is_some() == is_open
+            {
+                break tabs[0].dialog.clone();
+            }
+        };
+        let expected = PageDialog { kind: "prompt".into(), message: "Name?".into(), default_text: "Ann".into() };
+
+        // An agent used the tab before, which ends with the click.
+        agent_command(handle, "wait", json!({ "browserId": id, "text": "Ask" }));
+        click();
+        assert_eq!(question(true), Some(expected.clone()));
+        let request = json!({
+            "type": "browser.automation.execute.request",
+            "requestId": "meanwhile",
+            "workspaceId": "ws-test",
+            "command": { "command": "snapshot", "args": { "browserId": id } },
+        });
+        let refused = handle.execute_automation(request, None).blocking_recv().unwrap();
+        println!("{refused}");
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["error"]["retryable"], true);
+        assert!(refused["error"]["message"].as_str().unwrap().contains("Name?"), "{refused}");
+        handle.send(BrowserCommand::Resize { browser_id: id.clone(), width: 700, height: 500, dpr: 1.0 });
+        handle.send(BrowserCommand::AnswerDialog { browser_id: id.clone(), accept: true, text: "Bea".into() });
+        question(false);
+        agent_command(handle, "wait", json!({ "browserId": id, "text": "got Bea" }));
+        let size = json!({ "browserId": id, "function": "() => innerWidth" });
+        assert_eq!(agent_command(handle, "evaluate", size)["result"]["resultJson"], "700");
+
+        // Leaving the page answers for the user.
+        click();
+        assert_eq!(question(true), Some(expected));
+        handle.send(BrowserCommand::Navigate { browser_id: id.clone(), url: url.replace("prompt", "second") });
+        question(false);
+        agent_command(handle, "wait", json!({ "browserId": id, "text": "Close me" }));
     }
 
     #[test]

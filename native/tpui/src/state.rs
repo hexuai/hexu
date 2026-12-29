@@ -2096,6 +2096,8 @@ pub struct BrowserUiState {
     pub last_viewport_size: Option<(String, u32, u32, f32)>,
     pub screencast_target: Option<String>,
     pub focus_url_bar: bool,
+    /// The answer typed for the `prompt` of a page, with the ID of its tab.
+    pub prompt_draft: Option<(String, String)>,
 }
 
 impl ExplorerState {
@@ -3067,6 +3069,10 @@ impl AppState {
                     if self.browser.tabs.iter().any(|tab| tab.browser_id == id) {
                         self.browser.selected_tab_id = Some(id);
                     }
+                }
+                crate::browser::BrowserEvent::Alert(message) => {
+                    let message: String = message.chars().take(300).collect();
+                    self.show_toast(format!("The page says: {message}"));
                 }
                 crate::browser::BrowserEvent::Frame(frame) => {
                     if self.browser.closing.contains(&frame.browser_id) {

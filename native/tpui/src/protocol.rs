@@ -85,6 +85,16 @@ pub struct DaemonConfig {
     pub env_overrides: BTreeMap<String, String>,
 }
 
+/// The change that gives agents the browser tools, or takes them away. `has_legacy` is whether the
+/// daemon has `browserTools`.
+pub fn browser_tools_patch(on: bool, has_legacy: bool) -> Value {
+    let mut patch = json!({ "tools": { "groups": { "browser": on } } });
+    if has_legacy {
+        patch["browserTools"] = json!({ "enabled": on });
+    }
+    patch
+}
+
 impl DaemonConfig {
     /// Folds legacy `browserTools.enabled` into `tools.groups.browser` when the newer field is absent.
     pub fn normalize(mut self) -> Self {
