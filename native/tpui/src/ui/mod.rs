@@ -3193,6 +3193,41 @@ mod tests {
     }
 
     #[test]
+    fn the_foot_of_the_sidebar_shows_the_icons_of_compiled_plugins() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.experimental_aot_plugins = true;
+        let icon = |id: &str, badge: &str| {
+            serde_json::json!({ "id": id, "tree": {
+                "kind": "pill", "icon": "Zap", "label": id, "actionId": "p_0", "active": true,
+                "badge": badge, "tone": "warning",
+            } })
+        };
+        let yolo = serde_json::json!({ "footerIcons": [icon("yolo", "29m")] });
+        state.aot_plugins.show_output("paseo-yolo", yolo.clone());
+        let badge = |state: &mut AppState, text: &str| {
+            run_pass(&ctx, state, Vec::new());
+            shapes_and_page(state, &ctx).0.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos),
+                _ => None,
+            })
+        };
+        assert_eq!(badge(&mut state, "29m"), None, "the built-in switch is there instead");
+        // The built-in switch unloaded the plugin.
+        state.config.builtin_plugin_uis.yolo = false;
+        state.aot_plugins.show_output("paseo-yolo", yolo);
+        let at = badge(&mut state, "29m").expect("the plugin's icon");
+        assert!(at.x < state.left_sidebar_width - 100.0 && at.y > 780.0, "{at:?}");
+
+        // Icons without room stay away from the app's own buttons.
+        let many: Vec<_> = (0..30).map(|n| icon(&format!("i{n}"), &format!("n{n}"))).collect();
+        state.aot_plugins.show_output("many", serde_json::json!({ "footerIcons": many }));
+        assert!(badge(&mut state, "n0").is_some());
+        assert_eq!(badge(&mut state, "n29"), None);
+        state.config.disabled_plugin_uis.insert("paseo-yolo".into());
+        assert_eq!(badge(&mut state, "29m"), None);
+    }
+
+    #[test]
     fn the_yolo_warning_names_what_it_approves_at_once() {
         let (ctx, mut state) = test_ctx_and_state();
         let request = |id: &str, command: &str| {

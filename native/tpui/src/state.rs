@@ -1,7 +1,7 @@
 use crate::agent_data::AgentData;
 use crate::ask::{Ask, RenameTarget};
 use crate::client::{
-    ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand, shown_address,
+    ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, PluginNews, TimelinePage, UiCommand, shown_address,
 };
 use crate::clipboard::PastedImage;
 use crate::compaction;
@@ -47,7 +47,7 @@ use crate::ui::widgets::{SUMMARY_LENGTH, single_line_summary};
 use crate::units::Units;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -2805,6 +2805,10 @@ pub struct AppState {
     aot_calls: BTreeMap<u64, String>,
     /// Answers for the next run of each plugin.
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
+    /// What the compiled plugins listen to on this connection.
+    aot_subs: BTreeSet<(String, u64)>,
+    /// Those of `aot_subs` that broke off. They start again once the daemon lists its plugins.
+    aot_subs_lost: BTreeSet<(String, u64)>,
     /// The plugin theme, the theme and the system appearance that the colours were made from.
     applied_theme: Option<(Option<String>, ThemeKind, bool)>,
     /// A theme that is applied once a whole frame is drawn in the one before.
@@ -3097,6 +3101,8 @@ impl AppState {
             aot_feed: AotFeed::default(),
             aot_calls: BTreeMap::new(),
             aot_answers: BTreeMap::new(),
+            aot_subs: BTreeSet::new(),
+            aot_subs_lost: BTreeSet::new(),
             applied_theme: None,
             next_look: None,
             plugin_rpc_cache: BTreeMap::new(),
@@ -3631,6 +3637,53 @@ impl AppState {
         self.aot_answers.entry(plugin_id).or_default().push(answer);
     }
 
+    /// Asks for what the compiled plugins newly listen to, and ends what they no longer do.
+    fn sync_aot_subscriptions(&mut self) {
+        if !self.features().plugin_subscriptions {
+            return;
+        }
+        let subs = || {
+            let shown = self.aot_plugins.loaded_outputs().filter(|(plugin_id, _)| self.lists_compiled(plugin_id));
+            shown.flat_map(|(plugin_id, out)| out.subscriptions.iter().map(move |sub| (plugin_id, sub)))
+        };
+        let is_open = |plugin_id: &str, id: u64| self.aot_subs.iter().any(|(plugin, sub)| *sub == id && plugin == plugin_id);
+        // Most frames change nothing.
+        if subs().count() == self.aot_subs.len() && subs().all(|(plugin_id, sub)| is_open(plugin_id, sub.id)) {
+            return;
+        }
+        for (plugin_id, sub) in subs().filter(|(plugin_id, sub)| !is_open(plugin_id, sub.id)) {
+            self.send_cmd(UiCommand::PluginRpcSubscribe {
+                plugin_id: plugin_id.to_owned(),
+                method: sub.name.clone(),
+                input: sub.input.clone(),
+                sub: sub.id,
+            });
+        }
+        let wanted: BTreeSet<(String, u64)> = subs().map(|(plugin_id, sub)| (plugin_id.to_owned(), sub.id)).collect();
+        for (plugin_id, sub) in self.aot_subs.difference(&wanted) {
+            self.send_cmd(UiCommand::PluginRpcRelease { plugin_id: plugin_id.clone(), sub: *sub });
+        }
+        self.aot_subs = wanted;
+    }
+
+    fn hear_for_plugin(&mut self, plugin_id: String, sub: u64, news: PluginNews) {
+        let key = (plugin_id, sub);
+        if !self.aot_subs.contains(&key) {
+            return;
+        }
+        let news = match news {
+            PluginNews::Live => json!({ "sub": sub, "kind": "live" }),
+            PluginNews::Event(event) => json!({ "sub": sub, "kind": "event", "event": event }),
+            PluginNews::Ended => json!({ "sub": sub, "kind": "closed" }),
+            PluginNews::Refused(error) => json!({ "sub": sub, "kind": "closed", "error": error }),
+            PluginNews::Lost => {
+                self.aot_subs_lost.insert(key);
+                return;
+            }
+        };
+        self.aot_answers.entry(key.0).or_default().push(news);
+    }
+
     fn apply_aot_effects(
         &mut self,
         plugin_id: &str,
@@ -3694,6 +3747,19 @@ impl AppState {
                     let request = UiCommand::PluginReloadAgent { plugin_id: plugin_id.clone(), agent_id, call };
                     self.ask_for_plugin(&plugin_id, call, request);
                 }
+                crate::plugin_aot::PluginEffect::SendMessage { agent_id, text, call } => {
+                    let sent = if !matches!(self.connection, ConnectionState::Connected(_)) {
+                        Err("Paseo is not connected".to_owned())
+                    } else if !self.agents.contains_key(&agent_id) {
+                        Err("The agent is not open".to_owned())
+                    } else {
+                        let draft = ComposerDraft { text: text.clone(), images: Vec::new() };
+                        let behavior = self.config.send_behavior;
+                        self.dispatch_message_to_agent(agent_id, text, Vec::new(), draft, behavior);
+                        Ok(serde_json::Value::Null)
+                    };
+                    self.answer_plugin(plugin_id.to_owned(), call, sent);
+                }
             }
         }
     }
@@ -3733,6 +3799,7 @@ impl AppState {
         for (pid, effect) in self.aot_plugins.poll_runs() {
             self.apply_aot_effects(&pid, vec![effect], ctx);
         }
+        self.sync_aot_subscriptions();
         if self.aot_plugins.any_loaded() {
             self.feed_aot_plugins(ctx, had_events);
         }
@@ -5040,6 +5107,9 @@ impl AppState {
                     self.last_connected_hostname = Some(info.hostname.clone());
                     let connected_server_id = (!info.server_id.is_empty()).then(|| info.server_id.clone());
                     self.connection = ConnectionState::Connected(info);
+                    // The daemon ended them with the connection before.
+                    self.aot_subs.clear();
+                    self.aot_subs_lost.clear();
                     self.sync_timeline_cache_daemon(connected_server_id);
                     self.add_project.folders.reconnected();
                     self.add_project.repos.reconnected();
@@ -5147,6 +5217,9 @@ impl AppState {
                         }
                         self.answer_plugin(plugin_id, call, output);
                     }
+                }
+                DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
+                    self.hear_for_plugin(plugin_id, sub, news);
                 }
                 DaemonEvent::RttMs(ms) => {
                     self.rtt_ms = Some(ms);
@@ -6241,6 +6314,9 @@ impl AppState {
 
                 DaemonEvent::PluginsListed(list) => {
                     self.plugins = list;
+                    for sub in std::mem::take(&mut self.aot_subs_lost) {
+                        self.aot_subs.remove(&sub);
+                    }
                 }
                 DaemonEvent::PluginCatalogLoaded(list) => {
                     self.plugin_catalog = list;
@@ -12117,6 +12193,98 @@ mod tests {
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0]["call"], 3);
         assert!(failed[0]["error"].is_string());
+    }
+
+    #[test]
+    fn a_plugin_hears_what_it_listens_to_on_each_connection() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let config = AppConfig { experimental_aot_plugins: true, ..AppConfig::default() };
+        let client = Some(DaemonClientHandle { cmd_tx, event_rx });
+        let url = "ws://127.0.0.1:6767/ws".to_owned();
+        let mut state = AppState::new(url, None, ThemeKind::PaseoDark, fastframe_text::detect(), client, config);
+        let ctx = egui::Context::default();
+        let mut subs = |state: &mut AppState| {
+            state.sync_aot_subscriptions();
+            let mut asked = Vec::new();
+            while let Ok(command) = sent.try_recv() {
+                match command {
+                    UiCommand::PluginRpcSubscribe { plugin_id, method, sub, .. } => {
+                        asked.push(format!("{plugin_id} {method} {sub}"));
+                    }
+                    UiCommand::PluginRpcRelease { plugin_id, sub } => asked.push(format!("end {plugin_id} {sub}")),
+                    _ => {}
+                }
+            }
+            asked
+        };
+        let connected = || {
+            let info = json!({ "status": "server_info", "serverId": "s", "hostname": "h",
+                "features": { "pluginSubscriptions": true } });
+            DaemonEvent::Connected(serde_json::from_value(info).expect("info"))
+        };
+        let news = |sub: u64, news: PluginNews| DaemonEvent::PluginSubscription { plugin_id: "p".into(), sub, news };
+        let listening = |ids: &[u64]| {
+            json!({ "subscriptions": ids.iter().map(|id| json!({ "id": id, "name": "x.watch", "input": {} })).collect::<Vec<_>>() })
+        };
+        state.aot_plugins.show_output("p", listening(&[1, 2]));
+        assert!(subs(&mut state).is_empty(), "nothing is connected");
+        events.send(connected()).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(subs(&mut state), ["p x.watch 1", "p x.watch 2"]);
+        assert!(subs(&mut state).is_empty());
+
+        events.send(news(1, PluginNews::Event(json!(7)))).unwrap();
+        events.send(news(9, PluginNews::Event(json!(8)))).unwrap();
+        state.drain_daemon_events(&ctx);
+        let heard = std::mem::take(&mut state.aot_answers).remove("p");
+        assert_eq!(heard, Some(vec![json!({ "sub": 1, "kind": "event", "event": 7 })]));
+
+        // One that broke off starts again with the plugin.
+        events.send(news(1, PluginNews::Lost)).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(subs(&mut state).is_empty());
+        events.send(DaemonEvent::PluginsListed(Vec::new())).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(subs(&mut state), ["p x.watch 1"]);
+
+        state.aot_plugins.show_output("p", listening(&[2]));
+        assert_eq!(subs(&mut state), ["end p 1"]);
+
+        // Plugins number their subscriptions themselves.
+        state.aot_plugins.show_output("q", listening(&[2]));
+        assert_eq!(subs(&mut state), ["q x.watch 2"]);
+        state.aot_plugins.show_output("q", listening(&[]));
+        assert_eq!(subs(&mut state), ["end q 2"]);
+        events.send(DaemonEvent::Disconnected { reason: "gone".into() }).unwrap();
+        events.send(connected()).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(subs(&mut state), ["p x.watch 2"]);
+    }
+
+    #[test]
+    fn a_plugin_sends_a_message_to_an_agent() {
+        use crate::plugin_aot::PluginEffect;
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let client = Some(DaemonClientHandle { cmd_tx, event_rx });
+        let url = "ws://127.0.0.1:6767/ws".to_owned();
+        let text = fastframe_text::detect();
+        let mut state = AppState::new(url, None, ThemeKind::PaseoDark, text, client, AppConfig::default());
+        let info = serde_json::from_value(json!({ "status": "server_info", "serverId": "s", "hostname": "h" }));
+        state.connection = ConnectionState::Connected(info.expect("info"));
+        let agent = AgentSnapshot { id: "a".into(), provider: "claude".into(), ..Default::default() };
+        state.agents.insert("a".into(), AgentEntry::from_snapshot(agent, None));
+        let send = |agent_id: &str, call| PluginEffect::SendMessage { agent_id: agent_id.into(), text: "Hi".into(), call };
+        state.apply_aot_effects("p", vec![send("a", 1), send("gone", 2)], &egui::Context::default());
+        let messages: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|command| matches!(command, UiCommand::SendMessage { agent_id, text, .. } if agent_id == "a" && text == "Hi"))
+            .collect();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(state.aot_answers["p"], [
+            json!({ "call": 1, "output": null }),
+            json!({ "call": 2, "error": "The agent is not open" }),
+        ]);
     }
 
     #[test]

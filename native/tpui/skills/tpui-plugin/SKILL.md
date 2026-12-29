@@ -21,13 +21,14 @@ The script is the reference for everything below. If it and this skill disagree,
 | --- | --- |
 | `addScreen`, `addWorkspacePanel` | A page. The sidebar has one row per plugin under **Tools**, which has the title of its first screen and opens it. Buttons on the page switch between several screens, and the command palette lists them all. |
 | `addSettingsScreen` | A page behind the gear of the plugin's page |
+| `addSidebarFooterIcon` | A button beside the app's own at the foot of the sidebar, with its badge. `openPopover` works here. Icons that have no room are not shown. |
 | `addSidebarHeaderItem`, `addSidebarFooterItem` | Only the icon and the number of the plugin's sidebar row. `onPress` is ignored, and without a screen there is no row. |
 | `addComposerItem`, `addComposerPillItem` | A lone `Select` or `Combobox` goes into the message box. Everything else goes above it, where text breaks into one letter per line unless it is in a `ComposerPill` or a `Pressable`. `openPopover` works here. |
 | `addChatFooterItem` | Above the message box, not in the chat, with the same limit on text |
-| `addCommandCenterItem`, `addAction` | An entry in the command palette, without keys. An action needs `run`. |
+| `addCommandCenterItem`, `addAction` | An entry in the command palette, without keys. An action needs `run`, and is listed itself only if no Command Center item names it. |
 | `addSlashCommand` | A slash command |
 | `addTheme` | A theme |
-| `addWorkspaceRowBadgeItem`, `addAttachmentSource`, `addFilePanel`, `addHeaderButton`, `addComposerPill`, `addKeybinding`, `addTimelineTransformer`, `addTimelineRenderer`, `subscribe` | Accepted, but nothing is shown and nothing happens |
+| `addWorkspaceRowBadgeItem`, `addAttachmentSource`, `addFilePanel`, `addHeaderButton`, `addComposerPill`, `addKeybinding`, `addTimelineTransformer`, `addTimelineRenderer` | Accepted, but nothing is shown and nothing happens |
 | `addAgentPanel`, `addSidebarView`, `addMarkdownMatcher`, `addCodeBlockRenderer`, `addNewWorkspaceItem`, `onNotificationOpen`, `workspaceLayout`, `sidebarView`, `playAudio`, `i18n` | Missing. Calling one ends `contribute` and adds a "Plugin error" page. |
 
 If all that the user wants is in the last two rows, say that tpui cannot show it before you write code.
@@ -58,9 +59,9 @@ if (typeof client.addAgentPanel === "function") client.addAgentPanel(panel);
 
 **Navigation.** Commands get `args`, `agent`, `workspace`, `paseo`, `rpc`, `openScreen` and `toast`, but no `workspaceLayout`. Fall back to `openScreen({ screenId })`, which also takes the ID of a workspace panel or settings screen. `params` do not arrive. Components get no `navigation` and no `tab`.
 
-**Paseo calls.** `usePaseo()` has `agents.list`, `agents.ref(id).reload` and `.archive`, `workspaces.list` and `.archive`, and `projects.list`. `providers.snapshot` is empty and `setMetadata` rejects. Any other call, such as `agents.ref(id).send`, is not a function. Do that work in a plugin RPC, because the server code has the whole SDK.
+**Paseo calls.** `usePaseo()` has `agents.list`, `agents.ref(id).reload`, `.archive` and `.send` with a text, `workspaces.list` and `.archive`, and `projects.list`. `providers.snapshot` is empty and `setMetadata` rejects. Any other call, such as `agents.ref(id).cancel`, is not a function. Do that work in a plugin RPC, because the server code has the whole SDK.
 
-**Data from the server.** `useRpc`, `useQuery`, `useMutation` and `useSettings` work. `useSubscription` stays `connecting` and never delivers an event, so poll with `refetchInterval` as well. `fetch` rejects.
+**Data from the server.** `useRpc`, `useQuery`, `useMutation`, `useSettings`, `useSubscription` and `client.subscribe` work. On a daemon without the `pluginSubscriptions` feature a subscription stays `connecting`, so poll with `refetchInterval` if such daemons matter. Binary events do not arrive. `fetch` rejects.
 
 **IDs.** Without a selected workspace or agent, a component gets the made-up IDs `ws_1` and `ag_1`. `useWorkspace` and `useAgent` return `undefined` for them.
 

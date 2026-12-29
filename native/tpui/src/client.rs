@@ -302,6 +302,17 @@ pub enum UiCommand {
         input: Value,
         call: u64,
     },
+    /// Listens to the server code of a plugin for the compiled plugin's subscription `sub`.
+    PluginRpcSubscribe {
+        plugin_id: String,
+        method: String,
+        input: Value,
+        sub: u64,
+    },
+    PluginRpcRelease {
+        plugin_id: String,
+        sub: u64,
+    },
     WatchBoard(Option<(u64, String)>),
     /// Changes the settings of the daemon that are in the patch.
     SetDaemonConfig(Value),
@@ -456,6 +467,19 @@ pub enum ArchiveTarget {
     ProviderSubagent { parent_agent_id: String, subagent_id: String },
 }
 
+/// What happened to a compiled plugin's subscription.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginNews {
+    Live,
+    Event(Value),
+    /// The server code ended it.
+    Ended,
+    /// It broke off, for example because the plugin stopped.
+    Lost,
+    /// The daemon did not start it.
+    Refused(String),
+}
+
 /// Pending `plugin.rpc.invoke` request metadata.
 struct PluginRpcRequest {
     plugin_id: String,
@@ -479,6 +503,10 @@ struct Requests {
     plugin_rpcs: HashMap<String, PluginRpcRequest>,
     /// Plugin, method and number of a compiled plugin's request, by request.
     plugin_calls: HashMap<String, (String, String, u64)>,
+    /// Plugin and subscription by request, or nothing once the plugin gave it up.
+    plugin_subs: HashMap<String, Option<(String, u64)>>,
+    /// Plugin and subscription by the daemon's name for it.
+    plugin_streams: HashMap<String, (String, u64)>,
     board: Option<BoardWatch>,
     /// Agent by request.
     timelines: HashMap<String, String>,
@@ -595,6 +623,18 @@ impl TerminalObservation {
 }
 
 impl Requests {
+    /// Forgets a compiled plugin's subscription. Returns the message that ends it on the daemon.
+    fn release_plugin_sub(&mut self, plugin_id: &str, sub: u64) -> Option<String> {
+        let is_it = |(plugin, id): &(String, u64)| *id == sub && plugin == plugin_id;
+        for asked in self.plugin_subs.values_mut() {
+            // The answer names the subscription to end.
+            asked.take_if(|asked| is_it(asked));
+        }
+        let stream = self.plugin_streams.iter().find(|(_, open)| is_it(open))?.0.clone();
+        self.plugin_streams.remove(&stream);
+        Some(build_release_subscription(&next_req_id("release"), &stream))
+    }
+
     fn watch_board(&mut self, next: Option<(u64, String)>) -> Vec<String> {
         let mut messages = Vec::new();
         if let Some(id) = self.board.take().and_then(|b| b.subscription_id) {
@@ -1162,6 +1202,11 @@ pub enum DaemonEvent {
         method: String,
         call: u64,
         output: Result<Value, String>,
+    },
+    PluginSubscription {
+        plugin_id: String,
+        sub: u64,
+        news: PluginNews,
     },
     BoardFeed {
         watch: u64,
@@ -2004,6 +2049,15 @@ async fn run_client_loop(
                                     requests.plugin_calls.insert(req_id, (plugin_id, method, call));
                                     pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
+                                UiCommand::PluginRpcSubscribe { plugin_id, method, input, sub } => {
+                                    let req_id = next_req_id("psub");
+                                    let payload = build_plugin_rpc_subscribe(&req_id, &plugin_id, &method, input);
+                                    requests.plugin_subs.insert(req_id, Some((plugin_id, sub)));
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
+                                }
+                                UiCommand::PluginRpcRelease { plugin_id, sub } => {
+                                    pending_ops.extend(requests.release_plugin_sub(&plugin_id, sub).map(TpC2sOp::RawJson));
+                                }
                                 UiCommand::FetchCheckoutStatus { cwd } => {
                                     let req_id = next_req_id("chkst");
                                     let payload = build_checkout_status(&req_id, &cwd);
@@ -2734,6 +2788,8 @@ fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
         | UiCommand::SendTerminalInput { .. }
         | UiCommand::PluginList
         | UiCommand::PluginCatalogGet
+        | UiCommand::PluginRpcSubscribe { .. }
+        | UiCommand::PluginRpcRelease { .. }
         | UiCommand::ListSchedules
         | UiCommand::SearchGithubRepos { .. }
         | UiCommand::DirectorySuggestions { .. }
@@ -2948,6 +3004,8 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::UpdateAgentMetadata { .. }
         | UiCommand::PluginRpc { .. }
         | UiCommand::PluginCall { .. }
+        | UiCommand::PluginRpcSubscribe { .. }
+        | UiCommand::PluginRpcRelease { .. }
         | UiCommand::PluginReloadAgent { .. }
         | UiCommand::FetchCheckoutStatus { .. }
         | UiCommand::FetchDiff { .. }
@@ -3967,27 +4025,6 @@ fn handle_inbound_session_value(
             }
             return Some(vec![build_plugin_list(&next_req_id("plist"))]);
         }
-        "plugin.rpc.subscribe.response" => {
-            let id = payload.get("subscriptionId")?.as_str()?;
-            let request = payload.get("requestId")?.as_str()?;
-            if let Some(board) = &mut requests.board && board.request_id == request {
-                board.subscription_id = Some(id.to_owned());
-            } else if request.starts_with("board-") {
-                return Some(vec![build_release_subscription(&next_req_id("unsub"), id)]);
-            }
-        }
-        "plugin.rpc.event" | "plugin.rpc.closed" => {
-            let id = payload.get("subscriptionId")?.as_str()?;
-            let board = requests.board.as_ref().filter(|b| b.subscription_id.as_deref() == Some(id))?;
-            let watch = board.watch;
-            let result = if let Some(event) = payload.get("event") {
-                crate::board::Feed::deserialize(event).map_err(|e| format!("Invalid board update: {e}"))
-            } else {
-                requests.board = None;
-                Err(payload.get("error").and_then(Value::as_str).unwrap_or("Board closed").to_owned())
-            };
-            emit(tx, ctx, DaemonEvent::BoardFeed { watch, result });
-        }
         "plugin.rpc.invoke.response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str).unwrap_or("");
             if let Some((plugin_id, method, call)) = requests.plugin_calls.remove(req_id) {
@@ -4014,6 +4051,54 @@ fn handle_inbound_session_value(
                         output,
                     },
                 );
+            }
+        }
+        "plugin.rpc.subscribe.response" => {
+            let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or("");
+            let (request, stream) = (text("requestId"), text("subscriptionId"));
+            if let Some(board) = requests.board.as_mut().filter(|board| board.request_id == request) {
+                board.subscription_id = Some(stream.to_owned());
+                return None;
+            }
+            if request.starts_with("board-") {
+                return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
+            }
+            match requests.plugin_subs.remove(request) {
+                Some(Some((plugin_id, sub))) => {
+                    requests.plugin_streams.insert(stream.to_owned(), (plugin_id.clone(), sub));
+                    emit(tx, ctx, DaemonEvent::PluginSubscription { plugin_id, sub, news: PluginNews::Live });
+                }
+                Some(None) => return Some(vec![build_release_subscription(&next_req_id("release"), stream)]),
+                None => {}
+            }
+        }
+        "plugin.rpc.event" | "plugin.rpc.closed"
+            if requests.board.as_ref().is_some_and(|board| {
+                board.subscription_id.is_some()
+                    && board.subscription_id.as_deref() == payload.get("subscriptionId").and_then(Value::as_str)
+            }) =>
+        {
+            let watch = requests.board.as_ref()?.watch;
+            let result = if let Some(event) = payload.get("event") {
+                crate::board::Feed::deserialize(event).map_err(|e| format!("Invalid board update: {e}"))
+            } else {
+                requests.board = None;
+                Err(payload.get("error").and_then(Value::as_str).unwrap_or("Board closed").to_owned())
+            };
+            emit(tx, ctx, DaemonEvent::BoardFeed { watch, result });
+        }
+        "plugin.rpc.event" => {
+            let stream = payload.get("subscriptionId").and_then(Value::as_str).unwrap_or("");
+            if let Some((plugin_id, sub)) = requests.plugin_streams.get(stream).cloned() {
+                let news = PluginNews::Event(payload.get("event").cloned().unwrap_or(Value::Null));
+                emit(tx, ctx, DaemonEvent::PluginSubscription { plugin_id, sub, news });
+            }
+        }
+        "plugin.rpc.closed" => {
+            let stream = payload.get("subscriptionId").and_then(Value::as_str).unwrap_or("");
+            if let Some((plugin_id, sub)) = requests.plugin_streams.remove(stream) {
+                let news = if payload.get("error").is_some() { PluginNews::Lost } else { PluginNews::Ended };
+                emit(tx, ctx, DaemonEvent::PluginSubscription { plugin_id, sub, news });
             }
         }
         "plugin.notification" => {
@@ -5037,6 +5122,11 @@ fn handle_inbound_session_value(
                         output: Err(reason),
                     },
                 );
+            } else if let Some(asked) = req_id.and_then(|id| requests.plugin_subs.remove(id)) {
+                if let Some((plugin_id, sub)) = asked {
+                    let news = PluginNews::Refused(reason);
+                    emit(tx, ctx, DaemonEvent::PluginSubscription { plugin_id, sub, news });
+                }
             } else if let Some(()) = req_id.and_then(|id| requests.lan_pairing_starts.remove(id)) {
                 emit(tx, ctx, DaemonEvent::LanPairingStartFailed { error: reason });
             } else if let Some(pairing_id) =
@@ -6150,6 +6240,75 @@ mod tests {
                 if client_message_id == "m4" && err == "provider unavailable"
         ));
         assert!(requests.messages.is_empty());
+    }
+
+    #[test]
+    fn a_plugin_hears_its_subscription_until_it_ends() {
+        let mut requests = Requests::default();
+        let ask = |requests: &mut Requests, id: &str, sub: u64| {
+            requests.plugin_subs.insert(id.into(), Some(("p".into(), sub)));
+        };
+        let mut hear = |requests: &mut Requests, kind: &str, payload: Value| {
+            let (events, replies) = receive(requests, &json!({ "type": kind, "payload": payload }));
+            let news = events.into_iter().map(|event| match event {
+                DaemonEvent::PluginSubscription { plugin_id, sub, news } if plugin_id == "p" => (sub, news),
+                other => panic!("unexpected {other:?}"),
+            });
+            (news.collect::<Vec<_>>(), replies)
+        };
+        let opened = |id: &str, stream: &str| json!({ "requestId": id, "subscriptionId": stream });
+
+        ask(&mut requests, "r1", 1);
+        ask(&mut requests, "r2", 2);
+        assert_eq!(hear(&mut requests, "plugin.rpc.subscribe.response", opened("r1", "s1")).0, [(1, PluginNews::Live)]);
+        assert_eq!(hear(&mut requests, "plugin.rpc.subscribe.response", opened("r2", "s2")).0, [(2, PluginNews::Live)]);
+        let event = json!({ "subscriptionId": "s2", "event": { "n": 1 } });
+        assert_eq!(hear(&mut requests, "plugin.rpc.event", event).0, [(2, PluginNews::Event(json!({ "n": 1 })))]);
+        let lost = json!({ "subscriptionId": "s2", "error": "stopped" });
+        assert_eq!(hear(&mut requests, "plugin.rpc.closed", lost).0, [(2, PluginNews::Lost)]);
+
+        assert_eq!(requests.release_plugin_sub("other", 1), None, "the number of another plugin");
+        let release = requests.release_plugin_sub("p", 1).expect("a release");
+        assert!(release.contains("subscription.release.request") && release.contains("\"s1\""));
+        assert!(hear(&mut requests, "plugin.rpc.event", json!({ "subscriptionId": "s1", "event": 1 })).0.is_empty());
+
+        // One that is given up before the answer ends with the answer.
+        ask(&mut requests, "r3", 3);
+        assert_eq!(requests.release_plugin_sub("p", 3), None);
+        let (news, replies) = hear(&mut requests, "plugin.rpc.subscribe.response", opened("r3", "s3"));
+        assert!(news.is_empty() && replies.len() == 1 && replies[0].contains("\"s3\""));
+
+        ask(&mut requests, "r4", 4);
+        let refusal = json!({ "requestId": "r4", "error": "no" });
+        assert_eq!(hear(&mut requests, "rpc_error", refusal).0, [(4, PluginNews::Refused("no".into()))]);
+        assert!(requests.plugin_subs.is_empty() && requests.plugin_streams.is_empty());
+    }
+
+    #[test]
+    fn the_board_and_a_plugin_listen_side_by_side() {
+        let mut requests = Requests::default();
+        requests.watch_board(Some((7, "w".into())));
+        let board = requests.board.as_ref().expect("a board").request_id.clone();
+        requests.plugin_subs.insert("r1".into(), Some(("p".into(), 1)));
+        let mut hear = |kind: &str, payload: Value| receive(&mut requests, &json!({ "type": kind, "payload": payload })).0;
+        let answer = |id: &str, stream: &str| json!({ "requestId": id, "subscriptionId": stream });
+        assert!(hear("plugin.rpc.subscribe.response", answer(&board, "b")).is_empty());
+        assert!(matches!(
+            hear("plugin.rpc.subscribe.response", answer("r1", "s")).as_slice(),
+            [DaemonEvent::PluginSubscription { sub: 1, news: PluginNews::Live, .. }]
+        ));
+        assert!(matches!(
+            hear("plugin.rpc.event", json!({ "subscriptionId": "s", "event": 5 })).as_slice(),
+            [DaemonEvent::PluginSubscription { sub: 1, news: PluginNews::Event(_), .. }]
+        ));
+        assert!(matches!(
+            hear("plugin.rpc.closed", json!({ "subscriptionId": "b", "error": "stopped" })).as_slice(),
+            [DaemonEvent::BoardFeed { watch: 7, result: Err(error) }] if error == "stopped"
+        ));
+        assert!(matches!(
+            hear("plugin.rpc.closed", json!({ "subscriptionId": "s" })).as_slice(),
+            [DaemonEvent::PluginSubscription { sub: 1, news: PluginNews::Ended, .. }]
+        ));
     }
 
     #[test]
