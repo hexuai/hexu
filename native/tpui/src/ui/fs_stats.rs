@@ -3212,8 +3212,8 @@ fn show_kernel_perf_graphs(
             cap,
             y_max,
             &[
-                GraphSeries { values: &g.rx_vals, color: Tone::Success.fill(p), fill_alpha: 0.16 },
-                GraphSeries { values: &g.tx_vals, color: p.accent_bright, fill_alpha: 0.14 },
+                GraphSeries { values: &g.rx_vals, color: Tone::Info.fill(p), fill_alpha: 0.16 },
+                GraphSeries { values: &g.tx_vals, color: Tone::Warning.fill(p), fill_alpha: 0.16 },
             ],
             &[],
             pointer,

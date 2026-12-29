@@ -4174,12 +4174,12 @@ fn paint_figures(
                 SortColumn::Network if h.net.len() >= 2 => {
                     let vals: Vec<f32> = h.net.iter().map(|&v| v as f32).collect();
                     let peak = vals.iter().copied().fold(0.0f32, f32::max);
-                    (peak >= 512.0).then_some((vals, peak, 16.0 * 1024.0, p.accent_bright))
+                    (peak >= 512.0).then_some((vals, peak, 16.0 * 1024.0, p.meter()))
                 }
                 SortColumn::Gpu if h.gpu.len() >= 2 => {
                     let vals: Vec<f32> = h.gpu.iter().copied().collect();
                     let peak = vals.iter().copied().fold(0.0f32, f32::max);
-                    (peak >= 0.5).then_some((vals, peak, 50.0, Tone::Warning.fill(p)))
+                    (peak >= 0.5).then_some((vals, peak, 50.0, p.meter()))
                 }
                 _ if h.cpu.len() >= 2 => {
                     let vals: Vec<f32> = h.cpu.iter().copied().collect();

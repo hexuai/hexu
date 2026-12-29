@@ -3216,7 +3216,7 @@ fn paint_traffic_preview(ui: &Ui, p: &Palette, rect: Rect, stats: &FrameStats) {
                 Pos2::new(right - step + 1.0, rect.bottom() - height),
                 Pos2::new(right, rect.bottom()),
             );
-            painter.rect_filled(bar, CornerRadius::same(1), p.accent_bright);
+            painter.rect_filled(bar, CornerRadius::same(1), p.meter());
         }
     }
 }
