@@ -10,9 +10,13 @@ use crate::pane::{self, Pane};
 use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
     ChangesLayout, DiffCache, DiffLineKind, DiffMinimapMark, DiffStatusFilter, DiffTreeRow,
-    DiffViewMode, FNV_OFFSET, FileStatusBadge, FlatDiffRow, PreviewLine, SplitCell, WordHighlight,
-    diffstat_blocks, display_columns, fnv_bytes, format_diff_count, format_file_size, language_of,
+    DiffViewMode, FileStatusBadge, FlatDiffRow, PreviewLine, SplitCell, WordHighlight,
+    diffstat_blocks, display_columns, format_diff_count, format_file_size, language_of,
     with_explorer_state,
+};
+use crate::diff_highlight::{
+    FileDiffSyntaxKey, active_diff_surface, cached_diff_galley, clamp_diff_line,
+    ensure_file_diff_highlighted, with_file_diff_spans,
 };
 use crate::highlight::{append_line, is_ready};
 use crate::icons::{FileIcon, Icon};
@@ -2587,6 +2591,7 @@ fn show_single_file_diff(
 /// Where diff lines put their columns.
 struct DiffLayout<'a> {
     p: &'a Palette,
+    surface: Color32,
     metrics: CodeMetrics,
     gutter: f32,
     wrap_width: f32,
@@ -2668,6 +2673,7 @@ fn show_diff_rows(
                 .max(1.0);
             let layout = DiffLayout {
                 p,
+                surface: active_diff_surface(ui, p),
                 metrics,
                 gutter,
                 wrap_width,
@@ -2677,12 +2683,11 @@ fn show_diff_rows(
                 if layout.fits_single_line(text) {
                     return line_h;
                 }
-                let galley = layout.code_galley(
-                    ui,
-                    text,
+                let galley = ui.painter().layout(
+                    clamp_diff_line(text).to_owned(),
+                    layout.metrics.font.clone(),
                     Color32::PLACEHOLDER,
-                    Color32::PLACEHOLDER,
-                    None,
+                    layout.wrap_width,
                 );
                 galley.size().y + 2.0 * layout.text_inset(&galley)
             };
@@ -2692,19 +2697,79 @@ fn show_diff_rows(
                 header_h.to_bits(),
                 ui.pixels_per_point().to_bits(),
             ];
-            let (rows, offsets, file_headers) = cache.wrapped_offsets(layout_key, |row| {
-                let height = match row {
-                    FlatDiffRow::FileHeader { .. } => return header_h,
-                    FlatDiffRow::UnifiedLine { line_ref, .. } => text_height(*line_ref),
-                    FlatDiffRow::SplitLine { left, right } => left
-                        .iter()
-                        .chain(right)
-                        .map(|cell| text_height(cell.line_ref))
-                        .fold(0.0, f32::max),
-                    FlatDiffRow::HunkHeader { .. } => return line_h,
+            let mut visible_bounds: Vec<(usize, u32, u32)> = Vec::new();
+            {
+                let (rows, offsets, _) = cache.wrapped_offsets(layout_key, |row| {
+                    let height = match row {
+                        FlatDiffRow::FileHeader { .. } => return header_h,
+                        FlatDiffRow::UnifiedLine { line_ref, .. } => text_height(*line_ref),
+                        FlatDiffRow::SplitLine { left, right } => left
+                            .iter()
+                            .chain(right)
+                            .map(|cell| text_height(cell.line_ref))
+                            .fold(0.0, f32::max),
+                        FlatDiffRow::HunkHeader { .. } => return line_h,
+                    };
+                    height.max(line_h)
+                });
+                let first = offsets[1..].partition_point(|&bottom| bottom <= viewport.top());
+                let mut record = |line_ref: crate::diff_cache::DiffLineRef| {
+                    let fidx = line_ref.file_idx as usize;
+                    if let Some(entry) = visible_bounds.iter_mut().find(|(f, _, _)| *f == fidx) {
+                        if (line_ref.hunk_idx, line_ref.line_idx) > (entry.1, entry.2) {
+                            entry.1 = line_ref.hunk_idx;
+                            entry.2 = line_ref.line_idx;
+                        }
+                    } else {
+                        visible_bounds.push((fidx, line_ref.hunk_idx, line_ref.line_idx));
+                    }
                 };
-                height.max(line_h)
-            });
+                for (index, row) in rows.iter().enumerate().skip(first) {
+                    if offsets[index] > viewport.bottom() {
+                        break;
+                    }
+                    match row {
+                        FlatDiffRow::UnifiedLine { line_ref, .. } => record(*line_ref),
+                        FlatDiffRow::SplitLine { left, right } => {
+                            if let Some(cell) = left {
+                                record(cell.line_ref);
+                            }
+                            if let Some(cell) = right {
+                                record(cell.line_ref);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let mut visible_keys: Vec<(usize, Option<FileDiffSyntaxKey>)> =
+                Vec::with_capacity(visible_bounds.len());
+            let mut needs_more_highlight = false;
+            for &(file_idx, max_hunk, max_line) in &visible_bounds {
+                let key = cache.syntax_key(files, file_idx);
+                if let (Some(key), Some(file)) = (key, files.get(file_idx))
+                    && ensure_file_diff_highlighted(
+                        ui.ctx(),
+                        file,
+                        key,
+                        max_hunk as usize,
+                        max_line as usize,
+                    )
+                {
+                    needs_more_highlight = true;
+                }
+                visible_keys.push((file_idx, key));
+            }
+            if needs_more_highlight {
+                ui.ctx().request_repaint();
+            }
+            let syntax_key_for = |file_idx: u32| -> Option<FileDiffSyntaxKey> {
+                visible_keys
+                    .iter()
+                    .find(|(f, _)| *f == file_idx as usize)
+                    .and_then(|(_, k)| *k)
+            };
+            let (rows, offsets, file_headers) = cache.wrapped_offsets(layout_key, |_| line_h);
             ui.set_min_size(Vec2::new(viewport.width(), offsets[rows.len()]));
             let first = offsets[1..].partition_point(|&bottom| bottom <= viewport.top());
             let next_header = file_headers.partition_point(|&index| offsets[index] < viewport.top());
@@ -2825,13 +2890,22 @@ fn show_diff_rows(
                         line_ref,
                         pair_line,
                     } => {
-                        layout.paint_line(
-                            ui,
-                            rect,
-                            *kind,
-                            &[*old_line, *new_line],
-                            DiffCache::line_text(files, *line_ref),
-                            DiffCache::unified_highlight(files, *kind, *line_ref, *pair_line),
+                        let key = syntax_key_for(line_ref.file_idx);
+                        with_file_diff_spans(
+                            key,
+                            line_ref.hunk_idx as usize,
+                            line_ref.line_idx as usize,
+                            |spans| {
+                                layout.paint_line(
+                                    ui,
+                                    rect,
+                                    *kind,
+                                    &[*old_line, *new_line],
+                                    DiffCache::line_text(files, *line_ref),
+                                    spans,
+                                    DiffCache::unified_highlight(files, *kind, *line_ref, *pair_line),
+                                );
+                            },
                         );
                         if row_hovered {
                             ui.painter().rect_filled(
@@ -2848,8 +2922,10 @@ fn show_diff_rows(
                             (Some(l), Some(r)) if l.kind != r.kind => crate::diff_cache::compute_word_diff(text(l), text(r)),
                             _ => (None, None),
                         };
-                        layout.paint_cell(ui, rect.with_max_x(middle), left.as_ref(), files, a);
-                        layout.paint_cell(ui, rect.with_min_x(middle + 1.0), right.as_ref(), files, b);
+                        let left_key = left.as_ref().and_then(|c| syntax_key_for(c.line_ref.file_idx));
+                        let right_key = right.as_ref().and_then(|c| syntax_key_for(c.line_ref.file_idx));
+                        layout.paint_cell(ui, rect.with_max_x(middle), left.as_ref(), files, left_key, a);
+                        layout.paint_cell(ui, rect.with_min_x(middle + 1.0), right.as_ref(), files, right_key, b);
                         if row_hovered {
                             ui.painter().rect_filled(
                                 rect,
@@ -3082,21 +3158,6 @@ fn paint_diff_file_header(
     );
 }
 
-#[derive(Default)]
-struct HighlightedGalleyCache {
-    font_bits: u32,
-    dark: bool,
-    entries: std::collections::HashMap<u64, Arc<Galley>>,
-}
-
-thread_local! {
-    static HIGHLIGHTED_GALLEYS: std::cell::RefCell<HighlightedGalleyCache> =
-        std::cell::RefCell::new(HighlightedGalleyCache::default());
-}
-
-/// Cap wrapped diff line shaping so minified/base64 lines never freeze text layout.
-const MAX_WRAPPED_DIFF_LINE_BYTES: usize = 4_096;
-
 impl DiffLayout<'_> {
     #[inline]
     fn fits_single_line(&self, content: &str) -> bool {
@@ -3114,15 +3175,31 @@ impl DiffLayout<'_> {
         (self.metrics.row_height - first_row_height).max(0.0) * 0.5
     }
 
-    fn paint_cell(&self, ui: &Ui, rect: Rect, cell: Option<&SplitCell>, files: &[crate::protocol::ParsedDiffFile], highlight: Option<WordHighlight>) {
+    fn paint_cell(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        cell: Option<&SplitCell>,
+        files: &[crate::protocol::ParsedDiffFile],
+        syntax_key: Option<FileDiffSyntaxKey>,
+        highlight: Option<WordHighlight>,
+    ) {
         match cell {
-            Some(cell) => self.paint_line(
-                ui,
-                rect,
-                cell.kind,
-                &[cell.line_num],
-                DiffCache::line_text(files, cell.line_ref),
-                highlight,
+            Some(cell) => with_file_diff_spans(
+                syntax_key,
+                cell.line_ref.hunk_idx as usize,
+                cell.line_ref.line_idx as usize,
+                |spans| {
+                    self.paint_line(
+                        ui,
+                        rect,
+                        cell.kind,
+                        &[cell.line_num],
+                        DiffCache::line_text(files, cell.line_ref),
+                        spans,
+                        highlight,
+                    );
+                },
             ),
             None => {
                 ui.painter().rect_filled(
@@ -3134,6 +3211,7 @@ impl DiffLayout<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_line(
         &self,
         ui: &Ui,
@@ -3141,6 +3219,7 @@ impl DiffLayout<'_> {
         kind: DiffLineKind,
         numbers: &[Option<u32>],
         content: &str,
+        spans: &[crate::highlight::Span],
         highlight: Option<WordHighlight>,
     ) {
         let p = self.p;
@@ -3181,113 +3260,22 @@ impl DiffLayout<'_> {
             let line = self.metrics.line_width(content, width) + self.metrics.column_width;
             (line - self.wrap_width) * sides
         });
-        let text_color = if kind == DiffLineKind::Context {
-            p.foreground_muted
-        } else {
-            p.foreground
-        };
-        let galley = self.code_galley(ui, content, text_color, accent, highlight);
+        let galley = cached_diff_galley(
+            ui,
+            p,
+            self.surface,
+            kind,
+            content,
+            spans,
+            highlight,
+            &self.metrics.font,
+            self.wrap_width,
+        );
         let first_row = galley.rows.first().map_or(0.0, |row| row.size.y);
         let top = code_top(cy, first_row);
         painter
             .with_clip_rect(rect.with_min_x(x).intersect(ui.clip_rect()))
-            .galley(Pos2::new(x, top), galley, text_color);
-    }
-
-    /// Lays out a line with its changed part marked, reusing cached galleys across frames.
-    fn code_galley(
-        &self,
-        ui: &Ui,
-        content: &str,
-        color: Color32,
-        accent: Color32,
-        highlight: Option<WordHighlight>,
-    ) -> Arc<Galley> {
-        let clamped = if content.len() > MAX_WRAPPED_DIFF_LINE_BYTES {
-            let mut end = MAX_WRAPPED_DIFF_LINE_BYTES;
-            while end > 0 && !content.is_char_boundary(end) {
-                end -= 1;
-            }
-            &content[..end]
-        } else {
-            content
-        };
-        let parts = highlight
-            .filter(|h| h.start < h.end && h.end <= clamped.len())
-            .and_then(|h| {
-                Some((
-                    clamped.get(..h.start)?,
-                    clamped.get(h.start..h.end)?,
-                    clamped.get(h.end..)?,
-                ))
-            });
-        if parts.is_none() && self.fits_single_line(clamped) {
-            return cached_no_wrap_galley(
-                ui.painter(),
-                clamped,
-                self.metrics.font.clone(),
-                Color32::PLACEHOLDER,
-            );
-        }
-        let cache_color = if parts.is_some() {
-            color
-        } else {
-            Color32::PLACEHOLDER
-        };
-        let hl = parts.and(highlight);
-        let mut key = fnv_bytes(FNV_OFFSET, clamped.as_bytes());
-        key = fnv_bytes(key, &(clamped.len() as u64).to_le_bytes());
-        key = fnv_bytes(key, &self.wrap_width.to_bits().to_le_bytes());
-        key = fnv_bytes(key, &ui.pixels_per_point().to_bits().to_le_bytes());
-        key = fnv_bytes(key, &cache_color.to_array());
-        if let Some(hl) = hl {
-            key = fnv_bytes(key, &accent.to_array());
-            key = fnv_bytes(key, &(hl.start as u64).to_le_bytes());
-            key = fnv_bytes(key, &(hl.end as u64).to_le_bytes());
-        } else {
-            key = fnv_bytes(key, &[0x55]);
-        }
-
-        let font_bits = self.metrics.font.size.to_bits();
-        let dark = self.p.dark;
-        HIGHLIGHTED_GALLEYS.with(|cell| {
-            let mut cache = cell.borrow_mut();
-            if cache.font_bits != font_bits || cache.dark != dark || cache.entries.len() > 512 {
-                cache.entries.clear();
-                cache.font_bits = font_bits;
-                cache.dark = dark;
-            }
-            if let Some(galley) = cache.entries.get(&key) {
-                return Arc::clone(galley);
-            }
-            let galley = if let Some((before, changed, after)) = parts {
-                let plain = TextFormat {
-                    font_id: self.metrics.font.clone(),
-                    color,
-                    ..Default::default()
-                };
-                let marked = TextFormat {
-                    background: accent.gamma_multiply(if dark { 0.28 } else { 0.22 }),
-                    background_corner_radius: CornerRadius::same(3),
-                    ..plain.clone()
-                };
-                let mut job = LayoutJob::default();
-                job.wrap.max_width = self.wrap_width;
-                job.append(before, 0.0, plain.clone());
-                job.append(changed, 0.0, marked);
-                job.append(after, 0.0, plain);
-                ui.painter().layout_job(job)
-            } else {
-                ui.painter().layout(
-                    clamped.to_owned(),
-                    self.metrics.font.clone(),
-                    Color32::PLACEHOLDER,
-                    self.wrap_width,
-                )
-            };
-            cache.entries.insert(key, Arc::clone(&galley));
-            galley
-        })
+            .galley(Pos2::new(x, top), galley, p.foreground);
     }
 }
 
@@ -3931,5 +3919,89 @@ mod tests {
         assert!(texts.iter().any(|t| t == "vite"), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "cargo"), "{texts:?}");
         with_explorer_state(view_id(), |view| view.process_filter.clear());
+    }
+
+    #[test]
+    fn diff_rows_render_syntax_colors_in_unified_and_split_modes() {
+        let ctx = egui::Context::default();
+        while !is_ready("html", "<html><style>:root{}</style></html>", &ctx) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let file: crate::protocol::ParsedDiffFile = serde_json::from_value(serde_json::json!({
+            "path": "docs/index.html",
+            "additions": 2,
+            "deletions": 1,
+            "hunks": [{
+                "oldStart": 1,
+                "newStart": 1,
+                "header": "@@ -1,5 +1,6 @@",
+                "lines": [
+                    { "type": "context", "content": "<html lang=\"en\">" },
+                    { "type": "context", "content": "<style>" },
+                    { "type": "context", "content": ":root {" },
+                    { "type": "remove", "content": "  --bg: #0d1117;" },
+                    { "type": "add", "content": "  --bg: #0a0d12;" },
+                    { "type": "add", "content": "  --ink: #eef2f6;" }
+                ]
+            }]
+        }))
+        .unwrap();
+        let files = [file];
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 400.0));
+        let reviewed = std::collections::BTreeSet::new();
+
+        for mode in [DiffViewMode::Unified, DiffViewMode::Split] {
+            let mut cache = DiffCache::default();
+            cache.ensure_fresh_single(&files[0], mode);
+            let mut pending = None;
+            let mut review = ReviewLine::default();
+            let mut shapes = Vec::new();
+            for _ in 0..20 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    show_diff_rows(
+                        ui,
+                        &p,
+                        &mut cache,
+                        &files,
+                        &reviewed,
+                        &mut pending,
+                        &mut review,
+                        mode,
+                        12.0,
+                        if mode == DiffViewMode::Unified {
+                            "test_diff_unified"
+                        } else {
+                            "test_diff_split"
+                        },
+                    );
+                });
+                out.textures_delta.clear();
+                shapes = out.shapes;
+                if !ctx.has_requested_repaint() {
+                    break;
+                }
+            }
+
+            for needle in ["<html lang=\"en\">", "--bg: #0d1117;", "--bg: #0a0d12;"] {
+                let galley = shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text().contains(needle) => Some(&t.galley),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{mode:?}: missing galley for {needle:?}"));
+                let distinct: std::collections::HashSet<_> =
+                    galley.job.sections.iter().map(|s| s.format.color).collect();
+                assert!(
+                    distinct.len() >= 2,
+                    "{mode:?}: expected syntax-highlighted tokens for {needle:?}, got {distinct:?}"
+                );
+            }
+        }
     }
 }

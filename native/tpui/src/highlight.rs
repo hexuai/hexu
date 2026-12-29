@@ -16,7 +16,7 @@ use syntect::highlighting::{
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 
 /// Longer lines, as in minified code, stay plain: matching them takes too long.
-const MAX_LINE: usize = 2_000;
+pub const MAX_LINE: usize = 2_000;
 /// Lines a grammar is prepared with.
 const SAMPLE_LINES: usize = 200;
 /// How much code the tokens are kept of, in bytes. Up to twice as much while newer code replaces it.
@@ -38,7 +38,7 @@ pub enum Token {
 }
 
 impl Token {
-    const ALL: [Self; 10] = [
+    pub const ALL: [Self; 10] = [
         Self::Plain,
         Self::Comment,
         Self::Keyword,
@@ -201,6 +201,54 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
         map.insert(trimmed.to_owned(), found);
         found
     })
+}
+
+/// Whether `lang` has a known syntax grammar.
+pub fn has_syntax(lang: &str) -> bool {
+    find_syntax(lang).is_some()
+}
+
+/// Inline word-diff highlight fill derived from `accent` for the active palette.
+pub fn diff_word_bg(p: &Palette, accent: Color32) -> Color32 {
+    accent.gamma_multiply(if p.dark { 0.28 } else { 0.22 })
+}
+
+/// Contrast-checked syntax token colours for a diff row and its inline word-diff span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiffColors {
+    pub row: [Color32; Token::ALL.len()],
+    pub word: [Color32; Token::ALL.len()],
+    pub word_bg: Color32,
+}
+
+impl DiffColors {
+    /// Computes readable token colours over `surface`, blended with `row_bg` and the stronger
+    /// inline word-diff highlight derived from `accent`.
+    pub fn new(p: &Palette, surface: Color32, row_bg: Color32, accent: Color32) -> Self {
+        let row_surface = if row_bg == Color32::TRANSPARENT {
+            surface
+        } else {
+            surface.blend(row_bg)
+        };
+        let word_bg = if accent == Color32::TRANSPARENT {
+            Color32::TRANSPARENT
+        } else {
+            diff_word_bg(p, accent)
+        };
+        let word_surface = if word_bg == Color32::TRANSPARENT {
+            row_surface
+        } else {
+            row_surface.blend(word_bg)
+        };
+        let mut row = [p.foreground; Token::ALL.len()];
+        let mut word = [p.foreground; Token::ALL.len()];
+        for (i, token) in Token::ALL.iter().enumerate() {
+            let base = token.color(p);
+            row[i] = p.status_text(base, row_surface);
+            word[i] = p.status_text(base, word_surface);
+        }
+        Self { row, word, word_bg }
+    }
 }
 
 /// The grammars in use, and the window that waits for one.
@@ -478,6 +526,110 @@ pub fn append_line(
         end = span.range.end;
     }
     append(&line[end..], Token::Plain);
+}
+
+/// Appends a diff `line` to `job`, compositing syntax token colours with an optional inline
+/// word-diff highlight range while keeping WCAG AA contrast on every theme surface.
+pub fn append_diff_line(
+    job: &mut LayoutJob,
+    line: &str,
+    spans: &[Span],
+    word_hl: Option<Range<usize>>,
+    format: &TextFormat,
+    colors: &DiffColors,
+) {
+    let hl = word_hl.filter(|r| {
+        r.start < r.end
+            && r.end <= line.len()
+            && line.is_char_boundary(r.start)
+            && line.is_char_boundary(r.end)
+            && colors.word_bg != Color32::TRANSPARENT
+    });
+    let mut emit = |range: Range<usize>, token: Token| {
+        if range.is_empty() {
+            return;
+        }
+        let Some(hl) = hl.as_ref() else {
+            job.append(
+                &line[range],
+                0.0,
+                TextFormat {
+                    color: colors.row[token as usize],
+                    ..format.clone()
+                },
+            );
+            return;
+        };
+        let before = range.start..range.end.min(hl.start);
+        if !before.is_empty() {
+            job.append(
+                &line[before],
+                0.0,
+                TextFormat {
+                    color: colors.row[token as usize],
+                    ..format.clone()
+                },
+            );
+        }
+        let overlap = range.start.max(hl.start)..range.end.min(hl.end);
+        if !overlap.is_empty() {
+            let left = if overlap.start == hl.start { 3 } else { 0 };
+            let right = if overlap.end == hl.end { 3 } else { 0 };
+            job.append(
+                &line[overlap],
+                0.0,
+                TextFormat {
+                    color: colors.word[token as usize],
+                    background: colors.word_bg,
+                    background_corner_radius: egui::CornerRadius {
+                        nw: left,
+                        sw: left,
+                        ne: right,
+                        se: right,
+                    },
+                    ..format.clone()
+                },
+            );
+        }
+        let after = range.start.max(hl.end)..range.end;
+        if !after.is_empty() {
+            job.append(
+                &line[after],
+                0.0,
+                TextFormat {
+                    color: colors.row[token as usize],
+                    ..format.clone()
+                },
+            );
+        }
+    };
+    if line.is_empty() {
+        job.append(
+            "",
+            0.0,
+            TextFormat {
+                color: colors.row[0],
+                ..format.clone()
+            },
+        );
+        return;
+    }
+    let mut cursor = 0;
+    for span in spans {
+        let start = span.range.start.max(cursor).min(line.len());
+        let end = span.range.end.min(line.len());
+        if start >= end || !line.is_char_boundary(start) || !line.is_char_boundary(end) {
+            continue;
+        }
+        if cursor < start {
+            emit(cursor..start, Token::Plain);
+        }
+        emit(start..end, span.token);
+        cursor = end;
+    }
+    if cursor < line.len() {
+        emit(cursor..line.len(), Token::Plain);
+    }
 }
 
 #[cfg(test)]
