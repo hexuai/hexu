@@ -3344,7 +3344,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
             RowKind::Leftover => (
                 "Not in the sidebar".to_owned(),
                 "not in the sidebar".to_owned(),
-                p.foreground_muted,
+                leftover_color(p),
             ),
             _ => continue,
         };
@@ -3464,6 +3464,11 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
         }
     });
     ui.add_space(10.0);
+}
+
+/// The share of what no project owns, quieter than the projects beside it.
+fn leftover_color(p: &Palette) -> Color32 {
+    p.foreground_muted.lerp_to_gamma(p.surface1, 0.4)
 }
 
 /// The label colour on a segment of the share bar, over its card and track.
@@ -4947,7 +4952,7 @@ mod tests {
         for theme in ThemeKind::ALL {
             let p = Palette::for_theme(theme);
             let projects = ["paseo", "spydr", "atlas", "billing", "docs", "web", "infra", "mobile"].map(identity_color);
-            for color in projects.into_iter().chain([p.accent_bright, p.foreground_muted]) {
+            for color in projects.into_iter().chain([p.accent_bright, leftover_color(&p)]) {
                 for alpha in [0.68, 0.88] {
                     let under = p.surface1.blend(neutral_fill(&p)).blend(color.gamma_multiply(alpha));
                     let ratio = contrast(share_text(&p, color, alpha), under);
