@@ -680,7 +680,8 @@ impl<'a> IconButton<'a> {
             paint_tool_button(ui, rect, hot, held, latched);
             let shift = if held || latched { win2k::line(ui.pixels_per_point()) } else { 0.0 };
             let center = rect.center() + Vec2::splat(shift);
-            paint_icon(ui, self.icon, center, self.icon_size, p.foreground);
+            let tint = if hot || held || latched { p.on_own_surface().foreground } else { p.foreground };
+            paint_icon(ui, self.icon, center, self.icon_size, tint);
             if resp.has_focus() {
                 win2k::paint_focus(ui.painter(), rect.shrink(2.0), Color32::BLACK);
             }
@@ -922,6 +923,7 @@ pub fn side_tooltip(resp: Response, p: &Palette, text: &str) -> Response {
 
 /// The content of a tooltip: one line of text, with each of its keyboard shortcuts in a key cap.
 pub fn tooltip_text(ui: &mut Ui, p: &Palette, text: &str, shortcut: Option<&str>) {
+    let p = &p.on_own_surface();
     egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -949,10 +951,11 @@ pub fn text_tooltip(resp: Response, p: &Palette, text: &str, font: FontId) -> Re
     if text.is_empty() || !resp.contains_pointer() {
         return resp;
     }
+    let ink = p.on_own_surface().foreground;
     resp.on_hover_ui(|ui| {
         ui.set_max_width(520.0);
         egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
-            let galley = wrapped_galley(ui, text, font, p.foreground, ui.available_width());
+            let galley = wrapped_galley(ui, text, font, ink, ui.available_width());
             ui.label(galley);
         });
     })
@@ -963,13 +966,14 @@ pub fn lines_tooltip(resp: Response, p: &Palette, lines: &[(String, bool)]) -> R
     if lines.is_empty() || !resp.contains_pointer() {
         return resp;
     }
+    let ink = p.on_own_surface().foreground;
     resp.on_hover_ui(|ui| {
         ui.set_max_width(520.0);
         egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (line, is_code) in lines {
                 let font = if *is_code { ui_mono(12.0) } else { ui_font(Weight::Regular, 12.0) };
-                let galley = wrapped_galley(ui, line, font, p.foreground, ui.available_width());
+                let galley = wrapped_galley(ui, line, font, ink, ui.available_width());
                 ui.label(galley);
             }
         });
@@ -1193,6 +1197,8 @@ impl<'a> TextButton<'a> {
     ) {
         let w = win2k::line(ui.pixels_per_point());
         let held = resp.is_pointer_button_down_on() && resp.hovered();
+        let is_flat = self.kind == ButtonKind::Ghost && !(held || resp.hovered() || resp.has_focus());
+        let p = &if is_flat { *p } else { p.on_own_surface() };
         if self.kind == ButtonKind::Ghost {
             paint_tool_button(ui, rect, resp.hovered() || resp.has_focus(), held, false);
         } else {
@@ -1210,8 +1216,12 @@ impl<'a> TextButton<'a> {
         let text = if self.kind == ButtonKind::Danger { p.status_danger } else { p.foreground };
         let shift = if held { w } else { 0.0 };
         let (mut x, cy) = (rect.left() + pad + shift, rect.center().y + shift);
-        if let Some(icon) = self.icon {
-            paint_icon(ui, icon, Pos2::new(x + 7.0, cy), 14.0, text);
+        let mark = Pos2::new(x + 7.0, cy);
+        if self.busy {
+            paint_spinner(ui.painter(), mark, 5.5, text, ui.input(|i| i.time));
+            x += 20.0;
+        } else if let Some(icon) = self.icon {
+            paint_icon(ui, icon, mark, 14.0, text);
             x += 20.0;
         }
         let y = row_galley_top(ui.painter(), cy, &galley);
@@ -2397,6 +2407,7 @@ pub fn menu_caption(ui: &mut Ui, p: &Palette, text: &str) {
 
 /// A remark between the rows of a menu, in line with their text.
 pub fn menu_note(ui: &mut Ui, p: &Palette, text: &str) {
+    let p = &p.on_own_surface();
     // As wide as the menu, but no note makes a menu wider than 236.
     let menu = if ui.is_sizing_pass() { ui.min_rect().width() } else { ui.available_width() };
     let width = (menu - 16.0).max(220.0);
@@ -2427,6 +2438,7 @@ pub fn menu_row_height() -> f32 {
 
 /// Full-width menu row (checkmark when selected).
 pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
+    let p = &p.on_own_surface();
     let width = if ui.is_sizing_pass() { row.natural_width(ui) } else { ui.available_width() };
     let size = Vec2::new(width, menu_row_height());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());

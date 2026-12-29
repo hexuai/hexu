@@ -811,6 +811,7 @@ fn picker_agent_row(
         let fill = if selected { selected_fill(p) } else { hover_fill(p) };
         ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     }
+    let p = &p.when_selected(selected);
     let cy = rect.center().y;
     if let Some(entry) = state.agents.get(id) {
         let status = entry.snapshot.agent_status();

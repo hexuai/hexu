@@ -251,6 +251,7 @@ fn paint_row(painter: &Painter, p: &Palette, row: &Row, space: Rect, two_lines: 
     if row.selected {
         painter.rect_filled(space, 4, p.surface_sidebar_selected);
     }
+    let p = &p.when_selected(row.selected);
     let cy = space.center().y;
     let name_y = cy - ui_row(5.8) * two_lines;
     let x = space.left() + 11.0 + row.level * 9.0;

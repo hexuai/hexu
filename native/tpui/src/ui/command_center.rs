@@ -2561,9 +2561,10 @@ fn show_search(
             Stroke::new(1.0, p.border),
             StrokeKind::Inside,
         );
+        let p = &p.on_selection();
         let text_top = row_galley_top(ui.painter(), cy, &galley);
         ui.painter()
-            .galley(Pos2::new(chip_rect.left() + 7.0, text_top), galley, p.foreground);
+            .galley_with_override_text_color(Pos2::new(chip_rect.left() + 7.0, text_top), galley, p.foreground);
         paint_icon(
             ui,
             Icon::X,
@@ -2672,6 +2673,8 @@ fn show_scope_bar(
 
     for scope in CommandScope::ALL {
         let active = scope == active_scope;
+        let on_bar = p;
+        let p = &p.when_selected(active);
         let label = scope.label();
         let text_color = if active {
             p.foreground
@@ -2718,7 +2721,7 @@ fn show_scope_bar(
             Sense::click(),
         );
         let bare = !active || pill.select(ui, resp.id, pill_rect);
-        paint_hover(ui, p, resp.id, pill_rect, CornerRadius::same(6), bare && resp.hovered());
+        paint_hover(ui, on_bar, resp.id, pill_rect, CornerRadius::same(6), bare && resp.hovered());
         let mut cx = pill_rect.left() + 8.0;
         if has_chat_icon {
             let tint = if active { p.accent_bright } else { p.foreground_muted };

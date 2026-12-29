@@ -350,6 +350,7 @@ fn usage_row(ui: &mut Ui, p: &Palette, skill: &SkillStats, view: View, top: &Top
         let hot = response.hovered() || response.has_focus();
         paint_hover(ui, p, response.id, rect, CornerRadius::same(6), hot);
     }
+    let p = &p.in_row(selected);
     let (left, right) = (rect.left() + 10.0, rect.right() - 10.0);
     let offset = ui_row(9.0);
     let (upper, lower) = (rect.center().y - offset, rect.center().y + offset);
@@ -364,8 +365,7 @@ fn usage_row(ui: &mut Ui, p: &Palette, skill: &SkillStats, view: View, top: &Top
     let font = ui_font(Weight::Medium, 13.0);
     paint_truncated_text(ui.painter(), left, upper, width, &skill.name, font, p.foreground);
     let font = ui_font(Weight::Regular, 12.0);
-    let color = p.in_row(selected).foreground_muted;
-    paint_truncated_text(ui.painter(), left, lower, width, &note(skill, view, now), font, color);
+    paint_truncated_text(ui.painter(), left, lower, width, &note(skill, view, now), font, p.foreground_muted);
     tooltip(response, p, &skill.name, None).clicked()
 }
 

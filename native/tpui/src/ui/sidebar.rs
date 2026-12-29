@@ -441,7 +441,7 @@ fn attention_row(
         return;
     }
     let selected = state.selected_agent_id.as_deref() == Some(id);
-    let p = &if p.win2k && selected { p.on_selection() } else { *p };
+    let p = &p.when_selected(selected);
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();

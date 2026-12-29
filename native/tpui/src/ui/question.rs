@@ -366,8 +366,7 @@ fn show_tab(ui: &mut Ui, p: &Palette, label: &str, filled: bool, active: bool) -
     if resp.has_focus() {
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, p.border_focus), StrokeKind::Inside);
     }
-    let on_tab = if active { p.on_selection() } else { *p };
-    let p = &on_tab;
+    let p = &p.when_selected(active);
     let cy = rect.center().y;
     let (icon, tint) = if filled {
         (Icon::CircleCheck, p.accent_bright)
@@ -390,8 +389,7 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     let width = ui.available_width();
     let badge_w = if index < DIGIT_KEYS.len() { 26.0 } else { 0.0 };
     let text_w = (width - TEXT_X - badge_w).max(40.0);
-    let on_row = if picked { p.on_selection() } else { *p };
-    let p = &on_row;
+    let p = &p.when_selected(picked);
     let label = wrapped_galley(ui, &option.label, ui_font(Weight::Medium, 13.0), p.foreground, text_w);
     let filled = |text: &Option<String>| text.clone().filter(|text| !text.is_empty());
     let description = filled(&option.description).map(|text| {

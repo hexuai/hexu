@@ -345,6 +345,7 @@ fn overview(
                 Stroke::new(1.0, edge),
                 egui::StrokeKind::Inside,
             );
+            let p = &p.when_selected(active);
             let cy = rect.center().y;
             paint_icon(ui, icon, egui::pos2(rect.left() + 24.0, cy), 18.0, color);
             let left = rect.left() + 44.0;
@@ -639,6 +640,7 @@ fn skill_list_row(ui: &mut Ui, p: &Palette, skill: &Skill, selected: bool, heigh
         let hot = response.hovered() || response.has_focus();
         paint_hover(ui, p, response.id, rect, egui::CornerRadius::same(6), hot);
     }
+    let p = &p.when_selected(selected);
     // The same skill can be there once per agent, and then only the folder tells them apart.
     let folder = skill
         .locations

@@ -1842,13 +1842,7 @@ fn show_database_summary_only(
     } else {
         Stroke::new(1.0, p.border)
     };
-    let fill = if selected {
-        p.surface_selected
-    } else if response.hovered() {
-        p.surface_hover
-    } else {
-        p.surface1
-    };
+    let fill = tile_fill(p, selected, response.hovered());
     let scrubbing = paint_tile(ui, p, response.rect, &tile, fill, border);
     paint_icon(
         ui,
@@ -2327,13 +2321,7 @@ fn show_summary(
         } else {
             Stroke::new(1.0, p.border)
         };
-        let fill = if selected {
-            p.surface_selected
-        } else if response.hovered() {
-            p.surface_hover
-        } else {
-            p.surface1
-        };
+        let fill = tile_fill(p, selected, response.hovered());
         let scrubbing = paint_tile(ui, p, response.rect, tile, fill, border);
         let disclosure = if selected {
             Icon::ChevronDown
@@ -2946,6 +2934,17 @@ fn disk_split(disk: DiskUse) -> String {
     let (_, size) = rate_unit(disk.total());
     let (read, written) = (rate_figure(disk.read, size), rate_figure(disk.written, size));
     format!("{read} read, {written} written")
+}
+
+/// The graphs of a tile need a light ground, so the frame alone marks it in the Windows 2000 theme.
+fn tile_fill(p: &Palette, selected: bool, hovered: bool) -> Color32 {
+    if selected && !p.win2k {
+        p.surface_selected
+    } else if hovered {
+        p.surface_hover
+    } else {
+        p.surface1
+    }
 }
 
 fn paint_tile(
@@ -3808,6 +3807,7 @@ fn show_row(
     }
     let is_lit = (hovered || has_open_menu(ui, &resp)) && !inspected;
     paint_hover(ui, p, resp.id, rect, radius, is_lit);
+    let p = &p.when_selected(inspected);
     flow::opens(&resp);
     let columns = Columns::new(rect, list.show_gpu, list.show_net, list.mode);
     let cy = rect.center().y;
@@ -3935,7 +3935,7 @@ fn show_row(
         }
     };
 
-    paint_figures(ui, list, &columns, cy, row, pid);
+    paint_figures(ui, p, list, &columns, cy, row, pid);
     if row.open.is_some() {
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), name)
@@ -4109,13 +4109,13 @@ pub(crate) fn paint_command(
 
 fn paint_figures(
     ui: &Ui,
+    p: &Palette,
     list: &ListContext<'_>,
     columns: &Columns,
     cy: f32,
     row: &Row,
     pid: Option<u32>,
 ) {
-    let p = list.p;
     let tone = cpu_tone(row.cpu, list.state.processes.snapshot.cores);
     let idle = row.cpu < 0.5;
     if columns.bars {

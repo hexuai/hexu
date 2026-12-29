@@ -385,6 +385,7 @@ impl Palette {
             foreground: WHITE,
             foreground_muted: WHITE,
             foreground_extra_muted: QUIET,
+            accent: Color32::from_rgb(0xA6, 0xCA, 0xF0),
             accent_bright: WHITE,
             surface_sidebar: win2k::SELECTION,
             surface1: win2k::SELECTION,
@@ -395,6 +396,17 @@ impl Palette {
             dot_idle: QUIET,
             ..self
         }
+    }
+
+    /// [`Self::on_selection`] for a row, a chip or a tile that is `selected`.
+    pub const fn when_selected(self, selected: bool) -> Self {
+        if selected { self.on_selection() } else { self }
+    }
+
+    /// The palette for a menu, a tooltip or a raised button, whose surface stays the same on a
+    /// selected row.
+    pub const fn on_own_surface(self) -> Self {
+        if self.win2k { Self::windows_2000() } else { self }
     }
 
     /// The palette for what is drawn on the desktop of the Windows 2000 theme.
@@ -1300,6 +1312,24 @@ mod tests {
             let under = p.surface_sidebar.blend(crate::ui::widgets::selected_fill(&p));
             for color in [row.status_warning, row.status_danger] {
                 assert!(contrast(color, under) >= 4.5, "{theme:?} {color:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_on_a_dark_selection_is_readable_and_menus_keep_their_colours() {
+        for theme in ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            assert_eq!(p.when_selected(false), p, "{theme:?}");
+            let on = p.when_selected(true);
+            assert_eq!(on.on_own_surface(), p, "{theme:?}");
+            let under = p.surface1.blend(crate::ui::widgets::selected_fill(&p));
+            assert!(contrast(on.foreground, under) >= 4.5, "{theme:?}");
+            if p.win2k {
+                let quiet = [on.foreground_muted, on.foreground_extra_muted, on.accent, on.accent_bright, on.meter()];
+                for color in quiet.into_iter().chain([on.status_success, on.status_warning, on.status_danger]) {
+                    assert!(contrast(color, under) >= 4.5, "{color:?}");
+                }
             }
         }
     }

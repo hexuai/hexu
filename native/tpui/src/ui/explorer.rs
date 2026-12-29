@@ -3688,6 +3688,7 @@ fn show_workspace_process_row(
         ui.painter().rect_filled(rect, radius, selected_fill(p));
     }
     paint_hover(ui, p, resp.id, rect, radius, (hovered || menu_open) && !inspected);
+    let p = &p.when_selected(inspected);
     flow::opens(&resp);
 
     let cy = rect.center().y;

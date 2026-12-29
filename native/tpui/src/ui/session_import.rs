@@ -312,6 +312,7 @@ fn show_filters(ui: &mut Ui, state: &AppState, p: &Palette, import: &mut Session
 
 fn chip(ui: &mut Ui, p: &Palette, provider: Option<&str>, name: &str, count: usize, is_chosen: bool) -> bool {
     let font = ui_font(Weight::Medium, 12.0);
+    let (on_page, p) = (p, &p.when_selected(is_chosen));
     let color = if is_chosen { p.foreground } else { p.foreground_muted };
     let name_galley = cached_no_wrap_galley(ui.painter(), name, font, color);
     let text = count.to_string();
@@ -324,7 +325,13 @@ fn chip(ui: &mut Ui, p: &Palette, provider: Option<&str>, name: &str, count: usi
         ui.painter().rect_filled(rect, radius, selected_fill(p));
     }
     paint_hover(ui, p, response.id, rect, radius, response.hovered());
-    let edge = if response.has_focus() { p.border_focus } else if is_chosen { p.border_accent } else { p.border };
+    let edge = if response.has_focus() {
+        on_page.border_focus
+    } else if is_chosen {
+        on_page.border_accent
+    } else {
+        on_page.border
+    };
     ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
     if let Some(provider) = provider {
         paint_provider(ui, p, provider, Pos2::new(rect.left() + 17.0, rect.center().y), 14.0);
@@ -478,6 +485,7 @@ fn show_row(
     if is_current || response.has_focus() {
         ui.painter().rect_stroke(inner, radius, Stroke::new(1.0, p.border_focus), StrokeKind::Inside);
     }
+    let p = &p.when_selected(is_ticked);
     let middle = rect.center().y;
     let mark = Pos2::new(rect.left() + PAD + 7.0, middle);
     match job {

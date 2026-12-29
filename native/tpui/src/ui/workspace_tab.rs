@@ -194,8 +194,16 @@ impl Tab<'_> {
         let radius = CornerRadius::same(6);
         let lit = tab.has_focus() || has_open_menu(ui, &tab) || pointer_in(ui, rect);
         let hot = self.selected || lit;
-        let fill = if self.selected { palette.surface_sidebar_selected } else { hover_fill(palette) };
-        if hot {
+        let fill = if palette.win2k {
+            crate::win2k::FACE
+        } else if self.selected {
+            palette.surface_sidebar_selected
+        } else {
+            hover_fill(palette)
+        };
+        if palette.win2k {
+            super::tabs::paint_classic_tab(ui, palette, rect, self.selected, lit);
+        } else if hot {
             if let Some(g) = palette.glass {
                 let style = if self.selected {
                     super::glass::GlassStyle::Pill
