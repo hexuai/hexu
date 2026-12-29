@@ -819,7 +819,9 @@ fn account_card(
                 }
             }
             if account.status == "signed_out" {
-                ui.label(muted(p, "In Paseo Subscriptions, choose More actions → Sign in again."));
+                ui.add(egui::Label::new(muted(p,
+                    "Sign in again on the Subscriptions page of the Paseo app, under More actions.",
+                )).wrap());
             }
             if !account.disabled
                 && let Some(picked) = account_buttons(ui, p, account)
