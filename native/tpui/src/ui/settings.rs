@@ -1950,6 +1950,16 @@ fn show_connection_section(
                     ..Default::default()
                 },
             );
+            let is_new = ui.data_mut(|d| {
+                let asked = d.get_temp_mut_or_default::<String>(egui::Id::unique("lan-pin-asked"));
+                let is_new = *asked != started.pairing_id;
+                asked.clone_from(&started.pairing_id);
+                is_new
+            });
+            if is_new {
+                pin_resp.request_focus();
+                pin_resp.scroll_to_me(None);
+            }
             ui.add_space(16.0);
             setting_row(
                 ui,
