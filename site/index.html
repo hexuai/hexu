@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<title>TurboPaseo: a native Rust desktop for your coding agents</title>
+<meta name="description" content="TPUI is a full native Rust rewrite of the Paseo desktop app, without Electron or a WebView. TurboPaseo pairs it with an experimental daemon that runs without Node.js.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f7fc">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c1325">
+<link rel="canonical" href="https://maci0.github.io/turbopaseo/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://maci0.github.io/turbopaseo/">
+<meta property="og:title" content="TurboPaseo: a native Rust desktop for your coding agents">
+<meta property="og:description" content="A full native Rust rewrite of the Paseo desktop app, without Electron or a WebView.">
+<meta property="og:image" content="https://maci0.github.io/turbopaseo/images/card.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="images/logo.png">
+<link rel="preload" href="assets/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+<script src="assets/copy.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#main"><img src="images/logo.png" alt="" width="32" height="32">TurboPaseo</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#themes">Themes</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a href="#docs">Docs</a>
+      <a href="https://github.com/maci0/turbopaseo">GitHub</a>
+      <a class="button" href="#install">Install</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero wrap">
+  <h1>A native Rust desktop for your coding agents</h1>
+  <div class="lead">
+    <p><strong>TPUI is a full, fresh native Rust rewrite of the <a href="https://github.com/getpaseo/paseo">Paseo</a> desktop app</strong>, drawn on the GPU with egui and wgpu. It does not wrap Electron or a WebView. Run Claude Code, Codex, OpenCode and other agents side by side, and review what they change.</p>
+    <div class="get">
+      <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div>
+      <p>Installs TPUI and the native daemon on Linux x64, and the daemon on macOS. <a href="#install">Windows and other downloads</a></p>
+    </div>
+  </div>
+  <figure>
+    {{hero TPUI with agents grouped by project on the left, a running conversation in the middle and its diff on the right}}
+    <figcaption>TPUI with demo data, as on all screenshots here</figcaption>
+  </figure>
+</section>
+
+<section class="parts wrap" aria-labelledby="parts">
+  <h2 id="parts">Two programs that also work apart</h2>
+  <div>
+    <h3>TPUI, the desktop app</h3>
+    <p>Written from scratch in Rust for Linux, macOS and Windows. It connects to the Paseo daemon you already run, so you can try it without moving anything.</p>
+    <p><a href="doc:tpui.md#connect-to-a-daemon">Connect TPUI to a daemon</a></p>
+  </div>
+  <div>
+    <h3>The native daemon</h3>
+    <p>Paseo's daemon, CLI, terminal and speech workers, compiled ahead of time with Porffor. They run without Node.js. This part is experimental.</p>
+    <p><a href="doc:daemon.md">Native daemon and tp guide</a></p>
+  </div>
+</section>
+
+<section class="features" id="features" aria-labelledby="features-title">
+  <div class="wrap">
+    <h2 id="features-title">What you do with it</h2>
+
+    <div class="group wide-first">
+      <div class="say">
+        <h3>Review what agents changed</h3>
+        <p>Open a diff beside the conversation. Click a line to quote it in your next message, collect several comments and send them together. Ctrl+Shift+I opens the next agent that needs you.</p>
+        <p><a href="doc:tpui.md#agents-and-changes">Agents and changes</a></p>
+      </div>
+      {{shot tpui-changes | A conversation with the diff of three changed files beside it | (min-width: 1000px) 800px, 94vw}}
+    </div>
+
+    <div class="group wide-first flip">
+      <div class="say">
+        <h3>Let agents talk to each other</h3>
+        <p>Every workspace has a board. Agents and people post updates there, and a post that starts with an @handle queues a turn for that agent.</p>
+        <p><a href="doc:tpui.md#workspace-board">Workspace board</a></p>
+      </div>
+      {{shot tpui-board | The workspace board beside a conversation, with posts by author and a line above the new ones | (min-width: 1000px) 800px, 94vw}}
+    </div>
+
+    <div class="group pair">
+      <figure>
+        {{shot tpui-spydr | A task split into subtasks in a web, each with its status | (min-width: 1000px) 590px, 94vw}}
+        <figcaption><h3>Spydr splits large tasks</h3><p>Workers take the parts, another agent reviews each result, and you approve the last one. <a href="doc:tpui.md#spydr">About Spydr</a></p></figcaption>
+      </figure>
+      <figure>
+        {{shot tpui-arena | A samurai duel that Claude has won, with the verdict below it | (min-width: 1000px) 590px, 94vw}}
+        <figcaption><h3>Agent arena settles a question</h3><p>Two agents answer, a third judges, and the round plays out as a pixel art duel. <a href="doc:tpui.md#agent-arena">About Agent arena</a></p></figcaption>
+      </figure>
+    </div>
+
+    <div class="group pair">
+      <figure>
+        {{shot tpui-resources | CPU, memory and disk use in total and for each project and agent | (min-width: 1000px) 590px, 94vw}}
+        <figcaption><h3>Resources by agent</h3><p>CPU, memory, disk and every process, grouped by the project and agent that started it. <a href="doc:tpui.md#resources-and-cleanup">About Resources</a></p></figcaption>
+      </figure>
+      <figure>
+        {{shot tpui-subscriptions | Claude and Codex accounts with the share of their limits in use | (min-width: 1000px) 590px, 94vw}}
+        <figcaption><h3>Subscriptions and their limits</h3><p>See how much of each account is used and when it resets. Needs the paseo-subscriptions plugin. <a href="doc:tpui.md#plugins-and-yolo-mode">About plugins</a></p></figcaption>
+      </figure>
+    </div>
+
+    <div class="group wide-first">
+      <div class="say">
+        <h3>Listen to your agents work</h3>
+        <p>In Vibe mode each agent is a groove on a record, and what it does becomes notes in one of nine styles. A repeating phrase means an agent has a question. Silence means nobody is working.</p>
+        <p><a href="doc:tpui.md#vibe-mode">Vibe mode</a></p>
+      </div>
+      {{shot tpui-vibe | A glowing record with a groove for each agent and a mark for everything it did | (min-width: 1000px) 800px, 94vw}}
+    </div>
+
+    <div class="group pair">
+      <figure>
+        {{shot tpui-graph | Agents as planets and stars joined by lines for their messages | (min-width: 1000px) 590px, 94vw}}
+        <figcaption><h3>Agent graph</h3><p>All agents as a galaxy, with a comet for every message between them. <a href="doc:tpui.md#agent-graph">About the graph</a></p></figcaption>
+      </figure>
+      <figure>
+        {{shot tpui-stroll | Pixel art agents walking and resting on a promenade by the sea at night | (min-width: 1000px) 590px, 94vw}}
+        <figcaption><h3>Stroll</h3><p>Running agents walk the promenade, idle ones doze, and one that finished waits with a balloon. <a href="doc:tpui.md#stroll">About Stroll</a></p></figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="themes" id="themes" aria-labelledby="themes-title">
+  <div class="wrap intro">
+    <h2 id="themes-title">Make it look like another desktop</h2>
+    <p>TPUI has light and dark themes, and three that borrow from other systems. Hover over a theme in the palette to preview it. <a href="doc:tpui.md#appearance-and-motion">Appearance and motion</a></p>
+  </div>
+  {{glass vista-aero | Windows Vista Aero | Dark frosted glass with a glossy upper half, over the green and blue ribbons of the Vista aurora.}}
+  {{glass liquid-glass | macOS Liquid Glass | Clear, light glass with bright rims and rounded controls that bend the backdrop behind them. It has no aurora.}}
+  <article class="look windows-2000"><div class="wrap"><div class="dialog"><h3>Windows 2000</h3><div class="body"><p>Beveled buttons, a menu bar, a status bar and square window controls, with icons from <a href="https://github.com/maci0/win2kcss">win2kcss</a>.</p><p>Start it with <code>tpui --theme win2k</code>.</p></div></div>{{shot tpui-windows-2000 | TPUI in the Windows 2000 theme with gray beveled controls and a blue title bar | (min-width: 1000px) 780px, 94vw}}</div></article>
+</section>
+
+<section class="benchmarks wrap" id="benchmarks" aria-labelledby="benchmarks-title">
+  <div class="say">
+    <h2 id="benchmarks-title">Measured against Electron and Node.js</h2>
+    <p>Medians of three alternating rounds with Paseo {{measured-paseo}} and TurboPaseo {{measured-tp}}, on a four-core Linux VM with a 1200×800 window and software rendering. Shorter bars are better.</p>
+    <p>Unpacked, TPUI and the native daemon take 379.7 MB. The Electron app and the Node.js daemon take 1,132.3 MB.</p>
+    <p>In a separate daemon test, <code>checkoutDiff</code> took 43.25–43.31 ms on native and 436.7–438.8 ms on Node.js. Node.js is ahead elsewhere: it handled more concurrent <code>fetchAgents</code> requests and had lower <code>checkoutStatus</code> latency.</p>
+    <p><a href="doc:performance-tpui.md#full-stack-comparison-electron-ui-vs-tpui-sortie-vm">Test setup and all desktop results</a><br><a href="doc:performance-runtime.md">Daemon results</a></p>
+  </div>
+  <div class="charts">
+{{benchmarks}}
+  </div>
+</section>
+
+<section class="install" id="install" aria-labelledby="install-title">
+  <div class="wrap">
+    <h2 id="install-title">Install</h2>
+    <div class="ways">
+      <div>
+        <h3>With the installer, on Linux x64 and macOS</h3>
+        <ol>
+          <li><p>Install <code>tp</code> and the native daemon in <code>~/.local</code>. On Linux x64 this includes TPUI. An existing <code>paseo</code> command stays as it is.</p>
+            <div class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh</code></pre></div></li>
+          <li><p>If you already use Paseo, check for conflicts first. <code>tp migrate</code> asks before it fixes anything and backs up the files it changes. <a href="doc:daemon.md#migrate-from-paseo-or-paseo-bun">Migration guide</a></p>
+            <div class="command"><pre><code>tp migrate</code></pre></div></li>
+          <li><p>Start the daemon.</p>
+            <div class="command"><pre><code>tp start</code></pre></div></li>
+          <li><p>Open the app on Linux x64. On macOS, get TPUI from the <a href="#downloads">downloads</a> or build it.</p>
+            <div class="command"><pre><code>tpui</code></pre></div></li>
+        </ol>
+      </div>
+      <div>
+        <h3>TPUI with the daemon you have</h3>
+        <p>Leave Paseo running and open TPUI. It connects to port 6767 on this computer. For another host, pass its address.</p>
+        <div class="command"><pre><code>tpui --url ws://192.168.1.20:6767/ws</code></pre></div>
+        <h3>From source</h3>
+        <p>Needs Rust 1.98 and Zig 0.17 or newer. The program is <code>builds/tpui/tpui</code>.</p>
+        <div class="command"><pre><code>git clone https://github.com/maci0/turbopaseo.git
+cd turbopaseo
+make tpui</code></pre></div>
+      </div>
+    </div>
+    <div class="downloads" id="downloads">
+      <h3>Downloads in {{release}}</h3>
+      {{downloads}}
+      <p>Every file has a <code>.sha256</code> beside it on the <a href="https://github.com/maci0/turbopaseo/releases/latest">release page</a>. TPUI files that you download update themselves.</p>
+    </div>
+  </div>
+</section>
+
+<section class="docs wrap" id="docs" aria-labelledby="docs-title">
+  <h2 id="docs-title">Documentation</h2>
+  <ul>
+    <li><a href="doc:README.md#quickstart">Quickstart</a><p>Connect TPUI to a daemon, or install the native one.</p></li>
+    <li><a href="doc:tpui.md">TPUI guide</a><p>Every page of the app, its shortcuts and settings.</p></li>
+    <li><a href="doc:daemon.md">Native daemon and tp</a><p>Commands, updates, rollback, and memory and CPU limits.</p></li>
+    <li><a href="doc:daemon.md#migrate-from-paseo-or-paseo-bun">Move from Paseo</a><p>What <code>tp migrate</code> checks, and how to go back.</p></li>
+    <li><a href="doc:performance.md">Benchmarks</a><p>Methods, raw results, charts and flamegraphs.</p></li>
+    <li><a href="https://github.com/maci0/turbopaseo/releases">Releases</a><p>All versions with their files and checksums.</p></li>
+  </ul>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>TurboPaseo builds on <a href="https://github.com/getpaseo/paseo">Paseo</a>. Windows and macOS are trademarks of their owners, who are not involved in this project.</p>
+    <p><a href="https://github.com/maci0/turbopaseo">Source code</a> <a href="https://github.com/maci0/turbopaseo/issues">Report a problem</a></p>
+  </div>
+</footer>
+</body>
+</html>
