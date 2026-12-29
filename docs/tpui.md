@@ -171,9 +171,10 @@ them to one agent or to the open workspace.
   is none, the daemon makes one.
 - Tick several to import them together. They come in one at a time, and **Stop** keeps the rest ticked.
 - With the keyboard: arrows choose, Space ticks, Enter imports.
-- Sessions that ran in `/tmp` and other temporary folders are left out until you tick **Temporary
-  folders**. `tpui` remembers the choice.
-- A session whose agent you archived is listed again, and importing it brings that agent back.
+- Sessions that ran in `/tmp`, `.cache`, and other temporary or cache folders are left out until
+  you tick **Temporary folders**. `tpui` remembers the choice.
+- Sessions started from Paseo — including archived agents, Paseo-managed workspaces and worktrees
+  under `~/.paseo`, and Paseo-enveloped prompts — are excluded.
 
 The page is also behind **Import a session** on the New workspace page and in the palette. Turn it off
 in **Settings → Plugins**.
