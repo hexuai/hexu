@@ -31,6 +31,9 @@ Leave generated files, third-party files and submodules alone.
 - Push `paseo` commits to `maci0/paseo` before committing the updated submodule pin.
 - `native/xterm/upstream` is generated: edit `local.patch` and run `native/xterm/scripts/vendor.ts`.
 - Pin workflow actions by commit, and downloads by version and SHA-256.
+- The macOS jobs of CI are optional, as GitHub often has no Mac for hours. Merge and release once Linux
+  and Windows pass. A new macOS job MUST have `continue-on-error: true`, and `publish` MUST NOT need it.
+  Report macOS as unchecked until its job has passed.
 - Builds for other machines MUST NOT target the host CPU (`build-tpui-pgo.ts` always does; `build-tp3-native.mjs` does unless passed `--portable`).
 
 # Daemon, stored data and tests

@@ -346,8 +346,19 @@ else ifneq ($(EXE),)
   PORFFOR_SPEECH_LINK_LIBS := "$(SHERPA_PLATFORM_PKG)/sherpa-onnx-c-api.dll"
   PORFFOR_SPEECH_GLOBS := sherpa-onnx-c-api.dll onnxruntime.dll onnxruntime_providers_shared.dll
 endif
-PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB) $(PORFFOR_SPEECH_GLOBS)
-PORFFOR_SPEECH_ALIAS := "--alias:./sherpa-onnx-node-loader.js=$(ROOT_NATIVE)/native/sherpa/porffor.ts"
+# transcribe.cpp: the program that runs it and the manifest of the library that tp downloads for it.
+PORFFOR_TRANSCRIBE_DIR := $(BUILD_DIR)/porffor/transcribe-release
+PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB) $(PORFFOR_SPEECH_GLOBS) paseo-transcribe$(EXE) transcribe.json
+ifeq ($(UNAME_S),Linux)
+  # A graphics driver needs the system's C library, so this one is dynamic, for glibc 2.28 or newer.
+  TRANSCRIBE_CXX := ZIG="$(ZIG)" ZIG_TARGET="$(HOST_TARGET).2.28" "$(ROOT)/scripts/zig-cc.sh" c++
+  TRANSCRIBE_LINK := -ldl
+else
+  TRANSCRIBE_CXX := $(CXX)
+  TRANSCRIBE_LINK := $(if $(EXE),-static)
+endif
+PORFFOR_SPEECH_ALIAS := "--alias:./sherpa-onnx-node-loader.js=$(ROOT_NATIVE)/native/sherpa/porffor.ts" \
+  "--alias:transcribe-cpp=$(ROOT_NATIVE)/native/transcribe/porffor.ts"
 PORFFOR_SPEECH_ENTRY := packages/server/src/server/speech/providers/local/worker-process.ts
 define copy_speech_assets
 	mkdir -p "$(BUILD_DIR)/porffor/assets"
@@ -361,7 +372,15 @@ $(SHERPA_HEADER):
 	  printf '%s  %s\n' "$(SHERPA_HEADER_SHA256)" "$$tmp" | $(SHA256SUM) -c -; \
 	  mv "$$tmp" "$@"
 
-.PHONY: porffor-speech-worker porffor-speech-check
+.PHONY: porffor-transcribe porffor-speech-worker porffor-speech-check
+porffor-transcribe:
+	mkdir -p "$(BUILD_DIR)/porffor"
+	$(NODE) "$(ROOT)/scripts/transcribe-release.ts" $(HOST_NAME) "$(PORFFOR_TRANSCRIBE_DIR)"
+	cp "$(PORFFOR_TRANSCRIBE_DIR)/transcribe.json" "$(BUILD_DIR)/porffor/"
+	$(TRANSCRIBE_CXX) -std=c++17 -O2 -I"$(PORFFOR_TRANSCRIBE_DIR)/include" "$(ROOT)/native/transcribe/main.cc" \
+	  $(TRANSCRIBE_LINK) -o "$(BUILD_DIR)/porffor/paseo-transcribe$(EXE)"
+
+porffor-speech-worker: porffor-transcribe
 ifeq ($(UNAME_S),Linux)
 # Its libraries are published for glibc only, so the system's compiler links this one, with the
 # static C library.
@@ -386,6 +405,22 @@ porffor-speech-worker: porffor-build $(SHERPA_HEADER)
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) $(PORFFOR_SPEECH_ALIAS) $(PORFFOR_SPEECH_ENTRY) -o "$(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)"
 	$(copy_speech_assets)
 endif
+
+# A recording through the paseo-transcribe and libtranscribe of an installed release, on every platform.
+TRANSCRIBE_CHECK_DIR := $(BUILD_DIR)/porffor/transcribe-check
+TRANSCRIBE_CHECK_MODEL := https://huggingface.co/handy-computer/whisper-tiny.en-gguf/resolve/9dd46e00ef0577e354e658c07b3ac5580e9cd211/whisper-tiny.en-Q4_K_M.gguf
+TRANSCRIBE_CHECK_SAMPLE := https://raw.githubusercontent.com/handy-computer/transcribe.cpp/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/samples/jfk.wav
+.PHONY: porffor-transcribe-check
+porffor-transcribe-check: porffor-compiler
+	@test -n "$(PORFFOR_TEST_RELEASE)" || { echo "set PORFFOR_TEST_RELEASE to an installed release's folder" >&2; exit 1; }
+	mkdir -p "$(TRANSCRIBE_CHECK_DIR)"
+	curl -fsSL "$(TRANSCRIBE_CHECK_MODEL)" -o "$(TRANSCRIBE_CHECK_DIR)/model.gguf"
+	curl -fsSL "$(TRANSCRIBE_CHECK_SAMPLE)" -o "$(TRANSCRIBE_CHECK_DIR)/jfk.wav"
+	cd "$(TRANSCRIBE_CHECK_DIR)" && printf '%s  %s\n' \
+	  3bfa6200aa12a21409445401f7871b5c733546dc45a29eb4871fcb3c7954e08b model.gguf \
+	  59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e jfk.wav | $(SHA256SUM) -c -
+	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-transcribe-check.mjs" -o "$(PORFFOR_TEST_RELEASE)/transcribe-check$(EXE)"
+	"$(PORFFOR_TEST_RELEASE)/transcribe-check$(EXE)" "$(TRANSCRIBE_CHECK_DIR)/jfk.wav" "$(TRANSCRIBE_CHECK_DIR)/model.gguf"
 
 porffor-speech-check: porffor-compiler
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-speech-check.mjs" -o "$(BUILD_DIR)/porffor/speech-check$(EXE)"
