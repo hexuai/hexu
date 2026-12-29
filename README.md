@@ -271,9 +271,12 @@ first line of the judge's reply names the winner, and the loser goes to the lion
 dragons, aliens or crocodiles. After a tie both live. The picture flashes and shakes: turn off
 **Settings → Appearance → Animate the interface** for a still one.
 
-Each arena starts muted. Use the speaker button in the header to hear the fighters,
+The arena is muted at first. Use the speaker button in the header to hear the fighters,
 announcer, crowd and battle effects. With animation off, you hear only the result and
 the crowd's reaction.
+
+A new arena starts with the providers, models and sound you used last. After a restart, every
+arena does. All arenas share the setting of the duel.
 
 Before a round the picture can be clicked: poke a fighter, pet a beast, ask the judge. It hides
 nine secrets, and something happens when you find them all.
