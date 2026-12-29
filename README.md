@@ -424,10 +424,11 @@ unlimited. TPUI warns when reported usage reaches a limit and can request that t
 turn stop. Monitoring requires a connected client. Providers may omit, round or delay
 totals, so spending can exceed the limit.
 
-**Settings → Voice** configures dictation and voice-mode speech models on the daemon. Switch
-between local models (`sherpa-onnx` and `transcribe.cpp` GGUF) and OpenAI-compatible endpoints,
-choose a compute device (`Auto`, `GPU`, or `CPU`), apply benchmark-backed scenario presets in one
-click, and download or remove local models.
+**Settings → Voice** sets the hold-Space dictation delay in empty message boxes (default 2.0 s) and
+configures dictation and voice-mode speech models on the daemon. Switch between local models
+(`sherpa-onnx` and `transcribe.cpp` GGUF) and OpenAI-compatible endpoints, choose a compute device
+(`Auto`, `GPU`, or `CPU`), apply benchmark-backed scenario presets in one click, and download or
+remove local models.
 
 **Resources** shows CPU, memory, disk, network and database activity alongside every process
 started by agents, terminals and scripts, grouped by project and agent with Simple, Standard
