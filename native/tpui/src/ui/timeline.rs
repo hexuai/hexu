@@ -3042,7 +3042,7 @@ fn show_work_card_file_diff(
                         .layout(Layout::right_to_left(Align::Center)),
                 );
                 buttons.spacing_mut().item_spacing.x = 2.0;
-                let open_btn = IconButton::new(Icon::PanelRight, "Open in side panel").small();
+                let open_btn = IconButton::new(Icon::PanelRight, "Open in the details panel").small();
                 if open_btn.show(&mut buttons, p).clicked() {
                     let target = BlockDetailsTarget::EditedFile {
                         agent_id: ctx.agent_id.to_owned(),

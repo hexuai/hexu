@@ -1727,7 +1727,7 @@ fn draw_bundle_row(
         ui.painter().circle_filled(Pos2::new(right - 2.5, cy), 2.5, super::tabs::dot_color(p, status));
         right -= DOT_STEP;
     }
-    let left = slot.left() + TEXT_COLUMN_X + indent - 2.0;
+    let left = slot.left() + TEXT_COLUMN_X + indent;
     let tint = if hot || selected { p.foreground } else { p.foreground.lerp_to_gamma(p.foreground_muted, 0.4) };
     paint_truncated_text(ui.painter(), left, cy, right - 6.0 - left, label, ui_font(Weight::Regular, 13.0), tint);
     resp.widget_info(|| {
@@ -1755,9 +1755,10 @@ fn paint_waiting_count(ui: &Ui, p: &Palette, right: f32, cy: f32, count: usize) 
 /// 2000 theme joins them to the icon at the height `icon_y`; `lines` are those that go on below.
 fn paint_tree_guides(ui: &Ui, slot: Rect, icon_y: f32, levels: u8, row_spacing: f32, lines: u32, p: &Palette) {
     if p.win2k {
-        let icon = Pos2::new(slot.left() + ICON_COLUMN_X + f32::from(levels) * INDENT_STEP, icon_y);
+        let center = Pos2::new(slot.left() + ICON_COLUMN_X + f32::from(levels) * INDENT_STEP, icon_y);
+        let icon = Rect::from_center_size(center, Vec2::splat(16.0));
         let y = Rangef::new(slot.top(), slot.bottom() + row_spacing);
-        let to = Some(icon.x - 8.0);
+        let to = Some(icon.left());
         return crate::win2k::paint_tree_lines(ui.painter(), icon, to, y, INDENT_STEP, levels.into(), lines);
     }
     for level in 0..levels {
@@ -1999,7 +2000,7 @@ fn draw_workspace_row(
         }
     }
 
-    let left = slot.left() + TEXT_COLUMN_X + indent - if *inside_project_group { 2.0 } else { 0.0 };
+    let left = slot.left() + TEXT_COLUMN_X + indent;
     let unread = matches!(status, AgentStatus::NeedsInput | AgentStatus::Unread);
     let weight = if unread || is_active_ws {
         Weight::Medium
@@ -2273,7 +2274,7 @@ fn draw_agent_row(
         }
     }
 
-    let left = slot.left() + TEXT_COLUMN_X + indent - if *inside_project_group { 2.0 } else { 0.0 };
+    let left = slot.left() + TEXT_COLUMN_X + indent;
     if waiting_for_quota && !two_line {
         let text = ui.painter().layout_no_wrap(
             "Quota limit".into(),

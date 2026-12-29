@@ -333,10 +333,17 @@ pub fn paint_tree_box(painter: &Painter, center: Pos2, closed: bool) {
     painter.add(Shape::mesh(mesh));
 }
 
-/// Which vertical lines of a tree go on below a row of `levels` levels, a bit for each level.
-/// `below` are the levels of the rows that follow it.
+/// The bit of [`lines_below`] for the line under the icons at `level`.
+fn tree_bit(level: u16) -> u32 {
+    1_u32.checked_shl(level.into()).unwrap_or(0)
+}
+
+/// Which vertical lines of a tree go on below a row of `levels` levels, a bit for each level and
+/// one for the line to its own children. `below` are the levels of the rows that follow it.
 pub fn lines_below(levels: u16, below: impl IntoIterator<Item = u16>) -> u32 {
-    let mut open = 0;
+    let mut below = below.into_iter().peekable();
+    let has_children = below.peek().is_some_and(|depth| *depth > levels);
+    let mut open = if has_children { tree_bit(levels) } else { 0 };
     let mut left = levels;
     for depth in below {
         if left == 0 || depth == 0 {
@@ -344,18 +351,18 @@ pub fn lines_below(levels: u16, below: impl IntoIterator<Item = u16>) -> u32 {
         }
         if depth <= left {
             left = depth - 1;
-            open |= 1_u32.checked_shl(left.into()).unwrap_or(0);
+            open |= tree_bit(left);
         }
     }
     open
 }
 
-/// Paints the lines of a tree in front of the icon at `icon`: one below each of the `levels` rows
-/// around it, `step` apart, and the one that leads to it and ends at `to`. `open` comes from
+/// Paints the lines of a tree around `icon`: one below each of the `levels` rows around it, `step`
+/// apart, the one that leads to it and ends at `to`, and the one to its children. `open` comes from
 /// [`lines_below`]. Without `to`, for what a row shows below itself, only those lines are painted.
 pub fn paint_tree_lines(
     painter: &Painter,
-    icon: Pos2,
+    icon: Rect,
     to: Option<f32>,
     y: egui::Rangef,
     step: f32,
@@ -364,19 +371,24 @@ pub fn paint_tree_lines(
 ) {
     let w = line(painter.ctx().pixels_per_point());
     let dots = |rect| paint_dither(painter, rect, SHADOW);
+    let at = icon.center();
+    if open & tree_bit(levels) != 0 {
+        let x = at.x.floor();
+        dots(Rect::from_x_y_ranges(x..=x + w, icon.bottom()..=y.max));
+    }
     for level in 0..levels {
-        let x = (icon.x - f32::from(levels - level) * step).floor();
-        let goes_on = open & 1_u32.checked_shl(level.into()).unwrap_or(0) != 0;
+        let x = (at.x - f32::from(levels - level) * step).floor();
+        let goes_on = open & tree_bit(level) != 0;
         if goes_on || (to.is_some() && level + 1 == levels) {
-            let bottom = if goes_on { y.max } else { icon.y };
+            let bottom = if goes_on { y.max } else { at.y };
             dots(Rect::from_x_y_ranges(x..=x + w, y.min..=bottom));
         }
     }
     if let Some(to) = to
         && levels > 0
     {
-        let x = (icon.x - step).floor();
-        dots(Rect::from_x_y_ranges(x..=to, icon.y.floor()..=icon.y.floor() + w));
+        let x = (at.x - step).floor();
+        dots(Rect::from_x_y_ranges(x..=to, at.y.floor()..=at.y.floor() + w));
     }
 }
 
@@ -1392,8 +1404,9 @@ mod tests {
         // a, a/b, a/b/c, a/b/d, a/e, f
         let depths = [0, 1, 2, 2, 1, 0];
         let lines = |row: usize| lines_below(depths[row], depths[row + 1..].iter().copied());
-        assert_eq!([0, 1, 2, 3, 4, 5].map(lines), [0b0, 0b1, 0b11, 0b1, 0b0, 0b0]);
+        assert_eq!([0, 1, 2, 3, 4, 5].map(lines), [0b1, 0b11, 0b11, 0b1, 0b0, 0b0]);
         assert_eq!(lines_below(40, [40, 1]), 0b1, "levels past the bits have no line");
+        assert_eq!(lines_below(1, [2, 1]), 0b11, "the line to the children starts at the row itself");
     }
 
     #[test]

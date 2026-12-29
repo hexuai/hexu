@@ -3628,8 +3628,9 @@ fn icon_x(rect: Rect, depth: u8) -> f32 {
 /// icon at the height `icon_y`; `lines` are those that go on below.
 fn paint_guides(ui: &Ui, p: &Palette, rect: Rect, icon_y: Option<f32>, depth: u8, lines: u32) {
     if p.win2k {
-        let icon = Pos2::new(icon_x(rect, depth), icon_y.unwrap_or(rect.top()));
-        let to = icon_y.map(|_| icon.x - 8.0);
+        let center = Pos2::new(icon_x(rect, depth), icon_y.unwrap_or(rect.top()));
+        let icon = Rect::from_center_size(center, Vec2::splat(16.0));
+        let to = icon_y.map(|_| icon.left());
         return win2k::paint_tree_lines(ui.painter(), icon, to, rect.y_range(), INDENT, depth.into(), lines);
     }
     for level in 0..depth {

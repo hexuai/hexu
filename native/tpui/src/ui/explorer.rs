@@ -2341,8 +2341,8 @@ fn tree_icon_center(slot: Rect, depth: u16, p: &Palette) -> Pos2 {
 
 fn paint_tree_indent_guides(ui: &Ui, slot: Rect, depth: u16, lines: u32, p: &Palette) {
     if p.win2k {
-        let icon = tree_icon_center(slot, depth, p);
-        let to = Some(icon.x - 8.0);
+        let icon = Rect::from_center_size(tree_icon_center(slot, depth, p), Vec2::splat(16.0));
+        let to = Some(icon.left());
         return crate::win2k::paint_tree_lines(
             ui.painter(), icon, to, slot.y_range(), TREE_INDENT_STEP, depth, lines,
         );
@@ -3715,7 +3715,7 @@ fn show_workspace_process_row(
     let chevron_x = rect.left() + PROCESS_FIRST_X + f32::from(vis_depth) * PROCESS_INDENT;
     if p.win2k {
         let to = Some(chevron_x + if row.open.is_some() { -4.0 } else { 9.0 });
-        let at = Pos2::new(chevron_x, cy);
+        let at = Rect::from_center_size(Pos2::new(chevron_x, cy), Vec2::splat(9.0));
         let y = rect.y_range();
         crate::win2k::paint_tree_lines(ui.painter(), at, to, y, PROCESS_INDENT, vis_depth.into(), lines);
     } else {
