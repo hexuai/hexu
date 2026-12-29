@@ -338,6 +338,11 @@ plugin is set to **Plugin UI**. Other message box items of compiled plugins are 
 `nested-workspaces` changes only the web page of Paseo, so with either UI this app nests the projects
 in its own sidebar.
 
+**Subscriptions** shows the accounts of `paseo-subscriptions` with their limits. **Add account** signs
+in to Claude, Codex, Grok Build, Antigravity or Muse Code. The menu of an account signs in again,
+renames or removes it, or uses a banked reset after asking. API keys, Azure, Bedrock and Vertex
+accounts, proxies, shared session folders and the order of accounts are only on the plugin's own page.
+
 **Settings → Plugins** lists the plugins of the daemon, failed ones first with their error. The
 drawing beside each plugin shows which parts of the window it adds to. Click a row to list them,
 choose which UI the app shows, open the plugin's page, read its log, or restart or remove it.
