@@ -12,8 +12,9 @@
 //! - it is the message box, and the user types.
 //!
 //! Otherwise it is painted from before. With wgpu its geometry stays on the GPU and nothing is
-//! copied. Its widgets are registered again, so that hits do not depend on what was kept. Spinners and
-//! shimmers ([`moving`]) are painted over it in every frame.
+//! copied. Its widgets are registered again, so that hits do not depend on what was kept. Shimmers
+//! ([`moving`]) are painted over it in every frame. So are spinners ([`spinner`]), of which all that look
+//! the same are drawn from one arc on the GPU.
 //!
 //! `TPUI_PANES=0` paints everything in every frame.
 
@@ -128,6 +129,15 @@ struct MovingPart {
     ahead: f64,
     by: Vec2,
     paint: Moving,
+    /// Tells that `paint` paints the arc of a spinner.
+    spinner: Option<Spinner>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Spinner {
+    pub center: Pos2,
+    pub radius: f32,
+    pub color: Color32,
 }
 
 /// What is noted while a part is painted.
@@ -315,6 +325,21 @@ pub fn stays_live() {
 /// again while the part around it is kept. Keeps frames coming while it is in view. In Zen mode
 /// it is a still picture like everything else.
 pub fn moving(painter: &Painter, area: Rect, time: f64, paint: impl Fn(&Painter, f64) + 'static) {
+    add_moving(painter, area, time, None, paint);
+}
+
+/// [`moving`] for a `paint` that paints the arc of `spinner`, which is on the GPU while it is kept.
+pub fn spinner(painter: &Painter, area: Rect, time: f64, spinner: Spinner, paint: impl Fn(&Painter, f64) + 'static) {
+    add_moving(painter, area, time, Some(spinner), paint);
+}
+
+fn add_moving(
+    painter: &Painter,
+    area: Rect,
+    time: f64,
+    spinner: Option<Spinner>,
+    paint: impl Fn(&Painter, f64) + 'static,
+) {
     if motion::is_calm() {
         paint(painter, 0.0);
         return;
@@ -332,6 +357,7 @@ pub fn moving(painter: &Painter, area: Rect, time: f64, paint: impl Fn(&Painter,
         ahead: time - FRAME.get().now,
         by: Vec2::ZERO,
         paint: Rc::new(paint),
+        spinner,
     };
     note(|n| n.marks.push(Mark { shapes, what: What::Moving(part()) }));
 }
@@ -761,17 +787,45 @@ fn moved(shape: &ClippedShape, by: Vec2, clip: Rect) -> ClippedShape {
 }
 
 fn paint(ui: &Ui, picture: &[Piece], by: Vec2, clip: Rect) {
+    // The kept triangles and the arcs over them that were not drawn yet.
+    let (mut kept, mut arcs): (Option<&Arc<[gpu::Group]>>, Vec<gpu::Moved>) = (None, Vec::new());
+    let draw = |kept: Option<&Arc<[gpu::Group]>>, arcs: Vec<gpu::Moved>| {
+        if kept.is_some() || !arcs.is_empty() {
+            let groups = kept.map_or_else(Default::default, Arc::clone);
+            let white = if arcs.is_empty() { None } else { gpu::white() };
+            let (home, arcs_home, frame) = (clip.min - by, clip.min, FRAME.get().pass);
+            let paint = gpu::Paint { groups, home, arcs, arcs_home, white, frame, slot: Default::default() };
+            let shape = Shape::Callback(egui_wgpu::Callback::new_paint_callback(clip, paint));
+            ui.painter().with_clip_rect(clip).add(shape);
+        }
+    };
     for piece in picture {
         match piece {
-            Piece::Shape(shape, _) => add_shapes(ui.ctx(), ui.layer_id(), [moved(shape, by, clip)]),
-            Piece::Gpu(groups) => {
-                let paint = gpu::Paint { groups: Arc::clone(groups), home: clip.min - by };
-                let shape = Shape::Callback(egui_wgpu::Callback::new_paint_callback(clip, paint));
-                ui.painter().with_clip_rect(clip).add(shape);
+            Piece::Shape(shape, _) => {
+                draw(kept.take(), std::mem::take(&mut arcs));
+                add_shapes(ui.ctx(), ui.layer_id(), [moved(shape, by, clip)]);
             }
-            Piece::Moving(part) => part.moved(by, clip).paint(ui),
+            Piece::Gpu(groups) => {
+                if kept.is_some() || !arcs.is_empty() {
+                    draw(kept.take(), std::mem::take(&mut arcs));
+                }
+                kept = Some(groups);
+            }
+            Piece::Moving(part) => {
+                if !part.is_in_view(by, clip) {
+                    continue;
+                }
+                widgets::keep_animated();
+                if let Some(arc) = part.arc(ui.ctx(), by, clip) {
+                    arcs.push(arc);
+                } else {
+                    draw(kept.take(), std::mem::take(&mut arcs));
+                    part.moved(by, clip).paint(ui);
+                }
+            }
         }
     }
+    draw(kept, arcs);
 }
 
 impl MovingPart {
@@ -779,15 +833,20 @@ impl MovingPart {
         Self { by: self.by + by, clip: self.clip.translate(by).intersect(clip), ..self.clone() }
     }
 
-    fn is_in_view(&self) -> bool {
-        self.clip.intersects(self.area.translate(self.by))
+    /// Whether something of it shows once it is moved by `by` and cut off at `clip`.
+    fn is_in_view(&self, by: Vec2, clip: Rect) -> bool {
+        self.clip.translate(by).intersect(clip).intersects(self.area.translate(self.by + by))
+    }
+
+    /// The arc of a spinner for [`gpu`], after it is moved by `by` and cut off at `clip`. `None` for
+    /// anything else, or without wgpu.
+    fn arc(&self, ctx: &egui::Context, by: Vec2, clip: Rect) -> Option<gpu::Moved> {
+        let Spinner { center, radius, color } = self.spinner.filter(|_| gpu::white().is_some())?;
+        let mesh = widgets::spinner_arc(ctx, radius, color, FRAME.get().now + self.ahead);
+        Some(gpu::Moved { mesh, by: center.to_vec2() + self.by + by, clip: self.clip.translate(by).intersect(clip) })
     }
 
     fn paint(&self, ui: &Ui) {
-        if !self.is_in_view() {
-            return;
-        }
-        widgets::keep_animated();
         // It is painted where it was at first, which may be out of view, and moved with its clip.
         let mut painter = ui.painter().clone();
         painter.set_clip_rect(self.clip.translate(-self.by));

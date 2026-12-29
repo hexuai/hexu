@@ -2469,6 +2469,8 @@ pub struct AppState {
     pub mono_font: crate::mono_font::Switch,
     pub scrolling: crate::smooth_scroll::SmoothScrolling,
     pub start_instant: Instant,
+    /// [`Self::anim_time`], and how far it is ahead of the time of the frame.
+    anim_clock: Option<(f64, f64)>,
 
     pub providers: Vec<ProviderSnapshotEntry>,
     pub projects: HashMap<String, ProjectDescriptor>,
@@ -2795,6 +2797,7 @@ impl AppState {
             text_rendering,
             scrolling: crate::smooth_scroll::SmoothScrolling::default(),
             start_instant: Instant::now(),
+            anim_clock: None,
             providers: Vec::new(),
             projects: HashMap::new(),
             project_by_root: HashMap::new(),
@@ -4186,9 +4189,23 @@ impl AppState {
         self.toast_undo = None;
     }
 
-    /// Global synchronized animation clock in seconds (used by Paseo StatusRing & LabelShimmer).
+    /// The clock of spinners and shimmers in seconds, which stands still within a frame. All that look
+    /// the same can then share one picture.
     pub fn anim_time(&self) -> f64 {
-        self.start_instant.elapsed().as_secs_f64()
+        self.anim_clock.map_or_else(|| self.start_instant.elapsed().as_secs_f64(), |(now, _)| now)
+    }
+
+    /// Sets [`Self::anim_time`] for a frame at `frame_time` seconds. It stays equally far ahead of the
+    /// time of the frames, by which kept parts go on with it.
+    pub fn tick_animations(&mut self, frame_time: f64) {
+        const OFF: f64 = 0.25;
+        let since_start = self.start_instant.elapsed().as_secs_f64();
+        let ahead = self
+            .anim_clock
+            .map(|(_, ahead)| ahead)
+            .filter(|ahead| (frame_time + ahead - since_start).abs() < OFF)
+            .unwrap_or(since_start - frame_time);
+        self.anim_clock = Some((frame_time + ahead, ahead));
     }
 
     /// Counts what agents have used since the last look, and stops when the page is switched off.
@@ -10945,6 +10962,21 @@ mod tests {
             assert!(note_quota_stop(&mut agent, &item(error), timestamp));
             assert_eq!(agent.agent_status(), AgentStatus::RateLimited);
         }
+    }
+
+    #[test]
+    fn animations_have_one_time_per_frame_that_runs_with_the_frames() {
+        let text = fastframe_text::TextRendering::default();
+        let mut state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+        state.tick_animations(100.0);
+        let first = state.anim_time();
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(state.anim_time(), first);
+        state.tick_animations(100.008);
+        assert!((state.anim_time() - first - 0.008).abs() < 1e-9);
+        // The time of the frames jumped, but not that of the animations.
+        state.tick_animations(900.0);
+        assert!(state.anim_time() - first < 100.0);
     }
 
     #[test]

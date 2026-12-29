@@ -117,6 +117,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         state.scrolling.apply(&ctx);
     }
     state.frame_now_secs = jiff::Timestamp::now().as_second();
+    state.tick_animations(input_snap.now_time);
     motion::tick(input_snap.now_time, state.config.animates_interface());
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)

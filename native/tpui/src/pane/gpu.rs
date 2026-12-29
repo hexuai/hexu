@@ -2,10 +2,11 @@
 
 use eframe::egui_wgpu::{self, RenderState};
 use eframe::wgpu;
-use egui::epaint::{Primitive, Vertex};
+use egui::epaint::{Mesh, Primitive, Vertex};
 use egui::{ClippedPrimitive, PaintCallbackInfo, Pos2, Rect, TextureHandle, TextureId, Vec2};
 use std::cell::RefCell;
 use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The smallest room for vertices or indices, as a power of two.
@@ -402,15 +403,144 @@ impl Chunk {
     }
 }
 
-/// Draws groups in order.
+/// The glyph atlas, which has the white pixel that triangles without a texture use. `None` when it is
+/// not on the GPU yet, or without wgpu.
+pub fn white() -> Option<wgpu::BindGroup> {
+    const ATLAS: TextureId = TextureId::Managed(0);
+    GPU.with_borrow_mut(|gpu| {
+        let gpu = gpu.as_mut()?;
+        if let Some((_, group)) = gpu.textures.iter().find(|(id, _)| *id == ATLAS) {
+            return Some(group.clone());
+        }
+        let group = gpu.render.renderer.read().texture(&ATLAS)?.bind_group.clone();
+        gpu.textures.push((ATLAS, group.clone()));
+        Some(group)
+    })
+}
+
+/// Triangles without a texture that are new in each frame, and are drawn in several places.
+pub struct Moved {
+    pub mesh: Arc<Mesh>,
+    pub by: Vec2,
+    pub clip: Rect,
+}
+
+/// The buffers that [`Moved`] triangles of a frame are put together in, one for each callback that has
+/// some. Later frames use them again.
+#[derive(Default)]
+struct Slots {
+    frame: u64,
+    used: usize,
+    all: Vec<Slot>,
+}
+
+struct Slot {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    /// What to draw, and where it is cut off.
+    draws: Vec<(Range<u32>, Rect)>,
+}
+
+impl Slots {
+    /// Puts `arcs` together, so that all that are cut off at the same rectangle take one draw. Returns
+    /// which slot has them.
+    fn put(&mut self, arcs: &[Moved], frame: u64, device: &wgpu::Device, queue: &wgpu::Queue) -> usize {
+        if self.frame != frame {
+            (self.frame, self.used) = (frame, 0);
+        }
+        let Joined { vertices, indices, draws } = join(arcs);
+        let write = |old: Option<&wgpu::Buffer>, usage, content: &[u8]| {
+            let size = content.len() as u64;
+            let buffer = old.filter(|buffer| buffer.size() >= size).cloned().unwrap_or_else(|| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("moved"),
+                    size: size.next_power_of_two(),
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            });
+            queue.write_buffer(&buffer, 0, content);
+            buffer
+        };
+        let at = self.used;
+        self.used += 1;
+        let old = self.all.get(at);
+        let slot = Slot {
+            vertices: write(old.map(|s| &s.vertices), wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(&vertices)),
+            indices: write(old.map(|s| &s.indices), wgpu::BufferUsages::INDEX, bytemuck::cast_slice(&indices)),
+            draws,
+        };
+        if at < self.all.len() {
+            self.all[at] = slot;
+        } else {
+            self.all.push(slot);
+        }
+        at
+    }
+}
+
+struct Joined {
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+    draws: Vec<(Range<u32>, Rect)>,
+}
+
+fn join(arcs: &[Moved]) -> Joined {
+    let sum = |of: fn(&Mesh) -> usize| arcs.iter().map(|arc| of(&arc.mesh)).sum();
+    let mut vertices = Vec::with_capacity(sum(|mesh| mesh.vertices.len()));
+    let mut indices = Vec::with_capacity(sum(|mesh| mesh.indices.len()));
+    let mut draws: Vec<(Range<u32>, Rect)> = Vec::new();
+    for Moved { mesh, by, clip } in arcs {
+        let (first, from) = (vertices.len() as u32, indices.len() as u32);
+        vertices.extend(mesh.vertices.iter().map(|v| Vertex { pos: v.pos + *by, ..*v }));
+        indices.extend(mesh.indices.iter().map(|i| i + first));
+        let to = indices.len() as u32;
+        match draws.last_mut() {
+            Some((range, same)) if same == clip => range.end = to,
+            _ => draws.push((from..to, *clip)),
+        }
+    }
+    Joined { vertices, indices, draws }
+}
+
+/// Draws groups in order, and `arcs` over them.
 pub struct Paint {
     pub groups: Arc<[Group]>,
     /// Where the callback was when the groups were put together. Motion moves the callback.
     pub home: Pos2,
+    pub arcs: Vec<Moved>,
+    /// Where the callback was when `arcs` was put together.
+    pub arcs_home: Pos2,
+    /// From [`white`], when there are `arcs`.
+    pub white: Option<wgpu::BindGroup>,
+    /// Which of [`Slots`] has them.
+    pub slot: AtomicUsize,
+    /// Changes with each frame.
+    pub frame: u64,
 }
 
 impl egui_wgpu::CallbackTrait for Paint {
-    fn paint(&self, info: PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, _: &egui_wgpu::CallbackResources) {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _: &egui_wgpu::ScreenDescriptor,
+        _: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if !self.arcs.is_empty() {
+            let slots = resources.entry::<Slots>().or_insert_with(Slots::default);
+            self.slot.store(slots.put(&self.arcs, self.frame, device, queue), Relaxed);
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        info: PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        resources: &egui_wgpu::CallbackResources,
+    ) {
         let [width, height] = info.screen_size_px;
         let scale = info.pixels_per_point;
         let away = info.viewport.min - self.home;
@@ -451,6 +581,26 @@ impl egui_wgpu::CallbackTrait for Paint {
                 }
                 let start = baked.at[1].0;
                 pass.draw_indexed(start + draw.indices.start..start + draw.indices.end, baked.at[0].0 as i32, 0..1);
+            }
+        }
+
+        let (Some(white), Some(slots)) = (&self.white, resources.get::<Slots>()) else {
+            return;
+        };
+        let Some(slot) = slots.all.get(self.slot.load(Relaxed)) else {
+            return;
+        };
+        let away = info.viewport.min - self.arcs_home;
+        pass.set_viewport(away.x * scale, away.y * scale, width as f32, height as f32, 0.0, 1.0);
+        pass.set_bind_group(1, white, &[]);
+        pass.set_vertex_buffer(0, slot.vertices.slice(..));
+        pass.set_index_buffer(slot.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (range, clip) in &slot.draws {
+            let cut = overlap(pixels(clip.translate(away), scale), page);
+            if !is_empty(cut) {
+                let [left, top, right, bottom] = cut.map(|v| v as u32);
+                pass.set_scissor_rect(left, top, right - left, bottom - top);
+                pass.draw_indexed(range.clone(), 0, 0..1);
             }
         }
     }
@@ -499,6 +649,23 @@ mod tests {
 
     fn span(top: f32, bottom: f32) -> Rect {
         Rect::from_min_max(pos2(0.0, top), pos2(100.0, bottom))
+    }
+
+    #[test]
+    fn moved_triangles_take_one_draw_per_clip_and_keep_their_place() {
+        let mut mesh = Mesh::default();
+        mesh.add_colored_rect(span(0.0, 10.0), egui::Color32::RED);
+        let mesh = Arc::new(mesh);
+        let (list, page) = (span(0.0, 300.0), span(0.0, 900.0));
+        let arc = |y, clip| Moved { mesh: Arc::clone(&mesh), by: Vec2::new(5.0, y), clip };
+        let joined = join(&[arc(20.0, list), arc(40.0, list), arc(60.0, page)]);
+        assert_eq!(joined.draws, [(0..12, list), (12..18, page)]);
+        let tops = |indices: &[u32]| {
+            let y = |i: &u32| joined.vertices[*i as usize].pos.y;
+            indices.iter().map(y).fold(f32::INFINITY, f32::min)
+        };
+        assert_eq!(joined.indices.chunks(6).map(tops).collect::<Vec<_>>(), [20.0, 40.0, 60.0]);
+        assert!(join(&[]).draws.is_empty());
     }
 
     #[test]

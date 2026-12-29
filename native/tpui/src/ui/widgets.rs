@@ -435,8 +435,9 @@ pub fn paint_spinner(
 ) {
     let area = Rect::from_center_size(center, Vec2::splat(2.0 * radius + 4.0));
     painter.circle_stroke(center, radius, Stroke::new(1.5, color.gamma_multiply(0.25)));
-    pane::moving(painter, area, anim_time, move |painter, time| {
-        let mut arc = spinner_arc(painter.ctx(), radius, color, time);
+    let spinner = pane::Spinner { center, radius, color };
+    pane::spinner(painter, area, anim_time, spinner, move |painter, time| {
+        let mut arc = (*spinner_arc(painter.ctx(), radius, color, time)).clone();
         arc.translate(center.to_vec2());
         let idx = painter.add(arc);
         if !motion::is_calm() {
@@ -458,25 +459,33 @@ pub fn paint_waiting_ring(painter: &egui::Painter, center: Pos2, radius: f32, co
 
 /// The arc of a spinner at `anim_time` around the origin. Spinners that look the same share the work
 /// in a frame.
-fn spinner_arc(ctx: &egui::Context, radius: f32, color: Color32, anim_time: f64) -> egui::Mesh {
+pub fn spinner_arc(ctx: &egui::Context, radius: f32, color: Color32, anim_time: f64) -> Arc<egui::Mesh> {
     type Look = (f32, Color32, f32);
     thread_local! {
-        static ARCS: std::cell::RefCell<(f64, Vec<(Look, egui::Mesh)>)> = const { std::cell::RefCell::new((0.0, Vec::new())) };
+        static ARCS: std::cell::RefCell<(f64, Vec<(Look, Arc<egui::Mesh>)>)> = const { std::cell::RefCell::new((0.0, Vec::new())) };
     }
     let scale = ctx.pixels_per_point();
     ARCS.with_borrow_mut(|(time, arcs)| {
-        if *time != anim_time {
+        // Kept parts add how far their clock is ahead of the frame, which rounds differently.
+        if (*time - anim_time).abs() > 1e-6 {
             *time = anim_time;
             arcs.clear();
         }
         let look = (radius, color, scale);
         if let Some((_, arc)) = arcs.iter().find(|(of, _)| *of == look) {
-            return arc.clone();
+            return Arc::clone(arc);
         }
-        let arc = tessellated(ctx, spinner_line(radius, color, anim_time));
-        arcs.push((look, arc.clone()));
+        #[cfg(test)]
+        SPINNER_ARCS_MADE.set(SPINNER_ARCS_MADE.get() + 1);
+        let arc = Arc::new(tessellated(ctx, spinner_line(radius, color, *time)));
+        arcs.push((look, Arc::clone(&arc)));
         arc
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    static SPINNER_ARCS_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The triangles of a shape without text and circles.
@@ -3339,6 +3348,27 @@ mod tests {
     use crate::theme::ThemeKind;
 
     const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
+    /// Kept parts were painted at different times, so each adds another number to the time of the frame.
+    #[test]
+    fn spinners_that_look_the_same_share_one_arc_in_a_frame() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let made = |now: f64| {
+                let before = SPINNER_ARCS_MADE.get();
+                for started in [0.1, 0.7, 12.3, 456.789] {
+                    let ahead = 500.0 - started;
+                    spinner_arc(ui.ctx(), 5.0, Color32::RED, now + started + ahead - 500.0);
+                }
+                SPINNER_ARCS_MADE.get() - before
+            };
+            assert_eq!([made(1000.1), made(1000.1 + 1.0 / 120.0)], [1, 1]);
+            let of = |radius, color| spinner_arc(ui.ctx(), radius, color, 3.0);
+            assert_ne!(of(5.0, Color32::RED), of(6.0, Color32::RED));
+            assert_ne!(of(5.0, Color32::RED), of(5.0, Color32::BLUE));
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn a_cut_text_has_neither_a_space_nor_a_dot_before_its_ellipsis() {
