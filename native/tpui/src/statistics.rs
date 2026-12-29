@@ -195,10 +195,12 @@ impl Data {
 /// The project of a folder as Paseo knows it, else the one that was `kept`, else the repository that
 /// the folder is in.
 fn project_of(projects: &Places, kept: Option<&String>, folder: &str) -> Option<String> {
-    if let Some(project) = agent_data::project_of(projects, folder).or(kept.map(String::as_str)) {
+    let home = std::env::home_dir();
+    let expanded = readers::expand_tilde(folder, home.as_deref());
+    if let Some(project) = agent_data::project_of(projects, &expanded).or(kept.map(String::as_str)) {
         return Some(project.to_owned());
     }
-    let mut above = Path::new(folder).ancestors().filter(|above| above.is_absolute());
+    let mut above = Path::new(expanded.as_ref()).ancestors().filter(|above| above.is_absolute());
     above.find(|above| above.join(".git").exists())?.to_str().map(str::to_owned)
 }
 

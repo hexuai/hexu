@@ -10,6 +10,7 @@ use memchr::{memchr_iter, memrchr};
 use rusqlite::{Connection, OpenFlags};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Read, Seek as _, SeekFrom};
@@ -173,7 +174,12 @@ pub fn sources(homes: &Homes) -> Vec<Source> {
                 let format = |name: &str| name.ends_with(".db").then_some(Format::Antigravity);
                 lister.walk(&home.join("conversations"), 0, &format);
             }
-            "microagent" => lister.walk(&home.join("sessions"), 2, &lines(Format::Microagent)),
+            "microagent" => {
+                lister.walk(&home.join("sessions"), 2, &lines(Format::Microagent));
+                if home.file_name().and_then(|name| name.to_str()) != Some(".microagent") {
+                    lister.walk(home, 2, &lines(Format::Microagent));
+                }
+            }
             "paseo" => {
                 if let Some(home) = lister.enter(home) {
                     lister.add(Format::Paseo, home.join("paseo.db"));
@@ -390,6 +396,8 @@ struct Lines {
     needles: Vec<Finder<'static>>,
     /// The tools of Claude Code that change files, in the call of one.
     tools: [Finder<'static>; 2],
+    /// Home directory used to expand `~/` in Microagent session logs.
+    microagent_home: Option<PathBuf>,
 }
 
 impl Lines {
@@ -417,6 +425,8 @@ impl Lines {
                 &["\"usage\""]
             }
         };
+        let microagent_home =
+            (source.format == Format::Microagent).then(|| microagent_home(&source.path)).flatten();
         Self {
             format: source.format,
             events: Events::new(state.context),
@@ -424,6 +434,7 @@ impl Lines {
             edits: state.edits,
             tools: ["\"name\":\"Edit\"", "\"name\":\"Write\""].map(Finder::new),
             needles: needles.iter().map(|needle| Finder::new(*needle)).collect(),
+            microagent_home,
         }
     }
 
@@ -934,6 +945,30 @@ struct MicroagentUsage {
     reasoning_tokens: u64,
 }
 
+/// Expands a leading `~` or `~/` (or `~\`) against `home`.
+pub(crate) fn expand_tilde<'a>(path: &'a str, home: Option<&Path>) -> Cow<'a, str> {
+    let Some(home) = home.filter(|home| !home.as_os_str().is_empty()) else {
+        return Cow::Borrowed(path);
+    };
+    if path == "~" {
+        return Cow::Owned(home.to_string_lossy().into_owned());
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        return Cow::Owned(home.join(rest).to_string_lossy().into_owned());
+    }
+    Cow::Borrowed(path)
+}
+
+/// Home directory owning `<home>/.microagent/sessions/...`, falling back to `$HOME`.
+fn microagent_home(path: &Path) -> Option<PathBuf> {
+    for ancestor in path.ancestors() {
+        if ancestor.file_name().and_then(|name| name.to_str()) == Some(".microagent") {
+            return ancestor.parent().map(Path::to_path_buf);
+        }
+    }
+    std::env::home_dir()
+}
+
 impl Lines {
     fn microagent(&mut self, line: &[u8]) -> Option<()> {
         let line: MicroagentLine = serde_json::from_slice(line).ok()?;
@@ -942,7 +977,8 @@ impl Lines {
             return None;
         }
         self.events.set(|context| &mut context.model, &line.model);
-        self.events.set(|context| &mut context.folder, &line.cwd);
+        let folder = expand_tilde(&line.cwd, self.microagent_home.as_deref());
+        self.events.set(|context| &mut context.folder, &folder);
         let read = usage.cached_tokens.min(usage.prompt_tokens);
         let amount = Amount {
             input: usage.prompt_tokens - read,

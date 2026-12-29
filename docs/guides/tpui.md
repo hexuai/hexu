@@ -356,8 +356,10 @@ choose which UI the app shows, open the plugin's page, read its log, or restart 
 
 **Bug reports** captures crash logs and optionally starts an agent to triage the crash, file a
 GitHub issue, or prepare a fix and pull request in `~/turbopaseo-bugs`. It selects the agent, model,
-and thinking level you use most; if the agent has a question, it asks in its chat. Use **Report a
-bug** in **Tools → Bug reports** to start the same flow from your own description and screenshots.
+and thinking level you use most; if the agent has a question, it asks in its chat. **Find the cause**
+in the question after a crash starts the agent and opens the report, which shows its progress. Use
+**Report a bug** in **Tools → Bug reports** to start the same flow from your own description and
+screenshots.
 
 ### Automation levels and publishing
 
