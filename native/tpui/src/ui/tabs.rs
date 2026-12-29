@@ -1397,7 +1397,7 @@ fn apply_bar_reorder(
             }
             false
         }
-        DragSource::SplitPane { .. } => false,
+        DragSource::SplitPane { .. } | DragSource::Content { .. } => false,
     }
 }
 
@@ -1590,7 +1590,7 @@ fn apply_vertical_bar_reorder(
             }
             false
         }
-        DragSource::SplitPane { .. } => false,
+        DragSource::SplitPane { .. } | DragSource::Content { .. } => false,
     }
 }
 

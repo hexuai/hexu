@@ -92,6 +92,13 @@ from **Settings → Connection**, or from the command palette (**Ctrl+K** → **
 Paseo clients on one daemon, such as the mobile app, share terminal tabs and shells; a shell takes the size and colours of the client used
 last. This also works with a stock Paseo 0.23.0 daemon.
 
+Terminal, browser, and CUA tabs split into panes the same way as agent tabs: drag any tab onto an
+edge or center of the viewport or an existing pane, right-click a tab for **Split right**,
+**Split down**, **Open in split**, **Move to pane**, or **Close pane**, or pick any agent,
+terminal, browser tab, or CUA from a split pane's header selector. Multiple terminals and browser
+tabs can run side by side, and split shortcuts (`Ctrl+\`, `Ctrl+Shift+\`, `Ctrl+[`, `Ctrl+]`,
+`Ctrl+Shift+W`, `Ctrl+Alt+\`) and command palette split actions work across all pane types.
+
 Agents use the same tabs through Paseo's tools, also on a stock daemon: `browser_*` reads
 and clicks pages including frames, `capture_terminal` and `send_terminal_keys` drive terminals.
 Browser tools are off until enabled in the daemon's settings or on an empty browser tab. Pages
@@ -161,7 +168,8 @@ workspace.
 
 Install the [CUA driver plugin](../../plugins/cua-driver/README.md) on the daemon host to show the
 **CUA** tab in the right pane, the **CUA** pill above the composer, and the **Explorer: CUA computer use**
-palette command.
+and **Split with CUA computer use** palette commands. Drag or right-click the **CUA** tab or pill to
+open CUA in a split pane alongside agents, terminals, or browser tabs.
 
 - Choose **Off**, **Let it choose**, **This computer**, or **Its own desktop** for the current agent
   or as a workspace default.

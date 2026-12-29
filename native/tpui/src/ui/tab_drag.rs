@@ -4,7 +4,7 @@ use crate::icons::Icon;
 use crate::motion;
 use crate::protocol::AgentStatus;
 use crate::state::AppState;
-use crate::tabs_layout::{SplitDropZone, SplitLayout, TabGroupsState};
+use crate::tabs_layout::{PaneContent, SplitDropZone, SplitLayout, TabGroupsState};
 use crate::theme::{Palette, ui_font};
 use crate::ui::widgets::{paint_icon_at, paint_status_indicator, paint_truncated_text};
 use egui::emath::GuiRounding as _;
@@ -25,12 +25,15 @@ pub enum DragSource {
     Tab {
         id: String,
     },
+    Content {
+        content: PaneContent,
+    },
     Group {
         group_id: String,
     },
     SplitPane {
         pane_id: u64,
-        agent_id: Option<String>,
+        content: Option<PaneContent>,
     },
 }
 
@@ -168,19 +171,37 @@ pub fn begin_group_press(
     );
 }
 
+/// Starts tracking a potential Terminal, Browser, or CUA tab drag on primary press.
+pub fn begin_content_press(
+    ctx: &egui::Context,
+    state: &AppState,
+    content: PaneContent,
+    origin: Pos2,
+    grab_offset: Vec2,
+) {
+    begin_press(
+        ctx,
+        state,
+        DragSource::Content { content },
+        origin,
+        grab_offset,
+        false,
+    );
+}
+
 /// Starts tracking a potential split-pane header drag on primary press.
 pub fn begin_pane_press(
     ctx: &egui::Context,
     state: &AppState,
     pane_id: u64,
-    agent_id: Option<String>,
+    content: Option<PaneContent>,
     origin: Pos2,
     grab_offset_x: f32,
 ) {
     begin_press(
         ctx,
         state,
-        DragSource::SplitPane { pane_id, agent_id },
+        DragSource::SplitPane { pane_id, content },
         origin,
         Vec2::new(grab_offset_x, 0.0),
         false,
@@ -284,7 +305,7 @@ pub fn dragged_pane(ctx: &egui::Context) -> Option<u64> {
 /// a split pane never scrambles the strip.
 pub fn tab_bar_drag(ctx: &egui::Context, state: &mut AppState, bar: Rect) -> Option<TabBarDrag> {
     let mut drag = ctx.data(|d| d.get_temp::<DragState>(state_id()))?;
-    if !drag.active || matches!(drag.source, DragSource::SplitPane { .. }) {
+    if !drag.active || matches!(drag.source, DragSource::SplitPane { .. } | DragSource::Content { .. }) {
         return None;
     }
     let y = drag.last_pointer.y;
@@ -320,7 +341,7 @@ pub fn vertical_tab_bar_drag(
     rail: Rect,
 ) -> Option<VerticalTabDrag> {
     let mut drag = ctx.data(|d| d.get_temp::<DragState>(state_id()))?;
-    if !drag.active || matches!(drag.source, DragSource::SplitPane { .. }) {
+    if !drag.active || matches!(drag.source, DragSource::SplitPane { .. } | DragSource::Content { .. }) {
         return None;
     }
     let x = drag.last_pointer.x;
@@ -373,7 +394,10 @@ pub fn register_drop_zone(ctx: &egui::Context, pane_id: Option<u64>, pane_rect: 
     let Some(mut drag) = ctx.data(|d| d.get_temp::<DragState>(state_id())) else {
         return;
     };
-    if !drag.active || (drag.in_tab_bar && !matches!(drag.source, DragSource::SplitPane { .. })) {
+    if !drag.active
+        || (drag.in_tab_bar
+            && !matches!(drag.source, DragSource::SplitPane { .. } | DragSource::Content { .. }))
+    {
         return;
     }
     if let DragSource::SplitPane { pane_id: src, .. } = drag.source
@@ -404,7 +428,9 @@ pub fn finish_frame(ctx: &egui::Context, state: &mut AppState) {
     if let Some(target) = drag.drop_target {
         paint_drop_preview(ctx, &p, &drag.source, target, state.is_split());
     }
-    if !drag.in_tab_bar || matches!(drag.source, DragSource::SplitPane { .. }) {
+    if !drag.in_tab_bar
+        || matches!(drag.source, DragSource::SplitPane { .. } | DragSource::Content { .. })
+    {
         paint_drag_ghost(ctx, state, &p, &drag.source, drag.last_pointer);
     }
 
@@ -421,6 +447,9 @@ pub fn finish_frame(ctx: &egui::Context, state: &mut AppState) {
             match drag.source {
                 DragSource::Tab { id } => {
                     state.drop_tab_into_split(id, target.pane_id, target.zone);
+                }
+                DragSource::Content { content } => {
+                    state.drop_content_into_split(content, target.pane_id, target.zone);
                 }
                 DragSource::Group { group_id } => {
                     state.drop_group_into_split(&group_id, target.pane_id, target.zone);
@@ -541,6 +570,43 @@ fn paint_zone_wireframe(
     painter.rect_filled(active, CornerRadius::same(2), p.accent_bright);
 }
 
+fn ghost_for_content<'a>(
+    state: &'a AppState,
+    p: &Palette,
+    content: &'a PaneContent,
+) -> (String, Option<&'a str>, Option<Icon>, Option<Color32>) {
+    match content {
+        PaneContent::Agent { id } => {
+            let title = state
+                .agents
+                .get(id)
+                .map_or_else(|| id.clone(), |a| a.snapshot.display_title().to_owned());
+            let gc = state
+                .tab_groups
+                .group_of(id)
+                .map(|g| g.color.color(p.dark));
+            (title, Some(id.as_str()), None, gc)
+        }
+        PaneContent::Terminal { id, .. } => (
+            crate::ui::terminal::terminal_title(state, id.as_deref()),
+            None,
+            Some(Icon::SquareTerminal),
+            None,
+        ),
+        PaneContent::Browser { id } => {
+            let (title, _) = crate::ui::browser::browser_title(state, id.as_deref());
+            (title, None, Some(Icon::Globe), None)
+        }
+        PaneContent::Cua { .. } => (
+            crate::ui::cua::cua_pane_title(state),
+            None,
+            Some(Icon::Monitor),
+            None,
+        ),
+        PaneContent::Unknown => ("Pane".to_owned(), None, Some(Icon::Columns2), None),
+    }
+}
+
 fn paint_drag_ghost(
     ctx: &egui::Context,
     state: &AppState,
@@ -548,7 +614,12 @@ fn paint_drag_ghost(
     source: &DragSource,
     pointer: Pos2,
 ) {
-    let (title, agent_id, group_color): (String, Option<&str>, Option<Color32>) = match source {
+    let (title, agent_id, content_icon, group_color): (
+        String,
+        Option<&str>,
+        Option<Icon>,
+        Option<Color32>,
+    ) = match source {
         DragSource::Tab { id } => {
             let title = state
                 .agents
@@ -558,8 +629,9 @@ fn paint_drag_ghost(
                 .tab_groups
                 .group_of(id)
                 .map(|g| g.color.color(p.dark));
-            (title, Some(id.as_str()), gc)
+            (title, Some(id.as_str()), None, gc)
         }
+        DragSource::Content { content } => ghost_for_content(state, p, content),
         DragSource::Group { group_id } => {
             let Some(g) = state.tab_groups.get(group_id) else {
                 return;
@@ -569,19 +641,12 @@ fn paint_drag_ghost(
             } else {
                 format!("{} · {}", g.name.trim(), g.members.len())
             };
-            (label, None, Some(g.color.color(p.dark)))
+            (label, None, None, Some(g.color.color(p.dark)))
         }
-        DragSource::SplitPane { agent_id, .. } => {
-            let title = agent_id
-                .as_deref()
-                .and_then(|id| state.agents.get(id))
-                .map_or_else(|| "Pane".to_owned(), |a| a.snapshot.display_title().to_owned());
-            let gc = agent_id
-                .as_deref()
-                .and_then(|id| state.tab_groups.group_of(id))
-                .map(|g| g.color.color(p.dark));
-            (title, agent_id.as_deref(), gc)
-        }
+        DragSource::SplitPane { content, .. } => match content {
+            Some(c) => ghost_for_content(state, p, c),
+            None => ("Pane".to_owned(), None, Some(Icon::Columns2), None),
+        },
     };
 
     let layer = LayerId::new(Order::Tooltip, Id::unique("tpui_tab_drag_ghost"));
@@ -623,6 +688,8 @@ fn paint_drag_ghost(
             };
             paint_icon_at(ctx, &painter, icon, mark_pos, 14.0, p.foreground_muted);
         }
+    } else if let Some(icon) = content_icon {
+        paint_icon_at(ctx, &painter, icon, mark_pos, 14.0, p.foreground_muted);
     } else if let Some(color) = group_color {
         painter.circle_filled(mark_pos, 4.0, color);
     } else {

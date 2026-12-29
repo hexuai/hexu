@@ -4,6 +4,7 @@ use crate::cua::{
 };
 use crate::icons::Icon;
 use crate::pane::Pane;
+use crate::session::kept_scroll;
 use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::explorer::{MARGIN, tab_scroll};
@@ -16,7 +17,26 @@ use egui::{Align, Align2, Layout, Pos2, RichText, ScrollArea, Sense, Ui, UiBuild
 use fastframe_fonts::Weight;
 use serde_json::json;
 
+/// Short label describing the CUA state for split pane headers and drag ghosts.
+pub(crate) fn cua_pane_title(state: &AppState) -> String {
+    match state.cua.status.as_ref() {
+        Some(status) if status.takeover.paused => "CUA · Paused".to_owned(),
+        Some(status) => match status.resolution.effective {
+            EffectiveTarget::ThisComputer => "CUA · Local".to_owned(),
+            EffectiveTarget::PrivateDesktop => "CUA · Desktop".to_owned(),
+            EffectiveTarget::Off | EffectiveTarget::Unavailable | EffectiveTarget::Unknown => {
+                "CUA".to_owned()
+            }
+        },
+        None => "CUA".to_owned(),
+    }
+}
+
 pub fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+    show_in_pane(ui, state, p, None);
+}
+
+pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Option<u64>) {
     if !matches!(state.connection, ConnectionState::Connected(_)) {
         empty_state(
             ui,
@@ -51,6 +71,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ) {
             state.cua.refresh = true;
             state.changes.pane(Pane::Explorer);
+            if pane_id.is_some() {
+                state.changes.pane(Pane::Conversation);
+            }
             ui.ctx().request_repaint();
         }
         return;
@@ -64,47 +87,57 @@ pub fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let mut commands = Vec::new();
     let busy = state.cua.pending_call.is_some();
 
-    let key = format!(
-        "cua/{}/{}",
-        status.workspace_id.as_deref().unwrap_or("global"),
-        status.agent_id.as_deref().unwrap_or("none"),
-    );
+    let key = match pane_id {
+        Some(pid) => format!(
+            "cua/pane/{pid}/{}/{}",
+            status.workspace_id.as_deref().unwrap_or("global"),
+            status.agent_id.as_deref().unwrap_or("none"),
+        ),
+        None => format!(
+            "cua/{}/{}",
+            status.workspace_id.as_deref().unwrap_or("global"),
+            status.agent_id.as_deref().unwrap_or("none"),
+        ),
+    };
 
-    tab_scroll(
-        ui,
-        &key,
-        ScrollArea::vertical().auto_shrink([false, false]),
-        |ui, area| {
-            area.show(ui, |ui| {
-                egui::Frame::new()
-                    .inner_margin(MARGIN as i8)
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+    let mut render_body = |ui: &mut Ui| {
+        egui::Frame::new()
+            .inner_margin(MARGIN as i8)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
 
-                        if status.takeover.paused {
-                            show_takeover_banner(ui, state, p, &status, busy, &mut commands);
-                        }
+                if status.takeover.paused {
+                    show_takeover_banner(ui, state, p, &status, busy, &mut commands);
+                }
 
-                        if let Some(err) = state.cua.action_error.clone() {
-                            notice(ui, p, Icon::TriangleAlert, Tone::Danger, &err);
-                        } else if let Some(msg) = state.cua.notice.clone() {
-                            notice(ui, p, Icon::Info, Tone::Info, &msg);
-                        }
+                if let Some(err) = state.cua.action_error.clone() {
+                    notice(ui, p, Icon::TriangleAlert, Tone::Danger, &err);
+                } else if let Some(msg) = state.cua.notice.clone() {
+                    notice(ui, p, Icon::Info, Tone::Info, &msg);
+                }
 
-                        show_target_card(ui, state, p, &status, busy, &mut commands);
-                        show_local_card(ui, state, p, &status, busy, &mut commands);
-                        show_private_desktop_card(ui, state, p, &status, busy, &mut commands);
-                        show_preview_card(ui, state, p, busy, &mut commands);
-                        show_diagnostics_card(ui, state, p, &status, busy, &mut commands);
-                    });
-            })
-        },
-    );
+                show_target_card(ui, state, p, &status, busy, &mut commands);
+                show_local_card(ui, state, p, &status, busy, &mut commands);
+                show_private_desktop_card(ui, state, p, &status, busy, &mut commands);
+                show_preview_card(ui, state, p, busy, &mut commands);
+                show_diagnostics_card(ui, state, p, &status, busy, pane_id, &mut commands);
+            });
+    };
+
+    let area = ScrollArea::vertical().auto_shrink([false, false]);
+    if pane_id.is_some() {
+        kept_scroll(ui, &key, area, |ui, area| area.show(ui, &mut render_body));
+    } else {
+        tab_scroll(ui, &key, area, |ui, area| area.show(ui, &mut render_body));
+    }
 
     for cmd in commands {
         state.send_cmd(cmd);
         state.changes.pane(Pane::Explorer);
         state.changes.pane(Pane::Composer);
+        if pane_id.is_some() || state.is_split_showing_cua() {
+            state.changes.pane(Pane::Conversation);
+        }
     }
 }
 
@@ -610,6 +643,7 @@ fn show_diagnostics_card(
     p: &Palette,
     status: &CuaStatus,
     busy: bool,
+    pane_id: Option<u64>,
     commands: &mut Vec<crate::client::UiCommand>,
 ) {
     card(ui, p, |ui| {
@@ -679,7 +713,7 @@ fn show_diagnostics_card(
         let field = text_field(
             ui,
             p,
-            "cua_custom_socket",
+            ("cua_custom_socket", pane_id),
             &mut state.cua.custom_socket_draft,
             "Such as /tmp/remote-cua.sock",
             ui.available_width(),

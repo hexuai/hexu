@@ -634,13 +634,16 @@ impl AppState {
         self.changes.pane(crate::pane::Pane::Composer);
     }
 
-    pub fn sync_cua(&mut self, visible: bool) {
-        let next = if visible
-            && self.explorer.active_tab == ExplorerTab::Cua
-            && self.cua_available()
-        {
+    pub fn sync_cua(&mut self, explorer_visible: bool) {
+        let in_explorer = explorer_visible && self.explorer.active_tab == ExplorerTab::Cua;
+        let in_split = self.active_view == crate::state::ActiveView::Conversation
+            && self.is_split_showing_cua();
+        let next = if (in_explorer || in_split) && self.cua_available() {
+            let split_ws = in_split
+                .then(|| self.split_cua_workspace_id().map(str::to_owned))
+                .flatten();
             Some(CuaWatchTarget {
-                workspace_id: self.explorer_workspace_id().map(str::to_owned),
+                workspace_id: split_ws.or_else(|| self.explorer_workspace_id().map(str::to_owned)),
                 agent_id: self.selected_agent_id.clone(),
             })
         } else {
