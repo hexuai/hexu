@@ -42,7 +42,7 @@ test itself. The probe now has its own thread. With it, on a VM that lost a thir
 the longest ping was 1,266 to 1,473 ms before and 168, 201 and 1,027 ms after.
 
 The longest ping also depends on the disk. On a desktop with a busy btrfs disk it was 170 to 1,638 ms before and 691 to
-960 ms after: the daemon syncs `paseo.db` on its main thread. In a trace of 60 s, every stop over 60 ms was such a wait,
+1,334 ms after: the daemon syncs `paseo.db` on its main thread. In a trace of 60 s, every stop over 60 ms was such a wait,
 and none was a garbage collection.
 
 Pings over 2 ms remain. Collections of new objects run more often, because the nursery is 8 MB instead of up to
@@ -56,6 +56,25 @@ effect of the patch there has not been measured.
 `make porffor-gc-pause-check` checks that no reachable object is lost during background collections. In its two parts,
 the longest timer delay fell from 57 to 15 ms and from 85 to 16 ms; p99 rose from 0.8 to 4.3 ms and from 2.1 to 6.5 ms.
 
+### Database syncs
+
+SQLite copies its log into `paseo.db` inside the commit that crosses a limit, and syncs both files there. Paseo moves this
+to a worker thread, which a Porffor program cannot start. In Linux programs,
+[sqlite-checkpoint.c](../../native/static/sqlite-checkpoint.c) now does it on a native thread, once the log exceeds
+64 MB. Above 256 MB the main thread copies it.
+
+Nine pairs of runs of 10 or 12 s, commits of 40 KB every 2 ms, on a desktop with a busy btrfs disk:
+
+| | On the writer's thread | On a thread of its own |
+| --- | ---: | ---: |
+| Longest commit, median (range) | 256 ms (23 to 3,244) | 65 ms (31 to 657) |
+| Time in commits over 2 ms, all runs | 19.8 s | 8.3 s |
+
+In three of the nine pairs, the total time was higher with the thread.
+
+In the daemon, with the load of the table above, the longest pings of four runs were 92, 174, 231 and 1,067 ms. The main thread still
+writes to the log, and a write waits while btrfs saves the same page. It also syncs once whenever the log starts over.
+
 ### Child processes
 
 libuv looks up the function that sets a child's working directory with `dlsym`, which fails in a static program. Each
@@ -66,6 +85,7 @@ function, so `posix_spawn` is used. Starting `sh` in another directory from a pr
 ### Rejected
 
 - **Nursery of 2 or 4 MB:** at 1 GB, 257 to 263 and 134 to 137 of about 2,000 rounds were over 2 ms, against 73 to 74 with 8 MB.
+- **Log without copy-on-write (`FS_NOCOW_FL`) on btrfs:** the longest commit was 72 to 874 ms, against 31 to 657 ms without it.
 - **Skipping clean cards 64 at a time:** 932 against 955 ms, within the spread.
 - **Huge pages, merged after each collection:** the fork of 512 MB fell from 6.4 to 0.3 ms on Linux 7.4, but one merge
   took 13 ms. On Linux 6.12 at least 47% of the merges failed, and one took 44 ms.
