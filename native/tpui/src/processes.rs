@@ -1715,7 +1715,8 @@ mod tests {
             .spawn()
             .expect("sleep starts");
         let mut monitor = ProcessMonitor::default();
-        // The child is a copy of this test until it has become `sleep`.
+        // The child is a copy of this test until it has become `sleep`, which has its name before its
+        // environment.
         let deadline = Instant::now() + Duration::from_secs(5);
         let found = loop {
             monitor.snapshot = Sampler::new(PathBuf::from("/proc")).sample();
@@ -1725,7 +1726,8 @@ mod tests {
                 .iter()
                 .find(|p| p.pid == child.id() && p.name == "sleep")
                 .cloned();
-            if found.is_some() || Instant::now() > deadline {
+            let is_ready = found.as_ref().is_some_and(|p| Some(&p.owner) == agent("test-agent").as_ref());
+            if is_ready || Instant::now() > deadline {
                 break found;
             }
             std::thread::sleep(Duration::from_millis(5));
