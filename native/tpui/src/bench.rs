@@ -441,6 +441,16 @@ fn act(name: &str, step: u32, size: egui::Vec2, input: &mut egui::RawInput, stat
     true
 }
 
+/// Saves the next frame as `name` in the folder `TPUI_SHOTS`.
+fn save_picture(ctx: &egui::Context, name: String) {
+    let folder = std::env::var_os("TPUI_SHOTS").expect("TPUI_SHOTS names a folder");
+    let path = std::path::Path::new(&folder).join(name);
+    ctx.request_screenshot(move |image| {
+        let [width, height] = image.resolution().map(|n| n as u32);
+        image::save_buffer(path, image.as_raw(), width, height, image::ColorType::Rgba8).expect("a picture");
+    });
+}
+
 impl Script {
     pub fn from_env() -> Option<Self> {
         let script = std::env::var("TPUI_SCRIPT").ok()?;
@@ -516,6 +526,10 @@ impl Script {
             self.refresh_ms = 1e3 / rate;
         }
         let is_action = act(&name, self.step, size, input, state);
+        // `TPUI_FILM=key.ctrl+K` saves the frames of such a part.
+        if (ACTS_AT..ACTS_AT + 40).contains(&self.step) && std::env::var("TPUI_FILM").is_ok_and(|film| film == name) {
+            save_picture(ctx, format!("{}-film{:02}.png", self.part, self.step - ACTS_AT));
+        }
         // Up and down between 0 and 1.
         let swing = 1.0 - ((step * 0.004) % 2.0 - 1.0).abs();
         let mut busy = true;
@@ -550,14 +564,7 @@ impl Script {
             // Saves a picture of kept parts, and one of the same window painted anew, after three
             // seconds in which a scroll can end. Takes four.
             "shot" => {
-                let folder = std::env::var_os("TPUI_SHOTS").expect("TPUI_SHOTS names a folder");
-                let save = |kind: &str| {
-                    let path = std::path::Path::new(&folder).join(format!("{}-{kind}.png", self.part));
-                    ctx.request_screenshot(move |image| {
-                        let [width, height] = image.resolution().map(|n| n as u32);
-                        image::save_buffer(path, image.as_raw(), width, height, image::ColorType::Rgba8).expect("a picture");
-                    });
-                };
+                let save = |kind: &str| save_picture(ctx, format!("{}-{kind}.png", self.part));
                 match self.step {
                     180 => save("kept"),
                     184 => crate::pane::keep(false),
