@@ -5322,6 +5322,7 @@ dependencies = [
  "pulldown-cmark",
  "raw-window-handle",
  "resvg",
+ "ring",
  "rusqlite",
  "ruzstd",
  "serde",

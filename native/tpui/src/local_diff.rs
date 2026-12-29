@@ -1,10 +1,9 @@
 //! Local-daemon fast-path for git changes list and on-demand single-file diffs.
 //!
-//! Runs read-only `git` commands (`GIT_OPTIONAL_LOCKS=0`) on a single background worker thread so
-//! cold opens of the Changes view and clicks on individual `LOADING` files render in a few
-//! milliseconds while the authoritative daemon subscription streams and watches in parallel.
+//! Background read-only `git` worker (`GIT_OPTIONAL_LOCKS=0`) for fast cold Changes opens and
+//! on-demand `LOADING` file diffs while the authoritative daemon subscription streams in parallel.
 
-use crate::protocol::{DiffHunk, DiffLine, ParsedDiffFile};
+use crate::protocol::{DiffCompare, DiffHunk, DiffLine, ParsedDiffFile};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -48,12 +47,14 @@ pub enum LocalDiffResult {
     Listed {
         epoch: u64,
         cwd: String,
+        compare: DiffCompare,
         ignore_whitespace: bool,
         files: Vec<ParsedDiffFile>,
     },
     SingleFile {
         epoch: u64,
         cwd: String,
+        compare: DiffCompare,
         path: String,
         hunks: Vec<DiffHunk>,
         is_binary: bool,
@@ -64,12 +65,14 @@ pub enum LocalDiffResult {
 struct ListRequest {
     epoch: u64,
     cwd: String,
+    compare: DiffCompare,
     ignore_whitespace: bool,
 }
 
 struct FileRequest {
     epoch: u64,
     cwd: String,
+    compare: DiffCompare,
     path: String,
     old_path: Option<String>,
     is_new: bool,
@@ -128,6 +131,7 @@ impl LocalDiffWorker {
         &self,
         epoch: u64,
         cwd: String,
+        compare: DiffCompare,
         ignore_whitespace: bool,
         ctx: Option<&egui::Context>,
     ) {
@@ -136,6 +140,7 @@ impl LocalDiffWorker {
         guard.list = Some(ListRequest {
             epoch,
             cwd,
+            compare,
             ignore_whitespace,
         });
         if let Some(ctx) = ctx {
@@ -149,6 +154,7 @@ impl LocalDiffWorker {
         &self,
         epoch: u64,
         cwd: String,
+        compare: DiffCompare,
         path: String,
         old_path: Option<String>,
         is_new: bool,
@@ -160,6 +166,7 @@ impl LocalDiffWorker {
         guard.file = Some(FileRequest {
             epoch,
             cwd,
+            compare,
             path,
             old_path,
             is_new,
@@ -252,11 +259,30 @@ fn run_git_bounded(cwd: &str, args: &[&str], limit: usize) -> Option<(Vec<u8>, b
     Some((buf, truncated))
 }
 
+fn resolve_effective_base(cwd: &str, compare: &DiffCompare) -> Option<String> {
+    if !compare.merge_base {
+        return Some(compare.base_rev.clone());
+    }
+    let head = compare.head_rev.as_deref().unwrap_or("HEAD");
+    let (out, truncated) = run_git_bounded(cwd, &["merge-base", &compare.base_rev, head], 256)?;
+    if truncated {
+        return None;
+    }
+    let sha = std::str::from_utf8(&out).ok()?.trim();
+    if sha.is_empty() {
+        return None;
+    }
+    Some(sha.to_owned())
+}
+
 fn read_local_changes_list(req: &ListRequest) -> Option<LocalDiffResult> {
     if !Path::new(&req.cwd).is_dir() {
         return None;
     }
-    let mut diff_args = vec![
+    let effective_base = resolve_effective_base(&req.cwd, &req.compare)?;
+    let include_untracked = req.compare.head_rev.is_none();
+
+    let mut diff_args: Vec<&str> = vec![
         "diff",
         "-M",
         "--no-color",
@@ -269,20 +295,27 @@ fn read_local_changes_list(req: &ListRequest) -> Option<LocalDiffResult> {
     if req.ignore_whitespace {
         diff_args.push("-w");
     }
-    diff_args.push("HEAD");
+    diff_args.push(&effective_base);
+    if let Some(head) = req.compare.head_rev.as_deref() {
+        diff_args.push(head);
+    }
+
+    // Run tracked diff metadata and untracked listing concurrently when comparing against worktree.
+    let untracked_handle = include_untracked.then(|| {
 
     // Run tracked diff metadata and untracked listing concurrently.
-    let cwd_owned = req.cwd.clone();
-    let untracked_handle = std::thread::spawn(move || {
-        run_git_bounded(
-            &cwd_owned,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-            2 * 1024 * 1024,
-        )
+        let cwd_owned = req.cwd.clone();
+        std::thread::spawn(move || {
+            run_git_bounded(
+                &cwd_owned,
+                &["ls-files", "--others", "--exclude-standard", "-z"],
+                2 * 1024 * 1024,
+            )
+        })
     });
 
     let (tracked_out, tracked_trunc) = run_git_bounded(&req.cwd, &diff_args, 8 * 1024 * 1024)?;
-    let untracked_res = untracked_handle.join().ok().flatten();
+    let untracked_res = untracked_handle.and_then(|h| h.join().ok().flatten());
     if tracked_trunc {
         return None;
     }
@@ -299,6 +332,15 @@ fn read_local_changes_list(req: &ListRequest) -> Option<LocalDiffResult> {
         if untracked_paths.len() > MAX_LOCAL_UNTRACKED_FILES {
             return None;
         }
+        // When comparing against a merge-base, a path deleted in a branch commit and recreated untracked
+        // requires the daemon's private index to avoid duplicate entries; fall back to daemon.
+        if req.compare.merge_base && !untracked_paths.is_empty() && !files.is_empty() {
+            let tracked_paths: std::collections::HashSet<&str> =
+                files.iter().map(|f| f.path.as_str()).collect();
+            if untracked_paths.iter().any(|p| tracked_paths.contains(p)) {
+                return None;
+            }
+        }
         untracked_paths.sort_unstable();
         for rel in untracked_paths {
             if let Some(entry) = inspect_untracked_entry(&req.cwd, rel) {
@@ -310,6 +352,7 @@ fn read_local_changes_list(req: &ListRequest) -> Option<LocalDiffResult> {
     Some(LocalDiffResult::Listed {
         epoch: req.epoch,
         cwd: req.cwd.clone(),
+        compare: req.compare.clone(),
         ignore_whitespace: req.ignore_whitespace,
         files,
     })
@@ -401,6 +444,7 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
     if !Path::new(&req.cwd).is_dir() {
         return None;
     }
+    let effective_base = resolve_effective_base(&req.cwd, &req.compare)?;
     let mut args: Vec<&str> = vec![
         "diff",
         "-M",
@@ -411,7 +455,10 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
     if req.ignore_whitespace {
         args.push("-w");
     }
-    args.push("HEAD");
+    args.push(&effective_base);
+    if let Some(head) = req.compare.head_rev.as_deref() {
+        args.push(head);
+    }
     args.push("--");
     let old_spec = req.old_path.as_ref().map(|p| format!(":(literal){p}"));
     let path_spec = format!(":(literal){}", req.path);
@@ -425,6 +472,7 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
             return Some(LocalDiffResult::SingleFile {
                 epoch: req.epoch,
                 cwd: req.cwd.clone(),
+                compare: req.compare.clone(),
                 path: req.path.clone(),
                 hunks: Vec::new(),
                 is_binary: false,
@@ -437,6 +485,7 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
             return Some(LocalDiffResult::SingleFile {
                 epoch: req.epoch,
                 cwd: req.cwd.clone(),
+                compare: req.compare.clone(),
                 path: req.path.clone(),
                 hunks,
                 is_binary,
@@ -445,8 +494,8 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
         }
     }
 
-    // Untracked file (not in HEAD or index): synthesize a single-hunk addition directly from disk.
-    if req.is_new {
+    // Untracked file (not in base or index): synthesize a single-hunk addition directly from disk.
+    if req.is_new && req.compare.head_rev.is_none() {
         let full = Path::new(&req.cwd).join(&req.path);
         let meta = std::fs::symlink_metadata(&full).ok()?;
         if meta.file_type().is_file() {
@@ -460,6 +509,7 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
                 return Some(LocalDiffResult::SingleFile {
                     epoch: req.epoch,
                     cwd: req.cwd.clone(),
+                    compare: req.compare.clone(),
                     path: req.path.clone(),
                     hunks: Vec::new(),
                     is_binary: true,
@@ -470,6 +520,7 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
                 return Some(LocalDiffResult::SingleFile {
                     epoch: req.epoch,
                     cwd: req.cwd.clone(),
+                    compare: req.compare.clone(),
                     path: req.path.clone(),
                     hunks: Vec::new(),
                     is_binary: false,
@@ -485,6 +536,7 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
                     return Some(LocalDiffResult::SingleFile {
                         epoch: req.epoch,
                         cwd: req.cwd.clone(),
+                        compare: req.compare.clone(),
                         path: req.path.clone(),
                         hunks: Vec::new(),
                         is_binary: false,
@@ -497,6 +549,7 @@ fn read_single_file_diff(req: &FileRequest) -> Option<LocalDiffResult> {
             return Some(LocalDiffResult::SingleFile {
                 epoch: req.epoch,
                 cwd: req.cwd.clone(),
+                compare: req.compare.clone(),
                 path: req.path.clone(),
                 hunks,
                 is_binary: false,
@@ -845,6 +898,7 @@ index 111..222 100644
         let Some(LocalDiffResult::Listed { files, .. }) = read_local_changes_list(&ListRequest {
             epoch: 1,
             cwd: cwd.clone(),
+            compare: DiffCompare::uncommitted(),
             ignore_whitespace: false,
         }) else {
             panic!("expected Listed");
@@ -861,6 +915,7 @@ index 111..222 100644
             read_single_file_diff(&FileRequest {
                 epoch: 1,
                 cwd: cwd.clone(),
+                compare: DiffCompare::uncommitted(),
                 path: "tracked.rs".into(),
                 old_path: None,
                 is_new: false,
@@ -876,6 +931,7 @@ index 111..222 100644
             read_single_file_diff(&FileRequest {
                 epoch: 1,
                 cwd: cwd.clone(),
+                compare: DiffCompare::uncommitted(),
                 path: "untracked.txt".into(),
                 old_path: None,
                 is_new: true,
@@ -886,6 +942,38 @@ index 111..222 100644
         };
         assert!(!is_binary && !too_large && hunks.len() == 1 && hunks[0].lines.len() == 2);
         assert_eq!(hunks[0].lines[0].content, "hello");
+
+        // Branch commits with a clean working tree show up under All/Committed merge-base diffs.
+        git(&["checkout", "-q", "-b", "feature"]);
+        git(&["add", "tracked.rs", "untracked.txt"]);
+        git(&["commit", "-q", "-m", "feature commit"]);
+        let _ = std::fs::remove_file(dir.join("bin.dat"));
+
+        let base_branch = {
+            let (out, _) = run_git_bounded(&cwd, &["rev-parse", "HEAD~1"], 256).unwrap();
+            String::from_utf8(out).unwrap().trim().to_owned()
+        };
+        let Some(LocalDiffResult::Listed { files, .. }) = read_local_changes_list(&ListRequest {
+            epoch: 2,
+            cwd: cwd.clone(),
+            compare: DiffCompare::all(base_branch.clone()),
+            ignore_whitespace: false,
+        }) else {
+            panic!("expected Listed for All");
+        };
+        let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["tracked.rs", "untracked.txt"]);
+
+        let Some(LocalDiffResult::Listed { files, .. }) = read_local_changes_list(&ListRequest {
+            epoch: 3,
+            cwd: cwd.clone(),
+            compare: DiffCompare::committed(base_branch),
+            ignore_whitespace: false,
+        }) else {
+            panic!("expected Listed for Committed");
+        };
+        let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["tracked.rs", "untracked.txt"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

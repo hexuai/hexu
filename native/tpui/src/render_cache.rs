@@ -1065,6 +1065,7 @@ pub fn compute_frame_key(
     h = hash_u64(h, flags);
     h = hash_u64(h, state.config.alert_mode() as u64);
     h = hash_u64(h, u64::from(state.config.builtin_plugin_uis.statistics));
+    h = hash_u64(h, u64::from(state.palette.glass.is_some()));
     let sections = u64::from(state.inbox_open)
         | (u64::from(state.working_open) << 1)
         | (u64::from(state.tools_open) << 2)

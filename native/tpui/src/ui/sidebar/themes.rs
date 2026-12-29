@@ -133,7 +133,11 @@ fn theme_row(ui: &mut Ui, p: &Palette, name: &str, theme: &Palette, auto: bool, 
 /// Sky, sun and two ridges in the theme's surface and accent colours.
 fn landscape(painter: &egui::Painter, rect: Rect, t: &Palette) {
     let at = |x, y| rect.min + Vec2::new(x, y);
-    painter.rect_filled(rect, 5, t.surface0);
+    if let Some(g) = t.glass {
+        crate::ui::glass::paint_preview_aurora(painter, rect, CornerRadius::same(5), g);
+    } else {
+        painter.rect_filled(rect, 5, t.surface0);
+    }
     let sun = at(45.0, 11.0);
     painter.circle_filled(sun, 9.0, t.accent.gamma_multiply(0.16));
     painter.circle_filled(sun, 5.5, t.accent);
@@ -184,6 +188,9 @@ fn landscape(painter: &egui::Painter, rect: Rect, t: &Palette) {
         t.surface_sidebar,
     );
     painter.add(egui::Shape::mesh(mesh));
+    if let Some(g) = t.glass {
+        crate::ui::glass::paint_glass_overlay_chrome(painter, rect, 5.0, g, 0.9);
+    }
 }
 
 #[cfg(test)]

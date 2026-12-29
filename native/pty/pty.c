@@ -1,13 +1,10 @@
 /*
- * Pseudo-terminal shim called through Porffor's node:ffi, replacing node-pty on
- * Linux and macOS. See native/porffor/pty.mjs for the JavaScript side.
+ * PTY shim via Porffor node:ffi, replacing node-pty on Linux/macOS (JS: native/porffor/pty.mjs).
  *
- * Each spawned child owns one slot. Two detached threads serve a slot:
- *   waiter: blocks in waitid() until the child exits, then reaps it.
- *   io:     tells the event loop through a pipe when pty_poll has something to
- *           return, and flushes queued input. It never reads the terminal.
- * All slot state is guarded by g_mu. The slot is freed by whichever of
- * release, io and waiter finishes last.
+ * Each child owns one slot served by two detached threads:
+ *   waiter: waitid() until exit, then reap.
+ *   io:     signals event loop via pipe when pty_poll has data and flushes queued input (never reads master).
+ * g_mu guards all slot state; freed by whichever of release, io, or waiter exits last.
  */
 #if defined(_WIN32)
 
@@ -28,6 +25,7 @@ struct pty_slot {
   int in_use;
   DWORD pid;
   HANDLE hProcess;
+  HANDLE hJob;
   HPCON hPC;
   HANDLE hInWrite;
   HANDLE hOutRead;
@@ -69,6 +67,7 @@ static void slot_maybe_free(struct pty_slot *s) {
   if (s->hInWrite) { CloseHandle(s->hInWrite); s->hInWrite = NULL; }
   if (s->hOutRead) { CloseHandle(s->hOutRead); s->hOutRead = NULL; }
   if (s->hProcess) { CloseHandle(s->hProcess); s->hProcess = NULL; }
+  if (s->hJob) { CloseHandle(s->hJob); s->hJob = NULL; }
   memset(s, 0, sizeof *s);
 }
 
@@ -79,6 +78,21 @@ static wchar_t *utf8_to_wide(const char *s, size_t len) {
   if (wlen > 0) MultiByteToWideChar(CP_UTF8, 0, s, (int)len, w, wlen);
   w[wlen] = 0;
   return w;
+}
+
+static wchar_t *find_env_value_wide(const uint8_t *env_blob, size_t env_len, const char *key) {
+  size_t klen = strlen(key);
+  size_t pos = 0;
+  while (pos < env_len) {
+    size_t start = pos;
+    while (pos < env_len && env_blob[pos] != 0) pos++;
+    size_t len = pos - start;
+    if (len > klen + 1 && memcmp(env_blob + start, key, klen) == 0 && env_blob[start + klen] == '=') {
+      return utf8_to_wide((const char *)env_blob + start + klen + 1, len - klen - 1);
+    }
+    if (pos < env_len) pos++;
+  }
+  return NULL;
 }
 
 static int append_quoted_arg(wchar_t **buf, size_t *len, size_t *cap, const wchar_t *arg) {
@@ -181,8 +195,10 @@ PTY_API int32_t pty_spawn_cstr(const char *file, const uint8_t *argv, size_t arg
   wchar_t *cmdline = build_cmdline(argv, argv_len);
   wchar_t *env_block = build_env_block(env, env_len);
   wchar_t *cwd_w = (cwd && cwd[0]) ? utf8_to_wide(cwd, strlen(cwd)) : NULL;
+  wchar_t *job_name_w = find_env_value_wide(env, env_len, "PASEO_WIN_JOB_NAME");
   int32_t result = -ENOMEM;
   HANDLE hInRead = NULL, hInWrite = NULL, hOutRead = NULL, hOutWrite = NULL;
+  HANDLE hJob = NULL;
   HPCON hPC = NULL;
   LPPROC_THREAD_ATTRIBUTE_LIST attrList = NULL;
   struct pty_slot *slot = NULL;
@@ -228,29 +244,44 @@ PTY_API int32_t pty_spawn_cstr(const char *file, const uint8_t *argv, size_t arg
   siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
   siEx.lpAttributeList = attrList;
 
+  if (job_name_w && job_name_w[0]) {
+    hJob = OpenJobObjectW(JOB_OBJECT_ASSIGN_PROCESS, FALSE, job_name_w);
+  }
+
   PROCESS_INFORMATION pi;
   memset(&pi, 0, sizeof pi);
-  DWORD flags = EXTENDED_STARTUPINFO_PRESENT | (env_block ? CREATE_UNICODE_ENVIRONMENT : 0);
+  DWORD flags = EXTENDED_STARTUPINFO_PRESENT |
+                (env_block ? CREATE_UNICODE_ENVIRONMENT : 0) |
+                (hJob ? CREATE_SUSPENDED : 0);
   if (!CreateProcessW(NULL, cmdline, NULL, NULL, FALSE, flags, env_block, cwd_w, &siEx.StartupInfo, &pi)) {
     DWORD err = GetLastError();
     result = (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? -ENOENT : -EACCES;
     goto fail;
+  }
+  if (hJob) {
+    if (!AssignProcessToJobObject(hJob, pi.hProcess)) {
+      CloseHandle(hJob);
+      hJob = NULL;
+    }
+    ResumeThread(pi.hThread);
   }
   CloseHandle(pi.hThread);
 
   lock_slots();
   slot->pid = pi.dwProcessId;
   slot->hProcess = pi.hProcess;
+  slot->hJob = hJob;
   slot->hPC = hPC;
   slot->hInWrite = hInWrite;
   slot->hOutRead = hOutRead;
   unlock_slots();
-  hPC = NULL; hInWrite = NULL; hOutRead = NULL;
+  hJob = NULL; hPC = NULL; hInWrite = NULL; hOutRead = NULL;
   slot = NULL;
   result = handle;
 
 fail:
   if (attrList) { DeleteProcThreadAttributeList(attrList); free(attrList); }
+  if (hJob) CloseHandle(hJob);
   if (hPC) ClosePseudoConsole(hPC);
   if (hInRead) CloseHandle(hInRead);
   if (hInWrite) CloseHandle(hInWrite);
@@ -258,6 +289,7 @@ fail:
   if (hOutWrite) CloseHandle(hOutWrite);
   if (slot) { lock_slots(); memset(slot, 0, sizeof *slot); unlock_slots(); }
 out:
+  free(job_name_w);
   free(cmdline);
   free(env_block);
   free(cwd_w);
@@ -507,8 +539,7 @@ static void signal_pipe(int fd) {
 
 static void wake_io(struct pty_slot *s) { signal_pipe(s->wake[1]); }
 
-/* Split NUL-terminated entries out of a borrowed span into a NULL-terminated
- * vector. Both the vector and the strings are one allocation. */
+/* Splits NUL-terminated span into a NULL-terminated array (single allocation). */
 static char **split_nul_list(const uint8_t *data, size_t len) {
   size_t count = 0;
   for (size_t i = 0; i < len; i++)
@@ -623,12 +654,8 @@ static void child_exec(const char *file, char **argv, char **envp,
   _exit(127);
 }
 
-/*
- * Spawn file with argv and env (each a list of NUL-terminated entries), in
- * cwd (empty keeps the current directory), on a cols x rows terminal.
- * Returns a handle >= 0, or -errno. Exec and chdir failures in the child are
- * reported here as -errno; that child is reaped before returning.
- */
+/* Spawns file with NUL-separated argv/env in cwd (empty = current) on a cols x rows PTY.
+ * Returns handle >= 0 or -errno (child chdir/exec errors reaped and returned as -errno). */
 int32_t pty_spawn(const uint8_t *file, size_t file_len, const uint8_t *argv_blob,
                   size_t argv_len, const uint8_t *env_blob, size_t env_len,
                   const uint8_t *cwd_blob, size_t cwd_len, uint32_t cols,
@@ -843,8 +870,7 @@ static void *waiter_thread(void *arg) {
   pid_t pid = s->pid;
   pthread_mutex_unlock(&g_mu);
 
-  /* WNOWAIT leaves the zombie in place, so pty_kill can never signal a
-   * recycled pid: child_gone is set before the pid is released. */
+  /* WNOWAIT retains zombie until child_gone is set, preventing pty_kill on a recycled PID. */
   siginfo_t si;
   int r;
   do {
@@ -889,11 +915,7 @@ static void reap_unstarted_child(struct pty_slot *s) {
   s->child_gone = 1;
 }
 
-/*
- * Start the threads. Returns a descriptor that becomes readable once pty_poll,
- * after it returned 0, has something to return again, or -errno. The caller
- * reads and closes it. Foreign threads never enter the JS runtime.
- */
+/* Starts slot threads; returns readiness fd (caller reads/closes) or -errno. Foreign threads never enter JS. */
 int32_t pty_start(int32_t handle) {
   pthread_mutex_lock(&g_mu);
   struct pty_slot *s = slot_get(handle);
@@ -935,8 +957,7 @@ int32_t pty_start(int32_t handle) {
   return ready[0];
 }
 
-/* Returns the number of bytes read, 0 when nothing is left for now, or -1 with
- * status filled once the child has exited and nothing is left. */
+/* Returns bytes read, 0 if empty, or -1 with exit status once exited and drained. */
 int32_t pty_poll(int32_t handle, uint8_t *out, uint32_t len, int32_t status[2]) {
   pthread_mutex_lock(&g_mu);
   struct pty_slot *s = slot_get(handle);
@@ -962,9 +983,7 @@ int32_t pty_poll(int32_t handle, uint8_t *out, uint32_t len, int32_t status[2]) 
     wake_io(s);
     result = -1;
   } else if (size < 4096) {
-    /* Small or empty read (idle / interactive echo): re-arm immediately so
-     * echoes do not incur an extra timer poll. Larger bursts (>= 4 KiB) let
-     * the caller coalesce briefly to keep event counts and CPU low. */
+    /* Re-arm immediately on small/empty reads (low echo latency); >=4 KiB bursts coalesce briefly. */
     s->armed = 1;
     wake_io(s);
   }
@@ -972,10 +991,7 @@ int32_t pty_poll(int32_t handle, uint8_t *out, uint32_t len, int32_t status[2]) 
   return result;
 }
 
-/*
- * Give up handle. If the child is still running, the io thread closes the
- * master, which sends SIGHUP to the child's session; the waiter still reaps it.
- */
+/* Releases handle; io thread closes master (sending SIGHUP) while waiter still reaps. */
 void pty_release(int32_t handle) {
   pthread_mutex_lock(&g_mu);
   struct pty_slot *s = slot_get(handle);
@@ -988,10 +1004,7 @@ void pty_release(int32_t handle) {
   pthread_mutex_unlock(&g_mu);
 }
 
-/*
- * Queue data for the child. Returns 0, -EBADF for an unknown handle, -EIO
- * once the master no longer accepts input (child gone), or -ENOMEM.
- */
+/* Queues input for child; returns 0, -EBADF (unknown), -EIO (master closed), or -ENOMEM. */
 int32_t pty_write(int32_t handle, const uint8_t *data, size_t len) {
   pthread_mutex_lock(&g_mu);
   struct pty_slot *s = slot_get(handle);
@@ -1051,8 +1064,7 @@ int32_t pty_write(int32_t handle, const uint8_t *data, size_t len) {
   return rc;
 }
 
-/* Set the window size. Returns 0, -EBADF, -EIO after the master closed, or
- * the ioctl's -errno. The kernel sends SIGWINCH to the foreground group. */
+/* Resizes PTY (kernel sends SIGWINCH); returns 0, -EBADF, -EIO (closed), or -errno. */
 int32_t pty_resize(int32_t handle, uint32_t cols, uint32_t rows) {
   pthread_mutex_lock(&g_mu);
   struct pty_slot *s = slot_get(handle);

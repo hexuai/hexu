@@ -996,7 +996,7 @@ fn render_inline_canvas(
         ui.ctx().set_cursor_icon(cursor);
     }
 
-    if !zoomed && !pill_clicked {
+    if !zoomed && !pill_clicked && resp.contains_pointer() {
         resp.on_hover_ui_at_pointer(|ui| {
             tooltip_text(ui, p, "Click to open fullscreen · Ctrl+scroll to zoom", None);
         });

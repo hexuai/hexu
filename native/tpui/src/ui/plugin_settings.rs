@@ -638,8 +638,10 @@ pub(super) fn show(
         data.insert_temp(search_key, search);
     });
 
-    section_gap(ui);
-    show_compiler(ui, config, p, with_code, view.catalog, action);
+    if config.settings_level == crate::config::SettingsLevel::Expert {
+        section_gap(ui);
+        show_compiler(ui, config, p, with_code, view.catalog, action);
+    }
 }
 
 /// The title with how many plugins run, the search and the refresh button.
@@ -1753,6 +1755,7 @@ mod tests {
         };
 
         let mut section = Section::new();
+        section.config.settings_level = crate::config::SettingsLevel::Expert;
         let plugin_dir =
             std::env::temp_dir().join(format!("tpui-settings-plugin-{}", std::process::id()));
         std::fs::create_dir_all(&plugin_dir).unwrap();

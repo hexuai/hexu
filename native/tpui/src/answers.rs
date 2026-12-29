@@ -284,6 +284,11 @@ impl AppState {
             Some(value.to_owned())
         };
         if let (Some(provider), Some(agent_id)) = (setting("provider"), self.selected_agent_id.clone()) {
+            let provider_options = item
+                .pointer("/providerSwitch/providerOptions")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
             self.staged_switches.insert(
                 agent_id,
                 StagedProviderSwitch {
@@ -291,6 +296,7 @@ impl AppState {
                     model: setting("model"),
                     mode_id: setting("modeId"),
                     thinking_option_id: setting("thinkingOptionId"),
+                    provider_options,
                 },
             );
         }

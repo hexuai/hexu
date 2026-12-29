@@ -22,7 +22,7 @@ use crate::ui::tabs;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
     head, ButtonKind, IconButton, TextButton, dialog_buttons, menu_separator, paint_icon, paint_status_indicator, pulse_phase,
-    toggle_switch, tooltip, truncated_galley, wrapped_galley,
+    show_text_edit, toggle_switch, tooltip, truncated_galley, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Layout, Margin, Mesh, Modifiers, Painter, Pos2, Rect,
@@ -1697,15 +1697,28 @@ fn show_typing(ui: &mut Ui, state: &mut AppState, screen: Rect, c: &Colors, now:
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
-                    let hint = RichText::new("Message to the chosen agent").color(c.muted);
-                    let field = egui::TextEdit::singleline(&mut state.vibe.typed)
-                        .id(Id::unique("vibe_typing_field"))
-                        .frame(egui::Frame::NONE)
-                        .desired_width(width - 32.0)
-                        .font(ui_font(Weight::Regular, 15.0))
-                        .text_color(c.text)
-                        .hint_text(hint);
-                    let resp = ui.add(field);
+                    let field_id = Id::unique("vibe_typing_field");
+                    let p = state.palette;
+                    let resp = show_text_edit(
+                        ui,
+                        &p,
+                        field_id,
+                        &mut state.vibe.typed,
+                        false,
+                        false,
+                        None,
+                        |ui, text| {
+                            let hint = RichText::new("Message to the chosen agent").color(c.muted);
+                            let field = egui::TextEdit::singleline(text)
+                                .id(field_id)
+                                .frame(egui::Frame::NONE)
+                                .desired_width(width - 32.0)
+                                .font(ui_font(Weight::Regular, 15.0))
+                                .text_color(c.text)
+                                .hint_text(hint);
+                            ui.add(field)
+                        },
+                    );
                     if std::mem::take(&mut state.vibe.focus_typing) {
                         resp.request_focus();
                     }

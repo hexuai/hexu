@@ -13,6 +13,7 @@ use crate::highlight::{append_line, is_ready};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::line_height;
 use crate::processes::{Owner, ProcessInfo};
+use crate::protocol::DiffScope;
 use crate::session::kept_scroll;
 use crate::state::{
     ActiveView, AppState, ConnectionState, ExplorerTab, error_text, home_relative, plural,
@@ -27,12 +28,12 @@ use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, TextButton, Tone,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, SelectStyle, TextButton, Tone,
     cached_no_wrap_galley, context_menu, copy_button, dialog_backdrop, diff_sign_width,
     empty_state, hairline, has_open_menu, hover_fill, label_at, menu_row, menu_separator, muted,
     neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon, paint_meter,
     paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
-    pointer_in, row_galley_top, scroll_with_key, search_field, segmented_control,
+    pointer_in, row_galley_top, scroll_with_key, search_field, segmented_control, select,
     show_with_end_fades, text_tooltip, tooltip, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
@@ -68,7 +69,11 @@ pub fn show_right_explorer(ui: &mut Ui, state: &mut AppState) {
         .default_size(state.right_explorer_width)
         .frame(
             egui::Frame::new()
-                .fill(p.surface_sidebar)
+                .fill(if p.glass.is_some() {
+                    Color32::TRANSPARENT
+                } else {
+                    p.surface_sidebar
+                })
                 .inner_margin(egui::Margin {
                     left: 1,
                     bottom: if state.frame_stats.show_hud {
@@ -161,7 +166,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                 action = TabAction::Switch;
             }
         }
-        pill.paint(ui, 6, p.surface_sidebar_selected);
+        pill.paint_styled(ui, p, 6, p.surface_sidebar_selected);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if IconButton::new(Icon::RefreshCw, "Refresh")
                 .show(ui, p)
@@ -892,50 +897,172 @@ fn toggle_whitespace(state: &mut AppState) {
     state.refresh_explorer_for_selected();
 }
 
-fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
-    use super::timeline::{DetailStyle, paint_diff_stats, relative_path, show_diff};
-    use crate::state::TimelineRowKind;
+fn show_diff_scope_select(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    picked: &mut Option<DiffScope>,
+) {
+    let scope = state.explorer.diff_scope;
+    let status = state
+        .selected_directory()
+        .and_then(|dir| state.checkout_statuses.get(dir));
+    let has_base = status.is_some_and(|s| s.comparison_base_ref.is_some());
+    let base_label = status.and_then(|s| s.base_ref_label());
+    let branch_label = status
+        .and_then(|s| s.current_branch.as_deref())
+        .or_else(|| {
+            state
+                .selected_workspace_id
+                .as_deref()
+                .and_then(|id| state.workspaces.get(id))
+                .and_then(|ws| ws.branch.as_deref())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
-    let Some(agent) = state.selected_agent_id.as_deref() else { return false };
-    let Some(history) = state.timelines.get(agent) else { return false };
-    if state.viewing_provider_subagent.is_some() || history.rows.is_empty() {
-        return false;
-    }
-    let p = &state.palette;
-    let key = ui.make_persistent_id(("review_turn", &state.daemon_url, agent));
-    let mut selected = ui.data(|d| d.get_temp::<u64>(key));
-    let rows = &history.rows;
-    let is_user = |row: &crate::state::TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
-    sub_bar(ui, p, sub_bar_height(), |ui| {
-        let scopes = [(false, "Workspace"), (true, "Turn edits")];
-        if let Some(turn) = segmented_control(ui, p, &scopes, selected.is_some()) {
-            selected = if turn { rows.iter().rfind(|r| is_user(r)).map(|r| r.id) } else { None };
+    let all_detail = base_label
+        .map(|base| format!("vs {base}"))
+        .unwrap_or_default();
+    let committed_detail = match (branch_label, base_label) {
+        (Some(branch), Some(base)) if branch != base => format!("{branch} -> {base}"),
+        (_, Some(base)) => format!("vs {base}"),
+        _ => String::new(),
+    };
+
+    let style = SelectStyle {
+        tooltip: "Choose which git changes to show",
+        max_text_width: 120.0,
+        menu_width: 240.0,
+        ..Default::default()
+    };
+    select(ui, p, "changes_diff_scope", scope.label(), style, |ui| {
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                label: DiffScope::All.label(),
+                detail: &all_detail,
+                selected: scope == DiffScope::All,
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            *picked = Some(DiffScope::All);
         }
-        if let Some(id) = selected {
-            let Some(at) = rows.iter().rposition(|r| r.id == id) else {
-                selected = None;
-                return;
-            };
-            if IconButton::new(Icon::ChevronLeft, "Previous turn").show(ui, p).clicked()
-                && let Some(row) = rows[..at].iter().rfind(|r| is_user(r))
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                label: DiffScope::Uncommitted.label(),
+                detail: "Working tree",
+                selected: scope == DiffScope::Uncommitted,
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            *picked = Some(DiffScope::Uncommitted);
+        }
+        if has_base || scope == DiffScope::Committed {
+            if menu_row(
+                ui,
+                p,
+                MenuRow {
+                    label: DiffScope::Committed.label(),
+                    detail: &committed_detail,
+                    selected: scope == DiffScope::Committed,
+                    ..Default::default()
+                },
+            )
+            .clicked()
             {
-                selected = Some(row.id);
-            }
-            if IconButton::new(Icon::ChevronRight, "Next turn").show(ui, p).clicked()
-                && let Some(row) = rows[at + 1..].iter().find(|r| is_user(r))
-            {
-                selected = Some(row.id);
+                *picked = Some(DiffScope::Committed);
             }
         }
     });
+}
+
+/// Renders the Changes top scope bar (Workspace / Turn edits + git diff scope selector) and,
+/// when Turn edits is active, renders that view and returns `true`.
+fn show_changes_header_or_turn_edits(ui: &mut Ui, state: &mut AppState) -> bool {
+    use super::timeline::{DetailStyle, paint_diff_stats, relative_path, show_diff};
+    use crate::state::TimelineRowKind;
+
+    let p = state.palette;
+    let has_workspace = state.selected_directory().is_some();
+    let agent = state
+        .selected_agent_id
+        .as_deref()
+        .filter(|_| state.viewing_provider_subagent.is_none())
+        .filter(|id| state.timelines.get(*id).is_some_and(|h| !h.rows.is_empty()))
+        .map(ToOwned::to_owned);
+
+    if agent.is_none() && !has_workspace {
+        return false;
+    }
+
+    let key = agent
+        .as_deref()
+        .map(|id| ui.make_persistent_id(("review_turn", &state.daemon_url, id)));
+    let mut selected = key.and_then(|k| ui.data(|d| d.get_temp::<u64>(k)));
+    let mut picked_scope: Option<DiffScope> = None;
+
+    let is_user = |row: &crate::state::TimelineRow| matches!(row.kind, TimelineRowKind::User { .. });
+    sub_bar(ui, &p, sub_bar_height(), |ui| {
+        if let Some(ref agent_id) = agent
+            && let Some(history) = state.timelines.get(agent_id)
+        {
+            let rows = &history.rows;
+            let scopes = [(false, "Workspace"), (true, "Turn edits")];
+            if let Some(turn) = segmented_control(ui, &p, &scopes, selected.is_some()) {
+                selected = if turn { rows.iter().rfind(|r| is_user(r)).map(|r| r.id) } else { None };
+            }
+            if let Some(id) = selected {
+                let Some(at) = rows.iter().rposition(|r| r.id == id) else {
+                    selected = None;
+                    return;
+                };
+                if IconButton::new(Icon::ChevronLeft, "Previous turn").show(ui, &p).clicked()
+                    && let Some(row) = rows[..at].iter().rfind(|r| is_user(r))
+                {
+                    selected = Some(row.id);
+                }
+                if IconButton::new(Icon::ChevronRight, "Next turn").show(ui, &p).clicked()
+                    && let Some(row) = rows[at + 1..].iter().find(|r| is_user(r))
+                {
+                    selected = Some(row.id);
+                }
+            } else if has_workspace {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    show_diff_scope_select(ui, state, &p, &mut picked_scope);
+                });
+            }
+        } else if has_workspace {
+            show_diff_scope_select(ui, state, &p, &mut picked_scope);
+        }
+    });
+
+    if let Some(scope) = picked_scope {
+        state.set_diff_scope(scope);
+    }
+
+    let (Some(agent_id), Some(key)) = (agent, key) else {
+        return false;
+    };
     let Some(id) = selected else {
         ui.data_mut(|d| d.remove::<u64>(key));
         return false;
     };
     ui.data_mut(|d| d.insert_temp(key, id));
+    let Some(history) = state.timelines.get(&agent_id) else {
+        return false;
+    };
+    let rows = &history.rows;
     let Some(at) = rows.iter().rposition(|r| r.id == id) else { return false };
     let style = DetailStyle {
-        p,
+        p: &p,
         cwd: state.selected_directory(),
         font_size: state.config.content_font_size,
         code_font_size: state.config.code_font_size,
@@ -947,7 +1074,7 @@ fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
             if let TimelineRowKind::User { text, .. } = &rows[at].kind {
                 ui.label(egui::RichText::new(text).strong().color(p.foreground));
             }
-            ui.label(muted(p, "Recorded tool edits only. Shell changes may be missing."));
+            ui.label(muted(&p, "Recorded tool edits only. Shell changes may be missing."));
             let mut found = false;
             for row in rows[at + 1..].iter().take_while(|r| !is_user(r)) {
                 if let TimelineRowKind::ToolCall { detail: Some(detail), status, error: None, .. } = &row.kind
@@ -957,7 +1084,7 @@ fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
                         || detail.new_string.is_some())
                 {
                     found = true;
-                    hairline(ui, p);
+                    hairline(ui, &p);
                     let path = detail.file_path.as_deref().or(detail.path.as_deref()).unwrap_or("Patch");
                     let path = relative_path(path, style.cwd);
                     let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -965,14 +1092,14 @@ fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
                     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
                     let (left, cy) = (rect.left() + 24.0, rect.center().y);
                     paint_file_icon(ui, FileIcon::for_name(name), Pos2::new(rect.left() + 8.0, cy), 16.0);
-                    let room = rect.width() - 24.0 - paint_diff_stats(ui, p, rect.right(), cy, detail.diff_stats());
+                    let room = rect.width() - 24.0 - paint_diff_stats(ui, &p, rect.right(), cy, detail.diff_stats());
                     lacks_for_file(ui.painter(), name, dir, room);
                     let font = ui_font(Weight::Medium, 13.0);
                     let used = 8.0 + paint_truncated_text(ui.painter(), left, cy, room, name, font, p.foreground);
                     let font = ui_font(Weight::Regular, 12.0);
                     let room = (room - used).max(0.0);
                     paint_path(ui.painter(), left + used, cy, room, dir, font, p.foreground_extra_muted);
-                    tooltip(response, p, path, None);
+                    tooltip(response, &p, path, None);
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         show_diff(ui, detail, style);
@@ -980,7 +1107,7 @@ fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
                 }
             }
             if !found {
-                ui.label(muted(p, "No recorded edits in this turn."));
+                ui.label(muted(&p, "No recorded edits in this turn."));
             }
         });
     });
@@ -988,7 +1115,7 @@ fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
 }
 
 fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
-    if show_turn_edits(ui, state) { return; }
+    if show_changes_header_or_turn_edits(ui, state) { return; }
     let p = state.palette;
     if state.explorer.diff_files.is_empty() {
         if state.selected_directory().is_none() {
@@ -1009,15 +1136,62 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
             return;
         }
         let hidden = state.config.hide_whitespace;
-        let hint = if hidden {
-            "Changes of whitespace are hidden."
-        } else {
-            "Edits to tracked files show up here."
-        };
-        let show = hidden.then(|| TextButton::new(ButtonKind::Secondary, "Show whitespace"));
-        if empty_state(ui, &p, Icon::FileDiff, "No changes", hint, show) {
-            toggle_whitespace(state);
+        if hidden {
+            let show = TextButton::new(ButtonKind::Secondary, "Show whitespace");
+            if empty_state(
+                ui,
+                &p,
+                Icon::FileDiff,
+                "No changes",
+                "Changes of whitespace are hidden.",
+                Some(show),
+            ) {
+                toggle_whitespace(state);
+            }
+            return;
         }
+        let status = state
+            .selected_directory()
+            .and_then(|dir| state.checkout_statuses.get(dir));
+        let workspace_has_changes = state
+            .selected_workspace_id
+            .as_deref()
+            .and_then(|id| state.workspaces.get(id)?.diff_stat)
+            .is_some_and(|d| d.additions > 0 || d.deletions > 0);
+        let scope = state.explorer.diff_scope;
+        if scope == DiffScope::Uncommitted
+            && (status.and_then(|s| s.ahead).unwrap_or(0) > 0 || workspace_has_changes)
+        {
+            let hint = match status.and_then(|s| s.base_ref_label()) {
+                Some(base) => format!("Committed changes exist against {base}."),
+                None => "Committed branch changes exist.".to_owned(),
+            };
+            let action = TextButton::new(ButtonKind::Secondary, "Show all changes");
+            if empty_state(ui, &p, Icon::FileDiff, "No uncommitted changes", &hint, Some(action)) {
+                state.set_diff_scope(DiffScope::All);
+            }
+            return;
+        }
+        if scope == DiffScope::Committed && status.and_then(|s| s.is_dirty) == Some(true) {
+            let action = TextButton::new(ButtonKind::Secondary, "Show uncommitted");
+            if empty_state(
+                ui,
+                &p,
+                Icon::FileDiff,
+                "No committed changes",
+                "Uncommitted edits exist in the working tree.",
+                Some(action),
+            ) {
+                state.set_diff_scope(DiffScope::Uncommitted);
+            }
+            return;
+        }
+        let (title, hint) = match scope {
+            DiffScope::All => ("No changes", "Changes in this workspace show up here."),
+            DiffScope::Uncommitted => ("No uncommitted changes", "Uncommitted edits show up here."),
+            DiffScope::Committed => ("No committed changes", "Commits ahead of the base branch show up here."),
+        };
+        empty_state(ui, &p, Icon::FileDiff, title, hint, None);
         return;
     }
 
@@ -3942,15 +4116,25 @@ mod tests {
         };
         let answer = |state: &mut AppState, error: Option<&str>| {
             let (cwd, error) = ("/w".to_owned(), error.map(ToOwned::to_owned));
-            let answer = crate::client::DaemonEvent::DiffLoaded { cwd, files: Vec::new(), error, complete: true };
+            let compare = crate::protocol::DiffCompare::uncommitted();
+            let answer = crate::client::DaemonEvent::DiffLoaded { cwd, compare, files: Vec::new(), error, complete: true };
             events.send(answer).unwrap();
             state.drain_daemon_events(&ctx);
         };
 
         assert!(shows(&mut state, "No workspace open"));
         state.selected_workspace_id = Some("w".into());
+        state.checkout_statuses.insert(
+            "/w".into(),
+            crate::protocol::CheckoutStatus {
+                cwd: "/w".into(),
+                is_git: true,
+                ..Default::default()
+            },
+        );
         for _ in 0..2 {
             state.refresh_explorer_for_selected();
+            assert!(matches!(sent.try_recv(), Ok(UiCommand::FetchCheckoutStatus { cwd }) if cwd == "/w"));
             assert!(matches!(sent.try_recv(), Ok(UiCommand::FetchDiff { cwd, .. }) if cwd == "/w"));
             assert!(shows(&mut state, "Loading changes"));
             assert!(!shows(&mut state, "No changes"));
@@ -3962,6 +4146,62 @@ mod tests {
         state.connection = ConnectionState::Disconnected("gone".into());
         state.refresh_explorer_for_selected();
         assert!(shows(&mut state, "Not connected"));
+    }
+
+    #[test]
+    fn uncommitted_empty_state_offers_all_changes_when_branch_has_diff_stat() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            Some(crate::client::DaemonClientHandle { cmd_tx, event_rx }),
+            crate::config::AppConfig::default(),
+        );
+        let workspace = serde_json::json!({
+            "id": "w",
+            "workspaceDirectory": "/w",
+            "branch": "wip/feature",
+            "diffStat": { "additions": 113000, "deletions": 85200 }
+        });
+        state.workspaces.insert("w".into(), serde_json::from_value(workspace).unwrap());
+        state.selected_workspace_id = Some("w".into());
+        state.checkout_statuses.insert(
+            "/w".into(),
+            crate::protocol::CheckoutStatus {
+                cwd: "/w".into(),
+                is_git: true,
+                current_branch: Some("wip/feature".into()),
+                is_dirty: Some(false),
+                base_ref: Some("main".into()),
+                comparison_base_ref: Some("refs/remotes/origin/main".into()),
+                ahead: Some(5),
+                behind: Some(0),
+            },
+        );
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.current_cwd = "/w".into();
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        state.explorer.diff_loaded = true;
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 480.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, &mut state));
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "No uncommitted changes"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Show all changes"), "{texts:?}");
     }
 
     #[test]

@@ -27,6 +27,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub provider_switching: bool,
     #[serde(default)]
+    pub imperative_provider_switch: bool,
+    #[serde(default)]
     pub agent_message_queue: bool,
     #[serde(default)]
     pub agent_history_search: bool,
@@ -48,6 +50,10 @@ pub struct ServerFeatures {
     pub terminal_palette_ownership: bool,
     #[serde(default)]
     pub speech_settings: bool,
+    #[serde(default)]
+    pub lan_pairing: bool,
+    #[serde(default)]
+    pub relay_controls: bool,
     #[serde(default)]
     pub import_session_search: bool,
     /// Options of a provider reach it as they are, and what would ask can be refused.
@@ -88,6 +94,7 @@ pub struct DaemonConfig {
     /// Executable shells discovered on the daemon host.
     pub available_agent_shells: Option<Vec<String>>,
     pub features: Option<SpeechFeatures>,
+    pub workspace_sandbox: Option<WorkspaceSandboxSettings>,
     #[serde(default)]
     pub env_overrides: BTreeMap<String, String>,
 }
@@ -132,6 +139,18 @@ pub struct GitSettings {
 pub struct WorktreeSettings {
     pub root: Option<String>,
     pub restart_required: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkspaceSandboxSettings {
+    pub mode: String,
+    pub active_backend: Option<String>,
+    pub enforces_resource_limits: Option<bool>,
+    pub memory: Option<String>,
+    pub swap: Option<String>,
+    pub cpu: Option<String>,
+    pub tasks: Option<u32>,
 }
 
 /// The tools that Paseo and its plugins give to agents.
@@ -1338,16 +1357,19 @@ impl AgentSnapshot {
             AgentStatus::NeedsInput
         } else if self.is_running() {
             AgentStatus::Running
-        } else if self.status != "closed"
-            && (self.last_error.as_deref().is_some_and(is_rate_limit_error)
-                || self.rate_limit_notice_at.is_some_and(|notice| {
-                    self.last_user_message_at
-                        .as_deref()
-                        .and_then(|at| at.parse::<jiff::Timestamp>().ok())
-                        .is_none_or(|sent| sent < notice)
-                })) {
+        } else if self.last_error.as_deref().is_some_and(is_rate_limit_error)
+            || self.rate_limit_notice_at.is_some_and(|notice| {
+                self.last_user_message_at
+                    .as_deref()
+                    .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+                    .is_none_or(|sent| sent < notice)
+            })
+        {
             AgentStatus::RateLimited
-        } else if self.status == "error" {
+        } else if self.status == "error"
+            || (self.requires_attention.unwrap_or(false)
+                && self.attention_reason.as_deref() == Some("error"))
+        {
             AgentStatus::Failed
         } else if self.requires_attention.unwrap_or(false) {
             AgentStatus::Unread
@@ -1841,6 +1863,8 @@ pub struct ProviderSubagentDescriptor {
     pub subtitle: Option<String>,
     #[serde(default)]
     pub archived_at: Option<String>,
+    #[serde(skip)]
+    pub rate_limited: bool,
 }
 
 impl ProviderSubagentDescriptor {
@@ -1867,6 +1891,7 @@ impl ProviderSubagentDescriptor {
     pub fn agent_status(&self) -> AgentStatus {
         match self.status.as_str() {
             "running" => AgentStatus::Running,
+            "failed" if self.rate_limited => AgentStatus::RateLimited,
             "failed" => AgentStatus::Failed,
             _ => AgentStatus::Idle,
         }
@@ -1970,6 +1995,152 @@ impl ParsedDiffFile {
     }
 }
 
+/// Which git changes the workspace Changes panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiffScope {
+    /// Uncommitted working tree edits against `HEAD`.
+    Uncommitted,
+    /// Committed branch changes against the merge-base (`merge-base..HEAD`).
+    Committed,
+    /// Committed branch changes plus uncommitted working tree edits against the merge-base.
+    #[default]
+    #[serde(other)]
+    All,
+}
+
+impl DiffScope {
+    pub const ALL: [Self; 3] = [Self::All, Self::Uncommitted, Self::Committed];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All changes",
+            Self::Uncommitted => "Uncommitted",
+            Self::Committed => "Committed",
+        }
+    }
+}
+
+/// Concrete endpoints sent to `diff.subscribe.request` and the local git worker.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DiffCompare {
+    pub base_rev: String,
+    /// `None` compares against the working tree; `Some(rev)` compares against that revision.
+    pub head_rev: Option<String>,
+    pub merge_base: bool,
+}
+
+impl DiffCompare {
+    pub fn uncommitted() -> Self {
+        Self {
+            base_rev: "HEAD".to_owned(),
+            head_rev: None,
+            merge_base: false,
+        }
+    }
+
+    pub fn all(base_rev: String) -> Self {
+        Self {
+            base_rev,
+            head_rev: None,
+            merge_base: true,
+        }
+    }
+
+    pub fn committed(base_rev: String) -> Self {
+        Self {
+            base_rev,
+            head_rev: Some("HEAD".to_owned()),
+            merge_base: true,
+        }
+    }
+
+    /// Resolves `scope` against `comparison_base_ref`, falling back to uncommitted in `All` mode when no base ref exists.
+    pub fn for_scope(scope: DiffScope, comparison_base_ref: Option<&str>) -> Option<Self> {
+        let base = comparison_base_ref.map(str::trim).filter(|s| !s.is_empty());
+        match scope {
+            DiffScope::Uncommitted => Some(Self::uncommitted()),
+            DiffScope::All => Some(match base {
+                Some(rev) => Self::all(rev.to_owned()),
+                None => Self::uncommitted(),
+            }),
+            DiffScope::Committed => base.map(|rev| Self::committed(rev.to_owned())),
+        }
+    }
+}
+
+/// Git status facts for a checkout, parsed from `checkout_status_response` / `checkout_status_update`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckoutStatus {
+    pub cwd: String,
+    pub is_git: bool,
+    pub current_branch: Option<String>,
+    pub is_dirty: Option<bool>,
+    pub base_ref: Option<String>,
+    /// Daemon-resolved comparison base ref (matches `workspace.diffStat`).
+    pub comparison_base_ref: Option<String>,
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+}
+
+impl CheckoutStatus {
+    pub fn from_payload(payload: &Value) -> Option<Self> {
+        let cwd = payload.get("cwd").and_then(Value::as_str)?.trim();
+        if cwd.is_empty() {
+            return None;
+        }
+        let non_empty = |key: &str| {
+            payload
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        };
+        let is_git = payload.get("isGit").and_then(Value::as_bool).unwrap_or(false);
+        let current_branch = non_empty("currentBranch");
+        let is_dirty = payload.get("isDirty").and_then(Value::as_bool);
+        let base_ref = non_empty("baseRef");
+        // Respect explicit `comparisonBaseRef: null` on modern daemons; fall back to `baseRef` only when absent.
+        let comparison_base_ref = if payload.get("comparisonBaseRef").is_some() {
+            non_empty("comparisonBaseRef")
+        } else {
+            base_ref.clone()
+        };
+        let ahead_behind = payload.get("aheadBehind");
+        let ahead = ahead_behind
+            .and_then(|v| v.get("ahead"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        let behind = ahead_behind
+            .and_then(|v| v.get("behind"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        Some(Self {
+            cwd: cwd.to_owned(),
+            is_git,
+            current_branch,
+            is_dirty,
+            base_ref,
+            comparison_base_ref,
+            ahead,
+            behind,
+        })
+    }
+
+    /// Short human-readable base ref name (e.g. `main` from `refs/remotes/origin/main`).
+    pub fn base_ref_label(&self) -> Option<&str> {
+        let raw = self.comparison_base_ref.as_deref().or(self.base_ref.as_deref())?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let stripped = raw
+            .strip_prefix("refs/heads/")
+            .or_else(|| raw.strip_prefix("refs/remotes/"))
+            .unwrap_or(raw);
+        Some(stripped.strip_prefix("origin/").unwrap_or(stripped))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalInfo {
@@ -1996,6 +2167,70 @@ pub struct DaemonProviderStatus {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DaemonRelayStatus {
+    pub enabled: bool,
+    pub endpoint: Option<String>,
+    pub public_endpoint: Option<String>,
+    pub use_tls: Option<bool>,
+    pub public_use_tls: Option<bool>,
+    pub state: Option<String>,
+    pub last_error: Option<String>,
+    pub locked_by: Option<String>,
+    pub locked_by_source: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LanDiscoveredPeer {
+    pub discovery_id: String,
+    pub label: String,
+    pub machine_kind: Option<String>,
+    pub version: Option<String>,
+    pub key_fingerprint: String,
+    pub address: String,
+    pub pairing_port: u16,
+    pub relay_enabled: bool,
+    pub last_seen_at: String,
+    pub paired_host_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LanPairingIncoming {
+    pub pairing_id: String,
+    pub requester_label: String,
+    pub requester_address: String,
+    pub requester_fingerprint: String,
+    pub pin: String,
+    pub expires_at: String,
+    pub include_relay: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LanPairingStarted {
+    pub pairing_id: String,
+    pub peer_label: String,
+    pub peer_address: String,
+    pub peer_fingerprint: String,
+    pub expires_at: String,
+    pub relay_available: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LanPairingResult {
+    pub server_id: String,
+    pub label: String,
+    pub key_fingerprint: String,
+    pub direct_url: String,
+    pub relay_url: Option<String>,
+    pub relay_error: Option<String>,
+    pub registration_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonStatus {
@@ -2007,6 +2242,10 @@ pub struct DaemonStatus {
     pub pid: Option<u64>,
     #[serde(default)]
     pub listen: Option<String>,
+    #[serde(default)]
+    pub relay: Option<DaemonRelayStatus>,
+    #[serde(default)]
+    pub password_configured: bool,
     #[serde(default)]
     pub providers: Vec<DaemonProviderStatus>,
 }
@@ -2206,6 +2445,17 @@ pub fn build_hello_with_options(
     resume: Option<(&str, u64)>,
     tp3_shm: bool,
 ) -> String {
+    build_hello_with_device(client_id, password, browser_host, resume, tp3_shm, None)
+}
+
+pub fn build_hello_with_device(
+    client_id: &str,
+    password: Option<&str>,
+    browser_host: Option<(&str, &str)>,
+    resume: Option<(&str, u64)>,
+    tp3_shm: bool,
+    device: Option<(&str, &str)>,
+) -> String {
     let mut capabilities = json!({
         "hello_rejection": true,
         "evolvable_hello_rejection": true,
@@ -2274,6 +2524,14 @@ pub fn build_hello_with_options(
         msg["resume"] = json!({
             "epoch": epoch,
             "seq": seq
+        });
+    }
+    if let Some((public_key_b64, label)) = device {
+        msg["capabilities"]["device_auth"] = json!(true);
+        msg["device"] = json!({
+            "alg": "ed25519",
+            "publicKeyB64": public_key_b64,
+            "label": label,
         });
     }
     if let Some(pw) = password
@@ -2511,6 +2769,101 @@ pub fn build_daemon_get_status(request_id: &str) -> String {
     }))
 }
 
+pub fn build_hello_proof(signature_b64: &str) -> String {
+    json!({
+        "type": "hello.proof",
+        "alg": "ed25519",
+        "signatureB64": signature_b64,
+    })
+    .to_string()
+}
+
+pub fn build_lan_discovery_list(request_id: &str, observe: bool, probe: bool) -> String {
+    wrap_session(json!({
+        "type": "lan.discovery.list.request",
+        "requestId": request_id,
+        "observe": observe,
+        "probe": probe
+    }))
+}
+
+pub fn build_lan_pairing_pending_list(request_id: &str, observe: bool) -> String {
+    wrap_session(json!({
+        "type": "lan.pairing.pending.list.request",
+        "requestId": request_id,
+        "observe": observe
+    }))
+}
+
+pub fn build_lan_pairing_start(
+    request_id: &str,
+    discovery_id: &str,
+    include_relay: bool,
+) -> String {
+    wrap_session(json!({
+        "type": "lan.pairing.start.request",
+        "requestId": request_id,
+        "discoveryId": discovery_id,
+        "includeRelay": include_relay
+    }))
+}
+
+pub fn build_lan_pairing_submit_pin(
+    request_id: &str,
+    pairing_id: &str,
+    pin: &str,
+    include_relay: bool,
+    client_device_public_key_b64: Option<&str>,
+    client_label: Option<&str>,
+) -> String {
+    let mut msg = json!({
+        "type": "lan.pairing.submit_pin.request",
+        "requestId": request_id,
+        "pairingId": pairing_id,
+        "pin": pin,
+        "includeRelay": include_relay
+    });
+    if let Some(key) = client_device_public_key_b64 {
+        msg["clientDevicePublicKeyB64"] = json!(key);
+    }
+    if let Some(label) = client_label {
+        msg["clientLabel"] = json!(label);
+    }
+    wrap_session(msg)
+}
+
+pub fn build_lan_pairing_cancel(request_id: &str, pairing_id: &str) -> String {
+    wrap_session(json!({
+        "type": "lan.pairing.cancel.request",
+        "requestId": request_id,
+        "pairingId": pairing_id
+    }))
+}
+
+pub fn build_daemon_relay_set(request_id: &str, enabled: bool) -> String {
+    wrap_session(json!({
+        "type": "daemon.relay.set.request",
+        "requestId": request_id,
+        "enabled": enabled,
+        "confirmed": true
+    }))
+}
+
+pub fn build_daemon_get_pairing_offer(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "daemon.get_pairing_offer.request",
+        "requestId": request_id
+    }))
+}
+
+pub fn build_access_policy_set_relay_auth(request_id: &str) -> String {
+    wrap_session(json!({
+        "type": "access.policy.set.request",
+        "requestId": request_id,
+        "relayRequiresAuth": true
+    }))
+}
+
 /// Asks for the last entries, or the last ones before `before`. The daemon adds entries until the
 /// first turn is whole.
 pub fn build_fetch_timeline(
@@ -2663,7 +3016,9 @@ pub struct SwitchProviderParams {
     pub model: Option<String>,
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
-    pub text: String,
+    pub provider_options: serde_json::Map<String, Value>,
+    /// `None` switches immediately without sending a prompt (requires `imperativeProviderSwitch`).
+    pub text: Option<String>,
     pub client_message_id: String,
     pub images: Vec<(String, String)>,
     pub queue_if_running: bool,
@@ -2675,9 +3030,11 @@ pub fn build_switch_provider(request_id: &str, params: &SwitchProviderParams) ->
         "requestId": request_id,
         "agentId": params.agent_id,
         "provider": params.provider,
-        "text": params.text,
-        "messageId": params.client_message_id,
     });
+    if let Some(ref text) = params.text {
+        msg["text"] = json!(text);
+        msg["messageId"] = json!(params.client_message_id);
+    }
     if let Some(ref model) = params.model {
         msg["model"] = json!(model);
     }
@@ -2686,6 +3043,9 @@ pub fn build_switch_provider(request_id: &str, params: &SwitchProviderParams) ->
     }
     if let Some(ref thinking) = params.thinking_option_id {
         msg["thinkingOptionId"] = json!(thinking);
+    }
+    if !params.provider_options.is_empty() {
+        msg["providerOptions"] = Value::Object(params.provider_options.clone());
     }
     add_images(&mut msg, &params.images);
     if params.queue_if_running {
@@ -3224,18 +3584,38 @@ pub fn build_file_explorer_read_image(request_id: &str, cwd: &str, path: &str) -
     }))
 }
 
-/// Asks for the uncommitted changes in `cwd` as the frames that [`crate::diff_stream`] reads.
-/// Without `highlight: false` the daemon spends seconds on syntax colours, which are not used here.
-pub fn build_subscribe_diff(request_id: &str, cwd: &str, ignore_whitespace: bool) -> String {
+pub fn build_checkout_status(request_id: &str, cwd: &str) -> String {
     wrap_session(json!({
+        "type": "checkout_status_request",
+        "requestId": request_id,
+        "cwd": cwd
+    }))
+}
+
+/// Subscribes to `cwd` diffs for [`crate::diff_stream`] (`highlight: false` skips server highlighting).
+pub fn build_subscribe_diff(
+    request_id: &str,
+    cwd: &str,
+    compare: &DiffCompare,
+    ignore_whitespace: bool,
+) -> String {
+    let head = match &compare.head_rev {
+        Some(rev) => json!({ "kind": "rev", "rev": rev }),
+        None => json!({ "kind": "worktree" }),
+    };
+    let mut msg = json!({
         "type": "diff.subscribe.request",
         "requestId": request_id,
         "cwd": cwd,
-        "base": { "kind": "rev", "rev": "HEAD" },
-        "head": { "kind": "worktree" },
+        "base": { "kind": "rev", "rev": compare.base_rev },
+        "head": head,
         "ignoreWhitespace": ignore_whitespace,
         "highlight": false
-    }))
+    });
+    if compare.merge_base {
+        msg["mergeBase"] = json!(true);
+    }
+    wrap_session(msg)
 }
 
 pub fn build_list_terminals(request_id: &str, cwd: Option<&str>) -> String {
@@ -3485,6 +3865,33 @@ mod tests {
         agent.status = "error".into();
         agent.last_error = Some("Connection closed".into());
         assert_eq!(agent.agent_status(), AgentStatus::Failed);
+
+        // Hibernated ("closed") agents preserve rate-limit and error attention status.
+        let closed_rate_limited: AgentSnapshot = serde_json::from_value(json!({
+            "status": "closed",
+            "requiresAttention": true,
+            "attentionReason": "error",
+            "lastError": "You've hit your 5-hour limit · resets 1am (Asia/Singapore)"
+        }))
+        .unwrap();
+        assert_eq!(closed_rate_limited.agent_status(), AgentStatus::RateLimited);
+
+        let closed_read_rate_limited: AgentSnapshot = serde_json::from_value(json!({
+            "status": "closed",
+            "requiresAttention": false,
+            "lastError": "You've hit your 5-hour limit · resets 1am (Asia/Singapore)"
+        }))
+        .unwrap();
+        assert_eq!(closed_read_rate_limited.agent_status(), AgentStatus::RateLimited);
+
+        let closed_error: AgentSnapshot = serde_json::from_value(json!({
+            "status": "closed",
+            "requiresAttention": true,
+            "attentionReason": "error",
+            "lastError": "Internal error"
+        }))
+        .unwrap();
+        assert_eq!(closed_error.agent_status(), AgentStatus::Failed);
     }
 
     #[test]
@@ -3694,11 +4101,13 @@ mod tests {
             "version": "0.24.0",
             "features": {
                 "providerSwitching": true,
+                "imperativeProviderSwitch": true,
                 "agentMessageQueue": true
             }
         }))
         .unwrap();
         assert!(info.features.provider_switching);
+        assert!(info.features.imperative_provider_switch);
         assert!(info.features.agent_message_queue);
 
         let legacy: ServerInfo = serde_json::from_value(json!({
@@ -3708,8 +4117,11 @@ mod tests {
         }))
         .unwrap();
         assert!(!legacy.features.provider_switching);
+        assert!(!legacy.features.imperative_provider_switch);
         assert!(!legacy.features.agent_message_queue);
 
+        let mut provider_options = serde_json::Map::new();
+        provider_options.insert("account".into(), json!("acct-work"));
         let raw = build_switch_provider(
             "sw-1",
             &SwitchProviderParams {
@@ -3718,7 +4130,8 @@ mod tests {
                 model: Some("gpt-5.4".into()),
                 mode_id: Some("auto".into()),
                 thinking_option_id: Some("high".into()),
-                text: "Continue here".into(),
+                provider_options,
+                text: Some("Continue here".into()),
                 client_message_id: "ui-msg-1".into(),
                 images: vec![("YWJj".into(), "image/png".into())],
                 queue_if_running: true,
@@ -3734,6 +4147,7 @@ mod tests {
         assert_eq!(msg["model"], "gpt-5.4");
         assert_eq!(msg["modeId"], "auto");
         assert_eq!(msg["thinkingOptionId"], "high");
+        assert_eq!(msg["providerOptions"]["account"], "acct-work");
         assert_eq!(msg["text"], "Continue here");
         assert_eq!(msg["messageId"], "ui-msg-1");
         assert_eq!(msg["activeTurnBehavior"], "queue");
@@ -3747,7 +4161,8 @@ mod tests {
                 model: None,
                 mode_id: None,
                 thinking_option_id: None,
-                text: "Go".into(),
+                provider_options: serde_json::Map::new(),
+                text: None,
                 client_message_id: "ui-msg-2".into(),
                 images: Vec::new(),
                 queue_if_running: false,
@@ -3757,6 +4172,9 @@ mod tests {
         assert!(minimal["message"].get("model").is_none());
         assert!(minimal["message"].get("modeId").is_none());
         assert!(minimal["message"].get("thinkingOptionId").is_none());
+        assert!(minimal["message"].get("providerOptions").is_none());
+        assert!(minimal["message"].get("text").is_none());
+        assert!(minimal["message"].get("messageId").is_none());
         assert!(minimal["message"].get("images").is_none());
         assert!(minimal["message"].get("activeTurnBehavior").is_none());
     }
@@ -3937,5 +4355,78 @@ mod tests {
         );
         assert_eq!(ToolInput::from(json!({ "percent": 100 })).brief, "100%");
         assert_eq!(ToolInput::from(json!({ "percent": null })).brief, "Cleared");
+    }
+
+    #[test]
+    fn checkout_status_parses_comparison_base_ref_and_legacy_fallback() {
+        let modern = CheckoutStatus::from_payload(&json!({
+            "cwd": "/repo",
+            "isGit": true,
+            "currentBranch": "wip/fix",
+            "isDirty": false,
+            "baseRef": "main",
+            "comparisonBaseRef": "refs/remotes/origin/main",
+            "aheadBehind": { "ahead": 4, "behind": 1 }
+        }))
+        .unwrap();
+        assert_eq!(modern.comparison_base_ref.as_deref(), Some("refs/remotes/origin/main"));
+        assert_eq!(modern.base_ref_label(), Some("main"));
+        assert_eq!((modern.ahead, modern.behind), (Some(4), Some(1)));
+
+        // Explicit null on modern daemon does not fall back to unresolvable baseRef.
+        let explicit_null = CheckoutStatus::from_payload(&json!({
+            "cwd": "/repo",
+            "isGit": true,
+            "baseRef": "deleted-branch",
+            "comparisonBaseRef": null
+        }))
+        .unwrap();
+        assert_eq!(explicit_null.comparison_base_ref, None);
+
+        // Older daemon omits comparisonBaseRef and falls back to baseRef.
+        let legacy = CheckoutStatus::from_payload(&json!({
+            "cwd": "/repo",
+            "isGit": true,
+            "baseRef": "main"
+        }))
+        .unwrap();
+        assert_eq!(legacy.comparison_base_ref.as_deref(), Some("main"));
+        assert_eq!(legacy.base_ref_label(), Some("main"));
+    }
+
+    #[test]
+    fn build_subscribe_diff_encodes_all_uncommitted_and_committed_scopes() {
+        let all: Value = serde_json::from_str(&build_subscribe_diff(
+            "r1",
+            "/repo",
+            &DiffCompare::all("refs/remotes/origin/main".into()),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(all["message"]["base"], json!({ "kind": "rev", "rev": "refs/remotes/origin/main" }));
+        assert_eq!(all["message"]["head"], json!({ "kind": "worktree" }));
+        assert_eq!(all["message"]["mergeBase"], json!(true));
+
+        let committed: Value = serde_json::from_str(&build_subscribe_diff(
+            "r2",
+            "/repo",
+            &DiffCompare::committed("refs/remotes/origin/main".into()),
+            true,
+        ))
+        .unwrap();
+        assert_eq!(committed["message"]["head"], json!({ "kind": "rev", "rev": "HEAD" }));
+        assert_eq!(committed["message"]["mergeBase"], json!(true));
+        assert_eq!(committed["message"]["ignoreWhitespace"], json!(true));
+
+        let uncommitted: Value = serde_json::from_str(&build_subscribe_diff(
+            "r3",
+            "/repo",
+            &DiffCompare::uncommitted(),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(uncommitted["message"]["base"], json!({ "kind": "rev", "rev": "HEAD" }));
+        assert_eq!(uncommitted["message"]["head"], json!({ "kind": "worktree" }));
+        assert!(uncommitted["message"].get("mergeBase").is_none());
     }
 }

@@ -7,10 +7,14 @@ use crate::plugins::{
     DaybreakState, SubscriptionAccount, UsageWindow, check_codex_daybreak_eligibility, daybreak_state,
     expand_draft_alias,
 };
-use crate::protocol::{AgentMode, AgentStatus, BackgroundWorkItem, ProviderSnapshotEntry, TodoItem, thinking_label};
+use crate::protocol::{
+    AgentMode, AgentStatus, BackgroundWorkItem, DiffScope, ProviderSnapshotEntry, TodoItem,
+    thinking_label,
+};
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
-    AppState, ExplorerTab, format_compact_count, plural, provider_name, relative_time,
+    AppState, ExplorerTab, format_compact_count, is_cloud_provider, plural, provider_entry_name,
+    provider_name, relative_time,
 };
 use crate::tabs_layout::SplitPreset;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
@@ -19,7 +23,7 @@ use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -105,14 +109,35 @@ const BOX_RADIUS: u8 = 18;
 
 /// The rounded frame around the message and its toolbar, in a ring that lights up with the focus.
 pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
-    let border = if focused { p.border_focus } else { p.border_accent };
+    let border = if let Some(g) = p.glass {
+        if focused {
+            p.border_focus
+        } else {
+            g.rim_top.gamma_multiply(0.45)
+        }
+    } else if focused {
+        p.border_focus
+    } else {
+        p.border_accent
+    };
     let ring = if focused {
-        p.accent_bright.gamma_multiply(if p.dark { 0.20 } else { 0.16 })
+        p.accent_bright.gamma_multiply(if p.glass.is_some() {
+            0.28
+        } else if p.dark {
+            0.20
+        } else {
+            0.16
+        })
     } else {
         p.foreground.gamma_multiply(0.035)
     };
+    let fill = if p.glass.is_some() {
+        Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 224)
+    } else {
+        p.surface1
+    };
     egui::Frame::new()
-        .fill(p.surface1)
+        .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(BOX_RADIUS))
         .shadow(egui::Shadow {
@@ -229,7 +254,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         && ui.input_mut(|i| take_enter(&mut i.events, |m| m.command && m.alt && !m.shift));
     let mut trigger_send = advance.then_some(state.config.send_behavior);
     let mut trigger_cancel = false;
-    let mut cancel_staged_switch = false;
+    let mut staged_action: Option<StagedSwitchAction> = None;
     let mut new_provider: Option<String> = None;
     let mut new_model: Option<Option<String>> = None;
     let mut new_mode: Option<String> = None;
@@ -255,11 +280,15 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 .cloned()
         })
         .flatten();
-    let route_family = if !is_staged && state.use_builtin_subscriptions() {
-        agent_route
-            .as_ref()
-            .map(|r| r.family.clone())
-            .or_else(|| state.subscriptions.providers.get(&provider).cloned())
+    let route_family = if state.use_builtin_subscriptions() {
+        if !is_staged {
+            agent_route
+                .as_ref()
+                .map(|r| r.family.clone())
+                .or_else(|| state.subscriptions.providers.get(&provider).cloned())
+        } else {
+            provider.strip_suffix("-cloud").map(ToOwned::to_owned)
+        }
     } else {
         None
     };
@@ -288,8 +317,15 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             link = show_agent_links(&mut pills, state, &p, &agent_id);
             pill_action = show_status_pills(&mut pills, state, &p, &agent_id, in_overview);
             if let Some(ref sw) = staged_switch {
-                cancel_staged_switch =
-                    show_staged_switch_pill(&mut pills, &p, &sw.provider, target_provider_label.as_deref().unwrap_or(&sw.provider), queue_switch);
+                let can_switch_now = state.supports_imperative_provider_switch() && !is_running;
+                staged_action = show_staged_switch_pill(
+                    &mut pills,
+                    &p,
+                    &sw.provider,
+                    target_provider_label.as_deref().unwrap_or(&sw.provider),
+                    queue_switch,
+                    can_switch_now,
+                );
             }
             let mut aot_event: Option<(String, crate::plugin_aot::PluginUiEvent)> = None;
             let (aot_selects, pill_items) = if state.config.experimental_aot_plugins {
@@ -394,7 +430,17 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                     );
 
                     let entry = state.providers.iter().find(|e| e.provider == provider);
-                    let account_id = agent_route.as_ref().map(|r| r.account_id.as_str());
+                    let staged_cloud_account = staged_switch
+                        .as_ref()
+                        .filter(|sw| is_cloud_provider(&sw.provider))
+                        .and_then(|sw| sw.provider_options.get("account"))
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|id| *id != "auto");
+                    let account_id = if is_staged {
+                        staged_cloud_account
+                    } else {
+                        agent_route.as_ref().map(|r| r.account_id.as_str())
+                    };
                     let accounts: Vec<&SubscriptionAccount> = route_family
                         .as_ref()
                         .map(|family| {
@@ -468,7 +514,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             session_metrics: state.agents.get(&agent_id).map_or(&[], |agent| {
                                 agent.snapshot.session_metrics.as_slice()
                             }),
-                            follows_default: agent_route.as_ref().is_none_or(|r| !r.pinned),
+                            follows_default: if is_staged {
+                                staged_cloud_account.is_none()
+                            } else {
+                                agent_route.as_ref().is_none_or(|r| !r.pinned)
+                            },
                             daybreak: daybreak.as_ref(),
                             aot_selects: &aot_selects,
                         },
@@ -484,6 +534,15 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                 });
             let status = state.agent_status(&agent_id);
             let edge = frame.response.rect;
+            if let Some(g) = p.glass {
+                super::glass::paint_glass_overlay_chrome(
+                    ui.painter(),
+                    edge,
+                    f32::from(BOX_RADIUS),
+                    g,
+                    if is_focused { 1.0 } else { 0.72 },
+                );
+            }
             composer_light::show(ui, &p, &agent_id, status, edge, BOX_RADIUS, state.anim_time());
             handle_session_drop(&frame.response, ui, state, &agent_id);
             if let Some((pid, ev)) = aot_event {
@@ -515,6 +574,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             state.focus_mode = false;
             state.show_right_explorer = true;
             state.explorer.active_tab = ExplorerTab::Changes;
+            state.set_diff_scope(DiffScope::All);
             state.sync_explorer_for_selected();
         }
         Some(PillAction::ListBackgroundWork) => state.list_background_work(&agent_id),
@@ -572,8 +632,10 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
     if trigger_cancel {
         state.stop_agent(agent_id.clone());
     }
-    if cancel_staged_switch {
-        state.clear_staged_provider_switch(&agent_id);
+    match staged_action {
+        Some(StagedSwitchAction::Cancel) => state.clear_staged_provider_switch(&agent_id),
+        Some(StagedSwitchAction::SwitchNow) => state.switch_provider_now(&agent_id),
+        None => {}
     }
     if let Some(provider_id) = new_provider {
         state.stage_provider_switch(&agent_id, provider_id);
@@ -620,15 +682,30 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         }
     }
     if let Some(account_id) = new_sub_account {
-        state.send_cmd(UiCommand::PluginRpc {
-            plugin_id: "paseo-subscriptions".into(),
-            method: "subscriptions.agents.account".into(),
-            input: json!({
-                "agentId": agent_id,
-                "accountId": account_id
-            }),
-        });
-        state.show_toast("Switching account");
+        if let Some(sw) = state
+            .staged_switches
+            .get_mut(&agent_id)
+            .filter(|sw| is_cloud_provider(&sw.provider))
+        {
+            match account_id {
+                Some(id) => {
+                    sw.provider_options.insert("account".into(), json!(id));
+                }
+                None => {
+                    sw.provider_options.remove("account");
+                }
+            }
+        } else {
+            state.send_cmd(UiCommand::PluginRpc {
+                plugin_id: "paseo-subscriptions".into(),
+                method: "subscriptions.agents.account".into(),
+                input: json!({
+                    "agentId": agent_id,
+                    "accountId": account_id
+                }),
+            });
+            state.show_toast("Switching account");
+        }
     }
     if refresh_usage {
         state.refresh_subscriptions_usage();
@@ -1466,6 +1543,54 @@ struct AgentSettings<'a> {
     aot_selects: &'a [(String, String, crate::plugin_aot::PluginUiNode)],
 }
 
+/// Provider switch menu with cloud providers listed below normal ones.
+fn composer_provider_menu(ui: &mut Ui, p: &Palette, agent: &AgentSettings<'_>) -> Option<String> {
+    let mut picked = None;
+    let count = crate::ui::new_workspace::show_cloud_separated(
+        ui,
+        p,
+        agent.providers.iter().filter(|entry| entry.enabled != Some(false)),
+        |entry| is_cloud_provider(&entry.provider),
+        |ui, entry| {
+            let usable = entry.error.is_none();
+            let label = provider_name(agent.providers, &entry.provider);
+            let detail = if !usable {
+                "Unavailable"
+            } else if agent.staged && entry.provider == agent.live_provider {
+                "current"
+            } else {
+                ""
+            };
+            let brand = BrandIcon::for_provider(&entry.provider);
+            let row = MenuRow {
+                icon: brand.is_none().then(|| Icon::for_provider(&entry.provider)),
+                brand,
+                label: &label,
+                detail,
+                selected: agent.provider == entry.provider,
+                ..Default::default()
+            };
+            let clicked = ui
+                .add_enabled_ui(usable || entry.provider == agent.live_provider, |ui| {
+                    menu_row(ui, p, row).clicked()
+                })
+                .inner;
+            if clicked && agent.provider != entry.provider {
+                picked = Some(entry.provider.clone());
+            }
+        },
+    );
+    if count == 0 {
+        menu_message(ui, p, "No enabled providers");
+    }
+    picked
+}
+
+enum StagedSwitchAction {
+    SwitchNow,
+    Cancel,
+}
+
 /// Draws a dismissible pill above the composer when a provider switch is staged.
 fn show_staged_switch_pill(
     ui: &mut Ui,
@@ -1473,14 +1598,16 @@ fn show_staged_switch_pill(
     provider_id: &str,
     provider_label: &str,
     queued: bool,
-) -> bool {
+    can_switch_now: bool,
+) -> Option<StagedSwitchAction> {
+    let mut action = None;
     let text = if queued {
         format!("Switch to {provider_label} after turn")
     } else {
         format!("Switch to {provider_label} on send")
     };
     let font = ui_font(Weight::Medium, 12.0);
-    let galley = ui.painter().layout_no_wrap(text, font, p.accent_text());
+    let galley = ui.painter().layout_no_wrap(text, font.clone(), p.accent_text());
     let width = 14.0 + 6.0 + galley.size().x + 6.0 + 12.0;
     let (rect, resp, _) = pill_frame(ui, p, width, true);
     let cy = rect.center().y;
@@ -1490,7 +1617,24 @@ fn show_staged_switch_pill(
     paint_icon(ui, Icon::X, Pos2::new(rect.right() - 6.0, cy), 12.0, p.foreground_muted);
     let tip = "Cancel the switch";
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
-    tooltip(resp, p, tip, None).clicked()
+    if tooltip(resp, p, tip, None).clicked() {
+        action = Some(StagedSwitchAction::Cancel);
+    }
+    if can_switch_now {
+        let galley = ui.painter().layout_no_wrap("Switch now".into(), font, p.accent_text());
+        let width = 12.0 + 5.0 + galley.size().x;
+        let (rect, resp, _) = pill_frame(ui, p, width, true);
+        let cy = rect.center().y;
+        paint_icon(ui, Icon::ArrowRight, Pos2::new(rect.left() + 6.0, cy), 12.0, p.accent_text());
+        let at = Pos2::new(rect.left() + 17.0, row_galley_top(ui.painter(), cy, &galley));
+        ui.painter().galley(at, galley, p.accent_text());
+        let tip = format!("Migrate this session to {provider_label} now");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+        if tooltip(resp, p, &tip, None).clicked() {
+            action = Some(StagedSwitchAction::SwitchNow);
+        }
+    }
+    action
 }
 
 /// Draws the provider, model, thinking, mode and account selects. When they do not fit, later pills
@@ -1530,16 +1674,16 @@ fn show_agent_settings(
         .or_else(|| BrandIcon::for_provider(agent.provider))
         // The provider has its own pill then, so the same mark twice says nothing.
         .filter(|brand| !agent.can_switch || Some(*brand) != BrandIcon::for_provider(agent.provider));
-    let provider_name_label = agent
-        .entry
-        .and_then(|e| e.label.as_deref())
-        .unwrap_or(agent.provider);
+    let provider_name_label = provider_entry_name(
+        agent.provider,
+        agent.entry.and_then(|e| e.label.as_deref()),
+    );
     let mut pills = Vec::new();
     let provider_at = agent.can_switch.then(|| {
         pills.push(Pill {
             icon: Icon::for_provider(agent.provider),
             brand: BrandIcon::for_provider(agent.provider),
-            text: std::borrow::Cow::Borrowed(provider_name_label),
+            text: provider_name_label.clone(),
             tooltip: if agent.staged {
                 format!("Switching to {provider_name_label} on next message")
             } else {
@@ -1713,37 +1857,8 @@ fn show_agent_settings(
         let mut provider_style = style(i);
         provider_style.menu_width = 220.0;
         select(ui, p, "composer_provider", text(i), provider_style, |ui| {
-            for entry in agent
-                .providers
-                .iter()
-                .filter(|entry| entry.enabled != Some(false))
-            {
-                let usable = entry.error.is_none();
-                let label = provider_name(agent.providers, &entry.provider);
-                let detail = if !usable {
-                    "Unavailable"
-                } else if agent.staged && entry.provider == agent.live_provider {
-                    "current"
-                } else {
-                    ""
-                };
-                let brand = BrandIcon::for_provider(&entry.provider);
-                let row = MenuRow {
-                    icon: brand.is_none().then(|| Icon::for_provider(&entry.provider)),
-                    brand,
-                    label: &label,
-                    detail,
-                    selected: agent.provider == entry.provider,
-                    ..Default::default()
-                };
-                let clicked = ui
-                    .add_enabled_ui(usable || entry.provider == agent.live_provider, |ui| {
-                        menu_row(ui, p, row).clicked()
-                    })
-                    .inner;
-                if clicked && agent.provider != entry.provider {
-                    *new_provider = Some(entry.provider.clone());
-                }
+            if let Some(picked) = composer_provider_menu(ui, p, agent) {
+                *new_provider = Some(picked);
             }
         });
     }
@@ -1820,7 +1935,11 @@ fn show_agent_settings(
             }
             let row = MenuRow {
                 icon: Some(Icon::Undo2),
-                label: "Follow the default",
+                label: if is_cloud_provider(agent.provider) {
+                    "Auto"
+                } else {
+                    "Follow the default"
+                },
                 selected: agent.follows_default,
                 ..Default::default()
             };
@@ -2916,7 +3035,7 @@ fn show_text(
                     if to_end {
                         set_cursor_to_end(ui.ctx(), id, &state.composer_text);
                     }
-                    let resp = message_editor(
+                    let (resp, images) = message_editor_for_chat(
                         ui,
                         p,
                         &mut state.composer_text,
@@ -2924,7 +3043,11 @@ fn show_text(
                         font,
                         &hint,
                         2,
+                        state.next_pasted_image_id,
                     );
+                    if !images.is_empty() {
+                        state.paste_images(images);
+                    }
                     if to_end {
                         resp.scroll_to_me(Some(Align::BOTTOM));
                     }
@@ -3141,7 +3264,11 @@ fn send_action_disc(
     let fill = neutral_fill(p).lerp_to_gamma(accent, ready);
     let tint = p.foreground_extra_muted.lerp_to_gamma(p.on_accent(accent), ready);
     motion::pressable(ui, &resp, || {
-        ui.painter().circle_filled(center, DISC * 0.5, fill);
+        if let Some(g) = p.glass {
+            super::glass::paint_glass_orb(ui.painter(), center, DISC * 0.5, fill, g, glow.max(ready * 0.4));
+        } else {
+            ui.painter().circle_filled(center, DISC * 0.5, fill);
+        }
         paint_icon(ui, icon, center, 16.0, tint);
     });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
@@ -3155,7 +3282,11 @@ fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> bool {
     let fill = p.surface3.lerp_to_gamma(p.destructive, glow);
     let tint = p.foreground.lerp_to_gamma(Color32::WHITE, glow);
     motion::pressable(ui, &resp, || {
-        ui.painter().circle_filled(center, DISC * 0.5, fill);
+        if let Some(g) = p.glass {
+            super::glass::paint_glass_orb(ui.painter(), center, DISC * 0.5, fill, g, glow);
+        } else {
+            ui.painter().circle_filled(center, DISC * 0.5, fill);
+        }
         let square = Rect::from_center_size(center, Vec2::splat(10.0));
         ui.painter().rect_filled(square, CornerRadius::same(2), tint);
     });
@@ -3391,5 +3522,56 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(account_gauge(&p, &signed_out), Some((0.0, p.meter())));
+    }
+
+    #[test]
+    fn composer_provider_menu_puts_cloud_providers_below_a_line_and_names_grok_build() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let entry = |provider: &str, label: &str| ProviderSnapshotEntry {
+            provider: provider.into(),
+            label: Some(label.into()),
+            ..Default::default()
+        };
+        let providers = vec![
+            entry("claude", "Claude"),
+            entry("antigravity-cloud", "Antigravity Cloud"),
+            entry("grok-cloud", "Grok Build Cloud"),
+            entry("grok", "Grok"),
+        ];
+        let settings = AgentSettings {
+            provider: "claude",
+            live_provider: "claude",
+            providers: &providers,
+            can_switch: true,
+            staged: false,
+            entry: providers.first(),
+            model: None,
+            thinking: None,
+            modes: &[],
+            mode: None,
+            accounts: &[],
+            account: None,
+            refreshing_usage: false,
+            session_metrics: &[],
+            follows_default: false,
+            daybreak: None,
+            aot_selects: &[],
+        };
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            composer_provider_menu(ui, &state.palette, &settings);
+        });
+        output.textures_delta.clear();
+        let mut rows: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|item| match &item.shape {
+                egui::Shape::Text(text) => Some((text.pos.y, text.galley.text().to_owned())),
+                egui::Shape::LineSegment { points, .. } => Some((points[0].y, "-".to_owned())),
+                _ => None,
+            })
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let rows: Vec<_> = rows.into_iter().map(|(_, text)| text).collect();
+        assert_eq!(rows, ["Claude", "Grok Build", "-", "Antigravity Cloud", "Grok Build Cloud"]);
     }
 }

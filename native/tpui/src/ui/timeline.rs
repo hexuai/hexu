@@ -1599,6 +1599,19 @@ fn show_rows(
                 let area = Rect::from_min_size(Pos2::new(origin_x, row_top), Vec2::new(avail_w, cull_h));
                 find::skip_row(rows[i].id, area);
             }
+            if row_top + cull_h >= clip.top() - 900.0
+                && row_top <= clip.bottom() + 900.0
+                && let TimelineRowKind::Assistant { md, .. } = &rows[i].kind
+                && md.has_image_blocks()
+            {
+                crate::media::prefetch_markdown_images(
+                    ui.ctx(),
+                    md,
+                    ctx.cwd,
+                    avail_w,
+                    ui.pixels_per_point(),
+                );
+            }
             last = Some((rows[i].id, row_top));
             if ctx.first.get().is_none() && row_top + cull_h > clip.top() {
                 ctx.first.set(last);
@@ -1633,9 +1646,15 @@ fn show_rows(
         };
         // What flies or is only measured is not kept.
         let live = jumping || flying.is_some() || cold_offscreen;
+        let has_images = match &rows[i].kind {
+            TimelineRowKind::Assistant { md, .. } => md.has_image_blocks(),
+            TimelineRowKind::User { text, .. } => text.contains("!["),
+            _ => false,
+        };
+        let img_gen = if has_images { crate::media::inline_preview_generation() } else { 0 };
         let part = Part {
             live,
-            key: u64::from(turn.is_latest) | u64::from(nested) << 1,
+            key: u64::from(turn.is_latest) | (u64::from(nested) << 1) | (img_gen << 2),
             // The first row of a turn also shows a summary of those below it.
             fresh_below: if turn_start == Some(i) { f32::NEG_INFINITY } else { changed.saturating_sub(i) as f32 },
             ..Part::new(Pane::Conversation, ui.scope_id().with(("row", rows[i].id)))
@@ -1773,7 +1792,8 @@ fn estimated_row_height(
             body + img_h + 26.0 + FOOTER_HEIGHT
         }
         TimelineRowKind::Assistant { md, .. } => {
-            (estimate_text(&md.source, 1.0) + FOOTER_HEIGHT + 8.0).max(44.0)
+            let img_h = md.image_block_count().min(4) as f32 * 360.0;
+            (estimate_text(&md.source, 1.0) + img_h + FOOTER_HEIGHT + 8.0).max(44.0)
         }
         TimelineRowKind::Reasoning { md, expanded } => {
             if *expanded || opts.auto_expand_reasoning {
@@ -2451,6 +2471,9 @@ fn show_user_message(
             });
         }
     });
+    if let Some(g) = p.glass {
+        super::glass::paint_glass_overlay_chrome(bubble.painter(), shown.response.rect, 14.0, g, 0.72);
+    }
 
     let row_h = shown.response.rect.bottom() - top + 4.0 + FOOTER_HEIGHT;
     let (row, _) = ui.allocate_exact_size(Vec2::new(column, row_h), Sense::hover());

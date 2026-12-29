@@ -513,6 +513,15 @@ impl Pill {
 
     /// Paints the fill, on its way from the last selection when that was another one.
     pub fn paint(self, ui: &Ui, radius: u8, fill: Color32) {
+        self.paint_inner(ui, None, radius, fill);
+    }
+
+    /// Paints selection pill with theme material (Liquid Glass gel capsule when enabled).
+    pub fn paint_styled(self, ui: &Ui, p: &Palette, radius: u8, fill: Color32) {
+        self.paint_inner(ui, p.glass, radius, fill);
+    }
+
+    fn paint_inner(self, ui: &Ui, glass: Option<crate::theme::GlassMaterial>, radius: u8, fill: Color32) {
         let Some((key, target, clip)) = self.target.get() else {
             // With nothing selected in view the next selection appears in place.
             MOTION.with_borrow_mut(|m| m.glides.retain(|g| g.id != self.id));
@@ -520,7 +529,10 @@ impl Pill {
         };
         let shown = MOTION.with_borrow_mut(|m| m.glide(self.id, key.value(), target, true));
         let clip = if shown == target { clip } else { self.clip };
-        let shape = Shape::rect_filled(shown, CornerRadius::same(radius), fill);
+        let shape = match glass {
+            Some(g) => crate::ui::glass::glass_pill_shape(shown, f32::from(radius), fill, g),
+            None => Shape::rect_filled(shown, CornerRadius::same(radius), fill),
+        };
         ui.painter().with_clip_rect(clip).set(self.at, shape);
     }
 }

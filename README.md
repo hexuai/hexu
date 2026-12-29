@@ -185,6 +185,8 @@ tp start
 Each override requires Bubblewrap, support for user namespaces, and a short, writable `XDG_RUNTIME_DIR` outside the replaced folder for local IPC.
 Tmpfs uses memory from the daemon's cgroup budget. After changing a setting, use a full stop and start so that terminal workers also get the new mount. This closes running terminals. `tp config unset tmp-mount` restores the host `/tmp` on the next full start; the other two work the same way.
 
+[Containment of workspaces and folders](docs/daemon.md) covers limits for each workspace and the mounts for `~/.scratch` and `~/.npm`.
+
 ### Git executable
 
 Use **Settings → Git → Use ugit** in TPUI, or set the same Paseo option with

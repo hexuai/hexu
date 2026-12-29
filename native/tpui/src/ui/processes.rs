@@ -2584,6 +2584,44 @@ fn show_summary_detail(
                                 );
                                 pressure(ui, kernel.psi_mem);
                             }
+                            if !snapshot.workspace_cgroups.is_empty() {
+                                let total_cg_mem: u64 =
+                                    snapshot.workspace_cgroups.iter().map(|c| c.memory_bytes).sum();
+                                stat(
+                                    ui,
+                                    "Workspace cgroups",
+                                    format!(
+                                        "{} active · {}",
+                                        snapshot.workspace_cgroups.len(),
+                                        format_memory(total_cg_mem),
+                                    ),
+                                );
+                                for cg in snapshot.workspace_cgroups.iter().take(6) {
+                                    let label = cg
+                                        .workspace_id
+                                        .as_deref()
+                                        .and_then(|id| state.workspaces.get(id))
+                                        .and_then(|ws| ws.title.as_deref())
+                                        .or(cg.workspace_id.as_deref())
+                                        .unwrap_or(&cg.name);
+                                    let mem = match cg.memory_max_bytes {
+                                        Some(max) => {
+                                            format!("{} / {}", format_memory(cg.memory_bytes), format_memory(max))
+                                        }
+                                        None => format_memory(cg.memory_bytes),
+                                    };
+                                    let pids = match cg.pids_max {
+                                        Some(max) => format!("{}/{} pids", cg.pids_current, max),
+                                        None => format!("{} pids", cg.pids_current),
+                                    };
+                                    let oom = if cg.oom_kills > 0 {
+                                        format!(" · OOM {}", cg.oom_kills)
+                                    } else {
+                                        String::new()
+                                    };
+                                    stat(ui, label, format!("{mem} · {pids}{oom}"));
+                                }
+                            }
                         }
                         DISK_ACTIVITY | PROCESS_IO => {
                             let disk: DiskUse = snapshot.processes.iter().map(|p| p.disk).sum();

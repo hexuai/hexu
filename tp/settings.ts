@@ -11,11 +11,15 @@ export const CONFIG = join(
   "config.json",
 );
 const MIN_MEMORY = 256 * 1024 ** 2;
+const MIN_WORKSPACE_MEMORY = 16 * 1024 ** 2;
+const MIN_WORKSPACE_TASKS = 16;
 
 type Setting = { default: string; help: string; check: (value: string) => boolean };
 
 const isPercent = (value: string) => /^([1-9]\d?|100)%$/.test(value);
 const isSize = (value: string) => /^\d+(\.\d+)?[KMGT]$/.test(value) || isPercent(value);
+
+export const WORKSPACE_SANDBOX_MODES = ["none", "auto", "cgroup", "systemd", "job", "process-group"] as const;
 
 export const DAEMON_SETTINGS = {
   ugit: {
@@ -30,13 +34,91 @@ export const DAEMON_SETTINGS = {
     description: "directory for Paseo-managed worktrees, or auto for worktrees under the Paseo home",
     path: "worktrees.root",
   },
+  "workspace-sandbox": {
+    name: "workspace-sandbox",
+    default: "none",
+    description: "per-workspace containment: none, auto, cgroup, systemd, job (Windows), or process-group (macOS/POSIX)",
+    path: "daemon.workspaceSandbox.mode",
+  },
+  "workspace-memory": {
+    name: "workspace-memory",
+    default: "none",
+    description: "memory cap per workspace: 4G, 512M, 25% of installed memory, or none; at least 16M",
+    path: "daemon.workspaceSandbox.memory",
+  },
+  "workspace-swap": {
+    name: "workspace-swap",
+    default: "none",
+    description: "swap cap per workspace: a size like workspace-memory, 0, or none",
+    path: "daemon.workspaceSandbox.swap",
+  },
+  "workspace-cpu": {
+    name: "workspace-cpu",
+    default: "none",
+    description: "CPU cap per workspace: 50% of all processor cores, 2 or 0.5 cores, or none",
+    path: "daemon.workspaceSandbox.cpu",
+  },
+  "workspace-tasks": {
+    name: "workspace-tasks",
+    default: "none",
+    description: "processes and threads per workspace: 512, or none; at least 16",
+    path: "daemon.workspaceSandbox.tasks",
+  },
 };
+
+export type DaemonSettingName = keyof typeof DAEMON_SETTINGS;
+
+/** Validates and normalizes a daemon setting value, or fails with a usage error. */
+export function normalizeDaemonSetting(name: DaemonSettingName, raw: string): string {
+  const trimmed = raw.trim();
+  if (name === "ugit") {
+    if (!["auto", "true", "false"].includes(trimmed)) fail("usage", "ugit expects true, false, or auto");
+    return trimmed;
+  }
+  if (name === "worktrees-root") {
+    if (!trimmed || trimmed.includes("\0")) fail("usage", "worktrees-root expects a directory path or auto");
+    return trimmed;
+  }
+  if (name === "workspace-sandbox") {
+    if (!(WORKSPACE_SANDBOX_MODES as readonly string[]).includes(trimmed)) {
+      fail("usage", `bad value "${raw}"`, `workspace-sandbox is ${DAEMON_SETTINGS[name].description}`);
+    }
+    return trimmed;
+  }
+  if (name === "workspace-memory") {
+    const clean = /^[\d.]+[kmgt]$/.test(trimmed) ? trimmed.toUpperCase() : trimmed;
+    if (clean !== "none" && (!isSize(clean) || bytes(clean) < MIN_WORKSPACE_MEMORY)) {
+      fail("usage", `bad value "${raw}"`, `workspace-memory is ${DAEMON_SETTINGS[name].description}`);
+    }
+    return clean;
+  }
+  if (name === "workspace-swap") {
+    const clean = /^[\d.]+[kmgt]$/.test(trimmed) ? trimmed.toUpperCase() : trimmed;
+    if (clean !== "none" && clean !== "0" && !isSize(clean)) {
+      fail("usage", `bad value "${raw}"`, `workspace-swap is ${DAEMON_SETTINGS[name].description}`);
+    }
+    return clean;
+  }
+  if (name === "workspace-cpu") {
+    if (trimmed !== "none" && !isPercent(trimmed) && !(/^\d+(\.\d+)?$/.test(trimmed) && Number(trimmed) >= 0.1)) {
+      fail("usage", `bad value "${raw}"`, `workspace-cpu is ${DAEMON_SETTINGS[name].description}`);
+    }
+    return trimmed;
+  }
+  // workspace-tasks
+  if (trimmed !== "none" && !(/^\d+$/.test(trimmed) && Number(trimmed) >= MIN_WORKSPACE_TASKS)) {
+    fail("usage", `bad value "${raw}"`, `workspace-tasks is ${DAEMON_SETTINGS[name].description}`);
+  }
+  return trimmed;
+}
 
 /** The folders that the daemon can have a filesystem of its own for, by setting. */
 export const MOUNTS: Record<string, string> = {
   "tmp-mount": "/tmp",
   "var-tmp-mount": "/var/tmp",
   "cache-mount": join(homedir(), ".cache"),
+  "scratch-mount": join(homedir(), ".scratch"),
+  "npm-mount": join(homedir(), ".npm"),
 };
 
 const mount = (folder: string): Setting => ({
@@ -74,6 +156,8 @@ export const SETTINGS: Record<string, Setting> = {
   "tmp-mount": mount("/tmp"),
   "var-tmp-mount": mount("/var/tmp"),
   "cache-mount": mount("~/.cache"),
+  "scratch-mount": mount("~/.scratch"),
+  "npm-mount": mount("~/.npm"),
 };
 
 export type Config = Record<string, string>;

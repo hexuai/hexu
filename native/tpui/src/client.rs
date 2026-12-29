@@ -7,36 +7,38 @@ use crate::diff_stream::{DiffProgress, DiffRead};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
-    AgentPermissionRequest, AgentSnapshot, AttentionReason, BackgroundWorkItem, BranchItem, CreateAgentParams, CreateWorkspaceParams,
-    DaemonConfig, DaemonStatus, DiffHunk, FileEntry, GithubRepoItem, LocalSpeechModel, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
-    ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun,
-    ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
-    AgentMetric, TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_archive_agent,
-    build_archive_provider_subagents, build_branch_suggestions,
-    build_browser_automation_response, build_browser_host_register,
-    build_cancel_agent, build_clear_attention,
-    build_create_agent, build_daemon_get_status, build_delete_agent,
-    build_dictation_stream_cancel, build_dictation_stream_chunk, build_dictation_stream_finish,
-    build_dictation_stream_start, build_directory_suggestions,
-    build_fetch_agents, build_fetch_archived_agents, build_fetch_provider_subagent_timeline,
-    build_fetch_workspaces, build_file_explorer_list, build_file_explorer_read,
-    build_file_explorer_read_image,
-    build_get_daemon_config, build_get_providers_snapshot, build_github_search_repositories,
-    build_hello_with_options, build_list_provider_subagents, build_list_terminals,
-    build_permission_response,
+    AgentMetric, AgentPermissionRequest, AgentSnapshot, AttentionReason, BackgroundWorkItem,
+    BranchItem, CheckoutStatus, CreateAgentParams, CreateWorkspaceParams, DaemonConfig,
+    DaemonStatus, DiffCompare, DiffHunk, FileEntry, GithubRepoItem, LanDiscoveredPeer,
+    LanPairingIncoming, LanPairingResult, LanPairingStarted, LocalSpeechModel, ParsedDiffFile,
+    PermissionAnswer, PluginNotification, ProjectDescriptor, ProjectPlacement,
+    ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun, ScheduleSummary, ServerInfo,
+    SwitchProviderParams, TerminalInfo, TimelineCursor, TimelineEntryPayload, TimelineItem,
+    WorkspaceDescriptor, build_access_policy_set_relay_auth, build_archive_agent,
+    build_archive_provider_subagents, build_branch_suggestions, build_browser_automation_response,
+    build_browser_host_register, build_cancel_agent, build_checkout_status, build_clear_attention,
+    build_create_agent, build_daemon_get_pairing_offer, build_daemon_get_status,
+    build_daemon_relay_set, build_delete_agent, build_dictation_stream_cancel,
+    build_dictation_stream_chunk, build_dictation_stream_finish, build_dictation_stream_start,
+    build_directory_suggestions, build_fetch_agents, build_fetch_archived_agents,
+    build_fetch_provider_subagent_timeline, build_fetch_workspaces, build_file_explorer_list,
+    build_file_explorer_read, build_file_explorer_read_image, build_get_daemon_config,
+    build_get_providers_snapshot, build_github_search_repositories, build_hello_proof,
+    build_hello_with_device, build_lan_discovery_list, build_lan_pairing_cancel,
+    build_lan_pairing_pending_list, build_lan_pairing_start, build_lan_pairing_submit_pin,
+    build_list_provider_subagents, build_list_terminals, build_permission_response,
     build_plugin_catalog_get, build_plugin_disable, build_plugin_enable, build_plugin_list,
     build_plugin_logs_get, build_plugin_reload, build_plugin_remove, build_plugin_rpc_invoke,
     build_plugin_rpc_subscribe, build_project_add, build_project_create_directory,
     build_project_github_clone, build_project_icon_get, build_project_list,
-    build_release_subscription,
-    build_resources_snapshot_request, build_schedule_delete, build_schedule_list,
-    build_schedule_logs,
-    build_schedule_pause, build_schedule_resume, build_schedule_run_once, build_schedule_save, build_send_message,
-    build_session_ping, build_set_daemon_config, build_set_event_subscriptions,
-    build_set_mode, build_set_model, build_set_thinking, build_set_workspace_pin,
-    build_speech_local_models_delete, build_speech_local_models_download,
-    build_speech_local_models_list,
-    build_subscribe_diff, build_subscribe_timeline, build_switch_provider, build_terminal_heartbeat, build_terminal_input, build_unwatch_terminals, build_workspace_create,
+    build_release_subscription, build_resources_snapshot_request, build_schedule_delete,
+    build_schedule_list, build_schedule_logs, build_schedule_pause, build_schedule_resume,
+    build_schedule_run_once, build_schedule_save, build_send_message, build_session_ping,
+    build_set_daemon_config, build_set_event_subscriptions, build_set_mode, build_set_model,
+    build_set_thinking, build_set_workspace_pin, build_speech_local_models_delete,
+    build_speech_local_models_download, build_speech_local_models_list, build_subscribe_diff,
+    build_subscribe_timeline, build_switch_provider, build_terminal_heartbeat, build_terminal_input,
+    build_unwatch_terminals, build_workspace_create,
 };
 use crate::state::{error_text, parse_iso_secs};
 use crate::turbopaseo::{
@@ -109,6 +111,25 @@ pub enum UiCommand {
     Reconnect {
         url: String,
         password: Option<String>,
+    },
+    LanDiscoveryRefresh,
+    LanPairingStart {
+        discovery_id: String,
+        include_relay: bool,
+    },
+    LanPairingSubmitPin {
+        pairing_id: String,
+        pin: String,
+        include_relay: bool,
+    },
+    LanPairingCancel {
+        pairing_id: String,
+    },
+    AddRelayToRemote {
+        host_id: String,
+        target_url: String,
+        password: Option<String>,
+        expected_server_id: Option<String>,
     },
     RefreshAll,
     Ask(Ask),
@@ -213,11 +234,16 @@ pub enum UiCommand {
     FetchUploadedImage {
         path: String,
     },
+    FetchCheckoutStatus {
+        cwd: String,
+    },
     FetchDiff {
         cwd: String,
+        compare: DiffCompare,
         ignore_whitespace: bool,
         force: bool,
     },
+    ReleaseDiff,
     ListTerminals {
         cwd: Option<String>,
     },
@@ -483,6 +509,12 @@ struct Requests {
     event_subscription: Option<String>,
     queue_subscription: Option<String>,
     browser_host_subscription: Option<String>,
+    lan_discovery_subscription: Option<String>,
+    lan_pairing_subscription: Option<String>,
+    lan_pairing_starts: HashMap<String, ()>,
+    lan_pairing_submits: HashMap<String, String>,
+    pinned_daemon_public_key_b64: Option<String>,
+    checkout_status_requests: HashMap<String, String>,
     diff: Option<DiffRead>,
     /// At most one for the terminal tabs and one for the Quick Terminal.
     observed: Vec<TerminalObservation>,
@@ -509,6 +541,8 @@ struct Requests {
     /// Messages without an answer, oldest first. They outlive the connection: the daemon delivers a
     /// message ID once, so sending one again is safe.
     messages: Vec<UnansweredMessage>,
+    /// Promptless provider switches (`request_id` -> local id); failed on disconnect, never resent.
+    immediate_switches: HashMap<String, String>,
 }
 
 struct UnansweredMessage {
@@ -654,23 +688,41 @@ impl Requests {
 
     /// Takes the message that `request_id` sent.
     fn answered(&mut self, request_id: Option<&str>) -> Option<(String, bool)> {
-        let at = self.messages.iter().position(|m| Some(m.request_id.as_str()) == request_id)?;
-        let msg = self.messages.remove(at);
-        Some((msg.client_message_id, msg.is_switch))
+        if let Some(at) = self.messages.iter().position(|m| Some(m.request_id.as_str()) == request_id) {
+            let msg = self.messages.remove(at);
+            return Some((msg.client_message_id, msg.is_switch));
+        }
+        let id = request_id.and_then(|id| self.immediate_switches.remove(id))?;
+        Some((id, true))
     }
 
-    /// The messages that start reading the changes in `cwd` instead of those read now. None when
-    /// the live subscription already tracks `(cwd, ignore_whitespace)` and `force` is false.
-    fn read_diff(&mut self, cwd: String, ignore_whitespace: bool, force: bool) -> Vec<String> {
-        let same = |read: &DiffRead| read.cwd == cwd && read.ignore_whitespace == ignore_whitespace;
+    /// Messages switching diff subscription to `(cwd, compare, ignore_whitespace)` (empty if unchanged and `!force`).
+    fn read_diff(
+        &mut self,
+        cwd: String,
+        compare: DiffCompare,
+        ignore_whitespace: bool,
+        force: bool,
+    ) -> Vec<String> {
+        let same = |read: &DiffRead| {
+            read.cwd == cwd && read.compare == compare && read.ignore_whitespace == ignore_whitespace
+        };
         if !force && self.diff.as_ref().is_some_and(same) {
             return Vec::new();
         }
         let request_id = next_req_id("diff");
-        let start = build_subscribe_diff(&request_id, &cwd, ignore_whitespace);
-        let previous = self.diff.replace(DiffRead::new(request_id, cwd, ignore_whitespace));
+        let start = build_subscribe_diff(&request_id, &cwd, &compare, ignore_whitespace);
+        let previous = self
+            .diff
+            .replace(DiffRead::new(request_id, cwd, compare, ignore_whitespace));
         let stop = previous.and_then(|read| read.release(&next_req_id("unsub")));
         stop.into_iter().chain([start]).collect()
+    }
+
+    fn release_diff(&mut self) -> Option<String> {
+        self.diff
+            .take()
+            .and_then(|read| read.release(&next_req_id("unsub")))
     }
 
     fn is_diff(&self, request_id: Option<&str>) -> bool {
@@ -678,9 +730,9 @@ impl Requests {
     }
 
     fn fail_diff(&mut self, tx: &Sender<DaemonEvent>, ctx: &egui::Context, error: String) {
-        if let Some(DiffRead { cwd, .. }) = self.diff.take() {
+        if let Some(DiffRead { cwd, compare, .. }) = self.diff.take() {
             let (files, error) = (Vec::new(), Some(error));
-            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, files, error, complete: true });
+            emit(tx, ctx, DaemonEvent::DiffLoaded { cwd, compare, files, error, complete: true });
         }
     }
 }
@@ -730,23 +782,35 @@ fn handle_inbound_frame(
     match read.receive(frame)? {
         DiffProgress::Listed { files, incremental } => {
             let cwd = read.cwd.clone();
-            emit(tx, ctx, DaemonEvent::DiffListed { cwd, files, incremental });
+            let compare = read.compare.clone();
+            emit(tx, ctx, DaemonEvent::DiffListed { cwd, compare, files, incremental });
             None
         }
         DiffProgress::Bodies(updates) => {
             let cwd = read.cwd.clone();
-            emit(tx, ctx, DaemonEvent::DiffBodies { cwd, updates });
+            let compare = read.compare.clone();
+            emit(tx, ctx, DaemonEvent::DiffBodies { cwd, compare, updates });
             None
         }
         DiffProgress::Finished { omitted, error } => {
             if error.is_some() {
                 let read = requests.diff.take()?;
                 let release = read.release(&next_req_id("unsub"));
-                emit(tx, ctx, DaemonEvent::DiffFinished { cwd: read.cwd, omitted, error });
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::DiffFinished {
+                        cwd: read.cwd,
+                        compare: read.compare,
+                        omitted,
+                        error,
+                    },
+                );
                 release
             } else {
                 let cwd = read.cwd.clone();
-                emit(tx, ctx, DaemonEvent::DiffFinished { cwd, omitted, error: None });
+                let compare = read.compare.clone();
+                emit(tx, ctx, DaemonEvent::DiffFinished { cwd, compare, omitted, error: None });
                 None
             }
         }
@@ -881,6 +945,37 @@ pub enum DaemonEvent {
         token: Option<String>,
     },
     DaemonStatus(DaemonStatus),
+    LanDiscoveryUpdated {
+        peers: Vec<LanDiscoveredPeer>,
+        enabled: bool,
+        self_fingerprint: Option<String>,
+    },
+    LanPairingPendingUpdated(Vec<LanPairingIncoming>),
+    LanPairingIncoming(LanPairingIncoming),
+    LanPairingResolved {
+        pairing_id: String,
+        outcome: String,
+        peer_label: Option<String>,
+    },
+    LanPairingStarted(LanPairingStarted),
+    LanPairingStartFailed {
+        error: String,
+    },
+    LanPairingCompleted(LanPairingResult),
+    LanPairingSubmitFailed {
+        pairing_id: String,
+        error: String,
+    },
+    RemoteRelayConfigured {
+        host_id: String,
+        relay_url: String,
+        server_id: Option<String>,
+        key_fingerprint: Option<String>,
+    },
+    RemoteRelayFailed {
+        host_id: String,
+        error: String,
+    },
     HostResourcesSnapshot(Value),
     HostResourcesUnsupported(String),
     ProvidersSnapshot(Vec<ProviderSnapshotEntry>),
@@ -983,8 +1078,10 @@ pub enum DaemonEvent {
         bytes: Option<Vec<u8>>,
         error: Option<String>,
     },
+    CheckoutStatus(CheckoutStatus),
     DiffLoaded {
         cwd: String,
+        compare: DiffCompare,
         files: Vec<ParsedDiffFile>,
         error: Option<String>,
         /// The lines of the files are there too, not only their names.
@@ -992,15 +1089,18 @@ pub enum DaemonEvent {
     },
     DiffListed {
         cwd: String,
+        compare: DiffCompare,
         files: Vec<ParsedDiffFile>,
         incremental: bool,
     },
     DiffBodies {
         cwd: String,
+        compare: DiffCompare,
         updates: Vec<(String, Vec<DiffHunk>)>,
     },
     DiffFinished {
         cwd: String,
+        compare: DiffCompare,
         omitted: Vec<String>,
         error: Option<String>,
     },
@@ -1425,6 +1525,7 @@ fn open_snapshot_cache_db() -> Option<rusqlite::Connection> {
            workspaces_z BLOB NOT NULL
          );",
     );
+    let _ = conn.pragma_update(None, "mmap_size", 67_108_864_i64);
     Some(conn)
 }
 
@@ -1560,6 +1661,12 @@ async fn run_client_loop(
             Ok((mut socket, daemon_password)) => {
                 backoff = Duration::from_millis(250);
 
+                // 1. Send hello handshake immediately (with persistent Ed25519 device key).
+                let pinned_key = crate::connection::Connection::parse(&url)
+                    .ok()
+                    .and_then(|conn| conn.relay)
+                    .map(|r| base64::engine::general_purpose::STANDARD.encode(r.key));
+
                 // 1. Send hello handshake immediately.
                 let host_id = requests
                     .browser_host
@@ -1576,12 +1683,14 @@ async fn run_client_loop(
                     .flatten();
                 let want_shm = socket.is_unix_tp3()
                     && std::env::var("TPUI_DISABLE_SHM").as_deref() != Ok("1");
-                let hello = build_hello_with_options(
+                let dev = crate::device_auth::DeviceIdentity::global();
+                let hello = build_hello_with_device(
                     &client_id,
                     daemon_password.as_deref(),
                     host_id,
                     resume,
                     want_shm,
+                    Some((dev.public_key_b64(), dev.label())),
                 );
                 if socket.send(Message::Text(hello.into())).await.is_err() {
                     emit(
@@ -1601,6 +1710,7 @@ async fn run_client_loop(
 
                 let mut reconnect_requested = false;
                 requests.forget_requests();
+                requests.pinned_daemon_public_key_b64 = pinned_key;
                 for message in &requests.messages {
                     // A failure shows up as the end of the stream below.
                     let _ = socket.send_json(message.payload.clone()).await;
@@ -1632,6 +1742,12 @@ async fn run_client_loop(
                                 }
                                 if matches!(cmd_burst.last(), Some(UiCommand::Presence(_)))
                                     && matches!(next, UiCommand::Presence(_))
+                                {
+                                    *cmd_burst.last_mut().unwrap() = next;
+                                    continue;
+                                }
+                                if matches!(cmd_burst.last(), Some(UiCommand::SetActiveWorkspace(_)))
+                                    && matches!(next, UiCommand::SetActiveWorkspace(_))
                                 {
                                     *cmd_burst.last_mut().unwrap() = next;
                                     continue;
@@ -1677,6 +1793,56 @@ async fn run_client_loop(
                                     let _ = socket.close().await;
                                     send_failed = true;
                                     break;
+                                }
+                                UiCommand::LanDiscoveryRefresh => {
+                                    let req_id = next_req_id("landisc");
+                                    pending_ops.push(TpC2sOp::RawJson(build_lan_discovery_list(
+                                        &req_id, true, true,
+                                    )));
+                                }
+                                UiCommand::LanPairingStart { discovery_id, include_relay } => {
+                                    let req_id = next_req_id("lanpair_start");
+                                    requests.lan_pairing_starts.insert(req_id.clone(), ());
+                                    pending_ops.push(TpC2sOp::RawJson(build_lan_pairing_start(
+                                        &req_id,
+                                        &discovery_id,
+                                        include_relay,
+                                    )));
+                                }
+                                UiCommand::LanPairingSubmitPin { pairing_id, pin, include_relay } => {
+                                    let req_id = next_req_id("lanpair_pin");
+                                    requests.lan_pairing_submits.insert(req_id.clone(), pairing_id.clone());
+                                    let dev = crate::device_auth::DeviceIdentity::global();
+                                    pending_ops.push(TpC2sOp::RawJson(build_lan_pairing_submit_pin(
+                                        &req_id,
+                                        &pairing_id,
+                                        &pin,
+                                        include_relay,
+                                        Some(dev.public_key_b64()),
+                                        Some(dev.label()),
+                                    )));
+                                }
+                                UiCommand::LanPairingCancel { pairing_id } => {
+                                    let req_id = next_req_id("lanpair_cancel");
+                                    pending_ops.push(TpC2sOp::RawJson(build_lan_pairing_cancel(
+                                        &req_id,
+                                        &pairing_id,
+                                    )));
+                                }
+                                UiCommand::AddRelayToRemote {
+                                    host_id,
+                                    target_url,
+                                    password: remote_pw,
+                                    expected_server_id,
+                                } => {
+                                    spawn_add_relay_to_remote(
+                                        host_id,
+                                        target_url,
+                                        remote_pw,
+                                        expected_server_id,
+                                        event_tx.clone(),
+                                        egui_ctx.clone(),
+                                    );
                                 }
                                 UiCommand::RefreshAll => {
                                     let sched_req = next_req_id("sched_list");
@@ -1819,13 +1985,24 @@ async fn run_client_loop(
                                     requests.plugin_calls.insert(req_id, (plugin_id, method, call));
                                     pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
-                                UiCommand::FetchDiff { cwd, ignore_whitespace, force } => {
+                                UiCommand::FetchCheckoutStatus { cwd } => {
+                                    let req_id = next_req_id("chkst");
+                                    let payload = build_checkout_status(&req_id, &cwd);
+                                    requests.checkout_status_requests.insert(req_id, cwd);
+                                    pending_ops.push(TpC2sOp::RawJson(payload));
+                                }
+                                UiCommand::FetchDiff { cwd, compare, ignore_whitespace, force } => {
                                     pending_ops.extend(
                                         requests
-                                            .read_diff(cwd, ignore_whitespace, force)
+                                            .read_diff(cwd, compare, ignore_whitespace, force)
                                             .into_iter()
                                             .map(TpC2sOp::RawJson),
                                     );
+                                }
+                                UiCommand::ReleaseDiff => {
+                                    if let Some(stop) = requests.release_diff() {
+                                        pending_ops.push(TpC2sOp::RawJson(stop));
+                                    }
                                 }
                                 UiCommand::FetchTimeline { agent_id, before, limit } => {
                                     let req_id = next_req_id("tl");
@@ -2060,25 +2237,28 @@ async fn run_client_loop(
                                 other => {
                                     let sent = match &other {
                                         UiCommand::SendMessage { client_message_id, .. } => {
-                                            Some((client_message_id.clone(), false))
+                                            Some((client_message_id.clone(), false, true))
                                         }
                                         UiCommand::SwitchProvider(params) => {
-                                            Some((params.client_message_id.clone(), true))
+                                            Some((params.client_message_id.clone(), true, params.text.is_some()))
                                         }
                                         _ => None,
                                     };
                                     let request_id = next_req_id("send");
                                     let payload = encode_command(other, &request_id);
-                                    if let (Some((client_message_id, is_switch)), Some(payload)) =
+                                    if let (Some((client_message_id, is_switch, deduplicated)), Some(payload)) =
                                         (sent, &payload)
                                     {
-                                        let payload = payload.clone();
-                                        requests.messages.push(UnansweredMessage {
-                                            request_id,
-                                            client_message_id,
-                                            payload,
-                                            is_switch,
-                                        });
+                                        if deduplicated {
+                                            requests.messages.push(UnansweredMessage {
+                                                request_id,
+                                                client_message_id,
+                                                payload: payload.clone(),
+                                                is_switch,
+                                            });
+                                        } else {
+                                            requests.immediate_switches.insert(request_id, client_message_id);
+                                        }
                                     }
                                     if let Some(payload) = payload {
                                         pending_ops.push(TpC2sOp::RawJson(payload));
@@ -2335,6 +2515,25 @@ async fn run_client_loop(
                         emit(&event_tx, &egui_ctx, answer);
                     }
                 }
+                for _ in requests.lan_pairing_starts.drain() {
+                    emit(
+                        &event_tx,
+                        &egui_ctx,
+                        DaemonEvent::LanPairingStartFailed {
+                            error: "Connection dropped before pairing started".into(),
+                        },
+                    );
+                }
+                for (_, pairing_id) in requests.lan_pairing_submits.drain() {
+                    emit(
+                        &event_tx,
+                        &egui_ctx,
+                        DaemonEvent::LanPairingSubmitFailed {
+                            pairing_id,
+                            error: "Connection dropped while verifying PIN".into(),
+                        },
+                    );
+                }
                 if reconnect_requested {
                     continue;
                 }
@@ -2356,6 +2555,21 @@ async fn run_client_loop(
                         url = new_url;
                         password = new_pw;
                         backoff = Duration::from_millis(250);
+                    }
+                    UiCommand::AddRelayToRemote {
+                        host_id,
+                        target_url,
+                        password: remote_pw,
+                        expected_server_id,
+                    } => {
+                        spawn_add_relay_to_remote(
+                            host_id,
+                            target_url,
+                            remote_pw,
+                            expected_server_id,
+                            event_tx.clone(),
+                            egui_ctx.clone(),
+                        );
                     }
                     // The next connection starts with these.
                     UiCommand::SetAlerts(on) => requests.no_alerts = !on,
@@ -2444,6 +2658,10 @@ fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
         | UiCommand::DictationStreamFinish { dictation_id, .. } => {
             DaemonEvent::DictationError { dictation_id, error: error(), retryable: false }
         }
+        UiCommand::LanPairingStart { .. } => DaemonEvent::LanPairingStartFailed { error: error() },
+        UiCommand::LanPairingSubmitPin { pairing_id, .. } => {
+            DaemonEvent::LanPairingSubmitFailed { pairing_id, error: error() }
+        }
         // Nothing waits for these, but the user asked for them.
         UiCommand::CancelAgent { .. }
         | UiCommand::DeleteAgent { .. }
@@ -2475,6 +2693,10 @@ fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
         | UiCommand::FetchProviderSubagentTimeline { .. }
         | UiCommand::ListFiles { .. }
         | UiCommand::FetchDiff { .. }
+        | UiCommand::FetchCheckoutStatus { .. }
+        | UiCommand::ReleaseDiff
+        | UiCommand::LanDiscoveryRefresh
+        | UiCommand::LanPairingCancel { .. }
         | UiCommand::ListTerminals { .. }
         | UiCommand::WatchTerminals(_)
         | UiCommand::ObserveTerminal { .. }
@@ -2491,6 +2713,7 @@ fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
         | UiCommand::DictationStreamChunk { .. }
         | UiCommand::DictationStreamCancel { .. }
         // The caller handles these without a connection.
+        | UiCommand::AddRelayToRemote { .. }
         | UiCommand::Reconnect { .. }
         | UiCommand::SetAlerts(_)
         | UiCommand::PlayFor(_)
@@ -2707,7 +2930,9 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::PluginRpc { .. }
         | UiCommand::PluginCall { .. }
         | UiCommand::PluginReloadAgent { .. }
+        | UiCommand::FetchCheckoutStatus { .. }
         | UiCommand::FetchDiff { .. }
+        | UiCommand::ReleaseDiff
         | UiCommand::FetchTimeline { .. }
         | UiCommand::ArenaRead { .. }
         | UiCommand::ReadHistory { .. }
@@ -2718,7 +2943,12 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::ResumeSchedule { .. }
         | UiCommand::RunScheduleOnce { .. }
         | UiCommand::DeleteSchedule { .. }
-        | UiCommand::SaveSchedule(_) => None,
+        | UiCommand::SaveSchedule(_)
+        | UiCommand::LanDiscoveryRefresh
+        | UiCommand::LanPairingStart { .. }
+        | UiCommand::LanPairingSubmitPin { .. }
+        | UiCommand::LanPairingCancel { .. }
+        | UiCommand::AddRelayToRemote { .. } => None,
     }
 }
 
@@ -3321,6 +3551,27 @@ fn handle_inbound_value(
 ) -> Option<Vec<String>> {
     let top_type = val.get("type")?.as_str()?;
 
+    if top_type == "hello.challenge" {
+        let nonce = val.get("nonce").and_then(Value::as_str)?;
+        let daemon_pub = val.get("daemonPublicKeyB64").and_then(Value::as_str)?;
+        let server_id = val.get("serverId").and_then(Value::as_str).unwrap_or("");
+        if let Some(expected_pub) = requests.pinned_daemon_public_key_b64.as_deref()
+            && expected_pub != daemon_pub
+        {
+            emit(
+                tx,
+                ctx,
+                DaemonEvent::Disconnected {
+                    reason: "Daemon public key in challenge did not match pinned key".into(),
+                },
+            );
+            return None;
+        }
+        let sig = crate::device_auth::DeviceIdentity::global()
+            .sign_challenge(server_id, daemon_pub, nonce);
+        return Some(vec![build_hello_proof(&sig)]);
+    }
+
     if top_type == "hello.rejected" {
         let msg = val
             .get("message")
@@ -3462,6 +3713,7 @@ fn handle_inbound_session_value(
                         delta_resumed = true;
                     }
                 }
+                let lan_pairing = info.features.lan_pairing;
                 emit(tx, ctx, DaemonEvent::Connected(info));
                 if delta_resumed {
                     // Daemon already replayed missed deltas into the TP3 stream; only refresh subscriptions.
@@ -3469,6 +3721,10 @@ fn handle_inbound_session_value(
                         &next_req_id("subev"),
                         !requests.no_alerts,
                     )];
+                    if lan_pairing {
+                        minimal.push(build_lan_discovery_list(&next_req_id("landisc"), true, false));
+                        minimal.push(build_lan_pairing_pending_list(&next_req_id("lanpend"), true));
+                    }
                     if let Some(ref host) = requests.browser_host {
                         minimal.push(build_browser_host_register(
                             &next_req_id("bhost"),
@@ -3524,6 +3780,10 @@ fn handle_inbound_session_value(
                         json!({}),
                     ),
                 ];
+                if lan_pairing {
+                    initial.push(build_lan_discovery_list(&next_req_id("landisc"), true, true));
+                    initial.push(build_lan_pairing_pending_list(&next_req_id("lanpend"), true));
+                }
                 if let Some(ref host) = requests.browser_host {
                     initial.push(build_browser_host_register(
                         &next_req_id("bhost"),
@@ -3730,6 +3990,95 @@ fn handle_inbound_session_value(
         "daemon.get_status.response" => {
             if let Ok(status) = serde_json::from_value::<DaemonStatus>(payload.clone()) {
                 emit(tx, ctx, DaemonEvent::DaemonStatus(status));
+            }
+        }
+        "lan.discovery.list.response" => {
+            let peers = payload
+                .get("peers")
+                .and_then(readable::<LanDiscoveredPeer>)
+                .unwrap_or_default();
+            let enabled = payload.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let self_fingerprint = payload
+                .get("selfFingerprint")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            emit(
+                tx,
+                ctx,
+                DaemonEvent::LanDiscoveryUpdated {
+                    peers,
+                    enabled,
+                    self_fingerprint,
+                },
+            );
+            return replace_subscription(&mut requests.lan_discovery_subscription, payload);
+        }
+        "lan.discovery.changed" => {
+            if let Some(peers) = payload.get("peers").and_then(readable::<LanDiscoveredPeer>) {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::LanDiscoveryUpdated {
+                        peers,
+                        enabled: true,
+                        self_fingerprint: None,
+                    },
+                );
+            }
+        }
+        "lan.pairing.pending.list.response" => {
+            let pending = payload
+                .get("requests")
+                .and_then(readable::<LanPairingIncoming>)
+                .unwrap_or_default();
+            emit(tx, ctx, DaemonEvent::LanPairingPendingUpdated(pending));
+            return replace_subscription(&mut requests.lan_pairing_subscription, payload);
+        }
+        "lan.pairing.incoming" => {
+            if let Some(req_val) = payload.get("request")
+                && let Ok(incoming) = serde_json::from_value::<LanPairingIncoming>(req_val.clone())
+            {
+                emit(tx, ctx, DaemonEvent::LanPairingIncoming(incoming));
+            }
+        }
+        "lan.pairing.resolved" => {
+            if let Some(pairing_id) = payload.get("pairingId").and_then(Value::as_str) {
+                let outcome = payload
+                    .get("outcome")
+                    .and_then(Value::as_str)
+                    .unwrap_or("cancelled")
+                    .to_owned();
+                let peer_label = payload
+                    .get("peerLabel")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::LanPairingResolved {
+                        pairing_id: pairing_id.to_owned(),
+                        outcome,
+                        peer_label,
+                    },
+                );
+            }
+        }
+        "lan.pairing.start.response" => {
+            if let Some(req_id) = payload.get("requestId").and_then(Value::as_str) {
+                requests.lan_pairing_starts.remove(req_id);
+            }
+            if let Ok(started) = serde_json::from_value::<LanPairingStarted>(payload.clone()) {
+                emit(tx, ctx, DaemonEvent::LanPairingStarted(started));
+            }
+        }
+        "lan.pairing.submit_pin.response" => {
+            if let Some(req_id) = payload.get("requestId").and_then(Value::as_str) {
+                requests.lan_pairing_submits.remove(req_id);
+            }
+            if let Some(paired_val) = payload.get("paired")
+                && let Ok(result) = serde_json::from_value::<LanPairingResult>(paired_val.clone())
+            {
+                emit(tx, ctx, DaemonEvent::LanPairingCompleted(result));
             }
         }
         "resources.snapshot.response" => {
@@ -4364,6 +4713,14 @@ fn handle_inbound_session_value(
                 );
             }
         }
+        "checkout_status_response" | "checkout_status_update" => {
+            if let Some(req_id) = payload.get("requestId").and_then(Value::as_str) {
+                requests.checkout_status_requests.remove(req_id);
+            }
+            if let Some(status) = CheckoutStatus::from_payload(payload) {
+                emit(tx, ctx, DaemonEvent::CheckoutStatus(status));
+            }
+        }
         "diff.subscribe.response" => return diff_opened(payload, tx, ctx, requests),
         "list_terminals_response" | "terminals_changed" => {
             if msg_type == "terminals_changed"
@@ -4638,6 +4995,19 @@ fn handle_inbound_session_value(
                         output: Err(reason),
                     },
                 );
+            } else if let Some(()) = req_id.and_then(|id| requests.lan_pairing_starts.remove(id)) {
+                emit(tx, ctx, DaemonEvent::LanPairingStartFailed { error: reason });
+            } else if let Some(pairing_id) =
+                req_id.and_then(|id| requests.lan_pairing_submits.remove(id))
+            {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::LanPairingSubmitFailed {
+                        pairing_id,
+                        error: reason,
+                    },
+                );
             } else if let Some(req) = req_id.and_then(|id| requests.plugin_rpcs.remove(id)) {
                 emit(
                     tx,
@@ -4649,6 +5019,8 @@ fn handle_inbound_session_value(
                         reason,
                     },
                 );
+            } else if let Some(cwd) = req_id.and_then(|id| requests.checkout_status_requests.remove(id)) {
+                emit(tx, ctx, DaemonEvent::CheckoutStatus(CheckoutStatus { cwd, ..Default::default() }));
             } else if requests.is_diff(req_id) {
                 requests.fail_diff(tx, ctx, reason);
             } else if let Some(agent_id) = req_id.and_then(|id| requests.timelines.remove(id)) {
@@ -4796,6 +5168,294 @@ fn handle_inbound_session_value(
     }
 
     None
+}
+
+/// Connects to an existing remote daemon, safely ensures its relay is enabled (with auth required
+/// if no password is set), and retrieves its Noise_NK relay pairing offer.
+fn spawn_add_relay_to_remote(
+    host_id: String,
+    target_url: String,
+    password: Option<String>,
+    expected_server_id: Option<String>,
+    tx: Sender<DaemonEvent>,
+    ctx: egui::Context,
+) {
+    tokio::spawn(async move {
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(20),
+            run_add_relay_to_remote(&target_url, password.as_deref(), expected_server_id.as_deref()),
+        )
+        .await;
+        match outcome {
+            Ok(Ok((relay_url, server_id, key_fingerprint))) => {
+                emit(
+                    &tx,
+                    &ctx,
+                    DaemonEvent::RemoteRelayConfigured {
+                        host_id,
+                        relay_url,
+                        server_id,
+                        key_fingerprint,
+                    },
+                );
+            }
+            Ok(Err(error)) => {
+                emit(&tx, &ctx, DaemonEvent::RemoteRelayFailed { host_id, error });
+            }
+            Err(_) => {
+                emit(
+                    &tx,
+                    &ctx,
+                    DaemonEvent::RemoteRelayFailed {
+                        host_id,
+                        error: "Timed out while configuring relay on the remote daemon".into(),
+                    },
+                );
+            }
+        }
+    });
+}
+
+async fn next_json_message(socket: &mut DaemonSocket) -> Result<Value, String> {
+    loop {
+        let Some(frame) = socket.next().await else {
+            return Err("Remote daemon closed the connection".into());
+        };
+        match frame.map_err(|err| format!("Connection error: {err}"))? {
+            Message::Text(text) => {
+                return serde_json::from_str(&text).map_err(|_| "Invalid JSON from remote daemon".into());
+            }
+            Message::Ping(_) | Message::Pong(_) => {}
+            Message::Close(_) => return Err("Remote daemon closed the connection".into()),
+            _ => {}
+        }
+    }
+}
+
+async fn run_add_relay_to_remote(
+    target_url: &str,
+    password: Option<&str>,
+    expected_server_id: Option<&str>,
+) -> Result<(String, Option<String>, Option<String>), String> {
+    let pinned_key = crate::connection::Connection::parse(target_url)
+        .ok()
+        .and_then(|conn| conn.relay)
+        .map(|r| base64::engine::general_purpose::STANDARD.encode(r.key));
+
+    let (mut socket, daemon_password) = DaemonSocket::connect(target_url, password).await?;
+    let dev = crate::device_auth::DeviceIdentity::global();
+    let client_id = format!("tpui-relay-setup-{}", next_req_id("cid"));
+    let hello = build_hello_with_device(
+        &client_id,
+        daemon_password.as_deref(),
+        None,
+        None,
+        false,
+        Some((dev.public_key_b64(), dev.label())),
+    );
+    socket
+        .send(Message::Text(hello.into()))
+        .await
+        .map_err(|_| "Could not send handshake to remote daemon".to_owned())?;
+
+    // 1. Complete optional hello.challenge and wait for server_info.
+    let (server_id, password_configured) = loop {
+        let val = next_json_message(&mut socket).await?;
+        let top = val.get("type").and_then(Value::as_str).unwrap_or("");
+        if top == "hello.challenge" {
+            let nonce = val
+                .get("nonce")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Malformed challenge from remote daemon".to_owned())?;
+            let daemon_pub = val
+                .get("daemonPublicKeyB64")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Malformed challenge key from remote daemon".to_owned())?;
+            let sid = val.get("serverId").and_then(Value::as_str).unwrap_or("");
+            if let Some(expected) = pinned_key.as_deref()
+                && expected != daemon_pub
+            {
+                return Err("Remote daemon public key did not match pinned key".into());
+            }
+            let sig = dev.sign_challenge(sid, daemon_pub, nonce);
+            socket
+                .send(Message::Text(build_hello_proof(&sig).into()))
+                .await
+                .map_err(|_| "Could not send device proof to remote daemon".to_owned())?;
+            continue;
+        }
+        if top == "hello.rejected" {
+            let reason = val
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| val.get("reason").and_then(Value::as_str))
+                .unwrap_or("Authentication rejected by remote daemon");
+            return Err(reason.to_owned());
+        }
+        if top == "session"
+            && let Some(msg) = val.get("message")
+            && msg.get("type").and_then(Value::as_str) == Some("status")
+            && let Some(payload) = msg.get("payload")
+            && payload.get("status").and_then(Value::as_str) == Some("server_info")
+        {
+            let sid = payload
+                .get("serverId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if let Some(expected) = expected_server_id.filter(|s| !s.is_empty())
+                && !sid.is_empty()
+                && sid != expected
+            {
+                return Err("Remote daemon identity did not match saved host".into());
+            }
+            let pw_cfg = payload
+                .get("passwordConfigured")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            break (sid, pw_cfg);
+        }
+    };
+
+    // 2. Check current relay status.
+    let status_req = next_req_id("rstat");
+    socket
+        .send_json(build_daemon_get_status(&status_req))
+        .await
+        .map_err(|_| "Could not query remote daemon status".to_owned())?;
+    let relay_enabled = loop {
+        let val = next_json_message(&mut socket).await?;
+        if val.get("type").and_then(Value::as_str) == Some("session")
+            && let Some(msg) = val.get("message")
+            && let Some(payload) = msg.get("payload")
+            && payload.get("requestId").and_then(Value::as_str) == Some(status_req.as_str())
+        {
+            let mtype = msg.get("type").and_then(Value::as_str).unwrap_or("");
+            if mtype == "rpc_error" {
+                let err = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Remote daemon refused status request");
+                return Err(err.to_owned());
+            }
+            if mtype == "daemon.get_status.response" {
+                break payload
+                    .pointer("/relay/enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            }
+        }
+    };
+
+    // 3. If relay is currently disabled, safely require auth (when passwordless) and enable relay.
+    if !relay_enabled {
+        if !password_configured {
+            let pol_req = next_req_id("rpol");
+            socket
+                .send_json(build_access_policy_set_relay_auth(&pol_req))
+                .await
+                .map_err(|_| "Could not protect remote relay access".to_owned())?;
+            loop {
+                let val = next_json_message(&mut socket).await?;
+                if val.get("type").and_then(Value::as_str) == Some("session")
+                    && let Some(msg) = val.get("message")
+                    && let Some(payload) = msg.get("payload")
+                    && payload.get("requestId").and_then(Value::as_str) == Some(pol_req.as_str())
+                {
+                    let mtype = msg.get("type").and_then(Value::as_str).unwrap_or("");
+                    if mtype == "rpc_error" {
+                        let err = payload
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Could not secure relay access on remote daemon");
+                        return Err(format!(
+                            "Refusing to enable unprotected relay: {err}"
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+
+        let set_req = next_req_id("rset");
+        socket
+            .send_json(build_daemon_relay_set(&set_req, true))
+            .await
+            .map_err(|_| "Could not enable relay on remote daemon".to_owned())?;
+        loop {
+            let val = next_json_message(&mut socket).await?;
+            if val.get("type").and_then(Value::as_str) == Some("session")
+                && let Some(msg) = val.get("message")
+                && let Some(payload) = msg.get("payload")
+                && payload.get("requestId").and_then(Value::as_str) == Some(set_req.as_str())
+            {
+                let mtype = msg.get("type").and_then(Value::as_str).unwrap_or("");
+                if mtype == "rpc_error" {
+                    let err = payload
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Could not enable relay on remote daemon");
+                    return Err(err.to_owned());
+                }
+                break;
+            }
+        }
+    }
+
+    // 4. Fetch Noise_NK relay pairing offer.
+    let offer_req = next_req_id("roffer");
+    socket
+        .send_json(build_daemon_get_pairing_offer(&offer_req))
+        .await
+        .map_err(|_| "Could not request relay pairing offer".to_owned())?;
+    let offer_url = loop {
+        let val = next_json_message(&mut socket).await?;
+        if val.get("type").and_then(Value::as_str) == Some("session")
+            && let Some(msg) = val.get("message")
+            && let Some(payload) = msg.get("payload")
+            && payload.get("requestId").and_then(Value::as_str) == Some(offer_req.as_str())
+        {
+            let mtype = msg.get("type").and_then(Value::as_str).unwrap_or("");
+            if mtype == "rpc_error" {
+                let err = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Remote daemon refused pairing offer request");
+                return Err(err.to_owned());
+            }
+            if mtype == "daemon.get_pairing_offer.response" {
+                let url = payload
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
+                if url.is_empty() {
+                    return Err("Relay is not enabled on the remote daemon".into());
+                }
+                break url;
+            }
+        }
+    };
+
+    let parsed = crate::connection::Connection::parse(&offer_url)
+        .map_err(|err| format!("Remote daemon returned an invalid relay offer: {err}"))?;
+    let relay = parsed
+        .relay
+        .ok_or_else(|| "Remote daemon offer did not include relay encryption keys".to_owned())?;
+    let pub_b64 = base64::engine::general_purpose::STANDARD.encode(relay.key);
+    let digest = ring::digest::digest(&ring::digest::SHA256, pub_b64.as_bytes());
+    let key_fingerprint: String = digest.as_ref()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let _ = socket.close().await;
+    Ok((
+        offer_url,
+        (!server_id.is_empty()).then_some(server_id),
+        Some(key_fingerprint),
+    ))
 }
 
 #[cfg(test)]
@@ -4999,7 +5659,7 @@ mod tests {
 
     /// Asks for the changes in `cwd` and returns the ID of the request.
     fn start_diff(requests: &mut Requests, cwd: &str) -> String {
-        assert!(!requests.read_diff(cwd.to_owned(), false, false).is_empty());
+        assert!(!requests.read_diff(cwd.to_owned(), DiffCompare::uncommitted(), false, false).is_empty());
         requests.diff.as_ref().unwrap().request_id.clone()
     }
 
@@ -5043,7 +5703,7 @@ mod tests {
         let mut requests = Requests::default();
         let request_id = start_diff(&mut requests, "/w");
         assert!(
-            requests.read_diff("/w".to_owned(), false, false).is_empty(),
+            requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false).is_empty(),
             "the folder is being read already"
         );
         let (events, replies) = receive(&mut requests, &diff_response(&request_id, "sub-1"));
@@ -5052,7 +5712,7 @@ mod tests {
         let (events, reply) = receive_frame(&mut requests, &samples::begin());
         assert!(matches!(
             events.as_slice(),
-            [DaemonEvent::DiffListed { cwd, files, incremental: false }]
+            [DaemonEvent::DiffListed { cwd, files, incremental: false, .. }]
                 if cwd == "/w" && files.len() == 4
         ));
         assert!(reply.is_none());
@@ -5060,7 +5720,7 @@ mod tests {
         let (events, reply) = receive_frame(&mut requests, &samples::bodies());
         assert!(matches!(
             events.as_slice(),
-            [DaemonEvent::DiffBodies { cwd, updates }]
+            [DaemonEvent::DiffBodies { cwd, updates, .. }]
                 if cwd == "/w" && updates.len() == 1 && updates[0].0 == "a.rs" && updates[0].1.len() == 1
         ));
         assert!(reply.is_none());
@@ -5068,26 +5728,48 @@ mod tests {
         let (events, reply) = receive_frame(&mut requests, &samples::end());
         assert!(matches!(
             events.as_slice(),
-            [DaemonEvent::DiffFinished { cwd, omitted, error: None }]
+            [DaemonEvent::DiffFinished { cwd, omitted, error: None, .. }]
                 if cwd == "/w" && omitted == &["big"]
         ));
         // Live subscription stays open so re-opening Changes is instant and edits stream incrementally.
         assert!(reply.is_none());
         assert!(requests.diff.is_some());
-        assert!(requests.read_diff("/w".to_owned(), false, false).is_empty());
+        assert!(requests.read_diff("/w".to_owned(), DiffCompare::uncommitted(), false, false).is_empty());
 
         // Incremental revision reuses committed base without tearing down subscription.
         let (events, reply) = receive_frame(&mut requests, &samples::incremental_begin());
         assert!(matches!(
             events.as_slice(),
-            [DaemonEvent::DiffListed { cwd, files, incremental: true }]
+            [DaemonEvent::DiffListed { cwd, files, incremental: true, .. }]
                 if cwd == "/w" && files.len() == 2 && !files[0].is_loading() && files[1].is_loading()
         ));
         assert!(reply.is_none());
 
-        // Force refresh releases the subscription and starts a new one.
-        let messages = requests.read_diff("/w".to_owned(), false, true);
-        assert!(messages.len() == 2 && messages[0].contains("sub-1"), "{messages:?}");
+        // Switching compare mode drops old subscription and opens a merge-base subscription.
+        let messages = requests.read_diff(
+            "/w".to_owned(),
+            DiffCompare::all("refs/remotes/origin/main".into()),
+            false,
+            false,
+        );
+        assert!(
+            messages.len() == 2
+                && messages[0].contains("sub-1")
+                && messages[1].contains(r#""mergeBase":true"#)
+                && messages[1].contains("refs/remotes/origin/main"),
+            "{messages:?}"
+        );
+        let req2 = requests.diff.as_ref().unwrap().request_id.clone();
+        receive(&mut requests, &diff_response(&req2, "sub-2"));
+
+        // Force refresh drops old subscription and opens a new one.
+        let messages = requests.read_diff(
+            "/w".to_owned(),
+            DiffCompare::all("refs/remotes/origin/main".into()),
+            false,
+            true,
+        );
+        assert!(messages.len() == 2 && messages[0].contains("sub-2"), "{messages:?}");
     }
 
     #[test]
@@ -5095,12 +5777,12 @@ mod tests {
         let mut requests = Requests::default();
         let first = start_diff(&mut requests, "/a");
         receive(&mut requests, &diff_response(&first, "sub-a"));
-        let messages = requests.read_diff("/b".to_owned(), false, false);
+        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), false, false);
         assert!(messages.len() == 2 && messages[0].contains("sub-a"), "{messages:?}");
 
         // The daemon had not answered for this one yet.
         let second = requests.diff.as_ref().unwrap().request_id.clone();
-        let messages = requests.read_diff("/b".to_owned(), true, false);
+        let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), true, false);
         assert!(messages.len() == 1 && messages[0].contains(r#""ignoreWhitespace":true"#), "{messages:?}");
         let (events, replies) = receive(&mut requests, &diff_response(&second, "sub-b"));
         assert!(events.is_empty());
@@ -5139,13 +5821,13 @@ mod tests {
             [DaemonEvent::DiffListed { cwd, incremental: false, .. }] if cwd == "/a"));
         let (events, _) = receive_frame(&mut requests, &samples::bodies());
         assert!(matches!(events.as_slice(),
-            [DaemonEvent::DiffBodies { cwd, updates }] if cwd == "/a" && updates.len() == 1));
+            [DaemonEvent::DiffBodies { cwd, updates, .. }] if cwd == "/a" && updates.len() == 1));
         let (events, reply) = receive_frame(&mut requests, &samples::end());
         assert!(matches!(events.as_slice(),
             [DaemonEvent::DiffFinished { cwd, error: None, .. }] if cwd == "/a"));
         assert!(reply.is_none());
 
-        let forgotten = requests.read_diff("/a".to_owned(), false, true);
+        let forgotten = requests.read_diff("/a".to_owned(), DiffCompare::uncommitted(), false, true);
         assert_eq!(forgotten.len(), 2);
         let forgotten_id = requests.diff.as_ref().unwrap().request_id.clone();
         requests.forget_requests();
@@ -5803,5 +6485,49 @@ mod tests {
                 && reason == "upstream timed out"
         ));
         assert!(requests.plugin_rpcs.is_empty());
+    }
+
+    #[test]
+    fn hello_challenge_answers_with_valid_ed25519_proof_and_rejects_mismatched_pinned_key() {
+        let mut requests = Requests::default();
+        requests.pinned_daemon_public_key_b64 = Some("expectedKeyB64==".into());
+
+        // Matching pinned key -> returns hello.proof frame.
+        let (tx, rx) = unbounded();
+        let ctx = egui::Context::default();
+        let replies = handle_inbound_value(
+            &json!({
+                "type": "hello.challenge",
+                "nonce": "nonce-abc",
+                "daemonPublicKeyB64": "expectedKeyB64==",
+                "serverId": "srv_1",
+            }),
+            &tx,
+            &ctx,
+            &mut requests,
+        )
+        .expect("challenge should produce hello.proof");
+        assert_eq!(replies.len(), 1);
+        let proof: Value = serde_json::from_str(&replies[0]).unwrap();
+        assert_eq!(proof["type"], "hello.proof");
+        assert_eq!(proof["alg"], "ed25519");
+        assert!(proof["signatureB64"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(rx.try_recv().is_err());
+
+        // Mismatched pinned key -> refuses to sign and emits Disconnected.
+        let replies_bad = handle_inbound_value(
+            &json!({
+                "type": "hello.challenge",
+                "nonce": "nonce-abc",
+                "daemonPublicKeyB64": "attackerKeyB64==",
+                "serverId": "srv_1",
+            }),
+            &tx,
+            &ctx,
+            &mut requests,
+        );
+        assert!(replies_bad.is_none());
+        let ev = rx.try_recv().expect("should emit disconnect on key mismatch");
+        assert!(matches!(ev, DaemonEvent::Disconnected { .. }));
     }
 }
