@@ -23,7 +23,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, TextButton, cached_no_wrap_galley,
     context_menu, copy_button, dialog_backdrop, diff_sign_width, empty_state, hairline, has_open_menu, label_at, menu_row,
     menu_separator, muted, neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon,
-    paint_meter, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
+    paint_meter, paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
     row_galley_top, scroll_with_key, search_field, segmented_control, show_with_end_fades, tooltip,
 };
 use egui::emath::GuiRounding as _;
@@ -948,7 +948,7 @@ fn show_turn_edits(ui: &mut Ui, state: &AppState) -> bool {
                     let used = 8.0 + paint_truncated_text(ui.painter(), left, cy, room, name, font, p.foreground);
                     let font = ui_font(Weight::Regular, 12.0);
                     let room = (room - used).max(0.0);
-                    paint_truncated_text(ui.painter(), left + used, cy, room, dir, font, p.foreground_extra_muted);
+                    paint_path(ui.painter(), left + used, cy, room, dir, font, p.foreground_extra_muted);
                     tooltip(response, p, path, None);
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;

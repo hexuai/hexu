@@ -12,7 +12,8 @@ use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, confirm_dialog, confirm_removal, copy_button,
     dialog_backdrop, dialog_buttons, empty_state, growing_field, hairline, icon_line, lines_tooltip, menu_message, menu_row, muted,
-    notice, page, page_header, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_spinner, paint_truncated_text,
+    notice, page, page_header, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_path, paint_spinner,
+    paint_truncated_text,
     segmented_control, select, single_line_summary, text_field, toggle_switch, tooltip, wrapped_galley,
 };
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo};
@@ -444,7 +445,8 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let (icon, tint) = if check.met { (Icon::CircleCheck, Tone::Success.color(p)) } else { (Icon::CircleX, Tone::Warning.color(p)) };
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(ui_row(20.0)), Sense::hover());
+            // In line with [`icon_line`] in the card above.
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, ui_row(20.0)), Sense::hover());
             paint_icon(ui, icon, rect.center(), 16.0, tint);
             ui.label(RichText::new(check.need.label()).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
             let part = match check.need.step() {
@@ -936,7 +938,10 @@ fn show_change(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
     });
     if !is_open {
         for file in change.files.iter().take(8) {
-            ui.add(egui::Label::new(RichText::new(&file.path).font(ui_mono(11.5)).color(p.foreground_muted)).truncate());
+            let size = Vec2::new(ui.available_width(), ui_row(16.0));
+            let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+            paint_path(ui.painter(), rect.left(), rect.center().y, rect.width(), &file.path, ui_mono(11.5), p.foreground_muted);
+            response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &file.path));
         }
         return;
     }

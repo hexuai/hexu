@@ -13,7 +13,7 @@ const SLIDE_TIME: f64 = 0.2;
 const HEIGHT: f32 = 0.55;
 /// How much it hides of the page behind it.
 #[cfg(tpui_ghostty)]
-const OPACITY: f32 = 0.9;
+const OPACITY: f32 = 0.96;
 const ID_PREFIX: &str = "tpui-quick-";
 /// The name that the daemon gets for one.
 pub const NAME: &str = "Quick Terminal";

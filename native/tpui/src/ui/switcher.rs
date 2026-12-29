@@ -1,10 +1,11 @@
 //! The last workspaces as cards, while Alt is held after Alt+Q.
 
+use crate::markdown::{InlineSpan, preview_job};
 use crate::render_cache::record_widget;
 use crate::state::{AppState, relative_time};
-use crate::theme::{Palette, identity_color, ui_font, ui_row};
+use crate::theme::{Palette, identity_color, ui_font, ui_px, ui_row};
 use crate::ui::widgets::{
-    muted, paint_cached_text, paint_project_icon, paint_status_badge, paint_truncated_text, wrapped_galley,
+    muted, paint_cached_text, paint_project_icon, paint_status_badge, paint_truncated_text,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -96,21 +97,49 @@ fn show_card(ui: &mut Ui, state: &AppState, p: &Palette, id: &str, size: Vec2, s
     response.clicked()
 }
 
-/// The start of what was last said in a workspace, cut at the bottom of `body`.
+/// The start of what was last said in a workspace, in as many lines as fit into `body`.
 pub fn paint_last_message(ui: &Ui, state: &AppState, p: &Palette, id: &str, body: Rect, max_chars: usize) {
-    let (text, color) = match state.last_message(id, max_chars) {
-        Some(last) if last.from_user => (format!("You: {}", last.text), p.foreground_muted),
-        Some(last) => (last.text, p.foreground_muted),
-        None => ("No message loaded".to_owned(), p.foreground_extra_muted),
+    let (spans, color) = match state.last_message(id, max_chars) {
+        Some(mut last) => {
+            if last.from_user {
+                last.spans.insert(0, InlineSpan::Text("You: ".to_owned()));
+            }
+            (last.spans, p.foreground_muted)
+        }
+        None => (vec![InlineSpan::Text("No message loaded".to_owned())], p.foreground_extra_muted),
     };
-    let galley = wrapped_galley(ui, &text, ui_font(Weight::Regular, 12.0), color, body.width());
-    // Whole lines only.
-    let bottom = galley
-        .rows
-        .iter()
-        .map(|row| body.top() + row.rect().bottom())
-        .take_while(|bottom| *bottom <= body.bottom() + 0.5)
-        .last()
-        .unwrap_or(body.top());
-    ui.painter().with_clip_rect(body.with_max_y(bottom).intersect(ui.clip_rect())).galley(body.min, galley, Color32::PLACEHOLDER);
+    let mut job = preview_job(&spans, ui_px(12.0), color);
+    let line = ui.ctx().fonts_mut(|fonts| fonts.row_height(&ui_font(Weight::Regular, 12.0)));
+    job.wrap.max_width = body.width();
+    job.wrap.max_rows = (((body.height() + 0.5) / line) as usize).max(1);
+    ui.painter().galley(body.min, ui.painter().layout_job(job), color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::TimelineItem;
+    use crate::state::AgentTimeline;
+
+    #[test]
+    fn the_last_message_reads_as_text_and_ends_in_an_ellipsis_when_it_is_cut() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let text = format!("## Done\n\n```sh\nls\n```\n\nThe **cache** {}", "holds more than before ".repeat(20));
+        let mut timeline = AgentTimeline::new("agent-0");
+        timeline.push_item(TimelineItem::AssistantMessage { text, message_id: None }, "2026-12-29T10:00:00Z", Some(1));
+        state.timelines.insert("agent-0".into(), timeline);
+        state.active_agent_by_workspace.insert("ws".into(), "agent-0".into());
+        let body = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(200.0, 62.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_last_message(ui, &state, &state.palette, "ws", body, 700);
+        });
+        out.textures_delta.clear();
+        let galley = out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(&text.galley),
+            _ => None,
+        });
+        let galley = galley.expect("the message");
+        assert!(galley.text().starts_with("Done The cache holds"), "{}", galley.text());
+        assert!(galley.elided && galley.rows.len() > 1 && galley.size().y <= body.height() + 0.5, "{:?}", galley.size());
+    }
 }

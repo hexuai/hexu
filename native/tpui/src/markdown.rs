@@ -326,7 +326,7 @@ pub enum InlineSpan {
 }
 
 impl InlineSpan {
-    fn text(&self) -> &str {
+    pub fn text(&self) -> &str {
         match self {
             Self::Text(t)
             | Self::Bold(t)

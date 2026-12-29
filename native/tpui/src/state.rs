@@ -3639,6 +3639,10 @@ impl AppState {
         self.project_icon_id_for_cwd(cwd).and_then(|pid| self.project_icon_colors.get(pid)).copied()
     }
 
+    pub fn project_icon_color(&self, project_id: &str) -> Option<egui::Color32> {
+        self.project_icon_colors.get(project_id).copied()
+    }
+
     fn project_icon_id_for_cwd(&self, cwd: &str) -> Option<&str> {
         let norm = cwd.trim_end_matches('/');
         if let Some(pid) = self.project_by_root.get(norm)

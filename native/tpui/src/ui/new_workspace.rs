@@ -22,7 +22,7 @@ use crate::ui::widgets::{
     SelectStyle, TextButton, menu_filter,
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
     message_editor, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
-    paint_truncated_text, search_field,
+    paint_path, paint_truncated_text, search_field,
     segmented_control, select, single_line_summary, text_field, tooltip,
 };
 use egui::{Align, Layout, Pos2, Sense, Ui, Vec2};
@@ -322,8 +322,12 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
     let room = row.right() - 9.0 - left;
     let font = ui_font(Weight::Regular, 12.0);
     let after = 8.0 + paint_truncated_text(ui.painter(), left, cy, room, title, font.clone(), p.foreground_muted);
-    let font = if is_path { ui_mono(12.0) } else { font };
-    paint_truncated_text(ui.painter(), left + after, cy, room - after, &shown, font, p.foreground_extra_muted);
+    let (left, room) = (left + after, room - after);
+    if is_path {
+        paint_path(ui.painter(), left, cy, room, &shown, ui_mono(12.0), p.foreground_extra_muted);
+    } else {
+        paint_truncated_text(ui.painter(), left, cy, room, &shown, font, p.foreground_extra_muted);
+    }
     tooltip(response, p, &format!("{title}\n{detail}"), None);
     ui.add_space(6.0);
 }
