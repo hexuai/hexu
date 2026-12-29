@@ -228,7 +228,7 @@ fn scratch_cleanup_prompt(listing: &Listing, group: &scratch::Group, label: &str
         ));
     }
     lines.push(
-        "Remove only files or directories that are no longer needed, and leave anything currently in use intact. Report what you removed and how much space was freed."
+        "Remove only files or directories that are no longer needed, and leave anything currently in use intact. Keep git clones and worktrees that have uncommitted changes or commits that are not pushed. Report what you removed and how much space was freed."
             .into(),
     );
     lines.join("\n")
@@ -900,7 +900,7 @@ fn collect_agent_data_suggestions(state: &AppState, out: &mut Vec<Suggestion>) {
 }
 
 fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Vec<Suggestion>) {
-    let scratch_warning = "The agent may delete these files from /tmp and .scratch.";
+    let scratch_warning = "The agent may delete these files from /tmp, .scratch and ~/.cache.";
 
     for group in &listing.groups {
         let count = group.entries.len();
@@ -961,7 +961,7 @@ fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Ve
                     });
                 } else if !archived && group.bytes >= ACTIVE_SCRATCH_MIN {
                     let title = format!("Large scratch files: {title_name}");
-                    let detail = format!("{} in /tmp and .scratch", plural(count, "item"));
+                    let detail = format!("{} in /tmp, .scratch and ~/.cache", plural(count, "item"));
                     let figure = format_memory(group.bytes);
                     let tip = format!("{title}\n{detail}\nClick to show them in Scratch files");
                     let cleanup = target_agent.map(|entry| {

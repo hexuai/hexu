@@ -314,6 +314,10 @@ excludes finished work. When only unread results remain, **Finished** shows thei
 - Ctrl+Alt+Enter sends a text reply and advances. Use Command instead of Ctrl on macOS.
 - Right-click an agent and choose **Open beside conversation** to compare two chats.
 - In **Changes**, click a file to open its diff over the window. Esc or a click outside closes it.
+- **Disk**, beside **Changes**, lists the git worktrees of the repository with their size, when each was
+  last used and who works in it. Below are the files that agents of the workspace left in `/tmp`,
+  `.scratch`, `~/.scratch` and `~/.cache`, the largest first. Click a row to open its workspace or
+  agent. The tab needs the daemon to run on this computer.
 - Click a workspace diff line to append its location and text to the draft.
   Add feedback and repeat for other lines before sending. **Turn edits** shows patches
   recorded by tools for a single turn. The arrows switch turns.

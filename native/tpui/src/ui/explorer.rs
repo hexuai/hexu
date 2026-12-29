@@ -15,6 +15,7 @@ use crate::markdown::line_height;
 use crate::session::kept_scroll;
 use crate::state::{AppState, ConnectionState, ExplorerTab};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::disk::show_disk_tab;
 use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
@@ -33,7 +34,7 @@ use fastframe_fonts::Weight;
 use std::sync::Arc;
 use std::time::Duration;
 
-const MARGIN: f32 = 8.0;
+pub(super) const MARGIN: f32 = 8.0;
 const FILE_ROW_HEIGHT: f32 = 28.0;
 const DIFF_HEADER_HEIGHT: f32 = 32.0;
 const CAN_SCROLL: &str = "explorer can scroll";
@@ -81,6 +82,12 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     match show_tabs(ui, state, p) {
         TabAction::Switch => state.sync_explorer_for_selected(),
+        TabAction::Refresh if state.explorer.active_tab == ExplorerTab::Disk => {
+            state.worktrees.refresh();
+            state.scratch.refresh();
+            // The next frame starts to read.
+            ui.ctx().request_repaint();
+        }
         TabAction::Refresh => state.refresh_explorer_for_selected(),
         TabAction::None => {}
     }
@@ -92,12 +99,13 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     match state.explorer.active_tab {
         ExplorerTab::Files => show_files_tab(ui, state),
         ExplorerTab::Changes => show_changes_tab(ui, state),
+        ExplorerTab::Disk => show_disk_tab(ui, state),
     }
 }
 
 /// Shows the main scroll area of a tab, and keeps whether it can scroll for the keys of the next
 /// frame.
-fn tab_scroll<R>(
+pub(super) fn tab_scroll<R>(
     ui: &mut Ui,
     key: &str,
     area: egui::ScrollArea,
@@ -125,6 +133,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         for (tab, label, count) in [
             (ExplorerTab::Files, "Files", 0),
             (ExplorerTab::Changes, "Changes", changes),
+            (ExplorerTab::Disk, "Disk", 0),
         ] {
             let active = state.explorer.active_tab == tab;
             if tab_button(ui, p, &pill, label, count, active).clicked() && !active {
@@ -219,14 +228,14 @@ fn show_error(ui: &mut Ui, p: &Palette, message: &str) {
     empty_state(ui, p, Icon::CircleAlert, "Could not load", message, None);
 }
 
-fn show_loading(ui: &mut Ui, p: &Palette) {
+pub(super) fn show_loading(ui: &mut Ui, p: &Palette, text: &str) {
     ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
     ui.vertical_centered(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         let time = ui.input(|i| i.time);
         paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
         ui.add_space(8.0);
-        ui.label(muted(p, "Loading changes"));
+        ui.label(muted(p, text));
     });
 }
 
@@ -943,7 +952,7 @@ fn show_changes_tab(ui: &mut Ui, state: &mut AppState) {
             return;
         }
         if !state.explorer.diff_loaded {
-            show_loading(ui, &p);
+            show_loading(ui, &p, "Loading changes");
             return;
         }
         if let Some(error) = &state.explorer.diff_error {
@@ -2227,7 +2236,7 @@ fn show_single_file_diff(
     }
 
     if file.is_loading() {
-        show_loading(ui, p);
+        show_loading(ui, p, "Loading changes");
         return;
     }
     let hidden = match file.status.as_deref() {

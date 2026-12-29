@@ -956,6 +956,11 @@ impl ProcessMonitor {
         !self.hostname.is_empty() && short(&self.hostname) == short(hostname)
     }
 
+    #[cfg(test)]
+    pub fn hostname(&self) -> &str {
+        &self.hostname
+    }
+
     /// Starts or pauses sampling.
     pub fn set_active(&mut self, active: bool, collect_history: bool, ctx: &egui::Context) {
         if self.active == active && self.collect_history == collect_history {

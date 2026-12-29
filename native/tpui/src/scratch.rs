@@ -1,5 +1,6 @@
-//! Which workspace made what is in `/tmp` and in the `.scratch` folders of projects. Files do not
-//! record it, so entries are linked through the tool calls in the daemon's history that name them.
+//! Which workspace made what is in `/tmp`, in `~/.cache` and in the `.scratch` folders of projects and
+//! of the home folder. Files do not record it, so entries are linked through the tool calls in the
+//! daemon's history that name them.
 
 use crate::folder_sizes::Measured;
 use crate::paseo_tables;
@@ -22,6 +23,11 @@ use std::time::{Duration, Instant};
 
 const TMP: &str = "/tmp";
 const SCRATCH: &str = ".scratch";
+const CACHE: &str = ".cache";
+/// What the names of entries in the cache folder start with.
+const SHOWN_CACHE: &str = "~/.cache/";
+/// Where agents leave files, as [`Entry::shown`] starts.
+pub const PLACES: [&str; 4] = [TMP, SCRATCH, "~/.scratch", "~/.cache"];
 const INDEX_FILE: &str = "scratch-links.json";
 /// Raised when more is recognised in the history, so that it is read again.
 const RULES: u32 = 2;
@@ -30,7 +36,9 @@ const SIBLING_WINDOW_SECS: u64 = 600;
 const SIBLING_PENALTY_SECS: u64 = 1800;
 /// How long after a run the next one starts while the entries are shown.
 const INTERVAL: Duration = Duration::from_secs(30);
-/// The same while they are not. What is new by then is read quickly once they are.
+/// The same while only those of one workspace are shown.
+const WATCHED_INTERVAL: Duration = Duration::from_secs(60);
+/// The same while none are. What is new by then is read quickly once they are.
 const HIDDEN_INTERVAL: Duration = Duration::from_secs(300);
 /// How often a run shows what it has so far.
 const REPORT: Duration = Duration::from_secs(1);
@@ -47,6 +55,9 @@ const READ_PENALTY_SECS: u64 = 600;
 /// A name with a placeholder, such as `/tmp/run-$i`, stands for entries made this soon after it.
 const TEMPLATE_SECS: u64 = 3600;
 const MIN_TEMPLATE_CHARS: usize = 4;
+/// Most caches are from other programs. One is listed when an agent named it this close to when it was
+/// made.
+const CACHE_SECS: u64 = 3600;
 /// The newest layout of each part of the daemon's database that this code was written for.
 const KNOWN_LAYOUT: [(&str, i64); 5] = [
     ("timeline", 8),
@@ -95,15 +106,22 @@ impl Link {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub path: String,
-    /// What the path is shown as: from `/tmp` or from `.scratch` on.
+    /// What the path is shown as: from `/tmp`, `.scratch`, `~/.scratch` or `~/.cache` on.
     pub shown: String,
-    /// The workspace, worktree or project folder that holds the `.scratch` folder.
+    /// The workspace, worktree or project folder that holds the `.scratch` folder, or the home folder.
     pub folder: Option<String>,
     /// When it was made, in Unix seconds.
     pub born: i64,
     pub bytes: Option<u64>,
     pub link: Option<Link>,
-    is_dir: bool,
+    pub is_dir: bool,
+}
+
+impl Entry {
+    fn is_listed(&self) -> bool {
+        let is_made = |link: &Link| link.distance <= CACHE_SECS;
+        !self.shown.starts_with(SHOWN_CACHE) || self.link.as_ref().is_some_and(is_made)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -145,6 +163,19 @@ pub struct Group {
     /// Positions in the listing, the largest entry first. There is at least one.
     pub entries: Vec<usize>,
     pub bytes: u64,
+    /// The same entries by where they are, in the order of [`PLACES`].
+    pub places: Vec<Place>,
+}
+
+/// What a group has in one of the [`PLACES`]. There is at least one entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub name: &'static str,
+    /// Positions in the listing, the largest entry first.
+    pub entries: Vec<usize>,
+    pub bytes: u64,
+    /// How many have no size yet and get one in this run.
+    pub left: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,10 +201,47 @@ impl Listing {
         let is_counted = |entry: &&Entry| {
             let path = entry.path.as_str();
             let can_be_inside = entry.folder.is_some()
-                && (path.starts_with("/tmp/") || path.matches("/.scratch/").count() > 1);
+                && (path.starts_with("/tmp/")
+                    || path.contains("/.cache/")
+                    || path.matches("/.scratch/").count() > 1);
             !can_be_inside || !path.match_indices('/').any(|(at, _)| paths.contains(&path[..at]))
         };
         entries().filter(is_counted).filter_map(|entry| entry.bytes).sum()
+    }
+
+    /// What `groups` have in one of the [`PLACES`].
+    pub fn place(&self, name: &str, groups: &[&Group]) -> Option<Place> {
+        let mut parts = groups.iter().flat_map(|group| &group.places).filter(|place| place.name == name);
+        let mut place = parts.next()?.clone();
+        let own = place.entries.len();
+        for part in parts {
+            place.entries.extend(&part.entries);
+            place.left += part.left;
+        }
+        if place.entries.len() > own {
+            place.entries.sort_by_key(|at| self.rank(*at));
+            place.bytes = self.total_bytes(&place.entries);
+        }
+        Some(place)
+    }
+
+    fn places(&self, group: &[usize]) -> Vec<Place> {
+        let in_place = |name: &'static str| {
+            let is_here = |at: &usize| {
+                self.entries[*at].shown.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'))
+            };
+            let entries: Vec<usize> = group.iter().copied().filter(is_here).collect();
+            let is_pending = |at: &&usize| self.progress != Progress::Idle && self.entries[**at].bytes.is_none();
+            let left = entries.iter().filter(is_pending).count();
+            Place { name, bytes: self.total_bytes(&entries), left, entries }
+        };
+        PLACES.into_iter().map(in_place).filter(|place| !place.entries.is_empty()).collect()
+    }
+
+    /// Sorts the largest entry first, then the newest.
+    fn rank(&self, at: usize) -> impl Ord + use<> {
+        let entry = &self.entries[at];
+        std::cmp::Reverse((entry.bytes, entry.born))
     }
 
     fn owner_of(&self, entry: &Entry, worktrees: &HashMap<String, String>) -> Owner {
@@ -217,7 +285,7 @@ impl Listing {
             let group = *by_source.entry((agent, folder)).or_insert_with(|| {
                 let owner = self.owner_of(entry, worktrees);
                 *by_owner.entry(owner.clone()).or_insert_with(|| {
-                    groups.push(Group { owner, entries: Vec::new(), bytes: 0 });
+                    groups.push(Group { owner, entries: Vec::new(), bytes: 0, places: Vec::new() });
                     groups.len() - 1
                 })
             });
@@ -225,10 +293,8 @@ impl Listing {
         }
         for group in &mut groups {
             group.bytes = self.total_bytes(&group.entries);
-            group.entries.sort_by_key(|at| {
-                let entry = &self.entries[*at];
-                std::cmp::Reverse((entry.bytes, entry.born))
-            });
+            group.entries.sort_by_key(|at| self.rank(*at));
+            group.places = self.places(&group.entries);
         }
         self.groups = groups;
     }
@@ -264,6 +330,7 @@ pub struct Scratch {
     pub revision: u64,
     run: Option<Run>,
     ended: Option<Instant>,
+    wants_run: bool,
     /// Held by the run.
     store: Arc<Mutex<Store>>,
 }
@@ -275,13 +342,16 @@ impl Scratch {
     }
 
     /// Takes the newest listing, and starts a run when the last one is old. Call it on every frame
-    /// while the daemon runs on this computer, and [`Self::stop`] on others.
-    pub fn update(&mut self, state: &AppState, ctx: &egui::Context, shown: bool) {
+    /// while the daemon runs on this computer, and [`Self::stop`] on others. `shown` tells whether all
+    /// entries are, `watched` is the workspace whose entries are.
+    pub fn update(&mut self, state: &AppState, ctx: &egui::Context, shown: bool, watched: Option<&str>) {
         if let Some(run) = &self.run {
             loop {
                 match run.listings.try_recv() {
                     Ok(listing) => {
-                        self.latest = Some(listing);
+                        // Freeing thousands of entries takes longer than a frame.
+                        let old = self.latest.replace(listing);
+                        let _ = std::thread::Builder::new().spawn(move || drop(old));
                         self.revision += 1;
                     }
                     // A run that was told to stop still has to save what it read.
@@ -293,10 +363,11 @@ impl Scratch {
             self.run = None;
             self.ended = (!stopped).then(Instant::now);
         }
-        if let Some(rest) = self.rest(shown) {
+        if let Some(rest) = self.rest(shown, watched).filter(|_| !self.wants_run) {
             ctx.request_repaint_after(rest);
             return;
         }
+        let shown = std::mem::take(&mut self.wants_run) || shown;
         let (tx, listings) = crossbeam_channel::bounded(1);
         let stop = Arc::new(AtomicBool::new(false));
         let live_refs = collect_live_process_scratch_refs(state);
@@ -309,6 +380,7 @@ impl Scratch {
             worktrees: Mutex::new(own_worktrees(state)),
             live_refs,
             shown,
+            watched: watched.map(|id| Owner::Workspace(id.to_owned())),
         };
         let places = places::places(state);
         let server = match &state.connection {
@@ -333,9 +405,18 @@ impl Scratch {
     }
 
     /// How long until the next run.
-    fn rest(&self, shown: bool) -> Option<Duration> {
-        let interval = if shown { INTERVAL } else { HIDDEN_INTERVAL };
+    fn rest(&self, shown: bool, watched: Option<&str>) -> Option<Duration> {
+        let interval = match watched {
+            _ if shown => INTERVAL,
+            Some(_) => WATCHED_INTERVAL,
+            None => HIDDEN_INTERVAL,
+        };
         self.ended.and_then(|at| interval.checked_sub(at.elapsed()))
+    }
+
+    /// Looks again without waiting for the next run, and measures the folders whose size is old.
+    pub fn refresh(&mut self) {
+        self.wants_run = true;
     }
 
     pub fn stop(&mut self) {
@@ -485,6 +566,8 @@ struct Worker {
     live_refs: Vec<(String, String, String)>,
     /// Whether the entries were shown when the run started.
     shown: bool,
+    /// Whose entries were shown then.
+    watched: Option<Owner>,
 }
 
 impl Worker {
@@ -494,6 +577,7 @@ impl Worker {
 
     fn send(&self, listing: &Listing) {
         let mut listing = listing.clone();
+        listing.entries.retain(Entry::is_listed);
         let worktrees = self.worktrees.lock().unwrap_or_else(PoisonError::into_inner);
         listing.group(&worktrees);
         drop(worktrees);
@@ -508,7 +592,7 @@ impl Worker {
         store.turn_to(server);
         let expanded_places = places::with_worktrees(places);
         let mut listing = Listing {
-            entries: list_entries(&expanded_places),
+            entries: list_entries(&expanded_places, &self.home),
             ..Listing::default()
         };
         store.index.keep_only(&listing.entries);
@@ -669,16 +753,23 @@ impl Worker {
         result
     }
 
-    /// Measures the folders whose size is not known, and while they are shown also those whose
+    /// Measures the folders whose size is not known, and of those that are shown also the ones whose
     /// size is old.
     fn measure(&self, store: &mut Store, listing: &mut Listing) {
         perf::make_thread_idle();
         let now = jiff::Timestamp::now().as_second();
+        let worktrees = self.worktrees.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_shown = |entry: &Entry| {
+            self.shown || self.watched.as_ref().is_some_and(|by| *by == listing.owner_of(entry, &worktrees))
+        };
         let is_due = |entry: &&(usize, &Entry)| {
             let size = store.index.sizes.get(&entry.1.path);
-            entry.1.is_dir && size.is_none_or(|size| self.shown && size.is_due(now))
+            entry.1.is_dir
+                && entry.1.is_listed()
+                && size.is_none_or(|size| size.is_due(now) && is_shown(entry.1))
         };
         let mut due: Vec<_> = listing.entries.iter().enumerate().filter(|e| is_due(&e)).collect();
+        drop(worktrees);
         // Sizes that are not known yet go first.
         due.sort_by_key(|(_, entry)| (entry.bytes.is_some(), std::cmp::Reverse(entry.born)));
         let due: Vec<_> = due.into_iter().map(|(at, entry)| (at, entry.path.clone())).collect();
@@ -777,8 +868,9 @@ fn list_into(entries: &mut Vec<Entry>, dir: &Path, shown: &str, folder: Option<&
     }
 }
 
-/// Everything of this user in `/tmp`, and in `.scratch` of every place.
-fn list_entries(places: &Places) -> Vec<Entry> {
+/// Everything of this user in `/tmp`, in the cache folder, and in `.scratch` of every place and of the
+/// home folder.
+fn list_entries(places: &Places, home: &Path) -> Vec<Entry> {
     let mut entries = Vec::new();
     let tmp = Path::new(TMP).canonicalize().unwrap_or_else(|_| TMP.into());
     list_into(&mut entries, &tmp, TMP, None);
@@ -805,6 +897,13 @@ fn list_entries(places: &Places) -> Vec<Entry> {
             && seen.insert(dir.clone())
         {
             list_into(&mut entries, &dir, SCRATCH, Some(folder));
+        }
+    }
+    for name in [SCRATCH, CACHE] {
+        if let Ok(dir) = home.join(name).canonicalize()
+            && seen.insert(dir.clone())
+        {
+            list_into(&mut entries, &dir, &format!("~/{name}"), home.to_str());
         }
     }
     entries
@@ -911,6 +1010,8 @@ impl Call {
 struct Names {
     home: String,
     tmp: String,
+    /// The cache folder as written, and with links followed.
+    cache: (String, String),
     /// The position of each entry and when it was made, by its path.
     entries: BTreeMap<String, (usize, i64)>,
 }
@@ -918,8 +1019,11 @@ struct Names {
 impl Names {
     fn new(home: &Path, entries: &[Entry]) -> Self {
         let tmp = Path::new(TMP).canonicalize().unwrap_or_else(|_| TMP.into());
+        let cache = home.join(CACHE);
+        let real_cache = cache.canonicalize().unwrap_or_else(|_| cache.clone());
         let entries = entries.iter().enumerate();
         Self {
+            cache: (format!("{}/", cache.display()), real_cache.to_string_lossy().into_owned()),
             home: home.to_string_lossy().into_owned(),
             tmp: tmp.to_string_lossy().into_owned(),
             entries: entries.map(|(at, e)| (e.path.clone(), (at, e.born))).collect(),
@@ -964,12 +1068,12 @@ impl Names {
 
 /// Whether names without a folder are entries there.
 fn holds_entries(cwd: &str) -> bool {
-    cwd == TMP || cwd.ends_with("/.scratch")
+    cwd == TMP || cwd.ends_with("/.scratch") || cwd.ends_with("/.cache")
 }
 
 /// Whether `text` can name an entry from outside the folders that hold them.
 fn can_name(text: &str) -> bool {
-    text.contains("/tmp") || text.contains(".scratch")
+    text.contains("/tmp") || text.contains(".scratch") || text.contains(".cache")
 }
 
 /// Finds the entries that tool calls name.
@@ -1024,9 +1128,15 @@ impl<'a> Linker<'a> {
             after_cd = word == "cd" || word == "pushd";
             let is_name =
                 holds_entries(&cwd) && word.len() >= 4 && word.contains(['.', '-', '_', '/']);
-            if (is_name || word.contains("tmp/") || word.contains(".scratch/"))
-                && let Some(path) = self.resolve(&self.names.absolute(word, &cwd))
-            {
+            if !is_name && !["tmp/", ".scratch/", ".cache/"].iter().any(|part| word.contains(part)) {
+                continue;
+            }
+            let path = self.names.absolute(word, &cwd);
+            let (written, real) = &self.names.cache;
+            if let Some(rest) = path.strip_prefix(written) {
+                self.names.find(&format!("{real}/{rest}"), at, named);
+            }
+            if let Some(path) = self.resolve(&path) {
                 self.names.find(&path, at, named);
             }
         }
@@ -1518,7 +1628,7 @@ fn collect_live_process_scratch_refs(state: &AppState) -> Vec<(String, String, S
             continue;
         };
         if let Some(cwd) = proc.live_cwd.as_deref()
-            && (cwd.starts_with("/tmp/") || cwd.contains("/.scratch/"))
+            && (cwd.starts_with("/tmp/") || cwd.contains("/.scratch/") || cwd.contains("/.cache/"))
         {
             out.push((cwd.to_owned(), agent_id.to_owned(), format!("Live cwd of {}", proc.name)));
         }
@@ -1853,6 +1963,7 @@ mod tests {
             worktrees: Mutex::new(HashMap::new()),
             live_refs: Vec::new(),
             shown: true,
+            watched: None,
         }
     }
 
@@ -1979,13 +2090,14 @@ mod tests {
     #[test]
     fn the_first_run_does_not_wait_until_the_entries_are_shown() {
         let mut scratch = Scratch::default();
-        assert_eq!(scratch.rest(false), None);
+        assert_eq!(scratch.rest(false, None), None);
         scratch.ended = Some(Instant::now());
-        assert!(scratch.rest(true).is_some_and(|rest| rest <= INTERVAL));
-        assert!(scratch.rest(false).is_some_and(|rest| rest > INTERVAL));
+        assert!(scratch.rest(true, None).is_some_and(|rest| rest <= INTERVAL));
+        assert!(scratch.rest(false, Some("w1")).is_some_and(|rest| rest > INTERVAL && rest <= WATCHED_INTERVAL));
+        assert!(scratch.rest(false, None).is_some_and(|rest| rest > WATCHED_INTERVAL));
         scratch.ended = Instant::now().checked_sub(INTERVAL);
-        assert_eq!(scratch.rest(true), None);
-        assert!(scratch.rest(false).is_some());
+        assert_eq!(scratch.rest(true, Some("w1")), None);
+        assert!(scratch.rest(false, None).is_some());
     }
 
     #[test]
@@ -2051,14 +2163,88 @@ mod tests {
         std::os::unix::fs::symlink(&app, root.0.join("link")).unwrap();
         let folder = |path: &Path| path.to_str().unwrap().to_owned();
         let places = Places::from([&app, &root.0.join("link")].map(|f| (folder(f), folder(&app))));
-        let entries = list_entries(&places);
-        let own: Vec<_> = entries.iter().filter(|e| e.folder.is_some()).collect();
-        assert_eq!(own.len(), 1);
+        let home = root.0.join("home");
+        for folder in [".scratch/notes", ".cache/app"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let entries = list_entries(&places, &home);
+        let shown = |of: &Path| {
+            let mine = entries.iter().filter(|e| e.folder.as_deref() == of.to_str());
+            mine.map(|e| e.shown.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&home), ["~/.scratch/notes", "~/.cache/app"]);
+        assert_eq!(shown(&app), [".scratch/run"]);
+        let own: Vec<_> = entries.iter().filter(|e| e.folder.as_deref() == app.to_str()).collect();
         assert_eq!(own[0].shown, ".scratch/run");
         assert_eq!(own[0].path, folder(&app.join(".scratch/run")));
         let bytes = size_of(Path::new(&own[0].path), &AtomicBool::new(false)).unwrap();
         assert!((10_000..20_000 + 3 * 4096).contains(&bytes), "{bytes}");
         assert_eq!(size_of(Path::new(&own[0].path), &AtomicBool::new(true)), None);
+    }
+
+    #[test]
+    fn old_sizes_are_measured_again_only_for_what_is_shown() {
+        let root = TempDir::new("scratch-watched");
+        let path = |name: &str| root.0.join(name).to_str().unwrap().to_owned();
+        let made_by = |agent: &str, name: &str| {
+            std::fs::create_dir(path(name)).unwrap();
+            std::fs::write(root.0.join(name).join("file"), [1; 9000]).unwrap();
+            Entry { is_dir: true, bytes: Some(1), ..linked(&path(name), 0, agent, "make it") }
+        };
+        let agent = |workspace: &str| AgentName { workspace: Some(workspace.into()), ..AgentName::default() };
+        let listing = Listing {
+            entries: vec![made_by("a", "mine"), made_by("b", "other"), made_by("b", "new")],
+            agents: [("a", "w1"), ("b", "w2")].map(|(id, w)| (id.to_owned(), agent(w))).into(),
+            workspaces: ["w1", "w2"].map(|id| (id.to_owned(), WorkspaceName::default())).into(),
+            ..Listing::default()
+        };
+        let old = |name: &str| (path(name), Measured { bytes: 1, at: 0, took_secs: 0 });
+        for (shown, watched, measured) in [
+            (false, None, [false, false, true]),
+            (false, Some("w1"), [true, false, true]),
+            (true, None, [true, true, true]),
+        ] {
+            let mut listing = listing.clone();
+            let mut store = Store::default();
+            store.index.sizes = HashMap::from([old("mine"), old("other")]);
+            let watched = watched.map(|id| Owner::Workspace(id.into()));
+            Worker { shown, watched, ..worker() }.measure(&mut store, &mut listing);
+            let sizes = listing.entries.iter().map(|entry| entry.bytes.unwrap() >= 9000);
+            assert_eq!(sizes.collect::<Vec<_>>(), measured);
+        }
+    }
+
+    #[test]
+    fn caches_are_listed_when_an_agent_made_them() {
+        let root = TempDir::new("scratch-caches");
+        let home = root.0.canonicalize().unwrap();
+        std::fs::create_dir_all(home.join("disk/caches")).unwrap();
+        std::os::unix::fs::symlink(home.join("disk/caches"), home.join(".cache")).unwrap();
+        let cache = |name: &str, born: i64| Entry {
+            shown: format!("{SHOWN_CACHE}{name}"),
+            is_dir: true,
+            ..entry(home.join("disk/caches").join(name).to_str().unwrap(), born)
+        };
+        let mut entries =
+            vec![cache("build-one", 9000), cache("two_x", 9000), cache("fontconfig", 100), cache("other", 9000)];
+        let names = Names::new(&home, &entries);
+        let mut linker = Linker::new(&names);
+        let by = agent("a", Path::new("/w"));
+        linker.add(&by, &shell(8990, "W=~/.cache/build-one; mkdir -p $W/target"));
+        linker.add(&by, &shell(9001, "cd $HOME/.cache && git clone x two_x"));
+        // It was there long before.
+        linker.add(&by, &shell(9000, "ls ~/.cache/fontconfig"));
+        let links = std::mem::take(&mut linker.links);
+        for (at, link) in links {
+            entries[at].link = Some(link);
+        }
+        assert!(entries[2].link.is_some());
+        let worker = worker();
+        worker.send(&Listing { entries, ..Listing::default() });
+        let sent = worker.untaken.try_recv().unwrap();
+        let shown: Vec<&str> = sent.entries.iter().map(|entry| entry.shown.as_str()).collect();
+        assert_eq!(shown, ["~/.cache/build-one", "~/.cache/two_x"]);
+        assert_eq!(sent.groups.iter().map(|group| group.entries.len()).sum::<usize>(), 2);
     }
 
     #[test]

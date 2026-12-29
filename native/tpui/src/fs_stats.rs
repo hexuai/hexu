@@ -631,7 +631,7 @@ impl WorktreeLink {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorktreeEntry {
     pub name: String,
     pub path: String,
@@ -3808,6 +3808,90 @@ fn scan_git_objects(git_dir: &Path) -> (u64, usize, u64) {
     (loose, pack_count, pack_bytes)
 }
 
+/// When a file last changed, in Unix seconds. Zero when that is unknown.
+fn mtime_secs(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The worktrees that the `worktrees` folder of a repository's git folder lists.
+fn read_worktrees(repo_path: &str, wt_dir: &Path, catalog: &WorktreeCatalog) -> Vec<WorktreeEntry> {
+    let Ok(entries) = std::fs::read_dir(wt_dir) else { return Vec::new() };
+    let mut rows = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let wpath = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let raw_gitdir = read_text(&wpath.join("gitdir"));
+        let checkout = if raw_gitdir.is_empty() {
+            String::new()
+        } else {
+            // Git writes relative paths from the folder of the entry.
+            let resolved = wpath.join(&raw_gitdir);
+            let resolved = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+            let dir = if resolved.file_name().and_then(|n| n.to_str()) == Some(".git") {
+                resolved.parent().unwrap_or(&resolved).to_path_buf()
+            } else {
+                resolved
+            };
+            dir.to_string_lossy().into_owned()
+        };
+        let exists = !checkout.is_empty() && Path::new(&checkout).exists();
+        let branch = read_worktree_branch(&wpath.join("HEAD"));
+        let origin = if checkout.is_empty() { "other" } else { classify_worktree_origin(&checkout) };
+        let link = catalog.resolve(repo_path, &checkout, &name, &branch);
+
+        let idx_path = wpath.join("index");
+        let (mtime_secs, index_bytes, files) = if let Ok(meta) = std::fs::metadata(&idx_path) {
+            let count = if exists { read_index_entries(&idx_path) } else { 0 };
+            (mtime_secs(&meta), meta.len(), count)
+        } else {
+            (std::fs::metadata(&wpath).map_or(0, |meta| mtime_secs(&meta)), 0, 0)
+        };
+
+        rows.push(WorktreeEntry {
+            name,
+            path: checkout,
+            branch,
+            origin: origin.to_owned(),
+            exists,
+            locked: wpath.join("locked").exists(),
+            files,
+            index_bytes,
+            mtime_secs,
+            link,
+        });
+    }
+    rows
+}
+
+/// The checkout at `main` whose git folder is `git_dir`, then the worktrees linked to it.
+pub(crate) fn repo_worktrees(main: &Path, git_dir: &Path, ctx: &WorktreeContext) -> Vec<WorktreeEntry> {
+    let catalog = WorktreeCatalog::build(ctx);
+    let path = main.to_string_lossy().into_owned();
+    let branch = read_worktree_branch(&git_dir.join("HEAD"));
+    let index = git_dir.join("index");
+    let meta = std::fs::metadata(&index).ok();
+    let mut rows = read_worktrees(&path, &git_dir.join("worktrees"), &catalog);
+    rows.insert(0, WorktreeEntry {
+        name: main.file_name().map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned()),
+        origin: classify_worktree_origin(&path).to_owned(),
+        exists: true,
+        locked: false,
+        files: read_index_entries(&index),
+        index_bytes: meta.as_ref().map_or(0, std::fs::Metadata::len),
+        mtime_secs: meta.as_ref().map_or(0, mtime_secs),
+        link: catalog.resolve(&path, &path, "", &branch),
+        branch,
+        path,
+    });
+    rows
+}
+
 fn collect_worktrees(home: &Path, ctx: &WorktreeContext) -> WorktreeSummary {
     collect_worktrees_in(home, ctx, Some(Path::new("/tmp")))
 }
@@ -3828,73 +3912,27 @@ fn collect_worktrees_in(
     let mut origin_counts: HashMap<&'static str, usize> = HashMap::new();
 
     for (repo_path, wt_dir) in repo_map {
-        let Ok(entries) = std::fs::read_dir(&wt_dir) else { continue };
-        let mut wt_rows = Vec::new();
+        let mut wt_rows = read_worktrees(&repo_path, Path::new(&wt_dir), &catalog);
         let (mut r_live, mut r_ghost, mut r_prunable, mut r_locked, mut r_linked) = (0, 0, 0, 0, 0);
         let (mut r_files, mut r_index_bytes) = (0u64, 0u64);
 
-        for entry in entries.flatten() {
-            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
-            let wpath = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let raw_gitdir = read_text(&wpath.join("gitdir"));
-            let checkout = if raw_gitdir.is_empty() {
-                String::new()
-            } else {
-                let resolved = if Path::new(&raw_gitdir).is_absolute() {
-                    PathBuf::from(&raw_gitdir)
-                } else {
-                    Path::new(&wt_dir).join(&raw_gitdir)
-                };
-                let dir = if resolved.file_name().and_then(|n| n.to_str()) == Some(".git") {
-                    resolved.parent().unwrap_or(&resolved).to_path_buf()
-                } else {
-                    resolved
-                };
-                dir.to_string_lossy().into_owned()
-            };
-            let exists = !checkout.is_empty() && Path::new(&checkout).exists();
-            let locked = wpath.join("locked").exists();
-            let branch = read_worktree_branch(&wpath.join("HEAD"));
-            let origin = if checkout.is_empty() { "other" } else { classify_worktree_origin(&checkout) };
-            let link = catalog.resolve(&repo_path, &checkout, &name, &branch);
-            if link.is_some() {
+        for w in &wt_rows {
+            if w.link.is_some() {
                 r_linked += 1;
             }
-
-            let idx_path = wpath.join("index");
-            let (mtime_secs, index_bytes, files) = if let Ok(meta) = std::fs::metadata(&idx_path) {
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs() as i64);
-                let count = if exists { read_index_entries(&idx_path) } else { 0 };
-                (mtime, meta.len(), count)
-            } else {
-                let mtime = std::fs::metadata(&wpath)
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs() as i64);
-                (mtime, 0, 0)
-            };
-
-            if locked {
+            if w.locked {
                 r_locked += 1;
             }
-            if exists {
+            if w.exists {
                 r_live += 1;
-                r_files += files;
-                r_index_bytes += index_bytes;
-                *origin_counts.entry(origin).or_default() += 1;
-                if branch.starts_with('@') {
+                r_files += w.files;
+                r_index_bytes += w.index_bytes;
+                *origin_counts.entry(classify_worktree_origin(&w.path)).or_default() += 1;
+                if w.branch.starts_with('@') {
                     summary.detached += 1;
                 }
-                if mtime_secs > 0 {
-                    let age = now_secs.saturating_sub(mtime_secs);
+                if w.mtime_secs > 0 {
+                    let age = now_secs.saturating_sub(w.mtime_secs);
                     if age > STALE_SECS {
                         summary.stale_7d += 1;
                     } else if age <= ACTIVE_SECS {
@@ -3903,23 +3941,10 @@ fn collect_worktrees_in(
                 }
             } else {
                 r_ghost += 1;
-                if !locked {
+                if !w.locked {
                     r_prunable += 1;
                 }
             }
-
-            wt_rows.push(WorktreeEntry {
-                name,
-                path: checkout,
-                branch,
-                origin: origin.to_owned(),
-                exists,
-                locked,
-                files,
-                index_bytes,
-                mtime_secs,
-                link,
-            });
         }
 
         if wt_rows.is_empty() {

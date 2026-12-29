@@ -152,7 +152,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 65] = [
+    const ALL: [Self; 66] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -189,6 +189,7 @@ impl Command {
         Self::Open(Page::Statistics),
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
+        Self::ExplorerTab(ExplorerTab::Disk),
         Self::TerminalTabs,
         Self::BrowserTabs,
         Self::NextAttention,
@@ -336,6 +337,7 @@ impl Command {
             Self::Open(Page::Statistics) => "Statistics",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
+            Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
             Self::TerminalTabs => "Workspace terminals",
             Self::BrowserTabs => "Workspace browsers",
             Self::NextAttention => "Next agent needing attention",
@@ -414,6 +416,7 @@ impl Command {
             Self::Open(Page::Statistics) => "token usage cost price spend lines of code activity",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
+            Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
             Self::TerminalTabs => "shell console bash",
             Self::BrowserTabs => "web browser tab preview url page",
             Self::NextAttention => "inbox unread failed waiting question approval",
@@ -480,6 +483,7 @@ impl Command {
             Self::Open(Page::Statistics) => Icon::ChartColumn,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
+            Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
             Self::TerminalTabs => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
             Self::NextAttention => Icon::Bell,

@@ -94,6 +94,24 @@ fade timing produced 9. Applying the extra room for new labels to their own disc
 labels in the stand-in view. The final placement checks that extra room against other discs and
 passes the rotation test with visible labels.
 
+## Disk tab of the explorer
+
+2026-12-29, Ryzen 9 9950X, Xvfb at 1440×900 with software rendering, a stand-in daemon and a `bench-fast`
+build. The tab was open and Refresh was pressed once per second for 14 s, with 5,000 scratch files of the
+shown workspace. Each press brings a new listing.
+
+| Listing split by place and totalled | Instructions/frame p50 / p95 (M) | Layout p50 / p95 / p99 (ms) | Host load |
+| --- | ---: | ---: | ---: |
+| in the frame that shows it | 7.9 / 28.1 | 0.52 / 5.88 / 55.36 | about 200 |
+| by the thread that makes it | 7.9 / 10.7 | 0.66 / 1.73 / 3.32 | 65 to 80 |
+
+The times are not comparable because of the load. On an idle four-core VM the second build took 0.95 / 1.40 /
+1.61 ms with the 5,000 files and 0.77 / 1.38 / 1.45 ms without them.
+
+Threads read the worktrees, the folders and the history. The worktrees are read only while the tab is in
+view. One listing took 69 ms for `/tmp` with 32,430 entries and 78 ms for `~/.cache` with 419. In a picture
+of kept panels and one painted anew, the tab was the same.
+
 ## TPUI frame time (after `64fff24`)
 
 2026-12-29, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X, Radeon RX 7900 series. A frame here is

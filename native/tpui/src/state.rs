@@ -200,6 +200,7 @@ pub enum ExplorerTab {
     #[serde(alias = "Terminals", alias = "Browser")]
     Files,
     Changes,
+    Disk,
 }
 
 #[derive(Clone, Debug)]
@@ -2577,6 +2578,8 @@ pub struct AppState {
     pub graph: crate::agent_graph::AgentGraph,
     pub processes: ProcessMonitor,
     pub folder_sizes: FolderSizes,
+    pub worktrees: crate::worktrees::Worktrees,
+    pub disk_tab: crate::ui::disk::DiskTab,
     pub agent_data: AgentData,
     pub statistics: crate::statistics::Statistics,
     pub statistics_page: crate::ui::statistics::StatisticsPage,
@@ -2835,6 +2838,8 @@ impl AppState {
             graph: crate::agent_graph::AgentGraph::default(),
             processes: ProcessMonitor::default(),
             folder_sizes: FolderSizes::default(),
+            worktrees: crate::worktrees::Worktrees::default(),
+            disk_tab: crate::ui::disk::DiskTab::default(),
             agent_data: AgentData::default(),
             statistics: crate::statistics::Statistics::default(),
             statistics_page: crate::ui::statistics::StatisticsPage::default(),
@@ -4222,6 +4227,24 @@ impl AppState {
         }
     }
 
+    /// Whether the explorer shows what the selected workspace takes on the disk.
+    pub fn shows_disk_tab(&self) -> bool {
+        self.show_right_explorer && !self.focus_mode && self.explorer.active_tab == ExplorerTab::Disk
+    }
+
+    /// Reads and measures the worktrees of the selected workspace while the explorer lists them.
+    pub fn poll_worktrees(&mut self, ctx: &egui::Context) {
+        if !self.shows_disk_tab() || !self.sees_processes() {
+            self.worktrees.stop();
+            return;
+        }
+        let mut worktrees = std::mem::take(&mut self.worktrees);
+        if worktrees.update(self, ctx) {
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
+        self.worktrees = worktrees;
+    }
+
     /// Runs the process sampler while a view uses its data and takes its latest sample.
     pub fn poll_processes(&mut self, ctx: &egui::Context) -> bool {
         let shown = matches!(self.active_view, ActiveView::Processes | ActiveView::Cleanup)
@@ -4326,6 +4349,7 @@ impl AppState {
                 self,
                 ctx,
                 matches!(view, Some(ProcessView::Scratch | ProcessView::Suggestions)),
+                self.selected_workspace_id.as_deref().filter(|_| self.shows_disk_tab()),
             );
             self.scratch = scratch;
         } else {
@@ -9029,6 +9053,8 @@ impl AppState {
                         .request_list(epoch, cwd, ignore_whitespace, None);
                 }
             }
+            // [`Self::poll_worktrees`] reads them.
+            ExplorerTab::Disk => {}
         }
     }
 

@@ -77,6 +77,7 @@ mod ui;
 mod units;
 mod update;
 mod wayland_dnd;
+mod worktrees;
 #[cfg(target_os = "ios")]
 #[path = "../mobile/ios/host.rs"]
 mod ios_host;

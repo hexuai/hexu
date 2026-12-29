@@ -10,6 +10,7 @@ pub mod daemon_settings;
 pub mod composer;
 pub mod composer_light;
 pub mod curtain;
+pub mod disk;
 pub mod explorer;
 mod execution_timeline;
 pub mod find;
@@ -179,7 +180,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if matches!(state.active_view, ActiveView::Processes | ActiveView::Cleanup)
         || state.fs_stats.is_active()
         || (!defer_bg
-            && (state.config.show_cpu_use || state.processes.is_active())
+            && (state.config.show_cpu_use || state.processes.is_active() || state.shows_disk_tab())
             && ctx.cumulative_pass_nr() > 0)
     {
         if state.poll_processes(&ctx) {
@@ -187,6 +188,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             state.changes.everything();
         }
     }
+    state.poll_worktrees(&ctx);
     if !defer_bg {
         state.poll_statistics(&ctx, true);
     }
