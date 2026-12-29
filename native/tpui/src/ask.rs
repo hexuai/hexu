@@ -25,6 +25,21 @@ pub enum RenameTarget {
     Workspace(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatabaseCompactMode {
+    Checkpoint,
+    Vacuum,
+}
+
+impl DatabaseCompactMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Checkpoint => "checkpoint",
+            Self::Vacuum => "vacuum",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     PluginRegistry,
@@ -61,6 +76,8 @@ pub enum Ask {
     /// Makes an agent of a session, in the workspace of its folder unless one is given. `key` is how
     /// the page knows it.
     ImportSession { key: String, provider: String, handle: String, cwd: String, workspace_id: Option<String> },
+    /// Runs safe SQLite maintenance on the daemon's `paseo.db`.
+    CompactDaemonDatabase { mode: DatabaseCompactMode },
 }
 
 impl Ask {
@@ -175,6 +192,10 @@ impl Ask {
                 "cwd": cwd,
                 "workspaceId": workspace_id,
             }),
+            Self::CompactDaemonDatabase { mode } => json!({
+                "type": "daemon.database.compact.request",
+                "mode": mode.as_str(),
+            }),
         };
         message["requestId"] = json!(request_id);
         // The daemon takes an absent field for "not given", and refuses null.
@@ -283,5 +304,17 @@ mod tests {
     fn an_answer_with_a_reason_is_a_refusal() {
         assert_eq!(outcome(&json!({ "error": "gone" })), Err("gone".into()));
         assert_eq!(outcome(&json!({ "error": null, "commands": [] })), Ok(json!({ "error": null, "commands": [] })));
+    }
+
+    #[test]
+    fn daemon_database_compact_request_serializes_mode() {
+        assert_eq!(
+            sent(&Ask::CompactDaemonDatabase { mode: DatabaseCompactMode::Checkpoint }),
+            json!({ "type": "daemon.database.compact.request", "requestId": "r1", "mode": "checkpoint" })
+        );
+        assert_eq!(
+            sent(&Ask::CompactDaemonDatabase { mode: DatabaseCompactMode::Vacuum }),
+            json!({ "type": "daemon.database.compact.request", "requestId": "r1", "mode": "vacuum" })
+        );
     }
 }

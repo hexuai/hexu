@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { checkSetting, help, note, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
-import { daemonStatus, daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
+import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
@@ -30,6 +30,13 @@ import { syncBundledPlugins } from "./plugins.ts";
 import type { SyncBundledPluginsResult } from "./plugins.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import type { DaemonSettingName } from "./settings.ts";
+import {
+  buildDaemonStatusDetail,
+  detectServiceStatus,
+  formatStatusText,
+  readReleaseVersion,
+} from "./status.ts";
+import type { StatusReport } from "./status.ts";
 import {
   buildUpdateCheckReport,
   detectInstalledUi,
@@ -889,25 +896,36 @@ function doctor(home: string, flags: string[]): void {
   ].join("\n"));
 }
 
-function status(home: string[]): void {
+async function status(directory: string, home: string[]): Promise<void> {
   const binary = installedPaseo();
   const tag = binary === undefined ? null : (installedTag() ?? null);
   const path = binary === undefined ? null : join(OPT, currentRelease() ?? "current");
-  const daemon = binary === undefined ? null : daemonStatus(binary, home);
+  const version = readReleaseVersion(path);
+  const config = daemonConfig(directory);
+  const observed = binary === undefined ? null : observeDaemon(binary, home);
+  const daemon =
+    observed === null
+      ? null
+      : await buildDaemonStatusDetail(observed.daemon, observed.reply, { releaseVersion: version });
   const target = launcherTarget(PASEO_LINK) || null;
   const ui = installedUi();
   const tpui = ui?.path ?? null;
-  const lines = [
-    `tp: ${VERSION}`,
-    binary === undefined ? `paseo-tp: not installed in ${PREFIX}` : `paseo-tp: ${tag} in ${path}`,
-    `link: ${PASEO_LINK} -> ${target ?? "missing"}`,
-  ];
-  if (tpui !== null) {
-    const shown = !IS_WIN && readLink(UI_LINK) === tpui ? UI_LINK : tpui;
-    lines.push(`tpui: ${shown}`);
-  }
-  if (daemon !== null) lines.push(daemonText(daemon));
-  result({ tp_version: VERSION, tag, path, link: PASEO_LINK, link_target: target, tpui, daemon }, lines.join("\n"));
+  const uiDisplay = tpui !== null && !IS_WIN && readLink(UI_LINK) === tpui ? UI_LINK : tpui;
+  const service = detectServiceStatus();
+  const statusReport: StatusReport = {
+    tp_version: VERSION,
+    tag,
+    version,
+    path,
+    link: PASEO_LINK,
+    link_target: target,
+    tpui,
+    home: directory,
+    configured_endpoint: config.endpoint,
+    service,
+    daemon,
+  };
+  result(statusReport, formatStatusText(statusReport, { prefix: PREFIX, uiDisplay }));
   if (binary === undefined) note("install it with: tp install");
   else if (!daemon?.running) note("start the daemon with: tp start");
 }
@@ -1136,7 +1154,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       return;
     }
     case "status":
-      return status(home);
+      return await status(directory, home);
     case "doctor":
       return doctor(directory, home);
     case "migrate": {

@@ -112,6 +112,34 @@ const DAEMON: Field[] = [
     ],
   },
 ];
+const STATUS_DAEMON: Field[] = [
+  ...DAEMON,
+  { name: "status", type: "string", enum: ["healthy", "unresponsive", "not_ready", "stopped"], description: "runtime health state" },
+  { name: "version", type: "string", nullable: true, description: "running daemon version" },
+  { name: "executable", type: "string", nullable: true, description: "resolved path of the running daemon binary" },
+  integer("worker_pid", "worker process ID when supervised"),
+  integer("uptime_seconds", "daemon process uptime in seconds"),
+  { name: "started_at", type: "string", nullable: true, description: "ISO-8601 UTC start timestamp" },
+  integer("rss_bytes", "resident memory usage in bytes"),
+  integer("swap_bytes", "swap memory usage in bytes (Linux)"),
+  { name: "cpu_seconds", type: "number", nullable: true, description: "cumulative CPU time in seconds" },
+  integer("threads", "OS thread count"),
+  integer("open_fds", "open file descriptor count (Linux)"),
+  integer("health_latency_ms", "local /api/health round-trip time in milliseconds"),
+  { name: "health_error", type: "string", nullable: true, description: "reason when daemon is unresponsive" },
+  { name: "server_id", type: "string", nullable: true },
+  { name: "hostname", type: "string", nullable: true },
+  { name: "connected", type: "string", nullable: true, description: "daemon RPC reachability" },
+  { name: "relay_state", type: "string", nullable: true, description: "relay connection state when enabled" },
+  integer("providers_available", "number of available agent providers"),
+  integer("providers_total", "total number of configured agent providers"),
+];
+const SERVICE: Field[] = [
+  { name: "manager", type: "string", description: "service manager (systemd or launchd)" },
+  { name: "unit", type: "string", description: "service unit or plist name" },
+  { name: "enabled", type: "string", nullable: true },
+  { name: "active", type: "string", nullable: true },
+];
 const TARGET: Field[] = [{ name: "home", type: "string" }, { name: "endpoint", type: "string" }];
 const RELEASE: Field[] = [
   { name: "directory", type: "string" },
@@ -213,8 +241,8 @@ export const COMMANDS: Command[] = [
   },
   {
     name: "status",
-    description: "Show what is installed, the daemon and its limits",
-    examples: ["tp status", "tp status --json | jq .daemon.limits"],
+    description: "Show what is installed, daemon uptime, health, resources and limits",
+    examples: ["tp status", "tp status --json | jq .daemon"],
     effects: "read_only",
     args: [HOME],
     errors: ["daemon", "io"],
@@ -223,11 +251,15 @@ export const COMMANDS: Command[] = [
       fields: [
         { name: "tp_version", type: "string" },
         { name: "tag", type: "string", nullable: true, description: "null when Paseo is not installed" },
+        { name: "version", type: "string", nullable: true, description: "installed Paseo package version" },
         { name: "path", type: "string", nullable: true },
         { name: "link", type: "string", description: "command that tp manages" },
         { name: "link_target", type: "string", nullable: true },
         { name: "tpui", type: "string", nullable: true, description: "installed desktop client" },
-        { name: "daemon", type: "object", nullable: true, fields: DAEMON },
+        { name: "home", type: "string", description: "selected Paseo home directory" },
+        { name: "configured_endpoint", type: "string", description: "configured daemon listen address" },
+        { name: "service", type: "object", nullable: true, fields: SERVICE, description: "detected user service status" },
+        { name: "daemon", type: "object", nullable: true, fields: STATUS_DAEMON },
       ],
     },
   },

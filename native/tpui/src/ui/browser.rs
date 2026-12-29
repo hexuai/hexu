@@ -9,6 +9,7 @@ use crate::icons::Icon;
 use crate::protocol::browser_tools_patch;
 use crate::client::UiCommand;
 use crate::state::{ActiveView, AppState};
+use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::{Palette, ui_row};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, IconButton, TextButton, Tone, confirm_dialog, empty_state, hairline,
@@ -47,15 +48,27 @@ fn close_tab(state: &mut AppState, browser_id: String) {
     browser.textures.remove(&browser_id);
     browser.closing.insert(browser_id.clone());
     if let Some(handle) = &browser.handle {
-        handle.close_tab(browser_id);
+        handle.close_tab(browser_id.clone());
     }
     let selected = active_tab(state).map(|tab| tab.browser_id.clone());
     state.browser.selected_tab_id = selected;
+    state.remove_browser_from_splits(&browser_id);
 }
 
 pub fn close_active_tab(state: &mut AppState) {
     if let Some(tab) = active_tab(state) {
         close_tab(state, tab.browser_id.clone());
+    }
+}
+
+/// Short display title and loading indicator for a browser tab ID, used in split pane headers and drag ghosts.
+pub(crate) fn browser_title(state: &AppState, browser_id: Option<&str>) -> (String, bool) {
+    let tab = browser_id
+        .and_then(|id| state.browser.tabs.iter().find(|t| t.browser_id == id))
+        .or_else(|| browser_id.is_none().then(|| active_tab(state)).flatten());
+    match tab {
+        Some(t) => (tab_label(t), t.is_loading),
+        None => ("Browser".to_owned(), false),
     }
 }
 
@@ -69,7 +82,7 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
         state.browser.selected_tab_id = Some(tab.browser_id.clone());
     }
 
-    show_navigation_bar(ui, state, &p, active_tab.as_ref());
+    show_navigation_bar_for(ui, state, &p, active_tab.as_ref(), None);
 
     let tab_error = active_tab.as_ref().and_then(|tab| tab.error.as_ref());
     if let Some(err) = state.browser.error.as_ref().or(tab_error) {
@@ -85,7 +98,7 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
     }
     let Some(tab) = active_tab else {
         state.sync_browser_screencast(false);
-        show_empty_browser(ui, state, &p);
+        show_empty_browser(ui, state, &p, None);
         return;
     };
 
@@ -95,15 +108,70 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
         return;
     }
     state.sync_browser_screencast(true);
-    show_viewport(ui, state, &p, &tab);
+    show_viewport_for(ui, state, &p, &tab, None);
     if let Some(dialog) = &tab.dialog {
         show_page_dialog(ui, state, &p, &tab, dialog);
     }
 }
 
+/// Renders an embedded browser tab inside a split pane, returning the tab ID if screencasting is needed.
+pub fn show_browser_in_pane(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pane_id: u64,
+    browser_id: Option<&str>,
+) -> Option<String> {
+    let p = state.palette;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let tab = browser_id
+        .and_then(|id| state.browser.tabs.iter().find(|t| t.browser_id == id))
+        .or_else(|| browser_id.is_none().then(|| active_tab(state)).flatten())
+        .cloned();
+
+    show_navigation_bar_for(ui, state, &p, tab.as_ref(), Some(pane_id));
+
+    let tab_error = tab.as_ref().and_then(|t| t.error.as_ref());
+    if let Some(err) = state.browser.error.as_ref().or(tab_error) {
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                notice(ui, &p, Icon::CircleAlert, Tone::Danger, err);
+            });
+    }
+
+    let Some(tab) = tab else {
+        show_empty_browser(ui, state, &p, Some(pane_id));
+        return None;
+    };
+
+    if is_blank(&tab) && !tab.is_loading && tab.title.trim().is_empty() {
+        show_blank_tab(ui, state, &p, &tab);
+        return None;
+    }
+    show_viewport_for(ui, state, &p, &tab, Some(pane_id));
+    if let Some(dialog) = &tab.dialog {
+        show_page_dialog(ui, state, &p, &tab, dialog);
+    }
+    Some(tab.browser_id)
+}
+
 /// Whether the page in view waits for an answer of the user.
 pub fn is_dialog_open(state: &AppState) -> bool {
-    state.active_view == ActiveView::Browser && active_tab(state).is_some_and(|tab| tab.dialog.is_some())
+    if state.active_view == ActiveView::Browser {
+        return active_tab(state).is_some_and(|tab| tab.dialog.is_some());
+    }
+    if state.active_view == ActiveView::Conversation
+        && let Some(layout) = &state.split_layout
+    {
+        return layout.visible_browsers().iter().any(|bid| {
+            state
+                .browser
+                .tabs
+                .iter()
+                .any(|t| t.browser_id == *bid && t.dialog.is_some())
+        });
+    }
+    false
 }
 
 /// Asks the user what the page asks. The page stands still until the answer.
@@ -207,56 +275,122 @@ pub fn open_blank_tab(state: &mut AppState) {
 
 pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
     let tabs: Vec<(&BrowserTabSummary, String)> = visible_tabs(state).map(|tab| (tab, tab_label(tab))).collect();
-    let entries = tabs.iter().map(|(tab, title)| Tab {
-        id: &tab.browser_id,
-        title,
-        tooltip: title,
-        icon: Icon::Globe,
-        selected: state.active_view == ActiveView::Browser
-            && state.browser.selected_tab_id.as_ref() == Some(&tab.browser_id),
-        loading: tab.is_loading,
-        pinned: false,
-        close_label: "Close browser tab",
-        name: None,
+    let split_panes: Vec<(u64, String)> = state
+        .split_layout
+        .as_ref()
+        .map(|layout| {
+            layout
+                .pane_ids()
+                .into_iter()
+                .enumerate()
+                .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let entries = tabs.iter().map(|(tab, title)| {
+        let split_pane_id = state
+            .split_layout
+            .as_ref()
+            .and_then(|layout| layout.pane_for_browser(&tab.browser_id));
+        let active_in_split = state.active_view == ActiveView::Conversation
+            && split_pane_id.is_some()
+            && state
+                .split_layout
+                .as_ref()
+                .is_some_and(|layout| Some(layout.active_pane) == split_pane_id);
+        let move_targets = split_panes
+            .iter()
+            .filter(|(pid, _)| Some(*pid) != split_pane_id)
+            .cloned()
+            .collect();
+        Tab {
+            id: &tab.browser_id,
+            title,
+            tooltip: title,
+            icon: Icon::Globe,
+            selected: (state.active_view == ActiveView::Browser
+                && state.browser.selected_tab_id.as_ref() == Some(&tab.browser_id))
+                || active_in_split,
+            loading: tab.is_loading,
+            pinned: false,
+            close_label: "Close browser tab",
+            name: None,
+            split_content: Some(PaneContent::browser(Some(tab.browser_id.clone()))),
+            split_pane_id,
+            move_targets,
+        }
     });
-    let clicked = rail.show(ui, p, "paseo_browser_tabs_scroll", (left, cy), entries);
+    let clicked = rail.show(ui, state, p, "paseo_browser_tabs_scroll", (left, cy), entries);
     let clicked = clicked.map(|(i, action)| (tabs[i].0.browser_id.clone(), action));
     match clicked {
         Some((id, Action::Close)) => close_tab(state, id),
         Some((id, Action::Select)) => {
-            state.open_browser_view();
-            state.browser.selected_tab_id = Some(id.clone());
-            if let Some(ref handle) = state.browser.handle {
-                handle.send(BrowserCommand::SelectTab { browser_id: id });
+            if state.active_view == ActiveView::Conversation
+                && let Some(pane_id) = state
+                    .split_layout
+                    .as_ref()
+                    .and_then(|layout| layout.pane_for_browser(&id))
+            {
+                state.focus_split_pane(pane_id);
+            } else {
+                state.open_browser_view();
+                state.browser.selected_tab_id = Some(id.clone());
+                if let Some(ref handle) = state.browser.handle {
+                    handle.send(BrowserCommand::SelectTab { browser_id: id });
+                }
             }
+        }
+        Some((id, Action::Split(axis))) => {
+            state.open_content_in_split(PaneContent::browser(Some(id)), axis);
+        }
+        Some((id, Action::OpenInSplit)) => {
+            state.open_content_in_split(PaneContent::browser(Some(id)), SplitAxis::Horizontal);
+        }
+        Some((id, Action::MoveToPane(pane_id))) => {
+            state.set_split_pane_content(pane_id, PaneContent::browser(Some(id)));
+        }
+        Some((id, Action::ShowOnlyPane)) => {
+            state.unsplit_to_content(Some(PaneContent::browser(Some(id))));
+        }
+        Some((_, Action::CloseSplitPane(pane_id))) => {
+            state.close_split_pane(pane_id);
         }
         Some((_, Action::Rename(_))) | None => {}
     }
     left + rail.width
 }
 
-fn show_navigation_bar(
+fn show_navigation_bar_for(
     ui: &mut Ui,
     state: &mut AppState,
     p: &Palette,
     active: Option<&BrowserTabSummary>,
+    pane_id: Option<u64>,
 ) {
-    let url_id = Id::unique("paseo_browser_url_bar");
+    let url_id = match pane_id {
+        Some(pid) => Id::unique(("paseo_browser_url_bar", pid)),
+        None => Id::unique("paseo_browser_url_bar"),
+    };
     let url_focused = ui.memory(|m| m.has_focus(url_id));
+    let (draft_ref, synced_ref) = match pane_id {
+        Some(pid) => {
+            let entry = state.browser.pane_url_drafts.entry(pid).or_default();
+            (&mut entry.0, &mut entry.1)
+        }
+        None => (&mut state.browser.url_draft, &mut state.browser.url_synced_for),
+    };
     if let Some(tab) = active {
         let sync_key = (tab.browser_id.clone(), tab.url.clone());
-        let new_tab = state
-            .browser
-            .url_synced_for
+        let new_tab = synced_ref
             .as_ref()
             .is_none_or(|(id, _)| id != &tab.browser_id);
-        if new_tab || (!url_focused && state.browser.url_synced_for.as_ref() != Some(&sync_key)) {
-            state.browser.url_draft = if tab.url == "about:blank" {
+        if new_tab || (!url_focused && synced_ref.as_ref() != Some(&sync_key)) {
+            *draft_ref = if tab.url == "about:blank" {
                 String::new()
             } else {
                 tab.url.clone()
             };
-            state.browser.url_synced_for = Some(sync_key);
+            *synced_ref = Some(sync_key);
         }
     }
 
@@ -304,17 +438,31 @@ fn show_navigation_bar(
 
     let open_ext_w = 28.0;
     let field_w = (child.available_width() - open_ext_w - 6.0).max(80.0);
+    let draft_for_field = match pane_id {
+        Some(pid) => &mut state.browser.pane_url_drafts.entry(pid).or_default().0,
+        None => &mut state.browser.url_draft,
+    };
     let url_resp = text_field(
         &mut child,
         p,
         url_id,
-        &mut state.browser.url_draft,
+        draft_for_field,
         "Enter an address, such as localhost:3000",
         field_w,
         FieldStyle::default(),
     );
-    if state.browser.focus_url_bar {
-        state.browser.focus_url_bar = false;
+    let should_focus = match pane_id {
+        Some(pid) if state.browser.focus_url_bar_pane == Some(pid) => {
+            state.browser.focus_url_bar_pane = None;
+            true
+        }
+        None if state.browser.focus_url_bar => {
+            state.browser.focus_url_bar = false;
+            true
+        }
+        _ => false,
+    };
+    if should_focus {
         url_resp.request_focus();
     }
     let submitted = url_resp.lost_focus() && child.input(|i| i.key_pressed(Key::Enter));
@@ -355,13 +503,35 @@ fn show_navigation_bar(
     }
 
     if submitted {
-        let draft = state.browser.url_draft.clone();
+        let draft = match pane_id {
+            Some(pid) => state
+                .browser
+                .pane_url_drafts
+                .get(&pid)
+                .map(|(d, _)| d.clone())
+                .unwrap_or_default(),
+            None => state.browser.url_draft.clone(),
+        };
         if let Some(url) = normalize_browser_url(&draft) {
             if let Some(tab) = active {
                 if let Some(ref h) = state.browser.handle {
                     h.send(BrowserCommand::Navigate {
                         browser_id: tab.browser_id.clone(),
                         url,
+                    });
+                }
+            } else if let Some(pid) = pane_id {
+                if let Some(ref h) = state.browser.handle {
+                    let ws_id = state
+                        .selected_workspace_id
+                        .clone()
+                        .unwrap_or_else(|| "default".to_owned());
+                    state.browser.pending_split_pane = Some(pid);
+                    h.send(BrowserCommand::EnsureStarted);
+                    h.send(BrowserCommand::OpenTab {
+                        workspace_id: ws_id,
+                        url,
+                        activate: true,
                     });
                 }
             } else {
@@ -373,7 +543,7 @@ fn show_navigation_bar(
     }
 }
 
-fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
+fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Option<u64>) {
     let hint = if let Some(ref label) = state.browser.registered_host_label {
         &format!(
             "Browse local or web pages inside tpui with persistent logins.\nConnected as Paseo MCP browser host: {label}"
@@ -407,26 +577,53 @@ fn show_empty_browser(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .inner;
     show_agent_access(ui, state, p);
     if open_web {
-        open_blank_tab(state);
+        if let Some(pid) = pane_id {
+            state.create_browser_in_pane(pid);
+        } else {
+            open_blank_tab(state);
+        }
     } else if open_local {
-        state.open_in_paseo_browser("http://localhost:3000".into());
+        if let Some(pid) = pane_id {
+            if let Some(ref handle) = state.browser.handle {
+                let ws_id = state
+                    .selected_workspace_id
+                    .clone()
+                    .unwrap_or_else(|| "default".to_owned());
+                state.browser.pending_split_pane = Some(pid);
+                handle.send(BrowserCommand::EnsureStarted);
+                handle.send(BrowserCommand::OpenTab {
+                    workspace_id: ws_id,
+                    url: "http://localhost:3000".to_owned(),
+                    activate: true,
+                });
+            }
+        } else {
+            state.open_in_paseo_browser("http://localhost:3000".into());
+        }
     }
 }
 
-fn show_viewport(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTabSummary) {
+fn show_viewport_for(
+    ui: &mut Ui,
+    state: &mut AppState,
+    p: &Palette,
+    tab: &BrowserTabSummary,
+    pane_id: Option<u64>,
+) {
     let avail = ui.available_size();
     let vp_w = avail.x.max(240.0);
     let vp_h = avail.y.max(180.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(vp_w, vp_h), Sense::click_and_drag());
-    let vp_id = Id::unique(("paseo_browser_viewport", &tab.browser_id));
+    let vp_id = Id::unique(("paseo_browser_viewport", pane_id, &tab.browser_id));
     let interact = ui.interact(rect, vp_id, Sense::click_and_drag());
 
     let req_w = rect.width().round().max(240.0) as u32;
     let req_h = rect.height().round().max(180.0) as u32;
     let dpr = ui.ctx().pixels_per_point().clamp(1.0, 2.0);
-    let size_key = (tab.browser_id.clone(), req_w, req_h, dpr);
-    if state.browser.last_viewport_size.as_ref() != Some(&size_key) {
-        state.browser.last_viewport_size = Some(size_key);
+    let size_key = (pane_id, tab.browser_id.clone());
+    let size_val = (req_w, req_h, dpr);
+    if state.browser.last_viewport_sizes.get(&size_key) != Some(&size_val) {
+        state.browser.last_viewport_sizes.insert(size_key, size_val);
         if let Some(ref h) = state.browser.handle {
             h.send(BrowserCommand::Resize {
                 browser_id: tab.browser_id.clone(),
@@ -556,7 +753,11 @@ fn show_viewport(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTa
                 ..
             } if focused => {
                 if *pressed && modifiers.command && *key == Key::L {
-                    state.browser.focus_url_bar = true;
+                    if let Some(pid) = pane_id {
+                        state.browser.focus_url_bar_pane = Some(pid);
+                    } else {
+                        state.browser.focus_url_bar = true;
+                    }
                     continue;
                 }
                 if let Some((cdp_key, cdp_code, key_code, text)) = map_egui_key(*key, *modifiers) {

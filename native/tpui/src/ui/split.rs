@@ -1,21 +1,24 @@
-//! Recursive horizontal and vertical split panes for viewing multiple agent tabs at once.
+//! Recursive horizontal and vertical split panes for viewing agents, terminals, browser tabs, and CUA at once.
 
 use crate::compaction;
 use crate::icons::Icon;
 use crate::protocol::AgentStatus;
-use crate::state::AppState;
-use crate::tabs_layout::{MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, SplitAxis, SplitNode, SplitPreset};
+use crate::state::{AppState, ConnectionState};
+use crate::tabs_layout::{
+    MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, PaneContent, SplitAxis, SplitNode, SplitPreset,
+};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::tab_drag;
 use crate::ui::timeline::{self, TimelineOpts};
 use crate::ui::widgets::{
     ButtonKind, IconButton, MENU_ROW_HEIGHT, MenuRow, TextButton, cached_no_wrap_galley,
-    context_menu, hover_fill, menu_row, menu_caption, menu_separator, muted, paint_hairline, paint_icon, paint_meter,
-    paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, tooltip,
+    context_menu, hover_fill, menu_caption, menu_row, menu_separator, muted, paint_hairline,
+    paint_icon, paint_meter, paint_meter_mark, paint_spinner, paint_status_indicator,
+    paint_truncated_text, pointer_in, selected_fill, tooltip,
 };
 use egui::{
     Color32, CornerRadius, CursorIcon, Id, LayerId, Order, Pos2, Rect, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
 
@@ -30,9 +33,10 @@ enum SplitAction {
     Focus(u64),
     SplitPane(u64, SplitAxis),
     ClosePane(u64),
-    MaximizePane(Option<String>),
+    MaximizePane(Option<PaneContent>),
     SwapPane(u64),
-    AssignAgent(u64, String),
+    MovePaneTo(u64, u64),
+    AssignContent(u64, PaneContent),
     ToggleBroadcast(String),
     BroadcastAllPanes,
     StopAgent(String),
@@ -41,6 +45,10 @@ enum SplitAction {
     Equalize,
     /// Starts an agent for this empty pane.
     NewAgent(u64),
+    /// Starts a terminal for this pane.
+    NewTerminal(u64),
+    /// Opens a browser tab for this pane.
+    NewBrowser(u64),
 }
 
 /// Paints a miniature wireframe blueprint of `preset` inside `rect`.
@@ -141,11 +149,14 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         layout.settle_focus(state.selected_agent_id.as_deref());
     }
     let Some(layout) = state.split_layout.clone() else {
+        state.sync_browser_screencasts(Vec::new());
         timeline::show_timeline(ui, state, opts);
         return;
     };
-    let bounds = ui.max_rect();
+    let bounds = Rect::from_min_max(ui.max_rect().min.round(), ui.max_rect().max.round());
+    let pane_order = layout.pane_ids();
     let mut actions: Vec<SplitAction> = Vec::new();
+    let mut visible_browsers: Vec<String> = Vec::new();
     let mut path = Vec::new();
     render_node(
         ui,
@@ -153,27 +164,39 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
         opts,
         &layout.root,
         layout.active_pane,
+        &pane_order,
         bounds,
         &mut path,
+        &mut visible_browsers,
         &mut actions,
     );
+    state.sync_browser_screencasts(visible_browsers);
     // The message box below belongs to all of the panes.
-    paint_hairline(ui, &state.palette, bounds.with_min_y(bounds.bottom() - 1.0));
+    if state.split_has_agent_pane() {
+        paint_hairline(ui, &state.palette, bounds.with_min_y(bounds.bottom() - 1.0));
+    }
 
     for action in actions {
         match action {
             SplitAction::Focus(pane_id) => state.focus_split_pane(pane_id),
             SplitAction::SplitPane(pane_id, axis) => state.split_pane(pane_id, axis, None),
             SplitAction::ClosePane(pane_id) => state.close_split_pane(pane_id),
-            SplitAction::MaximizePane(agent_id) => state.unsplit_all(agent_id),
+            SplitAction::MaximizePane(content) => state.unsplit_to_content(content),
             SplitAction::SwapPane(pane_id) => {
                 if let Some(layout) = &mut state.split_layout {
                     layout.swap_with_next(pane_id);
                 }
                 state.focus_split_pane(pane_id);
             }
-            SplitAction::AssignAgent(pane_id, agent_id) => {
-                state.set_split_pane_agent(pane_id, agent_id);
+            SplitAction::MovePaneTo(source_pane, target_pane) => {
+                state.drop_pane_into_split(
+                    source_pane,
+                    target_pane,
+                    crate::tabs_layout::SplitDropZone::Center,
+                );
+            }
+            SplitAction::AssignContent(pane_id, content) => {
+                state.set_split_pane_content(pane_id, content);
             }
             SplitAction::ToggleBroadcast(agent_id) => {
                 state.toggle_broadcast_target(&agent_id);
@@ -190,23 +213,47 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
                 }
             }
             SplitAction::ApplyPreset(preset) => {
-                let mut agents = state.split_visible_agents();
+                let mut contents = state.split_visible_contents();
                 let wanted = match preset {
                     SplitPreset::Grid2x2 => 4,
                     SplitPreset::FocusLeft => 3,
                     SplitPreset::SideBySide | SplitPreset::Stacked => 2,
                 };
-                if agents.len() < wanted {
+                if contents.len() < wanted {
                     for id in state.visual_workspace_tabs() {
-                        if state.agents.contains_key(&id) && !agents.contains(&id) {
-                            agents.push(id);
-                            if agents.len() >= wanted {
+                        let candidate = PaneContent::agent(id);
+                        if !contents.contains(&candidate) {
+                            contents.push(candidate);
+                            if contents.len() >= wanted {
                                 break;
                             }
                         }
                     }
                 }
-                state.apply_split_preset(agents, preset);
+                if contents.len() < wanted {
+                    let ws = state.terminal_tabs.workspace.clone();
+                    for term in state.tab_terminals() {
+                        let candidate = PaneContent::terminal(Some(term.id.clone()), ws.clone());
+                        if !contents.contains(&candidate) {
+                            contents.push(candidate);
+                            if contents.len() >= wanted {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if contents.len() < wanted {
+                    for tab in &state.browser.tabs {
+                        let candidate = PaneContent::browser(Some(tab.browser_id.clone()));
+                        if !contents.contains(&candidate) {
+                            contents.push(candidate);
+                            if contents.len() >= wanted {
+                                break;
+                            }
+                        }
+                    }
+                }
+                state.apply_split_preset_contents(contents, preset);
             }
             SplitAction::Equalize => state.equalize_splits(),
             SplitAction::NewAgent(pane_id) => {
@@ -215,6 +262,12 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
                 }
                 let ws = state.selected_workspace_id.clone();
                 state.open_new_agent_in_workspace(ws);
+            }
+            SplitAction::NewTerminal(pane_id) => {
+                state.create_terminal_in_pane(pane_id);
+            }
+            SplitAction::NewBrowser(pane_id) => {
+                state.create_browser_in_pane(pane_id);
             }
         }
     }
@@ -227,20 +280,24 @@ fn render_node(
     opts: TimelineOpts,
     node: &SplitNode,
     active_pane: u64,
+    pane_order: &[u64],
     rect: Rect,
     path: &mut Vec<bool>,
+    visible_browsers: &mut Vec<String>,
     actions: &mut Vec<SplitAction>,
 ) {
     match node {
-        SplitNode::Leaf { pane_id, agent_id } => {
+        SplitNode::Leaf { pane_id, content } => {
             render_leaf(
                 ui,
                 state,
                 opts,
                 *pane_id,
-                agent_id.as_deref(),
+                content.as_ref(),
                 *pane_id == active_pane,
+                pane_order,
                 rect,
+                visible_browsers,
                 actions,
             );
         }
@@ -275,11 +332,33 @@ fn render_node(
             };
 
             path.push(false);
-            render_node(ui, state, opts, first, active_pane, first_rect, path, actions);
+            render_node(
+                ui,
+                state,
+                opts,
+                first,
+                active_pane,
+                pane_order,
+                first_rect,
+                path,
+                visible_browsers,
+                actions,
+            );
             path.pop();
 
             path.push(true);
-            render_node(ui, state, opts, second, active_pane, second_rect, path, actions);
+            render_node(
+                ui,
+                state,
+                opts,
+                second,
+                active_pane,
+                pane_order,
+                second_rect,
+                path,
+                visible_browsers,
+                actions,
+            );
             path.pop();
 
             // Interactive resize divider with magnetic 50% detent and live ratio readout
@@ -394,16 +473,19 @@ fn render_leaf(
     state: &mut AppState,
     opts: TimelineOpts,
     pane_id: u64,
-    agent_id: Option<&str>,
+    content: Option<&PaneContent>,
     is_active: bool,
+    pane_order: &[u64],
     rect: Rect,
+    visible_browsers: &mut Vec<String>,
     actions: &mut Vec<SplitAction>,
 ) {
+    let rect = Rect::from_min_max(rect.min.round(), rect.max.round());
     if rect.width() < 20.0 || rect.height() < PANE_HEADER_H + 10.0 {
         return;
     }
     let p = state.palette;
-    let header_h = ui_row(PANE_HEADER_H);
+    let header_h = ui_row(PANE_HEADER_H).round();
     let header_rect = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + header_h));
     let body_rect = Rect::from_min_max(Pos2::new(rect.min.x, header_rect.max.y), rect.max);
 
@@ -424,21 +506,56 @@ fn render_leaf(
     }
 
     ui.push_id(("split_pane", pane_id), |ui| {
-        render_pane_header(ui, state, &p, pane_id, agent_id, is_active, header_rect, actions);
+        render_pane_header(
+            ui,
+            state,
+            &p,
+            pane_id,
+            content,
+            is_active,
+            pane_order,
+            header_rect,
+            actions,
+        );
 
         let mut body_ui = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
         body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
-        if let Some(id) = agent_id.filter(|id| state.agents.contains_key(*id)) {
-            timeline::show_timeline_for(
-                &mut body_ui,
-                state,
-                opts,
-                id.to_owned(),
-                Some(pane_id),
-                is_active,
-            );
-        } else {
-            render_empty_pane(&mut body_ui, state, &p, pane_id, actions);
+        match content {
+            Some(PaneContent::Agent { id }) if state.agents.contains_key(id) => {
+                timeline::show_timeline_for(
+                    &mut body_ui,
+                    state,
+                    opts,
+                    id.clone(),
+                    Some(pane_id),
+                    is_active,
+                );
+            }
+            Some(PaneContent::Terminal { id, .. }) => {
+                crate::ui::terminal::show_in_pane(
+                    &mut body_ui,
+                    state,
+                    pane_id,
+                    id.as_deref(),
+                    is_active,
+                );
+            }
+            Some(PaneContent::Browser { id }) => {
+                if let Some(bid) = crate::ui::browser::show_browser_in_pane(
+                    &mut body_ui,
+                    state,
+                    pane_id,
+                    id.as_deref(),
+                ) {
+                    visible_browsers.push(bid);
+                }
+            }
+            Some(PaneContent::Cua { .. }) => {
+                crate::ui::cua::show_in_pane(&mut body_ui, state, &p, Some(pane_id));
+            }
+            _ => {
+                render_empty_pane(&mut body_ui, state, &p, pane_id, actions);
+            }
         }
 
         if tab_drag::dragged_pane(ui.ctx()) == Some(pane_id) {
@@ -451,17 +568,37 @@ fn render_leaf(
     });
 }
 
+fn pane_header_title(state: &AppState, content: Option<&PaneContent>) -> (String, bool) {
+    match content {
+        Some(PaneContent::Agent { id }) => match state.agents.get(id) {
+            Some(entry) => (entry.snapshot.display_title().to_owned(), true),
+            None => (NO_TAB.to_owned(), false),
+        },
+        Some(PaneContent::Terminal { id, .. }) => {
+            (crate::ui::terminal::terminal_title(state, id.as_deref()), true)
+        }
+        Some(PaneContent::Browser { id }) => {
+            let (title, _) = crate::ui::browser::browser_title(state, id.as_deref());
+            (title, true)
+        }
+        Some(PaneContent::Cua { .. }) => (crate::ui::cua::cua_pane_title(state), true),
+        Some(PaneContent::Unknown) | None => (NO_TAB.to_owned(), false),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_pane_header(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
     pane_id: u64,
-    agent_id: Option<&str>,
+    content: Option<&PaneContent>,
     is_active: bool,
+    pane_order: &[u64],
     rect: Rect,
     actions: &mut Vec<SplitAction>,
 ) {
+    let agent_id = content.and_then(PaneContent::agent_id);
     let group_color = agent_id
         .and_then(|aid| state.tab_groups.group_of(aid))
         .map(|g| g.color.color(p.dark));
@@ -553,12 +690,14 @@ fn render_pane_header(
                 ui.close();
             }
             menu_separator(ui, p);
-            if row(ui, Icon::Users, "Multi-send to all panes", "") {
+            if state.split_has_agent_pane()
+                && row(ui, Icon::Users, "Multi-send to all panes", "")
+            {
                 actions.push(SplitAction::BroadcastAllPanes);
                 ui.close();
             }
             if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
-                actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
+                actions.push(SplitAction::MaximizePane(content.cloned()));
                 ui.close();
             }
         });
@@ -622,21 +761,22 @@ fn render_pane_header(
         }
     }
 
-    // Left side: clickable agent selector trigger (also draggable to move/swap/re-split pane)
+    // Left side: clickable content selector trigger (also draggable to move/swap/re-split pane)
     let left_pad = if group_color.is_some() { 8.0 } else { 6.0 };
-    // The control ends after its title, so that the chevron stands beside the name it changes.
-    let shown = agent_id.and_then(|id| state.agents.get(id));
-    let title = shown.map_or(NO_TAB, |entry| entry.snapshot.display_title());
-    let weight = if is_active && shown.is_some() { Weight::Medium } else { Weight::Regular };
-    let title = cached_no_wrap_galley(ui.painter(), title, ui_font(weight, 13.0), p.foreground);
+    let (title_text, has_content) = pane_header_title(state, content);
+    let weight = if is_active && has_content { Weight::Medium } else { Weight::Regular };
+    let title_galley = cached_no_wrap_galley(ui.painter(), &title_text, ui_font(weight, 13.0), p.foreground);
     let picker_left = rect.left() + left_pad;
     let room = (right - 4.0 - picker_left).max(26.0);
-    let title_w = (title.size().x.ceil() + 1.0).min(room - 24.0 - 20.0).max(0.0);
+    let title_w = (title_galley.size().x.ceil() + 1.0).min(room - 24.0 - 20.0).max(0.0);
     let picker_rect = Rect::from_min_max(
         Pos2::new(picker_left, rect.top() + 3.0),
         Pos2::new(picker_left + (24.0 + title_w + 20.0).min(room), rect.bottom() - 4.0),
     );
     let picker_resp = ui.interact(picker_rect, id.with("picker"), Sense::click_and_drag());
+    picker_resp.widget_info(|| {
+        WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), &title_text)
+    });
     let popup_id = id.with("picker_popup");
     if (picker_resp.is_pointer_button_down_on() || grip.is_pointer_button_down_on())
         && ui.input(|i| i.pointer.primary_pressed())
@@ -646,7 +786,7 @@ fn render_pane_header(
             ui.ctx(),
             state,
             pane_id,
-            agent_id.map(ToOwned::to_owned),
+            content.cloned(),
             pos,
             (pos.x - picker_rect.left()).clamp(0.0, picker_rect.width()),
         );
@@ -659,34 +799,70 @@ fn render_pane_header(
         ui.painter()
             .rect_filled(picker_rect, CornerRadius::same(5), hover_fill(p));
     }
+    if picker_resp.has_focus() {
+        ui.painter().rect_stroke(
+            picker_rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0, p.border_focus),
+            StrokeKind::Inside,
+        );
+    }
 
     let mut x = picker_rect.left() + 10.0;
-    if let Some(aid) = agent_id
-        && let Some(entry) = state.agents.get(aid)
-    {
-        let status = entry.snapshot.agent_status();
-        if status != AgentStatus::Idle {
-            paint_status_indicator(ui.painter(), Pos2::new(x, cy), status, p, state.anim_time());
-        } else {
-            paint_icon(
-                ui,
-                Icon::for_provider(&entry.snapshot.provider),
-                Pos2::new(x, cy),
-                14.0,
-                if is_active { p.foreground } else { p.foreground_muted },
-            );
-        }
-        x += 14.0;
-        let title = entry.snapshot.display_title();
-        let font = ui_font(if is_active { Weight::Medium } else { Weight::Regular }, 13.0);
-        let color = if is_active { p.foreground } else { p.foreground_muted };
-        paint_truncated_text(ui.painter(), x, cy, title_w, title, font, color);
+    let text_color = if is_active && has_content {
+        p.foreground
     } else {
-        paint_icon(ui, Icon::Plus, Pos2::new(x, cy), 13.0, p.foreground_muted);
-        x += 14.0;
-        let font = ui_font(Weight::Regular, 13.0);
-        paint_truncated_text(ui.painter(), x, cy, title_w, NO_TAB, font, p.foreground_muted);
+        p.foreground_muted
+    };
+    let icon_color = if is_active && has_content {
+        p.foreground
+    } else {
+        p.foreground_muted
+    };
+    match content {
+        Some(PaneContent::Agent { id }) if state.agents.contains_key(id) => {
+            let entry = &state.agents[id];
+            let status = entry.snapshot.agent_status();
+            if status != AgentStatus::Idle {
+                paint_status_indicator(ui.painter(), Pos2::new(x, cy), status, p, state.anim_time());
+            } else {
+                paint_icon(
+                    ui,
+                    Icon::for_provider(&entry.snapshot.provider),
+                    Pos2::new(x, cy),
+                    14.0,
+                    icon_color,
+                );
+            }
+        }
+        Some(PaneContent::Terminal { .. }) => {
+            paint_icon(ui, Icon::SquareTerminal, Pos2::new(x, cy), 14.0, icon_color);
+        }
+        Some(PaneContent::Browser { id }) => {
+            let (_, loading) = crate::ui::browser::browser_title(state, id.as_deref());
+            if loading {
+                paint_spinner(ui.painter(), Pos2::new(x, cy), 6.0, icon_color, ui.input(|i| i.time));
+            } else {
+                paint_icon(ui, Icon::Globe, Pos2::new(x, cy), 14.0, icon_color);
+            }
+        }
+        Some(PaneContent::Cua { .. }) => {
+            paint_icon(ui, Icon::Monitor, Pos2::new(x, cy), 14.0, icon_color);
+        }
+        _ => {
+            paint_icon(ui, Icon::Plus, Pos2::new(x, cy), 13.0, p.foreground_muted);
+        }
     }
+    x += 14.0;
+    paint_truncated_text(
+        ui.painter(),
+        x,
+        cy,
+        title_w,
+        &title_text,
+        ui_font(weight, 13.0),
+        text_color,
+    );
     paint_icon(
         ui,
         Icon::ChevronDown,
@@ -699,7 +875,7 @@ fn render_pane_header(
         actions.push(SplitAction::Focus(pane_id));
     }
 
-    context_menu(&picker_resp, |ui| {
+    let mut pane_menu = |ui: &mut Ui| {
         let row = |ui: &mut Ui, icon: Icon, label: &str, shortcut: &str| {
             menu_row(
                 ui,
@@ -722,17 +898,30 @@ fn render_pane_header(
         if row(ui, Icon::ArrowLeftRight, "Swap with next pane", "") {
             actions.push(SplitAction::SwapPane(pane_id));
         }
+        if pane_order.len() > 2 {
+            for (i, &other_id) in pane_order.iter().enumerate() {
+                if other_id == pane_id {
+                    continue;
+                }
+                let label = format!("Move to pane {}", i + 1);
+                if row(ui, Icon::ArrowLeftRight, &label, "") {
+                    actions.push(SplitAction::MovePaneTo(pane_id, other_id));
+                }
+            }
+        }
         if row(ui, Icon::SlidersHorizontal, "Make panes equal", "") {
             actions.push(SplitAction::Equalize);
         }
         menu_separator(ui, p);
         if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
-            actions.push(SplitAction::MaximizePane(agent_id.map(ToOwned::to_owned)));
+            actions.push(SplitAction::MaximizePane(content.cloned()));
         }
         if row(ui, Icon::X, "Close pane", key("Ctrl+Shift+W")) {
             actions.push(SplitAction::ClosePane(pane_id));
         }
-    });
+    };
+    context_menu(&picker_resp, &mut pane_menu);
+    context_menu(&grip, pane_menu);
 
     egui::Popup::menu(&picker_resp)
         .id(popup_id)
@@ -742,16 +931,16 @@ fn render_pane_header(
         .show(|ui| {
             ui.set_width(PICKER_WIDTH);
             ui.spacing_mut().item_spacing.y = 0.0;
-            show_pane_agent_picker(ui, state, p, pane_id, agent_id, actions);
+            show_pane_content_picker(ui, state, p, pane_id, content, actions);
         });
 }
 
-fn show_pane_agent_picker(
+fn show_pane_content_picker(
     ui: &mut Ui,
     state: &AppState,
     p: &Palette,
     pane_id: u64,
-    current: Option<&str>,
+    current: Option<&PaneContent>,
     actions: &mut Vec<SplitAction>,
 ) {
     let workspace_tabs = state.visual_workspace_tabs();
@@ -762,34 +951,173 @@ fn show_pane_agent_picker(
         .take(30)
         .cloned()
         .collect();
+    let terminals: Vec<(String, String)> = if cfg!(tpui_ghostty) && state.selected_directory().is_some() {
+        state
+            .tab_terminals()
+            .map(|t| (t.id.clone(), crate::ui::terminal::terminal_title(state, Some(&t.id))))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let can_new_terminal = cfg!(tpui_ghostty)
+        && matches!(state.connection, ConnectionState::Connected(_))
+        && state.selected_directory().is_some()
+        && !state.terminal_tabs.creating;
+    let browsers: Vec<(String, String)> = state
+        .browser
+        .tabs
+        .iter()
+        .map(|t| {
+            let (title, _) = crate::ui::browser::browser_title(state, Some(&t.browser_id));
+            (t.browser_id.clone(), title)
+        })
+        .collect();
+    let can_new_browser = state.browser.handle.is_some();
+    let show_cua = state.cua_available();
+    let current_agent = current.and_then(PaneContent::agent_id);
+    let current_terminal = current.and_then(PaneContent::terminal_id);
+    let current_browser = current.and_then(PaneContent::browser_id);
+    let current_is_cua = current.is_some_and(PaneContent::is_cua);
 
-    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-        for id in &workspace_tabs {
-            if let Some(entry) = state.agents.get(id)
-                && picker_agent_row(ui, state, p, id, entry.snapshot.display_title(), current == Some(id.as_str()))
-            {
-                actions.push(SplitAction::AssignAgent(pane_id, id.clone()));
-                ui.close();
+    egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+        let mut has_any = false;
+        if !workspace_tabs.is_empty() || !other_agents.is_empty() {
+            menu_caption(ui, p, "Agents");
+            for id in &workspace_tabs {
+                if let Some(entry) = state.agents.get(id) {
+                    has_any = true;
+                    if picker_agent_row(
+                        ui,
+                        state,
+                        p,
+                        id,
+                        entry.snapshot.display_title(),
+                        current_agent == Some(id.as_str()),
+                    ) {
+                        actions.push(SplitAction::AssignContent(pane_id, PaneContent::agent(id.clone())));
+                        ui.close();
+                    }
+                }
+            }
+            if !other_agents.is_empty() {
+                if !workspace_tabs.is_empty() {
+                    menu_separator(ui, p);
+                }
+                for id in &other_agents {
+                    if let Some(entry) = state.agents.get(id) {
+                        has_any = true;
+                        if picker_agent_row(
+                            ui,
+                            state,
+                            p,
+                            id,
+                            entry.snapshot.display_title(),
+                            current_agent == Some(id.as_str()),
+                        ) {
+                            actions.push(SplitAction::AssignContent(pane_id, PaneContent::agent(id.clone())));
+                            ui.close();
+                        }
+                    }
+                }
             }
         }
-        if !other_agents.is_empty() {
-            if !workspace_tabs.is_empty() {
+
+        if !terminals.is_empty() || can_new_terminal {
+            if has_any {
                 menu_separator(ui, p);
             }
-            for id in &other_agents {
-                if let Some(entry) = state.agents.get(id)
-                    && picker_agent_row(ui, state, p, id, entry.snapshot.display_title(), current == Some(id.as_str()))
-                {
-                    actions.push(SplitAction::AssignAgent(pane_id, id.clone()));
+            has_any = true;
+            menu_caption(ui, p, "Terminals");
+            let ws = state.terminal_tabs.workspace.clone();
+            for (tid, title) in &terminals {
+                let row = MenuRow {
+                    icon: Some(Icon::SquareTerminal),
+                    label: title,
+                    selected: current_terminal == Some(tid.as_str()),
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    actions.push(SplitAction::AssignContent(
+                        pane_id,
+                        PaneContent::terminal(Some(tid.clone()), ws.clone()),
+                    ));
+                    ui.close();
+                }
+            }
+            if can_new_terminal {
+                let row = MenuRow {
+                    icon: Some(Icon::Plus),
+                    label: "New terminal",
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    actions.push(SplitAction::NewTerminal(pane_id));
                     ui.close();
                 }
             }
         }
-        if workspace_tabs.is_empty() && other_agents.is_empty() {
+
+        if !browsers.is_empty() || can_new_browser {
+            if has_any {
+                menu_separator(ui, p);
+            }
+            has_any = true;
+            menu_caption(ui, p, "Browser");
+            for (bid, title) in &browsers {
+                let row = MenuRow {
+                    icon: Some(Icon::Globe),
+                    label: title,
+                    selected: current_browser == Some(bid.as_str()),
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    actions.push(SplitAction::AssignContent(
+                        pane_id,
+                        PaneContent::browser(Some(bid.clone())),
+                    ));
+                    ui.close();
+                }
+            }
+            if can_new_browser {
+                let row = MenuRow {
+                    icon: Some(Icon::Plus),
+                    label: "New browser tab",
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    actions.push(SplitAction::NewBrowser(pane_id));
+                    ui.close();
+                }
+            }
+        }
+
+        if show_cua {
+            if has_any {
+                menu_separator(ui, p);
+            }
+            has_any = true;
+            menu_caption(ui, p, "Tools");
+            let label = crate::ui::cua::cua_pane_title(state);
+            let row = MenuRow {
+                icon: Some(Icon::Monitor),
+                label: &label,
+                selected: current_is_cua,
+                ..Default::default()
+            };
+            if menu_row(ui, p, row).clicked() {
+                actions.push(SplitAction::AssignContent(
+                    pane_id,
+                    PaneContent::cua(state.selected_workspace_id.clone()),
+                ));
+                ui.close();
+            }
+        }
+
+        if !has_any {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
-                ui.label(muted(p, "No agents available"));
+                ui.label(muted(p, "No tabs available"));
             });
             ui.add_space(6.0);
         }
@@ -870,23 +1198,49 @@ fn render_empty_pane(
     actions: &mut Vec<SplitAction>,
 ) {
     let avail = ui.available_rect_before_wrap();
-    let box_w = (avail.width() - 32.0).clamp(180.0, 320.0);
+    let box_w = (avail.width() - 32.0).clamp(180.0, 340.0);
     let shown = state.split_visible_agents();
     let tabs = state.visual_workspace_tabs();
     let candidates = pane_candidates(tabs.iter().chain(&state.listed_agent_ids), |id| {
         state.agents.contains_key(id) && !shown.contains(id)
     });
+    let terminals: Vec<(String, String)> = if cfg!(tpui_ghostty) && state.selected_directory().is_some() {
+        state
+            .tab_terminals()
+            .map(|t| (t.id.clone(), crate::ui::terminal::terminal_title(state, Some(&t.id))))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let browsers: Vec<(String, String)> = state
+        .browser
+        .tabs
+        .iter()
+        .map(|t| {
+            let (title, _) = crate::ui::browser::browser_title(state, Some(&t.browser_id));
+            (t.browser_id.clone(), title)
+        })
+        .collect();
+    let show_cua = state.cua_available();
+    let total_items =
+        candidates.len() + terminals.len() + browsers.len() + usize::from(show_cua);
     // The list ends in the middle of a row where there are more.
     let row = ui_row(MENU_ROW_HEIGHT);
     let room = avail.height() - 32.0 - ui_row(72.0) - 28.0;
     let fit = ((room / row - 0.5).floor() + 0.5).clamp(1.5, 6.5);
-    let list = row * (candidates.len() as f32).min(fit);
-    let block = ui_row(44.0) + if candidates.is_empty() { 0.0 } else { list + 20.0 } + ui_row(28.0);
+    let list = row * (total_items as f32).min(fit);
+    let block = ui_row(44.0) + if total_items == 0 { 0.0 } else { list + 20.0 } + ui_row(28.0);
     let top = avail.top() + ((avail.height() - block) * 0.42).max(16.0);
     let area = Rect::from_min_size(
         Pos2::new((avail.center().x - box_w * 0.5).round(), top.round()),
         Vec2::new(box_w, (avail.bottom() - top - 16.0).max(100.0)),
     );
+    let can_new_terminal = cfg!(tpui_ghostty)
+        && matches!(state.connection, ConnectionState::Connected(_))
+        && state.selected_directory().is_some()
+        && !state.terminal_tabs.creating;
+    let can_new_browser = state.browser.handle.is_some();
+    let ws = state.terminal_tabs.workspace.clone();
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
         ui.vertical(|ui| {
             ui.label(
@@ -895,10 +1249,13 @@ fn render_empty_pane(
                     .color(p.foreground),
             );
             ui.add_space(4.0);
-            ui.label(muted(p, "Choose an open agent or start a new one."));
+            ui.label(muted(
+                p,
+                "Choose an agent, terminal, browser tab, or CUA, or start a new one.",
+            ));
             ui.add_space(10.0);
 
-            if !candidates.is_empty() {
+            if total_items > 0 {
                 egui::Frame::new()
                     .fill(p.surface1)
                     .stroke(Stroke::new(1.0, p.border))
@@ -907,8 +1264,8 @@ fn render_empty_pane(
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(list).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            for id in candidates {
-                                if let Some(entry) = state.agents.get(id)
+                            for id in &candidates {
+                                if let Some(entry) = state.agents.get(*id)
                                     && picker_agent_row(
                                         ui,
                                         state,
@@ -918,7 +1275,50 @@ fn render_empty_pane(
                                         false,
                                     )
                                 {
-                                    actions.push(SplitAction::AssignAgent(pane_id, id.clone()));
+                                    actions.push(SplitAction::AssignContent(
+                                        pane_id,
+                                        PaneContent::agent((*id).clone()),
+                                    ));
+                                }
+                            }
+                            for (tid, title) in &terminals {
+                                let r = MenuRow {
+                                    icon: Some(Icon::SquareTerminal),
+                                    label: title,
+                                    ..Default::default()
+                                };
+                                if menu_row(ui, p, r).clicked() {
+                                    actions.push(SplitAction::AssignContent(
+                                        pane_id,
+                                        PaneContent::terminal(Some(tid.clone()), ws.clone()),
+                                    ));
+                                }
+                            }
+                            for (bid, title) in &browsers {
+                                let r = MenuRow {
+                                    icon: Some(Icon::Globe),
+                                    label: title,
+                                    ..Default::default()
+                                };
+                                if menu_row(ui, p, r).clicked() {
+                                    actions.push(SplitAction::AssignContent(
+                                        pane_id,
+                                        PaneContent::browser(Some(bid.clone())),
+                                    ));
+                                }
+                            }
+                            if show_cua {
+                                let label = crate::ui::cua::cua_pane_title(state);
+                                let r = MenuRow {
+                                    icon: Some(Icon::Monitor),
+                                    label: &label,
+                                    ..Default::default()
+                                };
+                                if menu_row(ui, p, r).clicked() {
+                                    actions.push(SplitAction::AssignContent(
+                                        pane_id,
+                                        PaneContent::cua(state.selected_workspace_id.clone()),
+                                    ));
                                 }
                             }
                         });
@@ -926,14 +1326,30 @@ fn render_empty_pane(
                 ui.add_space(10.0);
             }
 
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(8.0);
                 if TextButton::new(ButtonKind::Primary, "New agent")
                     .icon(Icon::Plus)
                     .show(ui, p)
                     .clicked()
                 {
                     actions.push(SplitAction::NewAgent(pane_id));
+                }
+                if can_new_terminal
+                    && TextButton::new(ButtonKind::Secondary, "New terminal")
+                        .icon(Icon::SquareTerminal)
+                        .show(ui, p)
+                        .clicked()
+                {
+                    actions.push(SplitAction::NewTerminal(pane_id));
+                }
+                if can_new_browser
+                    && TextButton::new(ButtonKind::Secondary, "New browser")
+                        .icon(Icon::Globe)
+                        .show(ui, p)
+                        .clicked()
+                {
+                    actions.push(SplitAction::NewBrowser(pane_id));
                 }
                 if TextButton::new(ButtonKind::Secondary, "Close pane")
                     .show(ui, p)
@@ -1026,5 +1442,179 @@ mod tests {
         state.equalize_splits();
         run_frame(&ctx, &mut state, Vec::new());
         assert!(state.is_split());
+    }
+
+    #[test]
+    fn mixed_agent_terminal_browser_and_cua_split_renders_without_id_clashes() {
+        use crate::browser::{BrowserCommand, BrowserHandle, BrowserTabSummary};
+        use crate::plugins::PluginListItem;
+        use crate::protocol::TerminalInfo;
+        use crate::state::{ActiveView, ExplorerTab};
+        use crate::tabs_layout::SplitDropZone;
+
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        state.selected_workspace_id = Some("ws-1".into());
+        state.plugins.push(PluginListItem {
+            id: crate::cua::PLUGIN.into(),
+            name: Some("CUA Driver".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        let snap = AgentSnapshot {
+            id: "ag-0".into(),
+            provider: "claude".into(),
+            status: "idle".into(),
+            workspace_id: Some("ws-1".into()),
+            title: Some("Main Agent".into()),
+            ..Default::default()
+        };
+        state.agents.insert("ag-0".into(), AgentEntry::from_snapshot(snap, None));
+        state.select_agent("ag-0".into());
+        state.rebuild_sorted_agents();
+
+        state.terminal_tabs.workspace = Some("ws-1".into());
+        state.terminal_tabs.cwd = Some("/tmp/ws".into());
+        state.terminal_tabs.listed = true;
+        state.terminal_tabs.entries = vec![
+            TerminalInfo {
+                id: "term-1".into(),
+                name: "Terminal 1".into(),
+                title: Some("dev@host:~/code/app".into()),
+                cwd: "/tmp/ws".into(),
+                is_script: Some(false),
+            },
+            TerminalInfo {
+                id: "term-2".into(),
+                name: "Terminal 2".into(),
+                title: Some("tests".into()),
+                cwd: "/tmp/ws".into(),
+                is_script: Some(false),
+            },
+        ];
+        state.terminal_tabs.selected = Some("term-1".into());
+
+        let (handle, mut browser_cmds) = BrowserHandle::for_tests();
+        state.browser.handle = Some(handle);
+        state.browser.tabs = vec![
+            BrowserTabSummary {
+                browser_id: "br-1".into(),
+                workspace_id: "ws-1".into(),
+                url: "http://localhost:3000/".into(),
+                title: "Frontend".into(),
+                ..BrowserTabSummary::default()
+            },
+            BrowserTabSummary {
+                browser_id: "br-2".into(),
+                workspace_id: "ws-1".into(),
+                url: "http://localhost:8080/docs".into(),
+                title: "API Docs".into(),
+                ..BrowserTabSummary::default()
+            },
+        ];
+        state.browser.selected_tab_id = Some("br-1".into());
+
+        // 1. Build a 2x2 split containing Agent, Terminal, Browser, and CUA.
+        state.apply_split_preset_contents(
+            vec![
+                PaneContent::agent("ag-0"),
+                PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+                PaneContent::browser(Some("br-1".into())),
+                PaneContent::cua(Some("ws-1".into())),
+            ],
+            SplitPreset::Grid2x2,
+        );
+        assert!(state.is_split());
+        assert!(state.split_has_agent_pane());
+        assert!(state.is_split_showing_terminal());
+        assert!(state.is_split_showing_browser());
+        assert!(state.is_split_showing_cua());
+
+        // With Explorer also on CUA, rendering shows the placeholder in Explorer and avoids double-rendering.
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Cua;
+        run_frame(&ctx, &mut state, Vec::new());
+
+        // Cycle focus through all 4 pane types uniformly.
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let cur = state.split_layout.as_ref().unwrap().active_pane;
+            seen.push(cur);
+            state.focus_next_split_pane(1);
+        }
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 4);
+
+        // 2. Two browser tabs side-by-side stream screencasts for both tabs simultaneously.
+        state.apply_split_preset_contents(
+            vec![
+                PaneContent::browser(Some("br-1".into())),
+                PaneContent::browser(Some("br-2".into())),
+            ],
+            SplitPreset::SideBySide,
+        );
+        assert!(!state.split_has_agent_pane());
+        run_frame(&ctx, &mut state, Vec::new());
+        let mut latest_screencasts: Option<Vec<String>> = None;
+        while let Ok(cmd) = browser_cmds.try_recv() {
+            if let BrowserCommand::SetScreencasts { browser_ids } = cmd {
+                latest_screencasts = Some(browser_ids);
+            }
+        }
+        assert_eq!(
+            latest_screencasts,
+            Some(vec!["br-1".to_owned(), "br-2".to_owned()])
+        );
+
+        // 3. Two terminals side-by-side render cleanly without an agent composer.
+        state.apply_split_preset_contents(
+            vec![
+                PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+                PaneContent::terminal(Some("term-2".into()), Some("ws-1".into())),
+            ],
+            SplitPreset::SideBySide,
+        );
+        assert!(!state.split_has_agent_pane());
+        run_frame(&ctx, &mut state, Vec::new());
+
+        // 4. Drag-to-split from standalone Browser view onto Right edge with Terminal, then close pane.
+        state.unsplit_to_content(Some(PaneContent::browser(Some("br-1".into()))));
+        assert_eq!(state.active_view, ActiveView::Browser);
+        assert!(!state.is_split());
+        state.drop_content_into_split(
+            PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+            None,
+            SplitDropZone::Right,
+        );
+        assert_eq!(state.active_view, ActiveView::Conversation);
+        assert!(state.is_split());
+        let term_pane = state
+            .split_layout
+            .as_ref()
+            .unwrap()
+            .pane_for_terminal("term-1")
+            .unwrap();
+        let browser_pane = state
+            .split_layout
+            .as_ref()
+            .unwrap()
+            .pane_for_browser("br-1")
+            .unwrap();
+        // Closing the browser pane exits split mode into the remaining terminal view.
+        state.close_split_pane(browser_pane);
+        assert!(!state.is_split());
+        assert_eq!(state.active_view, ActiveView::Terminal);
+        assert_eq!(state.terminal_tabs.selected.as_deref(), Some("term-1"));
+        let _ = term_pane;
     }
 }

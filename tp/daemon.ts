@@ -321,7 +321,7 @@ function gib(size: number): string {
   return size >= 1024 ** 3 ? `${(size / 1024 ** 3).toFixed(1)}G` : `${Math.round(size / 1024 ** 2)}M`;
 }
 
-type InForce = {
+export type InForce = {
   group: string | null;
   memory_bytes: number | null;
   memory_used_bytes: number | null;
@@ -380,9 +380,10 @@ function limitsInForce(pid: number): InForce {
   };
 }
 
-function limitsText(limits: InForce): string {
+export function limitsText(limits: InForce): string {
   const parts: string[] = [];
   if (limits.memory_bytes !== null) parts.push(`memory ${gib(limits.memory_used_bytes ?? 0)} of ${gib(limits.memory_bytes)}`);
+  else if (limits.memory_used_bytes !== null) parts.push(`memory ${gib(limits.memory_used_bytes)} (unlimited)`);
   if (limits.swap_bytes !== null) parts.push(`swap ${gib(limits.swap_bytes)}`);
   if (limits.cpu_cores !== null) parts.push(`${limits.cpu_cores} cores`);
   if (limits.tasks !== null) parts.push(`${limits.tasks} tasks`);
@@ -399,10 +400,18 @@ function limitsText(limits: InForce): string {
 export type Reply = {
   pid: number | null;
   listen?: string | null;
+  startedAt?: string | null;
   workerPid?: number;
   previousWorkerPid?: number;
+  daemonVersion?: string;
+  serverId?: string;
+  hostname?: string | null;
+  configuredListen?: string;
+  localDaemon?: string;
   desktopManaged?: boolean;
   connectedDaemon?: string;
+  providers?: Array<{ provider?: string; available?: boolean; error?: string | null }>;
+  relay?: { enabled?: boolean; state?: string; connectedClientCount?: number } | null;
 };
 
 function runPaseo(prefix: string[], binary: string, args: string[]) {
@@ -442,7 +451,7 @@ function daemonFromReply({ pid, listen }: Reply): Daemon {
 
 export function observeDaemon(binary: string, home: string[]) {
   const reply = paseo([], binary, ["status", ...home]);
-  return { daemon: daemonFromReply(reply), worker: reply.workerPid ?? null, desktop: reply.desktopManaged === true, connection: reply.connectedDaemon };
+  return { daemon: daemonFromReply(reply), reply, worker: reply.workerPid ?? null, desktop: reply.desktopManaged === true, connection: reply.connectedDaemon };
 }
 
 export function daemonStatus(binary: string, home: string[]): Daemon {

@@ -467,6 +467,7 @@ impl DaemonControlState {
                                     pid: outcome.pid,
                                     listen: outcome.listen.clone(),
                                     limits: outcome.limits.clone(),
+                                    ..Default::default()
                                 });
                             }
                             let msg = match action {
@@ -702,8 +703,19 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             }
             Some(Ok(st)) if st.is_running() => {
                 let listen = st.listen().unwrap_or("Starting");
-                let detail = st.pid().map_or_else(|| listen.to_owned(), |pid| format!("{listen}, PID {pid}"));
-                ("Running", detail, p.dot_success)
+                let daemon = st.daemon.as_ref();
+                let unresponsive = daemon.and_then(|d| d.status.as_deref()) == Some("unresponsive");
+                let mut detail = st
+                    .pid()
+                    .map_or_else(|| listen.to_owned(), |pid| format!("{listen}, PID {pid}"));
+                if unresponsive {
+                    if let Some(err) = daemon.and_then(|d| d.health_error.as_deref()).filter(|e| !e.is_empty()) {
+                        detail.push_str(&format!(" ({err})"));
+                    }
+                    ("Unresponsive", detail, p.dot_warning)
+                } else {
+                    ("Running", detail, p.dot_success)
+                }
             }
             Some(Ok(st)) if st.is_installed() => ("Stopped", "Ready to start".to_owned(), p.dot_danger),
             Some(Ok(_)) => (
@@ -765,6 +777,18 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             let tp_version = if st.tp_version.is_empty() { "Unknown" } else { st.tp_version.as_str() };
             fact_row(ui, p, "Release", release);
             fact_row(ui, p, "tp version", tp_version);
+            if let Some(daemon) = st.daemon.as_ref().filter(|d| d.running || d.pid.is_some()) {
+                if let Some(uptime) = daemon.uptime_seconds {
+                    fact_row(ui, p, "Uptime", &tp::format_uptime_seconds(uptime));
+                }
+                if let Some(rss) = daemon.rss_bytes {
+                    let mem = match daemon.threads.filter(|&t| t > 0) {
+                        Some(threads) => format!("{} ({})", tp::format_size_bytes(rss), plural(threads as usize, "thread")),
+                        None => tp::format_size_bytes(rss),
+                    };
+                    fact_row(ui, p, "Daemon memory", &mem);
+                }
+            }
             let limits = st.daemon.as_ref().and_then(|d| d.limits.as_ref());
             match limits.map(DaemonLimits::facts) {
                 Some(facts) if facts.is_empty() => fact_row(ui, p, "Limits", "None"),
@@ -1596,6 +1620,10 @@ mod tests {
                 running,
                 pid: running.then_some(4242),
                 listen: running.then(|| "127.0.0.1:6767".into()),
+                status: Some(if running { "healthy" } else { "stopped" }.into()),
+                uptime_seconds: running.then_some(13_330),
+                rss_bytes: running.then_some(152_043_520),
+                threads: running.then_some(12),
                 limits: running.then(|| DaemonLimits {
                     group: Some("turbopaseo-4242".into()),
                     memory_bytes: Some(16 * 1024 * 1024 * 1024),
@@ -1603,6 +1631,7 @@ mod tests {
                     cpu_cores: Some(4.0),
                     ..Default::default()
                 }),
+                ..Default::default()
             }),
         }));
         state.config = Some(Ok(ConfigList {

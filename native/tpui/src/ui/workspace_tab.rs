@@ -4,7 +4,9 @@ use super::tabs::{
 use crate::ask::RenameTarget;
 use crate::icons::Icon;
 use crate::state::AppState;
+use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::tab_drag;
 use crate::ui::widgets::{
     FieldStyle, IconButton, MenuRow, cached_no_wrap_galley, context_menu, has_open_menu, hover_fill, menu_row,
     menu_separator, paint_icon, paint_spinner, paint_truncated_text, pointer_in, text_field, tooltip,
@@ -21,6 +23,11 @@ pub enum Action {
     Select,
     Close,
     Rename(String),
+    Split(SplitAxis),
+    OpenInSplit,
+    MoveToPane(u64),
+    ShowOnlyPane,
+    CloseSplitPane(u64),
 }
 
 /// A tab beside those of the agents, for a terminal, a web page or the arena.
@@ -35,6 +42,12 @@ pub struct Tab<'a> {
     pub close_label: &'a str,
     /// The name the menu offers to change.
     pub name: Option<&'a str>,
+    /// Split pane content target when this tab can be dragged or split into `SplitLayout`.
+    pub split_content: Option<PaneContent>,
+    /// Split pane currently hosting this tab, if any.
+    pub split_pane_id: Option<u64>,
+    /// Other existing split panes `(pane_id, label)` for "Move to pane".
+    pub move_targets: Vec<(u64, String)>,
 }
 
 /// The room that a strip of tabs takes in the tab bar.
@@ -85,6 +98,7 @@ impl Rail {
     pub fn show<'a>(
         &self,
         ui: &mut Ui,
+        state: &AppState,
         palette: &Palette,
         id_salt: &str,
         (left, cy): (f32, f32),
@@ -114,7 +128,10 @@ impl Rail {
                 ui.spacing_mut().item_spacing.x = GAP;
                 let mut clicked = None;
                 for (i, (tab, width)) in tabs.iter().zip(&self.tabs).enumerate() {
-                    clicked = tab.show(ui, palette, *width).map(|action| (i, action)).or(clicked);
+                    clicked = tab
+                        .show(ui, state, palette, *width)
+                        .map(|action| (i, action))
+                        .or(clicked);
                 }
                 clicked
             });
@@ -183,10 +200,22 @@ fn title_width(ui: &Ui, title: &str) -> f32 {
 }
 
 impl Tab<'_> {
-    fn show(&self, ui: &mut Ui, palette: &Palette, width: f32) -> Option<Action> {
+    fn show(&self, ui: &mut Ui, state: &AppState, palette: &Palette, width: f32) -> Option<Action> {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(HEIGHT)), Sense::hover());
         let id = ui.scope_id().with(self.id);
-        let tab = ui.interact(rect, id, Sense::click());
+        let sense = if self.split_content.is_some() {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let tab = ui.interact(rect, id, sense);
+        if let Some(content) = &self.split_content
+            && tab.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.primary_pressed())
+            && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        {
+            tab_drag::begin_content_press(ui.ctx(), state, content.clone(), pos, pos - rect.min);
+        }
         tab.widget_info(|| {
             WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), self.selected, self.title)
         });
@@ -233,6 +262,14 @@ impl Tab<'_> {
         if hot && tail < trailing {
             cover_title_end(ui, rect, palette.surface_sidebar.blend(fill));
         }
+        if self.split_pane_id.is_some() && !self.selected {
+            let bar = Rect::from_min_max(
+                Pos2::new(rect.left() + 8.0, rect.bottom() - 2.0),
+                Pos2::new(rect.right() - 8.0, rect.bottom()),
+            );
+            ui.painter()
+                .rect_filled(bar, CornerRadius::ZERO, palette.accent.gamma_multiply(0.75));
+        }
         if tab.has_focus() {
             let stroke = Stroke::new(1.0, palette.border_focus);
             ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
@@ -242,7 +279,7 @@ impl Tab<'_> {
             paint_icon(ui, Icon::Pin, at, 12.0, palette.accent_bright);
         }
 
-        let mut action = tab.clicked().then_some(Action::Select);
+        let mut action = (tab.clicked() && !tab_drag::is_active(ui.ctx())).then_some(Action::Select);
         if hot {
             let at = Pos2::new(rect.right() - 14.0, cy);
             let close = IconButton::new(Icon::X, self.close_label).tiny();
@@ -260,6 +297,48 @@ impl Tab<'_> {
                     action = Some(Action::Rename(name));
                 }
             }
+            if self.split_content.is_some() {
+                let key = |shortcut: &'static str| if self.selected { shortcut } else { "" };
+                let item = |ui: &mut Ui, icon: Icon, label: &str, shortcut: &str| {
+                    menu_row(
+                        ui,
+                        palette,
+                        MenuRow {
+                            icon: Some(icon),
+                            label,
+                            shortcut,
+                            ..Default::default()
+                        },
+                    )
+                    .clicked()
+                };
+                if item(ui, Icon::Columns2, "Split right", key("Ctrl+\\")) {
+                    action = Some(Action::Split(SplitAxis::Horizontal));
+                }
+                if item(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\")) {
+                    action = Some(Action::Split(SplitAxis::Vertical));
+                }
+                if self.split_pane_id.is_none()
+                    && item(ui, Icon::LayoutGrid, "Open in split", "")
+                {
+                    action = Some(Action::OpenInSplit);
+                }
+                for (pane_id, pane_label) in &self.move_targets {
+                    let label = format!("Move to {pane_label}");
+                    if item(ui, Icon::ArrowLeftRight, &label, "") {
+                        action = Some(Action::MoveToPane(*pane_id));
+                    }
+                }
+                if let Some(pane_id) = self.split_pane_id {
+                    if item(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
+                        action = Some(Action::ShowOnlyPane);
+                    }
+                    if item(ui, Icon::X, "Close pane", key("Ctrl+Shift+W")) {
+                        action = Some(Action::CloseSplitPane(pane_id));
+                    }
+                }
+                menu_separator(ui, palette);
+            }
             let row = MenuRow { icon: Some(Icon::X), label: self.close_label, ..Default::default() };
             if menu_row(ui, palette, row).clicked() {
                 action = Some(Action::Close);
@@ -268,8 +347,12 @@ impl Tab<'_> {
         if self.selected {
             reveal_selection(ui, ui.scope_id().with("revealed_tab"), self.id, rect);
         }
-        if self.tooltip != self.title || cut {
-            tooltip(tab, palette, self.tooltip, None);
+        if self.tooltip != self.title || cut || self.split_pane_id.is_some() {
+            let mut tip = self.tooltip.to_owned();
+            if self.split_pane_id.is_some() {
+                tip.push_str("\nOpen in a split pane");
+            }
+            tooltip(tab, palette, &tip, None);
         }
         action
     }

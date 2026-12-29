@@ -235,7 +235,42 @@ impl AppState {
             }
             Ask::ImportableSessions { provider, generation, .. } => self.take_importable(&provider, generation, output),
             Ask::ImportSession { key, .. } => self.take_import(&key, output),
+            Ask::CompactDaemonDatabase { .. } => {
+                if !self.daemon_db_compact.in_flight {
+                    return;
+                }
+                self.daemon_db_compact.in_flight = false;
+                self.daemon_db_compact.mode = None;
+                self.daemon_db_compact.seq = self.daemon_db_compact.seq.wrapping_add(1);
+                self.daemon_db_compact.last_result = Some(match output {
+                    Ok(reply) => serde_json::from_value::<crate::state::DaemonDbCompactReply>(reply)
+                        .map_err(|err| format!("Invalid compaction response: {err}")),
+                    Err(err) => Err(err),
+                });
+            }
         }
+    }
+
+    pub fn request_daemon_db_compact(&mut self, mode: crate::ask::DatabaseCompactMode) {
+        if self.daemon_db_compact.in_flight {
+            return;
+        }
+        if !matches!(self.connection, ConnectionState::Connected(_)) {
+            self.daemon_db_compact.seq = self.daemon_db_compact.seq.wrapping_add(1);
+            self.daemon_db_compact.last_result =
+                Some(Err("The daemon is not connected.".to_owned()));
+            return;
+        }
+        if !self.features().database_compaction {
+            self.daemon_db_compact.seq = self.daemon_db_compact.seq.wrapping_add(1);
+            self.daemon_db_compact.last_result =
+                Some(Err("The connected daemon does not support database compaction.".to_owned()));
+            return;
+        }
+        self.daemon_db_compact.in_flight = true;
+        self.daemon_db_compact.mode = Some(mode);
+        self.daemon_db_compact.last_result = None;
+        self.ask(Ask::CompactDaemonDatabase { mode });
     }
 
     pub fn rename(&mut self, target: RenameTarget, name: String) {
@@ -259,6 +294,13 @@ impl AppState {
             self.show_toast("The import stopped: the connection dropped");
         }
         self.session_import.disconnected();
+        if self.daemon_db_compact.in_flight {
+            self.daemon_db_compact.in_flight = false;
+            self.daemon_db_compact.mode = None;
+            self.daemon_db_compact.seq = self.daemon_db_compact.seq.wrapping_add(1);
+            self.daemon_db_compact.last_result =
+                Some(Err("The connection dropped before compaction finished.".to_owned()));
+        }
     }
 
     /// Follows the messages that wait for the agent on screen.
@@ -600,8 +642,15 @@ impl AppState {
         let agent_id = self.selected_agent_id.as_ref().filter(|_| watches);
         let dock = if self.quick_terminal.open_id().is_some() {
             Some(&self.quick_terminal.dock)
+        } else if self.active_view == ActiveView::Terminal {
+            Some(&self.terminal_dock)
+        } else if self.active_view == ActiveView::Conversation {
+            self.split_layout
+                .as_ref()
+                .filter(|layout| layout.active_content().is_some_and(|c| c.is_terminal()))
+                .and_then(|layout| self.split_terminal_docks.get(&layout.active_pane))
         } else {
-            (self.active_view == ActiveView::Terminal).then_some(&self.terminal_dock)
+            None
         };
         let terminal_id = dock.and_then(|dock| dock.observing.as_ref());
         let known = self.presence.sent.as_ref().is_some_and(|(sent, at)| {
@@ -861,5 +910,82 @@ mod tests {
         let sent: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).collect();
         assert!(sent.iter().any(|cmd| matches!(cmd, UiCommand::ShowAlert(alert) if alert.body == "x")));
         assert!(matches!(sent.last(), Some(UiCommand::Presence(presence)) if !presence.focused));
+    }
+
+    #[test]
+    fn daemon_db_compaction_is_feature_gated_and_handles_reply_and_disconnect() {
+        use crate::ask::DatabaseCompactMode;
+        use serde_json::json;
+
+        let (mut state, mut sent, _events) = state();
+        // Without database_compaction feature, request fails immediately without sending.
+        state.connection = ConnectionState::Connected(
+            serde_json::from_value(json!({
+                "serverId": "srv-old",
+                "hostname": "old",
+                "version": "0.22.0",
+                "features": {}
+            }))
+            .unwrap(),
+        );
+        state.request_daemon_db_compact(DatabaseCompactMode::Checkpoint);
+        assert!(!state.daemon_db_compact.in_flight);
+        assert_eq!(state.daemon_db_compact.seq, 1);
+        assert!(matches!(state.daemon_db_compact.last_result, Some(Err(_))));
+        assert!(sent.try_recv().is_err());
+
+        // With databaseCompaction feature, sends Ask::CompactDaemonDatabase and handles reply.
+        state.connection = ConnectionState::Connected(
+            serde_json::from_value(json!({
+                "serverId": "srv-new",
+                "hostname": "new",
+                "version": "0.23.0",
+                "features": { "databaseCompaction": true }
+            }))
+            .unwrap(),
+        );
+        state.request_daemon_db_compact(DatabaseCompactMode::Checkpoint);
+        assert!(state.daemon_db_compact.in_flight);
+        let cmd = sent.try_recv().expect("should send compact ask");
+        assert!(matches!(
+            cmd,
+            UiCommand::Ask(Ask::CompactDaemonDatabase { mode: DatabaseCompactMode::Checkpoint })
+        ));
+
+        state.take_answer(
+            Ask::CompactDaemonDatabase { mode: DatabaseCompactMode::Checkpoint },
+            Ok(json!({
+                "mode": "checkpoint",
+                "walTruncated": true,
+                "walBusy": false,
+                "beforeBytes": 1000,
+                "afterBytes": 600,
+                "walBeforeBytes": 400,
+                "walAfterBytes": 0,
+                "freeBeforeBytes": 0,
+                "freeAfterBytes": 0,
+                "durationMs": 14
+            })),
+        );
+        assert!(!state.daemon_db_compact.in_flight);
+        assert_eq!(state.daemon_db_compact.seq, 2);
+        let reply = state
+            .daemon_db_compact
+            .last_result
+            .as_ref()
+            .expect("result")
+            .as_ref()
+            .expect("ok reply");
+        assert!(reply.wal_truncated);
+        assert_eq!(reply.wal_after_bytes, 0);
+
+        // Disconnect while in-flight fails cleanly instead of staying stuck.
+        state.request_daemon_db_compact(DatabaseCompactMode::Vacuum);
+        assert!(state.daemon_db_compact.in_flight);
+        let _ = sent.try_recv();
+        state.forget_requests();
+        assert!(!state.daemon_db_compact.in_flight);
+        assert_eq!(state.daemon_db_compact.seq, 3);
+        assert!(matches!(state.daemon_db_compact.last_result, Some(Err(_))));
     }
 }
