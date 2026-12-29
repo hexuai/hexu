@@ -285,7 +285,7 @@ thread_local! {
     pub static LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A token and the bytes of its line that it covers.
+/// Token and byte span within its line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
     pub range: Range<usize>,

@@ -30,6 +30,11 @@ const OPENAI_VOICES: &[&str] = &[
     "alloy", "ash", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer",
 ];
 
+const COHERE: &str = "gguf-cohere-transcribe-2.0-nano-q8";
+const PARAKEET_ENGLISH: &str = "parakeet-tdt-0.6b-v2-int8";
+const PARAKEET_EUROPEAN: &str = "parakeet-tdt-0.6b-v3-int8";
+const NEMOTRON: &str = "gguf-nemotron-3.5-asr-streaming-0.6b-q8";
+
 struct RecommendedSetup {
     scenario: &'static str,
     summary: &'static str,
@@ -41,7 +46,7 @@ const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     RecommendedSetup {
         scenario: "Best overall (GPU)",
         summary: "Cohere 2.0 Nano · 14 languages, no errors in the noise test, ~225× real time on a GPU.",
-        model_id: "gguf-cohere-transcribe-2.0-nano-q8",
+        model_id: COHERE,
         device: "gpu",
     },
     RecommendedSetup {
@@ -53,7 +58,7 @@ const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     RecommendedSetup {
         scenario: "Best English (CPU only)",
         summary: "Parakeet v2 (sherpa-onnx) · no errors in the noise test, ~11–14× real time without a GPU.",
-        model_id: "parakeet-tdt-0.6b-v2-int8",
+        model_id: PARAKEET_ENGLISH,
         device: "cpu",
     },
     RecommendedSetup {
@@ -65,16 +70,53 @@ const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     RecommendedSetup {
         scenario: "European multilingual (CPU)",
         summary: "Parakeet v3 (sherpa-onnx) · 25 European languages, auto-detected, ~18× real time on CPU.",
-        model_id: "parakeet-tdt-0.6b-v3-int8",
+        model_id: PARAKEET_EUROPEAN,
         device: "cpu",
     },
     RecommendedSetup {
         scenario: "Multilingual streaming (40 locales)",
         summary: "Nemotron 3.5 Streaming (GGUF) · 40 locales, 5.5× faster than ONNX on CPU, GPU too.",
-        model_id: "gguf-nemotron-3.5-asr-streaming-0.6b-q8",
+        model_id: NEMOTRON,
         device: "auto",
     },
 ];
+
+/// The model to dictate `language` with, of those that the daemon offers, and the device to run it
+/// on. `graphics` tells that its computer has a graphics card.
+pub(super) fn best_setup<'a>(
+    models: &'a [LocalSpeechModel],
+    language: &str,
+    graphics: bool,
+) -> Option<(&'a LocalSpeechModel, &'static str)> {
+    // The best first, as measured in docs/transcription-benchmark.md.
+    const CHOICES: [(&str, bool); 5] =
+        [(COHERE, true), (PARAKEET_ENGLISH, false), (PARAKEET_EUROPEAN, false), (COHERE, false), (NEMOTRON, false)];
+    let speaks = |model: &&LocalSpeechModel| {
+        model.kind == "stt" && model.languages.iter().any(|known| known.split('-').next() == Some(language))
+    };
+    let mut choices = CHOICES.iter().filter(|(_, needs_graphics)| graphics || !needs_graphics);
+    let model = choices
+        .find_map(|(id, _)| models.iter().filter(speaks).find(|model| model.id == *id))
+        .or_else(|| models.iter().find(speaks))
+        .or_else(|| models.iter().find(|model| model.kind == "stt" && model.is_default))?;
+    let device = match (runs_on_graphics(model), graphics) {
+        (false, _) => "cpu",
+        (true, true) => "gpu",
+        (true, false) => "auto",
+    };
+    Some((model, device))
+}
+
+/// Whether the engine of `model` can use a graphics card.
+pub(super) fn runs_on_graphics(model: &LocalSpeechModel) -> bool {
+    model.runtime.as_deref() == Some("transcribe-cpp")
+}
+
+/// The model that `stt` uses on the daemon's computer.
+pub(super) fn local_model<'a>(models: &'a [LocalSpeechModel], stt: &SpeechSttSettings) -> Option<&'a LocalSpeechModel> {
+    let chosen = stt.model.as_deref().filter(|id| !id.is_empty());
+    models.iter().find(|m| m.kind == "stt" && chosen.map_or(m.is_default, |id| id == m.id))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProviderChoice {
@@ -152,6 +194,27 @@ pub struct VoiceModelsState {
     pub loading: bool,
     pub error: Option<String>,
     pub last_poll: Option<Instant>,
+}
+
+impl VoiceModelsState {
+    /// Loads the catalog on the first visit, and again and again while a model downloads or unpacks.
+    pub(super) fn refresh(&mut self, ctx: &egui::Context) -> Option<VoiceAction> {
+        let now = Instant::now();
+        let is_first = !self.loaded;
+        if !is_first {
+            if !self.models.iter().any(LocalSpeechModel::is_busy) {
+                return None;
+            }
+            ctx.request_repaint_after(DOWNLOAD_POLL_INTERVAL);
+        }
+        let is_due = |at: Instant| now.saturating_duration_since(at) >= DOWNLOAD_POLL_INTERVAL;
+        if self.loading || !is_first && !self.last_poll.is_none_or(is_due) {
+            return None;
+        }
+        self.loading = true;
+        self.last_poll = Some(now);
+        Some(VoiceAction::RefreshModels)
+    }
 }
 
 /// Unsaved form drafts for Voice settings fields.
@@ -249,7 +312,9 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
     show_controls(ui, p, voice, false)
 }
 
-pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, dictation_only: bool) -> VoiceOutcome {
+/// The controls of dictation, and those of voice mode unless `in_setup`. The setup wizard has the
+/// switch for dictation and the chosen model above them.
+pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, in_setup: bool) -> VoiceOutcome {
     let mut out = VoiceOutcome::default();
     let VoiceView {
         connected,
@@ -275,24 +340,7 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, dict
         return out;
     }
 
-    // Load the local model catalog on first visit, and poll while downloads or extractions run.
-    let now = Instant::now();
-    if !models.loaded && !models.loading {
-        models.loading = true;
-        models.last_poll = Some(now);
-        out.action = Some(VoiceAction::RefreshModels);
-    } else if models.models.iter().any(LocalSpeechModel::is_busy) {
-        ui.ctx().request_repaint_after(DOWNLOAD_POLL_INTERVAL);
-        if !models.loading
-            && models
-                .last_poll
-                .is_none_or(|prev| now.saturating_duration_since(prev) >= DOWNLOAD_POLL_INTERVAL)
-        {
-            models.loading = true;
-            models.last_poll = Some(now);
-            out.action = Some(VoiceAction::RefreshModels);
-        }
-    }
+    out.action = models.refresh(ui.ctx());
 
     let env_overrides = config.env_overrides.clone();
     let features = config.features.as_mut().expect("checked above");
@@ -307,21 +355,22 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, dict
         "Speech to text for the message box and Vibe mode.",
     );
     card(ui, p, |ui| {
-        let enabled_env = env_overrides.get("features.dictation.enabled");
-        let hint = enabled_env
-            .map(|v| format!("Set by {v}"))
-            .unwrap_or_else(|| "Use the microphone to dictate prompts.".to_owned());
-        setting_row(ui, p, "Enable dictation", &hint, |ui| {
-            ui.add_enabled_ui(enabled_env.is_none(), |ui| {
-                if toggle_switch(ui, p, &mut features.dictation.enabled, "Enable dictation") {
-                    out.daemon_patch = Some(json!({
-                        "features": { "dictation": { "enabled": features.dictation.enabled } }
-                    }));
-                }
+        if !in_setup {
+            let enabled_env = env_overrides.get("features.dictation.enabled");
+            let hint = enabled_env
+                .map(|v| format!("Set by {v}"))
+                .unwrap_or_else(|| "Use the microphone to dictate prompts.".to_owned());
+            setting_row(ui, p, "Enable dictation", &hint, |ui| {
+                ui.add_enabled_ui(enabled_env.is_none(), |ui| {
+                    if toggle_switch(ui, p, &mut features.dictation.enabled, "Enable dictation") {
+                        out.daemon_patch = Some(json!({
+                            "features": { "dictation": { "enabled": features.dictation.enabled } }
+                        }));
+                    }
+                });
             });
-        });
-
-        row_rule(ui, p);
+            row_rule(ui, p);
+        }
         show_stt_provider_row(
             ui,
             p,
@@ -428,39 +477,12 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, dict
                 })
             },
         );
-        section_gap(ui);
-        if dictation_only {
-            let selected = features.dictation.stt.model.as_deref().filter(|id| !id.is_empty());
-            if let Some(model) = models.models.iter().find(|m| {
-                m.kind == "stt" && selected.map_or(m.is_default, |id| id == m.id)
-            }) {
-                section_heading(ui, p, "Selected model", "More models are available in Settings → Voice.");
-                card(ui, p, |ui| {
-                    let detail = model.error.clone().unwrap_or_else(|| {
-                        format!("{} · {}", format_model_size(model.download_size_bytes), model.description)
-                    });
-                    setting_row(ui, p, &model.label, &detail, |ui| {
-                        if model.status == "installed" {
-                            badge(ui, p, Tone::Success, "Installed");
-                        } else if model.is_busy() {
-                            let progress = match (model.received_bytes, model.total_bytes) {
-                                (Some(n), Some(total)) if total > 0 && model.status == "downloading" => {
-                                    format!("Downloading {}%", (n.saturating_mul(100) / total).min(100))
-                                }
-                                _ => model.status.clone(),
-                            };
-                            badge(ui, p, Tone::Info, &progress);
-                        } else {
-                            let label = if model.status == "failed" { "Retry" } else { "Download" };
-                            if TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked() {
-                                out.action = Some(VoiceAction::DownloadModel(model.id.clone()));
-                            }
-                        }
-                    });
-                });
-                return out;
-            }
+        if in_setup {
+            ui.add_space(12.0);
+            ui.label(muted(p, "All models are in Settings → Voice."));
+            return out;
         }
+        section_gap(ui);
         let subtitle = model_env
             .map(|v| format!("Locked by {v}. sherpa-onnx runs on the CPU, transcribe.cpp on a GPU or CPU."))
             .unwrap_or_else(|| {
@@ -489,7 +511,7 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, dict
         );
     }
 
-    if dictation_only {
+    if in_setup {
         return out;
     }
 
@@ -1702,7 +1724,7 @@ fn validate_openai_tts_base_url(base_url: &str, has_custom_env_base: bool) -> Op
     None
 }
 
-fn format_model_size(bytes: u64) -> String {
+pub(super) fn format_model_size(bytes: u64) -> String {
     let mb = bytes as f64 / 1_000_000.0;
     if mb >= 1000.0 {
         format!("{:.1} GB", mb / 1000.0)
@@ -1711,7 +1733,7 @@ fn format_model_size(bytes: u64) -> String {
     }
 }
 
-fn format_languages_short(languages: &[String]) -> String {
+pub(super) fn format_languages_short(languages: &[String]) -> String {
     match languages {
         [] => "Unknown language".to_owned(),
         [only] => match only.as_str() {
@@ -1816,7 +1838,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_wizard_shows_selected_download_without_voice_mode() {
+    fn setup_has_the_dictation_settings_without_deletion_and_voice_mode() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut config = sample_config();
@@ -1837,8 +1859,7 @@ mod tests {
         let update = output.platform_output.accesskit_update.take().unwrap();
         let labels: Vec<_> = update.nodes.iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
-        assert!(labels.contains(&"Download"), "{labels:?}");
-        assert!(!labels.contains(&"Delete") && !labels.contains(&"Voice mode"));
+        assert!(labels.contains(&"OpenAI") && !labels.contains(&"Delete") && !labels.contains(&"Voice mode"), "{labels:?}");
         output.drop_without_applying_deltas();
     }
 

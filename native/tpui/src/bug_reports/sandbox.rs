@@ -49,7 +49,8 @@ pub fn try_out() -> Result<&'static str, String> {
     }
     let missing: Vec<&str> = [("bwrap", "bubblewrap"), ("socat", "socat")].into_iter().filter(|(name, _)| find(name).is_none()).map(|(_, name)| name).collect();
     if !missing.is_empty() {
-        return Err(format!("{} not installed", missing.join(" and ")));
+        let verb = if missing.len() > 1 { "are" } else { "is" };
+        return Err(format!("{} {verb} not installed", missing.join(" and ")));
     }
     // Some systems have the program and forbid what it does.
     let mut probe = Command::new(find("bwrap").unwrap_or_default());

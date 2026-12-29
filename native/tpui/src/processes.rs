@@ -20,7 +20,7 @@ mod net_io;
 #[cfg(any(target_os = "macos", windows))]
 mod portable;
 
-/// Number of historical samples kept for live Resources performance graphs (~2 min at 2s).
+/// History samples for live Resources graphs (~2 min at 2 s).
 pub const PERF_HISTORY_LEN: usize = 60;
 /// Number of samples kept per agent/owner for inline row sparklines on the Running tab.
 pub const ROW_SPARKLINE_LEN: usize = 20;
@@ -100,7 +100,7 @@ impl Default for OwnerHistory {
 }
 
 const INTERVAL: Duration = Duration::from_secs(2);
-/// CPU use needs two samples. The second one follows the first after this long.
+/// Delay between the two samples needed to compute CPU%.
 const WARM_UP: Duration = Duration::from_millis(500);
 /// The open files of an idle process are read again after this many samples. Reading them all takes
 /// longer than the rest of a sample.
@@ -253,7 +253,7 @@ pub struct ProcessInfo {
     /// Percent of one core. Linux includes unreported usage from children that exited.
     pub cpu: f32,
     pub memory: u64,
-    /// Read and write bytes per second. Windows counters include non-disk I/O.
+    /// Read/write bytes/s (Windows includes non-disk I/O).
     pub disk: DiskUse,
     /// Network receive and transmit bytes per second across TCP sockets.
     #[serde(default)]
@@ -299,7 +299,7 @@ pub struct ProcessSnapshot {
     pub total_memory: u64,
     /// The file system of the home directory.
     pub space: Option<DiskSpace>,
-    /// Physical GPUs on this computer that report utilization or VRAM.
+    /// Local physical GPUs reporting utilization or VRAM.
     pub gpus: Vec<GpuInfo>,
     /// Whether per-process network I/O telemetry is available for this snapshot.
     #[serde(default)]
@@ -480,13 +480,13 @@ impl Ids {
     }
 }
 
-/// The fields of `/proc/<pid>/stat` in use. Times are in clock ticks.
+/// Used `/proc/<pid>/stat` fields (times in clock ticks).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Stat {
     comm: String,
     parent: u32,
     own_time: u64,
-    /// Time of children that ended and were waited for.
+    /// Reaped children's CPU time.
     ended_children_time: u64,
     threads: u32,
     started: u64,
@@ -509,7 +509,7 @@ fn parse_stat(text: &str) -> Option<Stat> {
     })
 }
 
-/// Reads `/proc/<pid>/io`, whose counters include children that ended and were waited for.
+/// Reads `/proc/<pid>/io` (counters include reaped children).
 fn parse_io(text: &str) -> Option<DiskUse> {
     let field = |name: &str| {
         let value = text.lines().find_map(|line| line.strip_prefix(name))?;
@@ -543,6 +543,18 @@ fn parse_command(cmdline: &[u8], comm: &str) -> (String, String) {
     (clean(name.trim_start_matches('-')), clean(args))
 }
 
+fn is_daemon_command(name: &str, args: &str) -> bool {
+    name == "paseo-daemon"
+        || ((name.contains("paseo") || args.contains("paseo")) && DAEMON_MARKS.iter().any(|mark| args.contains(mark)))
+}
+
+/// Whether the command of `pid` starts a daemon of Paseo.
+pub fn is_daemon(proc: &Path, pid: u32) -> bool {
+    let cmdline = std::fs::read(proc.join(pid.to_string()).join("cmdline")).unwrap_or_default();
+    let (name, args) = parse_command(&cmdline, "");
+    is_daemon_command(&name, &args)
+}
+
 #[derive(Clone, Debug)]
 struct Known {
     stat: Stat,
@@ -555,9 +567,7 @@ struct Known {
 
 impl Known {
     fn is_daemon(&self) -> bool {
-        self.name == "paseo-daemon"
-            || ((self.name.contains("paseo") || self.args.contains("paseo"))
-                && DAEMON_MARKS.iter().any(|mark| self.args.contains(mark)))
+        is_daemon_command(&self.name, &self.args)
     }
 
     fn total_time(&self) -> u64 {
@@ -565,7 +575,7 @@ impl Known {
     }
 }
 
-/// Keeps the previous readings, which CPU use is measured against.
+/// Prior readings used to compute CPU deltas.
 struct Sampler {
     root: PathBuf,
     /// When the system started, in seconds of Unix time.
@@ -1160,7 +1170,7 @@ fn find_owners(known: &HashMap<u32, Known>) -> HashMap<u32, Option<Owner>> {
     let mut owners: HashMap<u32, Option<Owner>> = HashMap::with_capacity(known.len());
     let mut chain = Vec::new();
     for &pid in known.keys() {
-        // Walk up to a process whose owner is known, then settle the chain from there down.
+        // Walk up to known owner, then fill chain downward.
         let mut at = pid;
         while !owners.contains_key(&at) && !chain.contains(&at) && known.contains_key(&at) {
             chain.push(at);
@@ -1200,7 +1210,7 @@ struct Signal {
     changed: Condvar,
 }
 
-/// Samples processes on a thread of its own while something shows them.
+/// Background process sampler active while displayed.
 pub struct ProcessMonitor {
     pub snapshot: ProcessSnapshot,
     /// Fixed-capacity 2-minute ring buffer (60 × 2s) of recent totals for live performance graphs.
@@ -1220,6 +1230,8 @@ pub struct ProcessMonitor {
     collect_history: bool,
     hostname: String,
     pub limiter: Limiter,
+    #[cfg(target_os = "linux")]
+    pub io_throttler: crate::io_throttle::IoThrottler,
 }
 
 impl Default for ProcessMonitor {
@@ -1243,6 +1255,8 @@ impl Default for ProcessMonitor {
             collect_history: false,
             hostname: hostname.trim().to_owned(),
             limiter: Limiter::default(),
+            #[cfg(target_os = "linux")]
+            io_throttler: crate::io_throttle::IoThrottler::default(),
         }
     }
 }
@@ -1318,7 +1332,7 @@ impl ProcessMonitor {
         self.signal.changed.notify_one();
     }
 
-    /// Applies a process snapshot received from a remote daemon RPC.
+    /// Applies remote daemon RPC snapshot.
     pub fn apply_remote(&mut self, latest: ProcessSnapshot) {
         self.record_snapshot(latest);
     }
@@ -1335,9 +1349,20 @@ impl ProcessMonitor {
         self.revision += 1;
     }
 
-    /// Returns whether a new background process sample is queued.
+    pub fn controls_io(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.io_throttler.is_active();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    /// Returns whether a process sample or disk limit update is queued.
     #[inline]
     pub fn has_pending(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.io_throttler.has_pending() {
+            return true;
+        }
         self.samples.as_ref().is_some_and(|rx| !rx.is_empty())
     }
 
@@ -1596,7 +1621,7 @@ fn check_process_start(process: &Path, started: u64) -> io::Result<()> {
 use portable::terminate;
 
 #[cfg(not(any(target_os = "macos", windows)))]
-/// Sends SIGTERM to `pid` if it is still the process that started at `started`.
+/// Sends SIGTERM to `pid` if its start time still matches `started`.
 fn terminate(pid: u32, started: u64) -> io::Result<()> {
     check_process_start(Path::new(&format!("/proc/{pid}")), started)?;
     #[cfg(target_os = "linux")]
@@ -1818,6 +1843,20 @@ mod tests {
     }
 
     #[test]
+    fn the_command_of_a_service_tells_whether_it_runs_the_daemon() {
+        let is_daemon = |command: &str| {
+            let (name, args) = parse_command(command.replace(' ', "\0").as_bytes(), "comm");
+            is_daemon_command(&name, &args)
+        };
+        assert!(is_daemon("node --disable-warning=DEP0040 /usr/lib/node_modules/.bin/paseo daemon run --home /home/me/.paseo"));
+        assert!(is_daemon("/usr/bin/paseo-bun daemon run"));
+        assert!(is_daemon("/home/me/.local/opt/turbopaseo/v1/paseo-daemon"));
+        // They can have a daemon among their children.
+        assert!(!is_daemon("/usr/bin/konsole"));
+        assert!(!is_daemon("tmux new-session -s paseo"));
+    }
+
+    #[test]
     fn ids_inherited_from_the_daemon_do_not_name_an_owner() {
         let stale = "PASEO_AGENT_ID=old";
         let known = HashMap::from([
@@ -1961,7 +2000,7 @@ mod tests {
         let disk: Vec<_> = snapshot.processes.iter().map(|p| p.disk).collect();
         let expected = [(100, 200), (0, 25)].map(|(read, written)| DiskUse { read, written });
         assert_eq!(disk, expected);
-        // A process that becomes readable late has no rate yet.
+        // Newly readable process has no rate yet.
         let unread = HashMap::from([(20, process(1, 0, 0, "PASEO_AGENT_ID=a", "cargo"))]);
         advance(&mut sampler, unread, Some(1));
         let third = HashMap::from([(20, with_disk(1, 300, 9000))]);

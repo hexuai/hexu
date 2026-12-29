@@ -31,16 +31,16 @@ use store::{Names, Store};
 const FILE: &str = "statistics.db";
 /// Requests are added up for each quarter of an hour, because some time zones are apart by that.
 pub const SLOT_SECS: i64 = 15 * 60;
-/// How long after a run the next one starts while the page is shown.
+/// Rescan interval while page is visible.
 const INTERVAL: Duration = Duration::from_secs(60);
-/// The same while it is not. What is deleted between two runs is never counted, so this is short.
+/// Rescan interval while hidden (kept short to capture transcripts before deletion).
 const HIDDEN_INTERVAL: Duration = Duration::from_secs(300);
-/// How long after the start of the app the first run starts while the page is not shown.
+/// Startup delay before the first background scan while hidden.
 const FIRST_DELAY: Duration = Duration::from_secs(60);
 /// How often a run shows what it has so far.
 const REPORT: Duration = Duration::from_secs(3);
 
-/// What was used or written. The parts are never counted twice, except for `reasoning`.
+/// Usage counters (disjoint except `reasoning`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Amount {
     /// Without what was read from or written to the cache.
@@ -54,7 +54,7 @@ pub struct Amount {
     pub reasoning: u64,
     pub requests: u64,
     pub searches: u64,
-    /// What the agent itself says it cost, in millionths of a dollar.
+    /// Agent-reported cost in microdollars.
     pub reported: u64,
     pub added: u64,
     pub removed: u64,
@@ -84,7 +84,7 @@ impl AddAssign for Amount {
     }
 }
 
-/// Who made a request or an edit, and how. What is not known is empty.
+/// Request/edit attribution metadata (empty if unknown).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Context {
@@ -261,7 +261,7 @@ impl Statistics {
         self.start_download(ctx, true);
     }
 
-    /// Downloads the current prices when those in use are old.
+    /// Auto-downloads prices when stale.
     fn refresh_prices(&mut self, ctx: &egui::Context) {
         if self.download.is_some() {
             return;
@@ -300,7 +300,7 @@ impl Statistics {
         }
     }
 
-    /// How long it is until the next run, or `None` when that is due.
+    /// Time until next scan (`None` if due).
     fn rest(&self, shown: bool) -> Option<Duration> {
         // What is known is shown at once when the page is opened for the first time. A run that has
         // failed waits, or each frame would start another one.

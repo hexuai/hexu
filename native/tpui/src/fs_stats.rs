@@ -236,7 +236,7 @@ struct RawBlockDevice {
     discard_ios: u64,
 }
 
-/// Live block device rates computed between two consecutive samples.
+/// Block device rates between consecutive samples.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DeviceRate {
     pub name: String,
@@ -699,7 +699,7 @@ pub struct PruneResult {
     pub errors: Vec<String>,
 }
 
-/// Result of a user-triggered `git gc --auto` on a repository.
+/// User-triggered `git gc --auto` result.
 #[derive(Clone, Debug)]
 pub struct GitGcResult {
     pub repo_name: String,
@@ -842,7 +842,7 @@ pub struct FsPerfSample {
     pub writeback_bytes: u64,
     /// Peak FS commit/TXG stall duration in ms observed on this sample (>= 500ms marks a stall).
     pub commit_stall_ms: u64,
-    /// Number of OOM kills observed since the prior sample.
+    /// OOM kills since the previous sample.
     pub oom_delta: u64,
 }
 
@@ -998,7 +998,7 @@ impl FsMonitor {
         }
     }
 
-    /// Runs `git gc --auto` for `repo_path` on a background thread.
+    /// Runs `git gc --auto` off-thread for `repo_path`.
     pub fn start_git_gc(&mut self, repo_name: String, repo_path: String, ctx: &egui::Context) {
         if self.gc_rx.is_some() {
             return;

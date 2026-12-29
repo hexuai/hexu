@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Checks that a built tp keeps to clig.dev and clispec.dev, with a home and prefix of its own."""
 
+import functools
 import hashlib
+import http.server
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -14,8 +17,8 @@ from pathlib import Path
 PASEO = """#!/bin/sh
 case "$1" in --unpack=*) ;; *) exit 1 ;; esac
 mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1
-printf '#!/bin/sh\\necho %s\\n' > paseo
-chmod 755 paseo
+printf '#!/bin/sh\\necho %s\\n' > paseo-tp
+chmod 755 paseo-tp
 printf '{"version":"1.2.3"}' > package.json
 """
 UI = """#!/bin/sh
@@ -71,28 +74,39 @@ def check_install(tp: str) -> None:
 
         def installed() -> tuple[str, bool]:
             paseo = subprocess.run(
-                [f"{root}/bin/paseo"], check=True, capture_output=True, text=True, timeout=60
+                [f"{root}/bin/paseo-tp"], check=True, capture_output=True, text=True, timeout=60
             )
             entry = Path(root) / "share/applications/tpui.desktop"
             assert entry.exists() == (Path(root) / "bin/tpui").exists()
             return paseo.stdout.strip(), entry.exists()
 
         opt, links = Path(root) / "opt/turbopaseo", Path(root) / "bin"
+        links.mkdir()
+        other = links / "paseo"
+        other.write_text("other install", encoding="utf-8")
         has_ui = len(names) > 1
         release("v1.2.3-1", PASEO % "one", UI)
         done = run("install")
         assert done.returncode == 0 and json.loads(done.stdout)["changed"], done
         assert installed() == ("one", has_ui)
-        assert sorted(os.listdir(links)) == ["paseo", "tpui"][: len(names)], "a draft stays"
-        for command in os.listdir(links):
+        assert other.read_text(encoding="utf-8") == "other install"
+        commands = ["paseo-tp", "tpui"][: len(names)]
+        assert sorted(os.listdir(links)) == ["paseo", *commands], "a draft stays"
+        for command in commands:
             assert os.readlink(links / command) == str(opt / "current" / command)
         assert json.loads(run("install").stdout)["changed"] is False
 
         latest = "v1.2.3-2"
-        release(latest, PASEO % "two", "#!/bin/sh\nexit 127\n")
+        release(latest, PASEO.replace("paseo-tp", "paseo") % "two", "#!/bin/sh\nexit 127\n")
         done = run("install")
         assert done.returncode == 0 and ("left out tpui" in done.stderr) == has_ui, done
         assert installed() == ("two", False)
+        assert other.read_text(encoding="utf-8") == "other install"
+        other.unlink()
+        (links / "paseo-tp").rename(other)
+        assert json.loads(run("install").stdout)["changed"] is True
+        assert installed() == ("two", False) and not other.is_symlink()
+        other.symlink_to("/another/installation/paseo")
 
         latest = "v1.2.3-3"
         release(latest, PASEO % "three", UI)
@@ -117,9 +131,49 @@ def check_install(tp: str) -> None:
         assert (opt / "previous").read_text() == f"{kept[1]}\n"
         assert run("rollback").returncode == 0
         assert os.readlink(opt / "current") == kept[1] and installed() == ("two", False)
-        assert os.listdir(links) == ["paseo"], "a draft stays"
+        assert sorted(os.listdir(links)) == ["paseo", "paseo-tp"], "a draft stays"
         assert sorted(os.listdir(opt)) == ["current", *kept, "previous", "release"]
+        assert run("remove").returncode == 0
+        assert os.readlink(other) == "/another/installation/paseo"
+        assert not (links / "paseo-tp").is_symlink()
     server.shutdown()
+
+
+def check_transcribe(folder: Path, run) -> None:
+    """A release's transcribe.json makes tp fetch that library, only with its checksum, and do without it."""
+    library = folder / "upstream" / "libtranscribe.so"
+    library.parent.mkdir(parents=True)
+    library.write_text("library", encoding="utf-8")
+    served = folder / "served"
+    served.mkdir()
+    with tarfile.open(served / "library.tar.gz", "w:gz") as archive:
+        archive.add(library.parent, arcname="build")
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(served))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/library.tar.gz"
+        digest = hashlib.sha256((served / "library.tar.gz").read_bytes()).hexdigest()
+
+        def release(name: str, sha256: str) -> str:
+            """A paseo-tp stand-in whose files hold a manifest."""
+            manifest = json.dumps({"version": "1", "url": url, "sha256": sha256})
+            program = folder / name
+            program.write_text(f"{PASEO % name}printf '%s' '{manifest}' > transcribe.json\n", encoding="utf-8")
+            line = f"{hashlib.sha256(program.read_bytes()).hexdigest()}  {name}\n"
+            Path(f"{program}.sha256").write_text(line, encoding="utf-8")
+            return str(program)
+
+        current = folder.parent / "opt" / "turbopaseo" / "current"
+        installed = current / "transcribe"
+        done = run("install", release("bad-library", "0" * 64))
+        assert done.returncode == 0 and "checksum mismatch for transcribe.cpp" in done.stderr, done
+        assert current.exists() and not installed.exists()
+        assert sorted(path.name for path in current.resolve().glob("transcribe*")) == ["transcribe.json"]
+        done = run("install", release("good-library", digest))
+        assert done.returncode == 0, done
+        assert (installed / "libtranscribe.so").read_text(encoding="utf-8") == "library"
+        assert run("remove").returncode == 0
+        server.shutdown()
 
 
 def main() -> None:
@@ -201,6 +255,27 @@ def main() -> None:
         assert data("releases")["items"] == []
         assert data("prune", "--dry-run")["changed"] is False
         fails("not_found", "rollback")
+        links = Path(root) / "bin"
+        links.mkdir()
+        cli = links / ("paseo-tp.cmd" if os.name == "nt" else "paseo-tp")
+        original = links / ("paseo.cmd" if os.name == "nt" else "paseo")
+        for path in (cli, original):
+            path.write_text("other install", encoding="utf-8")
+        release = Path(root) / "opt/turbopaseo/old"
+        release.mkdir(parents=True)
+        (release / ".tp-tag").write_text("legacy", encoding="utf-8")
+        (release / ("paseo.exe" if os.name == "nt" else "paseo")).touch()
+        fails("conflict", "rollback", "legacy")
+        assert cli.read_text(encoding="utf-8") == "other install"
+        cli.unlink()
+        assert data("rollback", "legacy")["changed"]
+        if os.name == "nt":
+            assert str(release / "paseo.exe") in cli.read_text(encoding="utf-8")
+        else:
+            assert cli.resolve() == release / "paseo"
+        assert data("remove")["changed"]
+        assert original.read_text(encoding="utf-8") == "other install"
+        assert not cli.exists() and not cli.is_symlink()
         fails("usage", "status", "--follow")
         fails("usage", "logs", "--lines=abc")
         fails("not_found", "logs")
@@ -299,6 +374,9 @@ def main() -> None:
         assert os.listdir(Path(root) / "turbopaseo") == ["config.json"], "a draft stays"
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")
+
+        if os.name == "posix":
+            check_transcribe(Path(root) / "transcribe", run)
     print("tp-check: passed")
 
 

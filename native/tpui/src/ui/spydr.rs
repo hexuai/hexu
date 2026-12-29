@@ -53,7 +53,7 @@ enum Screen {
     Settings,
 }
 
-/// The question that the details ask before something happens.
+/// Confirmation prompt inside details panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asking {
     Reject,
@@ -97,7 +97,7 @@ impl Group {
 #[derive(Default)]
 pub struct View {
     screen: Screen,
-    /// The run on screen. The newest without a choice.
+    /// Selected run (defaults to newest).
     run: Option<TaskId>,
     selected: Option<TaskId>,
     folded: HashSet<TaskId>,
@@ -307,7 +307,7 @@ impl Page<'_> {
         .or(action)
     }
 
-    /// What of the run waits for the user, the most urgent first.
+    /// Run items awaiting user input, most urgent first.
     fn banner(&self, run: TaskId, cards: &BTreeMap<TaskId, Card>) -> Option<Banner> {
         let spydr = self.spydr();
         let asks = spydr.subtree(run).into_iter().find_map(|id| {
@@ -402,7 +402,7 @@ impl Page<'_> {
         order.into_iter().map(|id| (id, card(id))).collect()
     }
 
-    /// How long the agents have been at a task, or how long it took.
+    /// Elapsed or total agent time on a task.
     fn time_of(&self, id: TaskId, task: &Task) -> String {
         let since = self.spydr().calls(id).filter_map(Call::since).min();
         let now = self.state.frame_now_secs;
@@ -533,7 +533,7 @@ impl Page<'_> {
         }
     }
 
-    /// The buttons that change how the web is shown.
+    /// Web display-mode toggles.
     fn show_controls(&mut self, ui: &mut Ui, view: Rect, free: Rect, mode: Mode) -> Option<Action> {
         let p = self.p;
         let mut settings = self.spydr().settings().clone();
@@ -636,7 +636,7 @@ impl Page<'_> {
         }
     }
 
-    /// The agent of a call that waits for an answer from the user.
+    /// Agent of a call awaiting user input.
     fn asks(&self, call: &Call) -> bool {
         let agent = self.state.agents.get(call.agent_id());
         agent.is_some_and(|agent| agent.snapshot.agent_status() == AgentStatus::NeedsInput)
@@ -1009,7 +1009,7 @@ impl Page<'_> {
             remember(DRAFT_KEY, &draft);
         }
         self.view.draft = Some(draft);
-        // Settings that changed in the frame of the start are saved in the next one.
+        // Settings changed on launch frame persist next frame.
         action.or_else(|| (settings != *state.spydr.settings()).then(|| Action::Set(settings.into())))
     }
 
@@ -1312,7 +1312,7 @@ impl Page<'_> {
     }
 }
 
-/// A line below the web about something that waits for the user, with a button that goes there.
+/// Footer banner for pending user action with jump button.
 struct Banner {
     tint: Color32,
     text: String,
@@ -1326,7 +1326,7 @@ enum Goal {
     Retry(TaskId),
 }
 
-/// What a task is at, in a few words.
+/// Short task status summary.
 struct Progress {
     icon: Icon,
     group: Group,
@@ -1435,7 +1435,7 @@ fn stepper(
         }
         ui.scope(|ui| {
             let style = ui.style_mut();
-            // With padding the number is higher than the buttons and moves the second one down.
+            // Padding makes number taller than buttons, shifting second button down.
             style.spacing.button_padding.y = 0.0;
             style.text_styles.insert(style.drag_value_text_style.clone(), ui_font(Weight::Medium, 13.0));
             let visuals = &mut style.visuals;
@@ -1655,7 +1655,7 @@ fn choose_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]
     }
 }
 
-/// The provider and the model side by side, below each other where there is no room.
+/// Provider and model pickers (side-by-side, stacking when narrow).
 fn model_selects(
     ui: &mut Ui,
     p: &Palette,
@@ -1686,7 +1686,9 @@ fn model_selects(
             ui.vertical(|ui| {
                 label(ui, "Provider");
                 select(ui, p, "provider", text, style, |ui| {
-                    for provider in providers.iter().filter(|provider| available(provider)) {
+                    let usable = providers.iter().filter(|provider| available(provider));
+                    let is_cloud = |entry: &&ProviderSnapshotEntry| crate::state::is_cloud_provider(&entry.provider);
+                    let count = super::new_workspace::show_cloud_separated(ui, p, usable, is_cloud, |ui, provider| {
                         let label = provider_name(providers, &provider.provider);
                         let brand = BrandIcon::for_provider(&provider.provider);
                         let row = MenuRow {
@@ -1699,8 +1701,8 @@ fn model_selects(
                         if menu_row(ui, p, row).clicked() {
                             picked = Some(provider.provider.clone());
                         }
-                    }
-                    if !providers.iter().any(available) {
+                    });
+                    if count == 0 {
                         menu_message(ui, p, "No enabled providers");
                     }
                 });
@@ -1718,7 +1720,7 @@ fn model_selects(
                         .and_then(|m| BrandIcon::for_model(&m.id, m.name(), &choice.provider))
                 })
                 .or_else(|| BrandIcon::for_provider(&choice.provider));
-            let menu_width = model_menu_width(ui, models, true);
+            let menu_width = model_menu_width(ui, &choice.provider, models, true);
             let style = SelectStyle {
                 brand: model_brand,
                 width: Some(width),
@@ -1729,7 +1731,7 @@ fn model_selects(
             ui.vertical(|ui| {
                 label(ui, "Model");
                 select(ui, p, "model", text, style, |ui| {
-                    model = model_menu(ui, p, models, choice.model.as_deref(), true, 0.0);
+                    model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
                 });
             });
             if let Some(model) = model {
@@ -2041,7 +2043,7 @@ mod tests {
     fn the_number_of_agents_is_set_in_the_form_and_beside_the_web() {
         let mut app = App::new(vec2(1280.0, 1000.0));
         let label = find(&app.settle(), "Agents at once").unwrap();
-        // The buttons are below the label, one on each side of the number.
+        // Buttons flank the number below the label.
         let row = label.bottom() + 16.0;
         app.click_at(pos2(label.left() + STEPPER.x - 12.0, row));
         assert_eq!(app.state.spydr.settings().concurrency, 5);
@@ -2169,6 +2171,59 @@ mod tests {
         assert_eq!(settings.model_for(Role::Reviewer).provider, "claude");
         app.click("Clear overrides");
         assert!(app.state.spydr.settings().role_models.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn the_provider_menu_lists_cloud_providers_last_without_a_heading() {
+        let (ctx, state) = super::super::tests::test_ctx_and_state();
+        let entry = |(id, label): (&str, &str)| ProviderSnapshotEntry {
+            provider: id.into(),
+            label: Some(label.into()),
+            ..Default::default()
+        };
+        let providers =
+            [("a-cloud", "Alpha"), ("b", "Beta"), ("c-cloud", "Gamma"), ("d", "Delta")].map(entry);
+        let mut choice = ModelChoice::default();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>| -> Texts {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| model_selects(ui, &state.palette, &providers, "test", &mut choice));
+            out.textures_delta.clear();
+            let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+                Shape::Text(text) => {
+                    Some((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size())))
+                }
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect()
+        };
+        frame(Vec::new());
+        let closed = frame(Vec::new());
+        let pos = find(&closed, "Choose a provider").expect("the select").center();
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        for _ in 0..10 {
+            frame(Vec::new());
+        }
+        // What the open menu added, from top to bottom.
+        let mut rows = frame(Vec::new());
+        rows.retain(|(text, _)| find(&closed, text).is_none());
+        rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        let rows: Vec<_> = rows.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(rows, ["Beta", "Delta", "Alpha", "Gamma"]);
     }
 
     #[test]

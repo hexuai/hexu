@@ -1,8 +1,11 @@
+mod usage;
+
 use crate::browser::{open_external_file, open_external_url};
 use crate::icons::Icon;
-use crate::skills::{Action, CLI_VERSION, Filter, Inventory, Library, Skill, SkillStats, Status, UsageOrder, UsagePeriod};
+use crate::skills::{Action, CLI_VERSION, Filter, Inventory, Skill, Status};
 use crate::state::{AppState, home_relative, plural};
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::better_paseo::format_tokens;
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::settings::setting_row;
 use crate::ui::widgets::{
@@ -13,7 +16,7 @@ use crate::ui::widgets::{
 use egui::{Align, Color32, Layout, RichText, Stroke, TextWrapMode, Ui, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let workspace = state
@@ -87,7 +90,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(8.0);
         }
         if library.filter == Filter::Usage {
-            open_session = show_usage(ui, &p, library, now, agents);
+            open_session = usage::show(ui, &p, library, now, agents, &mut error);
             return;
         }
         if library.filter == Filter::Hygiene {
@@ -365,254 +368,6 @@ fn overview(
         }
     });
     next
-}
-
-fn show_usage(
-    ui: &mut Ui,
-    p: &Palette,
-    library: &mut Library,
-    now: i64,
-    agents: &HashMap<String, crate::state::AgentEntry>,
-) -> Option<String> {
-    let total = library.inventory.unique_name_count;
-    if total == 0 {
-        let title = if library.busy() {
-            "Scanning skill folders…"
-        } else {
-            "No installed skills found"
-        };
-        empty_state(ui, p, Icon::ChartColumn, title, "", None);
-        return None;
-    }
-
-    let order = library.usage_order;
-    let choices = [
-        (UsageOrder::MostRead, "Most read"),
-        (UsageOrder::Unused, "Unused"),
-        (UsageOrder::Largest, "Largest"),
-        (UsageOrder::Recent, "Recent"),
-    ];
-    if let Some(order) = segmented_control(ui, p, &choices, order) {
-        library.set_usage_order(order);
-        if order == UsageOrder::Unused {
-            library.set_usage_period(UsagePeriod::All, now);
-        }
-    }
-    ui.add_space(8.0);
-    let periods = [
-        (UsagePeriod::All, "All time"),
-        (UsagePeriod::Days7, "7 days"),
-        (UsagePeriod::Days30, "30 days"),
-        (UsagePeriod::Days90, "90 days"),
-        (UsagePeriod::Dormant, "Dormant"),
-    ];
-    let period = segmented_control(ui, p, &periods, library.usage_period)
-        .unwrap_or(library.usage_period);
-    if period != UsagePeriod::All && library.usage_order == UsageOrder::Unused {
-        library.set_usage_order(UsageOrder::MostRead);
-    }
-    library.set_usage_period(period, now);
-    if period != UsagePeriod::All {
-        crate::pane::changes_in(86_400 - now.rem_euclid(86_400));
-    }
-    ui.add_space(8.0);
-    search_field(
-        ui,
-        p,
-        "skills_usage_search",
-        &mut library.query,
-        "Search skills, sources, paths",
-        ui.available_width(),
-    );
-    let order = library.usage_order;
-    let searching = !library.query.trim().is_empty();
-    let stats = library.stats();
-    let read_count = plural(stats.reads, "observed read");
-    let read_count = match period {
-        UsagePeriod::Days7 | UsagePeriod::Days30 | UsagePeriod::Days90 => {
-            format!("{read_count} in range")
-        }
-        _ => read_count,
-    };
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new(format!(
-            "{} used · {} unused · {}",
-            stats.used,
-            total.saturating_sub(stats.used),
-            read_count,
-        ))
-        .font(ui_font(Weight::SemiBold, 15.0))
-        .color(p.foreground),
-    );
-    if stats.sized_skills > 0 {
-        let mut footprint = format!(
-            "~{} instruction tokens · ~{} in unused skills",
-            stats.instruction_tokens, stats.unused_instruction_tokens,
-        );
-        if stats.sized_skills < total {
-            footprint.push_str(&format!(" · sizes available for {} of {total}", stats.sized_skills));
-        }
-        ui.label(muted(p, footprint));
-    }
-    ui.label(muted(
-        p,
-        "Usage covers successful SKILL.md reads seen in local agent history. Token estimates use the largest installed copy at about four bytes per token.",
-    ));
-    if let Some((first, last)) = stats.first_detailed_read.zip(stats.last_detailed_read) {
-        ui.label(muted(p, format!("Read history observed {} to {} (UTC)", usage_date(first), usage_date(last))));
-    } else {
-        ui.label(muted(p, "No dated read history recorded yet"));
-    }
-    if period == UsagePeriod::Dormant {
-        ui.label(muted(p, "Previously read, with no observed read in the last 30 days"));
-    }
-    ui.add_space(8.0);
-
-    if stats.rows.is_empty() {
-        let title = if searching {
-            "No matching skills in this view"
-        } else if order == UsageOrder::Unused {
-            "Every installed skill has an observed read"
-        } else if period == UsagePeriod::Dormant {
-            "No dormant skills"
-        } else {
-            "No reads observed in this range"
-        };
-        empty_state(ui, p, Icon::ChartColumn, title, "", None);
-        return None;
-    }
-    let selection_id = ui.scope_id().with("skill_usage_selection");
-    let mut selected = ui.ctx().data(|data| data.get_temp::<String>(selection_id));
-    let mut reveal_details = false;
-    let viewport = (ui.clip_rect().bottom() - ui.cursor().top() - 44.0).max(ui_row(200.0));
-    list_card(ui, p, |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt(("skills_usage", order, period))
-            .max_height(viewport)
-            .auto_shrink([false, true])
-            .show_rows(ui, ui_row(70.0), stats.rows.len(), |ui, rows| {
-                for index in rows {
-                    let row = &stats.rows[index];
-                    let tokens = row.instruction_tokens.map_or_else(
-                        || "Token size unavailable".to_owned(),
-                        |tokens| format!("~{tokens} instruction tokens"),
-                    );
-                    let last = row.last_read.map_or_else(
-                        || "No observed reads".to_owned(),
-                        |last| {
-                            let date = last.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
-                            format!("Last read {date}")
-                        },
-                    );
-                    let detail = format!("{} · {tokens} · {last}", plural(row.reads, "read"));
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), ui_row(70.0)),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            egui::Frame::new()
-                                .inner_margin(egui::Margin::symmetric(12, 4))
-                                .show(ui, |ui| {
-                                    let expanded = selected.as_deref() == Some(row.name.as_str());
-                                    let button = egui::Button::new(
-                                        RichText::new(&row.name)
-                                            .font(ui_font(Weight::SemiBold, 14.0))
-                                            .color(p.foreground),
-                                    )
-                                    .truncate()
-                                    .selected(expanded)
-                                    .min_size(Vec2::new(0.0, ui_row(CONTROL_HEIGHT)));
-                                    if ui.add(button).clicked() {
-                                        selected = if expanded {
-                                            None
-                                        } else {
-                                            Some(row.name.clone())
-                                        };
-                                        reveal_details = selected.is_some();
-                                        ui.ctx().data_mut(|data| {
-                                            if let Some(name) = &selected {
-                                                data.insert_temp(selection_id, name.clone());
-                                            } else {
-                                                data.remove::<String>(selection_id);
-                                            }
-                                        });
-                                    }
-                                    let counts = format!("{} · {} · {tokens}",
-                                        plural(row.reads, "read"), plural(row.session_count(), "known session"));
-                                    let label = ui.add(egui::Label::new(muted(p, counts)).truncate());
-                                    tooltip(label, p, &detail, None);
-                                    ui.add(egui::Label::new(muted(p, last)).truncate());
-                                });
-                        },
-                    );
-                }
-            });
-    });
-    let skill = stats.skill(selected.as_deref()?)?;
-    if reveal_details {
-        ui.scroll_to_cursor(Some(Align::Min));
-    }
-    show_usage_details(ui, p, skill, agents)
-}
-
-fn usage_date(at: i64) -> String {
-    jiff::Timestamp::from_second(at)
-        .map(|at| at.to_zoned_datetime(jiff::tz::TimeZone::UTC).date().to_string())
-        .unwrap_or_default()
-}
-
-fn show_usage_details(
-    ui: &mut Ui,
-    p: &Palette,
-    skill: &SkillStats,
-    agents: &HashMap<String, crate::state::AgentEntry>,
-) -> Option<String> {
-    ui.add_space(12.0);
-    ui.label(RichText::new(&skill.name).font(ui_font(Weight::SemiBold, 15.0)));
-    if skill.reads_with_output > 0 {
-        ui.label(muted(p, format!(
-            "~{} captured output tokens from {} of {} reads",
-            skill.output_tokens, skill.reads_with_output, skill.reads,
-        )));
-    } else {
-        ui.label(muted(p, "No captured read output"));
-    }
-    for (heading, counts) in [
-        ("Reads by project", &skill.projects),
-        ("Reads by provider", &skill.providers),
-    ] {
-        egui::CollapsingHeader::new(heading).id_salt((&skill.name, heading)).show(ui, |ui| {
-            if counts.is_empty() {
-                ui.label(muted(p, "No attribution recorded"));
-            }
-            for (label, count) in counts {
-                ui.label(format!("{label} · {}", plural(*count, "read")));
-            }
-        });
-    }
-    ui.label(RichText::new("Recent reads").font(ui_font(Weight::SemiBold, 13.0)));
-    if skill.recent.is_empty() {
-        ui.label(muted(p, "No dated reads recorded"));
-    }
-    let mut open_session = None;
-    for read in &skill.recent {
-        ui.horizontal_wrapped(|ui| {
-            let captured = read.output_tokens.map(|tokens| format!("~{tokens} output tokens"));
-            let date = jiff::Timestamp::from_second(read.at).map(|at| at.to_string()).unwrap_or_default();
-            let detail = [Some(date.as_str()), read.project.as_deref(), read.provider.as_deref(), captured.as_deref()]
-                .into_iter().flatten().collect::<Vec<_>>().join(" · ");
-            ui.label(muted(p, detail));
-            if let Some(entry) = agents.get(&read.agent) {
-                let button = egui::Button::new(entry.snapshot.display_title()).truncate();
-                if ui.add(button).clicked() {
-                    open_session = Some(read.agent.clone());
-                }
-            } else {
-                ui.label(muted(p, "Session unavailable"));
-            }
-        });
-    }
-    open_session
 }
 
 fn show_hygiene(
@@ -954,7 +709,7 @@ fn show_metadata(ui: &mut Ui, p: &Palette, skill: &Skill, last_used: Option<&str
             ui.label(muted(p, &skill.version));
         }
         if let Some(tokens) = skill.instruction_tokens {
-            let label = ui.label(muted(p, format!("~{tokens} instruction tokens")));
+            let label = ui.label(muted(p, format!("~{} instruction tokens", format_tokens(tokens))));
             tooltip(label, p, "Estimated from SKILL.md size at about four bytes per token", None);
         }
         if let Some(day) = last_used.and_then(|value| value.get(..10)) {
@@ -1006,32 +761,8 @@ fn show_skill_details(
         ));
     }
     ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        if TextButton::new(ButtonKind::Secondary, "Open SKILL.md")
-            .icon(Icon::FileText)
-            .show(ui, p)
-            .clicked()
-            && let Err(reason) = open_external_file(&skill.file)
-        {
-            *error = Some(reason);
-        }
-        if let Some(url) = skill.source.as_ref().and_then(|source| source.url())
-            && TextButton::new(ButtonKind::Ghost, "Open source")
-                .icon(Icon::ExternalLink)
-                .show(ui, p)
-                .clicked()
-            && let Err(reason) = open_external_url(url.as_str())
-        {
-            *error = Some(reason);
-        }
-        if IconButton::new(Icon::Copy, "Copy SKILL.md path")
-            .show(ui, p)
-            .clicked()
-        {
-            ui.ctx()
-                .copy_text(skill.file.to_string_lossy().into_owned());
-        }
-    });
+    let source = skill.source.as_ref().and_then(|source| source.url());
+    file_buttons(ui, p, &skill.file, source.as_ref().map(|url| url.as_str()), error);
     if skill.update.is_some() {
         let label = if skill.status == Status::Update {
             "Install update"
@@ -1041,6 +772,34 @@ fn show_skill_details(
         return update_button(ui, p, busy, label);
     }
     false
+}
+
+fn file_buttons(ui: &mut Ui, p: &Palette, file: &Path, source: Option<&str>, error: &mut Option<String>) {
+    ui.horizontal_wrapped(|ui| {
+        if TextButton::new(ButtonKind::Secondary, "Open SKILL.md")
+            .icon(Icon::FileText)
+            .show(ui, p)
+            .clicked()
+            && let Err(reason) = open_external_file(file)
+        {
+            *error = Some(reason);
+        }
+        if let Some(url) = source
+            && TextButton::new(ButtonKind::Ghost, "Open source")
+                .icon(Icon::ExternalLink)
+                .show(ui, p)
+                .clicked()
+            && let Err(reason) = open_external_url(url)
+        {
+            *error = Some(reason);
+        }
+        if IconButton::new(Icon::Copy, "Copy SKILL.md path")
+            .show(ui, p)
+            .clicked()
+        {
+            ui.ctx().copy_text(file.to_string_lossy().into_owned());
+        }
+    });
 }
 
 fn show_group_details<'a>(

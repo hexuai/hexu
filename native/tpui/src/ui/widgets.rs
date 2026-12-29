@@ -1,3 +1,4 @@
+use super::mode_rates;
 use crate::icons::{BrandIcon, FileIcon, Icon};
 use crate::flow;
 use crate::motion::{self, Hover};
@@ -589,7 +590,7 @@ impl<'a> IconButton<'a> {
         }
     }
 
-    /// For a button with other colours than the theme: tooltips keep those of the theme.
+    /// Theme palette for tooltips on custom-colored buttons.
     pub const fn tooltip_palette(mut self, p: &'a Palette) -> Self {
         self.tooltip_palette = Some(p);
         self
@@ -606,7 +607,7 @@ impl<'a> IconButton<'a> {
         self
     }
 
-    /// A 24 pt button with a 14 pt icon, for rows and toolbars inside panels.
+    /// 24 pt button, 14 pt icon (panel rows/toolbars).
     pub const fn small(mut self) -> Self {
         self.size = 24.0;
         self.icon_size = 14.0;
@@ -626,7 +627,7 @@ impl<'a> IconButton<'a> {
         self
     }
 
-    /// Fills the button in the warning colour, for an active risky mode.
+    /// Warning fill for active risky mode.
     pub const fn warning(mut self, warning: bool) -> Self {
         self.warning = warning;
         self
@@ -638,7 +639,7 @@ impl<'a> IconButton<'a> {
         self
     }
 
-    /// A 14 pt icon in a button of the usual size.
+    /// 14 pt icon in standard-size button.
     pub const fn small_icon(mut self) -> Self {
         self.icon_size = 14.0;
         self
@@ -839,8 +840,7 @@ pub fn paint_edge_fade(ui: &Ui, view: Rect, direction: egui::Direction, hidden: 
     ui.painter().add(egui::Shape::gradient_rect(edge, direction, colors));
 }
 
-/// Fades text that spans `text` where `view` cuts it at the sides. `fill` is painted on the page
-/// behind it.
+/// Fades horizontal `text` overflow at `view` edges against background `fill`.
 pub fn paint_text_fades(ui: &Ui, view: Rect, text: Rangef, fill: Color32) {
     let fill = ui.stack().bg_color().blend(fill);
     let before = (view.left() - text.min).min(text.span());
@@ -870,7 +870,7 @@ pub fn show_with_end_fades<R>(
     output
 }
 
-/// Width of the column with the plus or minus sign of a changed line.
+/// Column width for diff `+`/`-` sign.
 pub fn diff_sign_width(font_size: f32) -> f32 {
     (font_size * 4.0 / 3.0).round()
 }
@@ -899,7 +899,7 @@ pub fn tooltip(resp: Response, p: &Palette, text: &str, shortcut: Option<&str>) 
     if !text.is_empty() {
         crate::render_cache::record_tooltip_rect(resp.interact_rect);
     }
-    // An overlay opened from the keyboard can cover a widget the pointer still rests on.
+    // Keyboard-opened overlay may cover a hovered widget.
     if text.is_empty() || !resp.contains_pointer() {
         return resp;
     }
@@ -1032,7 +1032,7 @@ const KEY_CAP_HEIGHT: f32 = 18.0;
 
 /// The baseline that puts the capitals of a key cap in the middle of `rect`.
 fn key_cap_baseline(ui: &Ui, rect: Rect) -> f32 {
-    /// Height of a capital letter for each point of font size.
+    /// Cap-height per font point.
     const CAPITAL: f32 = 0.727;
     let height = ui_font(Weight::Medium, 11.0).size * CAPITAL;
     text_pixel(ui.painter(), rect.center().y + height * 0.5)
@@ -1053,7 +1053,7 @@ pub enum ButtonKind {
 }
 
 impl ButtonKind {
-    /// The room between an end of the button and its content.
+    /// Horizontal padding inside button.
     pub const fn padding(self) -> f32 {
         match self {
             Self::Ghost | Self::GhostDanger => 8.0,
@@ -1086,7 +1086,7 @@ impl<'a> TextButton<'a> {
         self
     }
 
-    /// Puts a spinner in the place of the icon while what the button started goes on.
+    /// Replaces icon with spinner while action runs.
     pub const fn busy(mut self) -> Self {
         self.busy = true;
         self
@@ -1318,8 +1318,7 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     resp
 }
 
-/// Paints the hover fill of the row or button `id`. It shows at once, and fades when the pointer
-/// has left.
+/// Hover fill for row or button `id`. Appears immediately and fades on exit.
 pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadius, hot: bool) {
     if let Some(g) = p.glass {
         let glow = motion::hover(id, hot);
@@ -1375,7 +1374,7 @@ pub fn paint_meter_mark(painter: &egui::Painter, p: &Palette, rect: Rect, fracti
     painter.rect_filled(column, CornerRadius::same(1), p.foreground_muted);
 }
 
-/// Paints an anti-aliased clockwise radial quota ring starting at 12 o'clock.
+/// Anti-aliased clockwise quota ring from 12 o'clock.
 pub fn paint_quota_ring(
     ui: &Ui,
     p: &Palette,
@@ -1445,7 +1444,7 @@ fn paint_blocks(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
 pub struct FieldStyle {
     pub mono: bool,
     pub password: bool,
-    /// Room on the left for what the caller draws there, such as a slash.
+    /// Left inset for caller overlays (e.g., `/`).
     pub inset: f32,
 }
 
@@ -1473,7 +1472,7 @@ pub fn text_field(
     put_line_edit(ui, p, inner, id, text, hint, font, style.password)
 }
 
-/// A text field, `width` wide, that grows with its text up to eight lines and then scrolls.
+/// `width`-wide input growing up to 8 lines before scrolling.
 pub fn growing_field(
     ui: &mut Ui,
     p: &Palette,
@@ -1620,7 +1619,7 @@ fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
 }
 
 /// Fields sit below the surface they are on: darker in dark themes, white in light ones.
-fn field_fill(p: &Palette) -> Color32 {
+pub fn field_fill(p: &Palette) -> Color32 {
     if p.win2k {
         win2k::WINDOW
     } else if p.dark {
@@ -1630,7 +1629,7 @@ fn field_fill(p: &Palette) -> Color32 {
     }
 }
 
-/// Lays a frameless single-line editor on the vertical centre of `rect`.
+/// Frameless single-line editor vertically centered in `rect`.
 #[allow(clippy::too_many_arguments)]
 pub fn put_line_edit(
     ui: &mut Ui,
@@ -2089,7 +2088,7 @@ pub struct SelectStyle<'a> {
     pub tooltip: &'a str,
     /// `Some` draws a bordered field that wide; `None` draws a borderless pill around its text.
     pub width: Option<f32>,
-    /// The longest a pill's text may get before it is cut with an ellipsis.
+    /// Maximum pill text width before truncation with an ellipsis.
     pub max_text_width: f32,
     pub menu_width: f32,
     /// Opens the menu above the control even where there is room below. Such a menu gets all the
@@ -2098,7 +2097,7 @@ pub struct SelectStyle<'a> {
     pub tint: Option<Color32>,
 }
 
-/// A control that shows `text` and opens a menu filled by `content`.
+/// Select control displaying `text` with popup `content`.
 pub fn select(
     ui: &mut Ui,
     p: &Palette,
@@ -2222,7 +2221,7 @@ pub fn select(
     let screen = ui.ctx().viewport_rect();
     let menu_width = style.menu_width.max(width).min(screen.width() - 16.0);
     let align = if style.opens_up { RectAlign::TOP_START } else { RectAlign::BOTTOM_START };
-    // A menu wider than the rest of the window moves left, clear of its edge.
+    // Shift left if menu would overflow window right edge.
     let left = rect.left().min(screen.right() - 8.0 - menu_width).max(screen.left());
     egui::Popup::menu(&resp)
         .id(popup_id)
@@ -2300,7 +2299,7 @@ pub struct ProjectMark<'a> {
 }
 
 impl ProjectMark<'_> {
-    fn paint(self, ui: &Ui, center: Pos2) {
+    pub(super) fn paint(self, ui: &Ui, center: Pos2) {
         let fallback = (identity_color(self.name), identity_initial(self.name));
         paint_project_icon(ui, center, 16.0, self.image, fallback);
     }
@@ -2312,6 +2311,7 @@ pub struct MenuRow<'a> {
     pub icon: Option<Icon>,
     pub icon_size: Option<f32>,
     pub effort_bars: Option<u8>,
+    pub usage_note: &'a str,
     /// A coloured brand mark in place of an icon.
     pub brand: Option<BrandIcon>,
     /// A project's icon in place of an icon.
@@ -2362,7 +2362,7 @@ impl MenuRow<'_> {
     }
 }
 
-/// The menu on a right click, as wide as its longest row.
+/// Right-click menu sized to widest row.
 pub fn context_menu(resp: &Response, rows: impl FnOnce(&mut Ui)) {
     const NARROWEST: f32 = 150.0;
     egui::Popup::context_menu(resp).show(|ui| {
@@ -2404,7 +2404,7 @@ pub fn menu_note(ui: &mut Ui, p: &Palette, text: &str) {
     });
 }
 
-/// Whether the [`context_menu`] of a row is open, which keeps the row lit.
+/// True while row's [`context_menu`] is open (keeps highlight).
 pub fn has_open_menu(ui: &Ui, resp: &Response) -> bool {
     egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(resp))
 }
@@ -2423,7 +2423,7 @@ pub fn menu_row_height() -> f32 {
     ui_row(if win2k::is_active() { 21.0 } else { MENU_ROW_HEIGHT })
 }
 
-/// Paints a menu row across the menu's width. The current choice carries a check mark.
+/// Full-width menu row (checkmark when selected).
 pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let width = if ui.is_sizing_pass() { row.natural_width(ui) } else { ui.available_width() };
     let size = Vec2::new(width, menu_row_height());
@@ -2496,7 +2496,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         key_cap(&mut slot, p, row.shortcut);
         right = slot.min_rect().left() - 10.0;
     }
-    // Details line up whether or not their row has the check mark.
+    // Align details consistently regardless of checkmark.
     if row.selected || row.submenu || !(row.detail.is_empty() || row.detail_at_edge) {
         right -= 22.0;
     }
@@ -2552,20 +2552,31 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         label_color,
     );
     resp.widget_info(|| {
-        WidgetInfo::selected(Role::Button, ui.is_enabled(), row.selected, row.label)
+        let mut info = WidgetInfo::selected(Role::Button, ui.is_enabled(), row.selected, row.label);
+        if (!row.usage_note.is_empty() || row.effort_bars.is_some() || matches!(row.icon, Some(Icon::Brain)))
+            && !row.detail.is_empty()
+            && let Some(label) = &mut info.label
+        {
+            label.push_str(", ");
+            label.push_str(row.detail);
+        }
+        info
     });
     if resp.clicked() && !row.submenu {
         ui.close();
     }
-    if !cut_off || !resp.contains_pointer() {
+    if !resp.contains_pointer() || (!cut_off && row.usage_note.is_empty()) {
         return resp;
     }
-    let whole = format!("{} · {}", row.label, row.detail);
+    let mut whole = format!("{} · {}", row.label, row.detail);
+    if !row.usage_note.is_empty() {
+        whole.push('\n');
+        whole.push_str(row.usage_note);
+    }
     text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
 }
 
-/// Every row keeps a column for its icon. The current choice has a check mark there, or an icon
-/// How wide a menu has to be for rows with these labels and details, within reason.
+/// Clamped menu width fitting `(label, detail)` rows.
 pub fn menu_width<'a>(ui: &Ui, rows: impl Iterator<Item = (&'a str, &'a str)>) -> f32 {
     let width = |text: &str, size: f32| {
         let font = ui_font(Weight::Regular, size);
@@ -2592,24 +2603,69 @@ fn model_rows(models: &[AgentModelDefinition]) -> Vec<(&str, &str)> {
     models.iter().map(|m| (m.name(), if source(m) { m.source() } else { "" })).collect()
 }
 
-pub fn thinking_menu_row<'a>(option: &'a ThinkingOption, selected: Option<&str>) -> MenuRow<'a> {
-    let bars = match option.id.as_str() {
-        "none" | "off" => Some(0),
-        "minimal" | "low" => Some(1),
-        "medium" => Some(2),
-        "high" => Some(3),
-        "xhigh" | "extra-high" | "extra_high" => Some(4),
-        "max" => Some(5),
-        "ultra" | "ultracode" => Some(6),
+fn thinking_menu_row<'a>(
+    option: &'a ThinkingOption,
+    selected: Option<&str>,
+    provider: &str,
+    model: &str,
+    usage: mode_rates::Usage,
+) -> MenuRow<'a> {
+    let level = |key: &str| match key {
+        "none" | "off" | "disabled" => Some((Some(0), "")),
+        "minimal" | "low" | "light" => Some((Some(1), "Fewer tokens")),
+        "medium" => Some((Some(2), "")),
+        "high" => Some((Some(3), "More tokens")),
+        "xhigh" | "extra-high" | "extra_high" | "extra high" | "extra" => Some((Some(4), "High token use")),
+        "ultrathink" => Some((Some(4), "Deeper this turn")),
+        "max" | "maximum" => Some((Some(5), "High token use")),
+        "ultra" if matches!(provider, "codex" | "codex-cloud") => Some((Some(6), "Max + subagents")),
+        "ultracode" | "ultra code" => Some((Some(6), "Extra agent work")),
+        "ultra" => Some((Some(6), "High token use")),
+        "persistent" => Some((None, "Longer runs")),
+        "on" | "enabled" | "pro" => Some((None, "More tokens")),
         _ => None,
     };
+    let (bars, fallback) = level(&option.id)
+        .or_else(|| level(&option.label.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let (detail, usage_note) = mode_rates::effort_hint(provider, model, &option.id)
+        .unwrap_or_else(|| usage.hint(&option.id));
     MenuRow {
         effort_bars: bars,
         icon: bars.is_none().then_some(Icon::Brain),
         label: &option.label,
+        detail: if detail.is_empty() { fallback } else { detail },
+        usage_note,
         selected: selected == Some(option.id.as_str()),
         ..Default::default()
     }
+}
+
+pub fn thinking_menu_width() -> f32 {
+    ui_row(298.0)
+}
+
+pub fn thinking_menu(
+    ui: &mut Ui,
+    p: &Palette,
+    options: &[ThinkingOption],
+    selected: Option<&str>,
+    provider: &str,
+    model: &str,
+) -> Option<String> {
+    let usage = mode_rates::lookup(provider, model);
+    let mut picked = None;
+    for option in options {
+        let row = thinking_menu_row(option, selected, provider, model, usage);
+        if menu_row(ui, p, row).clicked() {
+            picked = Some(option.id.clone());
+        }
+    }
+    if !usage.label.is_empty() {
+        menu_separator(ui, p);
+        menu_note(ui, p, &format!("{}\n{}", usage.label, usage.note));
+    }
+    picked
 }
 
 pub fn permission_mode_icon(id: &str) -> Icon {
@@ -2699,11 +2755,12 @@ fn featured_models(models: &[AgentModelDefinition], tiers: &[ModelTier]) -> [Opt
 }
 
 /// The width of a menu with [`model_menu`] in it.
-pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition], allow_default: bool) -> f32 {
+pub fn model_menu_width(ui: &Ui, provider: &str, models: &[AgentModelDefinition], allow_default: bool) -> f32 {
     if models.len() > PLAIN_MODELS {
         return MAX_MENU_WIDTH;
     }
     let default = allow_default.then(|| default_model_row(models, false));
+    let has_rates = models.iter().any(|m| !mode_rates::lookup(provider, &m.id).label.is_empty());
     (menu_width(
         ui,
         model_rows(models)
@@ -2711,6 +2768,7 @@ pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition], allow_default:
             .chain(default.map(|row| (row.label, row.detail))),
     ) + 22.0 + 12.0)
         .max(default.map_or(0.0, |row| row.natural_width(ui) + 10.0))
+        .max(if has_rates { ui_row(340.0) } else { 0.0 })
         .min(MAX_MENU_WIDTH)
 }
 
@@ -2734,6 +2792,7 @@ fn default_model_row(models: &[AgentModelDefinition], selected: bool) -> MenuRow
 pub fn model_menu(
     ui: &mut Ui,
     p: &Palette,
+    provider: &str,
     models: &[AgentModelDefinition],
     selected: Option<&str>,
     allow_default: bool,
@@ -2806,13 +2865,24 @@ pub fn model_menu(
                 if let Some(i) = *entry {
                     let model = &models[i];
                     let brand = BrandIcon::for_model(&model.id, model.name(), &model.provider);
-                    let (label, detail) = rows[i];
+                    let (label, source) = rows[i];
+                    let usage = mode_rates::lookup(provider, &model.id);
+                    let combined;
+                    let detail = match (source, usage.label) {
+                        ("", rate) => rate,
+                        (_, "") => source,
+                        _ => {
+                            combined = format!("{source} · {}", usage.label);
+                            &combined
+                        }
+                    };
                     let row = MenuRow {
                         icon: brand.is_none().then_some(Icon::Sparkles),
                         brand,
                         icon_size: Some(tiers[i].icon_size()),
                         label,
                         detail,
+                        usage_note: usage.note,
                         selected: selected == Some(model.id.as_str()),
                         ..Default::default()
                     };
@@ -2861,7 +2931,7 @@ impl MenuFilter {
     }
 }
 
-/// A field above the rows of a menu. It has the focus and is empty when the menu opens.
+/// Auto-focused filter field cleared on menu open.
 pub fn menu_filter(ui: &mut Ui, p: &Palette, hint: &str) -> MenuFilter {
     let id = ui.scope_id().with("menu_filter_text");
     let opened = menu_opened(ui);
@@ -3159,6 +3229,16 @@ pub fn titled_block(
 /// A copy button that shows a check mark for a moment after a click.
 pub fn copy_button(ui: &mut Ui, p: &Palette, tooltip: &str, text: &str) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+    show_copy_button(ui, p, rect, resp, tooltip, text);
+}
+
+/// A [`copy_button`] that takes no space in the layout.
+pub fn copy_button_at(ui: &Ui, p: &Palette, rect: Rect, id: egui::Id, tooltip: &str, text: &str) {
+    let resp = ui.interact(rect, id, Sense::click());
+    show_copy_button(ui, p, rect, resp, tooltip, text);
+}
+
+fn show_copy_button(ui: &Ui, p: &Palette, rect: Rect, resp: Response, tooltip: &str, text: &str) {
     if resp.clicked() {
         crate::clipboard::write_clipboard_text(ui.ctx(), text);
         mark_copied(ui, resp.id);
@@ -3228,7 +3308,7 @@ fn vertical_rule_rects(x: f32, y: Rangef, ppp: f32) -> impl Iterator<Item = (Rec
     pixel_line(x, ppp).map(move |(x, share)| (Rect::from_x_y_ranges(x, y), share))
 }
 
-/// A key press that scrolls the content on screen, up when negative.
+/// Scroll key delta (negative = up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollKey {
     Line(f32),
@@ -3265,7 +3345,7 @@ impl ScrollKey {
         })
     }
 
-    /// Leaves the key to the next [`scroll_with_key`] of this frame.
+    /// Queues key for next [`scroll_with_key`] this frame.
     pub fn set(self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
         ctx.data_mut(|d| {
@@ -3327,9 +3407,14 @@ pub fn scroll_with_key(ui: &Ui, height: f32, can_scroll: bool) {
 
 /// Scrolls a centred column at most `max_width` wide, with the same margins on both sides.
 pub fn page(ui: &mut Ui, id_salt: &str, max_width: f32, content: impl FnOnce(&mut Ui)) {
+    page_shifted(ui, id_salt, max_width, 0.0, content);
+}
+
+/// Like [`page`], with the column `shift` further to the left.
+pub fn page_shifted(ui: &mut Ui, id_salt: &str, max_width: f32, shift: f32, content: impl FnOnce(&mut Ui)) {
     let avail = ui.available_width();
     let width = page_column(avail, max_width);
-    let left = ((avail - width) * 0.5).floor().max(0.0);
+    let left = (((avail - width) * 0.5).floor() - shift).max(0.0);
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     kept_scroll(ui, id_salt, area, |ui, area| {
         area.show(ui, |ui| {
@@ -3354,7 +3439,7 @@ pub fn page(ui: &mut Ui, id_salt: &str, max_width: f32, content: impl FnOnce(&mu
     });
 }
 
-/// The width of a page's content where `avail` is free.
+/// Content column width within `avail`.
 pub fn page_column(avail: f32, max_width: f32) -> f32 {
     let margin = if avail < 560.0 { 16.0 } else { 24.0 };
     (avail - 2.0 * margin).clamp(200.0, max_width).floor()
@@ -3583,7 +3668,7 @@ pub fn paint_cached_text(
     rect
 }
 
-/// Text wrapped at `width`, on the same line height as message text (cached).
+/// Cached wrapped galley at `width` using message line height.
 pub fn wrapped_galley(
     ui: &Ui,
     text: &str,
@@ -3611,7 +3696,7 @@ fn wrapped_job(text: &str, font_id: FontId, color: Color32, width: f32) -> egui:
     job
 }
 
-/// Height of a line in a [`message_editor`], where rows are whole pixels tall.
+/// Whole-pixel line height for [`message_editor`].
 fn message_line(ui: &Ui, font_size: f32) -> f32 {
     crate::markdown::line_height(font_size, 1.4).round_to_pixels(ui.pixels_per_point())
 }
@@ -3868,7 +3953,7 @@ pub fn notice(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, message: &str) {
         .show(ui, |ui| icon_line(ui, p, icon, tint, message));
 }
 
-/// A text across the whole width, with an icon before its first row.
+/// Full-width text with leading icon on first line.
 pub fn icon_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str) {
     let width = ui.available_width();
     let font = ui_font(Weight::Regular, 13.0);
@@ -3945,7 +4030,7 @@ pub fn pulse_phase(anim_time: f64) -> f32 {
     ((anim_time * 3.5).sin() * 0.5 + 0.5) as f32
 }
 
-/// Like [`paint_truncated_text`], for the label of a running tool call: it pulses between two tints.
+/// [`paint_truncated_text`] pulsing between two tints (running tool label).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_pulsing_text(
     painter: &egui::Painter,
@@ -3973,7 +4058,7 @@ pub fn paint_pulsing_text(
     size.x
 }
 
-/// Paints a line of text, vertically centred on `at`, with a light that sweeps along it.
+/// Paints vertically centered line at `at` with sweeping highlight.
 pub fn paint_shimmer_text(
     painter: &egui::Painter,
     at: Pos2,
@@ -4228,6 +4313,63 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    fn assert_picker_detail(output: &egui::FullOutput, label: &str, detail: &str) {
+        let position = |value: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == value => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).expect(value)
+        };
+        let name = position(label);
+        let rate = position(detail);
+        assert!(rate.x > name.x && (rate.y - name.y).abs() < 3.0, "{label} · {detail}");
+    }
+
+    #[test]
+    fn reasoning_and_speed_are_separate_in_the_picker() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let options: Vec<ThinkingOption> = serde_json::from_str(
+            r#"[{"id":"high"}, {"id":"max"}, {"id":"ultra"}, {"id":"ultrafast","label":"Ultrafast"}]"#,
+        ).unwrap();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(thinking_menu_width() - 10.0);
+            thinking_menu(ui, &state.palette, &options, Some("max"), "codex", "gpt-6.2-astra");
+        });
+        output.textures_delta.clear();
+        for (label, detail) in [
+            ("High", "More tokens"), ("Max", "High token use"),
+            ("Ultra", "Max + subagents"), ("Ultrafast", "6× included"),
+        ] {
+            assert_picker_detail(&output, label, detail);
+        }
+    }
+
+    #[test]
+    fn opus_sample_is_visible_next_to_max() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let options: Vec<ThinkingOption> = serde_json::from_str(r#"[{"id":"xhigh"}, {"id":"max"}]"#).unwrap();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(thinking_menu_width() - 10.0);
+            thinking_menu(ui, &state.palette, &options, Some("max"), "claude", "claude-opus-5-5");
+        });
+        output.textures_delta.clear();
+        assert_picker_detail(&output, "Max", "5–10× vs Extra high (sample)");
+        assert_picker_detail(&output, "Extra high", "Ultrathink · more tokens");
+    }
+
+    #[test]
+    fn model_picker_shows_usage_even_without_reasoning_options() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let id = "grok-4.7";
+        let models = [AgentModelDefinition { id: id.into(), label: "Grok 4.7".into(), ..Default::default() }];
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(model_menu_width(ui, "grok", &models, false) - 10.0);
+            model_menu(ui, &state.palette, "grok", &models, Some(id), false, 0.0);
+        });
+        output.textures_delta.clear();
+        assert_picker_detail(&output, "Grok 4.7", "Fast 2× · 3× over 256K");
+    }
+
     #[test]
     fn picker_features_one_newest_model_per_tier() {
         let models = [
@@ -4428,7 +4570,7 @@ mod tests {
                     let style = SelectStyle { max_text_width: 100.0, ..Default::default() };
                     select(ui, &p, "model", "Model", style, |ui| {
                         let row = MENU_SEPARATOR_HEIGHT + ui_row(MENU_ROW_HEIGHT);
-                        model_menu(ui, &p, &models, None, true, if has_row_below { row } else { 0.0 });
+                        model_menu(ui, &p, "codex", &models, None, true, if has_row_below { row } else { 0.0 });
                         if has_row_below {
                             menu_separator(ui, &p);
                             menu_row(ui, &p, MenuRow { label: "Below", ..Default::default() });
@@ -4620,7 +4762,7 @@ mod tests {
     #[test]
     fn keys_scroll_a_page() {
         let ctx = egui::Context::default();
-        // Presses `key` and returns how far down the page is once it stands still.
+        // Presses `key` and returns settled scroll offset.
         let scrolled = |key: Option<egui::Key>| {
             let mut top = 0.0;
             for i in 0..90 {

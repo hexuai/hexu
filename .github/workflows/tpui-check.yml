@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tpui-check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     strategy:
@@ -30,6 +34,8 @@ jobs:
     name: check (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # Optional, as GitHub often has no Mac for hours.
+    continue-on-error: ${{ matrix.name == 'macos' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
       - name: Install Linux system libraries
@@ -43,4 +49,15 @@ jobs:
       - name: Run unit tests on Linux
         if: runner.os == 'Linux'
         working-directory: native/tpui
-        run: cargo test --locked -- --skip a_real_process_is_found_and_ended
+        run: |
+          # Ubuntu 24.04 requires an AppArmor profile for Chrome to create its sandbox.
+          sudo cp -a /opt/google/chrome /opt/tpui-ci-chrome
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile tpui-ci-chrome /opt/tpui-ci-chrome/chrome flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          export PASEO_BROWSER_BIN=/opt/tpui-ci-chrome/chrome
+          cargo test --locked -- --skip a_real_process_is_found_and_ended

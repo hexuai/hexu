@@ -29,7 +29,7 @@ use std::path::Path;
 /// The room between the edge of a card and its rows.
 const ROW_PAD: f32 = 16.0;
 
-/// A part of the window that a plugin adds to.
+/// Window region extended by a plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Place {
     /// A page, by its row in the sidebar.
@@ -43,7 +43,7 @@ enum Place {
 }
 
 impl Place {
-    /// In the order they are drawn. The curtain covers what is behind it.
+    /// Paint order (curtain covers underlying regions).
     const ALL: [Self; 6] = [
         Self::Page,
         Self::Workspaces,
@@ -276,13 +276,13 @@ struct Open {
     removing: Option<String>,
 }
 
-/// One row: a plugin of the daemon, or a built-in UI that needs none.
+/// A daemon plugin or a built-in UI that needs no plugin.
 struct Entry<'a> {
     id: &'a str,
     title: &'a str,
     plugin: Option<&'a PluginListItem>,
     builtin: Option<&'static BuiltinUi>,
-    /// Whether the plugin's folder, as far as this computer has it, holds client code.
+    /// True if local plugin folder contains client code.
     has_code: bool,
 }
 
@@ -374,7 +374,7 @@ fn compiled_ui_problem(
     }
 }
 
-/// What an entry adds to the window at the moment.
+/// Active window extensions for an entry.
 #[derive(Default)]
 struct Shown<'a> {
     adds: Vec<(Option<Place>, String)>,
@@ -424,7 +424,7 @@ impl<'a> Shown<'a> {
     }
 }
 
-/// What a compiled UI consists of, such as "1 page" and "2 themes".
+/// Compiled UI summary (e.g. "1 page", "2 themes").
 fn compiled_adds(loaded: &AotPluginStatusView) -> Vec<(Option<Place>, String)> {
     [
         (loaded.screen_count, Some(Place::Page), "page"),
@@ -671,7 +671,7 @@ fn show_heading(
         let room = room - (left - rect.left());
         paint_truncated_text(ui.painter(), left, rect.center().y + ui_row(y), room, text, font, color)
     };
-    line(-10.0, rect.left(), "Installed", heading_font(), p.foreground);
+    line(-10.0, rect.left(), "Daemon plugins", heading_font(), p.foreground);
     let count = |keep: &dyn Fn(&PluginListItem) -> bool| {
         installed.iter().filter_map(|entry| entry.plugin).filter(|plugin| keep(plugin)).count()
     };
@@ -737,7 +737,7 @@ fn show_entries(
     });
 }
 
-/// A plugin on one row, and below it what is wrong with it, its details and its log.
+/// Plugin row with expandable error, details, and log.
 #[allow(clippy::too_many_arguments)]
 fn show_entry(
     ui: &mut Ui,
@@ -916,7 +916,7 @@ fn show_row_controls(
                 action.config_changed = true;
             }
         }
-        // The daemon needs a required plugin, so it can be neither turned off nor removed.
+        // Required daemon plugins can't be disabled or removed.
         Some(plugin) if plugin.required == Some(true) => {
             let font = ui_font(Weight::Regular, 12.0);
             let text = ui.painter().layout_no_wrap("Required".into(), font.clone(), p.foreground_muted);
@@ -1056,7 +1056,7 @@ fn show_details(
     }
 }
 
-/// Picks which UI the app shows for a plugin.
+/// Plugin UI mode selector.
 fn show_ui_choice(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -1259,7 +1259,7 @@ fn show_buttons(
     let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-        // The first one is outlined, which lines the row up with what is above it.
+        // First item outlined to align row with content above.
         let mut kinds = std::iter::once(ButtonKind::Secondary).chain(std::iter::repeat(ButtonKind::Ghost));
         let mut kind = || kinds.next().unwrap_or(ButtonKind::Ghost);
         let mut button = |ui: &mut Ui, kind, icon, label: &str, then: PluginAction| {
@@ -1407,7 +1407,7 @@ fn show_compiler(
     });
 }
 
-/// The client bundles that the daemon reports, for looking into plugins.
+/// Daemon-reported client bundles for plugin inspection.
 fn show_plugin_catalog(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -1745,7 +1745,7 @@ mod tests {
     #[test]
     fn plugin_controls_stay_independent_after_settings_reload() {
         let id = "paseo-alias";
-        // The details of the plugin are closed after a restart.
+        // Plugin details collapse after restart.
         let reload = |section: &Section| {
             let json = serde_json::to_string(&section.config).unwrap();
             let config = serde_json::from_str(&json).unwrap();

@@ -34,7 +34,7 @@ use egui::{
 use fastframe_fonts::Weight;
 use serde_json::json;
 
-/// Diameter of the send disc and least height of the toolbar.
+/// Send-disc diameter and minimum toolbar height.
 pub const DISC: f32 = 28.0;
 /// Side margin between the composer and its panel.
 pub const SIDE_MARGIN: f32 = 16.0;
@@ -195,7 +195,7 @@ pub fn take_send_key(ui: &Ui, shortcut: SendShortcut) -> bool {
     })
 }
 
-/// What the pressed shortcut does with the message. Takes the key.
+/// Consumes send shortcut and returns its send behavior.
 fn take_send_keys(ui: &Ui, config: &AppConfig) -> Option<SendBehavior> {
     let behavior = config.send_behavior;
     if take_send_key(ui, config.send_shortcut) {
@@ -1274,7 +1274,7 @@ pub fn latest_todos<'a>(state: &'a AppState, agent_id: &str) -> Option<&'a [Todo
 /// The lines added and removed in the selected workspace.
 pub fn changed_lines(state: &AppState) -> (usize, usize) {
     let listed = || {
-        // The panel keeps the files of the workspace it last showed.
+        // Panel retains files from last-shown workspace.
         let here = state.selected_directory() == Some(state.explorer.current_cwd.as_str());
         let files = if here { state.explorer.diff_files.as_slice() } else { &[] };
         let added = files.iter().map(|f| f.additions as usize).sum();
@@ -1548,7 +1548,7 @@ fn show_background_item(
     can_stop && IconButton::new(Icon::CircleStop, "Stop").small().danger().show_at(ui, p, at, id).clicked()
 }
 
-/// What the toolbar needs to know about the selected agent.
+/// Selected agent metadata needed by the toolbar.
 struct AgentSettings<'a> {
     provider: &'a str,
     live_provider: &'a str,
@@ -1896,32 +1896,36 @@ fn show_agent_settings(
     let mut model_style = style(model_at);
     let model_popup_id = ui.make_persistent_id("composer_model");
     if egui::Popup::is_id_open(ui.ctx(), model_popup_id) || may_open_menu {
-        model_style.menu_width = model_menu_width(ui, models, agent.staged);
+        model_style.menu_width = model_menu_width(ui, agent.provider, models, agent.staged);
     }
     select(ui, p, "composer_model", text(model_at), model_style, |ui| {
         let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
-        *new_model = model_menu(ui, p, models, agent.model, agent.staged, below);
+        *new_model = model_menu(ui, p, agent.provider, models, agent.model, agent.staged, below);
         if let Some(active) = active_sub {
             *refresh_usage |=
                 show_model_usage_submenu(ui, p, "composer_model_usage", active, agent.refreshing_usage);
         }
     });
     if let Some(i) = thinking_at {
-        select(ui, p, "composer_thinking", text(i), style(i), |ui| {
-            for option in thinking {
-                let row = super::widgets::thinking_menu_row(option, agent.thinking);
-                if menu_row(ui, p, row).clicked() {
-                    *new_thinking = Some(Some(option.id.clone()));
-                }
+        let mut thinking_style = style(i);
+        thinking_style.menu_width = super::widgets::thinking_menu_width();
+        select(ui, p, "composer_thinking", text(i), thinking_style, |ui| {
+            let id = model.map_or("", |m| m.id.as_str());
+            if let Some(choice) = super::widgets::thinking_menu(ui, p, thinking, agent.thinking, agent.provider, id) {
+                *new_thinking = Some(Some(choice));
             }
         });
     }
     if let Some(i) = mode_at {
         select(ui, p, "composer_mode", text(i), style(i), |ui| {
+            let id = model.map_or("", |m| m.id.as_str());
             for mode in agent.modes {
+                let (detail, usage_note) = super::mode_rates::agent_mode(agent.provider, id, &mode.id);
                 let row = MenuRow {
                     icon: Some(super::widgets::permission_mode_icon(&mode.id)),
                     label: &mode.label,
+                    detail,
+                    usage_note,
                     selected: agent.mode == Some(mode.id.as_str()),
                     ..Default::default()
                 };
@@ -2750,7 +2754,7 @@ fn shrink_to_fit(widths: &mut [f32], available: f32, gap: f32) {
     }
 }
 
-/// Shows what an alias in the draft expands to, above the composer.
+/// Alias expansion preview above composer.
 pub fn show_alias_preview(ui: &mut Ui, p: &Palette, preview: &Result<String, String>) {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(28.0)), Sense::hover());

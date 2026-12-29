@@ -22,6 +22,7 @@ pub mod fs_stats;
 pub mod glass;
 pub mod help;
 pub mod home;
+mod mode_rates;
 pub mod new_workspace;
 pub mod overview;
 mod plugin_settings;
@@ -196,7 +197,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         if !wizard.show(ui, state) {
             state.setup = Some(wizard);
         }
-        show_toast(&ctx, state, ctx.content_rect().center_top() + Vec2::new(0.0, 12.0));
+        show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
         if win2k {
             win2k::dress(&ctx);
         }
@@ -227,6 +228,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
+    #[cfg(target_os = "linux")]
+    if let Some(update) = state.processes.io_throttler.poll() {
+        if let Some(message) = update {
+            state.show_toast(message);
+        }
+        state.processes.revision += 1;
+        had_events = true;
+        state.changes.everything();
+    }
     if let Some(message) = state.processes.poll_cpu_limit() {
         state.show_toast(message);
         had_events = true;
@@ -239,6 +249,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if matches!(state.active_view, ActiveView::Processes | ActiveView::Cleanup)
         || (!phone && state.explorer_shows_processes())
         || state.fs_stats.is_active()
+        || state.processes.controls_io()
         || (!defer_bg
             && (state.config.show_cpu_use || state.processes.is_active() || state.shows_disk_tab())
             && ctx.cumulative_pass_nr() > 0)
@@ -344,6 +355,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let explorer_from = motion::mark(ui);
     if explorer_open {
         explorer::show_right_explorer(ui, state);
+    } else {
+        state.sync_board(false);
     }
     let explorer_to = motion::mark(ui);
 
@@ -678,7 +691,7 @@ fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
 fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect) -> Pos2 {
     let mut toast_anchor = Pos2::new(bounds.center().x, bounds.bottom() - 24.0);
     state.enforce_active_view_enabled();
-    // Every pane of a split view stays in place while another one is chosen.
+    // Split panes stay put when focus switches between them.
     let agent = state.selected_agent_id.as_deref().filter(|_| !state.is_split());
     let slide = motion::page_offset(
         state.active_view,
@@ -742,7 +755,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                     })
                 });
             let rect = composer.response.rect;
-            // The panel was laid out with the height it had before.
+            // The panel was laid out with the previous height.
             let id = egui::Id::unique("composer_height");
             let height = rect.height();
             if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0.0), height)) != height {
@@ -799,7 +812,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                         motion::shift(ui, from, slide, ui.clip_rect());
                     }
                 });
-            // The details panel comes in from the right, and the page makes way for it.
+            // The details panel slides in from the right, shifting the page.
             let key = u64::from(details.is_some());
             let shown = motion::settle(egui::Id::unique("conversation_column"), key, column);
             let by = shown.left() - column.left();
@@ -874,7 +887,6 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
         _ => None,
     };
-    let features = state.features();
     let speech_supported = matches!(
         &state.connection,
         ConnectionState::Connected(info) if info.features.speech_settings
@@ -1084,7 +1096,7 @@ fn paint_fade(ui: &Ui, rect: Rect, left: Color32, right: Color32) {
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
-/// Returns where the tabs begin in the paint order, after the buttons.
+/// Paint-order index where tabs start (after buttons).
 fn show_tab_rail(
     ui: &mut Ui,
     state: &mut AppState,
@@ -1409,7 +1421,7 @@ fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
 
 /// Asks before something that stops work or deletes files.
 fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
-    /// Most checks are over sooner, and a dialog that goes at once would only flash.
+    /// Delay dialog so fast checks don't flash.
     const PATIENCE: Duration = Duration::from_millis(300);
     state.poll_terminal_check();
     let Some(question) = &state.loss_question else {
@@ -1428,7 +1440,7 @@ fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
             ui.label(muted(&p, "Checking what would be lost"));
         }
         ui.spacing_mut().item_spacing.y = 8.0;
-        // Many workspaces can go with a project. The title and the buttons stay in the window.
+        // Keep dialog title and buttons inside window when many workspaces are listed.
         let room = ui.ctx().viewport_rect().height() - ui_row(240.0);
         egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
             let mut workspace = None;
@@ -2230,7 +2242,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 }
             }
         }
-        // The palette lists these keys, so they do what its rows do.
+        // Keys listed in palette mirror its actions.
         if i.events.len() < events && palette_toggle.is_none() {
             close_palette = true;
         }
@@ -3187,9 +3199,12 @@ mod tests {
     }
 
     fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
+        click_button(ctx, state, pos, egui::PointerButton::Primary);
+    }
+
+    fn click_button(ctx: &egui::Context, state: &mut AppState, pos: Pos2, button: egui::PointerButton) {
         run_pass(ctx, state, vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
-            let button = egui::PointerButton::Primary;
             run_pass(ctx, state, vec![egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
         }
     }
@@ -3601,7 +3616,7 @@ mod tests {
         assert!(run(true) == run(false), "the replayed frame is the one at rest");
     }
 
-    /// Frames until the interface stops asking for the next one.
+    /// Frames until UI stops requesting repaints.
     fn frames_until_rest(ctx: &egui::Context, state: &mut AppState) -> usize {
         (0..200).find(|_| {
             run_pass(ctx, state, Vec::new());
@@ -3794,6 +3809,73 @@ mod tests {
     }
 
     #[test]
+    fn rename_workspace_from_the_sidebar() {
+        use crate::ask::RenameTarget;
+
+        let (ctx, mut state) = state_with_workspaces();
+        let top = tops_until_rest(&ctx, &mut state, "Project 1")[0];
+        click_button(&ctx, &mut state, Pos2::new(80.0, top + 6.0), egui::PointerButton::Secondary);
+        run_pass(&ctx, &mut state, vec![]);
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("Planning".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert_eq!(state.rename_drafts[&RenameTarget::Workspace("w1".into())], "Planning");
+        assert_eq!(state.workspaces["w1"].display_name(), "Main");
+    }
+
+    #[test]
+    fn rename_agent_from_an_inactive_tab_menu() {
+        use crate::ask::{Ask, RenameTarget};
+        use crate::client::{DaemonClientHandle, UiCommand};
+
+        for vertical in [false, true] {
+            let (ctx, mut state) = state_with_tabs(2);
+            state.config.animate_interface = false;
+            state.config.tabs_on_left = vertical;
+            state.show_left_sidebar = false;
+            let active = state.selected_agent_id.clone();
+            let id = state.workspace_tabs()[1].clone();
+            state.agents.get_mut(&id).unwrap().snapshot.title = Some("Original".into());
+            let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (_events, event_rx) = crossbeam_channel::unbounded();
+            state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+            let position = |state: &mut AppState, label: &str| {
+                shapes_and_page(state, &ctx).0.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center()),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("missing {label} (vertical={vertical})"))
+            };
+            let open = |state: &mut AppState| {
+                let pos = position(state, "Original");
+                click_button(&ctx, state, pos, egui::PointerButton::Secondary);
+                run_pass(&ctx, state, vec![]);
+            };
+            open(&mut state);
+            run_pass(&ctx, &mut state, vec![egui::Event::Text("Discard".into())]);
+            run_pass(&ctx, &mut state, key_press(Key::Escape));
+            assert!(state.rename_drafts.is_empty());
+            open(&mut state);
+            run_pass(&ctx, &mut state, vec![egui::Event::Text("  Review  ".into())]);
+            if vertical {
+                let pos = position(&mut state, "Rename");
+                click_at(&ctx, &mut state, pos);
+            } else {
+                run_pass(&ctx, &mut state, key_press(Key::Enter));
+            }
+            assert_eq!(state.selected_agent_id, active);
+            assert_eq!(state.agents[&id].snapshot.display_title(), "Original");
+            let asks: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).filter_map(|cmd| match cmd {
+                UiCommand::Ask(ask @ Ask::Rename { .. }) => Some(ask),
+                _ => None,
+            }).collect();
+            assert_eq!(asks, [Ask::Rename { target: RenameTarget::Agent(id), name: "Review".into() }]);
+            state.take_answer(asks[0].clone(), Err("Denied".into()));
+            assert!(state.toast.as_ref().unwrap().0.contains("Denied"));
+            open(&mut state);
+            position(&mut state, "Review");
+        }
+    }
+
+    #[test]
     fn left_tab_layout_replaces_the_top_strip_only_when_the_workspace_sidebar_is_hidden() {
         let (ctx, mut state) = state_with_tabs(2);
         state.config.animate_interface = false;
@@ -3847,7 +3929,7 @@ mod tests {
         }
     }
 
-    /// The shapes of a frame, and the outline of the page among them.
+    /// Frame shapes and page outline rect.
     fn shapes_and_page(state: &mut AppState, ctx: &egui::Context) -> (Vec<egui::epaint::ClippedShape>, Rect) {
         state.render_cache.invalidate();
         let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
@@ -3861,7 +3943,7 @@ mod tests {
         (out.shapes, page.expect("the page has an outline"))
     }
 
-    /// The height at which `text` is painted in each frame until nothing moves.
+    /// Y positions of `text` each frame until settled.
     fn tops_until_rest(ctx: &egui::Context, state: &mut AppState, text: &str) -> Vec<f32> {
         let mut tops = Vec::new();
         for _ in 0..200 {

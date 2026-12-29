@@ -92,7 +92,7 @@ struct BakedShimmer {
     mesh: Arc<Mesh>,
 }
 
-/// The light on the border of the message box. Only its vertex positions change.
+/// Composer border light (only vertex positions change).
 #[derive(Clone)]
 struct BakedLight {
     clip_rect: Rect,
@@ -939,7 +939,7 @@ pub struct RetainedFrameCache {
 }
 
 impl RetainedFrameCache {
-    /// Forces the next frame to run a full immediate-mode pass and rebake once settled.
+    /// Forces full immediate-mode pass next frame and rebakes once settled.
     #[cfg(test)]
     pub fn invalidate(&mut self) {
         crate::pane::changed();
@@ -1365,7 +1365,7 @@ fn processes_view_cache_eligible(state: &AppState) -> bool {
     }
 }
 
-/// Checks whether the current frame is eligible to use or bake the retained cache.
+/// Checks whether this frame can replay or bake the retained cache.
 pub fn check_cache_eligibility(
     ctx: &egui::Context,
     state: &AppState,
@@ -2217,8 +2217,7 @@ fn materialize_retained_primitives(ctx: &egui::Context, state: &mut AppState) {
     });
 }
 
-/// Returns whether the next full frame should enable recording (because the previous frame
-/// settled on the same key).
+/// True if the next full frame should record (the previous frame settled on the same key).
 #[inline]
 pub fn should_record_next(state: &AppState, key: u64) -> bool {
     *REPLAY

@@ -22,7 +22,7 @@ source_file() {
   read -r sum url < <(grep -- "$1" "$root/native/static/sources.sha256")
   file=$sources/$sum
   part=$file.$BASHPID
-  if ! printf '%s  %s\n' "$sum" "$file" | sha256sum -c --status 2>/dev/null; then
+  if ! printf '%s  %s\n' "$sum" "$file" | sha256sum -c --status >/dev/null 2>&1; then
     curl -fsSL --retry 3 "$url" -o "$part"
     printf '%s  %s\n' "$sum" "$part" | sha256sum -c --quiet >&2
     mv "$part" "$file"

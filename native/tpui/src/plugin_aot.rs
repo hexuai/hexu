@@ -172,7 +172,7 @@ pub struct AotPluginScreen {
     pub asleep: bool,
     #[serde(default = "PluginUiNode::nothing")]
     pub tree: PluginUiNode,
-    /// What an item above the message box opened with `openPopover`.
+    /// Composer-item popover opened via `openPopover`.
     #[serde(default)]
     pub popover: Option<PluginUiNode>,
     /// The action that closes the popover.
@@ -431,7 +431,7 @@ impl PluginUiNode {
         }
     }
 
-    /// Whether the plugin renders its own large screen heading (>= 18px) near the top.
+    /// True if plugin renders its own top heading (`>= 18px`).
     pub fn has_own_header(&self) -> bool {
         fn check(node: &PluginUiNode, depth: usize) -> bool {
             if depth > 5 || node.is_hidden() {
@@ -455,7 +455,7 @@ impl PluginUiNode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginUiEvent {
     Press(String),
-    /// A command by its ID, with what the user typed after a slash command.
+    /// Command ID and arguments following the slash command.
     Command { id: String, args: String },
     InputChanged { id: String, value: String },
 }
@@ -463,7 +463,7 @@ pub enum PluginUiEvent {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PluginUiNode {
-    /// Shown over the window, wherever it is in the tree.
+    /// Modal overlay regardless of tree position.
     Dialog {
         #[serde(default)]
         title: String,
@@ -572,7 +572,7 @@ pub enum PluginUiNode {
         disabled: bool,
     },
     Select {
-        /// Stays the same while the ids of the actions change, so that an open menu stays open.
+        /// Stable across action ID changes so open menus stay open.
         #[serde(default)]
         id: String,
         #[serde(default)]
@@ -616,7 +616,7 @@ pub struct PluginSelectOption {
     pub action_id: String,
 }
 
-/// Extracted `Select` / `Combobox` composer control for rendering in the message box toolbar.
+/// `Select`/`Combobox` extracted for composer toolbar.
 pub struct ComposerSelect<'a> {
     pub label: &'a str,
     pub value: &'a str,
@@ -684,7 +684,7 @@ impl PluginUiNode {
         matches!(self, Self::Dialog { .. }) || self.style().is_some_and(|s| s.hidden)
     }
 
-    /// The dialog that is open in the tree. One in another dialog lies over it.
+    /// Topmost open dialog in tree (nested dialog wins).
     fn open_dialog(&self) -> Option<&Self> {
         match self {
             Self::Dialog { children, .. } => children.iter().rev().find_map(Self::open_dialog).or(Some(self)),
@@ -757,7 +757,7 @@ impl PluginUiNode {
         }
     }
 
-    /// Whether the node is a card, or grows one in it, and so is as high as its line.
+    /// True if node is or stretches a card to full row height.
     fn is_card(&self) -> bool {
         match self {
             Self::Vstack { children, style } | Self::Hstack { children, style } => {
@@ -768,7 +768,7 @@ impl PluginUiNode {
         }
     }
 
-    /// Whether the node holds nothing but boxes, such as a usage bar with its marker.
+    /// True if node contains only bare boxes (e.g., usage bar).
     fn is_only_boxes(&self) -> bool {
         match self {
             Self::Vstack { children, .. } | Self::Hstack { children, .. } => {
@@ -974,7 +974,7 @@ fn resolve_icon(name: &str) -> Option<Icon> {
     }
 }
 
-/// `color` as it looks on the page, for plugins that only take opaque colours.
+/// Blends `color` over page background for opaque-only plugins.
 pub fn opaque(p: &Palette, color: Color32) -> Color32 {
     p.surface0.blend(color)
 }
@@ -1025,8 +1025,7 @@ fn unwrap_icon(node: &PluginUiNode) -> Option<(&str, Option<&str>)> {
     }
 }
 
-/// The button of the app for one that shows only an icon, and the colour the plugin gave it. The
-/// icon is 14 pt high where the plugin asks for a small one.
+/// Native icon-only button and plugin tint. Small buttons use 14 pt icons.
 fn icon_button<'a>(children: &[PluginUiNode], tip: &'a str) -> Option<(IconButton<'a>, Option<Color32>)> {
     let (icon, color) = lone_icon(children)?;
     let small = matches!(children, [PluginUiNode::Icon { size: Some(size), .. }] if *size <= 14.0);
@@ -1079,8 +1078,7 @@ enum Lead {
     Spinner,
 }
 
-/// How the app would draw a button that a plugin made of an optional icon or spinner and a text.
-/// `None` when it has colours of its own.
+/// Maps text with an optional icon or spinner to a native button. Returns `None` for custom colors.
 fn app_button<'a>(
     p: &Palette,
     children: &'a [PluginUiNode],
@@ -1122,8 +1120,7 @@ fn app_button<'a>(
     Some((kind, lead, text))
 }
 
-/// The input of a row that a plugin made to look like a search field. Its clear button is part of
-/// the app's field.
+/// Extracts input from a plugin search-field row (clear button handled natively).
 fn search_input<'a>(
     children: &'a [PluginUiNode],
     style: Option<&PluginStyle>,
@@ -1151,15 +1148,14 @@ fn only_input(node: &PluginUiNode) -> Option<&PluginUiNode> {
     }
 }
 
-/// The room that a field keeps on its left for what the plugin lays over it, such as a slash.
+/// Left padding reserved inside a field for plugin overlays (e.g., slash prefix).
 fn field_inset(style: Option<&PluginStyle>) -> f32 {
     let Some(style) = style else { return 0.0 };
     let (left, right) = (style.padding_left.unwrap_or(0.0), style.padding_right.unwrap_or(0.0));
     (left - right).max(0.0)
 }
 
-/// How far what lies over the start of a plugin's field moves, as the app's fields have a padding
-/// of their own.
+/// Horizontal offset for leading field overlays accounting for native field padding.
 fn field_shift(children: &[PluginUiNode]) -> f32 {
     let mut flow = children.iter().filter(|c| !c.is_hidden() && !c.is_absolute());
     let style = flow.next().and_then(only_input).and_then(PluginUiNode::style);
@@ -1180,7 +1176,7 @@ fn overlaid_search_input(children: &[PluginUiNode]) -> Option<&PluginUiNode> {
     (flow.next().is_none() && children.iter().any(is_search)).then_some(input)
 }
 
-/// The height a plugin asks for, with touch targets cut down to the app's controls.
+/// Scales plugin touch targets down to desktop control height.
 fn control_height(asked: f32) -> f32 {
     if asked <= 48.0 {
         ui_row(asked.min(CONTROL_HEIGHT))
@@ -1205,8 +1201,8 @@ fn box_edges(style: Option<&PluginStyle>) -> Vec2 {
     })
 }
 
-/// The least height that a stack asks for. A bar gets no room for a finger, which would set it as
-/// far from its own label as from the next one.
+/// Minimum stack height. Bars need no touch target, keeping them closer to their own label than to the
+/// next.
 fn asked_height(s: &PluginStyle, children: &[PluginUiNode]) -> f32 {
     const BAR: f32 = 18.0;
     let asked = s.min_height.map_or(0.0, control_height);
@@ -1233,8 +1229,7 @@ fn box_stroke_width(s: &PluginStyle) -> f32 {
 type SizeKey = (usize, u32, u32);
 
 thread_local! {
-    /// The sizes measured for the tree that is being shown. Each stack asks for those of all that
-    /// it holds, so without them a node would be measured once per level above it.
+    /// Cache the visible tree’s node sizes to avoid remeasuring each node once per enclosing stack.
     static SIZES: RefCell<Option<HashMap<SizeKey, Vec2>>> = const { RefCell::new(None) };
 }
 
@@ -1527,7 +1522,7 @@ fn stack_size(
             content.x = content.x.max(size.x);
             content.y += size.y;
         }
-        // A negative margin moves up what follows, but the stack around it doesn't get lower.
+        // Negative margin pulls next sibling up without shrinking parent stack.
         let last = flow.last().and_then(|c| c.style()?.margin_bottom).unwrap_or(0.0);
         content.y -= last.min(0.0);
     }
@@ -1626,19 +1621,19 @@ fn dialog_seen_id() -> egui::Id {
     egui::Id::unique("aot_dialog_seen")
 }
 
-/// Whether a plugin shows a dialog, which takes the keys of the window.
+/// Whether a plugin dialog captures the window’s keys.
 pub fn is_dialog_open(ctx: &egui::Context) -> bool {
     let now = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<u64>(dialog_seen_id())).is_some_and(|seen| seen + 1 >= now)
 }
 
-/// Shows a dialog over the window. It stays until the plugin has run its close action.
+/// Shows a modal until the plugin handles the close action.
 fn show_dialog(ctx: &egui::Context, p: &Palette, dialog: &PluginUiNode) -> Option<PluginUiEvent> {
     const WIDTH: f32 = 520.0;
     const PAD: f32 = 20.0;
     const EDGE: f32 = 16.0;
     const GAP: f32 = 16.0;
-    // The scroll bar runs in the padding, and not over the fields.
+    // Keep scrollbar inside padding, clear of fields.
     const BAR: f32 = 14.0;
     let PluginUiNode::Dialog { title, close_id, children } = dialog else {
         return None;
@@ -1674,7 +1669,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, dialog: &PluginUiNode) -> Optio
                     let room = width - CONTROL_HEIGHT - GAP;
                     paint_truncated_text(ui.painter(), rect.left(), rect.center().y, room, title, font, p.foreground);
                     if !close_id.is_empty() {
-                        // The cross ends at the right edge of what is below.
+                        // Align close icon with right edge of body.
                         let at = Rect::from_min_size(rect.right_top() - Vec2::new(22.0, 0.0), Vec2::splat(CONTROL_HEIGHT));
                         let mut corner = ui.new_child(UiBuilder::new().max_rect(at));
                         close |= IconButton::new(Icon::X, "Close").show(&mut corner, p).clicked();
@@ -2073,7 +2068,7 @@ fn press_event(action_id: &str) -> Option<PluginUiEvent> {
     (!action_id.is_empty()).then(|| PluginUiEvent::Press(action_id.to_owned()))
 }
 
-/// Shows an item above the message box, with the popover it opened.
+/// Renders composer strip item and its popover.
 pub fn show_composer_item(ui: &mut Ui, p: &Palette, item: &AotPluginScreen) -> Option<PluginUiEvent> {
     let (rect, event) = if let PluginUiNode::Pill {
         icon,
@@ -2094,7 +2089,7 @@ pub fn show_composer_item(ui: &mut Ui, p: &Palette, item: &AotPluginScreen) -> O
         });
         (shown.response.rect, shown.inner)
     };
-    // The click on the pill that closes its popover would open another one.
+    // Avoid reopening popover on the pill click that closed it.
     show_popover(ui, p, rect, item).or(event)
 }
 
@@ -2239,8 +2234,8 @@ fn paint_composer_pill(
     (rect, clicked.then(|| press_event(action_id)).flatten())
 }
 
-/// Gives a field the focus in the first frame in which it can have it. In the first frame of a
-/// dialog egui takes the focus away again, since the dialog does not count as the top one yet.
+/// Focus on the first eligible frame. A new dialog is not topmost on its first frame, so egui clears focus
+/// then.
 fn focus_when_new(ui: &Ui, id: egui::Id) {
     if !ui.is_enabled() || !ui.memory(|m| m.allows_interaction(ui.layer_id())) {
         return;
@@ -2285,8 +2280,8 @@ fn show_search_input(ui: &mut Ui, p: &Palette, input: &PluginUiNode) -> Option<P
 
 const FIELD_ID: &str = "aot_input";
 
-/// Shows a field under an ID that does not depend on what is around it, so that it keeps the focus
-/// when that changes, such as a list that the typed text leaves empty.
+/// Keep the field ID independent of its surroundings so focus survives changes such as typing that empties
+/// a list.
 fn in_field_scope<R>(
     ui: &mut Ui,
     input_id: &str,
@@ -2326,7 +2321,7 @@ fn badge_tone(p: &Palette, style: Option<&PluginStyle>) -> Tone {
     }
 }
 
-/// Paints a box without content, such as the fill of a usage bar.
+/// Paints empty styled box (e.g., usage bar fill).
 fn paint_bar(ui: &mut Ui, style: Option<&PluginStyle>) {
     let Some(s) = style else {
         return;
@@ -2382,8 +2377,8 @@ fn show_absolute_children(
     }
 }
 
-/// Where a node with content stands over `parent`. Without a width of its own it is as wide as
-/// that content, or as the largest child asks to be.
+/// Position an overlay in `parent`. Without an explicit width, use the content width or widest child
+/// request.
 fn absolute_rect(ui: &Ui, p: &Palette, parent: Rect, node: &PluginUiNode) -> Option<Rect> {
     let s = node.style()?;
     let natural = match node {
@@ -2557,7 +2552,7 @@ fn in_box(
                     .or((least_width > 0.0).then(|| (least_width - edges.x).clamp(1.0, inner_max_w)))
                     .unwrap_or(inner_max_w);
                 let origin = ui.cursor().min;
-                // Without a height of its own the box grows with its content and cuts nothing below.
+                // Auto-height boxes grow with content without bottom clipping.
                 let bottom = s.height.map_or(f32::INFINITY, |_| origin.y + height.ceil());
                 let inner_clip =
                     Rect::from_min_max(origin, Pos2::new(origin.x + clip_w, bottom));
@@ -2698,7 +2693,7 @@ fn render_stack(
     });
 }
 
-/// Shows a child of a row between its margins. `size` is its size with them.
+/// Renders row child inside its margins (`size` includes margins).
 fn render_row_item(
     ui: &mut Ui,
     p: &Palette,
@@ -2991,7 +2986,7 @@ fn render_pressable(
     clicked.then(|| press_event(action_id)).flatten()
 }
 
-/// A row that is one big button, such as the head of a card that folds.
+/// Full-row clickable button (e.g., collapsible card header).
 fn render_row_button(
     ui: &mut Ui,
     p: &Palette,
@@ -3110,7 +3105,7 @@ fn paint_own_button_styled(
     let radius = CornerRadius::same(
         style
             .and_then(|s| s.border_radius)
-            // A pill of the height of the app's buttons gets their corners.
+            // Standard-height pills inherit native button corners.
             .filter(|r| *r <= 12.0 || height < ui_row(CONTROL_HEIGHT))
             .map_or(CONTROL_RADIUS.nw, |r| r.clamp(0.0, 12.0).round() as u8),
     );
@@ -3166,7 +3161,7 @@ fn paint_own_button_styled(
     resp
 }
 
-/// The JSON with everything beyond ASCII escaped. A plugin reads the bytes of its input as Latin-1.
+/// Escapes non-ASCII JSON characters because plugins read input bytes as Latin-1.
 #[cfg(target_os = "linux")]
 fn ascii_json(json: &str) -> String {
     use std::fmt::Write as _;
@@ -3207,7 +3202,7 @@ impl AotPlugin {
     pub fn load(so_path: &Path) -> Result<Self, String> {
         let c_path = CString::new(so_path.to_string_lossy().as_bytes())
             .map_err(|_| "invalid library path".to_owned())?;
-        // RTLD_LOCAL keeps each plugin's symbols isolated from other loaded plugins.
+        // RTLD_LOCAL isolates per-plugin symbols.
         let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if handle.is_null() {
             return Err(last_dlerror(so_path, "dlopen failed"));
@@ -3280,7 +3275,7 @@ fn last_dlerror(so_path: &Path, fallback: &str) -> String {
         return fallback.to_owned();
     }
     let message = unsafe { CStr::from_ptr(ptr) }.to_string_lossy();
-    // It starts with the path, which would take the room of the reason.
+    // Strip leading path so error reason stays visible.
     message
         .strip_prefix(&*so_path.to_string_lossy())
         .and_then(|rest| rest.strip_prefix(": "))
@@ -3297,7 +3292,7 @@ pub enum AotLoadStatus {
     Failed(String),
 }
 
-/// Read-only status snapshot for rendering plugin cards in Settings → Plugins.
+/// Read-only status snapshot for Settings → Plugins cards.
 #[derive(Clone, Debug)]
 pub struct AotPluginStatusView {
     pub plugin_id: String,
@@ -3317,7 +3312,7 @@ struct AotPluginEntry {
     so_path: Option<PathBuf>,
     status: AotLoadStatus,
     output: Option<Arc<AotPluginOutput>>,
-    /// Counts the libraries, so that a late result of an earlier one is dropped.
+    /// Library generation (drops stale results from prior loads).
     epoch: u64,
     /// The input that the plugin last ran with, or runs with now.
     last_input_hash: u64,
@@ -3328,7 +3323,7 @@ struct AotPluginEntry {
     /// When a timer of the plugin is due.
     wake: Option<Instant>,
     last_run: Option<Instant>,
-    /// Answers that the plugin got right away while nobody looked at it, since its last long rest.
+    /// Immediate replies delivered while hidden since last long rest.
     quick_answers: u8,
     /// How long the last run took.
     cost: Duration,
@@ -3360,7 +3355,7 @@ impl Default for AotPluginEntry {
 }
 
 impl AotPluginEntry {
-    /// Forgets the library and what it still runs, but keeps the last output for its title.
+    /// Unloads the library and pending runs but keeps the last output for the title.
     fn drop_library(&mut self) {
         #[cfg(target_os = "linux")]
         {
@@ -3391,7 +3386,7 @@ impl AotPluginEntry {
         }
     }
 
-    /// How long the plugin rests between runs, so that a slow one takes little of a core.
+    /// Cooldown between runs to bound CPU of slow plugins.
     fn rest(&self) -> Duration {
         (self.cost * 20).clamp(MIN_REST, MAX_REST)
     }
@@ -3401,7 +3396,7 @@ const MIN_REST: Duration = Duration::from_millis(250);
 const MAX_REST: Duration = Duration::from_secs(60);
 /// How often a plugin that nobody looks at gets the answers to its requests right away.
 const QUICK_ANSWERS: u8 = 8;
-/// The stack of the plugin thread. Porffor recurses deeply for large plugins.
+/// Plugin thread stack size (large Porffor plugins recurse deeply).
 #[cfg(target_os = "linux")]
 const PLUGIN_STACK: usize = 64 * 1024 * 1024;
 
@@ -3443,7 +3438,7 @@ pub struct AotPluginHost {
 
 #[cfg(target_os = "linux")]
 impl Drop for AotPluginHost {
-    /// Lets a run end, as the process must not unload a library in the middle of one.
+    /// Waits for active run before unloading library.
     fn drop(&mut self) {
         self.job_tx = None;
         let started = Instant::now();
@@ -3561,7 +3556,7 @@ fn newest_cached_so(cache_dir: &Path, plugin_id: &str) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-/// The input of a plugin run as JSON. `versions` tells the plugin which parts are as they were.
+/// Serializes plugin JSON input with `versions` for unchanged-section checks.
 pub fn input_with_versions(root: &serde_json::Value) -> String {
     const PARTS: [&str; 8] =
         ["agents", "host", "hosts", "projects", "settings", "settingsRevisions", "theme", "workspaces"];
@@ -3667,7 +3662,7 @@ impl AotPluginHost {
             .and_then(|e| (e.status == AotLoadStatus::Loaded).then_some(e.output.as_ref()).flatten())
     }
 
-    /// The title that a screen had when the plugin last ran, for while it compiles again.
+    /// Last rendered screen title (shown during recompile).
     pub fn last_title(&self, plugin_id: &str, screen_id: &str) -> Option<&str> {
         let output = self.entries.get(plugin_id)?.output.as_ref()?;
         let screen = output.screens.iter().find(|s| s.id == screen_id)?;
@@ -3908,8 +3903,8 @@ impl AotPluginHost {
         next
     }
 
-    /// How long the answers to a plugin's requests wait. The page on screen gets them at once, and
-    /// so do the first ones of any plugin, with which it fills its pages.
+    /// Delay for plugin replies. The visible page and initial requests that populate any plugin’s pages
+    /// receive replies immediately.
     pub fn answer_wait(&mut self, plugin_id: &str, open: bool) -> Duration {
         let Some(entry) = self.entries.get_mut(plugin_id) else {
             return Duration::ZERO;
@@ -3994,7 +3989,7 @@ impl AotPluginHost {
     #[cfg(not(target_os = "linux"))]
     fn start_run(&mut self, _plugin_id: &str, _input: Arc<str>, _ctx: &egui::Context) {}
 
-    /// Takes in the runs that ended, and returns what the plugins want done.
+    /// Drains finished runs and returns emitted plugin effects.
     pub fn poll_runs(&mut self) -> Vec<(String, PluginEffect)> {
         let mut effects = Vec::new();
         while let Ok(done) = self.done_rx.try_recv() {
@@ -4283,7 +4278,7 @@ mod tests {
         assert!(!is_whole(serde_json::json!(6.0)));
     }
 
-    /// A host with one plugin that has `running` runs out, and how to end one of them.
+    /// Test host with `running` in-flight runs and a completion helper.
     fn host_with_runs(running: usize) -> (AotPluginHost, impl Fn(&AotPluginHost, u64, &str)) {
         let mut host = AotPluginHost::default();
         let entry = host.entries.entry("p".into()).or_default();

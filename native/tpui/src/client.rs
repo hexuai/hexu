@@ -56,7 +56,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-/// Entries of a history that the agent graph reads at once.
+/// History entries per agent-graph fetch.
 const HISTORY_PAGE: u32 = 400;
 /// Pages of 200 archived agents that the agent graph shows.
 const ARCHIVE_PAGES: usize = 2;
@@ -135,7 +135,7 @@ pub enum UiCommand {
     Ask(Ask),
     /// Whether to show desktop notifications.
     SetAlerts(bool),
-    /// Who hears what the agents do, besides the window. `None` ends that.
+    /// Extra listener for agent events (`None` disables).
     PlayFor(Option<Arc<Band>>),
     ShowAlert(Alert),
     /// Opens the file dialog of the desktop.
@@ -247,7 +247,7 @@ pub enum UiCommand {
     ListTerminals {
         cwd: Option<String>,
     },
-    /// Follows the terminals of a folder and workspace, in place of the ones followed before.
+    /// Watches terminals in a folder or workspace, replacing the previous watch.
     WatchTerminals(Option<(String, Option<String>)>),
     CreateTerminal {
         cwd: String,
@@ -302,11 +302,7 @@ pub enum UiCommand {
         input: Value,
         call: u64,
     },
-    PluginRpcSubscribe {
-        plugin_id: String,
-        method: String,
-        input: Value,
-    },
+    WatchBoard(Option<(u64, String)>),
     /// Changes the settings of the daemon that are in the patch.
     SetDaemonConfig(Value),
     ListLocalSpeechModels,
@@ -333,7 +329,7 @@ pub enum UiCommand {
     DeleteSchedule {
         schedule_id: String,
     },
-    /// The fields of a new schedule, or the changed ones of a `scheduleId`.
+    /// New schedule fields, or updates for `scheduleId`.
     SaveSchedule(Value),
     CreateWorkspace(CreateWorkspaceParams),
     AddProject {
@@ -398,7 +394,7 @@ impl TimelinePage {
     }
 }
 
-/// An entry that arrived as the agent wrote it.
+/// Entry streamed live from an agent.
 #[derive(Clone, Debug)]
 pub struct LiveItem {
     pub item: TimelineItem,
@@ -473,7 +469,7 @@ fn is_subscriptions_usage_refresh(plugin_id: &str, method: &str, input: &Value) 
         && input.get("refreshUsage").and_then(Value::as_bool).unwrap_or(false)
 }
 
-/// What the connection has asked for and not finished with.
+/// In-flight connection requests.
 #[derive(Default)]
 struct Requests {
     asks: HashMap<String, Ask>,
@@ -483,13 +479,14 @@ struct Requests {
     plugin_rpcs: HashMap<String, PluginRpcRequest>,
     /// Plugin, method and number of a compiled plugin's request, by request.
     plugin_calls: HashMap<String, (String, String, u64)>,
+    board: Option<BoardWatch>,
     /// Agent by request.
     timelines: HashMap<String, String>,
     /// Agent by request, for the agent graph.
     history_reads: HashMap<String, String>,
     /// Daemon upload path by request, for remote timeline image previews.
     image_reads: HashMap<String, String>,
-    /// How many more pages of archived agents to ask for.
+    /// Remaining archived-agent pages to fetch.
     archive_pages: usize,
     /// The same for pages that are only asked for when they have agents active after this.
     new_archive_pages: usize,
@@ -533,7 +530,7 @@ struct Requests {
     no_alerts: bool,
     band: Option<Arc<Band>>,
     presence: Presence,
-    /// When the user last did something here, in milliseconds.
+    /// Last local user activity (ms).
     active_at: u64,
     browser_host: Option<crate::browser::BrowserHandle>,
     browser_reply_tx: Option<mpsc::UnboundedSender<String>>,
@@ -550,6 +547,12 @@ struct UnansweredMessage {
     client_message_id: String,
     payload: String,
     is_switch: bool,
+}
+
+struct BoardWatch {
+    watch: u64,
+    request_id: String,
+    subscription_id: Option<String>,
 }
 
 /// The subscription to a workspace's list of terminals.
@@ -592,6 +595,21 @@ impl TerminalObservation {
 }
 
 impl Requests {
+    fn watch_board(&mut self, next: Option<(u64, String)>) -> Vec<String> {
+        let mut messages = Vec::new();
+        if let Some(id) = self.board.take().and_then(|b| b.subscription_id) {
+            messages.push(build_release_subscription(&next_req_id("unsub"), &id));
+        }
+        if let Some((watch, workspace)) = next {
+            let request_id = next_req_id("board");
+            messages.push(build_plugin_rpc_subscribe(
+                &request_id, crate::board::PLUGIN, "watch", json!({ "workspaceId": workspace }),
+            ));
+            self.board = Some(BoardWatch { watch, request_id, subscription_id: None });
+        }
+        messages
+    }
+
     /// The generation of the dock that takes the output in `slot`.
     fn terminal_in(&self, slot: u8) -> Option<u64> {
         let takes = |seen: &&TerminalObservation| seen.subscription.as_ref().is_some_and(|(own, _)| *own == slot);
@@ -824,7 +842,7 @@ fn replace_subscription(current: &mut Option<String>, payload: &Value) -> Option
     Some(vec![build_release_subscription(&next_req_id("unsub"), &previous)])
 }
 
-/// The agents in a page of the directory, without those that cannot be read.
+/// Parses readable agents from a directory page.
 fn directory_entries(payload: &Value) -> Option<Vec<(AgentSnapshot, Option<ProjectPlacement>)>> {
     let read = |entry: &Value| {
         let agent = AgentSnapshot::deserialize(entry.get("agent")?).ok()?;
@@ -839,7 +857,7 @@ fn response_error(payload: &Value) -> String {
     error.unwrap_or("The daemon gave no reason").to_owned()
 }
 
-/// The list `key` of a search's response, or the error it reports instead.
+/// Extracts `key` list from search response, or its error.
 fn search_result<T: DeserializeOwned>(payload: &Value, key: &str) -> Result<Vec<T>, String> {
     if payload.get("error").is_some_and(|error| !error.is_null())
         || payload.get("available") == Some(&Value::Bool(false))
@@ -893,7 +911,7 @@ fn project_icon_color(bytes: &[u8], svg: bool) -> Option<egui::Color32> {
     })
 }
 
-/// The items of a list that can be read. One that cannot does not take the others with it.
+/// Deserializes valid items from a list, skipping malformed ones.
 fn readable<T: DeserializeOwned>(list: &Value) -> Option<Vec<T>> {
     let read = |item: &Value| {
         T::deserialize(item)
@@ -903,7 +921,7 @@ fn readable<T: DeserializeOwned>(list: &Value) -> Option<Vec<T>> {
     Some(list.as_array()?.iter().filter_map(read).collect())
 }
 
-/// Pre-parsed events delivered from the WebSocket thread to the UI thread.
+/// Pre-parsed events from WebSocket thread to UI thread.
 #[derive(Clone, Debug)]
 pub enum DaemonEvent {
     Batch(Vec<DaemonEvent>),
@@ -931,7 +949,7 @@ pub enum DaemonEvent {
         agent_id: String,
         items: Vec<BackgroundWorkItem>,
     },
-    /// An agent wants the user, who is not looking at it.
+    /// An unfocused agent that needs attention.
     AttentionRequired {
         agent_id: String,
         reason: AttentionReason,
@@ -1009,7 +1027,7 @@ pub enum DaemonEvent {
         agent_id: String,
         reason: String,
     },
-    /// What the agent graph asked for. `None` if the daemon could not read it.
+    /// Agent-graph fetch reply (`None` if unreadable).
     HistoryRead {
         agent_id: String,
         read: Option<HistoryRead>,
@@ -1144,6 +1162,10 @@ pub enum DaemonEvent {
         method: String,
         call: u64,
         output: Result<Value, String>,
+    },
+    BoardFeed {
+        watch: u64,
+        result: Result<crate::board::Feed, String>,
     },
     PluginSettingsChanged {
         plugin_id: String,
@@ -1298,7 +1320,7 @@ fn emit_daemon_config(payload: &Value, tx: &Sender<DaemonEvent>, ctx: &egui::Con
     }
 }
 
-/// A connection without a daemon: takes the texts one would send.
+/// Mock connection capturing outbound messages.
 #[cfg(feature = "bench")]
 pub struct Replay {
     tx: Sender<DaemonEvent>,
@@ -1752,12 +1774,6 @@ async fn run_client_loop(
                                     *cmd_burst.last_mut().unwrap() = next;
                                     continue;
                                 }
-                                if matches!(cmd_burst.last(), Some(UiCommand::SetActiveWorkspace(_)))
-                                    && matches!(next, UiCommand::SetActiveWorkspace(_))
-                                {
-                                    *cmd_burst.last_mut().unwrap() = next;
-                                    continue;
-                                }
                                 if matches!(cmd_burst.last(), Some(UiCommand::SubscribeTimelines { .. }))
                                     && matches!(next, UiCommand::SubscribeTimelines { .. })
                                 {
@@ -1898,7 +1914,7 @@ async fn run_client_loop(
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
                                     requests.active_at = now_millis();
-                                    // The short form has no room for a terminal.
+                                    // Short form omits terminal field.
                                     if requests.presence.terminal_id.is_some() {
                                         pending_ops.push(TpC2sOp::RawJson(requests.heartbeat()));
                                         continue;
@@ -1955,6 +1971,9 @@ async fn run_client_loop(
                                     let req_id = next_req_id("sched_save");
                                     pending_ops.push(TpC2sOp::RawJson(build_schedule_save(&req_id, fields)));
                                     requests.schedules.insert(req_id, ScheduleRequest::Save);
+                                }
+                                UiCommand::WatchBoard(next) => {
+                                    pending_ops.extend(requests.watch_board(next).into_iter().map(TpC2sOp::RawJson));
                                 }
                                 UiCommand::PluginRpc { plugin_id, method, input } => {
                                     let req_id = next_req_id("prpc");
@@ -2494,7 +2513,7 @@ async fn run_client_loop(
                 }
 
                 for (_, ask) in requests.asks.drain() {
-                    if matches!(ask, Ask::PluginRegistry | Ask::InstallPlugin(_)) {
+                    if matches!(ask, Ask::PluginRegistry | Ask::InstallPlugin(_) | Ask::Rename { .. }) {
                         emit(&event_tx, &egui_ctx, DaemonEvent::Answered {
                             ask, output: Err(CONNECTION_DROPPED.into()),
                         });
@@ -2508,6 +2527,14 @@ async fn run_client_loop(
                 for (_, (target, _)) in requests.archives.drain() {
                     emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
                         target, result: Err(CONNECTION_DROPPED.into()),
+                    });
+                }
+                for (_, client_message_id) in requests.immediate_switches.drain() {
+                    emit(&event_tx, &egui_ctx, DaemonEvent::ProviderSwitchAnswered {
+                        client_message_id,
+                        queued: false,
+                        committed: false,
+                        error: Some(CONNECTION_DROPPED.into()),
                     });
                 }
                 for (_, request) in requests.schedules.drain() {
@@ -2598,6 +2625,8 @@ const CONNECTION_DROPPED: &str = "Connection dropped before the daemon answered"
 fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
     let error = || NOT_CONNECTED.to_owned();
     Some(match cmd {
+        UiCommand::WatchBoard(Some((watch, _))) => DaemonEvent::BoardFeed { watch, result: Err(error()) },
+        UiCommand::WatchBoard(None) => return None,
         UiCommand::Ask(ask) => DaemonEvent::Answered { ask, output: Err(error()) },
         UiCommand::SendMessage { client_message_id, .. } => {
             DaemonEvent::MessageAnswered { client_message_id, queued: false, error: Some(error()) }
@@ -2705,7 +2734,6 @@ fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
         | UiCommand::SendTerminalInput { .. }
         | UiCommand::PluginList
         | UiCommand::PluginCatalogGet
-        | UiCommand::PluginRpcSubscribe { .. }
         | UiCommand::ListSchedules
         | UiCommand::SearchGithubRepos { .. }
         | UiCommand::DirectorySuggestions { .. }
@@ -2854,16 +2882,6 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
             Some(build_plugin_logs_get(&next_req_id("plogs"), &plugin_id))
         }
         UiCommand::PluginCatalogGet => Some(build_plugin_catalog_get(&next_req_id("pcat"))),
-        UiCommand::PluginRpcSubscribe {
-            plugin_id,
-            method,
-            input,
-        } => Some(build_plugin_rpc_subscribe(
-            &next_req_id("psub"),
-            &plugin_id,
-            &method,
-            input,
-        )),
         UiCommand::ReconcileAgentSkills => Some(crate::protocol::wrap_session(json!({
             "type": "agent.skills.reconcile.request",
             "requestId": next_req_id("skills-install"),
@@ -2923,6 +2941,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::ObserveTerminal { .. }
         | UiCommand::CreateTerminal { .. }
         | UiCommand::WatchTerminals(_)
+        | UiCommand::WatchBoard(_)
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::DetachAgent(_)
@@ -3674,7 +3693,7 @@ fn handle_inbound_session_value(
             }
         }
         "agent_attention_required" => {
-            // The daemon picks one window to tell the user, or none while they look at the agent.
+            // The daemon notifies one window unless the user is viewing the agent.
             if payload.get("shouldNotify") == Some(&Value::Bool(true))
                 && let Some(agent_id) = payload.get("agentId").and_then(Value::as_str)
                 && let Some(Ok(reason)) = payload.get("reason").map(AttentionReason::deserialize)
@@ -3947,6 +3966,27 @@ fn handle_inbound_session_value(
                 emit(tx, ctx, DaemonEvent::ErrorBanner(format!("Plugin error: {err}")));
             }
             return Some(vec![build_plugin_list(&next_req_id("plist"))]);
+        }
+        "plugin.rpc.subscribe.response" => {
+            let id = payload.get("subscriptionId")?.as_str()?;
+            let request = payload.get("requestId")?.as_str()?;
+            if let Some(board) = &mut requests.board && board.request_id == request {
+                board.subscription_id = Some(id.to_owned());
+            } else if request.starts_with("board-") {
+                return Some(vec![build_release_subscription(&next_req_id("unsub"), id)]);
+            }
+        }
+        "plugin.rpc.event" | "plugin.rpc.closed" => {
+            let id = payload.get("subscriptionId")?.as_str()?;
+            let board = requests.board.as_ref().filter(|b| b.subscription_id.as_deref() == Some(id))?;
+            let watch = board.watch;
+            let result = if let Some(event) = payload.get("event") {
+                crate::board::Feed::deserialize(event).map_err(|e| format!("Invalid board update: {e}"))
+            } else {
+                requests.board = None;
+                Err(payload.get("error").and_then(Value::as_str).unwrap_or("Board closed").to_owned())
+            };
+            emit(tx, ctx, DaemonEvent::BoardFeed { watch, result });
         }
         "plugin.rpc.invoke.response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str).unwrap_or("");
@@ -4982,6 +5022,8 @@ fn handle_inbound_session_value(
                         },
                     );
                 }
+            } else if let Some(board) = requests.board.take_if(|b| Some(b.request_id.as_str()) == req_id) {
+                emit(tx, ctx, DaemonEvent::BoardFeed { watch: board.watch, result: Err(reason) });
             } else if let Some((plugin_id, method, call)) =
                 req_id.and_then(|id| requests.plugin_calls.remove(id))
             {
@@ -5780,7 +5822,7 @@ mod tests {
         let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), false, false);
         assert!(messages.len() == 2 && messages[0].contains("sub-a"), "{messages:?}");
 
-        // The daemon had not answered for this one yet.
+        // Daemon hadn't replied yet.
         let second = requests.diff.as_ref().unwrap().request_id.clone();
         let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), true, false);
         assert!(messages.len() == 1 && messages[0].contains(r#""ignoreWhitespace":true"#), "{messages:?}");
@@ -5878,7 +5920,7 @@ mod tests {
             assert!(is_list(&events, "/a") && replies.is_empty());
         }
 
-        // The next folder is chosen, and the one after it before the daemon answers.
+        // Select a second folder before the daemon replies to the first.
         let (second, end) = watch_terminals(&mut requests, "/b");
         assert!(end.is_some_and(|end| end.contains("sub-a")));
         let (third, end) = watch_terminals(&mut requests, "/a");
@@ -6124,6 +6166,76 @@ mod tests {
         }
     }
 
+    fn switch_without_a_prompt() -> UiCommand {
+        UiCommand::SwitchProvider(SwitchProviderParams {
+            agent_id: "a".into(),
+            provider: "codex".into(),
+            model: None,
+            mode_id: None,
+            thinking_option_id: None,
+            provider_options: serde_json::Map::new(),
+            text: None,
+            client_message_id: "switch".into(),
+            images: Vec::new(),
+            queue_if_running: false,
+        })
+    }
+
+    /// The daemon goes away after it got the switch. It does not remember the ID of a switch without
+    /// a prompt, so the switch fails and is not sent to the next connection.
+    #[tokio::test]
+    async fn a_switch_without_a_prompt_fails_when_the_connection_drops() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+        const SWITCH: &str = "agent.provider.switch.request";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = unbounded();
+        let client = tokio::spawn(run_client_loop(url, None, cmd_rx, event_tx, egui::Context::default(), None));
+        // Without this answer the client connects again, as to an older daemon.
+        let answer = |_: &Request, mut response: Response| {
+            let headers = response.headers_mut();
+            headers.insert("sec-websocket-protocol", HeaderValue::from_static("turbopaseo"));
+            headers.insert("x-turbopaseo-protocol", HeaderValue::from_static("1"));
+            Ok(response)
+        };
+        let accept = async || {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_hdr_async(stream, answer).await.unwrap()
+        };
+        let test = async {
+            let mut daemon = accept().await;
+            cmd_tx.send(switch_without_a_prompt()).unwrap();
+            while !daemon.next().await.unwrap().unwrap().to_string().contains(SWITCH) {}
+            drop(daemon);
+
+            let mut daemon = accept().await;
+            cmd_tx.send(UiCommand::CancelAgent { agent_id: "last".into() }).unwrap();
+            loop {
+                let message = daemon.next().await.unwrap().unwrap().to_string();
+                assert!(!message.contains(SWITCH), "{message}");
+                if message.contains("\"last\"") {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), test).await.expect("two connections");
+        client.abort();
+        let answers: Vec<_> = event_rx
+            .try_iter()
+            .filter(|event| matches!(event, DaemonEvent::ProviderSwitchAnswered { .. }))
+            .collect();
+        assert!(
+            matches!(&answers[..], [
+                DaemonEvent::ProviderSwitchAnswered { client_message_id, queued: false, committed: false, error: Some(_) },
+            ] if client_message_id == "switch"),
+            "{answers:?}",
+        );
+    }
+
     /// Nothing listens at the address, so the client is between two attempts to connect.
     #[tokio::test]
     async fn commands_without_a_connection_are_answered() {
@@ -6143,10 +6255,11 @@ mod tests {
         send(UiCommand::PauseSchedule { schedule_id: "s".into() });
         send(UiCommand::SaveSchedule(json!({})));
         send(UiCommand::CancelAgent { agent_id: "a".into() });
+        send(switch_without_a_prompt());
 
         let mut answers = Vec::new();
         let wait = async {
-            while answers.len() < 4 {
+            while answers.len() < 5 {
                 match event_rx.try_recv() {
                     Ok(DaemonEvent::Connecting { .. } | DaemonEvent::Disconnected { .. }) => {}
                     Ok(answer) => answers.push(answer),
@@ -6162,7 +6275,8 @@ mod tests {
                 DaemonEvent::ScheduleActionFailed { schedule_id, .. },
                 DaemonEvent::ScheduleSaved(Err(_)),
                 DaemonEvent::ErrorBanner(_),
-            ] if client_message_id == "m" && schedule_id == "s"),
+                DaemonEvent::ProviderSwitchAnswered { client_message_id: switch, committed: false, error: Some(_), .. },
+            ] if client_message_id == "m" && schedule_id == "s" && switch == "switch"),
             "{answers:?}",
         );
     }
@@ -6277,7 +6391,7 @@ mod tests {
             "entries": [agent("a", json!("2026-01-01T00:00:00Z")), agent("b", Value::Null)],
         } });
         let updated = parse_iso_secs("2026-01-01T00:00:00Z").unwrap();
-        // More pages follow while they have agents that were active after the last look.
+        // Continue fetching while pages contain agents active after the cutoff.
         let looks = [(None, 1), (Some(updated + 1), 1), (Some(updated), 3)];
         for (archive_since, more) in looks {
             let mut requests =
@@ -6402,6 +6516,38 @@ mod tests {
             [DaemonEvent::DictationError { dictation_id, error, retryable: false }]
                 if dictation_id == "d-1" && error == "STT unavailable"
         ));
+    }
+
+    #[test]
+    fn board_watch_releases_late_and_replaced_subscriptions() {
+        let mut requests = Requests::default();
+        let start = |r: &mut Requests, watch, workspace: &str| {
+            let message: Value = serde_json::from_str(&r.watch_board(Some((watch, workspace.into())))[0]).unwrap();
+            assert_eq!(message["message"]["input"]["workspaceId"], workspace);
+            message["message"]["requestId"].as_str().unwrap().to_owned()
+        };
+        let opened = |request: &str, id: &str| json!({
+            "type": "plugin.rpc.subscribe.response",
+            "payload": { "requestId": request, "subscriptionId": id }
+        });
+        let post = |id: &str| json!({
+            "type": "plugin.rpc.event",
+            "payload": { "subscriptionId": id, "event": { "posts": [{ "id": 1, "text": "Ready" }] } }
+        });
+        let a = start(&mut requests, 1, "a");
+        let b = start(&mut requests, 2, "b");
+        let (_, release) = receive(&mut requests, &opened(&a, "old"));
+        assert!(release[0].contains("old"));
+        assert!(receive(&mut requests, &opened(&b, "current")).1.is_empty());
+        assert!(receive(&mut requests, &post("old")).0.is_empty());
+        assert!(matches!(receive(&mut requests, &post("current")).0.as_slice(),
+            [DaemonEvent::BoardFeed { watch: 2, result: Ok(feed) }] if feed.posts[0].text == "Ready"));
+        assert!(requests.watch_board(None)[0].contains("current"));
+        assert!(receive(&mut requests, &post("current")).0.is_empty());
+        let c = start(&mut requests, 3, "c");
+        let denied = json!({"type": "rpc_error", "payload": {"requestId": c, "error": "Denied"}});
+        assert!(matches!(receive(&mut requests, &denied).0.as_slice(),
+            [DaemonEvent::BoardFeed { watch: 3, result: Err(reason) }] if reason.contains("Denied")));
     }
 
     #[test]

@@ -31,7 +31,7 @@ use std::path::Path;
 
 const ROW_H: f32 = 36.0;
 const ACTION_W: f32 = 36.0;
-/// Space for two buttons, or for the question that replaces them.
+/// Width reserved for two buttons or confirmation prompt.
 const BUTTONS_W: f32 = 76.0;
 const MAX_PROMPT_PATHS: usize = 15;
 
@@ -1172,7 +1172,7 @@ fn show_suggestion(
 
     let at = Pos2::new(rect.right() - BUTTONS_W, cy);
     let font = ui_font(Weight::Regular, 12.0);
-    // In a narrow window the name needs the room more.
+    // Narrow windows prioritize name width.
     let figure = if rect.width() >= ui_row(280.0) { &item.figure } else { "" };
     let text_color = p.status_text(tint, p.surface1.blend(super::widgets::hover_fill(p)));
     let figure = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, figure, font.clone(), text_color);

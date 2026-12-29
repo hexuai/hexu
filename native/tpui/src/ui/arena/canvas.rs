@@ -200,7 +200,7 @@ impl Canvas {
         self.batch(TextureId::default()).add_colored_rect(rect, color);
     }
 
-    /// One frame with its anchor at `at`. `solid` paints its silhouette instead.
+    /// Frame anchored at `at` (`solid` paints silhouette).
     pub fn sprite(&mut self, sheet: &Sheet, frame: usize, at: Pos2, flip: bool, tint: Color32, solid: bool) {
         let size = sheet.cell;
         let anchor = if flip { vec2(size.x - sheet.anchor.x, sheet.anchor.y) } else { sheet.anchor };
@@ -305,7 +305,7 @@ impl Canvas {
         }
     }
 
-    /// Letters with a dark edge all around, readable on any picture.
+    /// Dark-outlined text legible on any background.
     pub fn outlined(&mut self, font: &TextureHandle, at: Pos2, zoom: f32, text: &str, color: Color32, edge: Color32) {
         for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
             self.text(font, at.x + dx, at.y + dy, zoom, text, edge);
@@ -313,7 +313,7 @@ impl Canvas {
         self.text(font, at.x, at.y, zoom, text, color);
     }
 
-    /// A menu window as 16-bit role-playing games had them.
+    /// 16-bit RPG-style menu frame.
     pub fn window(&mut self, rect: Rect) {
         const BANDS: usize = 8;
         let Rect { min, .. } = rect;
@@ -348,7 +348,7 @@ impl Canvas {
     }
 }
 
-/// What a mesh of upright rectangles shows inside `areas`, moved by `by`.
+/// Clips axis-aligned rect mesh to `areas`, offset by `by`.
 fn cut(mesh: &Mesh, areas: &[Rect], by: Vec2) -> Mesh {
     let mut part = Mesh::with_texture(mesh.texture_id);
     for quad in mesh.vertices.as_chunks::<4>().0 {

@@ -1,4 +1,8 @@
-//! The process list: what every agent runs on this computer, and what that costs.
+//! Local agent process list and resource costs.
+
+mod details;
+
+pub(crate) use details::{command_line, show_process_details};
 
 use crate::clipboard::write_clipboard_text;
 use crate::cpu_limit::{self, CpuLimit, DEFAULT_PERCENT, Group};
@@ -6,6 +10,8 @@ use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::gpu::{GpuInfo, summary_utilization, summary_vram};
 use crate::icons::Icon;
+#[cfg(target_os = "linux")]
+use crate::io_throttle::{IoThrottleMode, IoThrottler, ThrottleLevel};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::processes::ProcessPriority;
 use crate::processes::{
@@ -31,7 +37,7 @@ use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, Tone, empty_state, first_baseline, hairline, hover_fill,
     CONTROL_HEIGHT, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_disclosure, paint_icon, paint_meter,
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
-    paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, text_tooltip,
+    paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, selected_fill, text_tooltip,
     tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
     submenu_row, SelectStyle, TILE_GAP, TILE_PAD, select,
 };
@@ -150,7 +156,7 @@ pub struct ProcessPage {
     summary_selection: Option<&'static str>,
     filter: String,
     column: SortColumn,
-    /// Against the column's natural order: names from A, numbers from the largest.
+    /// Reverse of natural sort (names A-Z, numbers descending).
     reversed: bool,
     agents_open: bool,
     fold_depth: Option<u8>,
@@ -242,7 +248,7 @@ impl ProcessPage {
 enum RowKind {
     Project {
         label: String,
-        /// A directory in the project, which its icon is looked up by.
+        /// Project directory used for icon lookup.
         cwd: String,
         /// The directory of the project itself.
         folder: String,
@@ -259,7 +265,7 @@ enum RowKind {
     },
     Process {
         info: ProcessInfo,
-        /// Whether the process that started it is not part of the list.
+        /// True if the parent process is absent from the list.
         is_root: bool,
     },
 }
@@ -365,7 +371,7 @@ impl Node {
         }
     }
 
-    /// Drops what `query` does not match. A match keeps everything below it.
+    /// Filters by `query` (matches retain their descendants).
     fn filter(mut self, query: &str) -> Option<Self> {
         let port_query = query.strip_prefix(':').unwrap_or(query);
         let port_match = port_query
@@ -739,7 +745,7 @@ pub fn format_memory(bytes: u64) -> String {
     }
 }
 
-/// The unit for a rate, and how many bytes per second it stands for.
+/// Rate unit label and bytes/s divisor.
 fn rate_unit(bytes: u64) -> (&'static str, f64) {
     const KIB: f64 = 1024.0;
     match bytes as f64 / KIB {
@@ -749,7 +755,7 @@ fn rate_unit(bytes: u64) -> (&'static str, f64) {
     }
 }
 
-/// `bytes` in units of `size`, with a decimal where it carries information.
+/// Formats `bytes` in `size` units (1 decimal when meaningful).
 fn rate_figure(bytes: u64, size: f64) -> String {
     let value = bytes as f64 / size;
     if bytes == 0 || size <= 1024.0 || value >= 9.95 {
@@ -779,7 +785,6 @@ pub fn paint_cpu_use(ui: &Ui, p: &Palette, right: f32, cy: f32, cpu: f32, cores:
 pub enum Action {
     Toggle(String),
     Inspect(String),
-    CopyToast(String, String),
     /// Shows an agent.
     Open(String),
     OpenWorkspace(String),
@@ -972,11 +977,68 @@ fn cpu_limit_menu(
     picked
 }
 
+#[cfg(target_os = "linux")]
+fn io_throttle_menu(ui: &mut Ui, p: &Palette, limit: &CpuLimit, control: &IoThrottler) -> Option<IoThrottleMode> {
+    let style = SelectStyle {
+        icon: Some(Icon::HardDrive),
+        tooltip: "Limit local disk I/O when storage is busy",
+        max_text_width: 210.0,
+        menu_width: 300.0,
+        ..Default::default()
+    };
+    let text = if ui.available_width() < ui_row(200.0) {
+        String::new()
+    } else if control.pending {
+        "I/O · Applying…".to_owned()
+    } else {
+        match control.mode {
+            IoThrottleMode::Off => "Auto I/O · Off".to_owned(),
+            IoThrottleMode::Auto => format!("Auto I/O · {}", control.level.short_cap()),
+            IoThrottleMode::Manual(level) => format!("I/O · {}", level.short_cap()),
+        }
+    };
+    let mut picked = None;
+    select(ui, p, "io_throttle", &text, style, |ui| {
+        if limit.group.is_none() {
+            menu_note(ui, p, "Start the local daemon with tp start in a delegated systemd scope to limit its disk I/O.");
+            return;
+        }
+        let automatic = if control.mode == IoThrottleMode::Auto {
+            control.assessment.label.as_str()
+        } else {
+            "Follow storage pressure"
+        };
+        let mut row = |ui: &mut Ui, mode, label: &str, detail: &str| {
+            let row = MenuRow { label, detail, selected: control.mode == mode, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                picked = Some(mode);
+                ui.close();
+            }
+        };
+        row(ui, IoThrottleMode::Auto, "Auto", automatic);
+        row(ui, IoThrottleMode::Off, "Off", "Remove these limits");
+        menu_separator(ui, p);
+        for level in [ThrottleLevel::Elevated, ThrottleLevel::Heavy, ThrottleLevel::Severe] {
+            row(ui, IoThrottleMode::Manual(level), level.label(), level.cap_summary());
+        }
+        menu_separator(ui, p);
+        if control.is_active() {
+            menu_note(ui, p, &control.assessment.reason);
+            menu_note(ui, p, &control.target);
+        } else {
+            menu_note(ui, p, "Auto follows Btrfs commits, metadata pressure, disk load and I/O stalls.");
+        }
+    });
+    picked
+}
+
 pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut view = std::mem::take(&mut state.process_page);
     let mut action = None;
     let mut new_limit = None;
+    #[cfg(target_os = "linux")]
+    let mut new_io_mode = None;
     let mut refresh = false;
 
     page(ui, "paseo_processes_screen", PAGE_WIDTH, |ui| {
@@ -1012,6 +1074,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
             if here && fits && let Some(limit) = state.cpu_limit() {
                 let pending = state.processes.limiter.pending();
                 new_limit = cpu_limit_menu(ui, &p, limit, pending, snapshot.cores);
+                #[cfg(target_os = "linux")]
+                if ui.available_width() >= ui_row(36.0) {
+                    new_io_mode = io_throttle_menu(ui, &p, limit, &state.processes.io_throttler);
+                }
             }
         });
         let modes = [
@@ -1286,10 +1352,8 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 }
                 if inspected
                     && let RowKind::Process { info, .. } = &row.kind
-                    && let Some(insp_action) =
-                        show_process_inspector(ui, &p, info, row.depth, i + 1 == view.rows.len())
                 {
-                    action = Some(insp_action);
+                    show_inspected(ui, &p, info, row.depth, i + 1 == view.rows.len());
                 }
             }
         });
@@ -1298,6 +1362,14 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
+    #[cfg(target_os = "linux")]
+    if let Some(mode) = new_io_mode {
+        let group = state.cpu_limit().and_then(|limit| limit.group.clone());
+        if let Err(error) = state.processes.io_throttler.set_mode(mode, group, &state.fs_stats.snapshot, ui.ctx()) {
+            state.show_toast(error.to_string());
+        }
+        view.ui_rev = view.ui_rev.wrapping_add(1);
+    }
     if let Some((group, percent)) = new_limit {
         let cores = state.processes.snapshot.cores;
         state.processes.limiter.set(group, percent, cores, ui.ctx());
@@ -1324,10 +1396,6 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 view.inspected = Some(key);
             }
             view.ui_rev = view.ui_rev.wrapping_add(1);
-        }
-        Some(Action::CopyToast(text, msg)) => {
-            write_clipboard_text(ui.ctx(), &text);
-            state.show_toast(msg);
         }
         Some(Action::Open(id)) => state.select_agent(id),
         Some(Action::OpenWorkspace(id)) => state.select_workspace(id),
@@ -1433,7 +1501,7 @@ impl FolderRow<'_> {
     }
 }
 
-/// The workspace folders that match `query`, the largest first.
+/// Workspace folders matching `query`, largest first.
 fn folder_rows<'a>(state: &'a AppState, query: &str) -> Vec<FolderRow<'a>> {
     let matches = |text: &str| text.to_lowercase().contains(query);
     let mut rows: Vec<_> = workspace_folders(&state.agents)
@@ -3536,345 +3604,16 @@ pub(crate) fn format_uptime(started_at: i64) -> Option<String> {
     })
 }
 
-/// Inspector drawer beneath a clicked leaf process row.
-fn show_process_inspector(
-    ui: &mut Ui,
-    p: &Palette,
-    info: &ProcessInfo,
-    depth: u8,
-    last: bool,
-) -> Option<Action> {
-    let mut lines = 1usize; // Command line
-    let has_cwd = info.live_cwd.as_deref().is_some_and(|c| !c.is_empty());
-    let has_ports = !info.listening_ports.is_empty();
-    let has_scratch = !info.open_scratch_paths.is_empty();
-    let uptime = format_uptime(info.started_at);
-    let has_meta = uptime.is_some()
-        || info.threads > 0
-        || info.open_fds > 0
-        || info.net.total() > 0;
-    let has_conns = !info.active_connections.is_empty();
-    if has_cwd {
-        lines += 1;
-    }
-    if has_meta {
-        lines += 1;
-    }
-    if has_conns {
-        lines += 1;
-    }
-    if has_ports || has_scratch {
-        lines += 1;
-    }
-    let row_h = ui_row(22.0);
-    let total_h = lines as f32 * row_h + 12.0;
-    let (rect, slot) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), total_h), Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return None;
-    }
+/// The details of a process under its row.
+fn show_inspected(ui: &mut Ui, p: &Palette, info: &ProcessInfo, depth: u8, last: bool) {
     let bottom = if last { 7 } else { 0 };
     let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
-    ui.painter()
-        .rect_filled(rect, radius, neutral_fill(p).gamma_multiply(0.65));
+    let inset = FIRST_CHEVRON_X + f32::from(depth) * INDENT + 14.0;
+    let rect = show_process_details(ui, p, info, None, inset, radius);
     for level in 0..depth {
         let x = rect.left() + FIRST_CHEVRON_X + f32::from(level) * INDENT;
         paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
     }
-    let x = rect.left() + FIRST_CHEVRON_X + f32::from(depth) * INDENT + 14.0;
-    let right = rect.right() - 16.0;
-    // Left accent rule tying the inspector visually to its process row.
-    ui.painter().vline(
-        x - 8.0,
-        (rect.top() + 5.0)..=(rect.bottom() - 5.0),
-        Stroke::new(2.0, p.accent.gamma_multiply(0.65)),
-    );
-
-    let mut action = None;
-    let mut y = rect.top() + 6.0 + row_h * 0.5;
-    let full_cmd = if info.args.trim().is_empty() {
-        info.name.clone()
-    } else {
-        format!("{} {}", info.name, info.args.trim())
-    };
-
-    // Row 1: Full command + Copy cmd / Copy PID quick pills
-    let mut btn_right = right;
-    let mut draw_pill = |label: &str, id_salt: &str| -> egui::Response {
-        let g = ui
-            .painter()
-            .layout_no_wrap(label.to_owned(), ui_mono(10.5), p.foreground_muted);
-        let pw = (g.size().x + 12.0).ceil();
-        let prect = Rect::from_min_size(
-            Pos2::new(btn_right - pw, (y - 9.0).round_to_pixels(ui.pixels_per_point())),
-            Vec2::new(pw, 18.0),
-        );
-        let resp = ui
-            .interact(prect, slot.id.with((id_salt, info.pid)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().rect(
-            prect,
-            CornerRadius::same(4),
-            if resp.hovered() { hover_fill(p) } else { p.surface1 },
-            Stroke::new(1.0, p.border),
-            egui::StrokeKind::Inside,
-        );
-        ui.painter()
-            .galley(prect.center() - g.size() * 0.5, g, p.foreground_muted);
-        btn_right -= pw + 6.0;
-        resp
-    };
-
-    if draw_pill("Copy PID", "cp_pid").clicked() {
-        action = Some(Action::CopyToast(
-            info.pid.to_string(),
-            format!("Copied PID {}", info.pid),
-        ));
-    }
-    if draw_pill("Copy cmd", "cp_cmd").clicked() {
-        action = Some(Action::CopyToast(
-            full_cmd.clone(),
-            "Copied command line".to_owned(),
-        ));
-    }
-
-    let lbl_w = paint_cached_text(
-        ui.painter(),
-        Pos2::new(x, y),
-        Align2::LEFT_CENTER,
-        "cmd",
-        ui_mono(10.5),
-        p.foreground_extra_muted,
-    )
-    .width();
-    paint_truncated_text(
-        ui.painter(),
-        x + lbl_w + 8.0,
-        y,
-        (btn_right - (x + lbl_w + 14.0)).max(0.0),
-        &full_cmd,
-        ui_mono(11.0),
-        p.foreground,
-    );
-    y += row_h;
-
-    // Row 2: Live cwd (if available)
-    if let Some(cwd) = info.live_cwd.as_deref().filter(|c| !c.is_empty()) {
-        let mut cwd_right = right;
-        let g = ui
-            .painter()
-            .layout_no_wrap("Copy cwd".to_owned(), ui_mono(10.5), p.foreground_muted);
-        let pw = (g.size().x + 12.0).ceil();
-        let prect = Rect::from_min_size(
-            Pos2::new(cwd_right - pw, (y - 9.0).round_to_pixels(ui.pixels_per_point())),
-            Vec2::new(pw, 18.0),
-        );
-        let resp = ui
-            .interact(prect, slot.id.with(("cp_cwd", info.pid)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().rect(
-            prect,
-            CornerRadius::same(4),
-            if resp.hovered() { hover_fill(p) } else { p.surface1 },
-            Stroke::new(1.0, p.border),
-            egui::StrokeKind::Inside,
-        );
-        ui.painter()
-            .galley(prect.center() - g.size() * 0.5, g, p.foreground_muted);
-        if resp.clicked() {
-            action = Some(Action::CopyToast(
-                cwd.to_owned(),
-                "Copied working directory".to_owned(),
-            ));
-        }
-        cwd_right -= pw + 8.0;
-
-        let cw = paint_cached_text(
-            ui.painter(),
-            Pos2::new(x, y),
-            Align2::LEFT_CENTER,
-            "cwd",
-            ui_mono(10.5),
-            p.foreground_extra_muted,
-        )
-        .width();
-        let rel = home_relative(Path::new(cwd));
-        paint_truncated_text(
-            ui.painter(),
-            x + cw + 8.0,
-            y,
-            (cwd_right - (x + cw + 12.0)).max(0.0),
-            &rel,
-            ui_mono(11.0),
-            p.foreground_muted,
-        );
-        y += row_h;
-    }
-
-    // Metadata strip: uptime, threads, open fds/handles, live net rate
-    if has_meta {
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(up) = uptime {
-            parts.push(format!("up {up}"));
-        }
-        if info.threads > 0 {
-            parts.push(plural(info.threads as usize, "thread"));
-        }
-        if info.open_fds > 0 {
-            let noun = if cfg!(windows) { "handle" } else { "fd" };
-            parts.push(plural(info.open_fds as usize, noun));
-        }
-        if info.net.total() > 0 {
-            parts.push(format!("net {}", net_split(info.net.rx, info.net.tx)));
-        }
-        let mw = paint_cached_text(
-            ui.painter(),
-            Pos2::new(x, y),
-            Align2::LEFT_CENTER,
-            "info",
-            ui_mono(10.5),
-            p.foreground_extra_muted,
-        )
-        .width();
-        paint_truncated_text(
-            ui.painter(),
-            x + mw + 8.0,
-            y,
-            (right - (x + mw + 8.0)).max(0.0),
-            &parts.join(" · "),
-            ui_mono(10.5),
-            p.foreground_muted,
-        );
-        y += row_h;
-    }
-
-    // Live remote TCP connections
-    if has_conns {
-        let mut cx = x;
-        let cw = paint_cached_text(
-            ui.painter(),
-            Pos2::new(cx, y),
-            Align2::LEFT_CENTER,
-            "tcp",
-            ui_mono(10.5),
-            p.foreground_extra_muted,
-        )
-        .width();
-        cx += cw + 8.0;
-        for (ci, conn) in info.active_connections.iter().take(4).enumerate() {
-            let label = if conn.rate.total() > 0 {
-                format!("{} ({})", conn.remote, format_rate(conn.rate.total()))
-            } else {
-                conn.remote.clone()
-            };
-            let g = ui
-                .painter()
-                .layout_no_wrap(label, ui_mono(10.5), p.foreground_muted);
-            let w = (g.size().x + 10.0).ceil();
-            if cx + w > right {
-                break;
-            }
-            let prect = Rect::from_min_size(
-                Pos2::new(cx, (y - 8.5).round_to_pixels(ui.pixels_per_point())),
-                Vec2::new(w, 17.0),
-            );
-            let resp = ui
-                .interact(prect, slot.id.with(("insp_conn", info.pid, ci)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect(
-                prect,
-                CornerRadius::same(4),
-                if resp.hovered() { hover_fill(p) } else { p.surface1 },
-                Stroke::new(1.0, p.border),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter()
-                .galley(prect.center() - g.size() * 0.5, g, p.foreground_muted);
-            if resp.clicked() {
-                action = Some(Action::CopyToast(
-                    conn.remote.clone(),
-                    format!("Copied {}", conn.remote),
-                ));
-            }
-            let tip = if conn.rate.total() > 0 {
-                format!("{}\n{}\nClick to copy", conn.remote, net_split(conn.rate.rx, conn.rate.tx))
-            } else {
-                format!("{}\nClick to copy", conn.remote)
-            };
-            tooltip(resp, p, &tip, None);
-            cx += w + 6.0;
-        }
-        y += row_h;
-    }
-
-    // Row 3: Listening port URL chips & open scratch paths
-    if has_ports || has_scratch {
-        let mut cx = x;
-        if has_ports {
-            let pw = paint_cached_text(
-                ui.painter(),
-                Pos2::new(cx, y),
-                Align2::LEFT_CENTER,
-                "ports",
-                ui_mono(10.5),
-                p.foreground_extra_muted,
-            )
-            .width();
-            cx += pw + 8.0;
-            for &port in info.listening_ports.iter().take(6) {
-                let url = format!("http://localhost:{port}");
-                let g = ui
-                    .painter()
-                    .layout_no_wrap(format!(":{port}"), ui_mono(10.5), Tone::Info.color(p));
-                let w = (g.size().x + 10.0).ceil();
-                if cx + w > right {
-                    break;
-                }
-                let prect = Rect::from_min_size(Pos2::new(cx, (y - 8.5).round_to_pixels(ui.pixels_per_point())), Vec2::new(w, 17.0));
-                let resp = ui
-                    .interact(prect, slot.id.with(("insp_port", info.pid, port)), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.painter().rect_filled(
-                    prect,
-                    CornerRadius::same(4),
-                    Tone::Info.fill(p).gamma_multiply(if resp.hovered() { 0.24 } else { 0.14 }),
-                );
-                ui.painter()
-                    .galley(prect.center() - g.size() * 0.5, g, Tone::Info.color(p));
-                if resp.clicked() {
-                    action = Some(Action::CopyToast(url.clone(), format!("Copied {url}")));
-                }
-                tooltip(resp, p, &format!("Copy {url}"), None);
-                cx += w + 6.0;
-            }
-            cx += 6.0;
-        }
-        if has_scratch && cx < right - 60.0 {
-            let shown: Vec<String> = info
-                .open_scratch_paths
-                .iter()
-                .take(2)
-                .map(|s| home_relative(Path::new(s)))
-                .collect();
-            let extra = info.open_scratch_paths.len().saturating_sub(2);
-            let txt = if extra > 0 {
-                format!("open: {} +{extra}", shown.join(", "))
-            } else {
-                format!("open: {}", shown.join(", "))
-            };
-            paint_truncated_text(
-                ui.painter(),
-                cx,
-                y,
-                (right - cx).max(0.0),
-                &txt,
-                ui_mono(10.5),
-                p.foreground_muted,
-            );
-        }
-    }
-
-    action
 }
 
 fn show_column_titles(
@@ -4064,10 +3803,10 @@ fn show_row(
     let bottom = if last { 7 } else { 0 };
     let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
     if inspected {
-        ui.painter()
-            .rect_filled(rect, radius, p.accent.gamma_multiply(0.08));
+        ui.painter().rect_filled(rect, radius, selected_fill(p));
     }
-    paint_hover(ui, p, resp.id, rect, radius, hovered || has_open_menu(ui, &resp));
+    let is_lit = (hovered || has_open_menu(ui, &resp)) && !inspected;
+    paint_hover(ui, p, resp.id, rect, radius, is_lit);
     flow::opens(&resp);
     let columns = Columns::new(rect, list.show_gpu, list.show_net, list.mode);
     let cy = rect.center().y;
@@ -4083,9 +3822,6 @@ fn show_row(
             p.foreground_muted
         };
         paint_disclosure(ui, p, Pos2::new(left, cy), open, tint);
-    } else if is_leaf_process && (hovered || inspected) {
-        let dot_col = if inspected { p.accent_bright } else { p.foreground_extra_muted };
-        ui.painter().circle_filled(Pos2::new(left, cy), 2.2, dot_col);
     }
     left += 14.0;
 
@@ -4106,30 +3842,8 @@ fn show_row(
         action = Some(picked);
     }
     let mut right = columns.name;
-    if !row.listening_ports.is_empty() && right - left >= 150.0 {
-        let port_text = match row.listening_ports.as_slice() {
-            [a] => format!(":{a}"),
-            [a, b] => format!(":{a} :{b}"),
-            [a, rest @ ..] => format!(":{a} +{}", rest.len()),
-            [] => String::new(),
-        };
-        let font = ui_mono(10.5);
-        let tone = Tone::Info;
-        let fill = tone.badge_fill(p);
-        let color = p.status_text(tone.color(p), p.surface1.blend(fill));
-        let galley = truncated_galley(ui.painter(), &port_text, font, color, 96.0);
-        let pw = (galley.size().x + 10.0).ceil();
-        if right - pw - 8.0 > left + 80.0 {
-            let prect = Rect::from_min_size(
-                Pos2::new(right - pw, (cy - 8.0).round_to_pixels(ui.pixels_per_point())),
-                Vec2::new(pw, 16.0),
-            );
-            ui.painter()
-                .rect_filled(prect, CornerRadius::same(4), fill);
-            ui.painter()
-                .galley(prect.center() - galley.size() * 0.5, galley, color);
-            right -= pw + 8.0;
-        }
+    if right - left >= 150.0 {
+        right -= paint_ports(ui, p, &row.listening_ports, left + 80.0..=right, cy);
     }
     let icon_at = Pos2::new(left + 8.0, cy);
     let name_at = left + 24.0;
@@ -4225,6 +3939,10 @@ fn show_row(
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), name)
         });
+    } else if is_leaf_process {
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), inspected, name)
+        });
     }
     let disk_left = columns.vram.or(columns.gpu).or(columns.memory);
     let disk = disk_left
@@ -4254,6 +3972,37 @@ fn show_row(
         text_tooltip(resp, p, &command, ui_mono(12.0));
     }
     action
+}
+
+/// Paints the ports a process listens on so that they end at the right of `room`, if they fit.
+/// Returns the width they took.
+pub(crate) fn paint_ports(
+    ui: &Ui,
+    p: &Palette,
+    ports: &[u16],
+    room: std::ops::RangeInclusive<f32>,
+    cy: f32,
+) -> f32 {
+    let text = match ports {
+        [] => return 0.0,
+        [a] => format!(":{a}"),
+        [a, b] => format!(":{a} :{b}"),
+        [a, rest @ ..] => format!(":{a} +{}", rest.len()),
+    };
+    let fill = Tone::Info.badge_fill(p);
+    let color = p.status_text(Tone::Info.color(p), p.surface1.blend(fill));
+    let galley = truncated_galley(ui.painter(), &text, ui_mono(10.5), color, 96.0);
+    let width = (galley.size().x + 10.0).ceil();
+    let left = room.end() - width;
+    if left - 8.0 <= *room.start() {
+        return 0.0;
+    }
+    let top = (cy - 8.0).round_to_pixels(ui.pixels_per_point());
+    let pill = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, 16.0));
+    ui.painter().rect_filled(pill, CornerRadius::same(4), fill);
+    ui.painter()
+        .galley(pill.center() - galley.size() * 0.5, galley, color);
+    width + 8.0
 }
 
 /// Asks to end a process, then does it: a cross first, and a worded button after a click on it.
@@ -4296,11 +4045,11 @@ pub fn end_button(
     let pos = button.center() - galley.size() * 0.5;
     ui.painter().galley(pos, galley, p.status_danger);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    // The second half of a double click on the cross is no answer.
+    // The second half of a double click must not confirm.
     resp.clicked() && !resp.double_clicked()
 }
 
-/// Paints a title and a muted detail after it, both cut at `right`.
+/// Paints title and muted detail clipped at `right`.
 pub fn paint_name(
     ui: &Ui,
     p: &Palette,
@@ -4685,6 +4434,61 @@ mod tests {
         at(&menu, "No CPU limit");
         assert!(menu.iter().all(|(text, _)| text != "50%"), "{menu:?}");
         assert!(menu.iter().any(|(text, _)| text.contains("tp start")), "{menu:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn disk_limits_are_only_offered_for_the_local_daemon_group() {
+        let p = Palette::for_theme(ThemeKind::Light);
+        let ctx = egui::Context::default();
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
+        let control = IoThrottler::default();
+        let run = |limit: &CpuLimit, click: Option<Pos2>| {
+            let mut picked = None;
+            let mut texts = Vec::new();
+            // Down, up, and one frame in which an opened menu has its size.
+            for pressed in [Some(true), Some(false), None] {
+                let events = click.zip(pressed).map_or_else(Vec::new, |(pos, pressed)| {
+                    let button = egui::PointerButton::Primary;
+                    let modifiers = egui::Modifiers::NONE;
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton { pos, button, pressed, modifiers },
+                    ]
+                });
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 500.0))),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    if let Some(mode) = io_throttle_menu(ui, &p, limit, &control) {
+                        picked = Some(mode);
+                    }
+                });
+                texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+                    _ => None,
+                }).collect();
+                output.drop_without_applying_deltas();
+            }
+            (picked, texts)
+        };
+        let at = |texts: &[(String, Pos2)], label: &str| {
+            let found = texts.iter().find(|(text, _)| text == label);
+            found.unwrap_or_else(|| panic!("{label} is not in {texts:?}")).1
+        };
+
+        let own = cpu_limit::limit(&[6768], None, Some("test.scope"));
+        let (_, texts) = run(&own, None);
+        let open = at(&texts, "Auto I/O · Off");
+        let (_, menu) = run(&own, Some(open));
+        assert_eq!(run(&own, Some(at(&menu, "Auto"))).0, Some(IoThrottleMode::Auto));
+        let shared = cpu_limit::limit(&[6768], None, None);
+        let (_, menu) = run(&shared, Some(open));
+        assert!(menu.iter().all(|(text, _)| text != "Auto"));
+        assert!(menu.iter().any(|(text, _)| text.contains("tp start")));
     }
 
     #[test]

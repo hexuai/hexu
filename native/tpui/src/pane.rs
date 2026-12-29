@@ -46,9 +46,9 @@ use std::time::Duration;
 const MARGIN: f32 = 400.0;
 /// After so many frames that paint everything, parts are not stored: the next would replace them.
 const WHOLE: u32 = 2;
-/// How many passes go by between two looks for parts that are gone.
+/// Passes between stale-part sweeps.
 const SWEEP: u64 = 64;
-/// A panel that was shown unchanged for so many frames becomes one mesh.
+/// Unchanged frames before a panel bakes into one mesh.
 const STILL: u32 = 4;
 
 /// The panels of the window.
@@ -88,7 +88,7 @@ impl Changes {
         self.panes |= pane.bit();
     }
 
-    /// Only the sidebar rows of this agent and its workspace changed, and no other row of the list.
+    /// Marks only this agent's and workspace's sidebar rows dirty.
     pub fn listed(&mut self, agent: &str, workspace: Option<&str>) {
         self.pane(Pane::Sidebar);
         self.listed.extend([Some(agent), workspace].into_iter().flatten().map(str::to_owned));
@@ -116,7 +116,7 @@ struct Mark {
 enum What {
     /// From [`moving`].
     Moving(MovingPart),
-    /// A part in this part, how far it is from where it was painted, and where it is cut off.
+    /// Child part, offset from painted position, and clip rect.
     Part(Rc<Kept>, Vec2, Rect),
 }
 
@@ -160,7 +160,7 @@ pub struct Spinner {
 #[derive(Default)]
 struct Notes {
     marks: Vec<Mark>,
-    /// Areas from [`zone`], and whether the pointer was in them.
+    /// [`zone`] rects and prior hover state.
     zones: Vec<(Rect, bool)>,
     scrubs: Vec<Rect>,
     wheels: Vec<(Rect, Vec2b)>,
@@ -181,7 +181,7 @@ struct Frame {
     plain: bool,
     /// What is painted is not stored.
     passing: bool,
-    /// The user types in the message box, which changes nothing else.
+    /// Typing in composer (other parts unchanged).
     typed: bool,
     pointer: Option<Pos2>,
     moved: bool,
@@ -191,7 +191,7 @@ struct Frame {
 }
 
 impl Frame {
-    /// Whether the wheel turns over one of `wheels`, which are `by` from where they were noted.
+    /// True if wheel turns over any `wheels` rect shifted by `by`.
     fn turns_over(&self, wheels: &[(Rect, Vec2b)], by: Vec2) -> bool {
         self.scrolls.any()
             && self.pointer.is_some_and(|pos| {
@@ -209,7 +209,7 @@ thread_local! {
     static NOTES: RefCell<Option<Notes>> = const { RefCell::new(None) };
     /// The part that is painted now.
     static OWNER: Cell<Option<Id>> = const { Cell::new(None) };
-    /// The shortest delay of the frames that the part asked for.
+    /// Shortest repaint delay the part requested.
     static ASKED: Cell<Option<Duration>> = const { Cell::new(None) };
     /// The widgets that the pointer is over, those it was over in the last frame, and textures that
     /// were replaced.
@@ -250,7 +250,7 @@ fn observe(ctx: &egui::Context, work_done: Arc<AtomicBool>, wake_bits: Arc<Atomi
     });
 }
 
-/// Tells that something changed that the window does not know of.
+/// Signals an external change unknown to the window.
 #[cfg(any(test, feature = "bench"))]
 pub fn changed() {
     CHANGED.set(true);
@@ -260,7 +260,7 @@ fn ask(delay: Duration) {
     ASKED.set(Some(ASKED.get().map_or(delay, |least| least.min(delay))));
 }
 
-/// Asks for the frame that takes daemon events in. That frame knows by them what changed.
+/// Requests a frame to process daemon events (invalidation derived from events).
 pub fn wake_for_events(ctx: &egui::Context) {
     QUIET.set(true);
     // Without a delay egui adds a second frame.
@@ -287,12 +287,12 @@ pub fn paints_whole() -> bool {
     f.plain || f.passing
 }
 
-/// The pass that painted the part which was not painted for the longest.
+/// Oldest paint pass among retained parts.
 pub fn oldest() -> Option<u64> {
     KEPT.with_borrow(|kept| kept.values().map(|part| part.painted).min())
 }
 
-/// The first row in the conversation of `agent` that daemon events changed since the last frame.
+/// First row in `agent`'s chat dirtied by daemon events since last frame.
 pub fn first_changed_row(agent: &str) -> usize {
     ROWS.with_borrow(|rows| rows.iter().find(|(id, _)| id == agent).map_or(usize::MAX, |(_, first)| *first))
 }
@@ -315,14 +315,14 @@ pub fn zone(rect: Rect) {
     note(|n| n.zones.push((rect, FRAME.get().pointer.is_some_and(|pos| rect.contains(pos)))));
 }
 
-/// The part looks different depending on where in `rect` the pointer is.
+/// Marks `rect` sensitive to pointer position inside it.
 pub fn scrub(rect: Rect) {
     zone(rect);
     note(|n| n.scrubs.push(rect));
 }
 
-/// Something in the part scrolls or zooms when the wheel turns along `axes` over `rect`. A panel is
-/// always told of the wheel over itself.
+/// Wheel input over `rect` scrolls or zooms along `axes`. Panels always receive wheel input over
+/// themselves.
 pub fn wheel(rect: Rect, axes: impl Into<Vec2b>) {
     let axes = axes.into();
     if axes.any() {
@@ -440,9 +440,9 @@ pub struct Panes {
     /// Targeted panes dirtied by [`wake_panes`] since the last frame.
     wake_bits: Arc<AtomicU8>,
     look: Option<Look>,
-    /// Something happened in the last frame that a part painted before it may not show yet.
+    /// Last frame had an event earlier parts may not reflect yet.
     settles: bool,
-    /// How many frames in a row had to paint everything.
+    /// Consecutive full-repaint frame count.
     whole: u32,
     pointer: Option<Pos2>,
 }
@@ -457,7 +457,7 @@ pub fn keep(keep: bool) {
 }
 
 impl Panes {
-    /// Decides what this frame can keep. Runs before anything is painted.
+    /// Computes frame retention rules before painting.
     pub fn begin(&mut self, ctx: &egui::Context, state: &AppState, changes: Changes) {
         static WINDOWS: AtomicU64 = AtomicU64::new(1);
         if self.look.is_none() {
@@ -674,7 +674,7 @@ struct Kept {
     place: Rect,
     /// Nothing outside of this was painted.
     clip: Rect,
-    /// `place` with the height that the part turned out to have.
+    /// `place` with actual laid-out height.
     area: Rect,
     /// What the body returned.
     answer: f32,
@@ -688,7 +688,7 @@ struct Kept {
     wheels: Vec<(Rect, Vec2b)>,
     /// The pointer was over it, or over a widget of it.
     hot: bool,
-    /// The pointer was in it when it was last shown.
+    /// Pointer was inside when last shown.
     entered: Cell<bool>,
     cursor: Option<CursorIcon>,
     /// Where text is entered, while a field in it has the focus.
@@ -748,7 +748,7 @@ impl Kept {
         }
         let area = self.area.translate(by);
         let seen = area.intersect(clip);
-        // What reaches out of a part sideways, like the fill of a row, is cut off with the view.
+        // Sideways overhang (e.g. row fill) clips to the viewport.
         let cut = self.clip.translate(by);
         if clip.x_range() != cut.x_range()
             || seen.is_positive() && (seen.top() < cut.top() || seen.bottom() > cut.bottom())
@@ -811,7 +811,7 @@ impl Kept {
         self.leave(ui, by, clip);
     }
 
-    /// Puts it into the part around it, or on the screen.
+    /// Emits retained part into parent or screen.
     fn leave(self: &Rc<Self>, ui: &Ui, by: Vec2, clip: Rect) {
         let is_nested = NOTES.with_borrow_mut(|notes| {
             let Some(notes) = notes else {
@@ -1006,13 +1006,13 @@ struct Around {
 
 /// Looks up a part. Paints it from before, or starts to record it.
 fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
-    let Part { pane, id, place, live, .. } = what;
+    let Part { id, place, live, .. } = what;
     let clip = ui.clip_rect();
     let f = FRAME.get();
     // Nothing is kept in a part that is not kept, or where a fold moves the shapes of a list.
     let is_nested = OWNER.get().is_some();
     #[cfg(any(test, feature = "bench"))]
-    let name = if is_nested { format!("{pane:?} row") } else { format!("{pane:?}") };
+    let name = if is_nested { format!("{:?} row", what.pane) } else { format!("{:?}", what.pane) };
     let is_direct = live || f.plain || f.passing || is_nested && (NOTES.with_borrow(Option::is_none) || flow::is_folding());
     let before = KEPT.with_borrow_mut(|kept| {
         let part = kept.get(&id)?;
@@ -1071,7 +1071,7 @@ impl Recording {
         let notes = NOTES.replace(around.notes).unwrap_or_default();
         let at = |rect: Rect| f.pointer.is_some_and(|pos| rect.contains(pos));
         if self.owner.is_none() && f.scrolls.any() && at(area.intersect(clip)) || f.turns_over(&notes.wheels, Vec2::ZERO) {
-            // A scroll area is painted where the wheel moves it in the frame after.
+            // Scroll area applies wheel offset next frame.
             ASKED.set(Some(Duration::ZERO));
             ctx.request_repaint();
         }
@@ -1183,7 +1183,7 @@ pub fn show(ui: &mut Ui, pane: Pane, place: Rect, body: impl FnOnce(&mut Ui) -> 
             let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(place));
             let answer = body(&mut child);
             let area = child.min_rect();
-            // Registers its own widget, which has to be there when the panel is kept as well.
+            // Registers its own widget, needed on replay too.
             drop(child);
             recording.finish(ui, place, [clip; 2], answer);
             (area, answer)
@@ -1230,7 +1230,7 @@ pub fn row(ui: &mut Ui, part: Part, body: impl FnOnce(&mut Ui) -> f32) -> f32 {
             let mut child = ui.new_child(UiBuilder::new().id_salt(id).max_rect(room));
             let wide = clip.expand2(Vec2::new(0.0, MARGIN));
             let is_beside = FRAME.get().pointer.is_some_and(|pos| wide.contains(pos) && !clip.contains(pos));
-            // A row must not look as if the pointer was over it where it is out of view.
+            // Offscreen portions of a row must never appear hovered.
             let wide = if recording.kept.is_none() || is_beside { clip } else { wide };
             child.set_clip_rect(wide);
             let answer = body(&mut child);
@@ -1283,7 +1283,7 @@ fn nothing() -> ClippedShape {
     ClippedShape::new(Rect::NOTHING, Shape::Noop)
 }
 
-/// Paints the shapes of a part that is not kept.
+/// Emits shapes of an unretained part.
 fn put_back(ui: &Ui, shapes: Vec<ClippedShape>, notes: Notes) {
     let mut shapes = shapes.into_iter();
     let mut at = 0;
@@ -1313,7 +1313,7 @@ fn bake(
     if shapes.iter().any(|s| matches!(s.shape, Shape::Callback(_) | Shape::Clear(_))) {
         return Err((shapes, marks));
     }
-    // What moves goes on top of everything, unless something was painted over it.
+    // Moving overlays go on top unless occluded by later shapes.
     let is_moving = |mark: &Mark| match &mark.what {
         What::Moving(_) => true,
         What::Part(part, ..) => part.picture.iter().any(|piece| matches!(piece, Piece::Moving(_))),

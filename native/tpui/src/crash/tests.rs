@@ -55,11 +55,16 @@ const CHILD: &str = "TPUI_TEST_PANIC";
 /// Keeps logs in the folder that the variable names, and panics. Only for the test below.
 #[test]
 fn child_that_panics() {
+    // Inlined into the start of the thread, it would leave no frame of its own in a release build.
+    #[inline(never)]
+    fn fail(at: usize) -> u8 {
+        Vec::<u8>::new()[at]
+    }
     let Some(state) = std::env::var_os(CHILD) else { return };
     install(Path::new(&state));
     set_page(ActiveView::Settings);
     let at = std::hint::black_box(7);
-    let thread = std::thread::Builder::new().name("worker".into()).spawn(move || Vec::<u8>::new()[at]);
+    let thread = std::thread::Builder::new().name("worker".into()).spawn(move || fail(at));
     assert!(thread.expect("a thread").join().is_err() && take_news() && !take_news());
 }
 

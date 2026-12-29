@@ -329,7 +329,7 @@ pub fn take_pending_open_in_paseo_browser(ctx: &egui::Context) -> Option<String>
     })
 }
 
-/// Normalizes a user-typed address bar URL for HTTP/HTTPS navigation.
+/// Normalizes typed address-bar URL for HTTP/HTTPS.
 pub fn normalize_browser_url(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
@@ -435,8 +435,8 @@ pub fn open_external_url(raw: &str) -> Result<(), String> {
     spawn_system_opener(&target)
 }
 
-/// Opens a web link or a file resolved against `cwd`. Markdown files preview in the app
-/// unless the click requests an external browser.
+/// Opens a link or `cwd`-relative file. Preview Markdown in the app unless the click requests an external
+/// browser.
 pub fn open_link(
     ctx: &egui::Context,
     link: &str,
@@ -3603,7 +3603,7 @@ fn resolve_upload_paths(file_paths: &[String], cwd: Option<&str>) -> Result<Vec<
     Ok(resolved)
 }
 
-/// Renders the JSON output of `ARIA_SNAPSHOT_SCRIPT` into Paseo's `aria-yaml` format.
+/// Renders `ARIA_SNAPSHOT_SCRIPT` JSON as Paseo `aria-yaml`.
 pub fn format_aria_snapshot(raw: &Value) -> (String, bool, Value, HashMap<String, Value>) {
     let mut refs = HashMap::new();
     if let Some(arr) = raw.get("refs").and_then(Value::as_array) {

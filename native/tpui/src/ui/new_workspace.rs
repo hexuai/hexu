@@ -466,7 +466,7 @@ fn close_on_enter(ui: &Ui, field: &egui::Response, opened: bool) -> bool {
     entered
 }
 
-/// The text and the tooltip of the branch pill.
+/// Branch pill label and tooltip.
 fn branch_text(draft: &crate::state::NewWorkspaceDraft) -> (String, String) {
     let base = draft.ref_name.as_deref();
     let from = base.unwrap_or("the default branch");
@@ -485,7 +485,7 @@ fn branch_text(draft: &crate::state::NewWorkspaceDraft) -> (String, String) {
     }
 }
 
-/// Lists the branches of a project when a worktree of it is to be made.
+/// Fetches project branches for worktree creation.
 fn ask_for_branches(ui: &Ui, state: &mut AppState) {
     if !state.makes_worktree() {
         return;
@@ -503,7 +503,7 @@ fn ask_for_branches(ui: &Ui, state: &mut AppState) {
     }
 }
 
-/// The height for `rows` rows of a menu, or for as many as leave `below` free under them.
+/// Menu height for `rows`, capped to leave `below` free.
 fn list_height(ui: &Ui, rows: f32, below: f32) -> f32 {
     let row = menu_row_height();
     (row * rows).min(ui.available_height() - below).max(row * 2.0)
@@ -648,7 +648,7 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
 
     let branches_off = draft.worktree_action == WorktreeAction::BranchOff;
     let mut picked = None;
-    // Until the daemon answers, the branches it found before that match the text.
+    // Filter cached branches while awaiting daemon reply.
     let query = search.query.trim().to_lowercase();
     let mut shown = search.found.iter().filter(|b| b.name.to_lowercase().contains(&query)).peekable();
     if entered {
@@ -749,7 +749,7 @@ fn show_message(ui: &mut Ui, state: &mut AppState, p: &Palette, id: egui::Id) {
     });
 }
 
-/// What a toolbar shows for an agent's provider and its model.
+/// Toolbar label for the agent's provider and model.
 pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, model: Option<&str>) -> [Pill<'static>; 2] {
     let entry = providers.iter().find(|e| e.provider == provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -930,7 +930,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let text = |i: usize| if widths[i] > 0.0 { pills[i].text.as_ref() } else { "" };
 
     let mut picked_model = None;
-    let model_style = style(1, model_menu_width(ui, models, true));
+    let model_style = style(1, model_menu_width(ui, &draft.provider, models, true));
     let mut picked_provider = None;
     let mut picked_thinking: Option<Option<String>> = None;
     let mut picked_account: Option<Option<String>> = None;
@@ -940,14 +940,15 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     });
     select(ui, p, "new_ws_model", text(1), model_style, |ui| {
         let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
-        picked_model = model_menu(ui, p, models, draft.model.as_deref(), true, below);
+        picked_model = model_menu(ui, p, &draft.provider, models, draft.model.as_deref(), true, below);
         if let Some(active) = active_sub {
             refresh_usage |=
                 show_model_usage_submenu(ui, p, "new_ws_model_usage", active, refreshing_usage);
         }
     });
     if let Some(i) = thinking_at {
-        select(ui, p, "new_ws_thinking", text(i), style(i, 220.0), |ui| {
+        let thinking_style = style(i, super::widgets::thinking_menu_width());
+        select(ui, p, "new_ws_thinking", text(i), thinking_style, |ui| {
             let row = MenuRow {
                 icon: Some(Icon::Undo2),
                 label: "Default",
@@ -957,11 +958,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             if menu_row(ui, p, row).clicked() {
                 picked_thinking = Some(None);
             }
-            for option in thinking_options {
-                let row = super::widgets::thinking_menu_row(option, draft.thinking_option_id.as_deref());
-                if menu_row(ui, p, row).clicked() {
-                    picked_thinking = Some(Some(option.id.clone()));
-                }
+            let id = selected_model.map_or("", |m| m.id.as_str());
+            let selected = draft.thinking_option_id.as_deref();
+            if let Some(choice) = super::widgets::thinking_menu(ui, p, thinking_options, selected, &draft.provider, id) {
+                picked_thinking = Some(Some(choice));
             }
         });
     }
@@ -1034,7 +1034,7 @@ mod tests {
 
     #[test]
     fn provider_menu_puts_cloud_providers_last_below_a_line() {
-        // The texts of the menu from top to bottom, with "-" for a line.
+        // Menu texts top-to-bottom ("-" = divider).
         let rows = |ids: &[&str]| {
             let (ctx, state) = crate::ui::tests::test_ctx_and_state();
             let entry = |id: &&str| ProviderSnapshotEntry {

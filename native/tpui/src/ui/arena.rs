@@ -105,7 +105,7 @@ pub fn release(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<Show>(show_id()));
 }
 
-/// The screen pixels an art pixel takes and the part of the stage that is shown.
+/// Art-pixel screen scale and visible stage crop.
 fn frame_stage(width: f32, height: f32, ppp: f32) -> (f32, stage::View) {
     const LEAST_WIDTH: f32 = 400.0;
     const LEAST_ROWS: f32 = 160.0;
@@ -197,7 +197,7 @@ fn status(round: &Round, index: usize, asks: bool, ruling: Ruling, over: bool, t
     (tone, text.to_owned())
 }
 
-/// The picture of the round. `height` is the most it may take.
+/// Stage viewport (capped at `height`).
 fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     let ctx = ui.ctx().clone();
     let ppp = ctx.pixels_per_point();
@@ -266,11 +266,8 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         if antics::beckons(prop) {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if response.clicked()
-            && fight.click(prop, x, lift, theme).is_some()
-            && let Some(player) = &show.player
-        {
-            player.play(audio::click(prop, x, art::set(theme).wet));
+        if response.clicked() {
+            let _ = fight.click(prop, x, lift, theme);
         }
     }
     let mut idle = [Activity::default(), Activity::default()];
@@ -285,12 +282,16 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         fight.still(bout);
     } else if visible {
         fight.advance(dt as f32, bout, [a, b]);
-        if lobby && let Some(player) = &show.player {
-            audio::reactions(fight, |sample| player.play(sample));
-        }
         crate::motion::next_frame(&ctx);
     }
-    if let Some(before) = before {
+    if fight.is_lobby() {
+        let sounds = fight.lobby_sounds(theme);
+        if let Some(player) = &show.player {
+            for sound in sounds {
+                player.play(sound);
+            }
+        }
+    } else if let Some(before) = before {
         before.play(fight, art::set(theme).wet, |sample| {
             show.player.get_or_insert_with(|| Arc::new(Effects::start())).play(sample);
             show.last_sound = now;
@@ -339,7 +340,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     Seen { names, ruling, status }
 }
 
-/// The colours of the two fighters and the judge, as on the stage.
+/// Stage colors for both fighters and the judge.
 fn role_color(p: &Palette, index: usize) -> Color32 {
     [Color32::from_rgb(74, 144, 226), Color32::from_rgb(222, 84, 70), p.foreground_muted][index]
 }
@@ -398,14 +399,14 @@ fn in_column(ui: &mut Ui, inset: f32, content: impl FnOnce(&mut Ui)) {
     ui.scope_builder(UiBuilder::new().max_rect(column), content);
 }
 
-/// The setting of the duel, at the same place at all times, and what can be done with the round.
+/// Fixed-position theme picker and round actions.
 fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let workspace = state.selected_workspace_id.clone();
     let workspace = workspace.as_deref();
     let theme = state.arena.theme();
     let label = Theme::ALL.iter().find(|(value, _)| *value == theme).map_or("", |(_, label)| label);
     let style = SelectStyle { icon: Some(Icon::Palette), tooltip: "Setting", max_text_width: 120., menu_width: 170., ..Default::default() };
-    // A narrow window has room for the icon alone.
+    // Narrow window fits icon only.
     let label = if ui.available_width() < 300. { "" } else { label };
     let mut picked = None;
     select(ui, p, "arena-theme", label, style, |ui| {
@@ -461,7 +462,7 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
 }
 
-/// Two cards side by side below their fighters, or below each other where the page is narrow.
+/// Two cards side by side under the fighters (stacked when narrow).
 fn show_sides(ui: &mut Ui, p: &Palette, mut content: impl FnMut(&mut Ui, usize)) {
     if ui.available_width() >= 610. {
         ui.spacing_mut().item_spacing.x = GAP;
@@ -511,8 +512,8 @@ fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], ch
         select(ui, p, "provider", text(0), style(0, 260.), |ui| {
             provider = provider_menu(ui, p, providers, &choice.provider);
         });
-        select(ui, p, "model", text(1), style(1, model_menu_width(ui, models, true)), |ui| {
-            model = model_menu(ui, p, models, choice.model.as_deref(), true, 0.0);
+        select(ui, p, "model", text(1), style(1, model_menu_width(ui, &choice.provider, models, true)), |ui| {
+            model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
         });
         let picked = provider.is_some() || model.is_some();
         if let Some(model) = model {
@@ -771,7 +772,7 @@ fn show_reply(ui: &mut Ui, state: &AppState, role: &Participant, text: &str) {
     }
     ui.add_space(4.);
     let (row, _) = ui.allocate_exact_size(vec2(width, ui_row(CONTROL_HEIGHT)), Sense::hover());
-    // The icon of the button starts where the reply does.
+    // Align button icon with reply start.
     let mut line = ui.new_child(UiBuilder::new().id_salt(id.with("fold")).max_rect(row.with_min_x(row.left() - 8.)));
     let (icon, label) = if unfolded { (Icon::ListChevronsDownUp, "Show less") } else { (Icon::ListChevronsUpDown, "Show all") };
     if TextButton::new(ButtonKind::Ghost, label).icon(icon).show(&mut line, p).clicked() {

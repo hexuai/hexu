@@ -29,7 +29,7 @@ const SOON: Duration = Duration::from_secs(3600);
 /// Tasks and subagents listed at once.
 const LISTED: usize = 6;
 
-/// Whether a card fits beside a conversation in a view `width` wide without covering it.
+/// True if card fits beside conversation in `width` without overlapping.
 pub fn fits(state: &AppState, width: f32) -> bool {
     fits_beside(state.config.content_width, width)
 }
@@ -38,7 +38,7 @@ fn fits_beside(preset: ContentWidthPreset, width: f32) -> bool {
     (width - column_width(preset, width)) * 0.5 >= WIDTH + 2.0 * MARGIN
 }
 
-/// Whether the card is on screen in a view `width` wide.
+/// True if card is visible at `width`.
 pub fn is_shown(state: &AppState, width: f32) -> bool {
     let selected = state.selected_agent_id.as_ref();
     state.config.show_overview
@@ -55,7 +55,7 @@ enum Action {
     Link(Link),
 }
 
-/// Draws the card into the top right corner of `view`.
+/// Draws card at top-right of `view`.
 pub fn show_overview(ui: &mut Ui, state: &mut AppState, view: Rect) {
     let Some(agent_id) = state.selected_agent_id.clone() else {
         return;
@@ -240,7 +240,7 @@ fn show_sections(
         let done = items.iter().filter(|t| t.is_done()).count();
         heading(ui, p, "Tasks", &format!("{done}/{}", items.len()));
         meter(ui, p, done as f32 / items.len() as f32, p.meter());
-        // Starts at the last finished task, so the current one shows in a long list.
+        // Start at last completed task so active task stays visible.
         let next = items.iter().position(|t| !t.is_done()).unwrap_or(items.len());
         let start = next.saturating_sub(1).min(items.len().saturating_sub(LISTED));
         let shown = &items[start..(start + LISTED).min(items.len())];
@@ -286,7 +286,7 @@ fn show_sections(
     }
 }
 
-/// The tokens in the context window and its size, once the agent has reported both.
+/// Context `(used, window)` once agent reports both.
 fn context_use(usage: &AgentUsage) -> Option<(u64, u64)> {
     let most = usage.context_window_max_tokens.filter(|most| *most > 0)?;
     Some((usage.context_window_used_tokens?.min(most), most))
@@ -336,7 +336,7 @@ fn meter(ui: &mut Ui, p: &Palette, share: f32, color: egui::Color32) -> Rect {
     bar
 }
 
-/// How many entries of a list were left out.
+/// Omitted entry count.
 fn more(ui: &mut Ui, p: &Palette, count: usize) {
     if count > 0 {
         let size = Vec2::new(ui.available_width(), ui_row(20.0));

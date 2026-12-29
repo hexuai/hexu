@@ -18,7 +18,7 @@ const ADDRESS: &str = "https://models.dev/api.json";
 const MAX_DOWNLOAD: u64 = 64 << 20;
 /// A list of this age is downloaded again while the statistics are shown.
 const MAX_AGE_DAYS: i32 = 7;
-/// How long after an automatic download the next one may start, when the list is still old.
+/// Retry cooldown for automatic refresh if list remains stale.
 const RETRY: Duration = Duration::from_secs(60 * 60);
 /// Whoever makes a model is asked for its price before those who resell it.
 const MAKERS: [&str; 14] = [
@@ -133,7 +133,7 @@ pub struct Dollars {
     pub cache_write: f64,
     pub output: f64,
     pub searches: f64,
-    /// What the agent says about a model that has no list price.
+    /// Agent-reported cost for unpriced models.
     pub reported: f64,
     /// What the tokens from the cache would have cost more as input, less the surcharge for
     /// writing them there. Below 0 when little was read again.
@@ -213,8 +213,7 @@ impl Prices {
         Self { date: BUNDLED_DATE.into(), vendors }
     }
 
-    /// The newer of the bundled table and the one that was downloaded last, with the models that
-    /// only the other one has.
+    /// Uses the newer bundled or downloaded table, retaining models found only in the other.
     pub fn load() -> Self {
         let bundled = Self::bundled();
         let text = state_dir().and_then(|dir| std::fs::read(dir.join(FILE)).ok());

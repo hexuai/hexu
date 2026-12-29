@@ -31,6 +31,9 @@ Leave generated files, third-party files and submodules alone.
 - Push `paseo` commits to `maci0/paseo` before committing the updated submodule pin.
 - `native/xterm/upstream` is generated: edit `local.patch` and run `native/xterm/scripts/vendor.ts`.
 - Pin workflow actions by commit, and downloads by version and SHA-256.
+- The macOS jobs of CI are optional, as GitHub often has no Mac for hours. Merge and release once Linux
+  and Windows pass. A new macOS job MUST have `continue-on-error: true`, and `publish` MUST NOT need it.
+  Report macOS as unchecked until its job has passed.
 - Builds for other machines MUST NOT target the host CPU (`build-tpui-pgo.ts` always does; `build-tp3-native.mjs` does unless passed `--portable`).
 
 # Daemon, stored data and tests
@@ -43,7 +46,7 @@ Leave generated files, third-party files and submodules alone.
 - Bump a store's version when its layout or semantics change. Rebuild caches of other versions; leave non-cache data from newer versions untouched.
 - Open links from agents, plugins, and pages via `browser::open_link` or `browser::open_external_url` (scheme-checked).
 - Under `cfg!(test)`, code writing settings, state, or caches, or playing sound MUST be disabled or use a temporary path. Tests missing a required tool, file, or env var MUST fail or print that they did not run.
-- CI compiles `tpui` on Linux only; report code for other platforms as unchecked unless built for that target. `native/tpui/mobile` compiles `protocol.rs` and `turbopaseo.rs`: after editing either, run `cargo test --locked` there.
+- CI compiles `tpui` and its tests on Linux, Windows and macOS, but runs the tests on Linux only; report behavior on other platforms as untested unless run there. `native/tpui/mobile` compiles `protocol.rs` and `turbopaseo.rs`: after editing either, run `cargo test --locked` there.
 
 # Interface rules (`native/tpui`)
 
