@@ -3,6 +3,7 @@
 //! Top tabs shrink to share the strip, and once they are at their narrowest it scrolls, with an arrow
 //! at each end and a menu of every tab.
 
+use crate::ask::RenameTarget;
 use crate::compaction;
 use crate::flow;
 use crate::icons::Icon;
@@ -22,10 +23,10 @@ use crate::ui::paint_fade;
 use crate::ui::split;
 use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
 use crate::ui::widgets::{
-    FieldStyle, IconButton, MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, context_menu,
+    FieldStyle, IconButton, MENU_ROW_HEIGHT, MenuRow, ProjectMark, cached_no_wrap_galley, context_menu,
     has_open_menu, hover_fill, menu_row, menu_caption, menu_separator, paint_icon, paint_icon_at,
     paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, text_field, tooltip,
-    truncated_galley,
+    row_galley_top, truncated_galley,
 };
 use egui::emath::TSTransform;
 use egui::{
@@ -51,22 +52,23 @@ pub(super) const MARK_W: f32 = 30.0;
 pub(super) const CLOSE_W: f32 = 29.0;
 pub(super) const PIN_W: f32 = 15.0;
 const BACKGROUND_W: f32 = 24.0;
-/// Width of the fade where tabs continue past an edge.
+/// Edge fade width for overflowing tabs.
 const FADE: f32 = 24.0;
 /// The part of a cut tab at an edge that tells what it is: its mark and a letter.
 pub(super) const PIECE: f32 = 40.0;
 /// How much of the next tab shows beside the selected one.
 const PEEK: f32 = 36.0;
-/// Width of an arrow or the menu button beside a strip that scrolls.
+/// Scroll-arrow / overflow-menu button width.
 pub(super) const CONTROL: f32 = 26.0;
 const MENU_WIDTH: f32 = 320.0;
 const GROUP_CHIP_MAX_W: f32 = 148.0;
 /// From one state in a closed group to the next.
 const PIP_STEP: f32 = 7.0;
 
-/// What a click in the strip or one of its menus asks for.
+/// Action emitted by tab strip or its menus.
 enum Action {
     Select(String),
+    Rename(RenameTarget, String),
     TogglePin(String),
     Close(String),
     CloseOthers(String),
@@ -145,7 +147,7 @@ pub(super) fn fit_widths(widths: &mut [f32], room: f32, narrowest: f32) -> bool 
     widths.iter().sum::<f32>() <= room
 }
 
-/// Selects the tab `by` places from the current one, around the ends.
+/// Selects tab `by` positions from current (wrapping).
 pub fn step_tab(state: &mut AppState, by: isize) {
     let tabs = state.tab_groups.visual_tabs(&state.displayed_workspace_tabs());
     if tabs.is_empty() {
@@ -159,7 +161,7 @@ pub fn step_tab(state: &mut AppState, by: isize) {
     state.select_agent(tabs[next].clone());
 }
 
-/// Selects the tab with this number, counted from 1. The number 9 stands for the last one.
+/// Selects a tab by number, starting at 1. Number 9 selects the last tab.
 pub fn jump_to_tab(state: &mut AppState, number: usize) {
     let tabs = state.tab_groups.visual_tabs(&state.displayed_workspace_tabs());
     let tab = if number == 9 {
@@ -172,7 +174,7 @@ pub fn jump_to_tab(state: &mut AppState, number: usize) {
     }
 }
 
-/// The most urgent state in need of a look among tabs that are out of sight.
+/// Most urgent status among offscreen tabs.
 fn urgent(statuses: impl Iterator<Item = AgentStatus>) -> Option<AgentStatus> {
     let calls = |status: &AgentStatus| {
         matches!(
@@ -183,7 +185,7 @@ fn urgent(statuses: impl Iterator<Item = AgentStatus>) -> Option<AgentStatus> {
     statuses.filter(calls).min()
 }
 
-/// Display text of a group chip (adds member count when collapsed).
+/// Group chip label (adds count when collapsed).
 fn group_chip_label(group: &TabGroup, visible_count: usize) -> String {
     let name = group.name.trim();
     if group.collapsed {
@@ -216,7 +218,7 @@ fn measure_group_chip(ui: &Ui, p: &Palette, group: &TabGroup, visible_count: usi
         .min(ui_row(GROUP_CHIP_MAX_W + 28.0))
 }
 
-/// One flat rendered item in the horizontal strip (either a group chip or a visible tab).
+/// Flat horizontal strip item (group chip or visible tab).
 enum StripSlot {
     GroupChip {
         group_id: String,
@@ -249,41 +251,53 @@ fn place_elsewhere<'a>(state: &'a AppState, entry: &'a AgentEntry) -> Option<Cow
     Some(workspace.map_or(entry.project_label.as_str().into(), workspace_label))
 }
 
-/// The heading of the tabs on the left: the workspace they belong to and how many there are.
+/// The selected workspace followed by the open tab count.
 fn show_left_header(ui: &mut Ui, state: &AppState, p: &Palette, count: usize) {
-    let size = Vec2::new(ui.available_width() - LEFT_TABS_MARGIN, super::sidebar::BAR_HEIGHT - 8.0);
-    let (header, resp) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter();
-    let cy = header.center().y - 2.0;
-    let font = ui_font(Weight::Regular, 12.0);
-    let title = painter.text(
-        Pos2::new(header.left() + 8.0, cy),
-        Align2::LEFT_CENTER,
-        "Open tabs",
-        ui_font(Weight::Medium, 12.0),
-        p.foreground,
-    );
-    let count = painter.text(
-        Pos2::new(header.right() - 8.0, cy),
-        Align2::RIGHT_CENTER,
-        count.to_string(),
-        font.clone(),
-        p.foreground_muted,
-    );
-    painter.hline(header.x_range(), header.bottom() - 1.0, Stroke::new(1.0, p.border));
     let workspace = state.selected_workspace_id.as_ref().and_then(|id| state.workspaces.get(id));
-    if let Some(workspace) = workspace {
-        let label = workspace_label(workspace);
-        let left = title.right() + 8.0;
-        let room = (count.left() - 8.0 - left).max(0.0);
-        fit::lacks(painter, |width| width(&label, &font) - room);
-        let name = truncated_galley(painter, &label, font, p.foreground_muted, room);
-        let cut = name.elided;
-        painter.galley(Pos2::new(left, title.top()), name, p.foreground_muted);
-        if cut {
+    let heading = ui_font(Weight::Medium, 12.0);
+    let regular = ui_font(Weight::Regular, 12.0);
+    let (font, color) = if workspace.is_some() {
+        (regular.clone(), p.foreground_muted)
+    } else {
+        (heading.clone(), p.foreground)
+    };
+    let width = ui.available_width() - LEFT_TABS_MARGIN;
+    let count = cached_no_wrap_galley(ui.painter(), &count.to_string(), regular, p.foreground_muted);
+    let count_x = width - 8.0 - count.size().x;
+    let title = truncated_galley(ui.painter(), "Open tabs", font, color, count_x - 16.0);
+    let title_x = count_x - 8.0 - title.size().x;
+    let name_room = title_x - 8.0 - MARK_W;
+    // Keep the name legible in a narrow panel or with large UI text.
+    let stacked = workspace.is_some() && name_room < ui_row(36.0);
+    let extra = if stacked { ui_row(20.0) } else { 0.0 };
+    let height = super::sidebar::BAR_HEIGHT - 8.0;
+    let (header, resp) = ui.allocate_exact_size(Vec2::new(width, height + extra), Sense::hover());
+    let painter = ui.painter();
+    let cy = header.top() + height * 0.5 - 2.0;
+    if let Some(ws) = workspace {
+        let project = ws.effective_project_name();
+        let image = ws
+            .project_id
+            .as_deref()
+            .and_then(|id| state.project_icon_for_project_id(id))
+            .or_else(|| state.project_icon_for_cwd(ws.directory()));
+        ProjectMark { image, name: project }.paint(ui, Pos2::new(header.left() + 16.0, cy));
+        let label = workspace_label(ws);
+        let room = if stacked { width - 8.0 - MARK_W } else { name_room };
+        fit::lacks(painter, |width| width(&label, &heading) - room);
+        let name = truncated_galley(painter, &label, heading, p.foreground, room);
+        if name.elided {
             tooltip(resp, p, &label, None);
         }
+        let pos = Pos2::new(header.left() + MARK_W, row_galley_top(painter, cy, &name));
+        painter.galley(pos, name, p.foreground);
     }
+    let cy = cy + extra;
+    let x = header.left() + if workspace.is_some() && !stacked { title_x } else { 8.0 };
+    painter.galley(Pos2::new(x, row_galley_top(painter, cy, &title)), title, color);
+    let pos = Pos2::new(header.left() + count_x, row_galley_top(painter, cy, &count));
+    painter.galley(pos, count, p.foreground_muted);
+    painter.hline(header.x_range(), header.bottom() - 1.0, Stroke::new(1.0, p.border));
 }
 
 pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
@@ -298,7 +312,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
     let panel = egui::Panel::left(id)
         .default_size(240.0)
         .show_separator_line(false)
-        .frame(egui::Frame::new().fill(p.surface_sidebar).inner_margin(margin));
+        .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }).inner_margin(margin));
     FitPanel { id, panel, widths: Rangef::new(160.0, 440.0) }
         .show(ui, |ui| {
             let panel_rect = ui.max_rect();
@@ -545,7 +559,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                             }
                         }
                     }
-                    pill.paint(ui, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
+                    pill.paint_styled(ui, &p, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
                 });
 
             if let Some((drag_rect, clip_rect, drag_id, is_active, in_split, in_broadcast, group_color)) =
@@ -933,7 +947,7 @@ pub fn show_tabs(
                         }
                     }
                 }
-                pill.paint(ui, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
+                pill.paint_styled(ui, &p, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
                 if let Some((_, c, x0, x1, y)) = active_span.take() {
                     group_spans.push((c, x0, x1, y));
                 }
@@ -1009,7 +1023,9 @@ pub fn show_tabs(
         StripSlot::GroupChip { width, .. } => *width,
         StripSlot::Tab { tab_idx, .. } => tab_widths[*tab_idx],
     };
-    fade_ends(ui, view, hidden_left, slots.iter().map(width_of), shell);
+    if p.glass.is_none() {
+        fade_ends(ui, view, hidden_left, slots.iter().map(width_of), shell);
+    }
     if arrows {
         let mut x = -hidden_left;
         let (mut before, mut after) = (Vec::new(), Vec::new());
@@ -2155,6 +2171,7 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
         Some(Action::CloseRight(id)) => state.close_tabs_to_right(&id),
         Some(Action::Close(id)) => state.ask_to_close_tab(&id),
         Some(Action::Select(id)) => state.select_agent(id),
+        Some(Action::Rename(target, name)) => state.rename(target, name),
         Some(Action::TogglePin(id)) => {
             state.tab_groups.toggle_pin(&id);
             if state.tab_groups.is_pinned(&id) {
@@ -2502,7 +2519,7 @@ fn show_group_menu(
     visible_count: usize,
 ) -> Option<Action> {
     let mut action = None;
-    // The name field takes all the width it is offered.
+    // Name field fills available width.
     ui.set_width(218.0);
 
     // Inline group rename input
@@ -2771,8 +2788,21 @@ fn show_tab(
     }
     let glow = if tab.in_broadcast && !active { 0.0 } else { glow };
     if glow > 0.0 {
-        let fill = hover_fill(p).gamma_multiply(glow);
-        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        if let Some(g) = p.glass {
+            super::glass::paint_glass_control(
+                ui.painter(),
+                rect,
+                6.0,
+                p,
+                g,
+                super::glass::GlassStyle::Hover,
+                hover_fill(p),
+                glow,
+            );
+        } else {
+            let fill = hover_fill(p).gamma_multiply(glow);
+            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        }
     }
     let fill = p.surface_sidebar.blend(if active {
         p.surface_sidebar_selected
@@ -2850,6 +2880,10 @@ fn show_tab(
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, accessible_title)
     });
     context_menu(&resp, |ui| {
+        let target = RenameTarget::Agent(id.to_owned());
+        if let Some((target, name)) = super::workspace_tab::rename_menu(ui, state, &resp, target, title) {
+            action = Some(Action::Rename(target, name));
+        }
         if let Some(asked) = show_tab_menu(ui, state, p, tab) {
             action = Some(asked);
         }
@@ -3013,7 +3047,7 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     action
 }
 
-/// A button with a menu of every tab, for a strip that cannot show them all.
+/// Overflow menu button listing all tabs.
 fn show_all_tabs(
     ui: &Ui,
     state: &AppState,
@@ -3251,11 +3285,11 @@ mod tests {
     fn the_tabs_on_the_left_tell_their_workspace() {
         let (ctx, mut state) = state_with_workspaces(1);
         let away = Pos2::new(900.0, 300.0);
-        assert_eq!(texts(&left_tabs(&ctx, &mut state, away)), ["Open tabs", "1", "App", "main task 0"]);
+        assert_eq!(texts(&left_tabs(&ctx, &mut state, away)), ["A", "App", "Open tabs", "1", "main task 0"]);
 
         state.select_agent("ws-fix-0".into());
         let shapes = left_tabs(&ctx, &mut state, away);
-        assert_eq!(texts(&shapes), ["Open tabs", "1", "fix-login · App", "fix-login task 0"]);
+        assert_eq!(texts(&shapes), ["A", "fix-login · App", "Open tabs", "1", "fix-login task 0"]);
 
         // Without a workspace the list mixes them, and each tab names its own.
         state.selected_workspace_id = None;
@@ -3264,6 +3298,41 @@ mod tests {
             texts(&shapes),
             ["Open tabs", "2", "main task 0", "App", "fix-login task 0", "fix-login · App"]
         );
+    }
+
+    #[test]
+    fn left_header_keeps_the_project_icon_and_name_before_the_tab_count() {
+        let (ctx, mut state) = state_with_workspaces(1);
+        crate::media::install_fast_image_loaders(&ctx);
+        let ws = state.workspaces.get_mut("ws-main").unwrap();
+        ws.project_id = Some("repo".into());
+        ws.project_display_name = Some("TurboPaseo".into());
+        let logo = include_bytes!("../../assets/icons/TurboPaseo.svg");
+        state.project_icons.insert("repo".into(), ("bytes://repo.svg".into(), logo.as_slice().into()));
+        for width in [240.0, 160.0] {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(width - LEFT_TABS_MARGIN);
+                show_left_header(ui, &state, &state.palette, 38);
+            });
+            out.textures_delta.clear();
+            let logo = out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.brush.is_some() => Some(r.rect),
+                _ => None,
+            }).expect("project logo");
+            let [name, title, count] = ["TurboPaseo", "Open tabs", "38"].map(|label| {
+                out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                    _ => None,
+                }).expect(label)
+            });
+            assert!(logo.right() < name.left());
+            assert!(title.right() < count.left());
+            if width == 240.0 {
+                assert!(name.right() < title.left());
+            } else {
+                assert!(name.bottom() < title.top());
+            }
+        }
     }
 
     #[test]

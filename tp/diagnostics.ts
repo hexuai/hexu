@@ -11,9 +11,25 @@ export function daemonHome(value = process.env.PASEO_HOME ?? "~/.paseo"): string
   return resolve(value.startsWith("~/") ? join(homedir(), value.slice(2)) : value);
 }
 
+export interface WorkspaceSandboxConfigView {
+  mode?: string;
+  memory?: string;
+  swap?: string;
+  cpu?: string;
+  tasks?: number;
+}
+
 export function daemonConfig(home: string) {
   const path = join(home, "config.json");
-  let config: { daemon?: { listen?: string; git?: { useUgit?: boolean } }; log?: { file?: { path?: string } }; worktrees?: { root?: string } } = {};
+  let config: {
+    daemon?: {
+      listen?: string;
+      git?: { useUgit?: boolean };
+      workspaceSandbox?: WorkspaceSandboxConfigView;
+    };
+    log?: { file?: { path?: string } };
+    worktrees?: { root?: string };
+  } = {};
   let configError: string | null = null;
   try {
     config = JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")) ?? {};
@@ -28,6 +44,7 @@ export function daemonConfig(home: string) {
     logPath: resolve(home, typeof log === "string" && log.length ? log : "daemon.log"),
     useUgit: config.daemon?.git?.useUgit,
     worktreesRoot: config.worktrees?.root,
+    workspaceSandbox: config.daemon?.workspaceSandbox,
     configError,
   };
 }

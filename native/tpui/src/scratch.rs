@@ -44,7 +44,7 @@ const RULES: u32 = 3;
 /// How close in birth time two `/tmp` siblings must be to share a link by stem prefix.
 const SIBLING_WINDOW_SECS: u64 = 600;
 const SIBLING_PENALTY_SECS: u64 = 1800;
-/// How long after a run the next one starts while the entries are shown.
+/// Rescan interval while view is visible.
 const INTERVAL: Duration = Duration::from_secs(30);
 /// The same while only those of one workspace are shown.
 const WATCHED_INTERVAL: Duration = Duration::from_secs(60);
@@ -58,7 +58,7 @@ const UNSAVED_WORK: Duration = Duration::from_secs(5);
 const MAX_THREADS: usize = 8;
 /// Rows of the history per query, so that none holds the daemon's log open for long.
 const PAGE: i64 = 4000;
-/// How long before an entry the command that makes it can have started.
+/// Max lead time between command start and created entry.
 const LEAD_SECS: i64 = 24 * 3600;
 /// Reading a file says less about where it came from than a command that names it this much later.
 const READ_PENALTY_SECS: u64 = 600;
@@ -77,7 +77,7 @@ const KNOWN_LAYOUT: [(&str, i64); 5] = [
     ("workspaces", 1),
 ];
 
-/// The tool call that says the most about an entry.
+/// Best-matching tool call for an entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub agent: String,
@@ -171,7 +171,7 @@ pub struct WorkspaceName {
 pub enum Progress {
     #[default]
     Idle,
-    /// Reads the history back to this time, in Unix seconds.
+    /// Reading history back to this Unix timestamp.
     Reading(i64),
     Measuring(usize),
 }
@@ -188,7 +188,7 @@ pub enum Owner {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     pub owner: Owner,
-    /// Positions in the listing, the largest entry first. There is at least one.
+    /// Entry indices, largest first (non-empty).
     pub entries: Vec<usize>,
     pub bytes: u64,
     /// The same entries by where they are, in the order of [`PLACES`].
@@ -212,7 +212,7 @@ pub struct Listing {
     /// In no order. Sorting thousands of entries takes longer than drawing a frame, so it is done
     /// before they are passed on.
     pub groups: Vec<Group>,
-    /// The agents in the links, archived ones included, and their workspaces.
+    /// Linked agents (including archived) and their workspaces.
     pub agents: HashMap<String, AgentName>,
     pub workspaces: HashMap<String, WorkspaceName>,
     pub progress: Progress,
@@ -347,8 +347,7 @@ struct Run {
     stop: Arc<AtomicBool>,
 }
 
-/// Lists and links entries. The first run reads the whole history, so it does not wait until they
-/// are shown.
+/// Lists and links entries early because the first scan reads the entire history.
 #[derive(Default)]
 pub struct Scratch {
     latest: Option<Listing>,
@@ -380,7 +379,7 @@ impl Scratch {
                         let _ = std::thread::Builder::new().spawn(move || drop(old));
                         self.revision += 1;
                     }
-                    // A run that was told to stop still has to save what it read.
+                    // Cancelled run still saves partial index.
                     Err(crossbeam_channel::TryRecvError::Empty) => return,
                     Err(crossbeam_channel::TryRecvError::Disconnected) => break,
                 }
@@ -460,7 +459,7 @@ impl Scratch {
     }
 }
 
-/// What earlier runs found out. Commands can hold secrets, so the file is private.
+/// Persisted scan index (private file since commands may contain secrets).
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Index {
@@ -514,7 +513,7 @@ impl Index {
 #[derive(Default)]
 struct Store {
     index: Index,
-    /// How long it took to find out what is not saved yet.
+    /// Accumulated scan time since last save.
     unsaved: Duration,
 }
 
@@ -582,7 +581,7 @@ type Page = (i64, i64);
 
 struct Worker {
     tx: Sender<Listing>,
-    /// To take back a listing that no frame has picked up when there is a newer one.
+    /// Reclaims an unconsumed listing before sending a newer one.
     untaken: Receiver<Listing>,
     stop: Arc<AtomicBool>,
     ctx: egui::Context,
@@ -710,7 +709,7 @@ impl Worker {
         history.read_names(listing)
     }
 
-    /// Reads `pages`, which follow on what is read already, up to one from before `since`.
+    /// Reads contiguous `pages` until reaching a page older than `since`.
     fn read<'a>(
         &self,
         history: &History,
@@ -828,8 +827,7 @@ impl Worker {
     }
 }
 
-/// Bytes on the disk and what identifies a file with several names. `None` when it belongs to
-/// another user.
+/// Disk usage and hard link identity (`None` if owned by another user).
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64)>)> {
     use std::os::unix::fs::MetadataExt as _;
@@ -844,7 +842,7 @@ pub(crate) fn own_use(meta: &std::fs::Metadata) -> Option<(u64, Option<(u64, u64
     Some((meta.len(), None))
 }
 
-/// What a folder and everything in it take on the disk. `None` when stopped.
+/// Recursive disk usage of `folder` (`None` if cancelled).
 pub(crate) fn size_of(folder: &Path, stop: &AtomicBool) -> Option<u64> {
     let (mut bytes, mut counted, mut left) = (0, HashSet::new(), vec![folder.to_owned()]);
     while let Some(folder) = left.pop() {
@@ -1225,8 +1223,7 @@ impl<'a> Linker<'a> {
         within.or_else(|| session_of(path).map(|_| path.to_owned()))
     }
 
-    /// Adds the entries that `text` names. It is read as a shell would, so that names after `cd`
-    /// are found too.
+    /// Finds paths in `text` with shell parsing that tracks `cd`.
     fn find_all(&mut self, text: &str, cwd: &str, at: i64, named: &mut BTreeMap<usize, i64>) {
         if !holds_entries(cwd) && !can_name(text) {
             return;
@@ -1355,7 +1352,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The database of the daemon on this computer, opened for reading.
+/// Local daemon SQLite database opened read-only.
 pub(crate) struct History {
     pub(crate) db: Connection,
     file: PathBuf,
@@ -1429,7 +1426,7 @@ impl History {
         Ok(time.and_then(|time| Some(time.parse::<jiff::Timestamp>().ok()?.as_second())))
     }
 
-    /// The agent (and optional subagent) of a scope of the timeline.
+    /// Agent (and optional subagent) for a timeline scope.
     fn agent_of(&self, scope: i64) -> rusqlite::Result<Option<Agent>> {
         if self.has_subagent_cols {
             let mut query = self.db.prepare_cached(
@@ -1889,7 +1886,7 @@ fn sibling_stem_prefix(name: &str) -> Option<&str> {
     if prefix.len() < 6 || GENERIC.contains(&prefix) {
         return None;
     }
-    // Require at least one letter so pure numeric prefixes don't cross-link.
+    // Require a letter so numeric prefixes don't cross-link.
     if !prefix.bytes().any(|b| b.is_ascii_alphabetic()) {
         return None;
     }

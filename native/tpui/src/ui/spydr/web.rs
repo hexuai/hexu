@@ -21,11 +21,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::RangeInclusive;
 
-/// The size of a task at full size, in points.
+/// Full-scale task card size (pt).
 pub const NODE: Vec2 = Vec2::new(208.0, 74.0);
 /// Free space around each task of a web.
 const AIR: Vec2 = Vec2::new(16.0, 22.0);
-/// The distance of the rings, before the web grows to make room.
+/// Base ring spacing before expansion.
 const RING: f32 = 120.0;
 const GAP: Vec2 = Vec2::new(COLUMN_GAP, 56.0);
 /// More subtasks than this that are not split stand in a column below their parent.
@@ -35,7 +35,7 @@ const COLUMN_INDENT: f32 = 26.0;
 /// zoom 0.6.
 const COLUMN_GAP: f32 = 26.0;
 const ZOOM: RangeInclusive<f32> = 0.12..=2.0;
-/// Below this size a task shows its title and an icon only, in letters that can still be read.
+/// Zoom threshold below which cards show only readable title and icon.
 const READABLE: f32 = 0.82;
 const SMALLEST: f32 = 10.5;
 /// Seconds that a result takes to its parent, and that a flash takes to fade.
@@ -52,7 +52,7 @@ pub enum Mode {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
-    /// The point of the picture in the middle of the free space.
+    /// Canvas point centered in uncovered space.
     pub target: Pos2,
     pub zoom: f32,
 }
@@ -66,7 +66,7 @@ impl Camera {
         Rect::from_center_size(self.see(free, at), NODE * self.zoom)
     }
 
-    /// Zooms and keeps the point under `at` where it is.
+    /// Zooms while keeping `at` stationary.
     pub fn zoom_at(&mut self, free: Rect, at: Pos2, by: f32) {
         let zoom = (self.zoom * by).clamp(*ZOOM.start(), *ZOOM.end());
         let off = at - free.center();
@@ -116,12 +116,12 @@ struct Places {
     bounds: Option<Rect>,
 }
 
-/// What the picture remembers from one frame to the next.
+/// Persistent canvas state across frames.
 #[derive(Default)]
 pub struct Stage {
     /// Where the user moved it. Without it the whole run is in view.
     pub camera: Option<Camera>,
-    /// It keeps the tasks that agents work on in view.
+    /// Auto-frames active tasks.
     pub follows: bool,
     places: Places,
     now: Option<Camera>,
@@ -150,7 +150,7 @@ pub struct Scene<'a> {
     pub stretch: f32,
     pub look: &'a Look,
     pub texture: Option<TextureId>,
-    /// The whole picture, and the part of it that nothing covers.
+    /// Full canvas rect and uncovered rect.
     pub view: Rect,
     pub free: Rect,
 }
@@ -162,7 +162,7 @@ impl Stage {
         *self = Self { follows, ..Self::default() };
     }
 
-    /// Moves the picture to a task that is out of view.
+    /// Pans view to an offscreen task.
     pub fn go_to(&mut self, id: TaskId) {
         self.reveal = Some(id);
     }
@@ -343,7 +343,7 @@ impl Stage {
             camera.zoom_at(free, at, pinch * (scroll * 0.0024).exp());
         }
         if camera != before {
-            // The hand holds the picture, so it does not lag behind.
+            // Drag follows pointer directly without lag.
             flow::pin(key("x"), camera.target.x);
             flow::pin(key("y"), camera.target.y);
             flow::pin(key("zoom"), camera.zoom);
@@ -407,7 +407,7 @@ impl Stage {
     }
 }
 
-/// The task under the pointer with all above and below it. `None` without one.
+/// Hovered task with its ancestors and descendants, or `None`.
 fn near(scene: &Scene<'_>, hovered: Option<TaskId>) -> Option<HashSet<TaskId>> {
     let mut near: Vec<TaskId> = vec![hovered?];
     let mut at = 0;
@@ -440,7 +440,7 @@ pub fn layout(
     let children = |id: TaskId| -> &[TaskId] {
         if folded.contains(&id) { &[] } else { &tasks[&id].children }
     };
-    // Parents before their children, so that one pass from the back measures the run.
+    // Parents before children so one reverse pass measures subtrees.
     let mut order = vec![root];
     let mut at = 0;
     while let Some(id) = order.get(at) {
@@ -453,7 +453,7 @@ pub fn layout(
     }
 }
 
-/// Each task on the ring of its depth, in the middle of the part of the circle its subtasks take.
+/// Places tasks on depth rings centered in subtree sectors.
 fn web<'a>(
     order: &[TaskId],
     children: impl Fn(TaskId) -> &'a [TaskId],
@@ -465,7 +465,7 @@ fn web<'a>(
         leaves.insert(*id, below.max(1.0));
     }
     let root = order[0];
-    // Turned so that the subtasks of the root stand left and right of the vertical alike.
+    // Rotate so root subtasks balance left/right of vertical.
     let first = children(root).first().map_or(0.0, |child| TAU * leaves[child] / leaves[&root]);
     let mut parts = BTreeMap::from([(root, (-FRAC_PI_2 - first, TAU, 0.0_f32))]);
     let mut polar = Vec::with_capacity(order.len());
@@ -499,7 +499,7 @@ fn is_crowded(places: &BTreeMap<TaskId, Pos2>) -> bool {
     })
 }
 
-/// Parents above their children, in the middle of the room these take.
+/// Places parents centered above their children's span.
 fn tree<'a>(order: &[TaskId], children: impl Fn(TaskId) -> &'a [TaskId]) -> BTreeMap<TaskId, Pos2> {
     let is_column = |id: TaskId| {
         let below = children(id);
@@ -560,7 +560,7 @@ impl Thread {
 struct Sight<'a> {
     scene: &'a Scene<'a>,
     rects: &'a BTreeMap<TaskId, Rect>,
-    /// How clear each task is, from 0 to 1.
+    /// Task opacity (`0..=1`).
     clear: &'a BTreeMap<TaskId, f32>,
     /// The task whose way to the root is lit.
     focus: Option<TaskId>,
@@ -598,7 +598,7 @@ impl Sight<'_> {
         }))
     }
 
-    /// Whether the subtasks stand in a column, as [`tree`] has it.
+    /// True if subtasks stack vertically (as in [`tree`]).
     fn has_column(&self, id: TaskId) -> bool {
         let below = |id: &TaskId| self.scene.tasks[id].children.iter().filter(|id| self.rects.contains_key(id));
         below(&id).count() > ROW_OF_LEAVES && below(&id).all(|child| below(child).next().is_none())
@@ -809,7 +809,7 @@ impl Sight<'_> {
         }
     }
 
-    /// Plain threads for as long as the texture of the lights is not there.
+    /// Plain threads until glow texture loads.
     fn draw_lines(&self, painter: &Painter) {
         for id in self.rects.keys() {
             if let Some(Thread(points)) = self.thread(*id) {
@@ -887,7 +887,7 @@ impl Sight<'_> {
         self.draw_done(ui, &painter, id, rect);
     }
 
-    /// The share of the subtasks that are done, along the lower edge.
+    /// Subtask completion bar along bottom edge.
     fn draw_done(&self, ui: &Ui, painter: &Painter, id: TaskId, rect: Rect) {
         let Some(done) = self.scene.cards[&id].done else { return };
         let look = self.scene.look;
@@ -899,7 +899,7 @@ impl Sight<'_> {
         painter.rect_filled(track.with_max_x(egui::lerp(track.x_range(), done)), 1.0, look.done);
     }
 
-    /// A spider on its way down the thread, and then around the task.
+    /// Spider walking down thread, then circling task.
     fn draw_spider(
         &self,
         painter: &Painter,
@@ -1032,7 +1032,7 @@ fn around(rect: Rect, way: f32) -> (Pos2, f32) {
     (rect.left_top(), 0.0)
 }
 
-/// How far along the edge of `rect` the point nearest to `at` is.
+/// Perimeter offset along `rect` nearest `at`.
 fn where_on(rect: Rect, at: Pos2) -> f32 {
     let x = (at.x - rect.left()).clamp(0.0, rect.width());
     let y = (at.y - rect.top()).clamp(0.0, rect.height());

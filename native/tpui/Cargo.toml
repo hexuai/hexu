@@ -58,6 +58,7 @@ log = "0.4.35"
 memchr = "2.8"
 env_logger = "0.11.13"
 percent-encoding = "2"
+ring = "0.17"
 ruzstd = "0.9.1"
 snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-curve25519", "use-getrandom", "use-sha2"] }
 ureq = "3.6"

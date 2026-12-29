@@ -5,11 +5,26 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { note, warn } from "./cli.ts";
 import { fail } from "./errors.ts";
+import { daemonConfig } from "./diagnostics.ts";
 import { bytes, cores, MOUNTS, read, savedConfig, SETTINGS } from "./settings.ts";
 import type { Config } from "./settings.ts";
 import { windowsAgentEnv } from "./windows-agents.ts";
 
 const CGROUPS = "/sys/fs/cgroup";
+
+const DELEGATED_TRAMPOLINE = [
+  'cg="/sys/fs/cgroup$(sed -n \'s/^0:://p\' /proc/self/cgroup)"',
+  'mkdir -p "$cg/daemon" "$cg/workspaces"',
+  'printf "0\\n" > "$cg/daemon/cgroup.procs"',
+  'for c in memory cpu io pids; do',
+  '  grep -qw "$c" "$cg/cgroup.controllers" 2>/dev/null && printf "+%s\\n" "$c" > "$cg/cgroup.subtree_control" 2>/dev/null || true',
+  '  grep -qw "$c" "$cg/workspaces/cgroup.controllers" 2>/dev/null && printf "+%s\\n" "$c" > "$cg/workspaces/cgroup.subtree_control" 2>/dev/null || true',
+  'done',
+  'printf "200\\n" > "$cg/daemon/cpu.weight" 2>/dev/null || true',
+  'export PASEO_DAEMON_CGROUP_ROOT="$cg"',
+  'export PASEO_WORKSPACE_CGROUP_ROOT="$cg/workspaces"',
+  'exec "$@"',
+].join("\n");
 
 type Limits = { memory?: number; swap?: number; cpu?: number; tasks?: number };
 
@@ -33,34 +48,62 @@ function warnWithoutCpu(): void {
 }
 
 /** A command that runs the arguments after it within the limits. */
-type Sandbox = { name: string; command: string[] };
+type Sandbox = { name: string; delegated: boolean; command: string[] };
 
 /**
- * A transient scope, which takes the environment of this shell without copying it into properties
- * that others can read. Undefined where systemd cannot limit memory for this user.
+ * Transient systemd scope inheriting shell env without exposing it in readable unit properties;
+ * undefined if systemd cannot enforce user memory limits.
+ * Attempts Delegate=yes with a daemon/ + workspaces/ hierarchy (satisfying cgroup v2's
+ * no-internal-processes rule) so per-workspace child cgroups live under the global ceiling.
  */
-function systemdScope(limits: Limits): Sandbox | undefined {
+function systemdScope(limits: Limits, requireDelegated = false): Sandbox | undefined {
   if (!existsSync("/run/systemd/system")) return undefined;
   const version = Number(/^systemd (\d+)/.exec(spawnSync("systemd-run", ["--version"], { encoding: "utf8" }).stdout ?? "")?.[1]);
-  const properties = [
+  const baseProperties = [
     limits.memory !== undefined && `MemoryMax=${limits.memory}`,
     limits.swap !== undefined && `MemorySwapMax=${limits.swap}`,
     limits.cpu !== undefined && `CPUQuota=${Math.round(limits.cpu * 100)}%`,
     limits.tasks !== undefined && `TasksMax=${limits.tasks}`,
     // One agent that runs out of memory must not stop the daemon and the others.
     version >= 253 && "OOMPolicy=continue",
-  ].filter((property) => property !== false);
+  ].filter((property) => property !== false) as string[];
   const user = process.getuid?.() === 0 ? [] : ["--user"];
-  const command = ["systemd-run", ...user, "--scope", "--quiet", "--collect", "--description=Paseo daemon started by tp"];
-  for (const property of properties) command.push("-p", property);
-  command.push("--");
+  const buildCommand = (properties: string[]) => {
+    const command = ["systemd-run", ...user, "--scope", "--quiet", "--collect", "--description=Paseo daemon started by tp"];
+    for (const property of properties) command.push("-p", property);
+    command.push("--");
+    return command;
+  };
+
+  // Prefer a delegated scope with separate daemon/ and workspaces/ leaf subtrees.
+  const delegatedBase = buildCommand([...baseProperties, "Delegate=yes"]);
+  const delegatedCommand = [...delegatedBase, "/bin/sh", "-c", DELEGATED_TRAMPOLINE, "tp-cgroup-init"];
+  const delegatedProbe = spawnSync(
+    delegatedCommand[0],
+    [
+      ...delegatedCommand.slice(1),
+      "/bin/sh",
+      "-c",
+      'mem=$(cat "$PASEO_DAEMON_CGROUP_ROOT/memory.max") && cpu=$(cat "$PASEO_DAEMON_CGROUP_ROOT/cpu.max" 2>/dev/null || echo max) && test -d "$PASEO_WORKSPACE_CGROUP_ROOT" && test -w "$PASEO_WORKSPACE_CGROUP_ROOT" && { rmdir "$PASEO_WORKSPACE_CGROUP_ROOT" 2>/dev/null || true; } && printf "%s\\n%s\\n" "$mem" "$cpu"',
+    ],
+    { encoding: "utf8" },
+  );
+  const [delegatedMemory, delegatedCpu = "max"] = (delegatedProbe.stdout ?? "").trim().split("\n");
+  if (delegatedProbe.status === 0 && /^(\d+|max)$/.test(delegatedMemory)) {
+    if (limits.cpu !== undefined && delegatedCpu.startsWith("max")) warnWithoutCpu();
+    return { name: "systemd", delegated: true, command: delegatedCommand };
+  }
+  if (requireDelegated) return undefined;
+
+  // Fallback: non-delegated scope when Delegate=yes is unavailable and not explicitly required.
+  const command = buildCommand(baseProperties);
   // Older systems accept the limits and ignore them.
   const probe = `cd "${CGROUPS}$(sed -n 's/^0:://p' /proc/self/cgroup)" && cat memory.max && { cat cpu.max 2>/dev/null || echo max; }`;
   const result = spawnSync(command[0], [...command.slice(1), "sh", "-c", probe], { encoding: "utf8" });
   const [memory, cpu] = (result.stdout ?? "").trim().split("\n");
   if (result.status !== 0 || !/^(\d+|max)$/.test(memory)) return undefined;
   if (limits.cpu !== undefined && cpu.startsWith("max")) warnWithoutCpu();
-  return { name: "systemd", command };
+  return { name: "systemd", delegated: false, command };
 }
 
 const GROUP = "turbopaseo-";
@@ -70,59 +113,141 @@ function cgroup(limits: Limits): Sandbox | undefined {
   if (!existsSync(join(CGROUPS, "cgroup.controllers"))) return undefined;
   removeEmptyGroups();
   const group = join(CGROUPS, `${GROUP}${process.pid}`);
-  const set = (file: string, value: string) => writeFileSync(join(group, file), value);
+  const daemonDir = join(group, "daemon");
+  const workspacesDir = join(group, "workspaces");
+  const set = (dir: string, file: string, value: string) => writeFileSync(join(dir, file), value);
   try {
     try {
       writeFileSync(join(CGROUPS, "cgroup.subtree_control"), "+memory +cpu +pids");
     } catch {
       // Refused in a container, where they may be on already. Setting a limit fails if not.
     }
-    mkdirSync(group);
-    set("memory.max", String(limits.memory ?? "max"));
-    if (limits.swap !== undefined) set("memory.swap.max", String(limits.swap));
-    if (limits.tasks !== undefined) set("pids.max", String(limits.tasks));
     try {
-      if (limits.cpu !== undefined) set("cpu.max", `${Math.round(limits.cpu * 100_000)} 100000`);
+      writeFileSync(join(CGROUPS, "cgroup.subtree_control"), "+io");
+    } catch {
+      // Storage control is optional and must not prevent other limits.
+    }
+    mkdirSync(group);
+    set(group, "memory.max", String(limits.memory ?? "max"));
+    if (limits.swap !== undefined) set(group, "memory.swap.max", String(limits.swap));
+    if (limits.tasks !== undefined) set(group, "pids.max", String(limits.tasks));
+    try {
+      if (limits.cpu !== undefined) set(group, "cpu.max", `${Math.round(limits.cpu * 100_000)} 100000`);
     } catch {
       warnWithoutCpu();
+    }
+    mkdirSync(daemonDir);
+    mkdirSync(workspacesDir);
+    const available = (read(join(group, "cgroup.controllers")) ?? "").trim().split(/\s+/).filter(Boolean);
+    for (const controller of ["memory", "cpu", "io", "pids"]) {
+      if (!available.includes(controller)) continue;
+      try {
+        set(group, "cgroup.subtree_control", `+${controller}`);
+        set(workspacesDir, "cgroup.subtree_control", `+${controller}`);
+      } catch {
+        // Ignore controller unavailable in container.
+      }
+    }
+    try {
+      set(daemonDir, "cpu.weight", "200");
+    } catch {
+      // Best-effort daemon weight.
     }
   } catch {
     removeEmptyGroups();
     return undefined;
   }
-  const script = 'echo $$ > "$0" && exec "$@"';
-  return { name: "cgroup", command: ["sh", "-c", script, join(group, "cgroup.procs")] };
+  const script =
+    'printf "0\\n" > "$1/daemon/cgroup.procs" && export PASEO_DAEMON_CGROUP_ROOT="$1" PASEO_WORKSPACE_CGROUP_ROOT="$1/workspaces" && shift && exec "$@"';
+  return { name: "cgroup", delegated: true, command: ["/bin/sh", "-c", script, "tp-cgroup-init", group] };
+}
+
+function tryRmdir(path: string): void {
+  try {
+    rmdirSync(path);
+  } catch {
+    // Still populated or already gone.
+  }
 }
 
 function removeEmptyGroups(): void {
   for (const name of existsSync(CGROUPS) ? readdirSync(CGROUPS) : []) {
     if (!name.startsWith(GROUP)) continue;
-    try {
-      rmdirSync(join(CGROUPS, name));
-    } catch {
-      // Its daemon still runs.
+    const group = join(CGROUPS, name);
+    const workspacesDir = join(group, "workspaces");
+    if (existsSync(workspacesDir)) {
+      for (const child of readdirSync(workspacesDir)) {
+        if (child.startsWith("ws_")) tryRmdir(join(workspacesDir, child));
+      }
+      tryRmdir(workspacesDir);
     }
+    tryRmdir(join(group, "daemon"));
+    tryRmdir(group);
   }
 }
 
 function ulimit(limits: Limits): Sandbox {
   const kib = limits.memory === undefined ? "unlimited" : String(Math.floor(limits.memory / 1024));
-  return { name: "ulimit", command: ["sh", "-c", 'ulimit -d "$0" && exec "$@"', kib] };
+  return { name: "ulimit", delegated: false, command: ["sh", "-c", 'ulimit -d "$0" && exec "$@"', kib] };
 }
 
-function resourceSandbox(config: Config): Sandbox {
+function resourceSandbox(config: Config, workspaceSandboxMode?: string): Sandbox {
   const wanted = config.sandbox ?? SETTINGS.sandbox.default;
-  const unlimited = { name: "none", command: [] };
-  if (wanted === "none") return unlimited;
+  const requireDelegated = workspaceSandboxMode === "cgroup";
+  const unlimited: Sandbox = { name: "none", delegated: false, command: [] };
+
+  if (workspaceSandboxMode === "cgroup" && process.platform !== "linux") {
+    fail("unsupported", "workspace-sandbox=cgroup needs Linux", "run: tp config set workspace-sandbox auto");
+  }
+  if (workspaceSandboxMode === "systemd" && process.platform !== "linux") {
+    fail("unsupported", "workspace-sandbox=systemd needs Linux", "run: tp config set workspace-sandbox auto");
+  }
+  if (workspaceSandboxMode === "job" && process.platform !== "win32") {
+    fail("unsupported", "workspace-sandbox=job needs Windows", "run: tp config set workspace-sandbox auto");
+  }
+  if (workspaceSandboxMode === "process-group" && process.platform === "win32") {
+    fail("unsupported", "workspace-sandbox=process-group needs Linux or macOS", "run: tp config set workspace-sandbox auto");
+  }
+
+  if (wanted === "none") {
+    if (requireDelegated && !existsSync(join(CGROUPS, "cgroup.controllers"))) {
+      fail("unsupported", "workspace-sandbox=cgroup requires Linux cgroup v2", "set sandbox to auto, systemd, or cgroup");
+    }
+    return unlimited;
+  }
   if (process.platform !== "linux") {
     if (wanted !== "auto") fail("unsupported", `sandbox ${wanted} needs Linux`, "run: tp config unset sandbox");
     warn("limits need Linux, so the daemon starts without them");
     return unlimited;
   }
   const limits = limitsOf(config);
-  if (wanted === "auto") return systemdScope(limits) ?? cgroup(limits) ?? ulimit(limits);
-  const found = wanted === "systemd" ? systemdScope(limits) : wanted === "cgroup" ? cgroup(limits) : ulimit(limits);
-  return found ?? fail("unsupported", `sandbox ${wanted} does not work here`, "run: tp config unset sandbox");
+  if (wanted === "auto") {
+    const found = systemdScope(limits, requireDelegated) ?? cgroup(limits);
+    if (found) return found;
+    if (requireDelegated) {
+      fail(
+        "unsupported",
+        "workspace-sandbox=cgroup requires cgroup v2 delegation, which is unavailable here",
+        "use tp config set workspace-sandbox auto for automatic fallback",
+      );
+    }
+    return ulimit(limits);
+  }
+  const found =
+    wanted === "systemd"
+      ? systemdScope(limits, requireDelegated)
+      : wanted === "cgroup"
+        ? cgroup(limits)
+        : ulimit(limits);
+  if (!found) fail("unsupported", `sandbox ${wanted} does not work here`, "run: tp config unset sandbox");
+  if (requireDelegated && !found.delegated) {
+    fail(
+      "unsupported",
+      `workspace-sandbox=cgroup requires cgroup v2 delegation, which sandbox=${wanted} cannot provide`,
+      "run: tp config set sandbox auto (or systemd/cgroup)",
+    );
+  }
+  return found;
 }
 
 function isIn(folder: string, path: string): boolean {
@@ -159,9 +284,13 @@ function ownMounts(config: Config, home: string): string[] {
 
   const command = ["bwrap", "--dev-bind", "/", "/"];
   for (const { name, source, target } of mounts) {
-    const mode = name === "cache-mount" ? "0700" : "01777";
+    const mode = name === "tmp-mount" || name === "var-tmp-mount" ? "01777" : "0700";
     command.push(...(source === "tmpfs" ? ["--perms", mode, "--tmpfs", target] : ["--bind", source, target]));
-    const variables = { "tmp-mount": ["TMPDIR", "TMP", "TEMP"], "cache-mount": ["XDG_CACHE_HOME"] }[name] ?? [];
+    const variables = {
+      "tmp-mount": ["TMPDIR", "TMP", "TEMP"],
+      "cache-mount": ["XDG_CACHE_HOME"],
+      "npm-mount": ["npm_config_cache"],
+    }[name] ?? [];
     for (const variable of variables) command.push("--setenv", variable, MOUNTS[name]);
   }
   command.push("--");
@@ -180,8 +309,9 @@ function ownMounts(config: Config, home: string): string[] {
 
 function sandboxFor(config: Config, home: string[]): Sandbox {
   const mounts = ownMounts(config, home[1]);
-  const sandbox = resourceSandbox(config);
-  return { name: sandbox.name, command: [...sandbox.command, ...mounts] };
+  const workspaceSandboxMode = daemonConfig(home[1]).workspaceSandbox?.mode;
+  const sandbox = resourceSandbox(config, workspaceSandboxMode);
+  return { name: sandbox.name, delegated: sandbox.delegated, command: [...sandbox.command, ...mounts] };
 }
 
 function gib(size: number): string {
@@ -197,14 +327,44 @@ type InForce = {
   cpu_cores: number | null;
   tasks: number | null;
   process_memory_bytes: number | null;
+  workspaces_active: number | null;
+  workspaces_memory_bytes: number | null;
 };
 
 /** Effective process limits regardless of launcher. */
 function limitsInForce(pid: number): InForce {
-  const path = /^0::(.*)$/m.exec(read(`/proc/${pid}/cgroup`) ?? "")?.[1];
+  const rawPath = /^0::(.*)$/m.exec(read(`/proc/${pid}/cgroup`) ?? "")?.[1];
+  let path = rawPath;
+  let workspacesDir: string | undefined;
+  if (rawPath !== undefined && rawPath.endsWith("/daemon")) {
+    const parentRel = rawPath.slice(0, -"/daemon".length);
+    const candidateWorkspaces = join(CGROUPS, parentRel, "workspaces");
+    if (existsSync(candidateWorkspaces)) {
+      path = parentRel;
+      workspacesDir = candidateWorkspaces;
+    }
+  }
   const value = (file: string) => (path === undefined ? undefined : read(join(CGROUPS, path, file))?.trim());
   const size = (text: string | undefined) => (text === undefined || text === "max" ? null : Number(text));
   const [quota, period] = (value("cpu.max") ?? "max").split(" ");
+  let workspaces_active: number | null = null;
+  let workspaces_memory_bytes: number | null = null;
+  if (workspacesDir !== undefined) {
+    try {
+      const children = readdirSync(workspacesDir).filter((name) => name.startsWith("ws_"));
+      workspaces_active = children.length;
+      if (children.length > 0) {
+        let totalMem = 0;
+        for (const child of children) {
+          const cur = size(read(join(workspacesDir, child, "memory.current"))?.trim());
+          if (cur !== null) totalMem += cur;
+        }
+        workspaces_memory_bytes = totalMem;
+      }
+    } catch {
+      // Ignore unreadable workspaces subtree.
+    }
+  }
   return {
     group: path?.split("/").pop() || path || null,
     memory_bytes: size(value("memory.max")),
@@ -213,6 +373,8 @@ function limitsInForce(pid: number): InForce {
     cpu_cores: quota === "max" ? null : Number(quota) / Number(period),
     tasks: size(value("pids.max")),
     process_memory_bytes: size(/^Max data size\s+(\d+)/m.exec(read(`/proc/${pid}/limits`) ?? "")?.[1]),
+    workspaces_active,
+    workspaces_memory_bytes,
   };
 }
 
@@ -222,6 +384,11 @@ function limitsText(limits: InForce): string {
   if (limits.swap_bytes !== null) parts.push(`swap ${gib(limits.swap_bytes)}`);
   if (limits.cpu_cores !== null) parts.push(`${limits.cpu_cores} cores`);
   if (limits.tasks !== null) parts.push(`${limits.tasks} tasks`);
+  if (limits.workspaces_active !== null && limits.workspaces_active > 0) {
+    const label = limits.workspaces_active === 1 ? "workspace" : "workspaces";
+    const mem = limits.workspaces_memory_bytes !== null ? ` (${gib(limits.workspaces_memory_bytes)})` : "";
+    parts.push(`${limits.workspaces_active} ${label}${mem}`);
+  }
   const total = parts.length > 0 ? [`${parts.join(", ")} (${limits.group})`] : [];
   if (limits.process_memory_bytes !== null) total.unshift(`memory ${gib(limits.process_memory_bytes)} for each process`);
   return total.join("; ") || "none";
@@ -234,11 +401,11 @@ function paseo(prefix: string[], binary: string, args: string[]): Reply {
   const env = process.platform === "win32" && args[0] === "start" ? windowsAgentEnv(process.env) : undefined;
   const run = spawnSync(command, rest, { env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
   const output = (run.stdout ?? "").trim();
-  if (run.status !== 0) fail("daemon", `paseo daemon ${args[0]} failed${output ? `: ${output}` : ""}`, "see: paseo daemon status");
+  if (run.status !== 0) fail("daemon", `paseo-tp daemon ${args[0]} failed${output ? `: ${output}` : ""}`, "see: paseo-tp daemon status");
   try {
     return JSON.parse(output) as Reply;
   } catch {
-    fail("daemon", `paseo daemon ${args[0]} did not answer with JSON`);
+    fail("daemon", `paseo-tp daemon ${args[0]} did not answer with JSON`);
   }
 }
 

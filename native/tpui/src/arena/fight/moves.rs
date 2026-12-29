@@ -2,7 +2,7 @@
 
 use super::{Burst, Pose};
 
-/// What a fighter does from `at` on, until the next key.
+/// Fighter action from `at` until the next key.
 #[derive(Clone, Copy)]
 pub(super) struct Key {
     pub at: f32,
@@ -10,7 +10,7 @@ pub(super) struct Key {
     /// How far it has come. For the attacker 0 is home, 1 in front of the enemy and 2 behind it.
     /// For the defender it is the distance it was pushed back.
     pub go: f32,
-    /// The height of the jump to the next key.
+    /// Jump arc height to next key.
     pub arc: f32,
     /// How high it floats.
     pub high: f32,
@@ -91,7 +91,7 @@ const COMBO: Move = Move {
     length: 1.4,
 };
 
-/// Down from the sky with a bolt of lightning.
+/// Sky dive with lightning bolt.
 const SKYFALL: Move = Move {
     attacker: &[
         key(0.0, Pose::Roar, 0.0, 0.0),
@@ -114,7 +114,7 @@ const SKYFALL: Move = Move {
     length: 2.35,
 };
 
-/// A rising cut that sets the enemy alight.
+/// Rising slash igniting target.
 const UPPERCUT: Move = Move {
     attacker: &[
         key(0.0, Pose::Roar, 0.0, 0.0),
@@ -326,7 +326,7 @@ const SEVER: Move = Move {
     blows: &[blow(1.50, 1.4, Burst::Slash, true)],
     length: 3.1,
 };
-/// The cut, the moment the world splits, and when it is whole again.
+/// Cut, screen-split, and reassemble timestamps.
 pub(super) const CUT_THROUGH: (f32, f32, f32) = (0.86, 1.50, 1.92);
 
 /// Too fast to see: only the hits show, all over the place.
@@ -444,7 +444,7 @@ pub(super) const KICK: f32 = 5.08;
 /// The loser is gone from the sky, twinkles there, and comes down again.
 pub(super) const STAR: (f32, f32) = (KICK + 0.42, KICK + 1.05);
 pub(super) const FALL: f32 = KICK + 1.35;
-/// The loser reaches the bottom of the pit.
+/// Loser hits pit floor.
 pub(super) const SPLASH: f32 = FALL + 0.34;
 pub(super) const FED: f32 = SPLASH + 1.8;
 pub(super) const VICTORY: f32 = FED + 0.2;
@@ -474,7 +474,7 @@ pub(super) enum Art {
 }
 
 impl Art {
-    /// The special moves and what the box at the top calls them.
+    /// Special moves and top-banner titles.
     pub const TECHNIQUES: [(Self, &str); 6] = [
         (Self::Skyfall, "Thunder"),
         (Self::Uppercut, "Inferno"),

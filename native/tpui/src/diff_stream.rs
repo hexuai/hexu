@@ -1,8 +1,7 @@
-//! Reads the uncommitted changes of a folder from the daemon's diff stream, which sends the list
-//! of files first and their lines in incremental batches after it. The frames are those of
-//! `packages/protocol/src/binary-frames/diff.ts`.
+//! Incremental diff stream decoder (`packages/protocol/src/binary-frames/diff.ts`):
+//! file headers arrive first, followed by incremental hunk batches.
 
-use crate::protocol::{DiffHunk, DiffLine, ParsedDiffFile, build_release_subscription};
+use crate::protocol::{DiffCompare, DiffHunk, DiffLine, ParsedDiffFile, build_release_subscription};
 use std::borrow::Cow;
 
 const BEGIN: u8 = 0x40;
@@ -15,6 +14,7 @@ const VERSION: u8 = 1;
 pub struct DiffRead {
     pub request_id: String,
     pub cwd: String,
+    pub compare: DiffCompare,
     pub ignore_whitespace: bool,
     /// The number on the frames and the subscription they come from, once the daemon has told them.
     stream: Option<(u8, String)>,
@@ -43,10 +43,16 @@ pub enum DiffProgress {
 }
 
 impl DiffRead {
-    pub fn new(request_id: String, cwd: String, ignore_whitespace: bool) -> Self {
+    pub fn new(
+        request_id: String,
+        cwd: String,
+        compare: DiffCompare,
+        ignore_whitespace: bool,
+    ) -> Self {
         Self {
             request_id,
             cwd,
+            compare,
             ignore_whitespace,
             stream: None,
             revision: 0,
@@ -278,7 +284,7 @@ mod tests {
     use super::*;
 
     fn read() -> DiffRead {
-        let mut read = DiffRead::new("diff-1".into(), "/w".into(), false);
+        let mut read = DiffRead::new("diff-1".into(), "/w".into(), DiffCompare::uncommitted(), false);
         read.started(7, "sub".into());
         read
     }
@@ -336,7 +342,7 @@ mod tests {
 
     #[test]
     fn frames_of_something_else_are_ignored() {
-        let mut early = DiffRead::new("diff-1".into(), "/w".into(), false);
+        let mut early = DiffRead::new("diff-1".into(), "/w".into(), DiffCompare::uncommitted(), false);
         assert!(early.receive(&samples::begin()).is_none());
 
         let mut read = read();

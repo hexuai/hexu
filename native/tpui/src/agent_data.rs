@@ -1,5 +1,5 @@
-//! What coding agents keep in folders of their own, such as `~/.claude` and `~/.codex`: sessions,
-//! memories and the rest, and which project each is from. Nothing here is changed or removed.
+//! Read-only inventory of agent sessions, memories and other files by project in folders such as
+//! `~/.claude` and `~/.codex`.
 
 use crate::folder_sizes::Measured;
 use crate::perf;
@@ -24,13 +24,13 @@ use std::time::{Duration, Instant};
 const INDEX_FILE: &str = "agent-data.json";
 /// Raised when more is taken from files, so that they are read again.
 const RULES: u32 = 1;
-/// How long after a run the next one starts while the tab is shown.
+/// Rescan interval while the tab is visible.
 const INTERVAL: Duration = Duration::from_secs(60);
 /// How often a run shows what it has so far.
 const REPORT: Duration = Duration::from_secs(1);
-/// How often a run saves what it has read and measured.
+/// Checkpoint interval during a scan.
 const SAVE: Duration = Duration::from_secs(10);
-/// Smaller files and folders beside the sessions and memories are added up in one row.
+/// Smaller items other than sessions and memories share one row.
 const NAMED_FROM: u64 = 10 << 20;
 /// How many deleted folders in one folder share a group.
 const FOLD_FROM: usize = 10;
@@ -62,7 +62,7 @@ pub struct Item {
     pub gone: bool,
     /// Unix seconds.
     pub modified: i64,
-    /// `None` when it is not measured yet, or kept in a database with others.
+    /// `None` if unmeasured or stored in a shared database.
     pub bytes: Option<u64>,
     pub archived: bool,
     /// How many subagents are counted in.
@@ -107,7 +107,7 @@ impl Item {
 /// Whom items are from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Owner {
-    /// A project folder. When only the encoded name of Claude Code is known, it is that.
+    /// Project folder, or Claude Code's encoded name if only that is known.
     Project(String),
     /// Kept by a provider for all projects.
     Provider(&'static str),
@@ -122,7 +122,7 @@ pub struct Group {
     pub bytes: u64,
 }
 
-/// What a run is busy with, and how many are left.
+/// Current scan phase and remaining count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Progress {
     #[default]
@@ -267,7 +267,7 @@ impl AgentData {
     }
 }
 
-/// What a file says about itself, and which version of the file that was.
+/// Extracted file metadata and its file version.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct About {
@@ -307,7 +307,7 @@ impl Index {
         }
     }
 
-    /// Drops what is about files and folders that are gone.
+    /// Prunes entries for deleted files/folders.
     fn keep_only(&mut self, items: &[Item]) {
         let files: HashSet<&str> = items.iter().map(|item| item.path.as_str()).collect();
         let dirs: HashSet<&str> = items.iter().flat_map(|i| &i.dirs).map(String::as_str).collect();
@@ -425,10 +425,10 @@ pub(crate) fn project_of<'a>(projects: &'a Places, folder: &str) -> Option<&'a s
 /// Where the folders are that sessions were in.
 #[derive(Debug, Default)]
 struct Folders {
-    /// Folders with their path without links. Those that are gone have none.
+    /// Canonical paths (`None` if deleted).
     real: HashMap<String, Option<String>>,
-    /// The encoded old and new names of projects. Claude Code finds the sessions of a project that
-    /// was moved when the folder that has them is linked under its new name.
+    /// Encoded project names before and after moves. Claude Code finds sessions via a symlink under the new
+    /// name.
     renamed: Vec<(String, String)>,
     /// The old and new paths of folders that were moved.
     moved: HashMap<String, String>,
@@ -444,7 +444,7 @@ impl Folders {
         real.as_deref()
     }
 
-    /// The path that a folder has now, or would have if it was not gone.
+    /// Current folder path, or its expected path if deleted.
     fn locate(&mut self, folder: &str) -> String {
         for above in Path::new(folder).ancestors().filter_map(Path::to_str) {
             let moved = self.moved.get(above).cloned();
@@ -456,7 +456,7 @@ impl Folders {
         folder.to_owned()
     }
 
-    /// The nearest folder above a deleted one that still exists, and what is missing in it.
+    /// Nearest existing ancestor of a deleted folder and the missing path suffix.
     fn remains_of<'a>(&mut self, folder: &'a str) -> Option<(&'a str, &'a str)> {
         let mut missing = Path::new(folder);
         loop {
@@ -508,8 +508,8 @@ struct Account {
     home: Option<PathBuf>,
 }
 
-/// The plugin for subscriptions gives each account a folder. Some providers use it as the home
-/// folder, and others as the folder for their data. What accounts share is linked there.
+/// Each subscription account gets a home or data folder, depending on the provider, with links to shared
+/// files.
 fn homes_of_accounts(paseo: &Path) -> Homes {
     let plugin = paseo.join("paseo-subscriptions");
     let accounts = plugin.join("data/homes");
@@ -557,7 +557,7 @@ pub(crate) fn homes() -> Homes {
     homes
 }
 
-/// The entries of a folder that belong to this user, with what each takes on the disk itself.
+/// User-owned directory entries and their individual disk usage.
 fn entries_of(dir: &Path) -> Vec<(String, PathBuf, Metadata, u64)> {
     let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
     let own = entries.filter_map(|entry| {
@@ -674,7 +674,7 @@ impl<'a> Collector<'a> {
         })
     }
 
-    /// `dir` with links followed, the first time it is asked for.
+    /// Lazily canonicalized `dir`.
     fn enter(&mut self, dir: &Path) -> Option<PathBuf> {
         let dir = dir.canonicalize().ok().filter(|dir| dir.is_dir())?;
         self.seen.insert(dir.clone()).then_some(dir)
@@ -926,7 +926,7 @@ impl<'a> Collector<'a> {
     /// `sessions/<escaped folder>/<session>/`, and memories for all projects and for each.
     fn grok(&mut self, home: &Path) {
         let id = home.canonicalize().unwrap_or_default().to_string_lossy().into_owned();
-        // The memory folder uses the last component of the project path.
+        // The memory folder uses the project basename.
         let mut named: HashMap<String, Option<String>> = HashMap::new();
         if let Some(sessions) = self.enter(&home.join("sessions")) {
             for (name, dir, meta, _) in entries_of(&sessions) {
@@ -995,14 +995,14 @@ impl<'a> Collector<'a> {
     }
 }
 
-/// The value of the first `"cwd"` key. In a text the quotes around it are escaped.
+/// Value of the first `"cwd"` key, including escaped quotes in strings.
 fn folder_in(head: &str) -> Option<String> {
     const KEY: &str = "\"cwd\":";
     let value = &head[head.find(KEY)? + KEY.len()..];
     serde_json::Deserializer::from_str(value).into_iter::<String>().next()?.ok()
 }
 
-/// The title that Claude Code wrote last. One that the user chose goes first.
+/// Latest Claude Code title, overridden by a user-chosen title.
 fn title_in(tail: &str) -> Option<String> {
     let titles = [
         ("{\"type\":\"custom-title\"", "customTitle"),
@@ -1195,7 +1195,7 @@ fn arrange(items: &[Item], index: &Index, known: &Known, folders: &mut Folders) 
 
 struct Worker {
     tx: Sender<Listing>,
-    /// To take back a listing that no frame has picked up when there is a newer one.
+    /// Reclaims an unconsumed listing before sending a newer one.
     untaken: Receiver<Listing>,
     stop: Arc<AtomicBool>,
     ctx: egui::Context,
@@ -1553,7 +1553,7 @@ mod tests {
         let three = find(&listing, THREE);
         assert_eq!((three.folder.as_deref(), three.archived), (Some("/w/new"), true));
         assert_eq!(find(&listing, "notes.md").kind, Kind::Memory);
-        // The databases are small, so they are in the row for the rest.
+        // Small databases count toward the "other" row.
         let other: Vec<_> = listing.items.iter().filter(|item| item.kind == Kind::Other).collect();
         assert_eq!((other.len(), other[0].title.as_str()), (1, "Other files"));
     }
@@ -1751,7 +1751,7 @@ mod tests {
         assert_eq!(listing.totals, [("codex", 6)]);
     }
 
-    /// Lists the data on this computer. Prints counts and times only.
+    /// Lists local agent data (counts and timings only).
     #[test]
     #[ignore = "reads the home folder"]
     fn bench_this_computer() {

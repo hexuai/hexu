@@ -889,7 +889,7 @@ impl SplitLayout {
         }
     }
 
-    /// Shows `agent_id` in the pane that waits for one, or in the one with the focus.
+    /// Places `agent_id` in waiting empty pane, else focused pane.
     pub fn show_agent(&mut self, agent_id: &str) {
         let ids = self.pane_ids();
         let empty = |id: &u64| self.agent_of_pane(*id).is_none();
@@ -903,7 +903,7 @@ impl SplitLayout {
         self.root.set_ratio_at_path(path, ratio);
     }
 
-    /// Resets every split divider proportionally to the number of panes on each side.
+    /// Resets split ratios proportionally to pane counts per side.
     pub fn equalize_ratios(&mut self) {
         fn equalize(node: &mut SplitNode) -> usize {
             match node {

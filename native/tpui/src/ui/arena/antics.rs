@@ -75,7 +75,7 @@ fn paint_of(c: u8) -> Option<Color32> {
     })
 }
 
-/// A small picture with the middle of its foot at `at`.
+/// Small sprite anchored at bottom center `at`.
 fn pixels(c: &mut Canvas, rows: &[&str], at: Pos2, flip: bool) {
     let wide = rows[0].len();
     let corner = pos2((at.x - wide as f32 * 0.5).round(), at.y.round() - rows.len() as f32);
@@ -117,7 +117,7 @@ pub fn coin(c: &mut Canvas, at: Pos2, turn: f32) {
     }
 }
 
-/// The large letters: where their middle is before they are knocked about.
+/// Resting center of large title letters.
 pub fn letters_at(set: &Set) -> Pos2 {
     pos2(MIDDLE, set.ground - 22.0)
 }
@@ -149,7 +149,7 @@ fn find(art: &Art, fight: &Fight, at: Pos2) -> Option<Prop> {
     let box_at = |foot: Pos2, half: f32, high: f32| Rect::from_min_max(foot - vec2(half, high), foot + vec2(half, 2.0));
     // The nearest duck is the last one painted.
     for duck in fight.antics().ducks.iter().rev() {
-        // One that still bounces can be clicked where it will come to rest.
+        // Bouncing duck hit-tests at its resting spot.
         let rest = if duck.high < 60.0 { duck.high } else { 0.0 };
         let foot = duck_at(set, duck.x, duck.lift, duck.high - rest);
         if box_at(foot, 8.0, 13.0 + rest).contains(at) {
@@ -199,7 +199,7 @@ pub fn beckons(prop: Prop) -> bool {
     !matches!(prop, Prop::Sky | Prop::Floor)
 }
 
-/// What falls into the pit. It is painted between the beasts.
+/// Falling pit objects (painted between beasts).
 pub fn food(c: &mut Canvas, art: &Art, fight: &Fight) {
     let bottom = art.set.ground + PIT_DEPTH - 14.0;
     if let Letters::Falling(way) = fight.letters()
@@ -215,7 +215,7 @@ pub fn food(c: &mut Canvas, art: &Art, fight: &Fight) {
     }
 }
 
-/// The large letters, wherever they are but on the way into the pit.
+/// Large letters except while falling into the pit.
 pub fn letters(c: &mut Canvas, art: &Art, fight: &Fight, part: Rect, bob: f32) {
     let place = letters_at(art.set);
     let (at, scale) = match fight.letters() {
@@ -301,7 +301,7 @@ pub fn overlay(c: &mut Canvas, art: &Art, fight: &Fight, view: View) {
     if let Some((since, left)) = fight.approval() {
         return approve(c, art, view, fight.time, since, left);
     }
-    // The box with the name of a secret stays free.
+    // Keep secret-banner area clear.
     let taken = if fight.technique().is_some() { 23.0 } else { 0.0 };
     let talk = View { top: view.top + taken, height: view.height - taken, ..view };
     for bubble in &fight.antics().bubbles {
@@ -359,7 +359,7 @@ fn balloon(c: &mut Canvas, art: &Art, view: View, at: Pos2, text: &str) {
     let x = (at.x - width * 0.5).clamp(view.left + 2.0, (view.right() - width - 2.0).max(view.left + 2.0)).round();
     let y = (at.y - HEIGHT - TAIL).clamp(view.top + 2.0, view.bottom() - HEIGHT - TAIL).round();
     let tip = at.x.round().clamp(x + 6.0, x + width - 6.0);
-    // The edge first, then the paper, each with open corners.
+    // Border then fill, both with open corners.
     for (inset, color) in [(-1.0, INK), (0.0, CREAM)] {
         let (w, h) = (width - 2.0 * inset, HEIGHT - 2.0 * inset);
         c.fill(x + inset + 1.0, y + inset, w - 2.0, h, color);
@@ -407,7 +407,7 @@ fn eyes(c: &mut Canvas, art: &Art, fight: &Fight) {
     pair(set.throne - vec2(0.0, set.eyes), 990, 1.0, 2.0, TEAM[1][0]);
 }
 
-/// A mirror ball, coloured light and a row of ducks. Nothing in it flickers.
+/// Mirror ball, colored light, duck row (flicker-free).
 fn party(c: &mut Canvas, art: &Art, view: View, t: f32) {
     const LIGHTS: [[f32; 3]; 6] =
         [[1.0, 0.2, 0.4], [1.0, 0.7, 0.1], [0.3, 1.0, 0.3], [0.2, 0.8, 1.0], [0.4, 0.4, 1.0], [1.0, 0.3, 1.0]];

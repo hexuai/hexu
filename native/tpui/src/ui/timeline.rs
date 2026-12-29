@@ -48,7 +48,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// The hover fill of a tool row reaches this far past the text column, so its icon lines up with
 /// the text.
 const ROW_OUTSET: f32 = 8.0;
-/// Where a row header has the centre of its icon, and where its label starts.
+/// Row header icon center X and label start X.
 const ICON_X: f32 = 8.0;
 const LABEL_X: f32 = 24.0;
 /// Width of the hovered scroll bar and its margin.
@@ -60,7 +60,7 @@ const OPEN_CARD_GAP: f32 = 4.0;
 const TOOL_ROW_HEIGHT: f32 = 28.0;
 /// Height of the copy and time row under a message.
 const FOOTER_HEIGHT: f32 = 24.0;
-/// Lines of tool output or diff laid out before the rest is left out.
+/// Maximum lines of tool output or diff before truncation.
 const MAX_DETAIL_LINES: usize = 400;
 
 #[derive(Clone, Copy, Debug)]
@@ -238,7 +238,7 @@ impl egui::Plugin for AssistantQuoteSelection {
             let selection = data.get_temp_mut_or_default::<AssistantQuote>(id);
             let pointer_row = selection.pointer_row.take();
             let row_rendered = std::mem::take(&mut selection.row_rendered);
-            // A press on the quote button deselects the label before the button's release.
+            // Pressing quote deselects the label before release.
             if std::mem::take(&mut selection.quote_held) {
                 return false;
             }
@@ -305,7 +305,7 @@ pub(super) struct RowContext<'a> {
     session_metrics: &'a [AgentMetric],
     anim_time: f64,
     opts: TimelineOpts,
-    /// The last turn has not ended: the agent works or waits for an answer.
+    /// Last turn still active (working or awaiting reply).
     live: bool,
     /// Set when a click opens or closes a row.
     toggled: &'a Cell<bool>,
@@ -328,7 +328,7 @@ pub(super) struct RowContext<'a> {
 /// Keeps what is in view in place. Rows out of sight get their real height when they come near the
 /// view, or change while nobody sees them.
 struct Anchor {
-    /// The row that was first in view, and how far its top was from the start of the rows.
+    /// First visible row ID and its Y offset from list start.
     before: Option<(u64, f32)>,
     /// Where its top is now.
     top: Cell<Option<f32>>,
@@ -565,7 +565,7 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
 }
 
-/// Stands in for what the daemon has not sent yet.
+/// Placeholder before daemon data arrives.
 pub fn show_unconnected(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     match &state.connection {
         ConnectionState::Connected(_) => {}
@@ -595,7 +595,7 @@ pub fn show_timeline(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
     show_timeline_for(ui, state, opts, agent_id, None, true);
 }
 
-/// Renders the timeline of a specific `agent_id`, optionally inside a split pane (`pane_id`).
+/// Renders `agent_id`'s timeline, optionally in split `pane_id`.
 pub fn show_timeline_for(
     ui: &mut Ui,
     state: &mut AppState,
@@ -802,7 +802,7 @@ pub fn show_timeline_for(
                     if is_active_pane {
                         find::follow(ui, &mut state.find, find::end());
                     }
-                    // The keyboard answers the first request that takes a yes or a no.
+                    // Keyboard answers first yes/no request.
                     let mut key = is_active_pane.then_some(approval_key);
                     for request in permissions {
                         ui.add_space(opts.message_gap);
@@ -855,7 +855,7 @@ pub fn show_timeline_for(
     if !restoring {
         // Prefetch so scrolling up seldom waits.
         wants_older = offset < 2.0 * view.height();
-        // Following the end would move a row that opens there away from the pointer.
+        // Following the bottom would shift a newly opened row away from the pointer.
         pane_stick = below <= 40.0 && !toggled.get();
         if can_restore {
             tl.stick_to_bottom = pane_stick;
@@ -896,7 +896,7 @@ pub fn show_timeline_for(
     } else {
         crate::ui::turn_rail::RailSide::Right
     };
-    // The rail stands in the margin, so a conversation without one goes without the rail.
+    // Omit turn rail when margin is too narrow.
     if side_pad >= crate::ui::turn_rail::MARGIN
         && let Some(new_offset) = crate::ui::turn_rail::show_turn_rail(
             ui,
@@ -1037,7 +1037,7 @@ fn show_provider_subagent_timeline(
 
     let about = desc.as_ref().and_then(|d| d.subtitle.as_deref().or(d.description.as_deref()));
     let about = about.map(|about| single_line_summary(about, SUMMARY_LENGTH)).unwrap_or_default();
-    // A subagent without a title is called by its description.
+    // Untitled subagents use description as title.
     let about = if about.starts_with(&sub_title) { String::new() } else { about.into() };
     ui.spacing_mut().item_spacing.y = 0.0;
     let column = Rangef::new(ui.cursor().left() + side_pad, ui.cursor().left() + side_pad + content_w);
@@ -1351,7 +1351,7 @@ pub(super) fn above_jump_button(ctx: &egui::Context, anchor: Pos2) -> Pos2 {
 #[derive(Clone, Copy, PartialEq)]
 enum Spacing {
     User,
-    /// Reports what the agent is doing. Such rows sit closer together than messages.
+    /// Agent activity row (tighter spacing than messages).
     Activity,
     Other,
 }
@@ -1599,6 +1599,19 @@ fn show_rows(
                 let area = Rect::from_min_size(Pos2::new(origin_x, row_top), Vec2::new(avail_w, cull_h));
                 find::skip_row(rows[i].id, area);
             }
+            if row_top + cull_h >= clip.top() - 900.0
+                && row_top <= clip.bottom() + 900.0
+                && let TimelineRowKind::Assistant { md, .. } = &rows[i].kind
+                && md.has_image_blocks()
+            {
+                crate::media::prefetch_markdown_images(
+                    ui.ctx(),
+                    md,
+                    ctx.cwd,
+                    avail_w,
+                    ui.pixels_per_point(),
+                );
+            }
             last = Some((rows[i].id, row_top));
             if ctx.first.get().is_none() && row_top + cull_h > clip.top() {
                 ctx.first.set(last);
@@ -1633,9 +1646,15 @@ fn show_rows(
         };
         // What flies or is only measured is not kept.
         let live = jumping || flying.is_some() || cold_offscreen;
+        let has_images = match &rows[i].kind {
+            TimelineRowKind::Assistant { md, .. } => md.has_image_blocks(),
+            TimelineRowKind::User { text, .. } => text.contains("!["),
+            _ => false,
+        };
+        let img_gen = if has_images { crate::media::inline_preview_generation() } else { 0 };
         let part = Part {
             live,
-            key: u64::from(turn.is_latest) | u64::from(nested) << 1,
+            key: u64::from(turn.is_latest) | (u64::from(nested) << 1) | (img_gen << 2),
             // The first row of a turn also shows a summary of those below it.
             fresh_below: if turn_start == Some(i) { f32::NEG_INFINITY } else { changed.saturating_sub(i) as f32 },
             ..Part::new(Pane::Conversation, ui.scope_id().with(("row", rows[i].id)))
@@ -1773,7 +1792,8 @@ fn estimated_row_height(
             body + img_h + 26.0 + FOOTER_HEIGHT
         }
         TimelineRowKind::Assistant { md, .. } => {
-            (estimate_text(&md.source, 1.0) + FOOTER_HEIGHT + 8.0).max(44.0)
+            let img_h = md.image_block_count().min(4) as f32 * 360.0;
+            (estimate_text(&md.source, 1.0) + img_h + FOOTER_HEIGHT + 8.0).max(44.0)
         }
         TimelineRowKind::Reasoning { md, expanded } => {
             if *expanded || opts.auto_expand_reasoning {
@@ -2005,7 +2025,7 @@ fn show_turn_header(
     open
 }
 
-/// How many tool calls of a group are running or failed, or nothing when all are done.
+/// Running/failed counts for a tool group (empty when all done).
 fn tool_counts(running: usize, failed: usize) -> String {
     match (running, failed) {
         (0, 0) => String::new(),
@@ -2451,6 +2471,9 @@ fn show_user_message(
             });
         }
     });
+    if let Some(g) = p.glass {
+        super::glass::paint_glass_overlay_chrome(bubble.painter(), shown.response.rect, 14.0, g, 0.72);
+    }
 
     let row_h = shown.response.rect.bottom() - top + 4.0 + FOOTER_HEIGHT;
     let (row, _) = ui.allocate_exact_size(Vec2::new(column, row_h), Sense::hover());
@@ -2687,7 +2710,7 @@ fn is_work_card_tool(row: &TimelineRow) -> bool {
     !matches!(kind, "sub_agent" | "plan")
 }
 
-/// What the calls of a work card did, such as "2 reads, 1 edit, 3 commands".
+/// Work-card summary, e.g. "2 reads, 1 edit, 3 commands".
 fn work_summary(group: &[TimelineRow]) -> String {
     let mut counts = [("read", 0), ("edit", 0), ("search", 0), ("command", 0), ("other", 0)];
     for row in group {
@@ -3007,7 +3030,7 @@ fn expandable(
     clicked
 }
 
-/// Shows `body` under the header `row` of an open card and fills in the card's `frame`.
+/// Shows `body` under open card header `row` and fills `frame`.
 fn show_open_card(ui: &mut Ui, p: &Palette, frame: egui::layers::ShapeIdx, row: Rect, body: impl FnOnce(&mut Ui)) {
     // Inside the border, so the rules end at it.
     let inner = row.shrink2(Vec2::new(1.0, 0.0));
@@ -3354,7 +3377,7 @@ pub fn tool_row_icon(label: &str, detail: Option<&ToolCallDetail>, by_program: b
     program.unwrap_or_else(|| tool_icon(label, detail))
 }
 
-/// What a tool call worked on as one line, and whether that is a path.
+/// Single-line tool target and whether it is a path.
 pub fn tool_target<'a>(
     summary: &'a str,
     detail: Option<&ToolCallDetail>,
@@ -3368,7 +3391,7 @@ pub fn tool_target<'a>(
 }
 
 fn tool_icon(label: &str, detail: Option<&ToolCallDetail>) -> Icon {
-    // The daemon has no icon of its own for these.
+    // No daemon-supplied icon for these.
     match label {
         "Task notification" => return Icon::Bell,
         "Sleep" => return Icon::Clock,
@@ -3732,7 +3755,7 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
     }
 }
 
-/// The first `max` lines of `text`, and whether any were left out.
+/// First `max` lines of `text` and whether truncated.
 fn first_lines(text: &str, max: usize) -> (&str, bool) {
     match text.match_indices('\n').nth(max - 1) {
         Some((at, _)) if at + 1 < text.len() => (&text[..at], true),
@@ -3776,7 +3799,7 @@ pub(super) fn show_markdown(ui: &mut Ui, p: &Palette, text: &str, style: MdStyle
     ui.scope(|ui| parsed.render(ui, p, style, cwd));
 }
 
-/// Everything a tool call was given and returned, edge to edge with rules in between.
+/// Edge-to-edge tool inputs and outputs separated by rules.
 pub fn show_tool_detail(
     ui: &mut Ui,
     detail: Option<&ToolCallDetail>,
@@ -3918,7 +3941,7 @@ fn detail_body(detail: &ToolCallDetail) -> Option<&String> {
         .find(|text| !text.trim().is_empty())
 }
 
-/// Whether `error` only says what the output or exit code of `detail` already do.
+/// True if `error` duplicates `detail`'s output or exit code.
 fn error_repeats(detail: &ToolCallDetail, error: &str) -> bool {
     let error = error.trim();
     detail_body(detail).is_some_and(|text| text.trim() == error)
@@ -4141,7 +4164,7 @@ fn action_kind(actions: &[PermissionAction], index: usize) -> ButtonKind {
     }
 }
 
-/// How many of `rows` to show. The calls at the end that wait for one of `requests` are in its card.
+/// Prefix of `rows` before trailing calls awaiting `requests` (shown inside request cards).
 fn rows_before_requests(rows: &[TimelineRow], requests: &[AgentPermissionRequest]) -> usize {
     let waits = |row: &&TimelineRow| match &row.kind {
         TimelineRowKind::ToolCall { call_id, status, .. } => {
@@ -4163,8 +4186,7 @@ fn ordered_actions(actions: &[PermissionAction]) -> Vec<(ButtonKind, &Permission
     ordered
 }
 
-/// How long a request has to be on screen before the keyboard answers it, so that a key meant for
-/// something else does not.
+/// Minimum time on screen before keyboard input can answer a request, to prevent stray keypresses.
 const LEAST_SEEN: f64 = 0.5;
 
 /// Shows a request with its answers. The first card that takes a yes or a no takes `key`, which

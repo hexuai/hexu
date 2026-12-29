@@ -7,20 +7,22 @@ use crate::session::{forget, recall, remember, remember_flag};
 use crate::state::error_text;
 use crate::theme::{Palette, ThemeKind, ui_font};
 use crate::ui::widgets::{
-    IconButton, MenuRow, context_menu, copy_button, copy_icon, hover_fill, mark_copied, menu_row,
-    paint_icon, paint_spinner, paint_truncated_text, segmented_control, titled_block, tooltip,
-    tooltip_text,
+    IconButton, MenuRow, cached_no_wrap_galley, context_menu, copy_button, copy_icon, hover_fill,
+    mark_copied, menu_row, paint_icon, paint_spinner, paint_truncated_text, segmented_control,
+    titled_block, tooltip, tooltip_text,
 };
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, Id, Key, Margin, Modifiers, Pos2, Rect, Sense,
-    Stroke, StrokeKind, Ui, Vec2, emath::GuiRounding, load::{ImagePoll, SizeHint, TexturePoll},
+    Stroke, StrokeKind, Ui, Vec2, emath::GuiRounding,
+    load::{ImagePoll, SizeHint, SizedTexture, TexturePoll},
     pos2, vec2,
 };
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const MAX_INLINE_IMAGE_HEIGHT: f32 = 420.0;
@@ -282,6 +284,554 @@ pub fn install_fast_image_loaders(ctx: &egui::Context) {
     }
 }
 
+const MAX_INLINE_PREVIEW_ENTRIES: usize = 64;
+const MAX_INLINE_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
+const MAX_INLINE_NATURAL_SIZES: usize = 1024;
+/// Distance outside viewport clip at which inline raster images prefetch previews off-thread.
+const INLINE_PREVIEW_PREFETCH_MARGIN: f32 = 800.0;
+
+static INLINE_PREVIEW_GEN: AtomicU64 = AtomicU64::new(0);
+static NEXT_PREVIEW_CTX_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonic generation bumped whenever an inline raster probe/decode completes.
+pub fn inline_preview_generation() -> u64 {
+    INLINE_PREVIEW_GEN.load(Relaxed)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct InlinePreviewKey {
+    ctx_id: u64,
+    uri: String,
+    max_w: u32,
+    max_h: u32,
+}
+
+enum InlinePreviewEntry {
+    Decoded {
+        natural: Vec2,
+        image: Arc<egui::ColorImage>,
+        bytes: usize,
+        last_used: u64,
+    },
+    Uploaded {
+        natural: Vec2,
+        handle: egui::TextureHandle,
+        bytes: usize,
+        last_used: u64,
+    },
+}
+
+impl InlinePreviewEntry {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Decoded { bytes, .. } | Self::Uploaded { bytes, .. } => *bytes,
+        }
+    }
+
+    fn last_used(&self) -> u64 {
+        match self {
+            Self::Decoded { last_used, .. } | Self::Uploaded { last_used, .. } => *last_used,
+        }
+    }
+
+    fn touch(&mut self, tick: u64) {
+        match self {
+            Self::Decoded { last_used, .. } | Self::Uploaded { last_used, .. } => *last_used = tick,
+        }
+    }
+}
+
+#[derive(Default)]
+struct InlineRasterState {
+    entries: HashMap<InlinePreviewKey, InlinePreviewEntry>,
+    natural_sizes: HashMap<String, Vec2>,
+    errors: HashMap<String, String>,
+    fallbacks: HashSet<String>,
+    pending_probes: HashSet<String>,
+    pending_decodes: HashSet<InlinePreviewKey>,
+    last_upload_pass: HashMap<u64, u64>,
+    clock: u64,
+    bytes: usize,
+    #[cfg(test)]
+    hits: u64,
+    #[cfg(test)]
+    decodes: u64,
+}
+
+impl InlineRasterState {
+    fn insert_natural(&mut self, uri: String, size: Vec2) {
+        if self.natural_sizes.len() >= MAX_INLINE_NATURAL_SIZES
+            && !self.natural_sizes.contains_key(&uri)
+        {
+            self.natural_sizes.clear();
+        }
+        self.natural_sizes.insert(uri, size);
+    }
+
+    fn insert_entry(&mut self, key: InlinePreviewKey, entry: InlinePreviewEntry) {
+        let new_bytes = entry.bytes();
+        if let Some(old) = self.entries.insert(key, entry) {
+            self.bytes = self.bytes.saturating_sub(old.bytes());
+        }
+        self.bytes += new_bytes;
+        while self.entries.len() > MAX_INLINE_PREVIEW_ENTRIES || self.bytes > MAX_INLINE_PREVIEW_BYTES
+        {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_used())
+                .map(|(k, _)| k.clone());
+            let Some(evict) = oldest else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&evict) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes());
+            }
+        }
+    }
+}
+
+enum InlineRasterJob {
+    Probe {
+        uri: String,
+        bytes: Option<Arc<[u8]>>,
+        ctx: egui::Context,
+    },
+    Decode {
+        key: InlinePreviewKey,
+        bytes: Option<Arc<[u8]>>,
+        bounds: Vec2,
+        scale: f32,
+        ctx: egui::Context,
+    },
+}
+
+struct InlineRasterLoader {
+    state: Arc<Mutex<InlineRasterState>>,
+    worker: OnceLock<Option<crossbeam_channel::Sender<InlineRasterJob>>>,
+}
+
+impl InlineRasterLoader {
+    fn global() -> &'static Self {
+        static LOADER: OnceLock<InlineRasterLoader> = OnceLock::new();
+        LOADER.get_or_init(|| Self {
+            state: Arc::default(),
+            worker: OnceLock::new(),
+        })
+    }
+
+    fn worker(&self) -> Option<&crossbeam_channel::Sender<InlineRasterJob>> {
+        self.worker
+            .get_or_init(|| {
+                let (tx, rx) = crossbeam_channel::bounded::<InlineRasterJob>(64);
+                let state = Arc::clone(&self.state);
+                std::thread::Builder::new()
+                    .name("tpui-img-preview".into())
+                    .spawn(move || {
+                        crate::perf::lower_worker_thread_priority();
+                        while let Ok(job) = rx.recv() {
+                            run_inline_raster_job(&state, job);
+                        }
+                    })
+                    .ok()
+                    .map(|_| tx)
+            })
+            .as_ref()
+    }
+}
+
+fn preview_ctx_id(ctx: &egui::Context) -> u64 {
+    ctx.data_mut(|d| {
+        *d.get_temp_mut_or_insert_with(Id::unique("inline_raster_ctx_id"), || {
+            NEXT_PREVIEW_CTX_ID.fetch_add(1, Relaxed)
+        })
+    })
+}
+
+/// True for static local/shared raster images handled by the downscaled preview worker.
+fn is_inline_raster_candidate(uri: &str, bytes: Option<&Arc<[u8]>>) -> bool {
+    if egui::load::has_extension(uri, "svg") {
+        return false;
+    }
+    if bytes.is_some() {
+        return true;
+    }
+    let Some(rest) = uri.strip_prefix("file://") else {
+        return false;
+    };
+    match Path::new(rest)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif") | None => true,
+        Some(_) => false,
+    }
+}
+
+/// Resolves `file://` URI to an existing path on a worker thread (handles raw and percent-encoded paths).
+fn worker_file_path(uri: &str) -> Result<PathBuf, String> {
+    let raw = uri
+        .strip_prefix("file://")
+        .ok_or_else(|| format!("unsupported image URI: {uri}"))?;
+    let direct = PathBuf::from(raw);
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    if let Ok(parsed) = url::Url::parse(uri)
+        && let Ok(decoded) = parsed.to_file_path()
+        && decoded.is_file()
+    {
+        return Ok(decoded);
+    }
+    Ok(direct)
+}
+
+fn is_animated_raster(format: image::ImageFormat, raw: &[u8]) -> bool {
+    match format {
+        image::ImageFormat::Gif => {
+            use image::AnimationDecoder as _;
+            image::codecs::gif::GifDecoder::new(std::io::Cursor::new(raw))
+                .ok()
+                .is_some_and(|d| d.into_frames().take(2).count() > 1)
+        }
+        image::ImageFormat::WebP => image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(raw))
+            .ok()
+            .is_some_and(|d| d.has_animation()),
+        _ => false,
+    }
+}
+
+fn probe_raster_dimensions(uri: &str, bytes: Option<&[u8]>) -> Result<Vec2, String> {
+    let (w, h) = match bytes {
+        Some(raw) => image::ImageReader::new(std::io::Cursor::new(raw))
+            .with_guessed_format()
+            .map_err(|e| e.to_string())?
+            .into_dimensions()
+            .map_err(|e| e.to_string())?,
+        None => {
+            let path = worker_file_path(uri)?;
+            image::ImageReader::open(&path)
+                .map_err(|e| e.to_string())?
+                .with_guessed_format()
+                .map_err(|e| e.to_string())?
+                .into_dimensions()
+                .map_err(|e| e.to_string())?
+        }
+    };
+    if w == 0 || h == 0 {
+        return Err("image has zero dimensions".into());
+    }
+    Ok(vec2(w as f32, h as f32))
+}
+
+enum DecodedInlineRaster {
+    Ready { natural: Vec2, image: Arc<egui::ColorImage> },
+    Fallback,
+    Err(String),
+}
+
+fn decode_and_scale_raster(
+    uri: &str,
+    bytes: Option<&[u8]>,
+    bounds: Vec2,
+    scale: f32,
+) -> DecodedInlineRaster {
+    let owned;
+    let raw: &[u8] = match bytes {
+        Some(raw) => raw,
+        None => {
+            let path = match worker_file_path(uri) {
+                Ok(p) => p,
+                Err(e) => return DecodedInlineRaster::Err(e),
+            };
+            match std::fs::read(&path) {
+                Ok(buf) => {
+                    owned = buf;
+                    &owned
+                }
+                Err(e) => return DecodedInlineRaster::Err(e.to_string()),
+            }
+        }
+    };
+    let reader = match image::ImageReader::new(std::io::Cursor::new(raw)).with_guessed_format() {
+        Ok(r) => r,
+        Err(e) => return DecodedInlineRaster::Err(e.to_string()),
+    };
+    if let Some(fmt) = reader.format()
+        && is_animated_raster(fmt, raw)
+    {
+        return DecodedInlineRaster::Fallback;
+    }
+    let decoded = match reader.decode() {
+        Ok(img) => img,
+        Err(e) => return DecodedInlineRaster::Err(e.to_string()),
+    };
+    let (nw, nh) = (decoded.width(), decoded.height());
+    if nw == 0 || nh == 0 {
+        return DecodedInlineRaster::Err("image has zero dimensions".into());
+    }
+    let natural = vec2(nw as f32, nh as f32);
+    let display_pt = fit_within(natural, bounds);
+    let target_w = ((display_pt.x * scale).ceil() as u32).clamp(1, nw);
+    let target_h = ((display_pt.y * scale).ceil() as u32).clamp(1, nh);
+    let resized = if target_w < nw || target_h < nh {
+        decoded.resize_exact(target_w, target_h, image::imageops::FilterType::Triangle)
+    } else {
+        decoded
+    };
+    let rgba = resized.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    DecodedInlineRaster::Ready {
+        natural,
+        image: Arc::new(color_image),
+    }
+}
+
+fn wake_preview_panes(ctx: &egui::Context) {
+    INLINE_PREVIEW_GEN.fetch_add(1, Relaxed);
+    crate::pane::wake_panes(ctx, &[crate::pane::Pane::Conversation, crate::pane::Pane::Explorer]);
+}
+
+fn run_inline_raster_job(state: &Arc<Mutex<InlineRasterState>>, job: InlineRasterJob) {
+    match job {
+        InlineRasterJob::Probe { uri, bytes, ctx } => {
+            let res = probe_raster_dimensions(&uri, bytes.as_deref());
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.pending_probes.remove(&uri);
+            match res {
+                Ok(size) => {
+                    guard.insert_natural(uri, size);
+                }
+                Err(err) => {
+                    if guard.errors.len() < 256 {
+                        guard.errors.insert(uri, err);
+                    }
+                }
+            }
+            drop(guard);
+            wake_preview_panes(&ctx);
+        }
+        InlineRasterJob::Decode { key, bytes, bounds, scale, ctx } => {
+            // Fast header probe first so layout reserves exact height before full decode finishes.
+            let already_sized = state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .natural_sizes
+                .contains_key(&key.uri);
+            if !already_sized
+                && let Ok(size) = probe_raster_dimensions(&key.uri, bytes.as_deref())
+            {
+                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.insert_natural(key.uri.clone(), size);
+                drop(guard);
+                wake_preview_panes(&ctx);
+            }
+            let res = decode_and_scale_raster(&key.uri, bytes.as_deref(), bounds, scale);
+            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.pending_decodes.remove(&key);
+            match res {
+                DecodedInlineRaster::Ready { natural, image } => {
+                    guard.clock += 1;
+                    let tick = guard.clock;
+                    #[cfg(test)]
+                    {
+                        guard.decodes += 1;
+                    }
+                    let bytes_len = std::mem::size_of_val(image.pixels());
+                    guard.insert_natural(key.uri.clone(), natural);
+                    guard.insert_entry(
+                        key,
+                        InlinePreviewEntry::Decoded { natural, image, bytes: bytes_len, last_used: tick },
+                    );
+                }
+                DecodedInlineRaster::Fallback => {
+                    if guard.fallbacks.len() < 256 {
+                        guard.fallbacks.insert(key.uri);
+                    }
+                }
+                DecodedInlineRaster::Err(err) => {
+                    if guard.errors.len() < 256 {
+                        guard.errors.insert(key.uri, err);
+                    }
+                }
+            }
+            drop(guard);
+            wake_preview_panes(&ctx);
+        }
+    }
+}
+
+enum InlineRasterPoll {
+    Ready { texture: SizedTexture, natural: Vec2 },
+    Pending { natural: Option<Vec2> },
+    Error(String),
+    Fallback,
+}
+
+fn preview_target_dims(bounds: Vec2, scale: f32) -> (u32, u32) {
+    (
+        (bounds.x * scale).ceil().max(1.0) as u32,
+        (bounds.y * scale).ceil().max(1.0) as u32,
+    )
+}
+
+/// Probes dimensions (and optionally prefetches downscaled preview) for an offscreen raster image.
+fn prefetch_inline_raster(
+    ctx: &egui::Context,
+    uri: &str,
+    bytes: Option<&Arc<[u8]>>,
+    bounds: Vec2,
+    scale: f32,
+    want_decode: bool,
+) -> Option<Vec2> {
+    if !is_inline_raster_candidate(uri, bytes) {
+        return None;
+    }
+    let loader = InlineRasterLoader::global();
+    let ctx_id = preview_ctx_id(ctx);
+    let (max_w, max_h) = preview_target_dims(bounds, scale);
+    let key = InlinePreviewKey { ctx_id, uri: uri.to_owned(), max_w, max_h };
+    let mut guard = loader.state.lock().unwrap_or_else(|e| e.into_inner());
+    let natural = guard.natural_sizes.get(uri).copied();
+    if guard.fallbacks.contains(uri) || guard.errors.contains_key(uri) {
+        return natural;
+    }
+    if want_decode {
+        if !guard.entries.contains_key(&key)
+            && !guard.pending_decodes.contains(&key)
+            && let Some(worker) = loader.worker()
+            && worker
+                .try_send(InlineRasterJob::Decode {
+                    key: key.clone(),
+                    bytes: bytes.cloned(),
+                    bounds,
+                    scale,
+                    ctx: ctx.clone(),
+                })
+                .is_ok()
+        {
+            guard.pending_decodes.insert(key);
+        }
+    } else if natural.is_none()
+        && bytes.is_none()
+        && !guard.pending_probes.contains(uri)
+        && let Some(worker) = loader.worker()
+        && worker
+            .try_send(InlineRasterJob::Probe {
+                uri: uri.to_owned(),
+                bytes: None,
+                ctx: ctx.clone(),
+            })
+            .is_ok()
+    {
+        guard.pending_probes.insert(uri.to_owned());
+    }
+    natural
+}
+
+/// Polls downscaled inline preview texture, pacing GPU uploads to at most 1 per frame.
+fn poll_inline_raster(
+    ctx: &egui::Context,
+    uri: &str,
+    bytes: Option<&Arc<[u8]>>,
+    bounds: Vec2,
+    scale: f32,
+) -> InlineRasterPoll {
+    if !is_inline_raster_candidate(uri, bytes) {
+        return InlineRasterPoll::Fallback;
+    }
+    let loader = InlineRasterLoader::global();
+    let ctx_id = preview_ctx_id(ctx);
+    let (max_w, max_h) = preview_target_dims(bounds, scale);
+    let key = InlinePreviewKey { ctx_id, uri: uri.to_owned(), max_w, max_h };
+    let pass = ctx.cumulative_pass_nr();
+
+    let to_upload: Option<(Vec2, Arc<egui::ColorImage>, usize)>;
+    {
+        let mut guard = loader.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.fallbacks.contains(uri) {
+            return InlineRasterPoll::Fallback;
+        }
+        if let Some(err) = guard.errors.get(uri) {
+            return InlineRasterPoll::Error(err.clone());
+        }
+        guard.clock += 1;
+        let tick = guard.clock;
+        let uploaded_this_pass = guard.last_upload_pass.get(&ctx_id) == Some(&pass);
+        if let Some(entry) = guard.entries.get_mut(&key) {
+            entry.touch(tick);
+            match entry {
+                InlinePreviewEntry::Uploaded { natural, handle, .. } => {
+                    let natural = *natural;
+                    let texture = SizedTexture::new(handle.id(), handle.resolution_vec2());
+                    #[cfg(test)]
+                    {
+                        guard.hits += 1;
+                    }
+                    return InlineRasterPoll::Ready { texture, natural };
+                }
+                InlinePreviewEntry::Decoded { natural, image, bytes, .. } => {
+                    let natural = *natural;
+                    if uploaded_this_pass {
+                        // Pace uploads to 1 preview per frame so simultaneous decodes never spike.
+                        ctx.request_repaint();
+                        return InlineRasterPoll::Pending { natural: Some(natural) };
+                    }
+                    to_upload = Some((natural, Arc::clone(image), *bytes));
+                }
+            }
+            if to_upload.is_some() {
+                guard.last_upload_pass.insert(ctx_id, pass);
+            }
+        } else {
+            let natural = guard.natural_sizes.get(uri).copied();
+            if !guard.pending_decodes.contains(&key)
+                && let Some(worker) = loader.worker()
+                && worker
+                    .try_send(InlineRasterJob::Decode {
+                        key: key.clone(),
+                        bytes: bytes.cloned(),
+                        bounds,
+                        scale,
+                        ctx: ctx.clone(),
+                    })
+                    .is_ok()
+            {
+                guard.pending_decodes.insert(key.clone());
+            }
+            // While resizing/rescaling, reuse any already-uploaded size for this URI to avoid flicker.
+            if let Some(InlinePreviewEntry::Uploaded { natural, handle, .. }) =
+                guard.entries.iter().find_map(|(k, v)| {
+                    (k.ctx_id == ctx_id && k.uri == uri && matches!(v, InlinePreviewEntry::Uploaded { .. }))
+                        .then_some(v)
+                })
+            {
+                let texture = SizedTexture::new(handle.id(), handle.resolution_vec2());
+                return InlineRasterPoll::Ready { texture, natural: *natural };
+            }
+            return InlineRasterPoll::Pending { natural };
+        }
+    }
+
+    if let Some((natural, image, bytes_len)) = to_upload {
+        let name = format!("tpui-preview:{uri}:{max_w}x{max_h}");
+        let handle = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+        let texture = SizedTexture::new(handle.id(), handle.resolution_vec2());
+        let mut guard = loader.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clock += 1;
+        let tick = guard.clock;
+        guard.insert_entry(
+            key,
+            InlinePreviewEntry::Uploaded { natural, handle, bytes: bytes_len, last_used: tick },
+        );
+        return InlineRasterPoll::Ready { texture, natural };
+    }
+    InlineRasterPoll::Pending { natural: None }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum LightboxBackdrop {
     #[default]
@@ -425,7 +975,7 @@ pub fn preview_user_images(
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
 }
 
-/// Opens a local image file (raster or SVG) directly in the lightbox.
+/// Opens a local raster or SVG file in the lightbox.
 pub fn open_image_file(ctx: &egui::Context, path: &Path) {
     let raw = path.to_string_lossy();
     let uri = resolve_image_uri(&raw, None);
@@ -960,6 +1510,23 @@ fn paint_checkerboard(painter: &egui::Painter, image_rect: Rect, clip: Rect) {
     }
 }
 
+/// Prefetches downscaled previews for inline images in an offscreen markdown row near the viewport.
+pub fn prefetch_markdown_images(
+    ctx: &egui::Context,
+    md: &CachedMarkdown,
+    cwd: Option<&str>,
+    max_width: f32,
+    scale: f32,
+) {
+    let bounds = vec2(max_width.max(64.0), MAX_INLINE_IMAGE_HEIGHT);
+    for src in md.image_sources() {
+        let uri = resolve_image_uri(src, cwd);
+        if !uri.is_empty() {
+            prefetch_inline_raster(ctx, &uri, None, bounds, scale, true);
+        }
+    }
+}
+
 /// Shows an image at its own size or smaller, with `alt` as its caption unless that says no more
 /// than "image". A click opens it in the lightbox.
 pub fn show_inline_image(
@@ -1007,7 +1574,7 @@ enum PreviewGeometry {
     Error,
 }
 
-/// Paints an image within `bounds`, or a placeholder while it loads or when it cannot.
+/// Paints the image in `bounds`, or a placeholder while loading or on failure.
 fn show_image(
     ui: &mut Ui,
     p: &Palette,
@@ -1019,26 +1586,48 @@ fn show_image(
     let size_id = Id::unique(("inline_image_size", &uri));
     let top = ui.cursor().top();
     let clip = ui.clip_rect();
+    let scale = ui.pixels_per_point();
     let placeholder = vec2(bounds.x.min(320.0), 160.0);
-    // Reserve space without starting a decode or uploading a texture far outside the viewport.
+    // Reserve space without decoding/uploading textures far offscreen.
     if top + bounds.y < clip.top() - 80.0 || top > clip.bottom() + 80.0 {
-        let size = match ui.data(|d| d.get_temp::<PreviewGeometry>(size_id)) {
-            Some(PreviewGeometry::Image(size)) => fit_within(size, bounds),
-            Some(PreviewGeometry::Error) => vec2(bounds.x, 44.0),
-            None => placeholder,
+        let near = top + bounds.y >= clip.top() - INLINE_PREVIEW_PREFETCH_MARGIN
+            && top <= clip.bottom() + INLINE_PREVIEW_PREFETCH_MARGIN;
+        // For local files, probe dimensions off-thread (and prefetch previews when near viewport)
+        // so scrolling into view never stalls on full-res uploads or jumps layout height.
+        let probed = if bytes.is_none() || near {
+            prefetch_inline_raster(ui.ctx(), &uri, bytes, bounds, scale, near && bytes.is_none())
+        } else {
+            None
         };
+        let size = probed
+            .map(|natural| {
+                ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Image(natural)));
+                fit_within(natural, bounds)
+            })
+            .unwrap_or_else(|| match ui.data(|d| d.get_temp::<PreviewGeometry>(size_id)) {
+                Some(PreviewGeometry::Image(size)) => fit_within(size, bounds),
+                Some(PreviewGeometry::Error) => vec2(bounds.x, 44.0),
+                None => placeholder,
+            });
         ui.allocate_space(size);
         return;
     }
     let radius = CornerRadius::same(8);
-    let image = image_source(uri.clone(), bytes)
-        .fit_to_exact_size(bounds)
-        .maintain_aspect_ratio(true)
-        .corner_radius(radius);
-    let texture = match image.load_for_size(ui.ctx(), bounds) {
-        Ok(TexturePoll::Ready { texture }) => texture,
-        Ok(TexturePoll::Pending { size }) => {
-            let size = size.map_or(placeholder, |s| fit_within(s, bounds));
+    let image_options = egui::ImageOptions {
+        corner_radius: radius,
+        ..Default::default()
+    };
+    let (texture, natural_size) = match poll_inline_raster(ui.ctx(), &uri, bytes, bounds, scale) {
+        InlineRasterPoll::Ready { texture, natural } => (texture, natural),
+        InlineRasterPoll::Pending { natural } => {
+            if let Some(natural) = natural {
+                ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Image(natural)));
+            }
+            let known = natural.or_else(|| match ui.data(|d| d.get_temp::<PreviewGeometry>(size_id)) {
+                Some(PreviewGeometry::Image(s)) => Some(s),
+                _ => None,
+            });
+            let size = known.map_or(placeholder, |s| fit_within(s, bounds));
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             if !ui.is_rect_visible(rect) {
                 return;
@@ -1046,10 +1635,9 @@ fn show_image(
             ui.painter().rect_filled(rect, radius, p.surface1);
             let time = ui.input(|i| i.time);
             paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
-            ui.ctx().request_repaint();
             return;
         }
-        Err(error) => {
+        InlineRasterPoll::Error(err) => {
             ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Error));
             let (rect, resp) = ui.allocate_exact_size(vec2(bounds.x, 44.0), Sense::hover());
             if !ui.is_rect_visible(rect) {
@@ -1074,20 +1662,69 @@ fn show_image(
                 ui_font(Weight::Regular, 13.0),
                 p.foreground_muted,
             );
-            tooltip(resp, p, &error_text(&error), None);
+            tooltip(resp, p, &err, None);
             return;
         }
+        InlineRasterPoll::Fallback => {
+            let image = image_source(uri.clone(), bytes)
+                .fit_to_exact_size(bounds)
+                .maintain_aspect_ratio(true)
+                .corner_radius(radius);
+            match image.load_for_size(ui.ctx(), bounds) {
+                Ok(TexturePoll::Ready { texture }) => (texture, texture.size),
+                Ok(TexturePoll::Pending { size }) => {
+                    let size = size.map_or(placeholder, |s| fit_within(s, bounds));
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    if !ui.is_rect_visible(rect) {
+                        return;
+                    }
+                    ui.painter().rect_filled(rect, radius, p.surface1);
+                    let time = ui.input(|i| i.time);
+                    paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                Err(error) => {
+                    ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Error));
+                    let (rect, resp) = ui.allocate_exact_size(vec2(bounds.x, 44.0), Sense::hover());
+                    if !ui.is_rect_visible(rect) {
+                        return;
+                    }
+                    ui.painter().rect(
+                        rect,
+                        radius,
+                        p.surface1,
+                        Stroke::new(1.0, p.border),
+                        StrokeKind::Inside,
+                    );
+                    let cy = rect.center().y;
+                    let icon_at = pos2(rect.left() + 20.0, cy);
+                    paint_icon(ui, Icon::ImageOff, icon_at, 16.0, p.foreground_muted);
+                    paint_truncated_text(
+                        ui.painter(),
+                        rect.left() + 36.0,
+                        cy,
+                        rect.width() - 48.0,
+                        &format!("Could not load {title}"),
+                        ui_font(Weight::Regular, 13.0),
+                        p.foreground_muted,
+                    );
+                    tooltip(resp, p, &error_text(&error), None);
+                    return;
+                }
+            }
+        }
     };
-    ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Image(texture.size)));
-    let size = fit_within(texture.size, bounds);
+    ui.data_mut(|d| d.insert_temp(size_id, PreviewGeometry::Image(natural_size)));
+    let size = fit_within(natural_size, bounds);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if !ui.is_rect_visible(rect) {
         return;
     }
     egui::widgets::paint_texture_at(
         ui.painter(),
-        rect.round_to_pixels(ui.pixels_per_point()),
-        image.image_options(),
+        rect.round_to_pixels(scale),
+        &image_options,
         &texture,
     );
     ui.painter().rect_stroke(
@@ -1100,7 +1737,7 @@ fn show_image(
 
     // Floating hover overlay: quick copy/expand controls and natural resolution badge.
     let copy_id = resp.id.with("inline_copy");
-    let now = ui.input(|i| i.time);
+    let (now, since_scroll) = ui.input(|i| (i.time, i.time_since_last_scroll()));
     let recently_copied = ui
         .data(|d| d.get_temp::<f64>(copy_id.with("copied_at")))
         .is_some_and(|at| now - at < 1.5);
@@ -1110,13 +1747,22 @@ fn show_image(
     }
     crate::pane::zone(rect);
     let pointer_over = ui.rect_contains_pointer(rect);
+    // Avoid firing fade-in/out row repaints on every image swept past the pointer while scrolling.
+    const OVERLAY_SCROLL_QUIET_SECS: f32 = 0.12;
+    let scrolling_recently = since_scroll < OVERLAY_SCROLL_QUIET_SECS;
+    if pointer_over && scrolling_recently && !recently_copied {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(
+            (OVERLAY_SCROLL_QUIET_SECS - since_scroll).max(0.01),
+        ));
+    }
+    let show_overlay = recently_copied || (pointer_over && !scrolling_recently);
     let overlay = if crate::motion::is_on() {
         ui.ctx().animate_bool_with_time(
             resp.id.with("inline_overlay"),
-            pointer_over || recently_copied,
+            show_overlay,
             0.12,
         )
-    } else if pointer_over || recently_copied {
+    } else if show_overlay {
         1.0
     } else {
         0.0
@@ -1193,9 +1839,9 @@ fn show_image(
 
         if rect.width() >= 150.0 && rect.height() >= 72.0 {
             let is_vector = uri.to_ascii_lowercase().ends_with(".svg");
-            let dims = format_dimensions(texture.size, is_vector);
+            let dims = format_dimensions(natural_size, is_vector);
             let font = ui_font(Weight::Medium, 11.0);
-            let galley = ui.painter().layout_no_wrap(dims, font, icon_fg);
+            let galley = cached_no_wrap_galley(ui.painter(), &dims, font, icon_fg);
             let badge_size = vec2(galley.size().x + 14.0, 22.0).round();
             let badge_rect = Rect::from_min_size(
                 pos2(rect.left() + 8.0, rect.bottom() - 8.0 - badge_size.y).round(),
@@ -1228,14 +1874,18 @@ fn show_image(
     }
     if !over_overlay_button {
         let resp = resp.on_hover_cursor(CursorIcon::ZoomIn);
+        // Guard on hover and scroll settle so scrolling images never schedule tooltip repaints;
+        // once scroll settles (`OVERLAY_SCROLL_QUIET_SECS`), the scheduled wake re-enables tooltips.
+        if resp.contains_pointer() && !scrolling_recently {
         // The image can be taller than the window, so the hint follows the pointer.
-        resp.on_hover_ui_at_pointer(|ui| {
-            tooltip_text(ui, p, "Open full size", None);
-        });
+            resp.on_hover_ui_at_pointer(|ui| {
+                tooltip_text(ui, p, "Open full size", None);
+            });
+        }
     }
 }
 
-/// The right-click menu of an image. `copy` returns whether the image is on the clipboard.
+/// Image context menu. `copy` reports whether the clipboard write succeeded.
 pub fn image_menu(resp: &egui::Response, p: &Palette, copy: impl FnOnce() -> bool) {
     context_menu(resp, |ui| {
         let row = MenuRow { icon: Some(Icon::Copy), label: "Copy image", ..Default::default() };
@@ -1851,7 +2501,7 @@ pub fn copy_image(ctx: &egui::Context, uri: &str, bytes: Option<&Arc<[u8]>>) -> 
     copied
 }
 
-/// The size of an image and its RGBA bytes. `None` when it cannot load or has not loaded yet.
+/// Image dimensions and RGBA bytes (`None` if unloaded/failed).
 fn image_pixels(
     ctx: &egui::Context,
     uri: &str,
@@ -2103,7 +2753,7 @@ enum HtmlBlock {
     Table(Vec<Vec<HtmlTableCell>>),
 }
 
-/// The document as markdown blocks, so both kinds of text share one renderer.
+/// Converts HTML into markdown blocks to share one renderer.
 fn html_to_markdown(source: &str) -> CachedMarkdown {
     let mut out = CachedMarkdown::default();
     let mut in_list = false;
@@ -3077,5 +3727,176 @@ mod tests {
 
         press(Key::Escape);
         assert!(!is_lightbox_open(&ctx));
+    }
+
+    #[test]
+    fn inline_raster_preview_downscales_preserves_natural_size_and_caches_hits() {
+        let dir = std::env::temp_dir().join(format!("tpui-inline-raster-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("big.png");
+        image::RgbaImage::from_pixel(1200, 800, image::Rgba([30, 60, 90, 255]))
+            .save(&file)
+            .unwrap();
+        let uri = format!("file://{}", file.to_string_lossy());
+        let ctx = egui::Context::default();
+        let loader = InlineRasterLoader::global();
+
+        let wait_ready = |bounds: Vec2, scale: f32, want_size: Vec2| -> (SizedTexture, Vec2) {
+            for _ in 0..200 {
+                let mut got = None;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    if let InlineRasterPoll::Ready { texture, natural } =
+                        poll_inline_raster(ui.ctx(), &uri, None, bounds, scale)
+                        && texture.size == want_size
+                    {
+                        got = Some((texture, natural));
+                    }
+                });
+                out.textures_delta.clear();
+                if let Some(res) = got {
+                    return res;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("timed out waiting for inline preview {want_size:?}");
+        };
+
+        let (tex1, nat1) = wait_ready(vec2(300.0, 200.0), 1.0, vec2(300.0, 200.0));
+        assert_eq!(nat1, vec2(1200.0, 800.0), "natural dimensions preserved");
+        assert_eq!(tex1.size, vec2(300.0, 200.0), "downscaled to display pixels");
+
+        let (hits_before, decodes_before) = {
+            let g = loader.state.lock().unwrap();
+            (g.hits, g.decodes)
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            match poll_inline_raster(ui.ctx(), &uri, None, vec2(300.0, 200.0), 1.0) {
+                InlineRasterPoll::Ready { texture, natural } => {
+                    assert_eq!(texture.size, vec2(300.0, 200.0));
+                    assert_eq!(natural, vec2(1200.0, 800.0));
+                }
+                _ => panic!("expected cache hit"),
+            }
+        });
+        out.textures_delta.clear();
+        let (hits_after, decodes_after) = {
+            let g = loader.state.lock().unwrap();
+            (g.hits, g.decodes)
+        };
+        assert_eq!(hits_after, hits_before + 1, "cache hit counter incremented");
+        assert_eq!(decodes_after, decodes_before, "cache hit did not re-decode");
+
+        // Changing scale must decode a fresh preview at the higher pixel density.
+        let (tex2, nat2) = wait_ready(vec2(300.0, 200.0), 2.0, vec2(600.0, 400.0));
+        assert_eq!(nat2, vec2(1200.0, 800.0));
+        assert_eq!(tex2.size, vec2(600.0, 400.0));
+        assert!(loader.state.lock().unwrap().decodes > decodes_after);
+
+        // SVG URIs must fall back to LazySvgLoader.
+        assert!(matches!(
+            poll_inline_raster(&ctx, "file:///tmp/diagram.svg", None, vec2(300.0, 200.0), 1.0),
+            InlineRasterPoll::Fallback
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unhovered_inline_image_does_not_schedule_tooltip_repaint_while_scrolling() {
+        let ctx = egui::Context::default();
+        install_fast_image_loaders(&ctx);
+        let uri = "bytes://scroll-no-tooltip.png";
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(40, 30, image::Rgba([10, 20, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let bytes: Arc<[u8]> = Arc::from(png);
+        let p = Palette::for_theme(ThemeKind::PureBlack);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+
+        // Wait until the inline raster preview uploads.
+        for _ in 0..200 {
+            let mut ready = false;
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0));
+                ready = matches!(
+                    poll_inline_raster(ui.ctx(), uri, Some(&bytes), vec2(300.0, 200.0), 1.0),
+                    InlineRasterPoll::Ready { .. }
+                );
+            });
+            out.textures_delta.clear();
+            if ready {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Settle layout and animations after the preview becomes ready.
+        for t in [1.0, 2.0, 3.0] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(t),
+                    events: vec![egui::Event::PointerMoved(pos2(700.0, 500.0))],
+                    ..Default::default()
+                },
+                |ui| {
+                    show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0));
+                },
+            );
+            out.textures_delta.clear();
+        }
+
+        // Observe repaint requests emitted directly by `show_image` while scrolling unhovered.
+        let in_show_image = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let requested = Arc::new(Mutex::new(Vec::<std::time::Duration>::new()));
+        let obs_flag = Arc::clone(&in_show_image);
+        let obs_log = Arc::clone(&requested);
+        ctx.set_repaint_observer(move |req| {
+            if obs_flag.load(Relaxed) {
+                obs_log.lock().unwrap().push(req.delay);
+            }
+        });
+
+        let scroll_input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(5.0),
+            events: vec![
+                egui::Event::PointerMoved(pos2(700.0, 500.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -30.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(scroll_input, |ui| {
+            in_show_image.store(true, Relaxed);
+            show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0));
+            in_show_image.store(false, Relaxed);
+        });
+        out.textures_delta.clear();
+
+        let follow_input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(5.05),
+            events: Vec::new(),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(follow_input, |ui| {
+            in_show_image.store(true, Relaxed);
+            show_image(ui, &p, uri.into(), Some(&bytes), "PNG", vec2(300.0, 200.0));
+            in_show_image.store(false, Relaxed);
+        });
+        out.textures_delta.clear();
+
+        let delays = requested.lock().unwrap().clone();
+        assert!(
+            delays.is_empty(),
+            "unhovered image should not request tooltip repaint on scroll, got {delays:?}"
+        );
     }
 }
