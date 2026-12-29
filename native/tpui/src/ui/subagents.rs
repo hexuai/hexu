@@ -151,6 +151,9 @@ fn show_children(
                         *link = Some(picked);
                     }
                 }
+                if !children.is_empty() && !provider_children.is_empty() {
+                    menu_separator(ui, p);
+                }
                 for desc in provider_children.iter().rev() {
                     if let Some(picked) = provider_child_row(ui, state, p, desc) {
                         if matches!(picked, Link::OpenProvider { .. }) {
@@ -342,12 +345,18 @@ pub fn provider_child_row(
     let hovered = resp.has_focus() || pointer_in(ui, rect);
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hovered);
     let cy = rect.center().y;
-    let mark_at = Pos2::new(rect.left() + 15.0, cy);
-    paint_status_indicator(ui.painter(), mark_at, desc.agent_status(), p, state.anim_time());
+    let indent = if desc.parent_subagent_id.as_deref().is_some_and(|s| !s.is_empty()) {
+        12.0
+    } else {
+        0.0
+    };
+    let mark_at = Pos2::new(rect.left() + 15.0 + indent, cy);
+    let status = desc.agent_status();
+    paint_status_indicator(ui.painter(), mark_at, status, p, state.anim_time());
     let mut right = rect.right() - 8.0;
     let mut archive = false;
     // The daemon refuses to archive one that is still running.
-    let can_archive = desc.agent_status() != AgentStatus::Running;
+    let can_archive = status != AgentStatus::Running;
     if state.is_archiving_subagent(&desc.id, Some(&desc.parent_agent_id)) {
         right -= paint_archiving(ui, p, Pos2::new(right, cy));
     } else if hovered && can_archive {
@@ -357,21 +366,39 @@ pub fn provider_child_row(
             .show_at(ui, p, Pos2::new(right - 6.0, cy), resp.id.with("archive"))
             .clicked();
         right -= 26.0;
-    } else if let Ok(ts) = desc.updated_at.parse::<jiff::Timestamp>() {
-        let text = relative_time(ts.as_second(), jiff::Timestamp::now().as_second());
-        let font = ui_font(Weight::Regular, 12.0);
+    } else {
+        if let Ok(ts) = desc.updated_at.parse::<jiff::Timestamp>() {
+            let text = relative_time(ts.as_second(), jiff::Timestamp::now().as_second());
+            let font = ui_font(Weight::Regular, 12.0);
+            let at = Pos2::new(right, cy);
+            let color = p.foreground_extra_muted;
+            let painted = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, text, font, color);
+            right -= painted.width() + 8.0;
+        }
+        let provider_tag = if desc.provider.trim().is_empty() {
+            std::borrow::Cow::Borrowed("Internal")
+        } else {
+            crate::state::provider_label_cow(desc.provider.trim())
+        };
+        let font = ui_font(Weight::Medium, 11.0);
         let at = Pos2::new(right, cy);
-        let color = p.foreground_extra_muted;
-        let painted = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, text, font, color);
-        right -= painted.width() + 10.0;
+        let painted = paint_cached_text(
+            ui.painter(),
+            at,
+            Align2::RIGHT_CENTER,
+            provider_tag.as_ref(),
+            font,
+            p.foreground_extra_muted,
+        );
+        right -= painted.width() + 8.0;
     }
-    let left = rect.left() + 30.0;
+    let left = rect.left() + 30.0 + indent;
     let title = desc.display_title();
     paint_truncated_text(
         ui.painter(),
         left,
         cy,
-        right - left,
+        (right - left).max(0.0),
         title,
         ui_font(Weight::Regular, 13.0),
         p.foreground,
@@ -386,7 +413,22 @@ pub fn provider_child_row(
         Some(tip) => tooltip(resp, p, tip, None),
         None => resp,
     };
-    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, title));
+    let spoken = {
+        let provider_name = if desc.provider.trim().is_empty() {
+            std::borrow::Cow::Borrowed("internal")
+        } else {
+            crate::state::provider_label_cow(desc.provider.trim())
+        };
+        let state_label = match status {
+            AgentStatus::Running => "running",
+            AgentStatus::Failed => "failed",
+            AgentStatus::RateLimited => "rate limited",
+            AgentStatus::NeedsInput => "needs input",
+            AgentStatus::Idle | AgentStatus::Unread => "idle",
+        };
+        format!("{title} ({provider_name} subagent, {state_label})")
+    };
+    resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &spoken));
     if archive {
         Some(Link::ArchiveProvider {
             parent_id: desc.parent_agent_id.clone(),
@@ -561,5 +603,38 @@ mod tests {
         assert_eq!(desc.display_title(), "docs-writer");
         assert_eq!(desc.agent_status(), AgentStatus::Running);
         assert!(!desc.is_archived());
+    }
+
+    #[test]
+    fn provider_child_row_shows_provider_badge_and_separates_from_paseo_subagents() {
+        let (ctx, state) = test_ctx_and_state();
+        let p = state.palette;
+        let desc: ProviderSubagentDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "sub-codex-1",
+            "parentAgentId": "parent-1",
+            "parentSubagentId": "sub-codex-0",
+            "provider": "codex",
+            "title": "Explorer",
+            "status": "running",
+        }))
+        .unwrap();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 120.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = provider_child_row(ui, &state, &p, &desc);
+        });
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "Explorer"), "texts={texts:?}");
+        assert!(texts.iter().any(|t| t == "Codex"), "texts={texts:?}");
     }
 }

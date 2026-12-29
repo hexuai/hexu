@@ -808,6 +808,15 @@ impl<'a> Collector<'a> {
                 });
                 item.modified = item.modified.max(modified(&meta));
                 if meta.is_dir() {
+                    let subagents_dir = path.join("subagents");
+                    if subagents_dir.is_dir() {
+                        item.subagents += entries_of(&subagents_dir)
+                            .into_iter()
+                            .filter(|(sub_name, _, sub_meta, _)| {
+                                sub_meta.is_file() && sub_name.ends_with(".jsonl")
+                            })
+                            .count();
+                    }
                     item.dirs.push(path.to_string_lossy().into_owned());
                 } else {
                     item.path = path.to_string_lossy().into_owned();
@@ -872,13 +881,40 @@ impl<'a> Collector<'a> {
                 .max_by_key(|(version, _)| *version);
             let queries = [
                 "SELECT id, substr(coalesce(nullif(name, ''), nullif(title, ''), first_user_message), 1, 400),
+                        cwd,
+                        coalesce(
+                            nullif(parent_thread_id, ''),
+                            nullif(attached_thread_parent_id, ''),
+                            CASE WHEN source LIKE '{\"subagent\":%'
+                                THEN nullif(json_extract(source, '$.subagent.thread_spawn.parent_thread_id'), '')
+                            END
+                        )
+                 FROM threads LEFT JOIN thread_spawn_edges ON child_thread_id = id",
+                "SELECT id, substr(coalesce(nullif(name, ''), nullif(title, ''), first_user_message), 1, 400),
                         cwd, parent_thread_id
                  FROM threads LEFT JOIN thread_spawn_edges ON child_thread_id = id",
+                "SELECT id, substr(title, 1, 400), cwd,
+                        CASE WHEN source LIKE '{\"subagent\":%'
+                            THEN nullif(json_extract(source, '$.subagent.thread_spawn.parent_thread_id'), '')
+                        END
+                 FROM threads",
                 "SELECT id, substr(title, 1, 400), cwd, NULL FROM threads",
             ];
-            let rows = newest.map_or_else(Rows::new, |(_, name)| {
+            let mut rows = newest.map_or_else(Rows::new, |(_, name)| {
                 self.session_rows("codex", &home.join(name), &queries, Some)
             });
+            // Subagents without a thread_spawn_edges row (such as Codex guardian/review subagents)
+            // still record their parent session_id in the first session_meta line of the rollout.
+            for part in &parts {
+                if !part.is_text
+                    || rows.get(&part.id).and_then(|row| row.parent.as_deref()).is_some()
+                {
+                    continue;
+                }
+                if let Some(parent) = codex_rollout_subagent_parent(&part.path, &part.id) {
+                    rows.entry(part.id.clone()).or_default().parent = Some(parent);
+                }
+            }
             self.add_sessions("codex", &rows, parts);
         }
         self.memories("codex", &home.join("memories"), None);
@@ -915,8 +951,21 @@ impl<'a> Collector<'a> {
             let uris: Vec<String> = serde_json::from_str(&uris).ok()?;
             uris.first().map(|uri| unescape(uri))
         };
-        let queries = ["SELECT conversation_id, coalesce(nullif(title, ''), preview), workspace_uris,
-                               parent_conversation_id FROM conversation_summaries"];
+        let queries = [
+            "SELECT cs.conversation_id, coalesce(nullif(cs.title, ''), cs.preview), cs.workspace_uris,
+                    coalesce(
+                        nullif(cs.parent_conversation_id, ''),
+                        nullif(cs.spawner_conversation_id, ''),
+                        nullif(cp.parent_id, '')
+                    )
+             FROM conversation_summaries cs
+             LEFT JOIN conversation_parents cp ON cp.conversation_id = cs.conversation_id",
+            "SELECT conversation_id, coalesce(nullif(title, ''), preview), workspace_uris,
+                    coalesce(nullif(parent_conversation_id, ''), nullif(spawner_conversation_id, ''))
+             FROM conversation_summaries",
+            "SELECT conversation_id, coalesce(nullif(title, ''), preview), workspace_uris,
+                    parent_conversation_id FROM conversation_summaries",
+        ];
         let rows =
             self.session_rows("antigravity", &home.join("conversation_summaries.db"), &queries, folder);
         self.add_sessions("antigravity", &rows, parts.into_values().collect());
@@ -993,6 +1042,37 @@ impl<'a> Collector<'a> {
         };
         self.add_sessions("opencode", &rows, rows.keys().map(part).collect());
     }
+}
+
+/// Reads the parent session ID from a Codex subagent rollout's opening `session_meta` line.
+/// Returns `None` for non-subagent sessions or when no distinct parent ID is recorded.
+fn codex_rollout_subagent_parent(path: &Path, own_id: &str) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let mut buf = [0u8; 8192];
+    let n = file.read(&mut buf).ok()?;
+    let first_line = buf[..n].split(|&b| b == b'\n').next()?;
+    let line_str = std::str::from_utf8(first_line).ok()?;
+    if !line_str.contains("\"subagent\"") {
+        return None;
+    }
+    let record: Value = serde_json::from_str(line_str).ok()?;
+    if record.get("type").and_then(Value::as_str) != Some("session_meta") {
+        return None;
+    }
+    let payload = record.get("payload")?;
+    let subagent = payload.get("source")?.get("subagent")?;
+    let parent = payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && *id != own_id)
+        .or_else(|| {
+            subagent
+                .get("thread_spawn")
+                .and_then(|ts| ts.get("parent_thread_id"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && *id != own_id)
+        })?;
+    Some(parent.to_owned())
 }
 
 /// Value of the first `"cwd"` key, including escaped quotes in strings.
@@ -1827,5 +1907,88 @@ mod tests {
             );
             assert_eq!(projects, ["/w/app /w/app-main", "/w/app-tree /w/app-main"], "{layout:?}");
         }
+    }
+
+    #[test]
+    fn internal_subagents_are_counted_for_claude_codex_guardian_and_antigravity_spawner() {
+        let temp = Temp::new("internal-subagents");
+
+        // Claude: <session>/subagents/agent-*.jsonl counted in item.subagents
+        let encoded = encode_claude_cwd("/w/app");
+        temp.write(
+            &format!("claude/projects/{encoded}/{ONE}.jsonl"),
+            r#"{"type":"user","cwd":"/w/app","message":{"content":"Audit subagents"}}"#,
+        );
+        temp.write(&format!("claude/projects/{encoded}/{ONE}/subagents/agent-a1.jsonl"), "{}\n");
+        temp.write(&format!("claude/projects/{encoded}/{ONE}/subagents/agent-a2.jsonl"), "{}\n");
+        temp.write(&format!("claude/projects/{encoded}/{ONE}/subagents/agent-a1.meta.json"), "{}");
+
+        // Codex: guardian subagent without thread_spawn_edges rolls up via rollout session_meta.session_id
+        temp.write(
+            &format!("codex/sessions/2026/12/29/rollout-1-{ONE}.jsonl"),
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{ONE}\",\"cwd\":\"/w/app\",\"source\":\"cli\"}}}}\n"),
+        );
+        temp.write(
+            &format!("codex/sessions/2026/12/29/rollout-2-{TWO}.jsonl"),
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{TWO}\",\"session_id\":\"{ONE}\",\"cwd\":\"/w/app\",\"source\":{{\"subagent\":{{\"other\":\"guardian\"}}}}}}}}\n"
+            ),
+        );
+        let codex_db = Connection::open(temp.0.join("codex/state_5.sqlite")).unwrap();
+        codex_db
+            .execute_batch(&format!(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT, first_user_message TEXT, cwd TEXT, source TEXT, attached_thread_parent_id TEXT);
+                 CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT PRIMARY KEY);
+                 INSERT INTO threads VALUES ('{ONE}', '', 'Main codex', '', '/w/app', 'cli', NULL);
+                 INSERT INTO threads VALUES ('{TWO}', '', 'Guardian check', '', '/w/app', '{{\"subagent\":{{\"other\":\"guardian\"}}}}', NULL);"
+            ))
+            .unwrap();
+
+        // Antigravity: child linked via spawner_conversation_id rolls up into parent
+        temp.write(&format!("agy/conversations/{ONE}.db"), vec![b'x'; 2000]);
+        temp.write(&format!("agy/conversations/{THREE}.db"), vec![b'x'; 3000]);
+        let agy_db = Connection::open(temp.0.join("agy/conversation_summaries.db")).unwrap();
+        agy_db
+            .execute_batch(&format!(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+                    workspace_uris TEXT, parent_conversation_id TEXT, spawner_conversation_id TEXT
+                );
+                CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT);
+                INSERT INTO conversation_summaries VALUES ('{ONE}', 'Main agy', '', '[\"file:///w/app\"]', '', '');
+                INSERT INTO conversation_summaries VALUES ('{THREE}', 'Worker', '', '[\"file:///w/app\"]', '', '{ONE}');"
+            ))
+            .unwrap();
+
+        let homes = [("claude", "claude"), ("codex", "codex"), ("antigravity", "agy")];
+        let listing = temp.list(&homes, Places::new(), &mut Index::default());
+        let claude = listing
+            .items
+            .iter()
+            .find(|item| item.provider == "claude" && item.id == ONE)
+            .expect("claude session");
+        assert_eq!(claude.subagents, 2);
+
+        let codex = listing
+            .items
+            .iter()
+            .find(|item| item.provider == "codex" && item.id == ONE)
+            .expect("codex session");
+        assert_eq!(codex.subagents, 1);
+        assert!(
+            !listing.items.iter().any(|item| item.provider == "codex" && item.id == TWO),
+            "guardian subagent should roll up into its parent session"
+        );
+
+        let agy = listing
+            .items
+            .iter()
+            .find(|item| item.provider == "antigravity" && item.id == ONE)
+            .expect("agy session");
+        assert_eq!(agy.subagents, 1);
+        assert!(
+            !listing.items.iter().any(|item| item.provider == "antigravity" && item.id == THREE),
+            "spawner child should roll up into its parent conversation"
+        );
     }
 }

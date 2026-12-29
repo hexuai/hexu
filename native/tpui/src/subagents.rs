@@ -1,7 +1,7 @@
 //! Which agents were started by other agents. Paseo keeps such subagents with the agent that
 //! started them, so the lists leave them out unless the settings ask for them.
 
-use crate::protocol::{AgentSnapshot, AgentStatus};
+use crate::protocol::{AgentSnapshot, AgentStatus, ProviderSubagentDescriptor, ToolCallDetail};
 use crate::state::AgentEntry;
 use std::collections::{HashMap, HashSet};
 
@@ -115,6 +115,348 @@ impl Subagents {
     }
 }
 
+/// Combines an agent's status with active provider-internal subagents (e.g. background Claude,
+/// Codex, Antigravity, OpenCode, Pi, OMP, or Muse subagents still working after the parent stops).
+pub fn provider_status(own: AgentStatus, children: &[ProviderSubagentDescriptor]) -> AgentStatus {
+    if !matches!(own, AgentStatus::Unread | AgentStatus::Idle) {
+        return own;
+    }
+    if children
+        .iter()
+        .any(|desc| !desc.is_archived() && desc.agent_status() == AgentStatus::Running)
+    {
+        AgentStatus::Running
+    } else {
+        own
+    }
+}
+
+/// What a provider-internal subagent tool call does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InternalSubagentAction {
+    Spawn,
+    Message,
+    Wait,
+    Manage,
+    Stop,
+    Define,
+    Workflow,
+    Swarm,
+}
+
+/// Classification of a provider-internal (non-Paseo) subagent tool call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InternalSubagentCall {
+    pub action: InternalSubagentAction,
+    pub label: String,
+}
+
+/// Paseo's own orchestration tools manage separate Paseo agents rather than provider-internal
+/// subagents, so they must never be classified as internal subagent tool calls.
+pub fn is_paseo_orchestration_tool(name: &str) -> bool {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("paseo.")
+        || lower.starts_with("paseo_")
+        || lower.starts_with("mcp__paseo__")
+        || lower.starts_with("mcp_paseo_")
+    {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "create_agent"
+            | "send_agent_prompt"
+            | "get_agent_status"
+            | "get_agent_activity"
+            | "list_agents"
+            | "kill_agent"
+            | "cancel_agent"
+            | "archive_agent"
+            | "subscribe_agent"
+            | "unsubscribe_agent"
+            | "list_agent_subscriptions"
+            | "update_agent"
+            | "set_agent_mode"
+            | "set_agent_progress"
+    )
+}
+
+/// Normalizes a tool name from camelCase/kebab-case/spaces to lowercase `snake_case`.
+fn normalize_tool_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let mut out = String::with_capacity(trimmed.len() + 4);
+    let mut prev_lower_or_digit = false;
+    for ch in trimmed.chars() {
+        if ch == '-' || ch == ' ' || ch == '/' {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+            prev_lower_or_digit = false;
+            continue;
+        }
+        if ch.is_ascii_uppercase() {
+            if prev_lower_or_digit && !out.ends_with('_') {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+            prev_lower_or_digit = false;
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            prev_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        }
+    }
+    out
+}
+
+fn has_subagent_input_hint(detail: Option<&ToolCallDetail>) -> bool {
+    let Some(detail) = detail else {
+        return false;
+    };
+    if detail.kind == "sub_agent"
+        || detail.sub_agent_type.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || detail.child_session_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+    {
+        return true;
+    }
+    let Some(input) = detail.input.as_ref() else {
+        return false;
+    };
+    let text = input.text.as_str();
+    [
+        "subagent_type:",
+        "subAgentType:",
+        "agent_type:",
+        "agentType:",
+        "TypeName:",
+        "Role:",
+        "prompt:",
+        "Prompt:",
+        "run_in_background:",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+fn action_from_label(label: &str) -> InternalSubagentAction {
+    let lower = label.trim().to_ascii_lowercase();
+    if lower.starts_with("wait") {
+        InternalSubagentAction::Wait
+    } else if lower.starts_with("message ") || lower.starts_with("send ") {
+        InternalSubagentAction::Message
+    } else if lower.starts_with("close ") || lower.starts_with("stop ") {
+        InternalSubagentAction::Stop
+    } else if lower == "workflow" || lower.starts_with("run workflow") {
+        InternalSubagentAction::Workflow
+    } else if lower == "swarm" || lower.starts_with("swarm ") {
+        InternalSubagentAction::Swarm
+    } else {
+        InternalSubagentAction::Spawn
+    }
+}
+
+/// Recognizes provider-internal (non-Paseo) subagent tool calls across Claude Code, Codex,
+/// Antigravity, OpenCode, Microagent, Pi, OMP, Muse, and generic ACP providers.
+pub fn classify_internal_subagent_call(
+    name: &str,
+    detail: Option<&ToolCallDetail>,
+) -> Option<InternalSubagentCall> {
+    if is_paseo_orchestration_tool(name) {
+        return None;
+    }
+    if let Some(d) = detail
+        && d.kind == "sub_agent"
+    {
+        let label = d
+            .sub_agent_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Task")
+            .to_owned();
+        let action = if label != "Task" {
+            action_from_label(&label)
+        } else {
+            action_from_label(name)
+        };
+        return Some(InternalSubagentCall { action, label });
+    }
+
+    let trimmed = name.trim();
+    // Skip third-party MCP server tools (`server.tool` or `mcp__server__tool`).
+    if trimmed.contains("__") || trimmed.contains('.') {
+        return None;
+    }
+    let norm = normalize_tool_name(trimmed);
+    let call = match norm.as_str() {
+        // Claude Code
+        "task" if trimmed == "Task" || has_subagent_input_hint(detail) => {
+            (InternalSubagentAction::Spawn, "Task")
+        }
+        "agent" if trimmed == "Agent" || has_subagent_input_hint(detail) => {
+            (InternalSubagentAction::Spawn, "Sub-agent")
+        }
+        "send_message" => (InternalSubagentAction::Message, "Message sub-agent"),
+        "team_create" => (InternalSubagentAction::Manage, "Create team"),
+        "task_output" | "agent_output" | "subagent_read_result" => {
+            (InternalSubagentAction::Wait, "Sub-agent output")
+        }
+        "task_stop" => (InternalSubagentAction::Stop, "Task stop"),
+        // Codex
+        "spawn_agent" | "collab_agent_tool_call" | "sub_agent" => {
+            (InternalSubagentAction::Spawn, "Sub-agent")
+        }
+        "send_input" | "message_sub_agent" | "send_subagent_message" => {
+            (InternalSubagentAction::Message, "Message sub-agent")
+        }
+        "wait_agent" | "wait_for_sub_agent" => {
+            (InternalSubagentAction::Wait, "Wait for sub-agent")
+        }
+        "close_agent" | "close_sub_agent" => (InternalSubagentAction::Stop, "Close sub-agent"),
+        "resume_agent" | "resume_sub_agent" => {
+            (InternalSubagentAction::Spawn, "Resume sub-agent")
+        }
+        // Antigravity
+        "invoke_subagent" => (InternalSubagentAction::Spawn, "Sub-agent"),
+        "define_subagent" => (InternalSubagentAction::Define, "Define subagent"),
+        "manage_subagents" => (InternalSubagentAction::Manage, "Manage subagents"),
+        "run_workflow" | "workflow" => (InternalSubagentAction::Workflow, "Workflow"),
+        "swarm" | "post_message" | "read_board" => (InternalSubagentAction::Swarm, "Swarm"),
+        "swarm_wait" => (InternalSubagentAction::Wait, "Wait for swarm"),
+        // Microagent, Pi, OMP, Muse, Gemini CLI, Goose, Hermes, Mistral Vibe, Cursor, Copilot, ACP
+        "subagent"
+        | "subagents"
+        | "subagent_spawn"
+        | "run_subagent"
+        | "spawn_subagent"
+        | "agent_spawn"
+        | "delegate"
+        | "delegate_task"
+        | "delegate_to_agent" => (InternalSubagentAction::Spawn, "Sub-agent"),
+        other if other.starts_with("subagent_") => (InternalSubagentAction::Manage, "Sub-agent"),
+        _ => return None,
+    };
+    let explicit_label = detail
+        .and_then(|d| d.sub_agent_type.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    Some(InternalSubagentCall {
+        action: call.0,
+        label: explicit_label.unwrap_or(call.1).to_owned(),
+    })
+}
+
+/// Whether `label` is a generic subagent placeholder that should yield to a linked descriptor's
+/// explicit title when one is available.
+pub fn is_generic_subagent_label(label: &str) -> bool {
+    matches!(
+        label.trim(),
+        "Sub-agent"
+            | "Subagent"
+            | "Task"
+            | "Agent"
+            | "Codex subagent"
+            | "Invoke subagent"
+            | "Spawn agent"
+            | "Swarm"
+    )
+}
+
+/// Extracts candidate subagent IDs referenced by `detail` (such as `child_session_id`, Antigravity
+/// `Recipient`/`Conversation IDs`, Claude `to`/`agentId`/`task_id`, Codex `thread_id`/`id`, or
+/// OpenCode `task_id: ses_...`), used to link follow-up tool calls to `ProviderSubagentDescriptor`s.
+pub fn referenced_subagent_ids<'a>(name: &str, detail: Option<&'a ToolCallDetail>) -> Vec<&'a str> {
+    let Some(detail) = detail else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    let mut push = |candidate: &'a str| {
+        let candidate = candidate
+            .trim()
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}'));
+        if !candidate.is_empty()
+            && !candidate.chars().any(char::is_whitespace)
+            && !ids.contains(&candidate)
+        {
+            ids.push(candidate);
+        }
+    };
+    if let Some(child_id) = detail.child_session_id.as_deref() {
+        push(child_id);
+    }
+    if classify_internal_subagent_call(name, Some(detail)).is_none() {
+        return ids;
+    }
+    if let Some(label) = detail.label.as_deref() {
+        for prefix in ["To ", "Output ", "Stop "] {
+            if let Some(rest) = label.strip_prefix(prefix) {
+                push(rest);
+            }
+        }
+    }
+    const KEYS: [&str; 16] = [
+        "Recipient:",
+        "Conversation IDs:",
+        "conversationId:",
+        "conversation_id:",
+        "childSessionId:",
+        "child_session_id:",
+        "new_thread_id:",
+        "newThreadId:",
+        "thread_id:",
+        "threadId:",
+        "agentId:",
+        "agent_id:",
+        "task_id:",
+        "taskId:",
+        "session_id:",
+        "to:",
+    ];
+    let texts = [
+        detail.input.as_ref().map(|i| i.text.as_str()),
+        detail.output.as_deref(),
+        detail.result.as_deref(),
+        detail.text.as_deref(),
+    ];
+    for text in texts.into_iter().flatten() {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            for key in KEYS {
+                if let Some(rest) = trimmed.strip_prefix(key) {
+                    if key == "Conversation IDs:" {
+                        for part in rest.split(',') {
+                            push(part);
+                        }
+                    } else {
+                        push(rest);
+                    }
+                }
+            }
+            // Also scan inline JSON keys like `"conversationId": "uuid"` or `agentId: a123`.
+            for needle in [
+                "\"conversationId\":",
+                "\"conversation_id\":",
+                "\"new_thread_id\":",
+                "\"thread_id\":",
+                "\"agentId\":",
+                "\"agent_id\":",
+                "\"sessionId\":",
+                "\"sessionID\":",
+                "agentId:",
+                "task_id:",
+            ] {
+                if let Some(pos) = trimmed.find(needle) {
+                    let rest = trimmed[pos + needle.len()..].trim_start();
+                    if let Some(token) = rest.split(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']')).next() {
+                        push(token);
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +524,213 @@ mod tests {
             assert_eq!(links.owner(id), None, "{id}");
             assert_eq!(links.is_orphan(id), id == "orphan", "{id}");
         }
+    }
+
+    #[test]
+    fn classifies_internal_subagent_calls_across_all_providers_and_excludes_paseo() {
+        let sub_input = |val: serde_json::Value| ToolCallDetail {
+            kind: "unknown".into(),
+            input: Some(val.into()),
+            ..Default::default()
+        };
+
+        // Claude Code
+        assert_eq!(
+            classify_internal_subagent_call("Task", None).map(|c| (c.action, c.label)),
+            Some((InternalSubagentAction::Spawn, "Task".into()))
+        );
+        assert_eq!(
+            classify_internal_subagent_call("Agent", None).map(|c| (c.action, c.label)),
+            Some((InternalSubagentAction::Spawn, "Sub-agent".into()))
+        );
+        assert_eq!(
+            classify_internal_subagent_call("SendMessage", None).map(|c| c.action),
+            Some(InternalSubagentAction::Message)
+        );
+        assert_eq!(
+            classify_internal_subagent_call("TeamCreate", None).map(|c| c.action),
+            Some(InternalSubagentAction::Manage)
+        );
+        assert_eq!(
+            classify_internal_subagent_call("AgentOutput", None).map(|c| c.action),
+            Some(InternalSubagentAction::Wait)
+        );
+        assert_eq!(
+            classify_internal_subagent_call("TaskStop", None).map(|c| c.action),
+            Some(InternalSubagentAction::Stop)
+        );
+
+        // Codex (both snake_case and camelCase)
+        for name in ["spawn_agent", "spawnAgent", "collab_agent_tool_call", "collabAgentToolCall"] {
+            assert_eq!(
+                classify_internal_subagent_call(name, None).map(|c| c.action),
+                Some(InternalSubagentAction::Spawn),
+                "{name}"
+            );
+        }
+        for name in ["send_input", "sendInput"] {
+            assert_eq!(
+                classify_internal_subagent_call(name, None).map(|c| c.action),
+                Some(InternalSubagentAction::Message),
+                "{name}"
+            );
+        }
+        for name in ["wait_agent", "waitAgent", "Wait for sub-agent"] {
+            assert_eq!(
+                classify_internal_subagent_call(name, None).map(|c| c.action),
+                Some(InternalSubagentAction::Wait),
+                "{name}"
+            );
+        }
+        for name in ["close_agent", "closeAgent", "Close sub-agent"] {
+            assert_eq!(
+                classify_internal_subagent_call(name, None).map(|c| c.action),
+                Some(InternalSubagentAction::Stop),
+                "{name}"
+            );
+        }
+        for name in ["resume_agent", "resumeAgent"] {
+            assert_eq!(
+                classify_internal_subagent_call(name, None).map(|c| c.action),
+                Some(InternalSubagentAction::Spawn),
+                "{name}"
+            );
+        }
+
+        // Antigravity
+        assert_eq!(
+            classify_internal_subagent_call("invoke_subagent", None).map(|c| c.action),
+            Some(InternalSubagentAction::Spawn)
+        );
+        assert_eq!(
+            classify_internal_subagent_call("define_subagent", None).map(|c| c.action),
+            Some(InternalSubagentAction::Define)
+        );
+        assert_eq!(
+            classify_internal_subagent_call("send_message", None).map(|c| c.action),
+            Some(InternalSubagentAction::Message)
+        );
+        assert_eq!(
+            classify_internal_subagent_call("manage_subagents", None).map(|c| c.action),
+            Some(InternalSubagentAction::Manage)
+        );
+        assert_eq!(
+            classify_internal_subagent_call("run_workflow", None).map(|c| c.action),
+            Some(InternalSubagentAction::Workflow)
+        );
+        assert_eq!(
+            classify_internal_subagent_call("swarm", None).map(|c| c.action),
+            Some(InternalSubagentAction::Swarm)
+        );
+
+        // OpenCode `task` requires subagent input hint so plain todo tools stay separate
+        let oc_sub = sub_input(serde_json::json!({ "subagent_type": "explore", "prompt": "Audit" }));
+        assert_eq!(
+            classify_internal_subagent_call("task", Some(&oc_sub)).map(|c| c.action),
+            Some(InternalSubagentAction::Spawn)
+        );
+        let plain_todo = sub_input(serde_json::json!({ "title": "Buy milk" }));
+        assert_eq!(classify_internal_subagent_call("task", Some(&plain_todo)), None);
+
+        // Microagent, Muse, Pi, OMP, Gemini CLI, Goose, Hermes, Mistral Vibe, Cursor, Copilot, ACP
+        for name in [
+            "subagent",
+            "sub_agent",
+            "subagents",
+            "subagent_spawn",
+            "run_subagent",
+            "spawn_subagent",
+            "delegate",
+            "delegate_task",
+            "delegate_to_agent",
+        ] {
+            assert_eq!(
+                classify_internal_subagent_call(name, None).map(|c| c.action),
+                Some(InternalSubagentAction::Spawn),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            classify_internal_subagent_call("subagent_read_result", None).map(|c| c.action),
+            Some(InternalSubagentAction::Wait)
+        );
+
+        // Paseo orchestration tools MUST NEVER be classified as provider-internal subagents
+        for paseo_tool in [
+            "create_agent",
+            "paseo.create_agent",
+            "mcp__paseo__create_agent",
+            "paseo.send_agent_prompt",
+            "send_agent_prompt",
+            "paseo.get_agent_status",
+            "paseo.kill_agent",
+            "paseo.archive_agent",
+        ] {
+            let detail = ToolCallDetail {
+                kind: "sub_agent".into(),
+                sub_agent_type: Some("Sub-agent".into()),
+                ..Default::default()
+            };
+            assert!(is_paseo_orchestration_tool(paseo_tool), "{paseo_tool}");
+            assert_eq!(
+                classify_internal_subagent_call(paseo_tool, Some(&detail)),
+                None,
+                "{paseo_tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn referenced_subagent_ids_extracts_ids_from_followup_calls() {
+        let agy_send = ToolCallDetail {
+            kind: "plain_text".into(),
+            label: Some("To conv-123".into()),
+            text: Some("Check error handling".into()),
+            ..Default::default()
+        };
+        assert_eq!(referenced_subagent_ids("send_message", Some(&agy_send)), ["conv-123"]);
+
+        let agy_manage = ToolCallDetail {
+            kind: "plain_text".into(),
+            text: Some("Action: kill\nConversation IDs: conv-1, conv-2".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            referenced_subagent_ids("manage_subagents", Some(&agy_manage)),
+            ["conv-1", "conv-2"]
+        );
+
+        let codex_send = ToolCallDetail {
+            kind: "unknown".into(),
+            input: Some(serde_json::json!({ "thread_id": "thr-77", "message": "Ping" }).into()),
+            ..Default::default()
+        };
+        assert_eq!(referenced_subagent_ids("send_input", Some(&codex_send)), ["thr-77"]);
+
+        let claude_out = ToolCallDetail {
+            kind: "plain_text".into(),
+            label: Some("Output agent-55".into()),
+            ..Default::default()
+        };
+        assert_eq!(referenced_subagent_ids("AgentOutput", Some(&claude_out)), ["agent-55"]);
+    }
+
+    #[test]
+    fn provider_status_propagates_running_from_active_internal_subagents() {
+        let mk = |status: &str, archived: bool| ProviderSubagentDescriptor {
+            id: "sub-1".into(),
+            status: status.into(),
+            archived_at: archived.then(|| "2026-12-29T00:00:00Z".into()),
+            ..Default::default()
+        };
+        assert_eq!(provider_status(AgentStatus::Idle, &[mk("running", false)]), AgentStatus::Running);
+        assert_eq!(provider_status(AgentStatus::Unread, &[mk("running", false)]), AgentStatus::Running);
+        assert_eq!(provider_status(AgentStatus::Idle, &[mk("completed", false)]), AgentStatus::Idle);
+        assert_eq!(provider_status(AgentStatus::Idle, &[mk("running", true)]), AgentStatus::Idle);
+        assert_eq!(provider_status(AgentStatus::Failed, &[mk("running", false)]), AgentStatus::Failed);
+        assert_eq!(
+            provider_status(AgentStatus::NeedsInput, &[mk("running", false)]),
+            AgentStatus::NeedsInput
+        );
     }
 }

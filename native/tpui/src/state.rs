@@ -1482,7 +1482,8 @@ impl AgentTimeline {
                     if plan.is_some()
                         || detail.as_ref().is_some_and(|d| {
                             d.kind == "sub_agent"
-                                && d.sub_agent_type.as_deref().is_some_and(|s| !s.is_empty())
+                                && (d.sub_agent_type.as_deref().is_some_and(|s| !s.is_empty())
+                                    || det.as_ref().is_some_and(|prev| prev.kind != "sub_agent"))
                         })
                     {
                         *shown = label;
@@ -1494,7 +1495,6 @@ impl AgentTimeline {
                         *stats = new_stats;
                         let mut next = detail;
                         if let (Some(prev), Some(curr)) = (det.as_ref(), next.as_mut())
-                            && prev.kind == "sub_agent"
                             && curr.kind == "sub_agent"
                         {
                             if curr.description.as_deref().is_none_or(str::is_empty) {
@@ -1781,6 +1781,9 @@ pub fn tool_label(name: &str, detail: Option<&ToolCallDetail>) -> String {
     };
     if !known.is_empty() {
         return known.to_owned();
+    }
+    if let Some(call) = crate::subagents::classify_internal_subagent_call(name, detail) {
+        return call.label;
     }
     let name = name.trim();
     let name = match mcp_tool(name) {
@@ -6262,6 +6265,8 @@ impl AppState {
                     }
                     active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
                     self.provider_subagents.insert(parent_agent_id.clone(), active);
+                    let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
+                    self.changes.listed(&parent_agent_id, ws.as_deref());
                     if self.is_agent_visible_or_open(&parent_agent_id) {
                         self.probe_failed_provider_subagents(&parent_agent_id);
                     }
@@ -6295,6 +6300,8 @@ impl AppState {
                             self.probe_failed_provider_subagents(&parent_id);
                         }
                     }
+                    let ws = self.agents.get(&parent_id).and_then(|a| a.snapshot.workspace_id.clone());
+                    self.changes.listed(&parent_id, ws.as_deref());
                 }
                 DaemonEvent::ProviderSubagentRemove {
                     parent_agent_id,
@@ -6307,6 +6314,8 @@ impl AppState {
                     self.provider_subagent_rate_limited.remove(&key);
                     self.provider_subagent_rate_limit_checked.remove(&key);
                     self.provider_subagent_timelines.remove(&key);
+                    let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
+                    self.changes.listed(&parent_agent_id, ws.as_deref());
                     if self.viewing_provider_subagent.as_ref()
                         == Some(&(parent_agent_id, subagent_id))
                     {
@@ -7262,11 +7271,12 @@ impl AppState {
             .agents
             .get(id)
             .map_or(AgentStatus::Idle, |a| a.snapshot.agent_status());
-        if self.lists_subagents() {
+        let with_paseo = if self.lists_subagents() {
             own
         } else {
             self.subagents.status(id, own)
-        }
+        };
+        crate::subagents::provider_status(with_paseo, self.provider_subagents_of(id))
     }
 
     /// The agent under which lists show `id`: itself, or the one it is a subagent of.
@@ -13716,10 +13726,55 @@ mod tests {
         assert_eq!(tool_label("ReadPDF", None), "Read PDF");
         assert_eq!(tool_label("mcp__paseo__list_agents", None), "List agents");
         assert_eq!(tool_label("paseo.get_agent_status", None), "Check agent");
+        assert_eq!(tool_label("paseo.create_agent", None), "Create agent");
+        assert_eq!(tool_label("Agent", None), "Sub-agent");
+        assert_eq!(tool_label("spawn_agent", None), "Sub-agent");
+        assert_eq!(tool_label("invoke_subagent", None), "Sub-agent");
+        assert_eq!(tool_label("subagent", None), "Sub-agent");
+        assert_eq!(tool_label("send_input", None), "Message sub-agent");
+        assert_eq!(tool_label("wait_agent", None), "Wait for sub-agent");
+        assert_eq!(tool_label("close_agent", None), "Close sub-agent");
+        assert_eq!(tool_label("run_workflow", None), "Workflow");
         assert_eq!(tool_label("mcp__plugin_docs_docs__find", None), "docs.find");
         assert_eq!(tool_label("mcp__plugin_a_docs__find", None), "a_docs.find");
         assert_eq!(tool_label("mail.inbox.read", None), "mail.inbox.read");
         assert_eq!(tool_label("", None), "");
+    }
+
+    #[test]
+    fn agent_status_reflects_running_provider_internal_subagents() {
+        let mut state = AppState::new(
+            "ws://127.0.0.1:1/ws".into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        let snap = AgentSnapshot {
+            id: "parent-1".into(),
+            provider: "antigravity".into(),
+            status: "idle".into(),
+            ..Default::default()
+        };
+        state.agents.insert("parent-1".into(), AgentEntry::from_snapshot(snap, None));
+        assert_eq!(state.agent_status("parent-1"), AgentStatus::Idle);
+
+        state.provider_subagents.insert(
+            "parent-1".into(),
+            vec![ProviderSubagentDescriptor {
+                id: "child-1".into(),
+                parent_agent_id: "parent-1".into(),
+                provider: "antigravity".into(),
+                title: Some("research".into()),
+                status: "running".into(),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(state.agent_status("parent-1"), AgentStatus::Running);
+
+        state.provider_subagents.get_mut("parent-1").unwrap()[0].status = "completed".into();
+        assert_eq!(state.agent_status("parent-1"), AgentStatus::Idle);
     }
 
     #[test]
