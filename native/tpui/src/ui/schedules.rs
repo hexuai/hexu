@@ -447,7 +447,7 @@ pub fn show_schedules_screen(ui: &mut Ui, state: &mut AppState) {
         }
 
         let runnable_count = active_count + paused_count;
-        let active_label = format!("Active {runnable_count}");
+        let active_label = format!("Current {runnable_count}");
         let ended_label = format!("Ended {ended_count}");
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
