@@ -35,13 +35,39 @@ pub fn instance() -> u32 {
     sandbox.unwrap_or_else(std::process::id)
 }
 
+/// Environment variables set by the AppImage runtime that must be cleared before probing or
+/// execing a replacement executable so the new runtime mounts cleanly.
+pub const APPIMAGE_ENV_VARS: [&str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
+
+/// Clears inherited AppImage runtime variables from `command`, while preserving
+/// `APPIMAGE_EXTRACT_AND_RUN` so environments without FUSE continue to work.
+pub fn clear_appimage_env(command: &mut Command) {
+    for var in APPIMAGE_ENV_VARS {
+        command.env_remove(var);
+    }
+}
+
 /// The AppImage that this process runs from.
 pub fn appimage() -> Option<PathBuf> {
-    let file = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    appimage_from(
+        std::env::var_os("APPIMAGE").map(PathBuf::from),
+        std::env::var_os("APPDIR").map(PathBuf::from),
+        std::env::current_exe().ok(),
+    )
+}
+
+fn appimage_from(
+    appimage: Option<PathBuf>,
+    appdir: Option<PathBuf>,
+    exe: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let file = appimage.filter(|path| path.is_absolute())?;
     // Programs started by another AppImage inherit its variables.
-    let mount = PathBuf::from(std::env::var_os("APPDIR")?);
-    let inside = mount.is_absolute() && std::env::current_exe().ok()?.starts_with(mount);
-    (inside && file.is_absolute()).then_some(file)
+    let mount = appdir.filter(|path| path.is_absolute())?;
+    let exe = exe?;
+    let inside = exe.starts_with(&mount)
+        || mount.canonicalize().is_ok_and(|canon| exe.starts_with(canon));
+    inside.then_some(file)
 }
 
 /// The keyboard libraries that a release carries. The last one needs the others, and the first in its
@@ -266,5 +292,57 @@ mod tests {
         let expected =
             ["--host", "--watch-bus", "--directory=/a b", "env", "-u", "TWO", "ONE=1 2", "git", "-c", "x=y", "status"];
         assert_eq!(args, expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn appimage_detection_verifies_mount_and_handles_symlinked_appdir() {
+        let root = std::env::temp_dir().join(format!("tpui-host-appimage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let real_mount = root.join("real-mount");
+        let link_mount = root.join("link-mount");
+        let exe = real_mount.join("usr/bin/tpui");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        std::os::unix::fs::symlink(&real_mount, &link_mount).unwrap();
+        let image = root.join("tpui-linux-x64.AppImage");
+
+        assert_eq!(
+            appimage_from(Some(image.clone()), Some(real_mount.clone()), Some(exe.clone())),
+            Some(image.clone())
+        );
+        assert_eq!(
+            appimage_from(Some(image.clone()), Some(link_mount), Some(exe.clone())),
+            Some(image.clone())
+        );
+        assert_eq!(
+            appimage_from(Some(image.clone()), Some(real_mount.clone()), Some(PathBuf::from("/usr/bin/tpui"))),
+            None
+        );
+        assert_eq!(
+            appimage_from(Some(PathBuf::from("relative.AppImage")), Some(real_mount), Some(exe)),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clear_appimage_env_strips_runtime_vars_and_keeps_extract_and_run() {
+        let mut command = Command::new("tpui");
+        command.env("APPIMAGE", "/tmp/old.AppImage");
+        command.env("APPDIR", "/tmp/.mount_old");
+        command.env("ARGV0", "tpui");
+        command.env("OWD", "/tmp");
+        command.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+        clear_appimage_env(&mut command);
+
+        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+        for var in APPIMAGE_ENV_VARS {
+            assert_eq!(envs.get(OsStr::new(var)), Some(&None), "{var} must be removed");
+        }
+        assert_eq!(
+            envs.get(OsStr::new("APPIMAGE_EXTRACT_AND_RUN")),
+            Some(&Some(OsStr::new("1")))
+        );
     }
 }

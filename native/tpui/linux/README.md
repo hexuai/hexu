@@ -13,6 +13,12 @@ They need Rust 1.98 and Zig 0.17 or newer, the first also `mksquashfs` and the s
 It needs FUSE. Without it, set `APPIMAGE_EXTRACT_AND_RUN=1`. An update replaces the file, so TPUI has to
 be allowed to write to its folder. TPUI also restarts when you replace the file yourself.
 
+TPUI's built-in SHA-256 self-updater is authoritative for the AppImage: it checks GitHub Releases,
+verifies `tpui-linux-x64.AppImage.sha256`, probes the replacement binary, swaps the file atomically,
+and clears inherited AppImage runtime variables (`APPIMAGE`, `APPDIR`, `ARGV0`, `OWD`) before execing
+the replacement. Standard AppImage `.upd_info` metadata is intentionally omitted because releases do
+not publish `.zsync` files.
+
 ## Flatpak
 
 The [manifest](io.github.maci0.tpui.yml) lists the permissions. The sandbox is no protection: TPUI

@@ -2,7 +2,7 @@ use alloc::sync::Arc;
 use core::any::Any;
 
 use crate::{
-    Context, CursorIcon, Id, LayerId, PointerButton, Popup, PopupKind, Sense, SetOpenCommand,
+    Context, CursorIcon, Id, LayerId, PointerButton, PointerReads, Popup, PopupKind, Sense, SetOpenCommand,
     Tooltip, Ui, WidgetRect, WidgetText,
     emath::{Align, Pos2, Rect, Vec2},
     pass_state,
@@ -331,6 +331,13 @@ impl Response {
     /// which is what you want for highlighting something like a drag handle.
     #[inline(always)]
     pub fn hovered(&self) -> bool {
+        PointerReads::widget(self.id);
+        self.is_hovered()
+    }
+
+    /// [`Self::hovered`] for what does not change how anything is painted.
+    #[inline(always)]
+    pub(crate) fn is_hovered(&self) -> bool {
         self.flags.contains(Flags::HOVERED)
     }
 
@@ -344,7 +351,22 @@ impl Response {
     /// [`Self::contains_pointer`] also checks that no other widget is covering this response rectangle.
     #[inline(always)]
     pub fn contains_pointer(&self) -> bool {
+        PointerReads::widget(self.id);
+        self.has_pointer()
+    }
+
+    /// [`Self::contains_pointer`] for what does not change how anything is painted.
+    #[inline(always)]
+    pub(crate) fn has_pointer(&self) -> bool {
         self.flags.contains(Flags::CONTAINS_POINTER)
+    }
+
+    /// Sets the cursor if the pointer is over this widget.
+    pub(crate) fn hover_cursor(&self, cursor: CursorIcon) {
+        if self.is_hovered() {
+            self.ctx.output_mut(|o| o.cursor_icon = cursor);
+        }
+        PointerReads::note(|reads| reads.cursors.push((Some(self.id), cursor)));
     }
 
     /// Does this widget or any widget inside of it contain the pointer?
@@ -870,16 +892,15 @@ impl Response {
     /// When hovered, use this icon for the mouse cursor.
     #[inline]
     pub fn on_hover_cursor(self, cursor: CursorIcon) -> Self {
-        if self.hovered() {
-            self.ctx.set_cursor_icon(cursor);
-        }
+        self.hover_cursor(cursor);
         self
     }
 
     /// When hovered or dragged, use this icon for the mouse cursor.
     #[inline]
     pub fn on_hover_and_drag_cursor(self, cursor: CursorIcon) -> Self {
-        if self.hovered() || self.dragged() {
+        self.hover_cursor(cursor);
+        if self.dragged() {
             self.ctx.set_cursor_icon(cursor);
         }
         self
@@ -1229,6 +1250,9 @@ impl Response {
             self.layer_id == other.layer_id,
             "It makes no sense to combine Responses from two different layers"
         );
+        // The result goes by the id of `self` alone.
+        PointerReads::widget(self.id);
+        PointerReads::widget(other.id);
         Self {
             ctx: other.ctx,
             layer_id: self.layer_id,

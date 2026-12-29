@@ -1,4 +1,6 @@
+pub mod daemon_control;
 mod doctor;
+pub mod updates;
 
 use crate::motion::Pill;
 use crate::alerts;
@@ -71,12 +73,13 @@ enum SettingsSection {
     BugReports,
     Plugins,
     Connection,
+    LocalDaemon,
     Doctor,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Appearance,
         Self::Typography,
         Self::Sidebar,
@@ -91,6 +94,7 @@ impl SettingsSection {
         Self::BugReports,
         Self::Plugins,
         Self::Connection,
+        Self::LocalDaemon,
         Self::Doctor,
         Self::Updates,
     ];
@@ -99,7 +103,7 @@ impl SettingsSection {
     const fn minimum(self) -> SettingsLevel {
         match self {
             Self::Appearance | Self::Typography | Self::Chat | Self::Notifications
-            | Self::Connection | Self::Budgets | Self::Updates => SettingsLevel::Simple,
+            | Self::Connection | Self::LocalDaemon | Self::Budgets | Self::Updates => SettingsLevel::Simple,
             Self::Sidebar | Self::BetterPaseo | Self::Voice | Self::Agents
             | Self::Skills | Self::Plugins | Self::BugReports => SettingsLevel::Standard,
             Self::Git | Self::Doctor => SettingsLevel::Expert,
@@ -115,7 +119,7 @@ impl SettingsSection {
             Self::Appearance | Self::Typography | Self::Sidebar => ("settings/layout/closed", "Display"),
             Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
             Self::Agents | Self::Budgets | Self::Skills | Self::Git => ("settings/work/closed", "Agent workflow"),
-            Self::BugReports | Self::Plugins | Self::Connection | Self::Doctor | Self::Updates => ("settings/system/closed", "System"),
+            Self::BugReports | Self::Plugins | Self::Connection | Self::LocalDaemon | Self::Doctor | Self::Updates => ("settings/system/closed", "System"),
         }
     }
 
@@ -135,6 +139,7 @@ impl SettingsSection {
             Self::BugReports => "Bug reports",
             Self::Plugins => "Plugins",
             Self::Connection => "Connection",
+            Self::LocalDaemon => "Local daemon",
             Self::Doctor => "Doctor",
             Self::Updates => "Updates",
         }
@@ -156,6 +161,7 @@ impl SettingsSection {
             Self::BugReports => Icon::Bug,
             Self::Plugins => Icon::Puzzle,
             Self::Connection => Icon::Plug,
+            Self::LocalDaemon => Icon::SquareTerminal,
             Self::Doctor => Icon::Activity,
             Self::Updates => Icon::CircleArrowUp,
         }
@@ -209,6 +215,8 @@ pub struct SettingsAction {
     pub lan_action: Option<LanSettingsAction>,
     pub config_changed: bool,
     pub restart: bool,
+    pub check_updates: bool,
+    pub install_tpui_update: bool,
     /// Settings of the daemon to change.
     pub daemon_patch: Option<Value>,
     pub voice_action: Option<VoiceAction>,
@@ -262,6 +270,11 @@ pub fn open_connection_section() {
     remember(SECTION_KEY, SettingsSection::Connection);
 }
 
+/// Makes the Local daemon (`tp`) section the one the Settings screen opens on.
+pub fn open_local_daemon_section() {
+    remember(SECTION_KEY, SettingsSection::LocalDaemon);
+}
+
 pub fn open_agents_section() {
     remember(SECTION_KEY, SettingsSection::Agents);
 }
@@ -280,6 +293,9 @@ pub struct Build<'a> {
     pub time: Option<&'a str>,
     pub update_ready: bool,
     pub updates_itself: bool,
+    pub managed_by_tp: bool,
+    pub package_label: &'a str,
+    pub status: &'a crate::releases::ReleaseStatus,
     /// Which release is being installed, or why one was not.
     pub note: Option<&'a str>,
 }
@@ -294,12 +310,15 @@ pub fn show_settings_screen(
     url_draft: &mut String,
     password_draft: &mut String,
     build: Build<'_>,
+    tp_updates: &mut updates::TpUpdatesState,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
     lan_view: LanConnectionView<'_>,
     paseo_skills_host: Option<&str>,
     bug_reports: super::bug_reports::SettingsView<'_>,
+    daemon_control: &mut daemon_control::DaemonControlState,
+    working_agents: usize,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -346,12 +365,16 @@ pub fn show_settings_screen(
                 url_draft,
                 password_draft,
                 build,
+                tp_updates,
                 daemon,
                 voice,
                 plugins_view,
                 lan_view,
                 paseo_skills_host,
                 bug_reports,
+                daemon_control,
+                working_agents,
+                &mut section,
                 &mut action,
             );
             return;
@@ -389,12 +412,16 @@ pub fn show_settings_screen(
                 url_draft,
                 password_draft,
                 build,
+                tp_updates,
                 daemon,
                 voice,
                 plugins_view,
                 lan_view,
                 paseo_skills_host,
                 bug_reports,
+                daemon_control,
+                working_agents,
+                &mut section,
                 &mut action,
             );
         });
@@ -518,12 +545,16 @@ fn show_section_body(
     url_draft: &mut String,
     password_draft: &mut String,
     build: Build<'_>,
+    tp_updates: &mut updates::TpUpdatesState,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
     lan_view: LanConnectionView<'_>,
     paseo_skills_host: Option<&str>,
     bug_view: super::bug_reports::SettingsView<'_>,
+    daemon_control_state: &mut daemon_control::DaemonControlState,
+    working_agents: usize,
+    active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -576,11 +607,17 @@ fn show_section_body(
                 url_draft,
                 password_draft,
                 lan_view,
+                active_section,
                 action,
             );
         }
+        SettingsSection::LocalDaemon => {
+            daemon_control::show(ui, p, daemon_control_state, working_agents);
+        }
         SettingsSection::Doctor => doctor::show(ui, p),
-        SettingsSection::Updates => show_updates_section(ui, config, p, build, action),
+        SettingsSection::Updates => {
+            updates::show(ui, config, p, build, tp_updates, working_agents, action)
+        }
     }
 }
 
@@ -1459,7 +1496,7 @@ fn show_chat_section(
         );
         row_rule(ui, p);
         let title = "Overview card";
-        let detail = "Show changes, context, tasks and subagents beside the chat in wide windows.";
+        let detail = "Show changes, context, tasks and subagents beside or over the chat.";
         setting_row(ui, p, title, detail, |ui| {
             changed |= toggle_switch(ui, p, &mut config.show_overview, title);
         });
@@ -2015,10 +2052,12 @@ fn show_connection_section(
     url_draft: &mut String,
     password_draft: &mut String,
     lan_view: LanConnectionView<'_>,
+    active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
     section_heading(ui, p, "Daemon", "Connect this window to a Paseo daemon.");
     let (tone, status) = connection;
+    let is_local = crate::local_diff::is_local_daemon(lan_view.current_daemon_url);
     card(ui, p, |ui| {
         let (title, color) = match tone {
             ConnectionTone::Connected => ("Connected", p.dot_success),
@@ -2037,7 +2076,16 @@ fn show_connection_section(
                 detail.push_str(" · relay off");
             }
         }
-        status_row(ui, p, (title, &detail, color), |_| {});
+        status_row(ui, p, (title, &detail, color), |ui| {
+            if is_local
+                && TextButton::new(ButtonKind::Secondary, "Local daemon (tp)")
+                    .icon(Icon::SquareTerminal)
+                    .show(ui, p)
+                    .clicked()
+            {
+                *active_section = SettingsSection::LocalDaemon;
+            }
+        });
         row_rule(ui, p);
 
         let width = ui.available_width();
@@ -2535,71 +2583,6 @@ fn show_worktree_settings(
     });
 }
 
-fn show_updates_section(
-    ui: &mut Ui,
-    config: &mut AppConfig,
-    p: &Palette,
-    build: Build<'_>,
-    action: &mut SettingsAction,
-) {
-    let subtitle = "Restarting restores your current view and drafts.";
-    section_heading(ui, p, "Updates", subtitle);
-    card(ui, p, |ui| {
-        if build.updates_itself {
-            let detail = "Looks for a new release on GitHub every 6 hours and installs it.";
-            let detail = build.note.unwrap_or(detail);
-            setting_row(ui, p, "Download updates", detail, |ui| {
-                let on = &mut config.download_updates;
-                action.config_changed |= toggle_switch(ui, p, on, "Download updates");
-            });
-            row_rule(ui, p);
-        }
-        setting_row(
-            ui,
-            p,
-            "Restart automatically",
-            "Restart after 3 seconds of inactivity when a new build is installed.",
-            |ui| {
-                let on = &mut config.restart_on_update;
-                action.config_changed |= toggle_switch(ui, p, on, "Restart automatically");
-            },
-        );
-        row_rule(ui, p);
-        let (kind, title, label) = if build.update_ready {
-            (ButtonKind::Primary, "A new build is installed", "Restart to update")
-        } else {
-            let title = if build.note.is_some() { "A new release is out" } else { "Up to date" };
-            (ButtonKind::Secondary, title, "Restart now")
-        };
-        let version = crate::releases::version();
-        let version = match build.time {
-            Some(time) => format!("This is version {version}, built {time}."),
-            None => format!("This is version {version}."),
-        };
-        setting_row(ui, p, title, &version, |ui| {
-            action.restart |= TextButton::new(kind, label).show(ui, p).clicked();
-        });
-    });
-
-    if config.settings_level < SettingsLevel::Expert {
-        return;
-    }
-    section_gap(ui);
-    section_heading(ui, p, "Diagnostics", "Monitor rendering performance.");
-    card(ui, p, |ui| {
-        setting_row(
-            ui,
-            p,
-            "Frame timing",
-            "CPU time per frame, in the bottom right corner. Hover it for graphs.",
-            |ui| {
-                let on = &mut config.show_fps_hud;
-                action.config_changed |= toggle_switch(ui, p, on, "Frame timing");
-            },
-        );
-    });
-}
-
 pub(super) fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
     ui.label(
         RichText::new(text)
@@ -2724,12 +2707,22 @@ fn status_row(
     (title, detail, color): (&str, &str, Color32),
     control: impl FnOnce(&mut Ui),
 ) {
+    status_row_with(ui, p, (title, detail, p.foreground_muted, color), control);
+}
+
+/// A [`setting_row_with`] with a dot of `dot_color` before its title and `detail_color` for its subtitle.
+pub(super) fn status_row_with(
+    ui: &mut Ui,
+    p: &Palette,
+    (title, detail, detail_color, dot_color): (&str, &str, Color32, Color32),
+    control: impl FnOnce(&mut Ui),
+) {
     let area = ui.available_rect_before_wrap();
     let area = area.with_min_x(area.left() + 16.0);
-    let text = (title, detail, p.foreground_muted);
+    let text = (title, detail, detail_color);
     let row = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| setting_row_with(ui, p, text, control));
     let at = Pos2::new(area.left() - 12.0, row.inner.center().y - ui_row(9.0));
-    ui.painter().circle_filled(at, 4.0, color);
+    ui.painter().circle_filled(at, 4.0, dot_color);
 }
 
 #[cfg(test)]
@@ -2744,7 +2737,7 @@ mod tests {
         assert_eq!(config.settings_level, Standard);
         let simple: Vec<_> = SettingsSection::visible(Simple).collect();
         let standard: Vec<_> = SettingsSection::visible(Standard).collect();
-        assert!(simple.contains(&Connection) && simple.contains(&Budgets));
+        assert!(simple.contains(&Connection) && simple.contains(&LocalDaemon) && simple.contains(&Budgets));
         assert!(!simple.contains(&Sidebar) && standard.contains(&Sidebar));
         assert!(!standard.contains(&Doctor));
         assert!(simple.iter().all(|item| standard.contains(item)));

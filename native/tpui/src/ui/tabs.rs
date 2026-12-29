@@ -24,7 +24,7 @@ use crate::ui::split;
 use crate::ui::tab_drag::{self, DragSource, TabBarDrag, VerticalTabDrag};
 use crate::ui::widgets::{
     FieldStyle, IconButton, MENU_ROW_HEIGHT, MenuRow, ProjectMark, cached_no_wrap_galley, context_menu,
-    has_open_menu, hover_fill, menu_row, menu_caption, menu_separator, paint_icon, paint_icon_at,
+    has_open_menu, hover_fill, menu_row, menu_caption, menu_separator, paint_hover, paint_icon, paint_icon_at,
     paint_meter_mark, paint_status_indicator, paint_truncated_text, pointer_in, selected_fill, text_field, tooltip,
     row_galley_top, truncated_galley,
 };
@@ -2824,7 +2824,6 @@ fn show_tab(
     // Until the pill is there, the tab under the pointer stays lit.
     let classic = p.win2k && !tab.vertical;
     let bare = !active || (!classic && pill.select(ui, Id::unique(("tab", id)), rect));
-    let glow = motion::hover(resp.id, lit && bare);
     let marked = if tab.in_broadcast {
         p.accent.gamma_multiply(0.14)
     } else {
@@ -2833,23 +2832,8 @@ fn show_tab(
     if !active && marked != Color32::TRANSPARENT {
         ui.painter().rect_filled(rect, CornerRadius::same(6), marked);
     }
-    let glow = if tab.in_broadcast && !active { 0.0 } else { glow };
-    if glow > 0.0 {
-        if let Some(g) = p.glass {
-            super::glass::paint_glass_control(
-                ui.painter(),
-                rect,
-                6.0,
-                p,
-                g,
-                super::glass::GlassStyle::Hover,
-                hover_fill(p),
-                glow,
-            );
-        } else {
-            let fill = hover_fill(p).gamma_multiply(glow);
-            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-        }
+    if active || !tab.in_broadcast {
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), lit && bare);
     }
     let fill = if classic {
         let shape = rect.with_min_y(rect.top() + if active { 1.0 } else { 3.0 });

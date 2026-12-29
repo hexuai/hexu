@@ -349,6 +349,7 @@ struct DetailsHeader<'a> {
 }
 
 const DETAILS_WRAP_KEY: &str = "bp/details/wrap";
+const DETAILS_RAW_KEY: &str = "bp/details/raw";
 
 /// The panel beside the conversation with everything about one call, card, or edited file.
 pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
@@ -489,7 +490,7 @@ fn show_row_details(
             let icon = tool_row_icon(name, detail, by_program);
             let mut copy = tool_copy_text(detail, error.as_deref());
             if copy.is_empty() {
-                let linked = linked_subagents(provider_subagents, call_id, detail);
+                let linked = linked_subagents(provider_subagents, call_id, name, detail);
                 if let Some(desc) = linked_subagent_description(&linked, detail) {
                     copy = desc.to_owned();
                 }
@@ -505,21 +506,41 @@ fn show_row_details(
         _ => return Some(DetailsEvent::Close),
     };
 
+    let supports_raw_toggle = matches!(
+        row.kind,
+        TimelineRowKind::ToolCall { .. } | TimelineRowKind::Reasoning { .. }
+    );
+    let mut raw = recall::<bool>(DETAILS_RAW_KEY).unwrap_or(false);
     let header = DetailsHeader { icon: Some(icon), call, title: &title, note: "", back: from, step };
     let mut event = details_header(ui, p, header, anim_time);
-    let tools = details_tools(ui, p, zoom, Some(wrap), |_| {}, |ui| {
-        copy_button(ui, p, "Copy", &copied);
-        let quote = IconButton::new(Icon::Quote, "Quote in the message box").small();
-        (quotes && !copied.trim().is_empty() && quote.show(ui, p).clicked())
-            .then(|| DetailsEvent::Quote(copied.clone()))
-    });
+    let tools = details_tools(
+        ui,
+        p,
+        zoom,
+        Some(wrap),
+        |ui| {
+            if supports_raw_toggle
+                && let Some(picked) =
+                    segmented_control(ui, p, &[(false, "Formatted"), (true, "Raw")], raw)
+            {
+                raw = picked;
+                remember(DETAILS_RAW_KEY, raw);
+            }
+        },
+        |ui| {
+            copy_button(ui, p, "Copy", &copied);
+            let quote = IconButton::new(Icon::Quote, "Quote in the message box").small();
+            (quotes && !copied.trim().is_empty() && quote.show(ui, p).clicked())
+                .then(|| DetailsEvent::Quote(copied.clone()))
+        },
+    );
     event = event.or(tools);
     let mut open_subagent = None;
-    details_body(ui, ("bp_details_row", row_id), wrap, |ui| match &mut row.kind {
+    details_body(ui, ("bp_details_row", row_id, raw), wrap, |ui| match &mut row.kind {
         TimelineRowKind::ToolCall { call_id, name, detail, error, .. } => {
             let cwd = cwd.as_deref();
-            let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap };
-            let linked = linked_subagents(provider_subagents, call_id, detail.as_ref());
+            let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw };
+            let linked = linked_subagents(provider_subagents, call_id, name, detail.as_ref());
             let extra = linked_subagent_description(&linked, detail.as_ref());
             let has_body = has_known_detail(detail.as_ref(), error.as_deref()) || extra.is_some();
             if !linked.is_empty() {
@@ -537,10 +558,35 @@ fn show_row_details(
             }
         }
         TimelineRowKind::Reasoning { md, .. } => {
-            let style = MdStyle { font_size: prose_size, code_font_size: code_size, muted: false };
-            egui::Frame::new()
-                .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| md.render(ui, p, style, cwd.as_deref()));
+            if raw {
+                let style = DetailStyle {
+                    p,
+                    cwd: cwd.as_deref(),
+                    font_size: prose_size,
+                    code_font_size: code_size,
+                    wrap,
+                    raw: true,
+                };
+                crate::ui::detail_render::show_section_header(
+                    ui,
+                    p,
+                    "THINKING",
+                    Some("RAW"),
+                    p.accent_text(),
+                );
+                crate::ui::detail_render::show_raw_block(
+                    ui,
+                    &md.source,
+                    p.foreground,
+                    style,
+                    crate::ui::detail_render::MAX_DETAIL_LINES,
+                );
+            } else {
+                let style = MdStyle { font_size: prose_size, code_font_size: code_size, muted: false };
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| md.render(ui, p, style, cwd.as_deref()));
+            }
         }
         TimelineRowKind::Todo { items } => {
             egui::Frame::new()
@@ -563,8 +609,8 @@ fn call_state(status: &str, error: Option<&str>) -> (bool, bool) {
 /// Whether a row can be opened in the details panel.
 fn has_details(row: &TimelineRow, provider_subagents: &[ProviderSubagentDescriptor]) -> bool {
     match &row.kind {
-        TimelineRowKind::ToolCall { call_id, detail, error, .. } => {
-            let linked = linked_subagents(provider_subagents, call_id, detail.as_ref());
+        TimelineRowKind::ToolCall { call_id, name, detail, error, .. } => {
+            let linked = linked_subagents(provider_subagents, call_id, name, detail.as_ref());
             !linked.is_empty() || has_known_detail(detail.as_ref(), error.as_deref())
         }
         TimelineRowKind::Reasoning { .. } | TimelineRowKind::Todo { .. } => true,
@@ -768,7 +814,7 @@ fn show_file_details(
     let rows = &state.timelines.get(agent_id)?.rows;
     let edits = rows.iter().filter(|row| row_ids.contains(&row.id));
     details_body(ui, ("bp_details_edits", path), wrap, |ui| {
-        let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap };
+        let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw: false };
         for (i, row) in edits.enumerate() {
             if i > 0 {
                 show_rule(ui, style);
@@ -876,10 +922,6 @@ fn details_tools(
     let size = Vec2::new(ui.available_width(), ui_row(40.0));
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let bar = bar.shrink2(Vec2::new(8.0, 0.0));
-    let builder = egui::UiBuilder::new()
-        .max_rect(bar.with_min_x(bar.left() + 4.0))
-        .layout(Layout::left_to_right(Align::Center));
-    left(&mut ui.new_child(builder));
 
     let builder = egui::UiBuilder::new()
         .max_rect(bar)
@@ -913,6 +955,14 @@ fn details_tools(
     if smaller.show(&mut ui_right, p).clicked() {
         event = Some(DetailsEvent::Zoom(-10));
     }
+
+    let left_min = bar.left() + 4.0;
+    let left_max = (ui_right.min_rect().left() - 8.0).max(left_min);
+    let builder = egui::UiBuilder::new()
+        .max_rect(bar.with_min_x(left_min).with_max_x(left_max))
+        .layout(Layout::left_to_right(Align::Center));
+    left(&mut ui.new_child(builder));
+
     hairline(ui, p);
     event
 }
@@ -3450,5 +3500,76 @@ mod tests {
             let p = Palette::for_theme(theme);
             assert!(contrast(card_faint(&p), card_fill(&p)) >= 4.5, "{theme:?}");
         }
+    }
+
+    #[test]
+    fn block_details_panel_shows_formatted_raw_toggle_and_renders_rich_tool_call() {
+        let (ctx, mut state) = test_ctx_and_state();
+        egui_extras::install_image_loaders(&ctx);
+        fastframe_icons::install::<Icon>(&ctx);
+        state.selected_agent_id = Some("agent-0".into());
+        state.config.builtin_plugin_uis.enabled = true;
+        state.config.builtin_plugin_uis.better_paseo = true;
+        state.config.better_paseo.enabled = true;
+        state.config.better_paseo.block_details_panel = true;
+        let row = TimelineRow {
+            id: 42,
+            time: "12:00".into(),
+            ts_secs: Some(1_700_000_000),
+            turn_id: None,
+            turn_metrics: Vec::new(),
+            last_height: 0.0,
+            kind: TimelineRowKind::ToolCall {
+                call_id: "call-42".into(),
+                name: "Send message".into(),
+                status: "completed".into(),
+                summary: "Steer agent".into(),
+                detail: Some(ToolCallDetail {
+                    kind: "mcp".into(),
+                    input: Some(crate::protocol::ToolInput::from(serde_json::json!({
+                        "agentId": "02bf6cbf-e334-49a8-b088-4bc77f818ab8",
+                        "prompt": "Check **ANY** files in `maci0/paseo`"
+                    }))),
+                    output: Some(r#"{"success":true,"disposition":"steered"}"#.into()),
+                    ..Default::default()
+                }),
+                error: None,
+                timing: Default::default(),
+                diff_stats: (0, 0),
+                expanded: false,
+            },
+        };
+        state
+            .timelines
+            .entry("agent-0".into())
+            .or_insert_with(|| crate::state::AgentTimeline::new("agent-0"))
+            .rows
+            .push(row);
+        state.block_details = Some(BlockDetailsTarget::Row {
+            agent_id: "agent-0".into(),
+            row_id: 42,
+            from: None,
+        });
+        remember(DETAILS_RAW_KEY, false);
+
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| show_block_details_panel(ui, &mut state));
+        out.textures_delta.clear();
+        let texts: Vec<&str> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"Formatted"), "{texts:?}");
+        assert!(texts.contains(&"Raw"), "{texts:?}");
+        assert!(texts.contains(&"INPUT"), "{texts:?}");
+        assert!(texts.contains(&"OUTPUT"), "{texts:?}");
+        assert!(texts.contains(&"JSON"), "{texts:?}");
     }
 }

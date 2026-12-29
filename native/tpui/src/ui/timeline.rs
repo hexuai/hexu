@@ -43,7 +43,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 /// The hover fill of a tool row reaches this far past the text column, so its icon lines up with
 /// the text.
@@ -113,7 +113,8 @@ impl AssistantQuote {
     fn observe_row(ui: &Ui, row: egui::Id, body: Rect) {
         let ctx = ui.ctx();
         let id = Self::id(ctx);
-        let under_pointer = ui.rect_contains_pointer(body);
+        // Only counts in a frame with a click, which paints everything.
+        let under_pointer = crate::pane::aside(|| ui.rect_contains_pointer(body));
         let active = ui.data_mut(|data| {
             let selection = data.get_temp_mut_or_default::<Self>(id);
             if under_pointer {
@@ -459,6 +460,7 @@ impl<'a> RowContext<'a> {
             font_size: self.opts.content_font_size,
             code_font_size: self.opts.code_font_size,
             wrap: true,
+            raw: false,
         }
     }
 
@@ -1045,14 +1047,39 @@ fn show_provider_subagent_timeline(
     let content_w = column_width(opts.content_width, avail_w);
     let side_pad = ((avail_w - content_w) * 0.5).floor();
 
+    let provider_tag = sub_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| format!("{} subagent", crate::state::provider_label_cow(id)))
+        .unwrap_or_else(|| "Internal subagent".to_owned());
     let about = desc.as_ref().and_then(|d| d.subtitle.as_deref().or(d.description.as_deref()));
     let about = about.map(|about| single_line_summary(about, SUMMARY_LENGTH)).unwrap_or_default();
     // Untitled subagents use description as title.
-    let about = if about.starts_with(&sub_title) { String::new() } else { about.into() };
+    let about = if about.starts_with(&sub_title) || about.is_empty() {
+        provider_tag
+    } else {
+        format!("{provider_tag} · {about}")
+    };
+    let parent_bar_title = desc
+        .as_ref()
+        .and_then(|d| d.parent_subagent_id.as_deref())
+        .and_then(|pid| {
+            state
+                .provider_subagents_of(parent_id)
+                .iter()
+                .find(|d| d.id == pid)
+                .map(|d| d.display_title().to_owned())
+        })
+        .unwrap_or_else(|| parent_title.clone());
     ui.spacing_mut().item_spacing.y = 0.0;
     let column = Rangef::new(ui.cursor().left() + side_pad, ui.cursor().left() + side_pad + content_w);
-    if show_subagent_bar(ui, &p, &parent_title, sub_status, [&sub_title, &about], anim_time, column) {
-        state.close_provider_subagent();
+    if show_subagent_bar(ui, &p, &parent_bar_title, sub_status, [&sub_title, &about], anim_time, column) {
+        if let Some(pid) = desc.as_ref().and_then(|d| d.parent_subagent_id.clone()) {
+            state.open_provider_subagent(parent_id.to_owned(), pid);
+        } else {
+            state.close_provider_subagent();
+        }
         return;
     }
 
@@ -2439,7 +2466,7 @@ fn show_user_message(
     let margins = frame.total_margin().sum().x;
     let max_text = (user_bubble_width(column, ctx.opts.user_bubble_percent) - margins).max(1.0);
     let style = ctx.md_style();
-    let parsed = markdown.then(|| cached_markdown(ui, ui.scope_id().with(row_id), text));
+    let parsed = markdown.then(|| crate::ui::detail_render::cached_markdown_doc(text));
     let mut parsed = parsed
         .as_ref()
         .map(|parsed| parsed.lock().unwrap_or_else(PoisonError::into_inner));
@@ -3655,19 +3682,36 @@ fn tool_icon(label: &str, detail: Option<&ToolCallDetail>) -> Icon {
         "edit" | "write" => Icon::Pencil,
         "search" => Icon::Search,
         "fetch" => Icon::Globe,
-        "sub_agent" => Icon::Bot,
-        "plan" => Icon::ListChecks,
-        _ => match detail.and_then(|d| d.icon.as_deref()).unwrap_or_default() {
-            "square_terminal" => Icon::SquareTerminal,
-            "eye" => Icon::Eye,
-            "pencil" => Icon::Pencil,
-            "search" => Icon::Search,
-            "bot" => Icon::Bot,
-            "sparkles" => Icon::Sparkles,
-            "brain" => Icon::Brain,
-            "mic_vocal" => Icon::MicVocal,
-            _ => named_tool_icon(label),
+        "sub_agent" => match crate::subagents::classify_internal_subagent_call(label, detail)
+            .map(|call| call.action)
+        {
+            Some(crate::subagents::InternalSubagentAction::Message) => Icon::MessageSquare,
+            Some(crate::subagents::InternalSubagentAction::Wait) => Icon::Clock,
+            Some(crate::subagents::InternalSubagentAction::Stop) => Icon::CircleStop,
+            _ => Icon::Bot,
         },
+        "plan" => Icon::ListChecks,
+        _ => {
+            if let Some(call) = crate::subagents::classify_internal_subagent_call(label, detail) {
+                return match call.action {
+                    crate::subagents::InternalSubagentAction::Message => Icon::MessageSquare,
+                    crate::subagents::InternalSubagentAction::Wait => Icon::Clock,
+                    crate::subagents::InternalSubagentAction::Stop => Icon::CircleStop,
+                    _ => Icon::Bot,
+                };
+            }
+            match detail.and_then(|d| d.icon.as_deref()).unwrap_or_default() {
+                "square_terminal" => Icon::SquareTerminal,
+                "eye" => Icon::Eye,
+                "pencil" => Icon::Pencil,
+                "search" => Icon::Search,
+                "bot" => Icon::Bot,
+                "sparkles" => Icon::Sparkles,
+                "brain" => Icon::Brain,
+                "mic_vocal" => Icon::MicVocal,
+                _ => named_tool_icon(label),
+            }
+        }
     }
 }
 
@@ -3678,7 +3722,7 @@ fn named_tool_icon(label: &str) -> Icon {
         .split(|c: char| !c.is_alphanumeric())
         .find_map(|word| {
             Some(match word {
-                "agent" | "agents" => Icon::Bot,
+                "agent" | "agents" | "subagent" | "subagents" | "swarm" | "delegate" => Icon::Bot,
                 "message" => Icon::MessageSquare,
                 "browser" | "web" => Icon::Globe,
                 "terminal" | "terminals" | "script" | "scripts" | "execute" => Icon::SquareTerminal,
@@ -3768,19 +3812,25 @@ impl<'a> LinkedSubagent<'a> {
     }
 }
 
-/// Provider subagents started by `call_id` or referenced by `detail.child_session_id`.
+/// Provider subagents started by `call_id` or referenced by `detail.child_session_id` or internal
+/// subagent tool arguments/outputs (e.g. `send_message`, `SendMessage`, `send_input`, `wait_agent`,
+/// `close_agent`, `TaskOutput`, `manage_subagents`).
 pub(super) fn linked_subagents<'a>(
     provider_subagents: &'a [ProviderSubagentDescriptor],
     call_id: &str,
+    name: &str,
     detail: Option<&'a ToolCallDetail>,
 ) -> Vec<LinkedSubagent<'a>> {
-    let is_sub_agent = detail.is_some_and(|d| d.kind == "sub_agent");
+    let is_sub_agent = detail.is_some_and(|d| d.kind == "sub_agent")
+        || crate::subagents::classify_internal_subagent_call(name, detail).is_some();
     let child_session_id = detail
         .and_then(|d| d.child_session_id.as_deref())
         .filter(|id| !id.is_empty());
+    let referenced_ids = crate::subagents::referenced_subagent_ids(name, detail);
     let mut found = Vec::new();
     for desc in provider_subagents {
-        let matches_session = child_session_id == Some(desc.id.as_str());
+        let matches_session = child_session_id == Some(desc.id.as_str())
+            || referenced_ids.iter().any(|id| *id == desc.id);
         let matches_call = !call_id.is_empty()
             && (desc.tool_call_id.as_deref() == Some(call_id)
                 || (is_sub_agent && desc.id == call_id));
@@ -3893,7 +3943,7 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
     let kind = detail.as_ref().map_or("", |d| d.kind.as_str());
     let is_path = matches!(kind, "read" | "edit" | "write");
     let failed = status == "failed" || error.is_some();
-    let linked = linked_subagents(ctx.provider_subagents, call_id, detail.as_ref());
+    let linked = linked_subagents(ctx.provider_subagents, call_id, name, detail.as_ref());
     let single_desc = match linked.as_slice() {
         [LinkedSubagent::Descriptor(desc)] => Some(*desc),
         _ => None,
@@ -3909,12 +3959,14 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
     } else {
         *expanded
     };
-    let effective_label = if kind == "sub_agent"
-        && matches!(name.as_str(), "Sub-agent" | "Task")
+    let is_internal_subagent = kind == "sub_agent"
+        || crate::subagents::classify_internal_subagent_call(name, detail.as_ref()).is_some();
+    let effective_label = if is_internal_subagent
+        && crate::subagents::is_generic_subagent_label(name)
         && let Some(title) = single_desc
             .and_then(|d| d.title.as_deref())
             .map(str::trim)
-            .filter(|t| !t.is_empty() && !matches!(*t, "Sub-agent" | "Task" | "Codex subagent"))
+            .filter(|t| !t.is_empty() && !crate::subagents::is_generic_subagent_label(t))
     {
         title
     } else {
@@ -4008,31 +4060,25 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
     }
 }
 
-/// First `max` lines of `text` and whether truncated.
-fn first_lines(text: &str, max: usize) -> (&str, bool) {
-    match text.match_indices('\n').nth(max - 1) {
-        Some((at, _)) if at + 1 < text.len() => (&text[..at], true),
-        _ => (text.trim_end_matches('\n'), false),
-    }
-}
-
 /// How [`show_tool_detail`] lays out its text.
 #[derive(Clone, Copy)]
 pub struct DetailStyle<'a> {
     pub p: &'a Palette,
     /// Paths inside it are shown relative to it.
     pub cwd: Option<&'a str>,
-    /// Size of the text of a plan.
+    /// Size of the text of a plan or Markdown detail.
     pub font_size: f32,
     pub code_font_size: f32,
     /// Breaks long lines. Otherwise the caller has to scroll sideways.
     pub wrap: bool,
+    /// Shows exact unformatted text/JSON instead of formatted JSON/Markdown/fields.
+    pub raw: bool,
 }
 
 impl DetailStyle<'_> {
     /// Where the fill or rule of a row at `rect` goes: all across the view when lines go on
     /// sideways, since shorter rows would end in the middle of it.
-    fn band(&self, ui: &Ui, rect: Rect) -> Rect {
+    pub(super) fn band(&self, ui: &Ui, rect: Rect) -> Rect {
         if self.wrap {
             return rect;
         }
@@ -4040,16 +4086,16 @@ impl DetailStyle<'_> {
     }
 }
 
-fn cached_markdown(ui: &Ui, scope: egui::Id, text: &str) -> Arc<Mutex<CachedMarkdown>> {
-    let id = scope.with(("markdown", text));
-    let parse = || Arc::new(Mutex::new(CachedMarkdown::from_text(text.to_owned())));
-    ui.data_mut(|data| data.get_temp_mut_or_insert_with(id, parse).clone())
-}
-
 pub(super) fn show_markdown(ui: &mut Ui, p: &Palette, text: &str, style: MdStyle, cwd: Option<&str>) {
-    let parsed = cached_markdown(ui, ui.scope_id(), text);
-    let mut parsed = parsed.lock().unwrap_or_else(PoisonError::into_inner);
-    ui.scope(|ui| parsed.render(ui, p, style, cwd));
+    let detail_style = DetailStyle {
+        p,
+        cwd,
+        font_size: style.font_size,
+        code_font_size: style.code_font_size,
+        wrap: true,
+        raw: false,
+    };
+    crate::ui::detail_render::show_markdown_block(ui, text, detail_style);
 }
 
 /// Edge-to-edge tool inputs and outputs separated by rules.
@@ -4095,6 +4141,15 @@ pub(super) fn has_known_detail(detail: Option<&ToolCallDetail>, error: Option<&s
     non_empty(error)
 }
 
+/// True for tool kinds whose plain text outputs are code, terminal output, or search listings
+/// rather than natural-language Markdown prose.
+fn is_code_or_shell_tool(detail: &ToolCallDetail) -> bool {
+    matches!(
+        detail.kind.as_str(),
+        "shell" | "read" | "write" | "edit" | "search" | "git" | "worktree_setup"
+    )
+}
+
 /// As [`show_tool_detail`]. False when there was nothing to show.
 pub(super) fn show_known_detail(
     ui: &mut Ui,
@@ -4103,62 +4158,95 @@ pub(super) fn show_known_detail(
     extra_description: Option<&str>,
     style: DetailStyle<'_>,
 ) -> bool {
+    use crate::ui::detail_render::{
+        BlockFormat, classify_block, looks_like_markdown, show_code_well, show_command_well,
+        show_formatted_block, show_markdown_block, show_raw_block, show_section_header,
+    };
+
     let p = style.p;
     ui.spacing_mut().item_spacing.y = 0.0;
     if let (Some(plan), None) = (detail.and_then(ToolCallDetail::plan), error) {
-        let DetailStyle { cwd, font_size, code_font_size, .. } = style;
-        egui::Frame::new()
-            .inner_margin(Margin::symmetric(12, 10))
-            .show(ui, |ui| show_markdown(ui, p, plan, MdStyle { font_size, code_font_size, muted: false }, cwd));
+        if style.raw {
+            show_section_header(ui, p, "PLAN", Some("RAW"), p.accent_text());
+            show_raw_block(ui, plan, p.foreground, style, MAX_DETAIL_LINES);
+        } else {
+            egui::Frame::new()
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| show_markdown_block(ui, plan, style));
+        }
         return true;
     }
-    let mono = FontId::monospace(style.code_font_size);
+
     let drew = Cell::new(false);
-    let block = |ui: &mut Ui, text: &str, color: Color32| {
-        if text.trim().is_empty() {
-            return;
-        }
+    let start_section = |ui: &mut Ui, label: &str, badge: Option<&str>, accent: Color32| {
         if drew.replace(true) {
             show_rule(ui, style);
         }
-        let (text, cut) = first_lines(text, MAX_DETAIL_LINES);
-        egui::Frame::new()
-            .inner_margin(Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let width = if style.wrap { ui.available_width() } else { f32::INFINITY };
-                let galley = wrapped_galley(ui, text, mono.clone(), color, width);
-                let text_width = galley.size().x;
-                let at = ui.add(egui::Label::new(galley).selectable(true)).rect;
-                if !style.wrap {
-                    let text = Rangef::new(at.left(), at.left() + text_width);
-                    paint_text_fades(ui, style.band(ui, at), text, Color32::TRANSPARENT);
-                }
-                if cut {
-                    ui.add_space(6.0);
-                    ui.label(muted(p, format!("First {MAX_DETAIL_LINES} lines shown")));
-                }
-            });
+        show_section_header(ui, p, label, badge, accent);
     };
+
+    let accent = p.accent_text();
+    let success = p.status_text(p.status_success, p.surface1);
+    let danger = p.status_text(p.status_danger, p.surface1);
+    let has_failure = error.is_some()
+        || detail.is_some_and(|d| d.exit_code.is_some_and(|code| code != 0));
+
     if let Some(d) = detail {
         if let Some(command) = d.command.as_deref().filter(|s| !s.trim().is_empty()) {
-            // Does not wrap after the prompt.
-            block(ui, &format!("$\u{a0}{command}"), p.foreground);
+            let badge = style.raw.then_some("RAW");
+            start_section(ui, "COMMAND", badge, accent);
+            if style.raw {
+                show_raw_block(ui, &format!("$\u{a0}{command}"), p.foreground, style, MAX_DETAIL_LINES);
+            } else {
+                show_command_well(ui, command, style, MAX_DETAIL_LINES);
+            }
         }
-        if let Some(path) = d.file_path.as_deref().or(d.path.as_deref()) {
-            block(ui, relative_path(path, style.cwd), p.foreground_muted);
+        if let Some(path) = d.file_path.as_deref().or(d.path.as_deref()).filter(|s| !s.trim().is_empty()) {
+            let rel = relative_path(path, style.cwd);
+            start_section(ui, "PATH", None, accent);
+            if style.raw {
+                show_raw_block(ui, rel, p.foreground, style, MAX_DETAIL_LINES);
+            } else {
+                show_code_well(ui, rel, p.foreground, style, MAX_DETAIL_LINES);
+            }
         }
-        if let Some(query) = d.pattern.as_deref().or(d.query.as_deref()) {
-            block(ui, query, p.foreground);
+        if let Some(query) = d.pattern.as_deref().or(d.query.as_deref()).filter(|s| !s.trim().is_empty()) {
+            start_section(ui, "QUERY", None, accent);
+            if style.raw {
+                show_raw_block(ui, query, p.foreground, style, MAX_DETAIL_LINES);
+            } else {
+                show_code_well(ui, query, p.foreground, style, MAX_DETAIL_LINES);
+            }
         }
-        if let Some(url) = &d.url {
-            block(ui, url, p.foreground);
+        if let Some(url) = d.url.as_deref().filter(|s| !s.trim().is_empty()) {
+            start_section(ui, "URL", None, accent);
+            if style.raw {
+                show_raw_block(ui, url, p.foreground, style, MAX_DETAIL_LINES);
+            } else {
+                show_code_well(ui, url, p.status_text(p.accent_bright, p.surface2), style, MAX_DETAIL_LINES);
+            }
         }
-        if let Some(description) = &d.description {
-            block(ui, description, p.foreground);
+        if let Some(description) = d.description.as_deref().filter(|s| !s.trim().is_empty()) {
+            if style.raw {
+                start_section(ui, "DESCRIPTION", Some("RAW"), accent);
+                show_raw_block(ui, description, p.foreground, style, MAX_DETAIL_LINES);
+            } else if looks_like_markdown(description) {
+                start_section(ui, "DESCRIPTION", Some("MARKDOWN"), accent);
+                show_formatted_block(ui, description, BlockFormat::Markdown, false, p.foreground, style, MAX_DETAIL_LINES);
+            } else {
+                start_section(ui, "DESCRIPTION", None, accent);
+                show_raw_block(ui, description, p.foreground, style, MAX_DETAIL_LINES);
+            }
         }
-        if let Some(input) = d.input.as_ref().map(|input| input.text.as_str()) {
-            block(ui, input, p.foreground);
+        if let Some(input) = d
+            .input
+            .as_ref()
+            .map(|input| input.text.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            let fmt = classify_block(input, true, true, style.raw, MAX_DETAIL_LINES);
+            start_section(ui, "INPUT", fmt.badge(), accent);
+            show_formatted_block(ui, input, fmt, true, p.foreground, style, MAX_DETAIL_LINES);
         }
         if d.unified_diff.is_some() || d.old_string.is_some() || d.new_string.is_some() {
             if drew.replace(true) {
@@ -4166,22 +4254,44 @@ pub(super) fn show_known_detail(
             }
             show_diff(ui, d, style);
         }
-        if let Some(body) = detail_body(d) {
-            block(ui, body, p.foreground_muted);
+        if let Some(body) = detail_body(d).filter(|s| !s.trim().is_empty()) {
+            let allow_md = !is_code_or_shell_tool(d);
+            let fmt = classify_block(body, allow_md, false, style.raw, MAX_DETAIL_LINES);
+            let out_accent = if has_failure { danger } else { success };
+            start_section(ui, "OUTPUT", fmt.badge(), out_accent);
+            show_formatted_block(ui, body, fmt, false, p.foreground, style, MAX_DETAIL_LINES);
         }
         if let Some(code) = d.exit_code.filter(|code| *code != 0) {
-            block(ui, &format!("Exit code {code}"), p.status_danger);
+            start_section(ui, "EXIT CODE", None, danger);
+            show_raw_block(ui, &format!("Exit code {code}"), danger, style, MAX_DETAIL_LINES);
         }
     }
     if detail
         .and_then(|d| d.description.as_deref())
         .is_none_or(|s| s.trim().is_empty())
-        && let Some(description) = extra_description
+        && let Some(description) = extra_description.filter(|s| !s.trim().is_empty())
     {
-        block(ui, description, p.foreground);
+        if style.raw {
+            start_section(ui, "DESCRIPTION", Some("RAW"), accent);
+            show_raw_block(ui, description, p.foreground, style, MAX_DETAIL_LINES);
+        } else if looks_like_markdown(description) {
+            start_section(ui, "DESCRIPTION", Some("MARKDOWN"), accent);
+            show_formatted_block(ui, description, BlockFormat::Markdown, false, p.foreground, style, MAX_DETAIL_LINES);
+        } else {
+            start_section(ui, "DESCRIPTION", None, accent);
+            show_raw_block(ui, description, p.foreground, style, MAX_DETAIL_LINES);
+        }
     }
-    if let Some(error) = error.filter(|error| !detail.is_some_and(|d| error_repeats(d, error))) {
-        block(ui, error, p.status_danger);
+    if let Some(error) = error
+        .filter(|s| !s.trim().is_empty())
+        .filter(|error| !detail.is_some_and(|d| error_repeats(d, error)))
+    {
+        start_section(ui, "ERROR", None, danger);
+        if style.raw {
+            show_raw_block(ui, error, danger, style, MAX_DETAIL_LINES);
+        } else {
+            show_code_well(ui, error, p.status_text(p.status_danger, p.surface2), style, MAX_DETAIL_LINES);
+        }
     }
     drew.get()
 }
@@ -4790,7 +4900,7 @@ mod tests {
             new_string: Some(format!("short\n{}", "x".repeat(200))),
             ..Default::default()
         };
-        let style = DetailStyle { p: &p, cwd: None, font_size: 15.0, code_font_size: 12.0, wrap: false };
+        let style = DetailStyle { p: &p, cwd: None, font_size: 15.0, code_font_size: 12.0, wrap: false, raw: false };
         for scroll in [0.0, 150.0, 1000.0] {
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
@@ -4823,7 +4933,7 @@ mod tests {
         };
         assert_eq!(detail.diff_stats(), (1, 1));
 
-        let style = DetailStyle { p: &p, cwd: None, font_size: 15.0, code_font_size: 12.0, wrap: false };
+        let style = DetailStyle { p: &p, cwd: None, font_size: 15.0, code_font_size: 12.0, wrap: false, raw: false };
         let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
         let mut output = ctx.run_ui(input, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -5049,6 +5159,7 @@ mod tests {
 
     #[test]
     fn first_lines_reports_a_cut() {
+        use crate::ui::detail_render::first_lines;
         assert_eq!(first_lines("a\nb\nc", 2), ("a\nb", true));
         assert_eq!(first_lines("a\nb\n", 2), ("a\nb", false));
         assert_eq!(first_lines("a", 2), ("a", false));
@@ -5084,7 +5195,7 @@ mod tests {
         let list = [codex, second, opencode];
 
         let detail = ToolCallDetail { kind: "sub_agent".into(), ..Default::default() };
-        let ids: Vec<_> = linked_subagents(&list, "call-1", Some(&detail))
+        let ids: Vec<_> = linked_subagents(&list, "call-1", "Sub-agent", Some(&detail))
             .into_iter()
             .map(|item| item.id())
             .collect();
@@ -5095,7 +5206,7 @@ mod tests {
             child_session_id: Some("ses-child".into()),
             ..Default::default()
         };
-        let ids: Vec<_> = linked_subagents(&list, "call-oc", Some(&oc_detail))
+        let ids: Vec<_> = linked_subagents(&list, "call-oc", "Task", Some(&oc_detail))
             .into_iter()
             .map(|item| item.id())
             .collect();
@@ -5106,11 +5217,51 @@ mod tests {
             child_session_id: Some("ses-unlisted".into()),
             ..Default::default()
         };
-        let ids: Vec<_> = linked_subagents(&list, "call-other", Some(&fallback_detail))
+        let ids: Vec<_> = linked_subagents(&list, "call-other", "Task", Some(&fallback_detail))
             .into_iter()
             .map(|item| item.id())
             .collect();
         assert_eq!(ids, ["ses-unlisted"]);
+
+        // Follow-up message and control calls link to active descriptors by referenced ID.
+        let agy_send = ToolCallDetail {
+            kind: "plain_text".into(),
+            label: Some("To thread-2".into()),
+            ..Default::default()
+        };
+        let ids: Vec<_> = linked_subagents(&list, "call-msg", "send_message", Some(&agy_send))
+            .into_iter()
+            .map(|item| item.id())
+            .collect();
+        assert_eq!(ids, ["thread-2"]);
+
+        let codex_send = ToolCallDetail {
+            kind: "unknown".into(),
+            input: Some(serde_json::json!({ "thread_id": "thread-1", "message": "Status?" }).into()),
+            ..Default::default()
+        };
+        let ids: Vec<_> = linked_subagents(&list, "call-inp", "send_input", Some(&codex_send))
+            .into_iter()
+            .map(|item| item.id())
+            .collect();
+        assert_eq!(ids, ["thread-1"]);
+    }
+
+    #[test]
+    fn internal_subagent_tool_icons_cover_all_providers() {
+        assert_eq!(tool_icon("Agent", None), Icon::Bot);
+        assert_eq!(tool_icon("spawn_agent", None), Icon::Bot);
+        assert_eq!(tool_icon("invoke_subagent", None), Icon::Bot);
+        assert_eq!(tool_icon("subagent", None), Icon::Bot);
+        assert_eq!(tool_icon("delegate_to_agent", None), Icon::Bot);
+        assert_eq!(tool_icon("run_workflow", None), Icon::Bot);
+        assert_eq!(tool_icon("swarm", None), Icon::Bot);
+        assert_eq!(tool_icon("SendMessage", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("send_input", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("send_message", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("wait_agent", None), Icon::Clock);
+        assert_eq!(tool_icon("close_agent", None), Icon::CircleStop);
+        assert_eq!(tool_icon("TaskStop", None), Icon::CircleStop);
     }
 
     #[test]
@@ -5135,7 +5286,7 @@ mod tests {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
-        let style = DetailStyle { p: &p, cwd: None, font_size: 14.0, code_font_size: 12.0, wrap: true };
+        let style = DetailStyle { p: &p, cwd: None, font_size: 14.0, code_font_size: 12.0, wrap: true, raw: false };
         let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
         let mut drew = false;
         let mut output = ctx.run_ui(input, |ui| {

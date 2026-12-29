@@ -133,6 +133,75 @@ pub fn build_time() -> Option<String> {
     Some(at.strftime("%b %-d %Y, %H:%M").to_string())
 }
 
+/// Resolves the watch/restart path for a running executable.
+/// For a `tp`-managed binary inside `.../opt/turbopaseo/<release>/<name>`, watching and restarting
+/// through `.../opt/turbopaseo/current/<name>` ensures `tp update` triggers a live update and
+/// launches the newly activated release instead of re-execing the old release directory.
+fn watch_target(exe: &Path) -> PathBuf {
+    let Some(name) = exe.file_name() else {
+        return exe.to_owned();
+    };
+    let Some(release_dir) = exe.parent() else {
+        return exe.to_owned();
+    };
+    let Some(opt_dir) = release_dir.parent() else {
+        return exe.to_owned();
+    };
+    if !opt_dir.ends_with(Path::new("opt").join("turbopaseo")) {
+        return exe.to_owned();
+    }
+    let current = opt_dir.join("current");
+    if current.is_dir() {
+        let candidate = current.join(name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    exe.to_owned()
+}
+
+/// Resolves the on-disk executable for `target`, handling Windows where `opt/turbopaseo/current`
+/// is a text file naming the active release folder rather than a directory symlink.
+fn resolve_tp_target(target: &Path) -> PathBuf {
+    let Some(name) = target.file_name() else {
+        return target.to_owned();
+    };
+    let Some(parent) = target.parent() else {
+        return target.to_owned();
+    };
+    let opt_dir = if parent.file_name().is_some_and(|n| n == "current") {
+        parent.parent()
+    } else {
+        parent.parent().filter(|opt| opt.ends_with(Path::new("opt").join("turbopaseo")))
+    };
+    let Some(opt_dir) = opt_dir else {
+        return target.to_owned();
+    };
+    if !opt_dir.ends_with(Path::new("opt").join("turbopaseo")) {
+        return target.to_owned();
+    }
+    let current = opt_dir.join("current");
+    if current.is_dir() {
+        for candidate_name in [name, std::ffi::OsStr::new("tpui"), std::ffi::OsStr::new("tpui.AppImage"), std::ffi::OsStr::new("tpui.exe")] {
+            let candidate = current.join(candidate_name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    } else if current.is_file()
+        && let Ok(rel) = std::fs::read_to_string(&current)
+    {
+        let rel = rel.trim();
+        if !rel.is_empty() && !rel.contains(['/', '\\']) && rel != "." && rel != ".." {
+            let candidate = opt_dir.join(rel).join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    target.to_owned()
+}
+
 /// Watches the executable of this process.
 pub struct Updater {
     exe: PathBuf,
@@ -147,8 +216,11 @@ impl Updater {
     pub fn spawn(download: bool, ctx: &egui::Context) -> Option<Self> {
         // An AppImage runs from a mount that stays as it is, and its file is what gets replaced.
         let (exe, running) = match crate::host::appimage() {
-            Some(file) => (file.clone(), Stamp::of(&file)?),
-            None => (std::env::current_exe().ok()?, Stamp::of(&running_file())?),
+            Some(file) => (watch_target(&file), Stamp::of(&file)?),
+            None => {
+                let current = std::env::current_exe().ok()?;
+                (watch_target(&current), Stamp::of(&running_file())?)
+            }
         };
         let (tx, ready) = crossbeam_channel::bounded(1);
         let releases = Releases::watch(download, tx.clone(), ctx);
@@ -210,15 +282,8 @@ impl Updater {
                 Err(err) => return io::Error::other(err),
             }
         }
-        let mut command = Command::new(&self.exe);
-        command
-            .args(["--theme", theme])
-            .env("PASEO_DAEMON_URL", url)
-            .env(TAKEOVER_ENV, reason);
-        match password {
-            Some(password) => command.env("PASEO_DAEMON_PASSWORD", password),
-            None => command.env_remove("PASEO_DAEMON_PASSWORD"),
-        };
+        let target = resolve_tp_target(&self.exe);
+        let mut command = restart_command(&target, url, password, theme, reason);
         #[cfg(unix)]
         return std::os::unix::process::CommandExt::exec(&mut command);
         #[cfg(windows)]
@@ -229,22 +294,43 @@ impl Updater {
     }
 }
 
+fn restart_command(
+    exe: &Path,
+    url: &str,
+    password: Option<&str>,
+    theme: &str,
+    reason: &str,
+) -> Command {
+    let mut command = Command::new(exe);
+    crate::host::clear_appimage_env(&mut command);
+    command
+        .args(["--theme", theme])
+        .env("PASEO_DAEMON_URL", url)
+        .env(TAKEOVER_ENV, reason);
+    match password {
+        Some(password) => command.env("PASEO_DAEMON_PASSWORD", password),
+        None => command.env_remove("PASEO_DAEMON_PASSWORD"),
+    };
+    command
+}
+
 fn watch(exe: &Path, running: Stamp, ready: &Sender<()>, ctx: &egui::Context) {
     crate::perf::make_thread_idle();
     let mut watch = Watch::new(running);
     loop {
         std::thread::sleep(POLL_INTERVAL);
-        if watch.observe(Stamp::of(exe)).is_none() {
+        let target = resolve_tp_target(exe);
+        if watch.observe(Stamp::of(&target)).is_none() {
             continue;
         }
-        match probe(exe) {
+        match probe(&target) {
             Ok(()) => {
                 if let Err(crossbeam_channel::TrySendError::Disconnected(())) = ready.try_send(()) {
                     return;
                 }
                 ctx.request_repaint();
             }
-            Err(err) => log::warn!("the new {} does not start: {err}", exe.display()),
+            Err(err) => log::warn!("the new {} does not start: {err}", target.display()),
         }
     }
 }
@@ -252,8 +338,7 @@ fn watch(exe: &Path, running: Stamp, ready: &Sender<()>, ctx: &egui::Context) {
 /// Runs `exe --version`. Without a display, a build that does not know the option cannot open a
 /// window.
 pub fn probe(exe: &Path) -> io::Result<()> {
-    let mut command = Command::new(exe);
-    command.arg("--version").env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("WAYLAND_SOCKET");
+    let mut command = probe_command(exe);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let mut child = loop {
@@ -281,6 +366,17 @@ pub fn probe(exe: &Path) -> io::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn probe_command(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    crate::host::clear_appimage_env(&mut command);
+    command
+        .arg("--version")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET");
+    command
 }
 
 #[cfg(test)]
@@ -355,5 +451,75 @@ mod tests {
         closes.join().expect("a thread");
         std::fs::remove_file(&path).expect("the program");
         started.expect("a start");
+    }
+
+    #[test]
+    fn probe_and_restart_commands_clear_appimage_runtime_env() {
+        use std::ffi::OsStr;
+        let probe_cmd = probe_command(Path::new("/tmp/tpui.AppImage"));
+        let probe_envs: std::collections::HashMap<_, _> = probe_cmd.get_envs().collect();
+        for var in crate::host::APPIMAGE_ENV_VARS {
+            assert_eq!(probe_envs.get(OsStr::new(var)), Some(&None), "probe must remove {var}");
+        }
+        assert_eq!(probe_envs.get(OsStr::new("DISPLAY")), Some(&None));
+        assert_eq!(probe_envs.get(OsStr::new("WAYLAND_DISPLAY")), Some(&None));
+        assert!(!probe_envs.contains_key(OsStr::new("APPIMAGE_EXTRACT_AND_RUN")));
+
+        let restart_cmd = restart_command(
+            Path::new("/tmp/tpui.AppImage"),
+            "ws://127.0.0.1:6767/ws",
+            None,
+            "dark",
+            "update",
+        );
+        let restart_envs: std::collections::HashMap<_, _> = restart_cmd.get_envs().collect();
+        for var in crate::host::APPIMAGE_ENV_VARS {
+            assert_eq!(restart_envs.get(OsStr::new(var)), Some(&None), "restart must remove {var}");
+        }
+        assert_eq!(
+            restart_envs.get(OsStr::new("PASEO_DAEMON_URL")),
+            Some(&Some(OsStr::new("ws://127.0.0.1:6767/ws")))
+        );
+        assert_eq!(restart_envs.get(OsStr::new(TAKEOVER_ENV)), Some(&Some(OsStr::new("update"))));
+        assert_eq!(restart_envs.get(OsStr::new("PASEO_DAEMON_PASSWORD")), Some(&None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tp_managed_watch_target_follows_current_symlink_and_windows_pointer() {
+        let root = std::env::temp_dir().join(format!("tpui-watch-target-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let opt = root.join("opt/turbopaseo");
+        let r1 = opt.join("paseo-1-porffor-linux-x64");
+        let r2 = opt.join("paseo-2-porffor-linux-x64");
+        std::fs::create_dir_all(&r1).unwrap();
+        std::fs::create_dir_all(&r2).unwrap();
+        let bin1 = r1.join("tpui");
+        let bin2 = r2.join("tpui");
+        std::fs::write(&bin1, "v1").unwrap();
+        std::fs::write(&bin2, "v2").unwrap();
+        let current = opt.join("current");
+        std::os::unix::fs::symlink(&r1, &current).unwrap();
+
+        let target = watch_target(&bin1);
+        assert_eq!(target, current.join("tpui"));
+        let stamp1 = Stamp::of(&resolve_tp_target(&target)).unwrap();
+
+        // Flip `current` symlink like `tp update` does.
+        std::fs::remove_file(&current).unwrap();
+        std::os::unix::fs::symlink(&r2, &current).unwrap();
+        let stamp2 = Stamp::of(&resolve_tp_target(&target)).unwrap();
+        assert_ne!(stamp1, stamp2);
+
+        // Windows-style `current` text file pointing to release directory name.
+        std::fs::remove_file(&current).unwrap();
+        std::fs::write(&current, "paseo-2-porffor-linux-x64\n").unwrap();
+        assert_eq!(resolve_tp_target(&bin1), bin2);
+
+        // Non-tp executable stays untouched.
+        let standalone = root.join("tpui.AppImage");
+        std::fs::write(&standalone, "img").unwrap();
+        assert_eq!(watch_target(&standalone), standalone);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -317,6 +317,7 @@ pub enum UiCommand {
         sub: u64,
     },
     WatchBoard(Option<(u64, String)>),
+    WatchCua(Option<(u64, crate::cua::CuaWatchTarget)>),
     /// Changes the settings of the daemon that are in the patch.
     SetDaemonConfig(Value),
     ListLocalSpeechModels,
@@ -513,6 +514,7 @@ struct Requests {
     /// Plugin and subscription by the daemon's name for it.
     plugin_streams: HashMap<String, (String, u64)>,
     board: Option<BoardWatch>,
+    cua: Option<BoardWatch>,
     /// Agent by request.
     timelines: HashMap<String, String>,
     /// Agent by request, for the agent graph.
@@ -661,6 +663,31 @@ impl Requests {
                 &request_id, crate::board::PLUGIN, "watch", json!({ "workspaceId": workspace }),
             ));
             self.board = Some(BoardWatch { watch, request_id, subscription_id: None });
+        }
+        messages
+    }
+
+    fn watch_cua(&mut self, next: Option<(u64, crate::cua::CuaWatchTarget)>) -> Vec<String> {
+        let mut messages = Vec::new();
+        if let Some(id) = self.cua.take().and_then(|c| c.subscription_id) {
+            messages.push(build_release_subscription(&next_req_id("unsub"), &id));
+        }
+        if let Some((watch, target)) = next {
+            let request_id = next_req_id("cua");
+            let mut input = serde_json::Map::new();
+            if let Some(ws) = target.workspace_id {
+                input.insert("workspaceId".into(), Value::String(ws));
+            }
+            if let Some(agent) = target.agent_id {
+                input.insert("agentId".into(), Value::String(agent));
+            }
+            messages.push(build_plugin_rpc_subscribe(
+                &request_id,
+                crate::cua::PLUGIN,
+                "watch",
+                Value::Object(input),
+            ));
+            self.cua = Some(BoardWatch { watch, request_id, subscription_id: None });
         }
         messages
     }
@@ -1228,6 +1255,10 @@ pub enum DaemonEvent {
     BoardFeed {
         watch: u64,
         result: Result<crate::board::Feed, String>,
+    },
+    CuaStatus {
+        watch: u64,
+        result: Result<crate::cua::CuaStatus, String>,
     },
     PluginSettingsChanged {
         plugin_id: String,
@@ -2063,6 +2094,9 @@ async fn run_client_loop(
                                 UiCommand::WatchBoard(next) => {
                                     pending_ops.extend(requests.watch_board(next).into_iter().map(TpC2sOp::RawJson));
                                 }
+                                UiCommand::WatchCua(next) => {
+                                    pending_ops.extend(requests.watch_cua(next).into_iter().map(TpC2sOp::RawJson));
+                                }
                                 UiCommand::PluginRpc { plugin_id, method, input } => {
                                     let req_id = next_req_id("prpc");
                                     let refresh_usage =
@@ -2759,6 +2793,8 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
     Some(match cmd {
         UiCommand::WatchBoard(Some((watch, _))) => DaemonEvent::BoardFeed { watch, result: Err(error()) },
         UiCommand::WatchBoard(None) => return None,
+        UiCommand::WatchCua(Some((watch, _))) => DaemonEvent::CuaStatus { watch, result: Err(error()) },
+        UiCommand::WatchCua(None) => return None,
         UiCommand::Ask(ask) => DaemonEvent::Answered { ask, output: Err(error()) },
         UiCommand::SendMessage { client_message_id, .. } => {
             DaemonEvent::MessageAnswered { client_message_id, queued: false, error: Some(error()) }
@@ -3081,6 +3117,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::CreateTerminal { .. }
         | UiCommand::WatchTerminals(_)
         | UiCommand::WatchBoard(_)
+        | UiCommand::WatchCua(_)
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::DetachAgent(_)
@@ -4152,6 +4189,13 @@ fn handle_inbound_session_value(
             if request.starts_with("board-") {
                 return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
             }
+            if let Some(cua) = requests.cua.as_mut().filter(|cua| cua.request_id == request) {
+                cua.subscription_id = Some(stream.to_owned());
+                return None;
+            }
+            if request.starts_with("cua-") {
+                return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
+            }
             match requests.plugin_subs.remove(request) {
                 Some(Some((plugin_id, sub))) => {
                     requests.plugin_streams.insert(stream.to_owned(), (plugin_id.clone(), sub));
@@ -4175,6 +4219,21 @@ fn handle_inbound_session_value(
                 Err(payload.get("error").and_then(Value::as_str).unwrap_or("Board closed").to_owned())
             };
             emit(tx, ctx, DaemonEvent::BoardFeed { watch, result });
+        }
+        "plugin.rpc.event" | "plugin.rpc.closed"
+            if requests.cua.as_ref().is_some_and(|cua| {
+                cua.subscription_id.is_some()
+                    && cua.subscription_id.as_deref() == payload.get("subscriptionId").and_then(Value::as_str)
+            }) =>
+        {
+            let watch = requests.cua.as_ref()?.watch;
+            let result = if let Some(event) = payload.get("event") {
+                crate::cua::CuaStatus::deserialize(event).map_err(|e| format!("Invalid CUA update: {e}"))
+            } else {
+                requests.cua = None;
+                Err(payload.get("error").and_then(Value::as_str).unwrap_or("CUA watch closed").to_owned())
+            };
+            emit(tx, ctx, DaemonEvent::CuaStatus { watch, result });
         }
         "plugin.rpc.event" => {
             let stream = payload.get("subscriptionId").and_then(Value::as_str).unwrap_or("");
@@ -5241,6 +5300,8 @@ fn handle_inbound_session_value(
                 }
             } else if let Some(board) = requests.board.take_if(|b| Some(b.request_id.as_str()) == req_id) {
                 emit(tx, ctx, DaemonEvent::BoardFeed { watch: board.watch, result: Err(reason) });
+            } else if let Some(cua) = requests.cua.take_if(|c| Some(c.request_id.as_str()) == req_id) {
+                emit(tx, ctx, DaemonEvent::CuaStatus { watch: cua.watch, result: Err(reason) });
             } else if let Some((plugin_id, method, call)) =
                 req_id.and_then(|id| requests.plugin_calls.remove(id))
             {
@@ -7111,6 +7172,78 @@ mod tests {
         let denied = json!({"type": "rpc_error", "payload": {"requestId": c, "error": "Denied"}});
         assert!(matches!(receive(&mut requests, &denied).0.as_slice(),
             [DaemonEvent::BoardFeed { watch: 3, result: Err(reason) }] if reason.contains("Denied")));
+    }
+
+    #[test]
+    fn cua_watch_tracks_latest_subscription_and_surfaces_errors() {
+        let mut requests = Requests::default();
+        let target = crate::cua::CuaWatchTarget {
+            workspace_id: Some("ws-1".into()),
+            agent_id: Some("a-1".into()),
+        };
+        let msg: Value = serde_json::from_str(&requests.watch_cua(Some((1, target.clone())))[0]).unwrap();
+        assert_eq!(msg["message"]["pluginId"], crate::cua::PLUGIN);
+        assert_eq!(msg["message"]["method"], "watch");
+        assert_eq!(msg["message"]["input"]["workspaceId"], "ws-1");
+        assert_eq!(msg["message"]["input"]["agentId"], "a-1");
+        let req1 = msg["message"]["requestId"].as_str().unwrap().to_owned();
+
+        let msg2: Value = serde_json::from_str(&requests.watch_cua(Some((2, target)))[0]).unwrap();
+        let req2 = msg2["message"]["requestId"].as_str().unwrap().to_owned();
+
+        // Stale subscribe response gets released immediately.
+        let (_, release) = receive(
+            &mut requests,
+            &json!({"type": "plugin.rpc.subscribe.response", "payload": {"requestId": req1, "subscriptionId": "old-cua"}}),
+        );
+        assert!(release[0].contains("old-cua"));
+
+        // Active subscription receives events and closes cleanly.
+        assert!(
+            receive(
+                &mut requests,
+                &json!({"type": "plugin.rpc.subscribe.response", "payload": {"requestId": req2, "subscriptionId": "cur-cua"}}),
+            )
+            .1
+            .is_empty()
+        );
+        let (events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "plugin.rpc.event",
+                "payload": {
+                    "subscriptionId": "cur-cua",
+                    "event": {
+                        "workspaceId": "ws-1",
+                        "agentId": "a-1",
+                        "resolution": { "requested": "this-computer", "effective": "this-computer", "ready": true }
+                    }
+                }
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::CuaStatus { watch: 2, result: Ok(status) }]
+                if status.resolution.effective == crate::cua::EffectiveTarget::ThisComputer
+        ));
+
+        assert!(requests.watch_cua(None)[0].contains("cur-cua"));
+
+        let req3 = serde_json::from_str::<Value>(
+            &requests.watch_cua(Some((3, crate::cua::CuaWatchTarget::default())))[0],
+        )
+        .unwrap()["message"]["requestId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (err_events, _) = receive(
+            &mut requests,
+            &json!({"type": "rpc_error", "payload": {"requestId": req3, "error": "CUA disabled"}}),
+        );
+        assert!(matches!(
+            err_events.as_slice(),
+            [DaemonEvent::CuaStatus { watch: 3, result: Err(reason) }] if reason.contains("CUA disabled")
+        ));
     }
 
     #[test]

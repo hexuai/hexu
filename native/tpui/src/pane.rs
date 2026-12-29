@@ -6,8 +6,9 @@
 //! - the whole window may have changed: daemon events, clicks, keys, another size, scale, theme or
 //!   glyph atlas, a menu, work that a thread finished, or a new second for texts that tell the time,
 //! - the wheel turns over a panel, or over a [`wheel`] area of a row that it moves,
-//! - the pointer or the part moved, and something under the pointer changed: a widget, a [`zone`] or
-//!   a [`scrub`] area,
+//! - the pointer or the part moved, and something under the pointer changed that the part asked for while
+//!   it was painted ([`PointerReads`]): a widget, a [`zone`] or a [`scrub`] area. A widget that only sets the
+//!   cursor does not count,
 //! - it, or a part in it, asked for a frame itself, once that frame is due,
 //! - it is the message box, and the user types.
 //!
@@ -31,8 +32,8 @@ use egui::epaint::{ClippedShape, Primitive, RectShape, TextShape};
 use egui::layers::{PaintList, ShapeIdx};
 use egui::output::IMEOutput;
 use egui::{
-    Color32, CornerRadius, CursorIcon, Event, Id, IdMap, LayerId, Painter, Pos2, Rect, Sense, Shape, TextureHandle,
-    TextureId, Ui, UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
+    Color32, CornerRadius, CursorIcon, Event, Id, IdMap, LayerId, Painter, PointerReads, Pos2, Rect, Sense, Shape,
+    TextureHandle, TextureId, Ui, UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
 };
 pub use gpu::{render_state, texture_binding, use_gpu};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -224,10 +225,12 @@ thread_local! {
     static ASKED: Cell<Option<Duration>> = const { Cell::new(None) };
     /// How often parts asked for another pass of this frame, and their panes.
     static DISCARDS: Cell<(usize, u8)> = const { Cell::new((0, 0)) };
-    /// The widgets that the pointer is over, those it was over in the last frame, and textures that
-    /// were replaced.
+    /// The widgets that contain the pointer, and once more those that are hovered. Then the same of the
+    /// frame before.
     static HITS: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
     static LAST_HITS: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+    static HOVERED: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+    /// Textures that were replaced.
     static REPLACED: RefCell<Vec<TextureId>> = const { RefCell::new(Vec::new()) };
     /// See [`Changes::rows`].
     static ROWS: RefCell<Vec<(String, usize)>> = const { RefCell::new(Vec::new()) };
@@ -323,9 +326,18 @@ fn note(note: impl FnOnce(&mut Notes)) {
     });
 }
 
-/// The part looks different depending on whether the pointer is in `rect`. Widgets need no zone.
+/// The part looks different depending on whether the pointer is in `rect`. Widgets and
+/// [`Ui::rect_contains_pointer`] need no zone.
 pub fn zone(rect: Rect) {
     note(|n| n.zones.push((rect, FRAME.get().pointer.is_some_and(|pos| rect.contains(pos)))));
+}
+
+/// Asks something about the pointer that the look of the part does not depend on.
+pub fn aside<T>(ask: impl FnOnce() -> T) -> T {
+    let reads = PointerReads::replace(None);
+    let answer = ask();
+    PointerReads::replace(reads);
+    answer
 }
 
 /// Marks `rect` sensitive to pointer position inside it.
@@ -550,8 +562,9 @@ impl Panes {
         }
         ROWS.set(rows);
         LISTED.set(listed);
-        let mut hits: Vec<Id> =
-            ctx.interaction_snapshot(|s| s.hovered.iter().chain(&s.contains_pointer).copied().collect());
+        let (hovered, mut hits): (Vec<Id>, Vec<Id>) = ctx.interaction_snapshot(|s| {
+            (s.hovered.iter().copied().collect(), s.hovered.iter().chain(&s.contains_pointer).copied().collect())
+        });
         // The order in a set says nothing.
         hits.sort_unstable_by_key(|id| id.value());
         let replaced = gpu::replaced_textures();
@@ -591,6 +604,7 @@ impl Panes {
             hits_changed: HITS.with_borrow(|last| *last != hits),
         };
         LAST_HITS.set(HITS.replace(hits));
+        HOVERED.set(hovered);
         FRAME.set(frame);
         if frame.pass.is_multiple_of(SWEEP) {
             sweep(frame.pass);
@@ -699,8 +713,9 @@ fn count_draws(groups: &[gpu::Group]) {
 struct Kept {
     pane: Pane,
     parent: Option<Id>,
-    /// The pass that painted it.
+    /// The pass that painted it, and the frame that this was in.
     painted: u64,
+    frame: u64,
     /// The last pass that showed it.
     shown: Cell<u64>,
     place: Rect,
@@ -712,9 +727,16 @@ struct Kept {
     answer: f32,
     /// See [`Part::key`].
     key: u64,
+    /// In the order of painting, which tells egui what lies on top. Without those that only react to the
+    /// pointer over them, and that nothing asked for it.
     widgets: Vec<WidgetRect>,
-    /// How many of `widgets` react to more than the pointer over them. They come first.
-    active: usize,
+    /// Those of `widgets` that react to more than the pointer over them.
+    active: Vec<WidgetRect>,
+    /// Ids whose response was asked for the pointer, sorted, and those of them that were in [`HITS`].
+    reads: Vec<Id>,
+    hits: Vec<Id>,
+    /// See [`PointerReads::cursors`].
+    cursors: Vec<(Option<Id>, CursorIcon)>,
     zones: Vec<(Rect, bool)>,
     scrubs: Vec<Rect>,
     wheels: Vec<(Rect, Vec2b)>,
@@ -722,7 +744,6 @@ struct Kept {
     hot: bool,
     /// Pointer was inside when last shown.
     entered: Cell<bool>,
-    cursor: Option<CursorIcon>,
     /// Where text is entered, while a field in it has the focus.
     ime: Option<IMEOutput>,
     /// When the part has to be painted again.
@@ -872,10 +893,11 @@ impl Kept {
         if f.scrolls.any() && inside && self.parent.is_none() || f.turns_over(&self.wheels, by) {
             return Err("wheel");
         }
+        let unseen = self.shown.get() + 1 < f.pass;
+        if (f.hits_changed || unseen) && hits_of(&self.reads) != self.hits {
+            return Err("hits");
+        }
         if inside || self.hot {
-            if f.hits_changed {
-                return Err("hits");
-            }
             let moved = f.moved || by != Vec2::ZERO;
             let at = |rect: &Rect| f.pointer.is_some_and(|pos| rect.contains(pos - by));
             if self.zones.iter().any(|(rect, was)| at(rect) != *was) || moved && self.scrubs.iter().any(at) {
@@ -893,21 +915,23 @@ impl Kept {
         let ctx = ui.ctx();
         let area = self.area.translate(by).intersect(clip);
         let inside = f.pointer.is_some_and(|pos| area.contains(pos));
-        if !self.entered.replace(inside) && inside {
+        // The part around it takes over all of them.
+        let is_nested = NOTES.with_borrow(Option::is_some);
+        if !self.entered.replace(inside) && inside && !is_nested {
             // Only then are the widgets that show a tooltip under the pointer.
             ctx.request_repaint();
         }
-        let shown = if inside { self.widgets.len() } else { self.active };
+        let shown = if inside || is_nested { &self.widgets } else { &self.active };
         let in_view = |w: &WidgetRect| {
             let rect = w.interact_rect.translate(by);
-            let sense = if w.enabled { w.sense } else { Sense::hover() };
-            rect.intersects(clip).then_some((rect, w.id, sense))
+            rect.intersects(clip).then_some((rect, w.id, w.sense, w.enabled))
         };
-        ui.interact_many(self.widgets[..shown].iter().filter_map(in_view));
-        if let Some(cursor) = self.cursor
-            && inside
-        {
-            ctx.set_cursor_icon(cursor);
+        ui.interact_many(shown.iter().filter_map(in_view));
+        if inside {
+            let is_set = |on: &Option<Id>| on.is_none_or(|id| HOVERED.with_borrow(|hovered| hovered.contains(&id)));
+            if let Some((_, cursor)) = self.cursors.iter().rfind(|(on, _)| is_set(on)) {
+                ctx.output_mut(|o| o.cursor_icon = *cursor);
+            }
         }
         if let Some(ime) = self.ime {
             let (rect, cursor_rect) = (ime.rect.translate(by), ime.cursor_rect.translate(by));
@@ -935,6 +959,10 @@ impl Kept {
             notes.scrubs.extend(self.scrubs.iter().map(|rect| rect.translate(by)));
             notes.wheels.extend(self.wheels.iter().map(|(rect, axes)| (rect.translate(by), *axes)));
             true
+        });
+        PointerReads::note(|reads| {
+            reads.widgets.extend(&self.reads);
+            reads.cursors.extend(&self.cursors);
         });
         if !is_nested {
             self.shows.set(self.shows.get() + 1);
@@ -1118,6 +1146,16 @@ impl MovingPart {
     }
 }
 
+/// Whether `id` is in `ids`, which are sorted.
+fn is_in(ids: &[Id], id: Id) -> bool {
+    ids.binary_search_by_key(&id.value(), |id| id.value()).is_ok()
+}
+
+/// Those of [`HITS`] that are in `reads`, which is sorted.
+fn hits_of(reads: &[Id]) -> Vec<Id> {
+    HITS.with_borrow(|hits| hits.iter().copied().filter(|id| is_in(reads, *id)).collect())
+}
+
 /// A part that is to be painted.
 pub struct Part {
     pub pane: Pane,
@@ -1143,6 +1181,8 @@ struct Recording {
     before: Option<Rc<Kept>>,
     owner: Option<Id>,
     since: Option<u64>,
+    /// See [`egui::Context::set_painted_before`].
+    frame: Option<u64>,
     /// What a part that is kept needs on top.
     kept: Option<Box<Around>>,
 }
@@ -1153,7 +1193,7 @@ struct Around {
     notes: Option<Notes>,
     asked: Option<Duration>,
     widgets: (usize, usize),
-    cursor: CursorIcon,
+    reads: Option<PointerReads>,
     ime: Option<IMEOutput>,
     moves: bool,
     animated: bool,
@@ -1192,8 +1232,10 @@ fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
     count(|| format!("{name} painted"));
     // One that was out of view does not go on from where it was.
     let (_, seen) = flow::pass();
-    let last = before.as_ref().filter(|part| part.shown.get() >= seen).map(|part| part.painted);
-    let since = flow::begin_part(last);
+    let last = before.as_ref().filter(|part| part.shown.get() >= seen);
+    let since = flow::begin_part(last.map(|part| part.painted));
+    let frame = ui.ctx().painted_before();
+    ui.ctx().set_painted_before(last.map(|part| part.frame).or(frame));
     let owner = OWNER.replace(Some(id));
     let kept = (!is_direct).then(|| {
         let (ctx, layer) = (ui.ctx(), ui.layer_id());
@@ -1203,13 +1245,13 @@ fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
             notes: NOTES.replace(Some(Notes::default())),
             asked: ASKED.take(),
             widgets: widget_counts(ctx, layer),
-            cursor: ctx.output(|o| o.cursor_icon),
+            reads: PointerReads::replace(Some(PointerReads::default())),
             ime: ctx.output_mut(|o| o.ime.take()),
             moves: motion::take_moving(),
             animated: widgets::take_animated(),
         })
     });
-    Err(Recording { part: what, before, owner, since, kept })
+    Err(Recording { part: what, before, owner, since, frame, kept })
 }
 
 impl Recording {
@@ -1217,6 +1259,7 @@ impl Recording {
     fn finish(self, ui: &Ui, area: Rect, clips: [Rect; 2], answer: f32) {
         let Part { pane, id, place, key, .. } = self.part;
         flow::end_part(self.since);
+        ui.ctx().set_painted_before(self.frame);
         OWNER.set(self.owner);
         let Some(around) = self.kept.map(|around| *around) else {
             return;
@@ -1224,8 +1267,11 @@ impl Recording {
         let f = FRAME.get();
         let [clip, wide] = clips;
         let (ctx, layer) = (ui.ctx(), ui.layer_id());
-        let notes = NOTES.replace(around.notes).unwrap_or_default();
+        let mut notes = NOTES.replace(around.notes).unwrap_or_default();
+        let mut reads = PointerReads::replace(around.reads).unwrap_or_default();
         let at = |rect: Rect| f.pointer.is_some_and(|pos| rect.contains(pos));
+        notes.zones.extend(reads.rects.iter().map(|rect| (*rect, at(*rect))));
+        notes.scrubs.append(&mut reads.moves);
         if self.owner.is_none() && f.scrolls.any() && at(area.intersect(clip)) || f.turns_over(&notes.wheels, Vec2::ZERO) {
             // Scroll area applies wheel offset next frame.
             ASKED.set(Some(Duration::ZERO));
@@ -1255,14 +1301,25 @@ impl Recording {
             // It paints with a callback of its own, which may do something else each time.
             Err((shapes, marks)) => {
                 put_back(ui, shapes, Notes { marks, ..notes });
+                PointerReads::note(|around| {
+                    around.widgets.append(&mut reads.widgets);
+                    around.cursors.append(&mut reads.cursors);
+                    around.rects.append(&mut reads.rects);
+                });
                 ctx.output_mut(|o| o.ime = o.ime.or(around.ime));
                 stays_live();
                 return;
             }
         };
-        let mut widgets: Vec<WidgetRect> = ctx.viewport(|v| {
+        reads.widgets.sort_unstable_by_key(|id| id.value());
+        reads.widgets.dedup();
+        let is_active = |w: &WidgetRect| w.sense.interactive() || w.sense.is_focusable();
+        let is_asked = |w: &WidgetRect| {
+            is_active(w) || is_in(&reads.widgets, w.id) || reads.cursors.iter().any(|(on, _)| *on == Some(w.id))
+        };
+        let widgets: Vec<WidgetRect> = ctx.viewport(|v| {
             let all = v.this_pass.widgets.get_layer(layer).take(last).skip(first);
-            all.filter(|w| w.interact_rect.is_positive()).copied().collect()
+            all.filter(|w| w.interact_rect.is_positive() && is_asked(w)).copied().collect()
         });
         if wide != clip {
             // What is out of view must not be under the pointer.
@@ -1270,8 +1327,6 @@ impl Recording {
                 ui.interact(w.interact_rect, w.id, w.sense);
             }
         }
-        let is_active = |w: &WidgetRect| w.sense.interactive() || w.sense.is_focusable();
-        widgets.sort_by_key(|w| !is_active(w));
         let inside = f.pointer.is_some_and(|pos| area.intersect(clip).contains(pos));
         let is_hit = |w: &WidgetRect| HITS.with_borrow(|hits| hits.contains(&w.id));
         // `ScrollArea` keeps `scroll_bar_interaction` set for one frame after hover leaves;
@@ -1288,7 +1343,6 @@ impl Recording {
         if bar_left {
             ctx.request_repaint();
         }
-        let cursor = ctx.output(|o| o.cursor_icon);
         let ime = ctx.output_mut(|o| {
             let own = o.ime;
             o.ime = own.or(around.ime);
@@ -1304,20 +1358,23 @@ impl Recording {
             pane,
             parent: self.owner,
             painted: f.pass,
+            frame: ctx.cumulative_frame_nr(),
             shown: Cell::new(f.pass),
             place,
             clip: wide,
             area,
             answer,
             key,
-            active: widgets.iter().take_while(|w| is_active(w)).count(),
+            active: widgets.iter().copied().filter(is_active).collect(),
             hot: inside || widgets.iter().any(is_hit),
             entered: Cell::new(inside),
             widgets,
             zones: notes.zones,
             scrubs: notes.scrubs,
             wheels: notes.wheels,
-            cursor: (cursor != around.cursor).then_some(cursor),
+            hits: hits_of(&reads.widgets),
+            reads: reads.widgets,
+            cursors: reads.cursors,
             ime,
             due: if live { Some(f.now) } else { asked.map(|delay| f.now + delay.as_secs_f64()) },
             picture,

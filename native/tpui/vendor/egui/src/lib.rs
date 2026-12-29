@@ -419,6 +419,7 @@ mod painter;
 pub mod pass_state;
 pub(crate) mod placer;
 pub mod plugin;
+mod pointer_reads;
 pub mod response;
 mod sense;
 pub mod style;
@@ -520,6 +521,7 @@ pub use self::{
     memory::{Areas, FocusDirection, Memory, Options, Theme, ThemePreference},
     painter::Painter,
     plugin::Plugin,
+    pointer_reads::PointerReads,
     response::{InnerResponse, Response},
     sense::Sense,
     style::{

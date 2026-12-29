@@ -242,6 +242,7 @@ pub enum ExplorerTab {
     Processes,
     Board,
     Sortie,
+    Cua,
 }
 
 /// How long a running agent can stay silent before the UI flags it as quiet/stalled.
@@ -1534,7 +1535,8 @@ impl AgentTimeline {
                     if plan.is_some()
                         || detail.as_ref().is_some_and(|d| {
                             d.kind == "sub_agent"
-                                && d.sub_agent_type.as_deref().is_some_and(|s| !s.is_empty())
+                                && (d.sub_agent_type.as_deref().is_some_and(|s| !s.is_empty())
+                                    || det.as_ref().is_some_and(|prev| prev.kind != "sub_agent"))
                         })
                     {
                         *shown = label;
@@ -1546,7 +1548,6 @@ impl AgentTimeline {
                         *stats = new_stats;
                         let mut next = detail;
                         if let (Some(prev), Some(curr)) = (det.as_ref(), next.as_mut())
-                            && prev.kind == "sub_agent"
                             && curr.kind == "sub_agent"
                         {
                             if curr.description.as_deref().is_none_or(str::is_empty) {
@@ -1833,6 +1834,9 @@ pub fn tool_label(name: &str, detail: Option<&ToolCallDetail>) -> String {
     };
     if !known.is_empty() {
         return known.to_owned();
+    }
+    if let Some(call) = crate::subagents::classify_internal_subagent_call(name, detail) {
+        return call.label;
     }
     let name = name.trim();
     let name = match mcp_tool(name) {
@@ -2839,6 +2843,7 @@ pub struct AppState {
     /// Checkouts with an in-flight `checkout_status_request`.
     checkout_status_requested: HashSet<String>,
     pub board: crate::board::Board,
+    pub cua: crate::cua::CuaState,
     pub terminal_dock: TerminalDock,
     pub terminal_tabs: TerminalTabs,
     pub quick_terminal: crate::ui::quick_terminal::QuickTerminal,
@@ -2854,6 +2859,7 @@ pub struct AppState {
     pub(crate) setup: Option<Box<crate::ui::setup::Wizard>>,
     pub settings_url_draft: String,
     pub settings_password_draft: String,
+    pub daemon_control: crate::ui::settings::daemon_control::DaemonControlState,
 
     pub toast: Option<(String, Instant)>,
     pub frame_stats: FrameStats,
@@ -2991,7 +2997,11 @@ pub struct AppState {
     pub update_ready: bool,
     /// Whether this build looks for new releases, and what came of it.
     pub updates_itself: bool,
+    pub update_status: crate::releases::ReleaseStatus,
     pub update_note: Option<String>,
+    pub check_updates_requested: bool,
+    pub install_update_requested: bool,
+    pub tp_updates: crate::ui::settings::updates::TpUpdatesState,
     pub restart_requested: bool,
     /// When this build was made.
     pub build_time: Option<String>,
@@ -3003,6 +3013,10 @@ pub struct AppState {
     pub browser: BrowserUiState,
     /// Last workspace id pushed to the WebSocket client for browser automation fallback.
     last_reported_browser_workspace: Option<String>,
+    /// Last OS window title emitted via `ViewportCommand::Title`, for change-only updates.
+    pub(crate) last_window_title: String,
+    /// Reusable scratch buffer for formatting the window title without per-frame allocations.
+    pub(crate) window_title_buf: String,
 }
 
 /// What `paseo-yolo` answers about itself.
@@ -3174,6 +3188,7 @@ impl AppState {
             checkout_statuses: HashMap::new(),
             checkout_status_requested: HashSet::new(),
             board: Default::default(),
+            cua: Default::default(),
             terminal_dock: TerminalDock::default(),
             terminal_tabs: TerminalTabs::default(),
             quick_terminal: Default::default(),
@@ -3183,6 +3198,7 @@ impl AppState {
             command_center: CommandCenterState::default(),
             add_project: AddProjectState::default(),
             creating: false,
+            daemon_control: crate::ui::settings::daemon_control::DaemonControlState::default(),
             arena: crate::arena::Arena::default(),
             spydr: crate::spydr::Spydr::default(),
             bug_reports: crate::bug_reports::BugReports::default(),
@@ -3280,13 +3296,19 @@ impl AppState {
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
             updates_itself: false,
+            update_status: crate::releases::ReleaseStatus::Idle,
             update_note: None,
+            check_updates_requested: false,
+            install_update_requested: false,
+            tp_updates: crate::ui::settings::updates::TpUpdatesState::default(),
             restart_requested: false,
             build_time: None,
             wayland_dnd_rx: None,
             wayland_dnd_hovering: false,
             browser: BrowserUiState::default(),
             last_reported_browser_workspace: None,
+            last_window_title: crate::ui::APP_TITLE.to_owned(),
+            window_title_buf: String::new(),
         }
     }
 
@@ -4790,6 +4812,7 @@ impl AppState {
     pub fn open_view(&mut self, view: ActiveView) {
         self.active_view = view;
         self.enforce_active_view_enabled();
+        self.changes.pane(crate::pane::Pane::Sidebar);
         let (plugin_id, method, input) = match self.active_view {
             ActiveView::Spydr => {
                 self.spydr.view.pending_workspace.clone_from(&self.selected_workspace_id);
@@ -5572,6 +5595,7 @@ impl AppState {
                     self.explorer.diff_subscribed = None;
                     self.checkout_status_requested.clear();
                     self.board.disconnect();
+                    self.cua.disconnect();
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -5593,6 +5617,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::BoardFeed { watch, result } => self.board.receive(watch, result),
+                DaemonEvent::CuaStatus { watch, result } => {
+                    self.cua.receive(watch, result);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                    self.changes.pane(crate::pane::Pane::Composer);
+                }
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
                     method,
@@ -5601,6 +5630,10 @@ impl AppState {
                 } => {
                     if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
+                    } else if plugin_id == crate::cua::PLUGIN {
+                        self.cua.answered(&method, call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                        self.changes.pane(crate::pane::Pane::Composer);
                     } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
                         if let Err(reason) = output {
                             self.cleanup.error =
@@ -6338,6 +6371,8 @@ impl AppState {
                     }
                     active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
                     self.provider_subagents.insert(parent_agent_id.clone(), active);
+                    let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
+                    self.changes.listed(&parent_agent_id, ws.as_deref());
                     if self.is_agent_visible_or_open(&parent_agent_id) {
                         self.probe_failed_provider_subagents(&parent_agent_id);
                     }
@@ -6371,6 +6406,8 @@ impl AppState {
                             self.probe_failed_provider_subagents(&parent_id);
                         }
                     }
+                    let ws = self.agents.get(&parent_id).and_then(|a| a.snapshot.workspace_id.clone());
+                    self.changes.listed(&parent_id, ws.as_deref());
                 }
                 DaemonEvent::ProviderSubagentRemove {
                     parent_agent_id,
@@ -6383,6 +6420,8 @@ impl AppState {
                     self.provider_subagent_rate_limited.remove(&key);
                     self.provider_subagent_rate_limit_checked.remove(&key);
                     self.provider_subagent_timelines.remove(&key);
+                    let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
+                    self.changes.listed(&parent_agent_id, ws.as_deref());
                     if self.viewing_provider_subagent.as_ref()
                         == Some(&(parent_agent_id, subagent_id))
                     {
@@ -7341,11 +7380,12 @@ impl AppState {
             .agents
             .get(id)
             .map_or(AgentStatus::Idle, |a| a.snapshot.agent_status());
-        if self.lists_subagents() {
+        let with_paseo = if self.lists_subagents() {
             own
         } else {
             self.subagents.status(id, own)
-        }
+        };
+        crate::subagents::provider_status(with_paseo, self.provider_subagents_of(id))
     }
 
     /// The agent under which lists show `id`: itself, or the one it is a subagent of.
@@ -8204,6 +8244,7 @@ impl AppState {
     pub fn select_workspace(&mut self, workspace_id: String) {
         self.selected_workspace_id = Some(workspace_id.clone());
         self.active_view = ActiveView::Conversation;
+        self.changes.pane(crate::pane::Pane::Sidebar);
         self.warm_workspace_timelines(&workspace_id);
         let target = self.agent_for_workspace(&workspace_id);
         if let Some(agent_id) = target {
@@ -9177,6 +9218,7 @@ impl AppState {
         self.gallery = Default::default();
         self.plugin_catalog.clear();
         self.board = Default::default();
+        self.cua = Default::default();
         self.plugin_logs.clear();
         self.daemon_config = None;
         self.daemon_drafts = Default::default();
@@ -10481,6 +10523,7 @@ impl AppState {
         self.active_view = ActiveView::Conversation;
         self.viewing_provider_subagent = None;
         self.selected_agent_id = Some(agent_id.clone());
+        self.changes.pane(crate::pane::Pane::Sidebar);
         self.ensure_provider_subagents_listed(&agent_id);
         self.follow_queue();
         self.dismiss_alert(&agent_id);
@@ -10913,6 +10956,15 @@ impl AppState {
                 }
             }
             ExplorerTab::Board => self.board.refresh |= force,
+            ExplorerTab::Cua => {
+                if force {
+                    self.cua.refresh = true;
+                    if self.cua_available() {
+                        let cmd = self.cua.control("refresh_diagnostics");
+                        self.send_cmd(cmd);
+                    }
+                }
+            }
             ExplorerTab::Processes => {
                 if force {
                     if self.sees_processes() {
@@ -14010,10 +14062,55 @@ mod tests {
         assert_eq!(tool_label("ReadPDF", None), "Read PDF");
         assert_eq!(tool_label("mcp__paseo__list_agents", None), "List agents");
         assert_eq!(tool_label("paseo.get_agent_status", None), "Check agent");
+        assert_eq!(tool_label("paseo.create_agent", None), "Create agent");
+        assert_eq!(tool_label("Agent", None), "Sub-agent");
+        assert_eq!(tool_label("spawn_agent", None), "Sub-agent");
+        assert_eq!(tool_label("invoke_subagent", None), "Sub-agent");
+        assert_eq!(tool_label("subagent", None), "Sub-agent");
+        assert_eq!(tool_label("send_input", None), "Message sub-agent");
+        assert_eq!(tool_label("wait_agent", None), "Wait for sub-agent");
+        assert_eq!(tool_label("close_agent", None), "Close sub-agent");
+        assert_eq!(tool_label("run_workflow", None), "Workflow");
         assert_eq!(tool_label("mcp__plugin_docs_docs__find", None), "docs.find");
         assert_eq!(tool_label("mcp__plugin_a_docs__find", None), "a_docs.find");
         assert_eq!(tool_label("mail.inbox.read", None), "mail.inbox.read");
         assert_eq!(tool_label("", None), "");
+    }
+
+    #[test]
+    fn agent_status_reflects_running_provider_internal_subagents() {
+        let mut state = AppState::new(
+            "ws://127.0.0.1:1/ws".into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        let snap = AgentSnapshot {
+            id: "parent-1".into(),
+            provider: "antigravity".into(),
+            status: "idle".into(),
+            ..Default::default()
+        };
+        state.agents.insert("parent-1".into(), AgentEntry::from_snapshot(snap, None));
+        assert_eq!(state.agent_status("parent-1"), AgentStatus::Idle);
+
+        state.provider_subagents.insert(
+            "parent-1".into(),
+            vec![ProviderSubagentDescriptor {
+                id: "child-1".into(),
+                parent_agent_id: "parent-1".into(),
+                provider: "antigravity".into(),
+                title: Some("research".into()),
+                status: "running".into(),
+                ..Default::default()
+            }],
+        );
+        assert_eq!(state.agent_status("parent-1"), AgentStatus::Running);
+
+        state.provider_subagents.get_mut("parent-1").unwrap()[0].status = "completed".into();
+        assert_eq!(state.agent_status("parent-1"), AgentStatus::Idle);
     }
 
     #[test]

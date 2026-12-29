@@ -21,6 +21,7 @@ mod cron;
 mod connection;
 mod cpu_limit;
 mod crash;
+mod cua;
 mod daemon_socket;
 mod device_auth;
 mod dictation;
@@ -388,14 +389,25 @@ impl PaseoApp {
 
     /// Restarts into a new build when the user asked for it or has paused.
     fn poll_update(&mut self) {
+        self.state.tp_updates.poll(&self.ctx);
+        let check_now = std::mem::take(&mut self.state.check_updates_requested);
+        let install_now = std::mem::take(&mut self.state.install_update_requested);
         let Some(updater) = &mut self.updater else {
             return;
         };
         let paused = updater.poll(&self.ctx);
         self.state.update_ready = updater.available;
         if let Some(releases) = &mut updater.releases {
+            if install_now {
+                releases.install_now();
+            } else if check_now {
+                releases.check_now();
+            }
             releases.poll(self.state.config.download_updates);
             self.state.updates_itself = true;
+            if self.state.update_status != releases.status {
+                self.state.update_status.clone_from(&releases.status);
+            }
             if self.state.update_note != releases.note {
                 self.state.update_note.clone_from(&releases.note);
             }
@@ -1209,7 +1221,7 @@ fn main() -> eframe::Result {
     let inner = args.size.or(window.size).unwrap_or([1280.0, 820.0]);
     let mut viewport = egui::ViewportBuilder::default()
         .with_app_id(host::app_id())
-        .with_title("Paseo")
+        .with_title(ui::APP_TITLE)
         .with_inner_size(inner)
         .with_min_inner_size([640.0, 440.0])
         .with_maximized(args.size.is_none() && window.maximized)
@@ -1260,7 +1272,7 @@ fn main() -> eframe::Result {
     #[cfg(target_os = "linux")]
     let default_renderer = args.renderer.is_none();
     let result = eframe::run_native(
-        "Paseo",
+        ui::APP_TITLE,
         options,
         Box::new(move |cc| {
             Ok(Box::new(PaseoApp::new(
