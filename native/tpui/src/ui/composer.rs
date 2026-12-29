@@ -13,14 +13,14 @@ use crate::state::{
     AppState, ExplorerTab, format_compact_count, is_cloud_provider, plural, provider_entry_name,
     provider_name, relative_time,
 };
-use crate::tabs_layout::SplitPreset;
+use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
-use crate::ui::{composer_light, frame_stats, overview, pull_request, queue};
+use crate::ui::{composer_light, frame_stats, overview, pull_request, queue, tab_drag};
 use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, context_menu, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use crate::win2k::{self, Edge, Win2kIcon};
@@ -598,6 +598,11 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         }
         Some(PillAction::Sortie) => state.open_sortie_explorer(),
         Some(PillAction::Cua) => state.open_cua_explorer(),
+        Some(PillAction::SplitCua(axis)) => {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            state.open_content_in_split(content, axis);
+        }
+        Some(PillAction::CloseCuaPane(pane_id)) => state.close_split_pane(pane_id),
         Some(PillAction::ListBackgroundWork) => state.list_background_work(&agent_id),
         Some(PillAction::StopBackgroundWork(item)) => state.stop_background_work(&agent_id, &item),
         None => {}
@@ -782,6 +787,8 @@ enum PillAction {
     Changes,
     Sortie,
     Cua,
+    SplitCua(SplitAxis),
+    CloseCuaPane(u64),
     ListBackgroundWork,
     StopBackgroundWork(BackgroundWorkItem),
 }
@@ -1408,23 +1415,55 @@ fn show_status_pills(
         }
     }
     if state.cua_available() {
-        let open = state.show_right_explorer && !state.focus_mode
-            && state.explorer.active_tab == ExplorerTab::Cua;
-        let text = match state.cua.status.as_ref() {
-            Some(status) if status.takeover.paused => "CUA · Paused".to_owned(),
-            Some(status) => match status.resolution.effective {
-                crate::cua::EffectiveTarget::ThisComputer => "CUA · Local".to_owned(),
-                crate::cua::EffectiveTarget::PrivateDesktop => "CUA · Desktop".to_owned(),
-                crate::cua::EffectiveTarget::Off
-                | crate::cua::EffectiveTarget::Unavailable
-                | crate::cua::EffectiveTarget::Unknown => "CUA".to_owned(),
-            },
-            None => "CUA".to_owned(),
-        };
+        let cua_pane = state
+            .split_layout
+            .as_ref()
+            .and_then(|layout| layout.pane_for_cua());
+        let open = (state.show_right_explorer && !state.focus_mode
+            && state.explorer.active_tab == ExplorerTab::Cua)
+            || cua_pane.is_some();
+        let text = crate::ui::cua::cua_pane_title(state);
         let resp = pill(ui, state, p, &[(Mark::Icon(Icon::Monitor), text)], open);
-        let label = "Open CUA computer-use panel";
+        let label = "Open CUA computer-use panel (drag or right-click to split)";
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, label));
-        if tooltip(resp, p, label, None).clicked() {
+        if resp.is_pointer_button_down_on()
+            && ui.input(|i| i.pointer.primary_pressed())
+            && let Some(pos) =
+                ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            tab_drag::begin_content_press(ui.ctx(), state, content, pos, pos - resp.rect.min);
+        }
+        context_menu(&resp, |ui| {
+            let row = |ui: &mut Ui, icon: Icon, label: &str| {
+                menu_row(
+                    ui,
+                    p,
+                    MenuRow {
+                        icon: Some(icon),
+                        label,
+                        ..Default::default()
+                    },
+                )
+                .clicked()
+            };
+            if row(ui, Icon::Columns2, "Split right") {
+                action = Some(PillAction::SplitCua(SplitAxis::Horizontal));
+            }
+            if row(ui, Icon::Rows2, "Split down") {
+                action = Some(PillAction::SplitCua(SplitAxis::Vertical));
+            }
+            if cua_pane.is_none() && row(ui, Icon::LayoutGrid, "Open in split") {
+                action = Some(PillAction::SplitCua(SplitAxis::Horizontal));
+            }
+            if let Some(pane_id) = cua_pane {
+                menu_separator(ui, p);
+                if row(ui, Icon::X, "Close split pane") {
+                    action = Some(PillAction::CloseCuaPane(pane_id));
+                }
+            }
+        });
+        if tooltip(resp, p, label, None).clicked() && !tab_drag::is_active(ui.ctx()) {
             action = Some(PillAction::Cua);
         }
     }

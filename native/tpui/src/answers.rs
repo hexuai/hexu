@@ -600,8 +600,15 @@ impl AppState {
         let agent_id = self.selected_agent_id.as_ref().filter(|_| watches);
         let dock = if self.quick_terminal.open_id().is_some() {
             Some(&self.quick_terminal.dock)
+        } else if self.active_view == ActiveView::Terminal {
+            Some(&self.terminal_dock)
+        } else if self.active_view == ActiveView::Conversation {
+            self.split_layout
+                .as_ref()
+                .filter(|layout| layout.active_content().is_some_and(|c| c.is_terminal()))
+                .and_then(|layout| self.split_terminal_docks.get(&layout.active_pane))
         } else {
-            (self.active_view == ActiveView::Terminal).then_some(&self.terminal_dock)
+            None
         };
         let terminal_id = dock.and_then(|dock| dock.observing.as_ref());
         let known = self.presence.sent.as_ref().is_some_and(|(sent, at)| {

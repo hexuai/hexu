@@ -262,7 +262,7 @@ pub enum UiCommand {
     },
     CloseTerminal { terminal_id: String },
     /// Follows a terminal in place of the one that the same dock followed before.
-    ObserveTerminal { quick: bool, terminal_id: Option<String>, generation: u64, rows: u16, cols: u16 },
+    ObserveTerminal { slot: TerminalSlot, terminal_id: Option<String>, generation: u64, rows: u16, cols: u16 },
     ResizeTerminal { terminal_id: String, rows: u16, cols: u16, claim: bool },
     ColorTerminal { terminal_id: String, colors: crate::protocol::TerminalColors, claim: bool },
     SendTerminalInput {
@@ -613,8 +613,16 @@ impl TerminalsWatch {
     }
 }
 
+/// Identifies which terminal surface owns an active terminal stream subscription.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TerminalSlot {
+    Main,
+    Quick,
+    SplitPane(u64),
+}
+
 struct TerminalObservation {
-    quick: bool,
+    slot: TerminalSlot,
     terminal_id: String,
     request_id: String,
     generation: u64,
@@ -2352,8 +2360,8 @@ async fn run_client_loop(
                                     requests.branch_queries.insert(req_id, (cwd, query));
                                     pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
-                                UiCommand::ObserveTerminal { quick, terminal_id, generation, rows, cols } => {
-                                    let old = requests.observed.iter().position(|old| old.quick == quick);
+                                UiCommand::ObserveTerminal { slot, terminal_id, generation, rows, cols } => {
+                                    let old = requests.observed.iter().position(|old| old.slot == slot);
                                     if let Some(release) = old.and_then(|at| requests.observed.swap_remove(at).release()) {
                                         pending_ops.push(TpC2sOp::RawJson(release));
                                     }
@@ -2363,7 +2371,7 @@ async fn run_client_loop(
                                             &request_id, &terminal_id, rows, cols,
                                         );
                                         requests.observed.push(TerminalObservation {
-                                            quick, terminal_id, request_id, generation, subscription: None,
+                                            slot, terminal_id, request_id, generation, subscription: None,
                                         });
                                         pending_ops.push(TpC2sOp::RawJson(message));
                                     }
@@ -6270,10 +6278,15 @@ mod tests {
     #[test]
     fn two_terminals_stream_side_by_side() {
         let mut requests = Requests::default();
-        for (quick, generation) in [(false, 4), (true, 5)] {
+        for (slot, generation) in [
+            (TerminalSlot::Main, 4),
+            (TerminalSlot::Quick, 5),
+            (TerminalSlot::SplitPane(1), 6),
+            (TerminalSlot::SplitPane(2), 7),
+        ] {
             let request_id = format!("r{generation}");
             requests.observed.push(TerminalObservation {
-                quick,
+                slot,
                 terminal_id: format!("t{generation}"),
                 request_id: request_id.clone(),
                 generation,
@@ -6283,17 +6296,19 @@ mod tests {
                 "requestId": request_id, "subscriptionId": format!("s{generation}"), "slot": generation, "error": null } });
             receive(&mut requests, &answer);
         }
-        for slot in [4_u8, 5] {
+        for slot in [4_u8, 5, 6, 7] {
             let (events, _) = receive_frame(&mut requests, &[0x01, slot, b'x']);
             assert!(matches!(events.as_slice(), [DaemonEvent::TerminalFrame { generation, .. }]
                 if *generation == u64::from(slot)));
         }
-        assert!(receive_frame(&mut requests, &[0x01, 6, b'x']).0.is_empty());
+        assert!(receive_frame(&mut requests, &[0x01, 8, b'x']).0.is_empty());
 
         let exit = json!({ "type": "terminal_stream_exit", "payload": { "terminalId": "t4", "subscriptionId": "s4" } });
         let (events, _) = receive(&mut requests, &exit);
         assert!(matches!(events.as_slice(), [DaemonEvent::TerminalEnded { generation: 4, error: None }]));
         assert_eq!(requests.terminal_in(5), Some(5));
+        assert_eq!(requests.terminal_in(6), Some(6));
+        assert_eq!(requests.terminal_in(7), Some(7));
     }
 
     #[test]

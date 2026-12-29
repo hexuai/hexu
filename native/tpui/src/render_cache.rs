@@ -1227,9 +1227,25 @@ pub fn compute_frame_key(
     if let Some(layout) = &state.split_layout {
         fn hash_split_node(mut h: u64, node: &crate::tabs_layout::SplitNode) -> u64 {
             match node {
-                crate::tabs_layout::SplitNode::Leaf { pane_id, agent_id } => {
+                crate::tabs_layout::SplitNode::Leaf { pane_id, content } => {
                     h = hash_u64(h, (*pane_id << 1) | 1);
-                    hash_opt_str(h, agent_id.as_deref())
+                    match content {
+                        None => hash_u64(h, 0),
+                        Some(crate::tabs_layout::PaneContent::Agent { id }) => {
+                            hash_opt_str(hash_u64(h, 1), Some(id.as_str()))
+                        }
+                        Some(crate::tabs_layout::PaneContent::Terminal { id, workspace_id }) => {
+                            let h = hash_opt_str(hash_u64(h, 2), id.as_deref());
+                            hash_opt_str(h, workspace_id.as_deref())
+                        }
+                        Some(crate::tabs_layout::PaneContent::Browser { id }) => {
+                            hash_opt_str(hash_u64(h, 3), id.as_deref())
+                        }
+                        Some(crate::tabs_layout::PaneContent::Cua { workspace_id }) => {
+                            hash_opt_str(hash_u64(h, 4), workspace_id.as_deref())
+                        }
+                        Some(crate::tabs_layout::PaneContent::Unknown) => hash_u64(h, 5),
+                    }
                 }
                 crate::tabs_layout::SplitNode::Split {
                     axis,
@@ -1258,12 +1274,15 @@ pub fn compute_frame_key(
     if let Some(layout) = &state.split_layout {
         fn push_agents<'a>(node: &'a crate::tabs_layout::SplitNode, out: &mut Vec<&'a str>) {
             match node {
-                crate::tabs_layout::SplitNode::Leaf { agent_id: Some(id), .. } => {
+                crate::tabs_layout::SplitNode::Leaf {
+                    content: Some(crate::tabs_layout::PaneContent::Agent { id }),
+                    ..
+                } => {
                     if !out.contains(&id.as_str()) {
                         out.push(id.as_str());
                     }
                 }
-                crate::tabs_layout::SplitNode::Leaf { agent_id: None, .. } => {}
+                crate::tabs_layout::SplitNode::Leaf { .. } => {}
                 crate::tabs_layout::SplitNode::Split { first, second, .. } => {
                     push_agents(first, out);
                     push_agents(second, out);
@@ -1407,6 +1426,7 @@ pub fn check_cache_eligibility(
         || state.active_view == ActiveView::Terminal
         || state.quick_terminal.is_visible()
         || state.active_view == ActiveView::Browser
+        || (state.active_view == ActiveView::Conversation && state.is_split_showing_non_agent())
         || !processes_view_cache_eligible(state)
         || state.active_view == ActiveView::AgentGraph
         || state.active_view == ActiveView::Arena

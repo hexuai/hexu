@@ -4,14 +4,15 @@ use crate::{
     icons::Icon,
     protocol::TerminalInfo,
     state::{ActiveView, AppState},
+    tabs_layout::PaneContent,
     theme::Palette,
-    ui::widgets::empty_state,
+    ui::widgets::{ButtonKind, TextButton, empty_state},
 };
 use egui::Ui;
 
 #[cfg(tpui_ghostty)]
 use crate::{
-    client::UiCommand,
+    client::{TerminalSlot, UiCommand},
     clipboard::write_clipboard_text,
     mono_font,
     state::ConnectionState,
@@ -219,6 +220,17 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     );
 }
 
+#[cfg(not(tpui_ghostty))]
+pub fn show_in_pane(
+    ui: &mut Ui,
+    state: &mut AppState,
+    _pane_id: u64,
+    _terminal_id: Option<&str>,
+    _is_active: bool,
+) {
+    show(ui, state);
+}
+
 #[cfg(tpui_ghostty)]
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
@@ -234,6 +246,53 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     };
     let look = Look { palette: p, opacity: 1.0, corners: CornerRadius::ZERO };
     show_session(ui, state, false, id, look);
+}
+
+#[cfg(tpui_ghostty)]
+pub fn show_in_pane(
+    ui: &mut Ui,
+    state: &mut AppState,
+    pane_id: u64,
+    terminal_id: Option<&str>,
+    is_active: bool,
+) {
+    let p = state.palette;
+    let resolved = terminal_id
+        .filter(|id| {
+            !state.terminal_tabs.listed
+                || state.terminal_tabs.entries.iter().any(|t| t.id == *id)
+        })
+        .map(str::to_owned)
+        .or_else(|| {
+            terminal_id
+                .is_none()
+                .then(|| state.terminal_tabs.selected.clone())
+                .flatten()
+        });
+    let Some(id) = resolved else {
+        let tabs = &state.terminal_tabs;
+        let can_create = matches!(state.connection, ConnectionState::Connected(_))
+            && state.selected_directory().is_some()
+            && !tabs.creating;
+        let (title, hint) = match &tabs.error {
+            Some(error) => ("No terminal", error.as_str()),
+            None if tabs.creating => {
+                ("Starting a terminal", "The daemon opens a shell in this folder.")
+            }
+            None if terminal_id.is_some() => (
+                "Terminal closed",
+                "This terminal is no longer open in the current workspace.",
+            ),
+            None => ("No terminals", "Start a new terminal in this workspace."),
+        };
+        let btn = can_create.then(|| TextButton::new(ButtonKind::Primary, "New terminal"));
+        if empty_state(ui, &p, Icon::SquareTerminal, title, hint, btn) {
+            state.create_terminal_in_pane(pane_id);
+        }
+        return;
+    };
+    let look = Look { palette: p, opacity: 1.0, corners: CornerRadius::ZERO };
+    show_session_in_slot(ui, state, TerminalSlot::SplitPane(pane_id), id, look, is_active);
 }
 
 /// Paints what the Quick Terminal showed last, while it goes away.
@@ -252,6 +311,19 @@ pub(super) fn show_leaving(ui: &Ui, state: &mut AppState, pane: Rect, look: Look
 
 #[cfg(tpui_ghostty)]
 pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, quick: bool, id: String, look: Look) {
+    let slot = if quick { TerminalSlot::Quick } else { TerminalSlot::Main };
+    show_session_in_slot(ui, state, slot, id, look, true);
+}
+
+#[cfg(tpui_ghostty)]
+fn show_session_in_slot(
+    ui: &mut Ui,
+    state: &mut AppState,
+    slot: TerminalSlot,
+    id: String,
+    look: Look,
+    auto_focus: bool,
+) {
     let p = look.palette;
     let menu_palette = state.palette;
     let metrics = CodeMetrics::new(ui.ctx(), state.config.terminal_font_size);
@@ -263,11 +335,11 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, quick: bool, id: S
         empty_state(ui, &p, Icon::SquareTerminal, "Not connected", hint, None);
         return;
     }
-    if state.dock_mut(quick).observing.as_ref() != Some(&id) {
-        state.observe_terminal(quick, Some(id.clone()), rows, cols);
+    if state.dock_for_slot_mut(slot).observing.as_ref() != Some(&id) {
+        state.observe_terminal_slot(slot, Some(id.clone()), rows, cols);
     }
     let shares_colors = state.features().terminal_palette_ownership;
-    let dock = state.dock_mut(quick);
+    let dock = state.dock_for_slot_mut(slot);
     let Some(grid) = &mut dock.grid else {
         look.fill(ui.painter(), pane, p.surface0);
         let error = dock.error.as_deref().unwrap_or("Could not initialize Ghostty");
@@ -278,13 +350,13 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, quick: bool, id: S
     ui.allocate_space(pane.size());
     let response = ui.interact(
         area,
-        ui.scope_id().with(("terminal", &id)),
+        ui.scope_id().with(("terminal", slot, &id)),
         Sense::click_and_drag(),
     );
     let first_frame = dock.focus != Some(response.id);
     dock.focus = Some(response.id);
     let pressed = response.clicked() || response.drag_started();
-    if first_frame || pressed {
+    if (first_frame && auto_focus) || pressed {
         response.request_focus();
     }
     // The shell takes the size and colours of the device that someone uses last. A window that only
@@ -1246,25 +1318,71 @@ fn full_title(terminal: &TerminalInfo) -> &str {
     terminal.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&terminal.name)
 }
 
+/// Short display title for a terminal ID, used in split pane headers and drag ghosts.
+pub(crate) fn terminal_title(state: &AppState, terminal_id: Option<&str>) -> String {
+    let target = terminal_id.or(state.terminal_tabs.selected.as_deref());
+    target
+        .and_then(|id| state.terminal_tabs.entries.iter().find(|t| t.id == id))
+        .map(|t| short_title(full_title(t)).to_owned())
+        .unwrap_or_else(|| "Terminal".to_owned())
+}
+
 pub fn rail(ui: &Ui, state: &AppState, available: f32, others: impl FnOnce() -> f32) -> Rail {
     let titles = visible_tabs(state).map(|terminal| short_title(full_title(terminal)));
     Rail::new(ui, titles, false, available, others)
 }
 
 pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
-    let entries = visible_tabs(state).map(|terminal| Tab {
-        id: &terminal.id,
-        title: short_title(full_title(terminal)),
-        tooltip: full_title(terminal),
-        icon: Icon::SquareTerminal,
-        selected: state.active_view == ActiveView::Terminal
-            && state.terminal_tabs.selected.as_ref() == Some(&terminal.id),
-        loading: false,
-        pinned: false,
-        close_label: "Close terminal",
-        name: Some(full_title(terminal)),
+    let workspace = state.terminal_tabs.workspace.clone();
+    let split_panes: Vec<(u64, String)> = state
+        .split_layout
+        .as_ref()
+        .map(|layout| {
+            layout
+                .pane_ids()
+                .into_iter()
+                .enumerate()
+                .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let entries = visible_tabs(state).map(|terminal| {
+        let split_pane_id = state
+            .split_layout
+            .as_ref()
+            .and_then(|layout| layout.pane_for_terminal(&terminal.id));
+        let active_in_split = state.active_view == ActiveView::Conversation
+            && split_pane_id.is_some()
+            && state
+                .split_layout
+                .as_ref()
+                .is_some_and(|layout| Some(layout.active_pane) == split_pane_id);
+        let move_targets = split_panes
+            .iter()
+            .filter(|(pid, _)| Some(*pid) != split_pane_id)
+            .cloned()
+            .collect();
+        Tab {
+            id: &terminal.id,
+            title: short_title(full_title(terminal)),
+            tooltip: full_title(terminal),
+            icon: Icon::SquareTerminal,
+            selected: (state.active_view == ActiveView::Terminal
+                && state.terminal_tabs.selected.as_ref() == Some(&terminal.id))
+                || active_in_split,
+            loading: false,
+            pinned: false,
+            close_label: "Close terminal",
+            name: Some(full_title(terminal)),
+            split_content: Some(PaneContent::terminal(
+                Some(terminal.id.clone()),
+                workspace.clone(),
+            )),
+            split_pane_id,
+            move_targets,
+        }
     });
-    let clicked = rail.show(ui, p, "workspace_terminal_tabs", (left, cy), entries);
+    let clicked = rail.show(ui, state, p, "workspace_terminal_tabs", (left, cy), entries);
     let clicked = clicked.and_then(|(i, action)| Some((visible_tabs(state).nth(i)?.id.clone(), action)));
     match clicked {
         Some((id, Action::Close)) => {
@@ -1274,12 +1392,40 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
         }
         Some((terminal_id, Action::Rename(title))) => state.ask(Ask::RenameTerminal { terminal_id, title }),
         Some((id, Action::Select)) => {
-            state.quick_terminal.hide();
-            if state.terminal_dock.error.is_some() {
-                state.observe_terminal(false, None, 24, 80);
+            if state.active_view == ActiveView::Conversation
+                && let Some(pane_id) = state
+                    .split_layout
+                    .as_ref()
+                    .and_then(|layout| layout.pane_for_terminal(&id))
+            {
+                state.focus_split_pane(pane_id);
+            } else {
+                state.quick_terminal.hide();
+                if state.terminal_dock.error.is_some() {
+                    state.observe_terminal(false, None, 24, 80);
+                }
+                state.terminal_tabs.selected = Some(id);
+                state.active_view = ActiveView::Terminal;
             }
-            state.terminal_tabs.selected = Some(id);
-            state.active_view = ActiveView::Terminal;
+        }
+        Some((id, Action::Split(axis))) => {
+            let content = PaneContent::terminal(Some(id), workspace);
+            state.open_content_in_split(content, axis);
+        }
+        Some((id, Action::OpenInSplit)) => {
+            let content = PaneContent::terminal(Some(id), workspace);
+            state.open_content_in_split(content, crate::tabs_layout::SplitAxis::Horizontal);
+        }
+        Some((id, Action::MoveToPane(pane_id))) => {
+            let content = PaneContent::terminal(Some(id), workspace);
+            state.set_split_pane_content(pane_id, content);
+        }
+        Some((id, Action::ShowOnlyPane)) => {
+            let content = PaneContent::terminal(Some(id), workspace);
+            state.unsplit_to_content(Some(content));
+        }
+        Some((_, Action::CloseSplitPane(pane_id))) => {
+            state.close_split_pane(pane_id);
         }
         None => {}
     }
