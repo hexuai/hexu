@@ -1425,7 +1425,10 @@ fn inline_text(
     }
     crate::pane::scrub(resp.interact_rect);
     let origin = resp.rect.min.to_vec2();
-    let pointer = resp.hover_pos().map(|pointer| pointer - origin);
+    let pointer = resp
+        .hover_pos()
+        .or_else(|| resp.secondary_clicked().then(|| resp.interact_pointer_pos()).flatten())
+        .map(|pointer| pointer - origin);
     let hit = pointer.and_then(|pointer| char_at(&galley, pointer));
     let line = |part: Rect, y: f32, color: Color32| {
         let part = part.translate(origin);
@@ -1435,7 +1438,7 @@ fn inline_text(
     };
     let mut start = 0;
     let mut target = None;
-    for span in spans {
+    for (span_idx, span) in spans.iter().enumerate() {
         let range = start..start + span.text().chars().count();
         start = range.end;
         match span {
@@ -1458,16 +1461,27 @@ fn inline_text(
                 for (part, baseline) in row_parts(&galley, range) {
                     line(part, baseline + 2.0, color);
                     if hot && pointer.is_some_and(|pointer| part.y_range().contains(pointer.y)) {
-                        target = Some((part.translate(origin), url));
+                        target = Some((span_idx, part.translate(origin), url.as_str()));
                     }
                 }
             }
             _ => {}
         }
     }
-    let Some((part, url)) = target else {
+    let menu_active = crate::ui::link_menu::show_inline_link_context_menu(
+        ui,
+        &resp,
+        p,
+        spans,
+        target.map(|(span_idx, _, url)| (span_idx, url)),
+        cwd,
+    );
+    let Some((_, part, url)) = target else {
         return;
     };
+    if menu_active {
+        return;
+    }
     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         let external = ui.input(|input| input.modifiers.ctrl || input.modifiers.mac_cmd);

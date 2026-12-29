@@ -2486,7 +2486,11 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let width = if ui.is_sizing_pass() { row.natural_width(ui) } else { ui.available_width() };
     let size = Vec2::new(width, menu_row_height());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let hot = resp.hovered() || resp.has_focus();
+    let submenu_open = row.submenu
+        && egui::containers::menu::MenuState::from_ui(ui, |state, _| {
+            state.open_item == Some(egui::containers::menu::SubMenu::id_from_widget_id(resp.id))
+        });
+    let hot = resp.hovered() || resp.has_focus() || submenu_open;
     if p.win2k && hot {
         ui.painter().rect_filled(rect, 0.0, win2k::SELECTION);
     } else {
@@ -3031,6 +3035,28 @@ pub fn segmented_control<T: Copy + PartialEq>(
     choices: &[(T, &str)],
     current: T,
 ) -> Option<T> {
+    segmented_control_inner(ui, p, choices, current, false)
+}
+
+/// Like [`segmented_control`], and when `focus_current` is true scrolls the control into view and
+/// focuses the active option.
+pub fn segmented_control_focus<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    p: &Palette,
+    choices: &[(T, &str)],
+    current: T,
+    focus_current: bool,
+) -> Option<T> {
+    segmented_control_inner(ui, p, choices, current, focus_current)
+}
+
+fn segmented_control_inner<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    p: &Palette,
+    choices: &[(T, &str)],
+    current: T,
+    focus_current: bool,
+) -> Option<T> {
     const PAD_X: f32 = 10.0;
     const TIGHT_PAD_X: f32 = 5.0;
     const INSET: f32 = 2.0;
@@ -3091,6 +3117,10 @@ pub fn segmented_control<T: Copy + PartialEq>(
         x += width;
         let resp = ui.interact(cell, slot.id.with(*label), Sense::click());
         let selected = *value == current;
+        if focus_current && selected {
+            resp.request_focus();
+            ui.scroll_to_rect(rect.expand(12.0), Some(Align::Center));
+        }
         if p.win2k {
             // Toggle buttons side by side, of which one is latched.
             let cell = cell.expand2(Vec2::new(0.0, INSET));
@@ -3105,9 +3135,17 @@ pub fn segmented_control<T: Copy + PartialEq>(
                 win2k::paint_focus(ui.painter(), cell.shrink(4.0), Color32::BLACK);
             }
         } else {
-        let bare = !selected || pill.select(ui, resp.id, cell);
-        let hot = bare && (resp.hovered() || resp.has_focus());
-        paint_hover(ui, p, resp.id, cell, CornerRadius::same(4), hot);
+            let bare = !selected || pill.select(ui, resp.id, cell);
+            let hot = bare && (resp.hovered() || resp.has_focus());
+            paint_hover(ui, p, resp.id, cell, CornerRadius::same(4), hot);
+            if resp.has_focus() {
+                ui.painter().rect_stroke(
+                    cell,
+                    CornerRadius::same(4),
+                    Stroke::new(1.0, p.border_focus),
+                    StrokeKind::Inside,
+                );
+            }
         }
         let pos = cell.center() - galley.size() * 0.5;
         ui.painter().galley(pos, galley, p.foreground);

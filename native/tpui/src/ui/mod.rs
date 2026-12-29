@@ -26,6 +26,7 @@ pub mod glass;
 pub mod help;
 pub mod home;
 pub(crate) mod link_card;
+pub(crate) mod link_menu;
 mod mode_rates;
 pub mod new_workspace;
 pub mod overview;
@@ -380,6 +381,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let frame_start = Instant::now();
     link_card::set_local(crate::local_diff::is_local_daemon(&state.daemon_url));
     let ctx = ui.ctx().clone();
+    crate::browser::set_link_open_target(&ctx, state.config.link_open_target);
     let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);
     let win2k = state.palette.win2k;
@@ -791,6 +793,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     tab_drag::finish_frame(&ctx, state);
     if let Some(notice) = media::take_notice(&ctx) {
         state.show_toast(notice);
+    }
+    if let Some(notice) = crate::browser::take_pending_toast(&ctx) {
+        state.show_toast(notice);
+    }
+    if settings::take_open_links_settings(&ctx) {
+        state.open_view(ActiveView::Settings);
     }
     let toast_anchor = if media::is_lightbox_open(&ctx) || mermaid::is_fullscreen_open(&ctx) {
         ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0)
