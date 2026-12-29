@@ -186,6 +186,40 @@ fn a_row_moves_with_the_list_without_being_painted() {
 }
 
 #[test]
+fn what_moves_in_a_row_stays_visible_wherever_the_row_goes() {
+    let mut window = Window::new();
+    let (painted, scrolled) = (Cell::new(0), Cell::new(0.0));
+    // Below the view, where rows are painted ahead.
+    let start = VIEW.bottom() + MARGIN - 40.0;
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            stays_live();
+            ui.advance_cursor_after_rect(Rect::from_min_size(Pos2::ZERO, vec2(1.0, start - scrolled.get())));
+            row(ui, row_part("runs"), |ui| {
+                painted.set(painted.get() + 1);
+                let (rect, _) = ui.allocate_exact_size(vec2(100.0, 20.0), Sense::hover());
+                let write = move |painter: &Painter, _: f64| {
+                    let font = egui::FontId::default();
+                    painter.text(rect.min, egui::Align2::LEFT_TOP, "moves", font, Color32::WHITE);
+                };
+                moving(ui.painter(), rect, 0.0, write);
+                1.0
+            });
+            0.0
+        });
+    };
+    window.settle(body);
+    painted.set(0);
+    let offset = window.ctx.global_style().spacing.item_spacing.y;
+    for by in [400.0, 550.0, 670.0] {
+        scrolled.set(by);
+        window.frame(Vec::new(), body);
+        assert_eq!(window.top_of("moves"), Some(start + offset - by), "moved by {by}");
+    }
+    assert_eq!(painted.get(), 0, "the row was kept");
+}
+
+#[test]
 fn daemon_events_leave_the_rows_before_the_first_changed_one() {
     let mut window = Window::new();
     let painted = [const { Cell::new(0) }; 4];

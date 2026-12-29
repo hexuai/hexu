@@ -777,7 +777,9 @@ impl MovingPart {
             return;
         }
         widgets::keep_animated();
-        let painter = ui.painter().with_clip_rect(self.clip);
+        // It is painted where it was at first, which may be out of view, and moved with its clip.
+        let mut painter = ui.painter().clone();
+        painter.set_clip_rect(self.clip.translate(-self.by));
         let from = next_shape(&painter);
         (self.paint)(&painter, FRAME.get().now + self.ahead);
         if self.by != Vec2::ZERO {
