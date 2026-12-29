@@ -3691,7 +3691,8 @@ fn show_row(
     if inspected {
         ui.painter().rect_filled(rect, radius, selected_fill(p));
     }
-    paint_hover(ui, p, resp.id, rect, radius, hovered || has_open_menu(ui, &resp));
+    let is_lit = (hovered || has_open_menu(ui, &resp)) && !inspected;
+    paint_hover(ui, p, resp.id, rect, radius, is_lit);
     flow::opens(&resp);
     let columns = Columns::new(rect, list.show_gpu, list.show_net, list.mode);
     let cy = rect.center().y;

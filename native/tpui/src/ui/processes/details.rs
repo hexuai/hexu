@@ -2,7 +2,7 @@
 
 use super::{disk_text, format_memory, format_rate, format_uptime, net_split};
 use crate::processes::ProcessInfo;
-use crate::state::{home_relative, plural};
+use crate::state::home_relative;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::widgets::{copy_button_at, neutral_fill, paint_cached_text, row_galley_top};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -14,6 +14,8 @@ use std::sync::Arc;
 const LINE_HEIGHT: f32 = 24.0;
 const PAD: f32 = 6.0;
 const COPY_SIZE: f32 = 24.0;
+/// With less room for the values, the command has the full width and no label.
+const NARROW: f32 = 280.0;
 /// Command lines can have thousands of characters. The copy button copies all of them.
 const COMMAND_ROWS: usize = 6;
 const COMMAND_CHARS: usize = 2000;
@@ -58,16 +60,8 @@ fn lines_of(info: &ProcessInfo, started_by: Option<String>) -> Vec<Line> {
     if let Some(uptime) = format_uptime(info.started_at) {
         lines.push(Line::text("Running for", uptime));
     }
-    let mut held = Vec::new();
     if info.threads > 0 {
-        held.push(plural(info.threads as usize, "thread"));
-    }
-    if info.open_fds > 0 {
-        let noun = if cfg!(windows) { "handle" } else { "open file" };
-        held.push(plural(info.open_fds as usize, noun));
-    }
-    if !held.is_empty() {
-        lines.push(Line::text("Holds", held.join(", ")));
+        lines.push(Line::text("Threads", info.threads.to_string()));
     }
     if info.disk.total() >= 512 {
         lines.push(Line::text("Disk", disk_text(info.disk)));
@@ -94,7 +88,13 @@ fn lines_of(info: &ProcessInfo, started_by: Option<String>) -> Vec<Line> {
         };
         Line::code("", shown, "Copy address", remote)
     });
-    push_list(&mut lines, "Uses", &info.open_scratch_paths, 2, |path| {
+    let open_files = if cfg!(windows) { "Open handles" } else { "Open files" };
+    let mut label = open_files;
+    if info.open_fds > 0 {
+        lines.push(Line::text(open_files, info.open_fds.to_string()));
+        label = "";
+    }
+    push_list(&mut lines, label, &info.open_scratch_paths, 2, |path| {
         Line::code("", home_relative(Path::new(path)), "Copy path", path.clone())
     });
     lines
@@ -127,7 +127,7 @@ pub(crate) fn show_process_details(
     inset: f32,
     radius: CornerRadius,
 ) -> Rect {
-    let lines = lines_of(info, started_by);
+    let mut lines = lines_of(info, started_by);
     let label_font = ui_font(Weight::Regular, 12.0);
     let label_width = |line: &Line| {
         let galley = ui
@@ -137,8 +137,21 @@ pub(crate) fn show_process_details(
     };
     let labels = lines.iter().map(label_width).fold(0.0, f32::max).ceil() + 16.0;
     let width = ui.available_width();
-    let room = (width - inset - labels - COPY_SIZE - 8.0).max(40.0);
-    let values: Vec<Arc<Galley>> = lines.iter().map(|line| layout_value(ui, p, line, room)).collect();
+    let room = (width - inset - labels - 8.0).max(40.0);
+    let is_narrow = room < NARROW;
+    if is_narrow {
+        lines[0].label = "";
+    }
+    // The indent and the room of a value.
+    let place = |i: usize, line: &Line| {
+        let (indent, room) = if i == 0 && is_narrow { (0.0, room + labels) } else { (labels, room) };
+        (indent, room - if line.copy.is_some() { COPY_SIZE } else { 0.0 })
+    };
+    let values: Vec<Arc<Galley>> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| layout_value(ui, p, line, place(i, line).1))
+        .collect();
 
     // A further row of a wrapped value adds its own height to the line.
     let line_height = ui_row(LINE_HEIGHT);
@@ -160,7 +173,7 @@ pub(crate) fn show_process_details(
         let at = Pos2::new(rect.left() + inset, cy);
         let color = p.foreground_muted;
         paint_cached_text(ui.painter(), at, Align2::LEFT_CENTER, line.label, label_font.clone(), color);
-        let left = at.x + labels;
+        let left = at.x + place(i, line).0;
         let right = left + value.size().x;
         let value_at = Pos2::new(left, row_galley_top(ui.painter(), cy, &value));
         ui.painter().galley(value_at, value, p.foreground);

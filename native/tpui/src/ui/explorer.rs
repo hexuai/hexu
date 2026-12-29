@@ -15,9 +15,9 @@ use crate::markdown::line_height;
 use crate::processes::{Owner, ProcessInfo};
 use crate::session::kept_scroll;
 use crate::state::{
-    ActiveView, AppState, ConnectionState, ExplorerTab, error_text, home_relative, plural,
+    ActiveView, AppState, ConnectionState, ExplorerTab, error_text, plural,
 };
-use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::disk::show_disk_tab;
 use crate::ui::processes::{
     command_line, cpu_tone, end_button, format_cpu, format_memory, paint_command, paint_ports,
@@ -27,13 +27,13 @@ use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, TextButton, Tone,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, TextButton,
     cached_no_wrap_galley, context_menu, copy_button, dialog_backdrop, diff_sign_width,
-    empty_state, hairline, has_open_menu, hover_fill, label_at, lines_tooltip, menu_row, menu_separator, muted,
+    empty_state, hairline, has_open_menu, label_at, lines_tooltip, menu_row, menu_separator, muted,
     neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon, paint_meter,
     paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
     pointer_in, row_galley_top, scroll_with_key, search_field, segmented_control, selected_fill,
-    show_with_end_fades, text_tooltip, tooltip, truncated_galley,
+    show_with_end_fades, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -43,7 +43,6 @@ use egui::{
 use fastframe_fonts::Weight;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -3377,7 +3376,7 @@ fn show_processes_tab(ui: &mut Ui, state: &mut AppState) {
                         action = Some(picked);
                     }
                     if inspected {
-                        show_inspected_process(ui, state, &p, &row.info, row.depth);
+                        show_inspected_process(ui, state, &p, &row.info);
                     }
                 }
                 ui.add_space(8.0);
@@ -3469,7 +3468,7 @@ fn show_workspace_process_row(
     if inspected {
         ui.painter().rect_filled(rect, radius, selected_fill(p));
     }
-    paint_hover(ui, p, resp.id, rect, radius, hovered || menu_open);
+    paint_hover(ui, p, resp.id, rect, radius, (hovered || menu_open) && !inspected);
     flow::opens(&resp);
 
     let cy = rect.center().y;
@@ -3650,11 +3649,10 @@ fn show_inspected_process(
     state: &AppState,
     p: &Palette,
     info: &ProcessInfo,
-    depth: u8,
 ) {
     let slot = ui.available_rect_before_wrap();
     let room = slot.shrink2(Vec2::new(MARGIN, 0.0));
-    let inset = PROCESS_FIRST_X + f32::from(depth.min(2)) * PROCESS_INDENT + 12.0;
+    let inset = PROCESS_FIRST_X + 12.0;
     let radius = CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 };
     let agent = process_agent_label(state, &info.owner);
     let mut column = ui.new_child(UiBuilder::new().id_salt("details").max_rect(room));
@@ -4208,7 +4206,7 @@ mod tests {
         assert!(texts.iter().any(|t| t.starts_with("2 processes ")), "{texts:?}");
         with_explorer_state(view_id(), |view| view.process_inspected = Some("30:1".into()));
         let texts = render(&mut state);
-        for text in ["vite --port 5173", "localhost:5173", "Started by", "Builder", "2 threads, 12 open files"] {
+        for text in ["vite --port 5173", "localhost:5173", "Started by", "Builder", "Open files", "12"] {
             assert!(texts.iter().any(|t| t == text), "{text}: {texts:?}");
         }
 
