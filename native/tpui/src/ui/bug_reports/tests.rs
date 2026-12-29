@@ -292,6 +292,156 @@ fn a_text_that_was_edited_is_what_is_published() {
     assert_eq!(draft.title, "the title and more");
 }
 
+/// A crash whose issue is filed, as it is saved then.
+fn filed(of_daemon: bool, fixable: bool) -> Case {
+    let mut filed = case(Step::Issue, Stage::Done);
+    for step in [Step::Cause, Step::Issue] {
+        filed.set_progress(step, Progress::Done);
+    }
+    (filed.of_daemon, filed.note, filed.place) = (of_daemon, "The issue is filed".into(), "/work/bug".into());
+    filed.triage = Some(prompts::Triage { verdict: Verdict::Bug, confidence: Confidence::High, reproduced: true, fixable, ..Default::default() });
+    filed.issue_link = Some(Link { number: 25, url: "https://github.com/o/n/issues/25".into(), ..Link::default() });
+    filed.run = Some(Run::of("agent-0"));
+    filed
+}
+
+fn with_fix(mut case: Case) -> Case {
+    case.step = Step::Fix;
+    case.set_progress(Step::Fix, Progress::Done);
+    case.note = "The fix is in the checkout".into();
+    case.fix = Some(prompts::Fix { fixed: true, summary: "s".into(), ..Default::default() });
+    case.change = Some(Default::default());
+    case
+}
+
+fn open(case: Case) -> Screen {
+    let mut screen = Screen::new(vec![case]);
+    screen.state.bug_reports.open_case = Some(ID.into());
+    for _ in 0..2 {
+        screen.page(Vec::new());
+    }
+    screen.actions();
+    screen
+}
+
+fn track(issue: &str, fix: &str, pull: &str) -> String {
+    format!("Find the cause: Done, File an issue: {issue}, Write a fix: {fix}, Open a pull request: {pull}")
+}
+
+#[test]
+fn after_the_issue_the_page_offers_a_fix_and_says_what_comes_later() {
+    for (of_daemon, fixable, says) in [
+        (true, false, "This crash is in the Paseo daemon"),
+        (true, true, "For a change in its paseo folder"),
+        (false, false, "The diagnosis sees no simple fix"),
+        (false, true, ""),
+    ] {
+        for width in [380.0, 900.0] {
+            let mut screen = open(filed(of_daemon, fixable));
+            screen.size.x = width;
+            screen.page(Vec::new());
+            let words = screen.texts.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(words.contains(says) && words.contains("A pull request needs a fix first."), "{words}");
+            assert!(screen.find(&track("Done", "Can begin", "Needs a fix")).is_some(), "{:?}", screen.nodes);
+            assert_eq!(screen.find("Open a pull request").map(|found| found.1), Some(false));
+            for (_, label, at, _) in screen.nodes.iter().filter(|node| node.0 == egui::accesskit::Role::Button) {
+                assert!(at.x < width, "{label} is outside of a page of {width}");
+            }
+            screen.click("Write a fix", Screen::page);
+            assert_eq!(screen.actions(), [Action::Begin { id: ID.into(), step: Step::Fix, wish: String::new() }]);
+        }
+    }
+}
+
+#[test]
+fn a_fix_begins_with_what_the_user_adds() {
+    let mut screen = open(filed(true, false));
+    let is_field = |node: &&(egui::accesskit::Role, String, Pos2, bool)| node.0 == egui::accesskit::Role::MultilineTextInput;
+    let pos = screen.nodes.iter().find(is_field).expect("a field").2;
+    screen.page(vec![Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        screen.page(vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+    }
+    screen.page(vec![Event::Text("Only the native part".into())]);
+    screen.click("Write a fix", Screen::page);
+    assert_eq!(screen.actions(), [Action::Begin { id: ID.into(), step: Step::Fix, wish: "Only the native part".into() }]);
+}
+
+#[test]
+fn a_step_that_is_blocked_says_why() {
+    let mut screen = open(filed(true, false));
+    screen.state.connection = crate::state::ConnectionState::Disconnected(String::new());
+    screen.page(Vec::new());
+    assert_eq!(screen.find("Write a fix").map(|found| found.1), Some(false));
+    assert!(screen.texts.contains("not connected to a daemon"), "{}", screen.texts);
+
+    let mut screen = open(filed(false, true));
+    screen.state.bug_reports.forget_use();
+    screen.page(Vec::new());
+    assert_eq!(screen.find("Write a fix").map(|found| found.1), Some(false));
+    screen.click("Open the settings", Screen::page);
+    assert_eq!(screen.state.active_view, crate::state::ActiveView::Settings);
+
+    let mut deleted = filed(false, true);
+    deleted.place = Default::default();
+    let mut screen = open(deleted);
+    assert!(screen.find(&track("Done", "No checkout", "Needs a fix")).is_some(), "{:?}", screen.nodes);
+    assert_eq!(screen.find("Write a fix").map(|found| found.1), Some(false));
+    assert!(screen.texts.contains("The checkout was deleted"), "{}", screen.texts);
+    screen.click("Start over", Screen::page);
+    assert!(matches!(screen.actions().as_slice(), [Action::Begin { step: Step::Cause, .. }]));
+}
+
+#[test]
+fn a_step_that_stopped_can_be_tried_again_or_passed() {
+    let mut stopped = filed(true, false);
+    (stopped.step, stopped.stage, stopped.note) = (Step::Fix, Stage::Stopped, "No fix: it needs more".into());
+    let mut screen = open(stopped);
+    assert!(screen.find(&track("Done", "Stopped", "Needs a fix")).is_some(), "{:?}", screen.nodes);
+    assert_eq!(screen.find("Open a pull request").map(|found| found.1), Some(false));
+    assert!(screen.find("Write a fix").is_none(), "that is what “Try again” does");
+    screen.click("Try again", Screen::page);
+    assert_eq!(screen.actions(), [Action::Retry(ID.into())]);
+
+    let mut stopped = filed(false, true);
+    stopped.set_progress(Step::Issue, Progress::Open);
+    (stopped.stage, stopped.note, stopped.issue_link) = (Stage::Stopped, "gh: no network".into(), None);
+    let mut screen = open(stopped);
+    assert!(screen.find(&track("Stopped", "Can begin", "Needs a fix")).is_some(), "{:?}", screen.nodes);
+    screen.click("Write a fix", Screen::page);
+    assert_eq!(screen.actions(), [Action::Review { id: ID.into(), step: Step::Fix }], "it is shown first");
+}
+
+#[test]
+fn a_saved_fix_leads_to_the_pull_request_and_shows_it_first() {
+    for of_daemon in [true, false] {
+        let mut screen = open(with_fix(filed(of_daemon, !of_daemon)));
+        assert!(screen.find(&track("Done", "Done", "Can begin")).is_some(), "{:?}", screen.nodes);
+        assert!(screen.texts.contains("before anything becomes public"), "{}", screen.texts);
+        assert!(screen.find("Write a fix").is_none());
+        screen.click("Open a pull request", Screen::page);
+        assert_eq!(screen.actions(), [Action::Review { id: ID.into(), step: Step::Pull }]);
+    }
+}
+
+#[test]
+fn what_needs_no_fix_and_what_the_user_left_is_not_pushed() {
+    let mut no_bug = filed(false, false);
+    no_bug.set_progress(Step::Issue, Progress::Open);
+    no_bug.triage.as_mut().expect("a diagnosis").verdict = Verdict::NoBug;
+    let screen = open(no_bug);
+    assert!(screen.find(&track("Not needed", "Not needed", "Not needed")).is_some(), "{:?}", screen.nodes);
+    assert!(screen.find("Write a fix").is_none() && screen.find("Open a pull request").is_none());
+
+    let mut left = filed(false, true);
+    left.set_progress(Step::Fix, Progress::Skipped);
+    let mut screen = open(left);
+    assert!(screen.find(&track("Done", "Skipped", "Needs a fix")).is_some(), "{:?}", screen.nodes);
+    assert!(!screen.texts.contains("Have the agent write a fix?"));
+    screen.click("Write a fix", Screen::page);
+    assert_eq!(screen.actions(), [Action::Review { id: ID.into(), step: Step::Fix }]);
+}
+
 #[test]
 fn a_pull_request_has_buttons_for_more() {
     let mut open = case(Step::Pull, Stage::Done);

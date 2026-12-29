@@ -205,21 +205,45 @@ impl Repository {
             return Err("The commit that the change starts from is not known".into());
         }
         let index = self.cache.join(format!("index-{}", crate::browser::new_uuid_v4()));
-        let change = self.take_files(source, parent, &index);
+        let inner = self.submodules(parent)?;
+        let change = self.take_files(source, parent, &index, &inner);
         let _ = std::fs::remove_file(&index);
         let tree = change?;
+        if tree == self.tree_of(parent)? {
+            let filled = inner.iter().find(|path| source.join(path).join(".git").exists());
+            return Err(filled.map_or_else(
+                || "The agent changed no files".to_owned(),
+                |path| format!("The agent changed no files outside {path}, which is a repository of its own"),
+            ));
+        }
         self.check(parent, &tree, rules)
     }
 
-    fn take_files(&self, source: &Path, parent: &str, index: &Path) -> Result<String, String> {
+    fn tree_of(&self, commit: &str) -> Result<String, String> {
+        Ok(run(self.git().args(["rev-parse", "--verify", "--quiet", &format!("{commit}^{{tree}}")]), QUICK)?.trim().to_owned())
+    }
+
+    /// The repositories within the one of `commit`.
+    fn submodules(&self, commit: &str) -> Result<Vec<String>, String> {
+        let list = run(self.git().args(["ls-tree", "-r", "-z", commit]), QUICK)?;
+        // Such as `160000 commit 1234`, a tab and the path.
+        let paths = list.split('\0').filter(|line| line.starts_with("160000 ")).filter_map(|line| line.split_once('\t'));
+        Ok(paths.map(|(_, path)| path.to_owned()).collect())
+    }
+
+    /// `inner` are repositories that are left out. For those git would run its status in them, and with it
+    /// the filters that the agent can have set up there.
+    fn take_files(&self, source: &Path, parent: &str, index: &Path, inner: &[String]) -> Result<String, String> {
         let in_source = || {
             let mut command = self.git();
             command.arg("--work-tree").arg(source).current_dir(source).env("GIT_INDEX_FILE", index);
             command
         };
+        let paths: Vec<String> =
+            std::iter::once(".".to_owned()).chain(inner.iter().map(|path| format!(":(exclude,top,literal){path}"))).collect();
         run(in_source().args(["read-tree", parent]), QUICK)?;
         // Before anything is read into the repository.
-        let changed = run(in_source().args(["ls-files", "-z", "--others", "--modified", "--exclude-standard"]), LONG)?;
+        let changed = run(in_source().args(["ls-files", "-z", "--others", "--modified", "--exclude-standard", "--"]).args(&paths), LONG)?;
         let mut count = 0;
         for path in changed.split('\0').filter(|path| !path.is_empty()) {
             // A path that is gone is a deletion.
@@ -235,7 +259,7 @@ impl Repository {
         if count > MOST_FILES * 4 {
             return Err(format!("The change touches {count} files, which is too much for a fix"));
         }
-        run(in_source().args(["add", "--all", "--", "."]), LONG)?;
+        run(in_source().args(["add", "--all", "--"]).args(&paths), LONG)?;
         let tree = run(in_source().arg("write-tree"), QUICK)?;
         Ok(tree.trim().to_owned())
     }
@@ -265,9 +289,6 @@ impl Repository {
                 return Err(format!("{path} is not a text"));
             };
             files.push(FileChange { path: path.to_owned(), added, removed });
-        }
-        if files.is_empty() {
-            return Err("The agent changed no files".into());
         }
         if files.len() > MOST_FILES {
             return Err(format!("The change touches {} files, which is too much for a fix", files.len()));

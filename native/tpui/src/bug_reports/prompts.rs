@@ -249,6 +249,8 @@ pub fn triage_prompt(facts: &Facts) -> String {
     text
 }
 
+const LEAVE_THE_DAEMON: &str = "- The daemon of the user runs this chat. Do not stop it, send it signals or try the crash on it.\n";
+
 fn about_daemon(facts: &Facts) -> String {
     let source = if facts.has_daemon {
         "`source/paseo` has the source of the daemon, a fork of getpaseo/paseo."
@@ -260,8 +262,11 @@ fn about_daemon(facts: &Facts) -> String {
         "- {source} The daemon that crashed is {version}, and its build can be the stock one. The stack names compiled files: \
          `packages/server/dist/server/a/b.js` is made from `packages/server/src/a/b.ts`.\n\
          - A fault of the daemon, of its native parts in `source/native`, or of the runtime because of how they use it counts as `bug`. \
-         Say in the issue which of them has it, and whether stock Paseo has it too. Set `fixable` to false, as TPUI publishes no changes to the daemon.\n\
-         - The daemon of the user runs this chat. Do not stop it, send it signals or try the crash on it.\n"
+         Say in the issue which of them has it, and whether stock Paseo has it too.\n\
+         - TPUI can publish a fix only to {}, without `source/paseo`, which is a repository of its own. `fixable` says whether a focused \
+         change there can fix the cause. If the fix belongs in `source/paseo` or another project, set it to false and say in the issue where.\n\
+         {LEAVE_THE_DAEMON}",
+        facts.repository
     )
 }
 
@@ -283,26 +288,56 @@ fn add_sandbox(text: &mut String, confined: bool, refused: bool) {
     });
 }
 
-/// Nobody reads the chat if the case is `alone`. An agent that began `refused` cannot get more than the
-/// sandbox allows, also if somebody is there now.
-pub fn fix_prompt(diagnosis: u32, attempt: u32, alone: bool, refused: bool, confined: bool, wish: &str) -> String {
-    let (from, out) = (out_folder(diagnosis), out_folder(attempt));
+/// What an agent has to know about a change that it makes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Task<'a> {
+    pub attempt: u32,
+    /// Nobody reads the chat.
+    pub alone: bool,
+    /// It cannot get more than the sandbox allows, also if somebody is there now.
+    pub refused: bool,
+    pub confined: bool,
+    /// The repository that a fix is for if the daemon crashed.
+    pub daemon_in: Option<&'a str>,
+    /// The diagnosis saw no simple fix.
+    pub is_hard: bool,
+    pub wish: &'a str,
+}
+
+impl Task<'_> {
+    fn add_to(&self, text: &mut String) {
+        if let Some(repository) = self.daemon_in {
+            text.push_str(&format!(
+                "- The pull request is for {repository} and leaves out `source/paseo`, which is a repository of its own. Change nothing there. \
+                 If the fix belongs there or in another project, set `fixed` to false and say in `summary` where it belongs and what has to change.\n\
+                 {LEAVE_THE_DAEMON}"
+            ));
+        }
+        add_sandbox(text, self.confined, self.refused);
+        add_wish(text, self.wish);
+    }
+}
+
+pub fn fix_prompt(diagnosis: u32, task: &Task) -> String {
+    let (from, out) = (out_folder(diagnosis), out_folder(task.attempt));
     let mut text = format!(
         "Now fix it. Read `skills/tpui-bug-fix/SKILL.md` first and follow it.\n\n\
          - The diagnosis is in `{from}/triage.json` and `{from}/issue.md`.\n\
          - Make the change in `source/` and leave it uncommitted. The app commits and publishes it.\n\
          - Write the results to `{out}/fix.json` and `{out}/pull-request.md`.\n"
     );
-    if alone {
+    if task.alone {
         text.push_str("- Nobody reads this chat, so do not ask questions.\n");
     }
-    add_sandbox(&mut text, confined, refused);
-    add_wish(&mut text, wish);
+    if task.is_hard {
+        text.push_str("- The diagnosis saw no focused change that fixes the cause, and the user wants a try. If it was right, set `fixed` to false and say why.\n");
+    }
+    task.add_to(&mut text);
     text
 }
 
-pub fn follow_up_prompt(what: FollowUp, attempt: u32, refused: bool, confined: bool, wish: &str) -> String {
-    let out = out_folder(attempt);
+pub fn follow_up_prompt(what: FollowUp, task: &Task) -> String {
+    let out = out_folder(task.attempt);
     let what = match what {
         FollowUp::Checks => "Checks of the pull request failed. `follow-up.md` has the ends of their logs.",
         FollowUp::Review => "Maintainers commented on the pull request. `follow-up.md` has what they wrote.",
@@ -313,8 +348,7 @@ pub fn follow_up_prompt(what: FollowUp, attempt: u32, refused: bool, confined: b
          - `source/` still has the change. Add to it and leave it uncommitted.\n\
          - Write the results to `{out}/fix.json` and `{out}/pull-request.md`.\n"
     );
-    add_sandbox(&mut text, confined, refused);
-    add_wish(&mut text, wish);
+    task.add_to(&mut text);
     text
 }
 
@@ -433,7 +467,7 @@ mod tests {
     fn a_crash_of_the_daemon_is_looked_for_in_its_source() {
         let facts = Facts { is_crash: true, of_daemon: true, has_daemon: true, version: "0.23.0".into(), ..Facts::default() };
         let text = triage_prompt(&facts);
-        for part in ["a crash of the Paseo daemon", "`source/paseo` has the source", "version 0.23.0", "`fixable` to false", "Do not stop it"] {
+        for part in ["a crash of the Paseo daemon", "`source/paseo` has the source", "version 0.23.0", "without `source/paseo`", "set it to false", "Do not stop it"] {
             assert!(text.contains(part), "{part} in {text}");
         }
         let text = triage_prompt(&Facts { has_daemon: false, version: String::new(), ..facts });
@@ -445,13 +479,28 @@ mod tests {
     fn an_agent_in_a_sandbox_is_told_so() {
         let facts = |alone| Facts { confined: true, alone, ..Facts::default() };
         let all = |alone| {
-            [triage_prompt(&facts(alone)), fix_prompt(1, 2, alone, alone, true, ""), follow_up_prompt(FollowUp::Wish, 2, alone, true, "")]
+            let task = Task { alone, refused: alone, confined: true, ..Task::default() };
+            [triage_prompt(&facts(alone)), fix_prompt(1, &task), follow_up_prompt(FollowUp::Wish, &task)]
         };
         for (alone, part) in [(true, "is final"), (false, "The user decides")] {
             for text in all(alone) {
                 assert!(text.contains("You work in a sandbox") && text.contains(part), "{part} in {text}");
             }
         }
-        assert!(!fix_prompt(1, 2, true, true, false, "").contains("sandbox"));
+        assert!(!fix_prompt(1, &Task { alone: true, refused: true, ..Task::default() }).contains("sandbox"));
+    }
+
+    #[test]
+    fn an_agent_is_told_what_a_fix_for_the_daemon_can_change() {
+        let task = Task { attempt: 2, daemon_in: Some("o/n"), wish: "Keep it small", ..Task::default() };
+        for text in [fix_prompt(1, &task), follow_up_prompt(FollowUp::Wish, &task)] {
+            for part in ["for o/n and leaves out `source/paseo`", "Do not stop it"] {
+                assert!(text.contains(part), "{part} in {text}");
+            }
+            assert!(text.ends_with("The user adds:\n\nKeep it small\n"), "nothing is taken for a wish of the user: {text}");
+        }
+        let hard = fix_prompt(1, &Task { is_hard: true, ..Task::default() });
+        assert!(hard.contains("no focused change") && !hard.contains("daemon"), "{hard}");
+        assert!(!fix_prompt(1, &Task::default()).contains("no focused change"));
     }
 }

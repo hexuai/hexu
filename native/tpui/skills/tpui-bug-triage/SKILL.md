@@ -54,7 +54,7 @@ If the user takes part in the chat, talk to them. Ask when the answer would chan
 | `title` | What goes wrong and when, at most 80 characters. It becomes the title of the issue. |
 | `cause` | One to three sentences that the user understands without reading the code. |
 | `reproduced` | Whether a test or a deterministic run failed the same way. |
-| `fixable` | Whether a focused change in this repository can fix the cause. |
+| `fixable` | Whether a focused change in this repository, without its submodules, can fix the cause. |
 | `related` | The link or commit for `duplicate` and `already_fixed`, else empty. |
 
 ## `issue.md`

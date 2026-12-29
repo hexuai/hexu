@@ -326,8 +326,12 @@ question, it asks in its chat.
 auto**. Finding the cause asks first or runs by itself. Each later step can also be off. TPUI does the
 publishing, not the agent, and takes out secrets and personal data first. When it asks, you see the
 exact text and change. A pull request opens as a draft until you click **Ready for review**. In Full
-auto it still asks if the agent is not sure of the cause, the bug was not reproduced, a check failed, or
-the change touches build files. Pictures go only to the agent. TPUI cannot hide what is private in them.
+auto it still asks if the agent is not sure of the cause or saw no simple fix, the bug was not
+reproduced, a check failed, or the change touches build files. Pictures go only to the agent. TPUI cannot
+hide what is private in them.
+
+When the work ends before a pull request, the report offers the next step, also one that the settings
+leave out. A step that cannot begin yet says what it needs.
 
 Claude Code works in a sandbox: its commands have no network, change only the folder of the bug, and see
 nothing else of your home folder except the programs for a build. No command can leave it. The agent
@@ -342,9 +346,10 @@ has an open pull request, or one that you ticked **Don’t ask again** for. The 
 need, such as Git, Rust and a signed-in [GitHub CLI](https://cli.github.com), with the commands to set
 them up. The daemon has to run on this computer. A crash that ends the app is asked about at the next
 start. On Windows only panics are logged, not faults in native code. Crashes of the Paseo daemon are found
-in its log when TPUI connects again. They can go as far as an issue, and are not seen if the daemon keeps
-its log somewhere other than `daemon.log` in its folder. Turn Bug reports off in its settings or in
-**Settings → Plugins**.
+in its log when TPUI connects again, unless the daemon keeps its log somewhere other than `daemon.log` in
+its folder. A fix for one begins only when you click **Write a fix**, also in Full auto, and changes only
+what this repository has of the daemon. TPUI opens no pull request for the `paseo` submodule. Turn Bug
+reports off in its settings or in **Settings → Plugins**.
 
 ![A fix that waits for approval, with its files and the text of the pull request](tpui-bug-reports.png)
 

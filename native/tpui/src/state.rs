@@ -5527,6 +5527,10 @@ impl AppState {
                     workspaces_dirty = true;
                     workspaces_listed = true;
                 }
+                DaemonEvent::EmptyProjects(empty_projects) => {
+                    self.empty_projects = empty_projects;
+                    workspaces_dirty = true;
+                }
                 DaemonEvent::WorkspaceUpsert(ws) => {
                     if !workspaces_dirty && !agents_dirty {
                         if let Err(ws) = self.try_upsert_workspace_fast(ws) {
@@ -14295,6 +14299,98 @@ mod tests {
         events.send(workspaces(&["first", "second"])).unwrap();
         state.drain_daemon_events(&ctx);
         assert_eq!(state.selected_workspace_id, None);
+    }
+
+    #[test]
+    fn empty_projects_event_preserves_workspace_and_agent_baselines() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+
+        events
+            .send(DaemonEvent::WorkspacesSnapshot {
+                workspaces: vec![WorkspaceDescriptor {
+                    id: "ws-1".into(),
+                    name: "Alpha".into(),
+                    ..Default::default()
+                }],
+                empty_projects: vec![ProjectDescriptor {
+                    project_id: "stale-empty".into(),
+                    ..Default::default()
+                }],
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::AgentsSnapshot(vec![(
+                AgentSnapshot {
+                    id: "ag-1".into(),
+                    workspace_id: Some("ws-1".into()),
+                    ..Default::default()
+                },
+                None,
+            )]))
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        events
+            .send(DaemonEvent::EmptyProjects(vec![ProjectDescriptor {
+                project_id: "new-empty".into(),
+                project_display_name: "New Empty".into(),
+                ..Default::default()
+            }]))
+            .unwrap();
+        events
+            .send(DaemonEvent::WorkspaceUpsert(WorkspaceDescriptor {
+                id: "ws-2".into(),
+                name: "Beta".into(),
+                ..Default::default()
+            }))
+            .unwrap();
+        events
+            .send(DaemonEvent::WorkspaceDelta(Box::new(
+                crate::turbopaseo::WorkspaceDelta {
+                    id: "ws-1".into(),
+                    status: Some("idle".into()),
+                    ..Default::default()
+                },
+            )))
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+
+        assert_eq!(
+            state
+                .empty_projects
+                .iter()
+                .map(|p| p.project_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new-empty"]
+        );
+        assert_eq!(
+            state.workspaces.get("ws-1").map(|w| w.name.as_str()),
+            Some("Alpha")
+        );
+        assert_eq!(
+            state.workspaces.get("ws-2").map(|w| w.name.as_str()),
+            Some("Beta")
+        );
+        assert_eq!(
+            state.agents.get("ag-1").and_then(|a| a.snapshot.workspace_id.as_deref()),
+            Some("ws-1")
+        );
+
+        events.send(DaemonEvent::EmptyProjects(Vec::new())).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.empty_projects.is_empty());
+        assert!(state.workspaces.contains_key("ws-1"));
+        assert!(state.agents.contains_key("ag-1"));
     }
 
     #[test]
