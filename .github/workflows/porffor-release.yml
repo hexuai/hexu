@@ -138,9 +138,10 @@ jobs:
           mkdir "$RUNNER_TEMP/new"
           flatpak build-export --subject=new builds/flatpak/repo builds/flatpak/app stable
           flatpak build-bundle builds/flatpak/repo "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" $app stable
-          # The new version gets its variables from the session bus, so the check has to start that too.
+          # The new version gets its variables from the session bus, so the check has to start that too,
+          # and it needs the bus after the old version has ended.
           xvfb-run -a node scripts/tpui-update-check.ts \
-            "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" dbus-run-session flatpak run $app
+            "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" dbus-run-session sh -c "flatpak run $app; sleep 90"
           test "$(flatpak info --user --show-commit $app)" != "$before"
       - name: Build and verify the disk image
         if: runner.os == 'macOS'
