@@ -637,14 +637,10 @@ impl CodeMetrics {
     fn paint_number(&self, painter: &Painter, right: f32, cy: f32, number: usize, p: &Palette) {
         let mut buf = [0u8; 20];
         let text = format_usize(number, &mut buf);
-        paint_cached_text(
-            painter,
-            Pos2::new(right - 8.0, cy),
-            Align2::RIGHT_CENTER,
-            text,
-            self.font.clone(),
-            p.foreground_extra_muted,
-        );
+        let color = p.foreground_extra_muted;
+        let galley = cached_no_wrap_galley(painter, text, self.font.clone(), color);
+        let x = right - 8.0 - galley.size().x;
+        painter.galley(Pos2::new(x, code_top(cy, galley.size().y)), galley, color);
     }
 }
 
@@ -793,10 +789,14 @@ fn show_code(
     });
 }
 
+fn code_top(center: f32, line_height: f32) -> f32 {
+    center - line_height * 0.5
+}
+
 /// Paints the part of a line of code in `rect`, which has `fill`, scrolled by `scroll_x`.
 fn paint_code(ui: &Ui, rect: Rect, scroll_x: f32, galley: Arc<Galley>, color: Color32, fill: Color32) {
     let size = galley.size();
-    let at = Pos2::new(rect.left() - scroll_x, rect.center().y - size.y * 0.5);
+    let at = Pos2::new(rect.left() - scroll_x, code_top(rect.center().y, size.y));
     ui.painter()
         .with_clip_rect(rect.intersect(ui.clip_rect()))
         .galley(at, galley, color);
@@ -816,7 +816,7 @@ fn paint_code_window(
 ) {
     let size = galley.size();
     let line_left = rect.left() - scroll_x;
-    let at = Pos2::new(line_left + offset_x, rect.center().y - size.y * 0.5);
+    let at = Pos2::new(line_left + offset_x, code_top(rect.center().y, size.y));
     ui.painter()
         .with_clip_rect(rect.intersect(ui.clip_rect()))
         .galley(at, galley, color);
@@ -2917,7 +2917,8 @@ impl DiffLayout<'_> {
             p.foreground
         };
         let galley = self.code_galley(ui, content, text_color, accent, highlight);
-        let top = rect.top() + self.text_inset(&galley);
+        let first_row = galley.rows.first().map_or(0.0, |row| row.size.y);
+        let top = code_top(cy, first_row);
         painter
             .with_clip_rect(rect.with_min_x(x).intersect(ui.clip_rect()))
             .galley(Pos2::new(x, top), galley, text_color);
@@ -3023,6 +3024,34 @@ impl DiffLayout<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gutter_digits_share_code_baselines_across_sizes_and_scales() {
+        for scale in [1.0, 1.25, 1.5] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(scale);
+            let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                for size in 10..=21 {
+                    let metrics = CodeMetrics::new(ui, size as f32, 1.4);
+                    let y = 20.0 + (size - 10) as f32 * 32.0;
+                    let row = Rect::from_min_size(Pos2::new(40.0, y), Vec2::new(200.0, metrics.row_height));
+                    metrics.paint_number(ui.painter(), row.left(), row.center().y, 12, &p);
+                    let galley = cached_no_wrap_galley(ui.painter(), "12", metrics.font, p.foreground);
+                    paint_code(ui, row, 0.0, galley, p.foreground, Color32::TRANSPARENT);
+                }
+            });
+            output.textures_delta.clear();
+            let baselines: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.pos.y + super::super::widgets::first_baseline(&text.galley)),
+                _ => None,
+            }).collect();
+            assert_eq!(baselines.len(), 24);
+            for pair in baselines.chunks_exact(2) {
+                assert_eq!(pair[0], pair[1], "scale {scale}");
+            }
+        }
+    }
 
     #[test]
     fn code_fades_where_it_is_cut_and_the_gutter_does_not() {
