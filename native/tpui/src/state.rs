@@ -2096,7 +2096,7 @@ impl CommandScope {
             Self::Commands => "Commands",
             Self::Files => "Files",
             Self::Themes => "Themes",
-            Self::Conversations => "Conversations",
+            Self::Conversations => "Agents",
         }
     }
 

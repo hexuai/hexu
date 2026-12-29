@@ -2220,12 +2220,12 @@ fn scope_icon(scope: CommandScope) -> Icon {
 
 fn scope_placeholder(scope: CommandScope) -> &'static str {
     match scope {
-        CommandScope::All => "Search workspaces, conversations, files, commands and themes",
+        CommandScope::All => "Search workspaces, agents, files, commands and themes",
         CommandScope::Workspaces => "Search workspaces and agents",
         CommandScope::Commands => "Search commands",
         CommandScope::Files => "Search workspace files and changes",
         CommandScope::Themes => "Search themes",
-        CommandScope::Conversations => "Search agent conversations",
+        CommandScope::Conversations => "Search agents and their conversations",
     }
 }
 
@@ -2474,19 +2474,6 @@ fn show_scope_bar(
         x = pill_rect.right() + 5.0;
     }
     pill.paint(ui, 6, selected_fill(p));
-
-    let hint_galley = cached_no_wrap_galley(
-        ui.painter(),
-        "Tab to filter",
-        ui_font(Weight::Regular, 11.0),
-        p.foreground_extra_muted,
-    );
-    let hint_x = bar.right() - 14.0 - hint_galley.size().x;
-    if hint_x > x + 12.0 {
-        let top = row_galley_top(ui.painter(), cy, &hint_galley);
-        ui.painter()
-            .galley(Pos2::new(hint_x, top), hint_galley, p.foreground_extra_muted);
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3203,7 +3190,7 @@ fn show_footer(ui: &mut Ui, p: &Palette, height: f32, enter: &str, context: Opti
             .max_rect(inner)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    key_hints(&mut row, p, &[("Up/Down", "select"), ("Enter", enter), ("Tab", "scope"), ("Esc", "close")]);
+    key_hints(&mut row, p, &[("Up/Down", "select"), ("Enter", enter), ("Tab", "filter"), ("Esc", "close")]);
 
     if let Some(ctx_text) = context {
         let used = row.cursor().left() - inner.left();
