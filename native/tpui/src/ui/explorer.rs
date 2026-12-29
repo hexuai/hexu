@@ -34,7 +34,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, SelectStyle, TextButton,
     cached_no_wrap_galley, context_menu, copy_button, dialog_backdrop, diff_sign_width,
     empty_state, hairline, has_open_menu, label_at, lines_tooltip, menu_row, menu_separator, muted,
-    neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon, paint_meter,
+    neutral_fill, paint_cached_text, paint_disclosure, paint_file_icon, paint_hover, paint_icon, paint_meter,
     paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
     pointer_in, row_galley_top, scroll_with_key, search_field, segmented_control, select,
     selected_fill, show_with_end_fades, tooltip,
@@ -2342,7 +2342,10 @@ fn tree_icon_center(slot: Rect, depth: u16, p: &Palette) -> Pos2 {
 fn paint_tree_indent_guides(ui: &Ui, slot: Rect, depth: u16, lines: u32, p: &Palette) {
     if p.win2k {
         let icon = tree_icon_center(slot, depth, p);
-        return crate::win2k::paint_tree_lines(ui.painter(), icon, slot.y_range(), TREE_INDENT_STEP, depth, lines);
+        let to = Some(icon.x - 8.0);
+        return crate::win2k::paint_tree_lines(
+            ui.painter(), icon, to, slot.y_range(), TREE_INDENT_STEP, depth, lines,
+        );
     }
     for level in 0..depth {
         let x = (slot.left() + TREE_LEFT_PAD + f32::from(level) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5)
@@ -3280,6 +3283,8 @@ impl DiffLayout<'_> {
 const PROCESS_ROW_HEIGHT: f32 = 30.0;
 const PROCESS_INDENT: f32 = 14.0;
 const PROCESS_FIRST_X: f32 = 14.0;
+/// Rows deeper than this are not moved further in.
+const PROCESS_LEVELS: u8 = 6;
 
 struct WorkspaceProcessNode {
     info: ProcessInfo,
@@ -3590,13 +3595,15 @@ fn show_processes_tab(ui: &mut Ui, state: &mut AppState) {
         tab_scroll(ui, &key, area, |ui, area| {
             area.show(ui, |ui| {
                 ui.add_space(4.0);
-                for row in &rows {
+                for (i, row) in rows.iter().enumerate() {
                     let inspected = inspected_key.as_deref() == Some(row.key.as_str());
+                    let lines = process_lines(row, &rows[i + 1..], &p);
                     if let Some(picked) = show_workspace_process_row(
                         ui,
                         state,
                         &p,
                         row,
+                        lines,
                         inspected,
                         confirming,
                         can_end,
@@ -3675,6 +3682,7 @@ fn show_workspace_process_row(
     state: &AppState,
     p: &Palette,
     row: &WorkspaceProcessRow,
+    lines: u32,
     inspected: bool,
     confirming: Option<(u32, u64)>,
     can_end: bool,
@@ -3703,28 +3711,30 @@ fn show_workspace_process_row(
     flow::opens(&resp);
 
     let cy = rect.center().y;
-    let vis_depth = row.depth.min(6);
-    for level in 0..vis_depth {
-        let x = rect.left() + PROCESS_FIRST_X + f32::from(level) * PROCESS_INDENT;
-        paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
+    let vis_depth = row.depth.min(PROCESS_LEVELS);
+    let chevron_x = rect.left() + PROCESS_FIRST_X + f32::from(vis_depth) * PROCESS_INDENT;
+    if p.win2k {
+        let to = Some(chevron_x + if row.open.is_some() { -4.0 } else { 9.0 });
+        let at = Pos2::new(chevron_x, cy);
+        let y = rect.y_range();
+        crate::win2k::paint_tree_lines(ui.painter(), at, to, y, PROCESS_INDENT, vis_depth.into(), lines);
+    } else {
+        for level in 0..vis_depth {
+            let x = rect.left() + PROCESS_FIRST_X + f32::from(level) * PROCESS_INDENT;
+            paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
+        }
     }
 
     let mut action = None;
-    let chevron_x = rect.left() + PROCESS_FIRST_X + f32::from(vis_depth) * PROCESS_INDENT;
     if let Some(open) = row.open {
         let chevron_rect = Rect::from_center_size(Pos2::new(chevron_x, cy), Vec2::splat(20.0));
         let chev_resp = ui.interact(chevron_rect, id.with("chev"), Sense::click());
-        let chevron = if open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
         let tint = if hovered || chev_resp.hovered() {
             p.foreground
         } else {
             p.foreground_muted
         };
-        paint_icon(ui, chevron, Pos2::new(chevron_x, cy), 13.0, tint);
+        paint_disclosure(ui, p, Pos2::new(chevron_x, cy), open, tint);
         chev_resp.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::Role::DisclosureTriangle,
@@ -3872,6 +3882,15 @@ fn show_workspace_process_row(
         lines_tooltip(resp, p, &tip);
     }
     action
+}
+
+/// The lines of the tree that go on below a row. Only the Windows 2000 theme needs them.
+fn process_lines(row: &WorkspaceProcessRow, below: &[WorkspaceProcessRow], p: &Palette) -> u32 {
+    if !p.win2k {
+        return 0;
+    }
+    let level = |row: &WorkspaceProcessRow| row.depth.min(PROCESS_LEVELS).into();
+    crate::win2k::lines_below(level(row), below.iter().map(level))
 }
 
 /// The details of a process under its row.

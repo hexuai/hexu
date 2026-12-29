@@ -351,21 +351,32 @@ pub fn lines_below(levels: u16, below: impl IntoIterator<Item = u16>) -> u32 {
 }
 
 /// Paints the lines of a tree in front of the icon at `icon`: one below each of the `levels` rows
-/// around it, `step` apart, and the one that leads to it. `open` comes from [`lines_below`].
-pub fn paint_tree_lines(painter: &Painter, icon: Pos2, y: egui::Rangef, step: f32, levels: u16, open: u32) {
+/// around it, `step` apart, and the one that leads to it and ends at `to`. `open` comes from
+/// [`lines_below`]. Without `to`, for what a row shows below itself, only those lines are painted.
+pub fn paint_tree_lines(
+    painter: &Painter,
+    icon: Pos2,
+    to: Option<f32>,
+    y: egui::Rangef,
+    step: f32,
+    levels: u16,
+    open: u32,
+) {
     let w = line(painter.ctx().pixels_per_point());
     let dots = |rect| paint_dither(painter, rect, SHADOW);
     for level in 0..levels {
         let x = (icon.x - f32::from(levels - level) * step).floor();
         let goes_on = open & 1_u32.checked_shl(level.into()).unwrap_or(0) != 0;
-        if goes_on || level + 1 == levels {
+        if goes_on || (to.is_some() && level + 1 == levels) {
             let bottom = if goes_on { y.max } else { icon.y };
             dots(Rect::from_x_y_ranges(x..=x + w, y.min..=bottom));
         }
     }
-    if levels > 0 {
+    if let Some(to) = to
+        && levels > 0
+    {
         let x = (icon.x - step).floor();
-        dots(Rect::from_x_y_ranges(x..=icon.x - 8.0, icon.y.floor()..=icon.y.floor() + w));
+        dots(Rect::from_x_y_ranges(x..=to, icon.y.floor()..=icon.y.floor() + w));
     }
 }
 

@@ -1757,7 +1757,8 @@ fn paint_tree_guides(ui: &Ui, slot: Rect, icon_y: f32, levels: u8, row_spacing: 
     if p.win2k {
         let icon = Pos2::new(slot.left() + ICON_COLUMN_X + f32::from(levels) * INDENT_STEP, icon_y);
         let y = Rangef::new(slot.top(), slot.bottom() + row_spacing);
-        return crate::win2k::paint_tree_lines(ui.painter(), icon, y, INDENT_STEP, levels.into(), lines);
+        let to = Some(icon.x - 8.0);
+        return crate::win2k::paint_tree_lines(ui.painter(), icon, to, y, INDENT_STEP, levels.into(), lines);
     }
     for level in 0..levels {
         let x = slot.left() + ICON_COLUMN_X + f32::from(level) * INDENT_STEP;

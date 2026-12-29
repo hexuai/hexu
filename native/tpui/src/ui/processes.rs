@@ -1348,13 +1348,19 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 }
                 let inspected = view.inspected.as_deref() == Some(row.key.as_str());
                 let last = i + 1 == view.rows.len() && !inspected;
-                if let Some(picked) = show_row(ui, &list, row, last, inspected, &mut still_asking) {
+                let lines = if p.win2k {
+                    let below = view.rows[i + 1..].iter().map(|row| row.depth.into());
+                    win2k::lines_below(row.depth.into(), below)
+                } else {
+                    0
+                };
+                if let Some(picked) = show_row(ui, &list, row, lines, last, inspected, &mut still_asking) {
                     action = Some(picked);
                 }
                 if inspected
                     && let RowKind::Process { info, .. } = &row.kind
                 {
-                    show_inspected(ui, &p, info, row.depth, i + 1 == view.rows.len());
+                    show_inspected(ui, &p, info, row.depth, lines, i + 1 == view.rows.len());
                 }
             }
         });
@@ -3605,11 +3611,27 @@ pub(crate) fn format_uptime(started_at: i64) -> Option<String> {
 }
 
 /// The details of a process under its row.
-fn show_inspected(ui: &mut Ui, p: &Palette, info: &ProcessInfo, depth: u8, last: bool) {
+fn show_inspected(ui: &mut Ui, p: &Palette, info: &ProcessInfo, depth: u8, lines: u32, last: bool) {
     let bottom = if last { 7 } else { 0 };
     let radius = CornerRadius { nw: 0, ne: 0, sw: bottom, se: bottom };
     let inset = FIRST_CHEVRON_X + f32::from(depth) * INDENT + 14.0;
     let rect = show_process_details(ui, p, info, None, inset, radius);
+    paint_guides(ui, p, rect, None, depth, lines);
+}
+
+/// The middle of the icon of a row `depth` deep.
+fn icon_x(rect: Rect, depth: u8) -> f32 {
+    rect.left() + FIRST_CHEVRON_X + f32::from(depth) * INDENT + 22.0
+}
+
+/// Paints a guide for each row around this one. The Windows 2000 theme joins the last one to the
+/// icon at the height `icon_y`; `lines` are those that go on below.
+fn paint_guides(ui: &Ui, p: &Palette, rect: Rect, icon_y: Option<f32>, depth: u8, lines: u32) {
+    if p.win2k {
+        let icon = Pos2::new(icon_x(rect, depth), icon_y.unwrap_or(rect.top()));
+        let to = icon_y.map(|_| icon.x - 8.0);
+        return win2k::paint_tree_lines(ui.painter(), icon, to, rect.y_range(), INDENT, depth.into(), lines);
+    }
     for level in 0..depth {
         let x = rect.left() + FIRST_CHEVRON_X + f32::from(level) * INDENT;
         paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
@@ -3782,6 +3804,7 @@ fn show_row(
     ui: &mut Ui,
     list: &ListContext<'_>,
     row: &Row,
+    lines: u32,
     last: bool,
     inspected: bool,
     still_asking: &mut bool,
@@ -3811,10 +3834,7 @@ fn show_row(
     flow::opens(&resp);
     let columns = Columns::new(rect, list.show_gpu, list.show_net, list.mode);
     let cy = rect.center().y;
-    for level in 0..row.depth {
-        let x = rect.left() + FIRST_CHEVRON_X + f32::from(level) * INDENT;
-        paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
-    }
+    paint_guides(ui, p, rect, Some(cy), row.depth, lines);
     let mut left = rect.left() + FIRST_CHEVRON_X + f32::from(row.depth) * INDENT;
     if let Some(open) = row.open {
         let tint = if hovered {
@@ -3822,7 +3842,9 @@ fn show_row(
         } else {
             p.foreground_muted
         };
-        paint_disclosure(ui, p, Pos2::new(left, cy), open, tint);
+        // The boxes of the Windows 2000 theme stand on the lines.
+        let x = if p.win2k { icon_x(rect, row.depth) - INDENT + 0.5 } else { left };
+        paint_disclosure(ui, p, Pos2::new(x, cy), open, tint);
     }
     left += 14.0;
 
