@@ -418,12 +418,16 @@ pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) 
         let trail = f.trails.entry(id).or_insert(new);
         let on = on && follows;
         let follows = on && !by_hand && trail.seen >= since && trail.follows;
+        // What came in beyond the longest way to glide. The next frame skips it.
+        let mut skipped = 0.0;
         if follows {
             let room = LONGEST_LAG - trail.lag.left;
             // A view that changes its height glides by itself.
             let grown = (content - trail.content).min(end - trail.end.min(end));
             if grown > 0.0 {
-                trail.lag.push(grown.min(room.max(0.0)), now);
+                let glides = grown.min(room.max(0.0));
+                trail.lag.push(glides, now);
+                skipped = grown - glides;
             } else if grown < 0.0 {
                 // Shorter content already ends in view.
                 trail.lag.left = (trail.lag.left + grown).max(0.0);
@@ -436,7 +440,7 @@ pub fn trailed<R>(ui: &Ui, id: Id, output: &ScrollAreaOutput<R>, follows: bool) 
         }
         trail.follows = follows || (on && offset >= end - 0.5);
         (trail.seen, trail.content, trail.end, trail.offset) = (pass, content, end, offset);
-        trail.lag.left
+        trail.lag.left + skipped
     })
 }
 

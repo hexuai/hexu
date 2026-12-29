@@ -3261,6 +3261,30 @@ mod tests {
     }
 
     #[test]
+    fn a_tall_message_that_arrives_during_the_glide_keeps_the_end_in_view() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let tl = state.timelines.entry("agent-0".into()).or_insert_with(|| AgentTimeline::new("agent-0"));
+        for i in 0..60 {
+            tl.push_item(message(&format!("Message {i}")), "2026-12-27T10:00:00Z", Some(i));
+        }
+        for _ in 0..20 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        tops_until_rest(&ctx, &mut state, "Message 59");
+        let tall = "A line\n".repeat(40);
+        for (i, text) in [(60, "Message 60"), (61, &tall), (62, "Message 62")] {
+            let tl = state.timelines.get_mut("agent-0").expect("the timeline");
+            tl.push_item(message(text), "2026-12-27T10:00:00Z", Some(i));
+            for _ in 0..3 {
+                shapes_and_page(&mut state, &ctx);
+                assert!(state.timelines["agent-0"].stick_to_bottom, "message {i} arrived");
+            }
+            assert!(motion::is_moving(), "the list still glides after message {i}");
+        }
+        assert!(!tops_until_rest(&ctx, &mut state, "Message 62").is_empty(), "the end is in view");
+    }
+
+    #[test]
     fn switching_to_a_conversation_with_new_history_keeps_the_latest_message_in_place() {
         let (ctx, mut state) = test_ctx_and_state();
         let other = AgentSnapshot {
