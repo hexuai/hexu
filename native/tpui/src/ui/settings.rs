@@ -365,8 +365,6 @@ pub struct Build<'a> {
     pub managed_by_tp: bool,
     pub package_label: &'a str,
     pub status: &'a crate::releases::ReleaseStatus,
-    /// Which release is being installed, or why one was not.
-    pub note: Option<&'a str>,
 }
 
 /// Full-view structured Settings screen with left section navigation.

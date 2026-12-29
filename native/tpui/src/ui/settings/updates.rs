@@ -317,47 +317,8 @@ fn show_tpui_card(
     let any_checking = build.status.is_busy() || tp_updates.is_checking();
     card(ui, p, |ui| {
         if build.updates_itself {
-            let (detail, color) = match build.status {
-                ReleaseStatus::Failed(error) => (error.as_str(), p.status_danger),
-                ReleaseStatus::Checking => ("Checking GitHub for a new release", p.foreground_muted),
-                ReleaseStatus::Downloading(tag) => {
-                    // Rendered below with dynamic string.
-                    let _ = tag;
-                    ("", p.foreground_muted)
-                }
-                ReleaseStatus::UpToDate { .. } => {
-                    ("Checked GitHub: TPUI is up to date.", p.foreground_muted)
-                }
-                ReleaseStatus::Available { .. } => {
-                    ("A newer release is available on GitHub.", p.foreground_muted)
-                }
-                ReleaseStatus::Installed { .. } => {
-                    ("A new release was installed and is ready after restart.", p.foreground_muted)
-                }
-                ReleaseStatus::Idle => (
-                    build
-                        .note
-                        .unwrap_or("Look for a new release on GitHub every 6 hours, and install it."),
-                    p.foreground_muted,
-                ),
-            };
-            let dynamic;
-            let detail = match build.status {
-                ReleaseStatus::Downloading(tag) => {
-                    dynamic = format!("Downloading {tag}");
-                    dynamic.as_str()
-                }
-                ReleaseStatus::Available { latest } => {
-                    dynamic = format!("{latest} is available. Click Install update to download it.");
-                    dynamic.as_str()
-                }
-                ReleaseStatus::UpToDate { latest } => {
-                    dynamic = format!("Up to date (latest release: {latest}).");
-                    dynamic.as_str()
-                }
-                _ => detail,
-            };
-            setting_row_with(ui, p, ("Download updates", detail, color), |ui| {
+            let detail = "Look for a new release on GitHub every 6 hours, and install it.";
+            setting_row(ui, p, "Download updates", detail, |ui| {
                 let on = &mut config.download_updates;
                 action.config_changed |= toggle_switch(ui, p, on, "Download updates");
             });
@@ -424,68 +385,51 @@ fn show_tpui_card(
         );
         row_rule(ui, p);
 
-        let available_tag = match build.status {
-            ReleaseStatus::Available { latest } => Some(latest.as_str()),
-            _ => None,
-        };
-        let (kind, title, label) = if build.update_ready {
-            (ButtonKind::Primary, "A new build is installed".to_owned(), "Restart to update")
-        } else if let Some(tag) = available_tag {
-            (ButtonKind::Secondary, format!("{tag} is available"), "Restart now")
-        } else if build.status.is_busy() {
-            (ButtonKind::Secondary, "Checking for updates".to_owned(), "Restart now")
-        } else if matches!(build.status, ReleaseStatus::Failed(_)) || build.note.is_some() {
-            (ButtonKind::Secondary, "TPUI could not look for updates".to_owned(), "Restart now")
-        } else if matches!(build.status, ReleaseStatus::UpToDate { .. }) {
-            (ButtonKind::Secondary, "TPUI is up to date".to_owned(), "Restart now")
-        } else {
-            (ButtonKind::Secondary, "Installed build".to_owned(), "Restart now")
-        };
         let version = crate::releases::version();
         let pkg = build.package_label;
         let version_text = match build.time {
             Some(time) => format!("Version {version} ({pkg}), built {time}."),
             None => format!("Version {version} ({pkg})."),
         };
-        setting_row(ui, p, &title, &version_text, |ui| {
+        let mut detail = (version_text.as_str(), p.foreground_muted);
+        let title = match build.status {
+            _ if build.update_ready => "A new build is installed".to_owned(),
+            ReleaseStatus::Installed { latest } => format!("{latest} is installed"),
+            ReleaseStatus::Available { latest } => format!("{latest} is available"),
+            ReleaseStatus::Downloading(tag) => format!("Downloading {tag}"),
+            ReleaseStatus::Checking => "Checking for updates".to_owned(),
+            ReleaseStatus::UpToDate { .. } => "TPUI is up to date".to_owned(),
+            ReleaseStatus::Failed(error) => {
+                detail = (error, p.status_danger);
+                "Could not update TPUI".to_owned()
+            }
+            ReleaseStatus::Idle => "Installed build".to_owned(),
+        };
+        setting_row_with(ui, p, (&title, detail.0, detail.1), |ui| {
             // Row runs right-to-left.
             ui.spacing_mut().item_spacing.x = 8.0;
+            let (kind, label) = if build.update_ready {
+                (ButtonKind::Primary, "Restart to update")
+            } else {
+                (ButtonKind::Secondary, "Restart now")
+            };
             action.restart |= TextButton::new(kind, label).show(ui, p).clicked();
-            if build.updates_itself && !build.update_ready {
-                if available_tag.is_some()
-                    && TextButton::new(ButtonKind::Primary, "Install update")
-                        .show(ui, p)
-                        .clicked()
-                {
-                    action.install_tpui_update = true;
-                }
-                let check_btn = if any_checking {
-                    TextButton::new(ButtonKind::Secondary, "Checking").busy()
-                } else {
-                    TextButton::new(ButtonKind::Secondary, "Check for updates")
-                };
-                if ui
-                    .add_enabled_ui(!any_checking, |ui| check_btn.show(ui, p))
-                    .inner
-                    .clicked()
-                {
-                    action.check_updates = true;
-                    tp_updates.check_now(ui.ctx());
-                }
-            } else if !build.updates_itself && !build.managed_by_tp {
-                let check_btn = if any_checking {
-                    TextButton::new(ButtonKind::Secondary, "Checking").busy()
-                } else {
-                    TextButton::new(ButtonKind::Secondary, "Check for updates")
-                };
-                if ui
-                    .add_enabled_ui(!any_checking, |ui| check_btn.show(ui, p))
-                    .inner
-                    .clicked()
-                {
-                    action.check_updates = true;
-                    tp_updates.check_now(ui.ctx());
-                }
+            if !build.updates_itself || build.update_ready {
+                return;
+            }
+            if matches!(build.status, ReleaseStatus::Available { .. }) {
+                action.install_tpui_update |=
+                    TextButton::new(ButtonKind::Primary, "Install update").show(ui, p).clicked();
+                return;
+            }
+            let check = match build.status {
+                ReleaseStatus::Downloading(_) => TextButton::new(ButtonKind::Secondary, "Downloading").busy(),
+                _ if any_checking => TextButton::new(ButtonKind::Secondary, "Checking").busy(),
+                _ => TextButton::new(ButtonKind::Secondary, "Check for updates"),
+            };
+            if ui.add_enabled_ui(!any_checking, |ui| check.show(ui, p)).inner.clicked() {
+                action.check_updates = true;
+                tp_updates.check_now(ui.ctx());
             }
         });
     });
@@ -635,9 +579,9 @@ fn show_daemon_card(
         } else if let Some(err) = check_err {
             (
                 "Could not check for updates".to_owned(),
-                format!("{installed} is installed. {err}"),
+                format!("{err}\n{installed} is installed"),
                 p.dot_warning,
-                p.status_danger,
+                p.foreground_muted,
             )
         } else if let Some(Ok(done)) = &tp_updates.last_outcome {
             let summary = outcome_summary(done);
@@ -723,7 +667,9 @@ fn show_daemon_card(
                 p,
                 ("Reload daemon to apply update", &detail, color),
                 |ui| {
-                    if TextButton::new(ButtonKind::Primary, "Reload daemon")
+                    // A card has one main button, and a newer release comes first.
+                    let kind = if update_available { ButtonKind::Secondary } else { ButtonKind::Primary };
+                    if TextButton::new(kind, "Reload daemon")
                         .show(ui, p)
                         .clicked()
                     {
@@ -948,7 +894,6 @@ mod tests {
             managed_by_tp: true,
             package_label: "managed by tp",
             status: &ReleaseStatus::Idle,
-            note: None,
         };
         let mut action = SettingsAction::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -957,5 +902,51 @@ mod tests {
         out.textures_delta.clear();
         assert!(!tp_updates.is_updating());
         assert!(!action.restart);
+    }
+
+    #[test]
+    fn the_row_of_the_build_tells_what_became_of_an_update() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let mut texts = |updates_itself: bool, status: ReleaseStatus| {
+            let build = Build {
+                time: None,
+                update_ready: false,
+                updates_itself,
+                managed_by_tp: false,
+                package_label: "standalone",
+                status: &status,
+            };
+            let mut tp_updates = TpUpdatesState::default();
+            let mut action = SettingsAction::default();
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show_tpui_card(ui, &mut state.config, &p, build, &mut tp_updates, &mut action);
+            });
+            let mut texts = Vec::new();
+            for shape in &out.shapes {
+                if let egui::Shape::Text(text) = &shape.shape {
+                    texts.push(text.galley.text().to_owned());
+                }
+            }
+            out.drop_without_applying_deltas();
+            texts
+        };
+        let tag = || "v9".to_owned();
+        for (status, wanted) in [
+            (ReleaseStatus::Idle, ["Installed build", "Check for updates"]),
+            (ReleaseStatus::Checking, ["Checking for updates", "Checking"]),
+            (ReleaseStatus::Downloading(tag()), ["Downloading v9", "Downloading"]),
+            (ReleaseStatus::Available { latest: tag() }, ["v9 is available", "Install update"]),
+            (ReleaseStatus::UpToDate { latest: tag() }, ["TPUI is up to date", "Check for updates"]),
+            (ReleaseStatus::Failed("no network".into()), ["Could not update TPUI", "no network"]),
+        ] {
+            let shown = texts(true, status.clone());
+            for text in wanted {
+                let count = shown.iter().filter(|shown| *shown == text).count();
+                assert_eq!(count, 1, "{text} for {status:?} in {shown:?}");
+            }
+        }
+        let local = texts(false, ReleaseStatus::Idle);
+        assert!(!local.iter().any(|text| text == "Check for updates"), "a local build has no releases: {local:?}");
     }
 }

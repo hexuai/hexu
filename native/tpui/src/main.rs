@@ -412,9 +412,6 @@ impl PaseoApp {
             if self.state.update_status != releases.status {
                 self.state.update_status.clone_from(&releases.status);
             }
-            if self.state.update_note != releases.note {
-                self.state.update_note.clone_from(&releases.note);
-            }
         }
         if !self.state.takes_restart(paused) {
             return;

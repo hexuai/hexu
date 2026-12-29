@@ -3046,7 +3046,6 @@ pub struct AppState {
     /// Whether this build looks for new releases, and what came of it.
     pub updates_itself: bool,
     pub update_status: crate::releases::ReleaseStatus,
-    pub update_note: Option<String>,
     pub check_updates_requested: bool,
     pub install_update_requested: bool,
     pub tp_updates: crate::ui::settings::updates::TpUpdatesState,
@@ -3354,7 +3353,6 @@ impl AppState {
             update_ready: false,
             updates_itself: false,
             update_status: crate::releases::ReleaseStatus::Idle,
-            update_note: None,
             check_updates_requested: false,
             install_update_requested: false,
             tp_updates: crate::ui::settings::updates::TpUpdatesState::default(),

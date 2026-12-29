@@ -1249,7 +1249,6 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             managed_by_tp: crate::releases::is_managed_by_tp(),
             package_label: crate::releases::package_label(),
             status: &state.update_status,
-            note: state.update_note.as_deref(),
         },
         &mut state.tp_updates,
         daemon_settings::DaemonView {
