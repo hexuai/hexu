@@ -5,7 +5,7 @@ use crate::render_cache::record_widget;
 use crate::state::{AppState, relative_time};
 use crate::theme::{Palette, identity_color, ui_font, ui_px, ui_row};
 use crate::ui::widgets::{
-    muted, paint_cached_text, paint_project_icon, paint_status_badge, paint_truncated_text,
+    key_hints, paint_cached_text, paint_project_icon, paint_status_badge, paint_truncated_text,
 };
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -46,7 +46,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                             }
                         });
                     }
-                    ui.label(muted(&p, "Q or an arrow goes on, letting go of Alt opens, Escape cancels"));
+                    let hints = [("Q", "next"), ("Arrows", "move"), ("Alt", "let go to open"), ("Esc", "cancel")];
+                    ui.horizontal(|ui| key_hints(ui, &p, &hints));
                 });
         });
     if let Some(id) = chosen {
@@ -61,8 +62,8 @@ fn show_card(ui: &mut Ui, state: &AppState, p: &Palette, id: &str, size: Vec2, s
     let Some(ws) = state.workspaces.get(id) else {
         return false;
     };
-    let fill = if selected { p.surface_sidebar_selected } else { p.surface1 };
-    let edge = if selected { p.border_focus } else { p.border };
+    let fill = if selected { p.surface2 } else { p.surface1 };
+    let edge = if selected { p.accent_bright } else { p.border };
     let width = if selected { 2.0 } else { 1.0 };
     ui.painter().rect(rect, CornerRadius::same(10), fill, Stroke::new(width, edge), StrokeKind::Inside);
 
