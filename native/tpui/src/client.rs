@@ -776,6 +776,49 @@ fn search_result<T: DeserializeOwned>(payload: &Value, key: &str) -> Result<Vec<
 }
 
 /// The items of a list that can be read. One that cannot does not take the others with it.
+fn project_icon_color(bytes: &[u8], svg: bool) -> Option<egui::Color32> {
+    let mut total = 0u64;
+    let mut sum = [0u64; 3];
+    let mut sample = |rgb: [u8; 3], alpha: u8| {
+        let [r, g, b] = rgb;
+        let chroma = r.max(g).max(b) - r.min(g).min(b);
+        let weight = u64::from(alpha) * (1 + u64::from(chroma).pow(2));
+        total += weight;
+        for (sum, channel) in sum.iter_mut().zip(rgb) {
+            *sum += weight * u64::from(channel);
+        }
+    };
+    const SIZE: u32 = 32;
+    if svg {
+        use resvg::{tiny_skia, usvg};
+        let options = usvg::Options {
+            image_href_resolver: usvg::ImageHrefResolver {
+                resolve_string: Box::new(|_, _| None),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let tree = usvg::Tree::from_data(bytes, &options).ok()?;
+        let scale = SIZE as f32 / tree.size().width().max(tree.size().height());
+        let mut pixmap = tiny_skia::Pixmap::new(SIZE, SIZE)?;
+        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+        for pixel in pixmap.pixels() {
+            let pixel = pixel.demultiply();
+            sample([pixel.red(), pixel.green(), pixel.blue()], pixel.alpha());
+        }
+    } else {
+        let image = image::load_from_memory(bytes).ok()?.thumbnail(SIZE, SIZE).into_rgba8();
+        for pixel in image.pixels() {
+            let [r, g, b, a] = pixel.0;
+            sample([r, g, b], a);
+        }
+    }
+    (total > 0).then(|| {
+        let [r, g, b] = sum.map(|channel| (channel / total) as u8);
+        egui::Color32::from_rgb(r, g, b)
+    })
+}
+
 fn readable<T: DeserializeOwned>(list: &Value) -> Option<Vec<T>> {
     let read = |item: &Value| {
         T::deserialize(item)
@@ -971,6 +1014,7 @@ pub enum DaemonEvent {
         project_id: String,
         mime_type: String,
         bytes: Arc<[u8]>,
+        color: Option<egui::Color32>,
     },
     PluginRpcResponse {
         plugin_id: String,
@@ -3566,6 +3610,7 @@ fn handle_inbound_session_value(
                     .and_then(Value::as_str)
                     .unwrap_or("image/png")
                     .to_owned();
+                let color = project_icon_color(&raw, mime_type.contains("svg"));
                 emit(
                     tx,
                     ctx,
@@ -3573,6 +3618,7 @@ fn handle_inbound_session_value(
                         project_id: project_id.to_owned(),
                         mime_type,
                         bytes: Arc::from(raw),
+                        color,
                     },
                 );
             }
@@ -4729,6 +4775,15 @@ fn handle_inbound_session_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_icon_color_uses_visible_pixels() {
+        let blue = egui::Color32::from_rgb(32, 128, 224);
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="16" height="32" fill="#2080e0"/></svg>"##;
+        assert_eq!(project_icon_color(svg, true), Some(blue));
+        let transparent = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>"#;
+        assert_eq!(project_icon_color(transparent, true), None);
+    }
 
     fn receive(requests: &mut Requests, message: &Value) -> (Vec<DaemonEvent>, Vec<String>) {
         let (tx, rx) = unbounded();

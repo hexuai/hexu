@@ -2461,6 +2461,7 @@ pub struct AppState {
     pub projects: HashMap<String, ProjectDescriptor>,
     pub project_by_root: HashMap<String, String>,
     pub project_icons: HashMap<String, (String, Arc<[u8]>)>,
+    project_icon_colors: HashMap<String, egui::Color32>,
     pub workspaces: HashMap<String, WorkspaceDescriptor>,
     /// Pre-parsed Unix seconds for each workspace's own timestamp (rebuilt in `rebuild_sorted_workspaces`).
     workspace_own_updated_secs: HashMap<String, i64>,
@@ -2778,6 +2779,7 @@ impl AppState {
             projects: HashMap::new(),
             project_by_root: HashMap::new(),
             project_icons: HashMap::new(),
+            project_icon_colors: HashMap::new(),
             workspaces: HashMap::new(),
             workspace_own_updated_secs: HashMap::new(),
             workspace_index: HashMap::new(),
@@ -3628,11 +3630,19 @@ impl AppState {
 
     /// Returns the cached `(uri, bytes)` real project icon for `cwd` (longest-prefix match on project root).
     pub fn project_icon_for_cwd(&self, cwd: &str) -> Option<&(String, Arc<[u8]>)> {
+        self.project_icon_id_for_cwd(cwd).and_then(|pid| self.project_icons.get(pid))
+    }
+
+    pub fn project_icon_color_for_cwd(&self, cwd: &str) -> Option<egui::Color32> {
+        self.project_icon_id_for_cwd(cwd).and_then(|pid| self.project_icon_colors.get(pid)).copied()
+    }
+
+    fn project_icon_id_for_cwd(&self, cwd: &str) -> Option<&str> {
         let norm = cwd.trim_end_matches('/');
         if let Some(pid) = self.project_by_root.get(norm)
-            && let Some(icon) = self.project_icons.get(pid)
+            && self.project_icons.contains_key(pid)
         {
-            return Some(icon);
+            return Some(pid);
         }
         // Longest prefix match (covers worktrees & subdirectories inside a project)
         let mut best_len = 0usize;
@@ -3650,7 +3660,7 @@ impl AppState {
                 best_pid = Some(pid.as_str());
             }
         }
-        best_pid.and_then(|pid| self.project_icons.get(pid))
+        best_pid
     }
 
     pub fn project_icon_for_project_id(&self, project_id: &str) -> Option<&(String, Arc<[u8]>)> {
@@ -5721,12 +5731,14 @@ impl AppState {
                             entry.project_label = prj.effective_name().to_owned();
                         }
                     }
+                    self.graph.invalidate_projects();
                     self.sidebar_tree.mark_dirty();
                 }
                 DaemonEvent::ProjectIconLoaded {
                     project_id,
                     mime_type,
                     bytes,
+                    color,
                 } => {
                     let ext = if mime_type.contains("svg") {
                         "svg"
@@ -5738,7 +5750,13 @@ impl AppState {
                         "png"
                     };
                     let uri = format!("bytes://paseo-prj-icon-{project_id}.{ext}");
+                    if let Some(color) = color {
+                        self.project_icon_colors.insert(project_id.clone(), color);
+                    } else {
+                        self.project_icon_colors.remove(&project_id);
+                    }
                     self.project_icons.insert(project_id, (uri, bytes));
+                    self.graph.invalidate_projects();
                     self.sidebar_tree.mark_dirty();
                 }
                 DaemonEvent::PluginRpcResponse {
@@ -7781,6 +7799,8 @@ impl AppState {
         self.projects.clear();
         self.project_by_root.clear();
         self.project_icons.clear();
+        self.project_icon_colors.clear();
+        self.graph.invalidate_projects();
         self.plugins.clear();
         self.plugin_catalog.clear();
         self.plugin_logs.clear();

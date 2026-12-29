@@ -450,7 +450,9 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
                 && (input.smooth_scroll_delta.y != 0.0 || input.zoom_delta() != 1.0))
     });
     if graph.galaxy.bodies.is_empty() || !steering {
-        graph.sync_when_due(&state.agents);
+        graph.sync_when_due(&state.agents, |entry| {
+            state.project_icon_color_for_cwd(&entry.snapshot.cwd).unwrap_or_else(|| entry.identity().0)
+        });
     }
     let dark = Palette::for_theme(ThemeKind::PaseoDark);
     let p = if state.palette.dark { state.palette } else { dark };
