@@ -19,6 +19,88 @@
 
 ---
 
+## Motion and interactions at 120 Hz
+
+2026-12-29, Ryzen 9 9950X with a Radeon RX 7900, `release` builds, a window of 3840×2160 at 120 Hz in
+headless KWin, 320 agents (24 working). A `TPUI_SCRIPT` of 120 parts uses keys, clicks, wheel, drags and
+almost all pages. `ecef241` with only the new measuring code against the same commit with all changes,
+three runs each in turns, host load 30 to 100.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Refreshes without a new frame while something moves, after the first 12 s | 9,312 of 31,264 | 372 of 40,360 |
+| The same in the first 12 s | 520–536 | 13–21 |
+| Most instructions in one frame after the first 12 s | 207 M | 47 M |
+
+Before, spinners moved 60 times a second on purpose, so every second refresh had no new frame. That is
+most of the first row. It is not a count of stutters. Of the 372 that remain, 131 are in the agent graph,
+whose frames take 22 M instructions. The others are spread over the parts and vary between runs. On a calmer
+host, with changes still without the last one below, it was 6 of 40,578.
+
+The slowest frame of an action, as instructions because the times followed the load:
+
+| Action | Before | After |
+| --- | ---: | ---: |
+| Start Vibe Mode | 207 M | 42 M |
+| Close a tab | 94–95 M | 39 M |
+| Open the task board | 90 M | 38 M |
+| Next tab | 90 M | 36 M |
+| Click a workspace | 80–89 M | 25–29 M |
+| Type the first letter in the command palette | 74–75 M | 36–37 M |
+| Change the theme | 51–55 M | 23–27 M |
+| Open the agent graph | 48–50 M | 47 M |
+
+On the calmer host these took 6.9 to 19.2 ms before and 3.4 to 11.5 ms after. A refresh lasts 8.33 ms. Vibe
+Mode, the board and the next tab stayed below it in all three runs. The first letter in the palette and the
+agent graph were above it in two runs. Closing a tab, a click on each of two workspaces and the theme were
+above it in one. Each time it was a single frame.
+
+What changed:
+
+- What moves asks for the next refresh instead of setting a timer, which ran against the refreshes. In a
+  window that the user is not at, it moves 30 times a second, a whole number of refreshes apart.
+- The thread that loads a conversation colours its code: 200 lines before the page shows, 1,500 more after.
+  Tokens are kept by text and grammar, up to 2 MB of code. A frame that shows known code again, in other
+  colours or sizes too, parses nothing.
+- The sky of the agent graph (32 MB) and the shader of the corona in Vibe Mode load on a thread. The corona is
+  missing in the first frames.
+- The task board lays out the cards in view and two more per lane. The others count as high as the average,
+  so its scroll bar is an estimate until they were in view.
+- A new theme is drawn in the frame after the one that chose it. Both in one frame painted the window twice.
+  A theme found by typing is previewed 140 ms after the last key, one chosen with the arrow keys at once.
+- The agent graph sorts its agents without copying their names.
+
+What it costs, with only spinners moving:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Process CPU, two runs, share of a core | 8.7 / 13.3% | 12.1 / 18.0% |
+| GPU time (`drm-engine-gfx`), two runs | 1.7 / 1.7% | 3.1 / 3.2% |
+
+Peak memory was 256–273 MiB before and 255–259 MiB after, in ten runs each in balanced order. The CPU time
+of the threads that now colour code was not measured.
+
+Scrolling costs the same: 3.1 M instructions, and in those runs a p50 of 0.8 to 3.3 ms before and 0.6 to
+3.0 ms after. In the three alternating runs above it was 1.3 to 2.6 ms and 2.4 to 2.8 ms, also at equal
+instructions. All of these runs had a load of 21 or more, and most are above the budget of 1 ms.
+
+Rejected: asking for the next frame with `request_repaint` instead of a delay of 1 ns. It adds a frame in
+which nothing moves, and kept panels never settle into one mesh.
+
+Checks:
+
+- 1,332 tests passed. With faults planted behind the ten new ones, exactly these failed.
+- `--bench-digest`: 14 of 1,345 frames differ, all in `palette.All` and `palette.Themes`, where the preview
+  comes later. Two runs of each build do not differ.
+- Pictures of kept panels and of the window painted anew differ only in spinners, clocks and the frame counter.
+  Filmed changes of the theme show no flash and no holes.
+
+```sh
+TPUI_SCRIPT="warm=12,key.ctrl+K=0.8,text.a=0.5,view.Settings=1,click.0.05.0.4=0.8,scroll=3" <bench build>
+TPUI_SLOW_FRAMES=3 TPUI_SCRIPT=... <bench build>              # lists the frames above 3 ms, for perf
+TPUI_FILM=key.ctrl+K TPUI_SHOTS=<folder> TPUI_SCRIPT=... <bench build>   # saves the frames of a part
+```
+
 ## Painting a full terminal
 
 2026-12-29, 4-core cloud VM, `bench-fast` build, median of 349 frames: 200 by 50 cells, each with a letter,
