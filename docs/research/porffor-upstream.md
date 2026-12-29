@@ -114,6 +114,10 @@ Patch `16` (`runtime/node/internal/uv.js`, `runtime/node/process.js`): libuv `< 
 
 Patch `17` (`compiler/render.js`): raised `porf_gc_idle_due` 1000 → 5000 ms, enforced `min_nursery >= 8 MB` when `porf_gc_last_live_bytes > 16 MB` in `porf_gc_cycle` and `porf_gc_idle`, and raised `porf_gc_discard_free_runs` `min_run` from `1u` to `128u` (`>16 MB` live) or `32u` otherwise.
 
+## `gc-background-mark`
+
+Patch `35` (`compiler/render.js`), Linux only: when 32 MB or more is live, a forked child marks a copy-on-write snapshot and shares its mark bits. The parent sweeps in slices of about 0.5 ms. Blocks promoted since the snapshot are kept through the fourth bit plane. If a `WeakRef` target read during marking is dead in the snapshot, the cycle is discarded. Check: `make porffor-gc-pause-check`; [figures](../performance/performance.md#daemon-latency-with-a-large-heap).
+
 ## `http-fs-readfile-fastpath`
 
 Patch `18` (`runtime/node/http.js`, `runtime/node/internal/uws.js`, `runtime/node/internal/fs/binding.js`, `compiler/index.js`):

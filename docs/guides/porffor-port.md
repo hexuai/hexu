@@ -465,6 +465,13 @@ links glibc instead, because sherpa-onnx and ONNX Runtime publish their archives
 A static program cannot load a library, so patch `32` lets `node:ffi` call the functions that
 [native/static](../../native/static) lists: SQLite, the PTY library and the speech library. A new
 `node:ffi` function has to be added there.
+libuv is patched for the same reason: without
+[libuv-spawn-chdir.patch](../../native/static/libuv-spawn-chdir.patch), child processes with a working directory start
+with `fork`.
+
+Patch `35` moves the marking of large heaps into a forked child on Linux; macOS and Windows still stop for it.
+[Daemon latency with a large heap](../performance/performance.md#daemon-latency-with-a-large-heap) has the figures and
+the limits.
 
 Porffor's synchronous `node:sqlite` binding uses that SQLite on Linux and the system's library
 elsewhere. `make porffor-sqlite-check` verifies bindings,

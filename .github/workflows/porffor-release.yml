@@ -385,7 +385,7 @@ jobs:
         if: runner.os == 'Linux'
         with:
           path: builds/static
-          key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
+          key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'native/static/*.patch', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
       - name: Install what records the profile of tpui (Linux)
         if: runner.os == 'Linux'
         run: |
