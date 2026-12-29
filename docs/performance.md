@@ -344,6 +344,8 @@ The calmest two runs, at a load of 11 to 16, compare `4576ccc` with `dd98f21` an
 | Typing | 0.60–0.62 → 0.51–0.61 ms | 0.95–0.98 → 0.83–0.98 ms |
 
 In the better of these runs, only scrolling is above the budget at p95. In the other, only typing is within it.
+`0b30706` with a profile, in one run at a load of 12 to 14: p50 0.50 to 0.79 ms in all parts, p95 0.74 ms
+(typing) to 1.32 ms (pointer over the conversation).
 
 In the first 16 s, p99 went from 4.36–4.44 to 3.69–3.79 ms at a load of 18 to 37. A profile recorded on the VM
 with Mesa's software Vulkan saves as many instructions as one from the GPU of the host. The binary shrank from
