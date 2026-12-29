@@ -41,10 +41,13 @@ assert.ok(first.output.includes("received: porffor"), `unexpected PTY output: ${
 if (!isWin) {
   const long = await shell("i=0; while [ $i -lt 20000 ]; do echo \"line $i é\"; i=$((i+1)); done; exit 3");
   assert.equal(long.exitCode, 3);
-  const lines = long.output.split("\r\n");
+  // macOS sometimes sends the carriage return of a line twice, which a terminal shows as one.
+  const output = process.platform === "darwin" ? long.output.replaceAll("\r\r\n", "\r\n") : long.output;
+  const lines = output.split("\r\n");
   assert.equal(lines.length, 20001);
   lines.pop();
-  assert.ok(lines.every((line, i) => line === `line ${i} é`), "output is lost or out of order");
+  const wrong = lines.findIndex((line, i) => line !== `line ${i} é`);
+  assert.equal(wrong, -1, `output is lost or out of order: ${JSON.stringify(lines[wrong])}`);
 
   // More than the terminal takes at once.
   let pasted = false;

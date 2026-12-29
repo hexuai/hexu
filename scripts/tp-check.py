@@ -423,23 +423,26 @@ def main() -> None:
         assert any(f["id"] == "links.foreign_paseo" for f in dry_mig["findings"]), dry_mig
         assert original.read_text(encoding="utf-8") == "other install"
         if os.name == "posix":
-            unit_dir = Path(root) / "systemd/user"
-            unit_dir.mkdir(parents=True, exist_ok=True)
-            unit_file = unit_dir / "paseo.service"
-            unit_file.write_text(
-                "[Service]\nExecStart=/usr/bin/paseo daemon run --home %h/.paseo\n",
-                encoding="utf-8",
-            )
+            # Only Linux has systemd.
+            unit_file = Path(root) / "systemd/user/paseo.service"
+            unit_backup = unit_file.with_name("paseo.service.pre-tp-migrate.bak")
+            if sys.platform == "linux":
+                unit_file.parent.mkdir(parents=True, exist_ok=True)
+                unit_file.write_text(
+                    "[Service]\nExecStart=/usr/bin/paseo daemon run --home %h/.paseo\n",
+                    encoding="utf-8",
+                )
             fix_mig = data("migrate", "--fix")
             assert fix_mig["changed"] is True
             assert (links / "paseo.pre-tp-migrate.bak").read_text(encoding="utf-8") == "other install"
             assert original.resolve() == mig_bin.resolve()
-            assert (unit_dir / "paseo.service.pre-tp-migrate.bak").exists()
-            assert "paseo-tp daemon run" in unit_file.read_text(encoding="utf-8")
+            if sys.platform == "linux":
+                assert unit_backup.exists()
+                assert "paseo-tp daemon run" in unit_file.read_text(encoding="utf-8")
             again_mig = data("migrate", "--fix")
             assert again_mig["changed"] is False and again_mig["applied"] == []
-            unit_file.unlink()
-            (unit_dir / "paseo.service.pre-tp-migrate.bak").unlink()
+            unit_file.unlink(missing_ok=True)
+            unit_backup.unlink(missing_ok=True)
             (links / "paseo.pre-tp-migrate.bak").unlink()
         assert data("remove")["changed"]
         fails("not_found", "logs")
