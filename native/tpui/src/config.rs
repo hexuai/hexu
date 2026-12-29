@@ -210,15 +210,15 @@ impl LinkOpenTarget {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::BuiltInBrowser => "Built-in Browser",
-            Self::ExternalBrowser => "External Browser",
+            Self::BuiltInBrowser => "Built-in browser",
+            Self::ExternalBrowser => "External browser",
         }
     }
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::BuiltInBrowser => "Open web links in a Paseo Browser tab.",
-            Self::ExternalBrowser => "Open web links in your system browser.",
+            Self::BuiltInBrowser => "Web links open in a browser tab of this window.",
+            Self::ExternalBrowser => "Web links open in the browser of your system.",
         }
     }
 }

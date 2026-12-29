@@ -2782,7 +2782,7 @@ mod tests {
         };
         assert!(has_text("Links"));
         assert!(has_text("Open links in"));
-        assert!(has_text("Built-in Browser"));
-        assert!(has_text("External Browser"));
+        assert!(has_text("Built-in browser"));
+        assert!(has_text("External browser"));
     }
 }

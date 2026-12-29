@@ -80,14 +80,6 @@ fn is_html_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
 }
 
-/// Returns `(built_in_label, external_label)` with `(Default)` on the active choice.
-pub(crate) const fn open_in_browser_labels(default: LinkOpenTarget) -> (&'static str, &'static str) {
-    match default {
-        LinkOpenTarget::BuiltInBrowser => ("Built-in Browser (Default)", "External Browser"),
-        LinkOpenTarget::ExternalBrowser => ("Built-in Browser", "External Browser (Default)"),
-    }
-}
-
 /// Renders the link context menu rows for `raw` (relative to `cwd` for local paths).
 pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Option<&str>) {
     let Some(kind) = LinkMenuKind::classify(raw, cwd) else {
@@ -97,25 +89,21 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
     match kind {
         LinkMenuKind::Web(url) => {
             let default_target = browser::link_open_target(ui.ctx());
-            let (built_in_label, external_label) = open_in_browser_labels(default_target);
-            submenu_row(ui, p, Icon::ExternalLink, "Open In", |ui| {
-                let built_in = MenuRow {
-                    icon: Some(Icon::Globe),
-                    label: built_in_label,
-                    ..Default::default()
-                };
-                if menu_row(ui, p, built_in).clicked()
+            let row = |icon, target: LinkOpenTarget| MenuRow {
+                icon: Some(icon),
+                label: target.label(),
+                detail: if target == default_target { "Default" } else { "" },
+                detail_at_edge: true,
+                ..Default::default()
+            };
+            submenu_row(ui, p, Icon::ExternalLink, "Open in", |ui| {
+                if menu_row(ui, p, row(Icon::Globe, LinkOpenTarget::BuiltInBrowser)).clicked()
                     && let Err(err) = open_link_in_built_in_browser(ui.ctx(), &url)
                 {
                     log::warn!("failed to open link in built-in browser {url}: {err}");
                     browser::request_toast(ui.ctx(), format!("Could not open link: {err}"));
                 }
-                let external = MenuRow {
-                    icon: Some(Icon::ExternalLink),
-                    label: external_label,
-                    ..Default::default()
-                };
-                if menu_row(ui, p, external).clicked()
+                if menu_row(ui, p, row(Icon::ExternalLink, LinkOpenTarget::ExternalBrowser)).clicked()
                     && let Err(err) = open_external_url(&url)
                 {
                     log::warn!("failed to open external link {url}: {err}");
@@ -133,7 +121,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             });
             let copy = MenuRow {
                 icon: Some(Icon::Copy),
-                label: "Copy Link",
+                label: "Copy link",
                 ..Default::default()
             };
             if menu_row(ui, p, copy).clicked() {
@@ -144,7 +132,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
         LinkMenuKind::Mailto(url) => {
             let open = MenuRow {
                 icon: Some(Icon::ExternalLink),
-                label: "Open Externally",
+                label: "Open externally",
                 ..Default::default()
             };
             if menu_row(ui, p, open).clicked()
@@ -155,7 +143,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             }
             let copy = MenuRow {
                 icon: Some(Icon::Copy),
-                label: "Copy Link",
+                label: "Copy link",
                 ..Default::default()
             };
             if menu_row(ui, p, copy).clicked() {
@@ -165,10 +153,10 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
         }
         LinkMenuKind::File { path, raw, is_html } => {
             if is_html {
-                submenu_row(ui, p, Icon::ExternalLink, "Open In", |ui| {
+                submenu_row(ui, p, Icon::ExternalLink, "Open in", |ui| {
                     let built_in = MenuRow {
                         icon: Some(Icon::Globe),
-                        label: "Built-in Browser",
+                        label: "Built-in browser",
                         ..Default::default()
                     };
                     if menu_row(ui, p, built_in).clicked()
@@ -179,7 +167,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                     }
                     let external = MenuRow {
                         icon: Some(Icon::ExternalLink),
-                        label: "External Browser",
+                        label: "External browser",
                         ..Default::default()
                     };
                     if menu_row(ui, p, external).clicked()
@@ -190,7 +178,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                     }
                     let preview = MenuRow {
                         icon: Some(Icon::Eye),
-                        label: "Open Preview",
+                        label: "Preview",
                         ..Default::default()
                     };
                     if menu_row(ui, p, preview).clicked() {
@@ -200,7 +188,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                         menu_separator(ui, p);
                         let folder = MenuRow {
                             icon: Some(Icon::FolderOpen),
-                            label: "Open Folder",
+                            label: "Folder",
                             ..Default::default()
                         };
                         if menu_row(ui, p, folder).clicked()
@@ -214,7 +202,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             } else {
                 let preview = MenuRow {
                     icon: Some(Icon::Eye),
-                    label: "Open Preview",
+                    label: "Open preview",
                     ..Default::default()
                 };
                 if menu_row(ui, p, preview).clicked() {
@@ -222,7 +210,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                 }
                 let external = MenuRow {
                     icon: Some(Icon::ExternalLink),
-                    label: "Open Externally",
+                    label: "Open externally",
                     ..Default::default()
                 };
                 if menu_row(ui, p, external).clicked()
@@ -234,7 +222,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                 if let Some(parent) = path.parent() {
                     let folder = MenuRow {
                         icon: Some(Icon::FolderOpen),
-                        label: "Open Folder",
+                        label: "Open folder",
                         ..Default::default()
                     };
                     if menu_row(ui, p, folder).clicked()
@@ -249,7 +237,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             let path_text = path.to_string_lossy().into_owned();
             let copy_path = MenuRow {
                 icon: Some(Icon::Copy),
-                label: "Copy Path",
+                label: "Copy path",
                 ..Default::default()
             };
             if menu_row(ui, p, copy_path).clicked() {
@@ -259,7 +247,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
             if raw != path_text {
                 let copy_link = MenuRow {
                     icon: Some(Icon::Link),
-                    label: "Copy Link",
+                    label: "Copy link",
                     ..Default::default()
                 };
                 if menu_row(ui, p, copy_link).clicked() {
@@ -271,7 +259,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
         LinkMenuKind::CopyOnly(raw) => {
             let copy = MenuRow {
                 icon: Some(Icon::Copy),
-                label: "Copy Link",
+                label: "Copy link",
                 ..Default::default()
             };
             if menu_row(ui, p, copy).clicked() {
@@ -633,18 +621,6 @@ mod tests {
     }
 
     #[test]
-    fn open_in_browser_labels_reflect_configured_default() {
-        assert_eq!(
-            open_in_browser_labels(LinkOpenTarget::BuiltInBrowser),
-            ("Built-in Browser (Default)", "External Browser"),
-        );
-        assert_eq!(
-            open_in_browser_labels(LinkOpenTarget::ExternalBrowser),
-            ("Built-in Browser", "External Browser (Default)"),
-        );
-    }
-
-    #[test]
     fn markdown_link_context_menu_actions_and_default_labels() {
         let ctx = egui::Context::default();
         let p = Palette::for_theme(ThemeKind::Light);
@@ -662,22 +638,24 @@ mod tests {
         let link_pos =
             find_text_containing(&out, "Paseo Docs").expect("markdown link should be painted");
 
-        // 1. Right-click opens menu with Open In and Copy Link; default is External Browser.
+        // 1. Right-click opens menu with Open in and Copy link; default is External browser.
         let out = pointer_click(&ctx, &mut time, link_pos, PointerButton::Secondary, |ui| {
             md.render(ui, &p, style, None);
         });
-        let open_in_pos = find_painted_text(&out, "Open In").expect("Open In row should show");
-        let copy_pos = find_painted_text(&out, "Copy Link").expect("Copy Link row should show");
+        let open_in_pos = find_painted_text(&out, "Open in").expect("Open in row should show");
+        let copy_pos = find_painted_text(&out, "Copy link").expect("Copy link row should show");
 
-        // Hover Open In to show submenu with External Browser (Default).
+        // Hover Open in to show submenu with External browser as the default.
         let out = hover_settle(&ctx, &mut time, open_in_pos, |ui| {
             md.render(ui, &p, style, None);
         });
-        assert!(find_painted_text(&out, "Built-in Browser").is_some());
-        assert!(find_painted_text(&out, "External Browser (Default)").is_some());
+        assert!(find_painted_text(&out, "Built-in browser").is_some());
+        let default = find_painted_text(&out, "Default").expect("one browser is the default");
+        let external = find_painted_text(&out, "External browser").expect("External browser row");
+        assert!((default.y - external.y).abs() < 3.0, "{default:?} {external:?}");
         assert!(find_painted_text(&out, "Settings").is_some());
 
-        // Click Copy Link -> emits clipboard command + toast and closes popup.
+        // Click Copy link -> emits clipboard command + toast and closes popup.
         run_frame(&ctx, &mut time, vec![Event::PointerMoved(copy_pos)], |ui| {
             md.render(ui, &p, style, None);
         });
@@ -713,20 +691,21 @@ mod tests {
         assert_eq!(browser::take_pending_toast(&ctx).as_deref(), Some("Copied link"));
         assert!(!egui::Popup::is_any_open(&ctx));
 
-        // 2. Switch default target to Built-in Browser and verify (Default) suffix moves.
+        // 2. Switch default target to Built-in browser and verify that the note moves.
         browser::set_link_open_target(&ctx, LinkOpenTarget::BuiltInBrowser);
         let out = pointer_click(&ctx, &mut time, link_pos, PointerButton::Secondary, |ui| {
             md.render(ui, &p, style, None);
         });
-        let open_in_pos = find_painted_text(&out, "Open In").expect("Open In row");
+        let open_in_pos = find_painted_text(&out, "Open in").expect("Open in row");
         let out = hover_settle(&ctx, &mut time, open_in_pos, |ui| {
             md.render(ui, &p, style, None);
         });
-        let built_in_pos = find_painted_text(&out, "Built-in Browser (Default)")
-            .expect("Built-in Browser should carry (Default)");
-        assert!(find_painted_text(&out, "External Browser").is_some());
+        let built_in_pos = find_painted_text(&out, "Built-in browser").expect("Built-in browser row");
+        let default = find_painted_text(&out, "Default").expect("one browser is the default");
+        assert!((default.y - built_in_pos.y).abs() < 3.0, "{default:?} {built_in_pos:?}");
+        assert!(find_painted_text(&out, "External browser").is_some());
 
-        // Click Built-in Browser -> queues URL for embedded browser.
+        // Click Built-in browser -> queues URL for embedded browser.
         pointer_click(&ctx, &mut time, built_in_pos, PointerButton::Primary, |ui| {
             md.render(ui, &p, style, None);
         });
@@ -735,17 +714,17 @@ mod tests {
             Some("https://paseo.sh/docs"),
         );
 
-        // 3. Open In -> External Browser calls scheme-checked external opener.
+        // 3. Open in -> External browser calls scheme-checked external opener.
         let _ = browser::take_test_opened_external();
         let out = pointer_click(&ctx, &mut time, link_pos, PointerButton::Secondary, |ui| {
             md.render(ui, &p, style, None);
         });
-        let open_in_pos = find_painted_text(&out, "Open In").expect("Open In row");
+        let open_in_pos = find_painted_text(&out, "Open in").expect("Open in row");
         let out = hover_settle(&ctx, &mut time, open_in_pos, |ui| {
             md.render(ui, &p, style, None);
         });
         let external_pos =
-            find_painted_text(&out, "External Browser").expect("External Browser row");
+            find_painted_text(&out, "External browser").expect("External browser row");
         pointer_click(&ctx, &mut time, external_pos, PointerButton::Primary, |ui| {
             md.render(ui, &p, style, None);
         });
@@ -754,11 +733,11 @@ mod tests {
             vec!["https://paseo.sh/docs".to_owned()],
         );
 
-        // 4. Open In -> Settings requests Settings focused on Links.
+        // 4. Open in -> Settings requests Settings focused on Links.
         let out = pointer_click(&ctx, &mut time, link_pos, PointerButton::Secondary, |ui| {
             md.render(ui, &p, style, None);
         });
-        let open_in_pos = find_painted_text(&out, "Open In").expect("Open In row");
+        let open_in_pos = find_painted_text(&out, "Open in").expect("Open in row");
         let out = hover_settle(&ctx, &mut time, open_in_pos, |ui| {
             md.render(ui, &p, style, None);
         });
@@ -788,8 +767,8 @@ mod tests {
         let out = pointer_click(&ctx, &mut time, plain_pos, PointerButton::Secondary, |ui| {
             md.render(ui, &p, style, None);
         });
-        assert!(find_painted_text(&out, "Open In").is_none());
-        assert!(find_painted_text(&out, "Copy Link").is_none());
+        assert!(find_painted_text(&out, "Open in").is_none());
+        assert!(find_painted_text(&out, "Copy link").is_none());
         assert!(!egui::Popup::is_any_open(&ctx));
     }
 
@@ -810,10 +789,10 @@ mod tests {
         let out = pointer_click(&ctx, &mut time, link_pos, PointerButton::Secondary, |ui| {
             md.render(ui, &p, style, None);
         });
-        assert!(find_painted_text(&out, "Open In").is_none());
-        assert!(find_painted_text(&out, "Built-in Browser").is_none());
-        assert!(find_painted_text(&out, "External Browser").is_none());
-        let copy_pos = find_painted_text(&out, "Copy Link").expect("Copy Link row");
+        assert!(find_painted_text(&out, "Open in").is_none());
+        assert!(find_painted_text(&out, "Built-in browser").is_none());
+        assert!(find_painted_text(&out, "External browser").is_none());
+        let copy_pos = find_painted_text(&out, "Copy link").expect("Copy link row");
         let out = primary_click_output(&ctx, &mut time, copy_pos, |ui| {
             md.render(ui, &p, style, None);
         });
@@ -840,11 +819,11 @@ mod tests {
         let out = pointer_click(&ctx, &mut time, script_pos, PointerButton::Secondary, |ui| {
             md.render(ui, &p, style, Some("/repo"));
         });
-        assert!(find_painted_text(&out, "Open Preview").is_some());
-        assert!(find_painted_text(&out, "Open Externally").is_some());
-        assert!(find_painted_text(&out, "Open Folder").is_some());
-        let copy_path_pos = find_painted_text(&out, "Copy Path").expect("Copy Path row");
-        assert!(find_painted_text(&out, "Copy Link").is_some());
+        assert!(find_painted_text(&out, "Open preview").is_some());
+        assert!(find_painted_text(&out, "Open externally").is_some());
+        assert!(find_painted_text(&out, "Open folder").is_some());
+        let copy_path_pos = find_painted_text(&out, "Copy path").expect("Copy path row");
+        assert!(find_painted_text(&out, "Copy link").is_some());
 
         let out = primary_click_output(&ctx, &mut time, copy_path_pos, |ui| {
             md.render(ui, &p, style, Some("/repo"));
@@ -874,8 +853,8 @@ mod tests {
             PointerButton::Secondary,
             render,
         );
-        assert!(find_painted_text(&out, "Open In").is_some());
-        let copy_pos = find_painted_text(&out, "Copy Link").expect("Copy Link row");
+        assert!(find_painted_text(&out, "Open in").is_some());
+        let copy_pos = find_painted_text(&out, "Copy link").expect("Copy link row");
         let out = primary_click_output(&ctx, &mut time, copy_pos, render);
         assert_eq!(copied_texts(&out), vec!["https://example.com/bench".to_owned()]);
     }
