@@ -10,6 +10,7 @@ on:
       - 'native/**'
       - 'porffor-revision'
       - 'patches/**'
+      - 'plugins/**'
       - 'scripts/**'
       - 'tp/**'
       - 'paseo'
@@ -442,13 +443,14 @@ jobs:
             archive="paseo-tp-$HOST_NAME$exe"
             sha256_check "$archive.sha256" "tp-$HOST_NAME$exe.sha256"
             prefix="${RUNNER_TEMP//\\//}/installed"
+            paseo_home="$prefix/paseo-home"
             if [[ "$HOST_NAME" == windows-* ]]; then
-              TP_PREFIX="$prefix" "./tp-$HOST_NAME$exe" install "$archive"
+              PASEO_HOME="$paseo_home" TP_PREFIX="$prefix" "./tp-$HOST_NAME$exe" install "$archive"
               candidate="$prefix/opt/turbopaseo/paseo-$version-porffor-$HOST_NAME/paseo-tp.exe"
               test "$("$candidate" --version)" = "$version"
               test "$("${candidate%-tp.exe}.exe" --version)" = "$version"
             else
-              PATH=/usr/bin:/bin TP_PREFIX="$prefix" "./tp-$HOST_NAME" install "$archive"
+              PATH=/usr/bin:/bin PASEO_HOME="$paseo_home" TP_PREFIX="$prefix" "./tp-$HOST_NAME" install "$archive"
               test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo-tp" --version)" = "$version"
               test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo" --version)" = "$version"
               test "$(readlink "$(dirname "$(readlink -f "$prefix/bin/paseo")")/paseo")" = paseo-tp
@@ -459,6 +461,12 @@ jobs:
               fi
               candidate=$(readlink -f "$prefix/bin/paseo-tp")
             fi
+            for plugin in cua-driver paseo-alias paseo-cleanup paseo-daybreak paseo-subscriptions paseo-yolo sortie; do
+              test -f "$paseo_home/plugins/$plugin/paseo-plugin.json"
+              test -f "$paseo_home/plugins/$plugin/.turbopaseo-bundled"
+            done
+            test -f "$paseo_home/plugins/.turbopaseo-seeded.json"
+            test -f "$paseo_home/config.json"
             if [ "$HOST_NAME" = linux-x64 ]; then
               # All but tpui and paseo-transcribe, which load the graphics driver, run without the
               # system's libraries.

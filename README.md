@@ -21,7 +21,7 @@ Leave [Paseo](https://github.com/getpaseo/paseo) v0.23.0 or [Paseo Bun](https://
 
 ### Try the experimental native daemon
 
-The Porffor build runs its CLI, daemon, terminal and speech workers without Node.js. On Linux x64 and macOS, this installs `tp` and `paseo-tp` alongside any existing `paseo` command. It also installs TPUI: as `tpui` on Linux x64, and as `TPUI.app` on macOS 13 or newer.
+The Porffor build runs its CLI, daemon, terminal and speech workers without Node.js. On Linux x64 and macOS, this installs `tp` and `paseo-tp` alongside any existing `paseo` command and seeds the [bundled Paseo plugins](docs/guides/daemon.md#bundled-plugins). It also installs TPUI: as `tpui` on Linux x64, and as `TPUI.app` on macOS 13 or newer.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
@@ -82,7 +82,7 @@ Build from the pinned [Paseo fork](https://github.com/maci0/paseo/tree/0.23.0-tp
 
 ```sh
 git submodule sync
-git submodule update --init paseo
+git submodule update --init
 make porffor-deps
 make                 # CLI
 make daemon          # daemon and workers

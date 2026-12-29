@@ -1,0 +1,375 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parse } from "./cli.ts";
+import { BUNDLED_MARKER, SEEDED_STATE_FILE, syncBundledPlugins } from "./plugins.ts";
+import { stageBundledPlugins } from "../scripts/stage-bundled-plugins.ts";
+
+const tempRoots: string[] = [];
+
+afterEach(() => {
+  while (tempRoots.length > 0) {
+    rmSync(tempRoots.pop()!, { recursive: true, force: true });
+  }
+});
+
+function makeRoot(): string {
+  const dir = mkdtempSync(join(tmpdir(), "tp-plugins-test-"));
+  tempRoots.push(dir);
+  return dir;
+}
+
+function writePlugin(
+  parentDir: string,
+  id: string,
+  files: Record<string, string>,
+  manifestExtra: Record<string, unknown> = {},
+): string {
+  const dir = join(parentDir, id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "paseo-plugin.json"),
+    `${JSON.stringify({ id, name: id, ...manifestExtra }, null, 2)}\n`,
+  );
+  for (const [rel, content] of Object.entries(files)) {
+    const target = join(dir, rel);
+    mkdirSync(join(target, ".."), { recursive: true });
+    writeFileSync(target, content);
+  }
+  return dir;
+}
+
+describe("syncBundledPlugins", () => {
+  test("seeds all bundled plugins into a fresh PASEO_HOME with markers, state (0600) and config.json", () => {
+    const root = makeRoot();
+    const releaseDir = join(root, "release-v1");
+    const bundledDir = join(releaseDir, "plugins");
+    const paseoHome = join(root, "paseo-home");
+
+    writePlugin(bundledDir, "sortie", {
+      "index.server.ts": "export default { version: 1 };\n",
+      "server/sortie.ts": "export const v = 1;\n",
+    });
+    writePlugin(bundledDir, "paseo-alias", {
+      "index.server.ts": "export default { alias: 1 };\n",
+      "assets/icon.png": "png-bytes",
+    });
+
+    const first = syncBundledPlugins({ releaseDir, paseoHome, tag: "v0.23.0-tp-7" });
+    expect(first).toEqual({
+      seeded: ["paseo-alias", "sortie"],
+      updated: [],
+      unchanged: [],
+      skippedUser: [],
+      skippedRemoved: [],
+      warnings: [],
+      changed: true,
+    });
+
+    for (const id of ["paseo-alias", "sortie"]) {
+      const target = join(paseoHome, "plugins", id);
+      expect(existsSync(join(target, "paseo-plugin.json"))).toBe(true);
+      expect(existsSync(join(target, "index.server.ts"))).toBe(true);
+      const marker = JSON.parse(readFileSync(join(target, BUNDLED_MARKER), "utf8"));
+      expect(marker.version).toBe(1);
+      expect(marker.id).toBe(id);
+      expect(marker.tag).toBe("v0.23.0-tp-7");
+      expect(typeof marker.digest).toBe("string");
+      expect(marker.digest.length).toBe(64);
+    }
+
+    const statePath = join(paseoHome, "plugins", SEEDED_STATE_FILE);
+    const state = JSON.parse(readFileSync(statePath, "utf8"));
+    expect(state).toEqual({ version: 1, seeded: ["paseo-alias", "sortie"] });
+
+    const configPath = join(paseoHome, "config.json");
+    const config = JSON.parse(readFileSync(configPath, "utf8"));
+    expect(config.version).toBe(1);
+    expect(config.pluginsEnabled).toBe(true);
+    expect(config.plugins["sortie"]).toEqual({
+      source: "directory",
+      path: resolve(join(paseoHome, "plugins", "sortie")),
+      enabled: true,
+    });
+    expect(config.plugins["paseo-alias"]).toEqual({
+      source: "directory",
+      path: resolve(join(paseoHome, "plugins", "paseo-alias")),
+      enabled: true,
+    });
+    expect(existsSync(join(paseoHome, "plugins", "sources.json"))).toBe(false);
+
+    if (process.platform !== "win32") {
+      expect(statSync(statePath).mode & 0o777).toBe(0o600);
+      expect(statSync(configPath).mode & 0o777).toBe(0o600);
+    }
+
+    // Re-running on the same release is a clean idempotent no-op.
+    const repeat = syncBundledPlugins({ releaseDir, paseoHome, tag: "v0.23.0-tp-7" });
+    expect(repeat.changed).toBe(false);
+    expect(repeat.unchanged).toEqual(["paseo-alias", "sortie"]);
+    expect(repeat.seeded).toEqual([]);
+    expect(repeat.updated).toEqual([]);
+  });
+
+  test("refreshes bundled plugins on a new release tag while preserving config flags", () => {
+    const root = makeRoot();
+    const releaseV1 = join(root, "release-v1");
+    const releaseV2 = join(root, "release-v2");
+    const paseoHome = join(root, "paseo-home");
+
+    writePlugin(join(releaseV1, "plugins"), "paseo-yolo", {
+      "index.server.ts": "export const ver = 1;\n",
+      "server/old-only.ts": "export const old = true;\n",
+    });
+    syncBundledPlugins({ releaseDir: releaseV1, paseoHome, tag: "v0.23.0-tp-7" });
+
+    // Simulate the user disabling paseo-yolo in config.json.
+    const configPath = join(paseoHome, "config.json");
+    const cfg = JSON.parse(readFileSync(configPath, "utf8"));
+    cfg.plugins["paseo-yolo"].enabled = false;
+    writeFileSync(configPath, `${JSON.stringify(cfg, null, 2)}\n`);
+
+    writePlugin(join(releaseV2, "plugins"), "paseo-yolo", {
+      "index.server.ts": "export const ver = 2;\n",
+      "server/new-only.ts": "export const fresh = true;\n",
+    });
+
+    const res = syncBundledPlugins({ releaseDir: releaseV2, paseoHome, tag: "v0.23.0-tp-8" });
+    expect(res.changed).toBe(true);
+    expect(res.updated).toEqual(["paseo-yolo"]);
+    expect(res.seeded).toEqual([]);
+
+    const installedDir = join(paseoHome, "plugins", "paseo-yolo");
+    expect(readFileSync(join(installedDir, "index.server.ts"), "utf8")).toBe("export const ver = 2;\n");
+    expect(existsSync(join(installedDir, "server/old-only.ts"))).toBe(false);
+    expect(existsSync(join(installedDir, "server/new-only.ts"))).toBe(true);
+
+    const marker = JSON.parse(readFileSync(join(installedDir, BUNDLED_MARKER), "utf8"));
+    expect(marker.tag).toBe("v0.23.0-tp-8");
+
+    // User's disabled flag stays intact.
+    const afterCfg = JSON.parse(readFileSync(configPath, "utf8"));
+    expect(afterCfg.plugins["paseo-yolo"].enabled).toBe(false);
+  });
+
+  test("preserves existing user-installed plugins (unmarked dir, sources.json, and external config path)", () => {
+    const root = makeRoot();
+    const releaseDir = join(root, "release");
+    const bundledDir = join(releaseDir, "plugins");
+    const paseoHome = join(root, "paseo-home");
+    const externalDir = join(root, "my-dev-checkout");
+
+    writePlugin(bundledDir, "paseo-alias", { "index.server.ts": "bundled alias\n" });
+    writePlugin(bundledDir, "paseo-cleanup", { "index.server.ts": "bundled cleanup\n" });
+    writePlugin(bundledDir, "paseo-subscriptions", { "index.server.ts": "bundled subs\n" });
+    writePlugin(bundledDir, "sortie", { "index.server.ts": "bundled sortie\n" });
+
+    // 1. User-installed directory without .turbopaseo-bundled marker.
+    const userAliasDir = join(paseoHome, "plugins", "paseo-alias");
+    mkdirSync(userAliasDir, { recursive: true });
+    writeFileSync(join(userAliasDir, "index.server.ts"), "custom user alias\n");
+
+    // 2. Managed git plugin in sources.json (even if marker were somehow absent).
+    writeFileSync(
+      join(paseoHome, "plugins", "sources.json"),
+      `${JSON.stringify({ "paseo-cleanup": { kind: "git", remote: "https://github.com/maci0/paseo-cleanup.git" } })}\n`,
+    );
+
+    // 3. External directory plugin configured in config.json (no dir under paseoHome/plugins).
+    mkdirSync(externalDir, { recursive: true });
+    writeFileSync(join(externalDir, "index.server.ts"), "external checkout\n");
+    writeFileSync(
+      join(paseoHome, "config.json"),
+      `${JSON.stringify(
+        {
+          version: 1,
+          pluginsEnabled: false,
+          plugins: {
+            "paseo-subscriptions": {
+              source: "directory",
+              path: externalDir,
+              enabled: true,
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    const res = syncBundledPlugins({ releaseDir, paseoHome, tag: "v0.23.0-tp-7" });
+    expect(res.seeded).toEqual(["sortie"]);
+    expect(res.skippedUser).toEqual(["paseo-alias", "paseo-cleanup", "paseo-subscriptions"]);
+    expect(res.changed).toBe(true);
+
+    // User files untouched.
+    expect(readFileSync(join(userAliasDir, "index.server.ts"), "utf8")).toBe("custom user alias\n");
+    expect(existsSync(join(userAliasDir, BUNDLED_MARKER))).toBe(false);
+    expect(existsSync(join(paseoHome, "plugins", "paseo-cleanup"))).toBe(false);
+    expect(existsSync(join(paseoHome, "plugins", "paseo-subscriptions"))).toBe(false);
+
+    // Existing config entries and explicit pluginsEnabled: false preserved.
+    const cfg = JSON.parse(readFileSync(join(paseoHome, "config.json"), "utf8"));
+    expect(cfg.pluginsEnabled).toBe(false);
+    expect(cfg.plugins["paseo-subscriptions"].path).toBe(externalDir);
+    expect(cfg.plugins["sortie"].path).toBe(resolve(join(paseoHome, "plugins", "sortie")));
+
+    // Only actually seeded plugin recorded in state.
+    const state = JSON.parse(readFileSync(join(paseoHome, "plugins", SEEDED_STATE_FILE), "utf8"));
+    expect(state.seeded).toEqual(["sortie"]);
+  });
+
+  test("respects user deletion of previously seeded plugins (directory delete or config removal)", () => {
+    const root = makeRoot();
+    const releaseV1 = join(root, "release-v1");
+    const releaseV2 = join(root, "release-v2");
+    const paseoHome = join(root, "paseo-home");
+
+    for (const rel of [releaseV1, releaseV2]) {
+      const ver = rel === releaseV1 ? "1" : "2";
+      writePlugin(join(rel, "plugins"), "paseo-alias", { "index.server.ts": `alias ${ver}\n` });
+      writePlugin(join(rel, "plugins"), "paseo-daybreak", { "index.server.ts": `daybreak ${ver}\n` });
+      writePlugin(join(rel, "plugins"), "sortie", { "index.server.ts": `sortie ${ver}\n` });
+    }
+
+    syncBundledPlugins({ releaseDir: releaseV1, paseoHome, tag: "v0.23.0-tp-7" });
+
+    // User deletes paseo-alias directory directly.
+    rmSync(join(paseoHome, "plugins", "paseo-alias"), { recursive: true, force: true });
+
+    // User removes paseo-daybreak via Paseo (`paseo plugin remove`), which removes it from config.json.
+    const configPath = join(paseoHome, "config.json");
+    const cfg = JSON.parse(readFileSync(configPath, "utf8"));
+    delete cfg.plugins["paseo-daybreak"];
+    writeFileSync(configPath, `${JSON.stringify(cfg, null, 2)}\n`);
+
+    const res = syncBundledPlugins({ releaseDir: releaseV2, paseoHome, tag: "v0.23.0-tp-8" });
+    expect(res.seeded).toEqual([]);
+    expect(res.updated).toEqual(["sortie"]);
+    expect(res.skippedRemoved).toEqual(["paseo-alias", "paseo-daybreak"]);
+
+    expect(existsSync(join(paseoHome, "plugins", "paseo-alias"))).toBe(false);
+    expect(readFileSync(join(paseoHome, "plugins", "sortie", "index.server.ts"), "utf8")).toBe("sortie 2\n");
+
+    const afterCfg = JSON.parse(readFileSync(configPath, "utf8"));
+    expect(afterCfg.plugins["paseo-daybreak"]).toBeUndefined();
+  });
+
+  test("cleanly no-ops when bundled plugins directory is absent", () => {
+    const root = makeRoot();
+    const releaseDir = join(root, "older-release");
+    const paseoHome = join(root, "paseo-home");
+    mkdirSync(releaseDir, { recursive: true });
+
+    const res = syncBundledPlugins({ releaseDir, paseoHome, tag: "v0.23.0-tp-6" });
+    expect(res).toEqual({
+      seeded: [],
+      updated: [],
+      unchanged: [],
+      skippedUser: [],
+      skippedRemoved: [],
+      warnings: [],
+      changed: false,
+    });
+    expect(existsSync(paseoHome)).toBe(false);
+  });
+});
+
+describe("stageBundledPlugins", () => {
+  test("copies runtime plugin files and icons while stripping git metadata, tests, lockfiles and symlinks", () => {
+    const root = makeRoot();
+    const src = join(root, "src-plugins");
+    const dest = join(root, "dest-plugins");
+
+    const pluginDir = writePlugin(
+      src,
+      "demo-plugin",
+      {
+        "index.server.ts": "export default {};\n",
+        "index.client.tsx": "export default {};\n",
+        "server/main.ts": "export const ok = true;\n",
+        "server/main.test.ts": "test('skip', () => {});\n",
+        "server/testing/helper.test-support.ts": "export {};\n",
+        "tests/unit.test.ts": "test('skip', () => {});\n",
+        "assets/icon.png": "icon-bytes",
+        "assets/screenshot.png": "huge-screenshot",
+        "docs/icon.icns": "mac-icon",
+        "bun.lock": "lockfile",
+        ".git": "gitdir: ../.git/modules/plugins/demo-plugin\n",
+        "node_modules/foo/index.js": "module.exports = {};\n",
+        "LICENSE": "MIT\n",
+        "OVERVIEW.md": "# Demo\n",
+      },
+      { icon: "assets/icon.png", media: ["assets/screenshot.png"] },
+    );
+    writeFileSync(join(pluginDir, "AGENTS.md"), "agent notes\n");
+    if (process.platform !== "win32") {
+      symlinkSync("AGENTS.md", join(pluginDir, "CLAUDE.md"));
+    }
+
+    const staged = stageBundledPlugins(src, dest);
+    expect(staged).toEqual(["demo-plugin"]);
+
+    const out = join(dest, "demo-plugin");
+    expect(existsSync(join(out, "paseo-plugin.json"))).toBe(true);
+    expect(existsSync(join(out, "index.server.ts"))).toBe(true);
+    expect(existsSync(join(out, "index.client.tsx"))).toBe(true);
+    expect(existsSync(join(out, "server/main.ts"))).toBe(true);
+    expect(existsSync(join(out, "assets/icon.png"))).toBe(true);
+    expect(existsSync(join(out, "LICENSE"))).toBe(true);
+    expect(existsSync(join(out, "OVERVIEW.md"))).toBe(true);
+
+    expect(existsSync(join(out, "server/main.test.ts"))).toBe(false);
+    expect(existsSync(join(out, "server/testing"))).toBe(false);
+    expect(existsSync(join(out, "tests"))).toBe(false);
+    expect(existsSync(join(out, "assets/screenshot.png"))).toBe(false);
+    expect(existsSync(join(out, "docs"))).toBe(false);
+    expect(existsSync(join(out, "bun.lock"))).toBe(false);
+    expect(existsSync(join(out, ".git"))).toBe(false);
+    expect(existsSync(join(out, "node_modules"))).toBe(false);
+    expect(existsSync(join(out, "CLAUDE.md"))).toBe(false);
+  });
+
+  test("fails when a plugin directory is empty (uninitialized submodule)", () => {
+    const root = makeRoot();
+    const src = join(root, "src-plugins");
+    const dest = join(root, "dest-plugins");
+    mkdirSync(join(src, "paseo-alias"), { recursive: true });
+
+    expect(() => stageBundledPlugins(src, dest)).toThrow(/git submodule update --init/);
+  });
+});
+
+describe("tp plugins sync CLI parsing", () => {
+  test("parses plugins sync with --home", () => {
+    expect(parse(["plugins", "sync", "--home", "/tmp/custom-home"])).toEqual({
+      command: "plugins sync",
+      args: {
+        home: "/tmp/custom-home",
+        force: undefined,
+        follow: undefined,
+        lines: undefined,
+        "dry-run": undefined,
+        check: undefined,
+        only: undefined,
+        appimage: undefined,
+        fix: undefined,
+        apply: undefined,
+        yes: undefined,
+        "include-daemon": undefined,
+        "install-service": undefined,
+      },
+      words: [],
+    });
+  });
+});
