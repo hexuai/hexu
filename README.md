@@ -225,11 +225,15 @@ has the focus. Each workspace can have one Quick Terminal. You can turn off the 
 **Settings → Plugins**.
 The screenshots show demo data.
 
-In **Settings → Skills**, use **Install TPUI skills** to install the
-[tabbar skill](native/tpui/skills/tabbar/SKILL.md) on your computer, or **Install Paseo skills**
-to install the selected Paseo skills on the connected daemon. On Linux and macOS, you can also
-install the tabbar skill with `tpui tabbar install-skill "$HOME/.agents/skills"`. Reload your
-agent's skills after installation.
+In **Settings → Skills**, use **Install TPUI skills** to install these skills on your computer, or
+**Install Paseo skills** to install the selected Paseo skills on the connected daemon:
+
+- [tabbar](native/tpui/skills/tabbar/SKILL.md) organizes the open tabs in groups.
+- [paseo-tidy](native/tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
+  online hosts clear names, and adds missing project icons. It needs Bun.
+
+On Linux and macOS, you can also install the TPUI skills with
+`tpui tabbar install-skill "$HOME/.agents/skills"`. Reload your agent's skills after installation.
 
 [TPUI mobile](native/tpui/mobile/) shares the Rust protocol with native iOS and Android clients.
 The [macOS app](native/tpui/macos/) links the desktop client into a Swift AppKit shell.

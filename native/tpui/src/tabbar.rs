@@ -286,24 +286,56 @@ fn connect(instance: Option<u32>) -> io::Result<UnixStream> {
     }))
 }
 
-pub fn install_skill(root: &Path) -> io::Result<PathBuf> {
-    const SKILL: &[u8] = include_bytes!("../skills/tabbar/SKILL.md");
-    let dir = root.join("tabbar");
-    fs::create_dir_all(&dir)?;
-    let path = dir.join("SKILL.md");
+/// The files of the bundled skills, by their path in a skills directory.
+const SKILL_FILES: [(&str, &[u8]); 3] = [
+    (
+        "tabbar/SKILL.md",
+        include_bytes!("../skills/tabbar/SKILL.md"),
+    ),
+    (
+        "paseo-tidy/SKILL.md",
+        include_bytes!("../skills/paseo-tidy/SKILL.md"),
+    ),
+    (
+        "paseo-tidy/scripts/tidy.ts",
+        include_bytes!("../skills/paseo-tidy/scripts/tidy.ts"),
+    ),
+];
+
+/// Installs every bundled skill it can. The error names each file it could not install.
+pub fn install_skills(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    let mut errors = Vec::new();
+    for (file, content) in SKILL_FILES {
+        match install_skill_file(&root.join(file), content) {
+            Ok(()) => paths.push(root.join(file)),
+            Err(error) => errors.push(format!("{file}: {error}")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(paths)
+    } else {
+        Err(errors.join(". "))
+    }
+}
+
+fn install_skill_file(path: &Path, content: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
     match fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&path)
+        .open(path)
     {
         Ok(mut file) => {
-            if let Err(error) = file.write_all(SKILL) {
-                let _ = fs::remove_file(&path);
+            if let Err(error) = file.write_all(content) {
+                let _ = fs::remove_file(path);
                 return Err(error);
             }
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if fs::read(&path)? != SKILL {
+            if fs::read(path)? != content {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!("{} already contains a different skill", path.display()),
@@ -312,7 +344,7 @@ pub fn install_skill(root: &Path) -> io::Result<PathBuf> {
         }
         Err(error) => return Err(error),
     }
-    Ok(path)
+    Ok(())
 }
 
 pub fn install_local_skills() -> Result<(), String> {
@@ -320,7 +352,7 @@ pub fn install_local_skills() -> Result<(), String> {
     let errors: Vec<_> = [".agents/skills", ".claude/skills", ".gemini/config/skills"]
         .into_iter()
         .filter_map(|root| {
-            install_skill(&home.join(root))
+            install_skills(&home.join(root))
                 .err()
                 .map(|error| format!("{root}: {error}"))
         })
@@ -341,7 +373,9 @@ pub fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         [command, dir] if command == "install-skill" => {
-            println!("{}", install_skill(Path::new(dir))?.display());
+            for path in install_skills(Path::new(dir))? {
+                println!("{}", path.display());
+            }
             return Ok(());
         }
         [request] => (None, request),
@@ -370,6 +404,47 @@ pub fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use crate::{config::AppConfig, protocol::AgentSnapshot, state::AgentEntry, theme::ThemeKind};
+
+    #[test]
+    fn installs_every_bundled_file_and_keeps_changed_ones() {
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");
+        let mut sources = Vec::new();
+        let mut dirs = vec![bundled.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    sources.push(path.strip_prefix(&bundled).unwrap().to_owned());
+                }
+            }
+        }
+        let root = std::env::temp_dir().join(format!("tpui-skills-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        for _ in 0..2 {
+            let mut installed = install_skills(&root).unwrap();
+            installed.sort();
+            let mut expected: Vec<_> = sources.iter().map(|file| root.join(file)).collect();
+            expected.sort();
+            assert_eq!(installed, expected);
+        }
+        for file in &sources {
+            assert_eq!(
+                fs::read(root.join(file)).unwrap(),
+                fs::read(bundled.join(file)).unwrap()
+            );
+        }
+
+        fs::write(root.join("tabbar/SKILL.md"), "mine").unwrap();
+        fs::remove_dir_all(root.join("paseo-tidy")).unwrap();
+        let error = install_skills(&root).unwrap_err();
+        assert!(error.contains("tabbar/SKILL.md") && !error.contains("paseo-tidy"));
+        assert_eq!(fs::read(root.join("tabbar/SKILL.md")).unwrap(), b"mine");
+        assert!(root.join("paseo-tidy/scripts/tidy.ts").is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn commands_validate_all_tabs_and_update_the_live_layout() {
