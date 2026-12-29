@@ -1,6 +1,6 @@
-# Vendored egui
+# Vendored egui and wgpu-core
 
-`egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1 from crates.io, with [`local.patch`](local.patch):
+`egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1 and `wgpu-core` 30.0.2 from crates.io, with [`local.patch`](local.patch):
 
 - `egui` gets `Ui::interact_many`, which registers the widgets of a kept panel together instead of one by
   one (`pane.rs` does it in every frame), and `Context::map_request_repaint_callback`, which lets `frame_pacer.rs`
@@ -22,13 +22,19 @@
   thread does not wait for the driver. `main.rs` turns it on for Linux with `winit::use_thread`.
 - `egui-wgpu` draws a focused window without waiting for the Wayland compositor when vsync is off. Otherwise
   winit holds each redraw back until the next refresh.
+- `egui-wgpu` draws only what differs from what an image of the swapchain already shows
+  ([`damage.rs`](egui-wgpu/src/damage.rs)), on Linux with the Vulkan drivers of Mesa. A paint callback takes part when it has
+  `CallbackTrait::note`. Without it, each frame that has the callback is drawn whole, and so is one with
+  another size, scale or background, or with a new picture. So is one that changes much of the window. `TPUI_DAMAGE=0` draws every frame whole.
+- `wgpu-core` keeps what was drawn on an image of the swapchain. It would otherwise clear each image that it
+  acquires. `present.rs` remembers the images until the surface is configured again.
 
 The tests of `tpui` do not include those in these crates. Run them with
 `cargo test --manifest-path vendor/egui-wgpu/Cargo.toml --features winit,x11 --lib` and
 `cargo test --manifest-path vendor/epaint/Cargo.toml --features default_fonts --lib`, and delete the `Cargo.lock` that each writes.
 
 `[patch.crates-io]` in [`../Cargo.toml`](../Cargo.toml) puts them in place of the published crates. To
-move to another egui version, change the versions and checksums in [`vendor.ts`](vendor.ts), then:
+move to another version, change the versions and checksums in [`vendor.ts`](vendor.ts), then:
 
 ```sh
 bun native/tpui/vendor/vendor.ts          # writes the crates

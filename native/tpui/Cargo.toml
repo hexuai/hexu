@@ -103,6 +103,7 @@ egui = { path = "vendor/egui" }
 epaint = { path = "vendor/epaint" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
 egui_glow = { path = "vendor/egui_glow" }
+wgpu-core = { path = "vendor/wgpu-core" }
 
 [profile.release]
 opt-level = 3

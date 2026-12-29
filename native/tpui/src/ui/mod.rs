@@ -1227,11 +1227,14 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
     let bug_obstacle = crate::bug_reports::obstacle(state);
     let features = state.features();
-    let working_agents = state
-        .agents
-        .values()
-        .filter(|agent| !agent.snapshot.is_finished())
-        .count();
+    let local_agents = if crate::local_diff::is_local_daemon(&state.daemon_url) {
+        settings::LocalAgents {
+            working: state.agents.values().filter(|agent| !agent.snapshot.is_finished()).count(),
+            survive_restart: features.agents_survive_restart,
+        }
+    } else {
+        settings::LocalAgents::default()
+    };
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -1281,7 +1284,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         paseo_skills_host,
         bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
         &mut state.daemon_control,
-        working_agents,
+        local_agents,
     );
     if let Some(action) = action.bug_report {
         state.bug_reports.act(action);

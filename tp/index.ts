@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { checkSetting, help, note, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
-import { daemonText, observeDaemon, restart, start, stop } from "./daemon.ts";
+import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
@@ -860,9 +860,19 @@ function doctor(home: string, flags: string[]): void {
   const pid = daemon?.pid ?? null;
   const endpoint = daemon?.listen ?? config.endpoint;
   const executable = pid === null ? null : processExecutable(pid);
-  const runningRelease = executable && existsSync(OPT) ? executableRelease(executable, realpathSync(OPT)) : undefined;
-  if (observed?.desktop || (executable && runningRelease === undefined)) issues.push("daemon belongs to another installation");
-  else if (runningRelease && runningRelease !== currentRelease()) issues.push(`daemon is running ${runningRelease}; run tp restart to switch releases`);
+  const workerPid = observed?.worker ?? null;
+  const worker_executable = workerPid === null ? null : processExecutable(workerPid);
+  const optReal = existsSync(OPT) ? realpathSync(OPT) : null;
+  const runningRelease = executable && optReal ? executableRelease(executable, optReal) : undefined;
+  const workerRelease = worker_executable && optReal ? executableRelease(worker_executable, optReal) : undefined;
+  const activeRelease = currentRelease();
+  if (observed?.desktop || (executable && runningRelease === undefined)) {
+    issues.push("daemon belongs to another installation");
+  } else if (workerRelease && workerRelease !== activeRelease) {
+    issues.push(`daemon worker is running ${workerRelease}; run tp restart to switch releases (or tp reload for worker hot-reload)`);
+  } else if (runningRelease && runningRelease !== activeRelease && workerRelease === undefined) {
+    issues.push(`daemon is running ${runningRelease}; run tp restart to switch releases`);
+  }
   const listener = listenOwnership(endpoint, pid, observed?.worker ?? null);
   if (listener === "occupied") issues.push(observed ? "the configured port is already in use" : "the configured port has a listener");
   if (listener === "unverified") issues.push("could not confirm all listeners on the port belong to this daemon");
@@ -877,10 +887,11 @@ function doctor(home: string, flags: string[]): void {
     issues.push("workspace-sandbox is set to cgroup, but the running daemon has no delegated workspaces cgroup; run tp restart");
   }
   const tag = binary === undefined ? null : installedTag() ?? null;
-  result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, listener, issues }, [
+  result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, worker_executable, listener, issues }, [
     `prefix: ${PREFIX}`, `release: ${tag ?? currentRelease() ?? "none"}`, `home: ${home}`,
     `configured endpoint: ${config.endpoint}`, `target endpoint: ${endpoint}`,
     `listener ownership: ${listener}`, `daemon executable: ${executable ?? "unknown"}`,
+    ...(worker_executable ? [`worker executable: ${worker_executable}`] : []),
     ...(daemon ? [daemonText(daemon)] : []), ...issues,
   ].join("\n"));
 }
@@ -1088,22 +1099,53 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         pluginsChanged = res.pluginsChanged;
       }
 
+      let daemonApplied = false;
+      if (args.apply === "true" && (paseoChanged || pluginsChanged)) {
+        const binary = installedPaseo();
+        if (binary !== undefined) {
+          daemonApplied = await locked(async () => {
+            const observed = observeDaemon(binary, home);
+            if (!observed.daemon.running || observed.daemon.pid === null) return false;
+            const exe = processExecutable(observed.daemon.pid);
+            const belongsHere =
+              !observed.desktop &&
+              (exe === null || Boolean(existsSync(OPT) && executableRelease(exe, realpathSync(OPT))));
+            if (!belongsHere) {
+              warn("running daemon belongs to another installation; skipping automatic handover");
+              return false;
+            }
+            const optReal = existsSync(OPT) ? realpathSync(OPT) : null;
+            const runningSupervisorRelease = exe && optReal ? executableRelease(exe, optReal) : undefined;
+            if (runningSupervisorRelease && runningSupervisorRelease !== currentRelease()) {
+              restart(binary, home, () => {});
+            } else {
+              reload(binary, home, () => {});
+            }
+            return true;
+          });
+        }
+      }
+
       const line = (name: string, changed: boolean) => `${name} ${changed ? "updated to" : "is up to date:"} ${tag}`;
       const lines: string[] = [];
       if (only === undefined || only === "tp") lines.push(line("tp", tpChanged));
       if (only === undefined || only === "paseo-tp") lines.push(line("Paseo", paseoChanged));
       if (only === undefined || only === "tpui") lines.push(line("tpui", tpuiChanged));
+      if (daemonApplied) lines.push("daemon handed over to the updated release");
       result(
         {
           tag,
           tp_changed: tpChanged,
           paseo_changed: paseoChanged,
           tpui_changed: tpuiChanged,
-          changed: tpChanged || paseoChanged || tpuiChanged || pluginsChanged,
+          daemon_applied: daemonApplied,
+          changed: tpChanged || paseoChanged || tpuiChanged || pluginsChanged || daemonApplied,
         },
         lines.join("\n"),
       );
-      if (paseoChanged || pluginsChanged) note("switch a running daemon to the update with tp restart");
+      if ((paseoChanged || pluginsChanged) && !daemonApplied) {
+        note("hand over a running daemon without interrupting agents with tp reload (worker) or tp restart (full)");
+      }
       return;
     }
     case "remove": {
@@ -1190,6 +1232,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       });
     case "start":
     case "stop":
+    case "reload":
     case "restart":
       return locked(async () => {
         const binary = neededPaseo();
@@ -1204,6 +1247,14 @@ async function run({ command, args, words }: Invocation): Promise<void> {
           }
         };
         if (command === "start") reportTarget();
+        if (command === "reload") {
+          const reloaded = reload(binary, home, check);
+          endpoint = reloaded.daemon.listen ?? endpoint;
+          return result(
+            { ...reloaded.daemon, previous_worker_pid: reloaded.previous_worker_pid, worker_pid: reloaded.worker_pid, home: directory, endpoint, changed: true },
+            `home: ${directory}\nendpoint: ${endpoint}\n${daemonText(reloaded.daemon)}`,
+          );
+        }
         const { daemon, changed } = command === "start" ? start(binary, home)
           : command === "stop" ? stop(binary, home, check)
           : { daemon: restart(binary, home, check), changed: true };

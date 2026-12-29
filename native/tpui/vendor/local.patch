@@ -511,87 +511,671 @@
      /// Run `add_contents`, then mark every input widget it added that has no accessible name
      /// as labelled by `label_id`.
      ///
---- a/egui_glow/src/lib.rs
-+++ b/egui_glow/src/lib.rs
-@@ -12,7 +12,7 @@
+--- a/egui-wgpu/Cargo.toml
++++ b/egui-wgpu/Cargo.toml
+@@ -135,6 +135,10 @@
+ optional = true
+ default-features = false
  
- pub mod painter;
- pub use glow;
--pub use painter::{CallbackFn, Painter, PainterError};
-+pub use painter::{CallbackFn, Painter, PainterError, set_greyscale};
- mod misc_util;
- mod shader_version;
- mod vao;
---- a/egui_glow/src/painter.rs
-+++ b/egui_glow/src/painter.rs
-@@ -70,6 +70,13 @@
-     }
- }
- 
-+static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++[target.'cfg(target_os = "linux")'.dependencies.ash]
++version = "0.38"
++default-features = false
 +
-+/// Draws every mesh in shades of grey from the next frame on, in all windows.
-+pub fn set_greyscale(on: bool) {
-+    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
+ [target.'cfg(target_os = "windows")'.dependencies.windows]
+ version = "0.62.2"
+ features = [
+--- a/egui-wgpu/src/damage.rs
++++ b/egui-wgpu/src/damage.rs
+@@ -0,0 +1,649 @@
++//! Finds out what differs between two frames, so that only that is drawn again.
++//!
++//! The images of a swapchain keep what was drawn on them. A frame is noted as a list of [`Item`]s, in
++//! the order of drawing. What is not in both lists, in the same order, lies in the rectangles of
++//! [`between`]. Everything that touches these is drawn again, cut off at them.
++//!
++//! Most of a frame is the same as before. So an item can stand for many triangles, which are only
++//! looked at when it is not in both lists.
++
++use core::hash::{Hash, Hasher};
++use core::ops::Range;
++use epaint::{Mesh, Pos2, Rect, TextureId, Vertex};
++use std::sync::Arc;
++
++/// In pixels: left, top, right, bottom.
++pub type Pixels = [i32; 4];
++
++/// A part of a frame.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Part {
++    /// Differs when the part looks different.
++    pub key: u64,
++    /// Nothing outside of this is drawn.
++    pub area: Pixels,
 +}
 +
- /// An OpenGL painter using [`glow`].
- ///
- /// This is responsible for painting egui and managing egui textures.
-@@ -87,6 +94,7 @@
-     program: glow::Program,
-     u_screen_size: glow::UniformLocation,
-     u_sampler: glow::UniformLocation,
-+    u_greyscale: glow::UniformLocation,
-     is_webgl_1: bool,
-     vao: crate::vao::VertexArrayObject,
-     srgb_textures: bool,
-@@ -212,6 +220,7 @@
-             gl.delete_shader(frag);
-             let u_screen_size = gl.get_uniform_location(program, "u_screen_size").unwrap();
-             let u_sampler = gl.get_uniform_location(program, "u_sampler").unwrap();
-+            let u_greyscale = gl.get_uniform_location(program, "u_greyscale").unwrap();
- 
-             let vbo = gl.create_buffer()?;
- 
-@@ -258,6 +267,7 @@
-                 program,
-                 u_screen_size,
-                 u_sampler,
-+                u_greyscale,
-                 is_webgl_1,
-                 vao,
-                 srgb_textures,
-@@ -338,6 +348,8 @@
-             self.gl
-                 .uniform_2_f32(Some(&self.u_screen_size), width_in_points, height_in_points);
-             self.gl.uniform_1_i32(Some(&self.u_sampler), 0);
-+            let greyscale = GREYSCALE.load(core::sync::atomic::Ordering::Relaxed);
-+            self.gl.uniform_1_f32(Some(&self.u_greyscale), f32::from(u8::from(greyscale)));
-             self.gl.active_texture(glow::TEXTURE0);
- 
-             self.vao.bind(&self.gl);
---- a/egui_glow/src/shader/fragment.glsl
-+++ b/egui_glow/src/shader/fragment.glsl
-@@ -9,6 +9,8 @@
- #endif
- 
- uniform sampler2D u_sampler;
-+// 1.0 to draw in shades of grey, 0.0 otherwise.
-+uniform float u_greyscale;
- 
- #if NEW_SHADER_INTERFACE
-     in vec4 v_rgba_in_gamma;
-@@ -49,6 +51,9 @@
-     // We multiply the colors in gamma space, because that's the only way to get text to look right.
-     vec4 frag_color_gamma = v_rgba_in_gamma * texture_in_gamma;
- 
-+    // The luma, see egui.wgsl of egui-wgpu.
-+    frag_color_gamma.rgb = mix(frag_color_gamma.rgb, vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114))), u_greyscale);
++/// One or more parts of a frame.
++#[derive(Clone)]
++pub enum Item {
++    One(Part),
++    /// The key differs when one of the parts does, and they are within the area.
++    Many(Part, Arc<dyn Parts>),
++}
 +
-     // Dither the float color down to eight bits to reduce banding.
-     // This step is optional for egui backends.
- #if DITHERING
++pub trait Parts: Send + Sync {
++    /// Adds them in the order of drawing.
++    fn add_to(&self, parts: &mut Vec<Part>);
++}
++
++impl Item {
++    const fn area(&self) -> Pixels {
++        match self {
++            Self::One(part) | Self::Many(part, _) => part.area,
++        }
++    }
++
++    fn is(&self, other: &Self) -> bool {
++        match (self, other) {
++            (Self::One(a), Self::One(b)) => a == b,
++            (Self::Many(a, _), Self::Many(b, _)) => a == b,
++            _ => false,
++        }
++    }
++}
++
++/// The items of a frame while it is noted, and those of the frame before.
++pub struct Notes<'a> {
++    pub items: Vec<Item>,
++    /// Where each primitive of the frame draws.
++    pub jobs: Vec<Pixels>,
++    pub before: &'a [Item],
++}
++
++impl Notes<'_> {
++    pub fn add(&mut self, part: Part) {
++        if !is_empty(part.area) {
++            self.items.push(Item::One(part));
++        }
++    }
++
++    /// Takes the parts from the frame before if it had `whole` at the same place in the list.
++    pub fn add_many<P: Parts + 'static>(&mut self, whole: Part, parts: impl FnOnce() -> P) {
++        if is_empty(whole.area) {
++            return;
++        }
++        let item = match self.before.get(self.items.len()) {
++            Some(same @ Item::Many(old, _)) if *old == whole => same.clone(),
++            _ => Item::Many(whole, Arc::new(parts())),
++        };
++        self.items.push(item);
++    }
++
++    /// Around all items from the `first` on.
++    pub(crate) fn area_from(&self, first: usize) -> Pixels {
++        self.items[first..]
++            .iter()
++            .map(Item::area)
++            .reduce(around)
++            .unwrap_or_default()
++    }
++
++    /// Notes the triangles of `mesh`, which are cut off at `clip`.
++    pub fn add_mesh(&mut self, mesh: &Mesh, clip: Pixels, scale: f32) {
++        let mut hasher = Mix::NEW;
++        (mesh.texture_id, clip, scale.to_bits()).hash(&mut hasher);
++        hasher.write(bytemuck::cast_slice(&mesh.vertices));
++        hasher.write(bytemuck::cast_slice(&mesh.indices));
++        // Most meshes that differ in each frame are small, and would only be divided for nothing.
++        let bounds = bounds(mesh.vertices.iter().map(|vertex| vertex.pos));
++        let whole = Part {
++            key: hasher.finish(),
++            area: overlap(cover(bounds, scale), clip),
++        };
++        if bounds.width() * bounds.height() * scale * scale <= APART {
++            return self.add(whole);
++        }
++        self.add_many(whole, || {
++            let mut own = Vec::new();
++            parts(
++                &mesh.vertices,
++                &mesh.indices,
++                mesh.texture_id,
++                scale,
++                |Part { key: look, area }, _| {
++                    let area = overlap(area, clip);
++                    if !is_empty(area) {
++                        own.push(Part {
++                            key: key((look, area)),
++                            area,
++                        });
++                    }
++                },
++            );
++            own
++        });
++    }
++}
++
++impl Parts for Vec<Part> {
++    fn add_to(&self, parts: &mut Vec<Part>) {
++        parts.extend_from_slice(self);
++    }
++}
++
++/// How far to look for an item that others were put in front of.
++const AHEAD: usize = 64;
++/// So many rectangles at most. All draws are gone through once for each.
++const MOST: usize = 8;
++/// So many pixels more are drawn to save a rectangle.
++const SLACK: i64 = 16_384;
++/// So many pixels more may be in a part than in the smallest of its triangles.
++const APART: f32 = 16_384.0;
++/// So many triangles make a part at most.
++const TRIANGLES: usize = 64;
++
++/// Takes 16 bytes with one multiplication, like wyhash. All triangles that are not kept go through it. A
++/// factor of zero would lose the other one: the bytes would have to match a constant or the state.
++#[derive(Clone, Copy)]
++struct Mix(u64);
++
++impl Mix {
++    const NEW: Self = Self(0x9E37_79B9_7F4A_7C15);
++
++    fn add(&mut self, a: u64, b: u64) {
++        let product = u128::from(a ^ self.0) * u128::from(b ^ 0xE703_7ED1_A0B4_28DB);
++        self.0 = (product as u64) ^ (product >> 64) as u64;
++    }
++}
++
++impl Hasher for Mix {
++    fn write(&mut self, bytes: &[u8]) {
++        let (sixteens, rest) = bytes.as_chunks::<16>();
++        for sixteen in sixteens {
++            let both = u128::from_le_bytes(*sixteen);
++            self.add(both as u64, (both >> 64) as u64);
++        }
++        let mut last = [0; 16];
++        last[..rest.len()].copy_from_slice(rest);
++        let last = u128::from_le_bytes(last);
++        self.add(last as u64 ^ bytes.len() as u64, (last >> 64) as u64);
++    }
++
++    fn write_u64(&mut self, v: u64) {
++        self.add(v, 8);
++    }
++
++    fn finish(&self) -> u64 {
++        let mut last = *self;
++        last.add(1, 2);
++        last.0
++    }
++}
++
++/// A key for [`Part`] or [`Item`].
++pub fn key(of: impl Hash) -> u64 {
++    let mut mix = Mix::NEW;
++    of.hash(&mut mix);
++    mix.finish()
++}
++
++/// Rounds like the scissor rectangles of the renderer.
++pub fn pixels(rect: Rect, scale: f32) -> Pixels {
++    [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|v| (v * scale).round() as i32)
++}
++
++/// Without a branch or a check for NaN, for each vertex of a frame.
++fn bounds(all: impl IntoIterator<Item = Pos2>) -> Rect {
++    let least = |a: f32, b: f32| if a < b { a } else { b };
++    let most = |a: f32, b: f32| if a > b { a } else { b };
++    let mut found = Rect::NOTHING;
++    for Pos2 { x, y } in all {
++        found.min = Pos2::new(least(x, found.min.x), least(y, found.min.y));
++        found.max = Pos2::new(most(x, found.max.x), most(y, found.max.y));
++    }
++    found
++}
++
++/// All pixels that `rect` touches.
++pub fn cover(rect: Rect, scale: f32) -> Pixels {
++    let [left, top, right, bottom] =
++        [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|v| v * scale);
++    [
++        left.floor() as i32,
++        top.floor() as i32,
++        right.ceil() as i32,
++        bottom.ceil() as i32,
++    ]
++}
++
++pub fn overlap(a: Pixels, b: Pixels) -> Pixels {
++    [
++        a[0].max(b[0]),
++        a[1].max(b[1]),
++        a[2].min(b[2]),
++        a[3].min(b[3]),
++    ]
++}
++
++pub const fn is_empty(r: Pixels) -> bool {
++    r[2] <= r[0] || r[3] <= r[1]
++}
++
++fn around(a: Pixels, b: Pixels) -> Pixels {
++    [
++        a[0].min(b[0]),
++        a[1].min(b[1]),
++        a[2].max(b[2]),
++        a[3].max(b[3]),
++    ]
++}
++
++const fn size(r: Pixels) -> i64 {
++    (r[2] - r[0]) as i64 * (r[3] - r[1]) as i64
++}
++
++/// Divides triangles into parts. Those that follow each other are in one, up to [`TRIANGLES`], unless it
++/// covers much more than one of them: a text on a panel is not one with the panel.
++/// `found` also gets which of `indices` they have.
++pub fn parts(
++    vertices: &[Vertex],
++    indices: &[u32],
++    texture: TextureId,
++    scale: f32,
++    mut found: impl FnMut(Part, Range<usize>),
++) {
++    let mut start = Mix::NEW;
++    texture.hash(&mut start);
++    let size = |r: Rect| (r.max.x - r.min.x) * (r.max.y - r.min.y);
++    let apart = APART / (scale * scale);
++    let (mut hasher, mut from, mut around) = (start, 0, Rect::NOTHING);
++    let mut end = |hasher: Mix, around: Rect, of: Range<usize>| {
++        let area = cover(around, scale);
++        if !is_empty(area) {
++            found(
++                Part {
++                    key: hasher.finish(),
++                    area,
++                },
++                of,
++            );
++        }
++    };
++    for (i, triangle) in indices.chunks_exact(3).enumerate() {
++        let corners =
++            [triangle[0], triangle[1], triangle[2]].map(|index| &vertices[index as usize]);
++        let own = bounds(corners.map(|vertex| vertex.pos));
++        if i > from {
++            let joined = around.union(own);
++            if i - from < TRIANGLES && size(joined) - size(around).min(size(own)) <= apart {
++                around = joined;
++            } else {
++                end(hasher, around, 3 * from..3 * i);
++                (hasher, from, around) = (start, i, own);
++            }
++        } else {
++            around = own;
++        }
++        for vertex in corners {
++            let [x, y, u, v, color]: [u32; 5] = bytemuck::cast(*vertex);
++            hasher.add(
++                u64::from(x) << 32 | u64::from(y),
++                u64::from(u) << 32 | u64::from(v),
++            );
++            hasher.add(u64::from(color), 3);
++        }
++    }
++    if indices.len() >= 3 {
++        end(hasher, around, 3 * from..indices.len() / 3 * 3);
++    }
++}
++
++/// Where a frame may look different from another one.
++pub struct Damage {
++    pub areas: Vec<Pixels>,
++    /// Whether it helped to look at the parts of what differs.
++    pub is_worth_it: bool,
++}
++
++/// Where `after` may look different from `before`. Only `in_parts` looks at the parts of what differs.
++pub fn between(before: &[Item], after: &[Item], in_parts: bool) -> Damage {
++    let (mut whole, mut found) = (Vec::new(), Vec::new());
++    unlike(before, after, Item::is, |before, after| {
++        whole.extend(before.iter().chain(after).map(Item::area));
++        if !in_parts {
++            return;
++        }
++        let all = |items: &[Item]| {
++            let mut parts = Vec::new();
++            for item in items {
++                match item {
++                    Item::One(part) => parts.push(*part),
++                    Item::Many(_, many) => many.add_to(&mut parts),
++                }
++            }
++            parts
++        };
++        unlike(&all(before), &all(after), Part::eq, |before, after| {
++            found.extend(before.iter().chain(after).map(|part| part.area));
++        });
++    });
++    let whole = join(whole);
++    if !in_parts {
++        return Damage {
++            areas: whole,
++            is_worth_it: false,
++        };
++    }
++    found.retain(|area| !is_empty(*area));
++    let areas = join(found);
++    let is_worth_it = 2 * covered(&areas) <= covered(&whole);
++    Damage { areas, is_worth_it }
++}
++
++/// Finds things that are in both lists, in the same order. `found` gets what is between them.
++fn unlike<T>(
++    before: &[T],
++    after: &[T],
++    is: impl Fn(&T, &T) -> bool,
++    mut found: impl FnMut(&[T], &[T]),
++) {
++    let (mut at, mut from) = (0, 0);
++    for (i, thing) in after.iter().enumerate() {
++        let rest = &before[at..];
++        if let Some(skipped) = rest.iter().take(AHEAD).position(|old| is(old, thing)) {
++            if skipped > 0 || from < i {
++                found(&rest[..skipped], &after[from..i]);
++            }
++            (at, from) = (at + skipped + 1, i + 1);
++        }
++    }
++    if at < before.len() || from < after.len() {
++        found(&before[at..], &after[from..]);
++    }
++}
++
++/// Fewer rectangles that cover `areas`.
++fn join(mut areas: Vec<Pixels>) -> Vec<Pixels> {
++    areas.sort_unstable_by_key(|r| (r[1], r[0]));
++    let mut joined: Vec<Pixels> = Vec::new();
++    let growth = |a: Pixels, b: Pixels| size(around(a, b)) - size(a) - size(b);
++    for mut area in areas {
++        while let Some(i) = joined
++            .iter()
++            .position(|other| growth(*other, area) <= SLACK)
++        {
++            area = around(area, joined.swap_remove(i));
++        }
++        joined.push(area);
++        if joined.len() > MOST {
++            let pairs = (0..joined.len()).flat_map(|b| (0..b).map(move |a| (a, b)));
++            if let Some((a, b)) = pairs.min_by_key(|(a, b)| growth(joined[*a], joined[*b])) {
++                let last = joined.swap_remove(b);
++                joined[a] = around(joined[a], last);
++            }
++        }
++    }
++    joined
++}
++
++/// How many pixels `areas` have.
++pub fn covered(areas: &[Pixels]) -> i64 {
++    areas.iter().map(|area| size(*area)).sum()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use epaint::{Color32, pos2};
++
++    fn part(key: u64, left: i32) -> Part {
++        Part {
++            key,
++            area: [left, 0, left + 10, 10],
++        }
++    }
++
++    fn between(before: &[Item], after: &[Item]) -> Vec<Pixels> {
++        super::between(before, after, true).areas
++    }
++
++    fn ones(parts: &[Part]) -> Vec<Item> {
++        parts.iter().map(|part| Item::One(*part)).collect()
++    }
++
++    /// Puts every three parts into one item.
++    fn threes(parts: &[Part]) -> Vec<Item> {
++        let all = |three: &[Part]| {
++            let key = key(three.iter().map(|p| (p.key, p.area)).collect::<Vec<_>>());
++            let area = three
++                .iter()
++                .map(|p| p.area)
++                .reduce(around)
++                .unwrap_or_default();
++            Item::Many(Part { key, area }, Arc::new(three.to_vec()))
++        };
++        parts.chunks(3).map(all).collect()
++    }
++
++    fn noted(mesh: &Mesh, clip: Pixels, scale: f32) -> Vec<Item> {
++        let mut notes = Notes {
++            items: Vec::new(),
++            jobs: Vec::new(),
++            before: &[],
++        };
++        notes.add_mesh(mesh, clip, scale);
++        notes.items
++    }
++
++    fn covers(areas: &[Pixels], area: Pixels) -> bool {
++        areas.iter().any(|r| overlap(*r, area) == area)
++    }
++
++    #[test]
++    fn a_key_differs_with_each_bit_and_with_the_order() {
++        let mut seen = std::collections::HashSet::new();
++        for len in 0..40 {
++            assert!(seen.insert(key(vec![0_u8; len])), "{len}");
++            for bit in 0..8 * len {
++                let mut bytes = vec![0_u8; len];
++                bytes[bit / 8] |= 1 << (bit % 8);
++                assert!(seen.insert(key(&bytes)), "{len} {bit}");
++            }
++        }
++        assert_ne!(key([1_u64, 2]), key([2_u64, 1]));
++    }
++
++    #[test]
++    fn the_same_frame_has_no_damage() {
++        let frame = ones(&(0..300).map(|i| part(i, i as i32 * 20)).collect::<Vec<_>>());
++        assert!(between(&frame, &frame).is_empty());
++    }
++
++    #[test]
++    fn what_changes_comes_or_goes_is_damaged_and_nothing_far_from_it() {
++        let far = 100_000;
++        let before = ones(&[part(1, 0), part(2, far), part(3, 2 * far)]);
++        let changed = ones(&[part(1, 0), part(9, far + 5), part(3, 2 * far)]);
++        assert_eq!(between(&before, &changed), [[far, 0, far + 15, 10]]);
++        let gone = ones(&[part(1, 0), part(3, 2 * far)]);
++        assert_eq!(between(&before, &gone), [[far, 0, far + 10, 10]]);
++        assert_eq!(between(&gone, &before), [[far, 0, far + 10, 10]]);
++        assert_eq!(between(&before, &[]).len(), 3);
++    }
++
++    #[test]
++    fn two_items_that_change_places_are_damaged() {
++        let (a, b, c) = (part(1, 0), part(2, 5), part(3, 100_000));
++        let areas = between(&ones(&[a, b, c]), &ones(&[b, a, c]));
++        // One of them is enough: it is drawn again with all that touches it.
++        assert!(
++            covers(&areas, a.area) || covers(&areas, b.area),
++            "{areas:?}"
++        );
++    }
++
++    #[test]
++    fn any_pair_of_frames_gives_the_same_picture_as_drawing_all() {
++        // Each item fills its area with its key. A cheap generator is enough for the cases.
++        let mut seed = 7_u64;
++        let mut next = |below: u64| {
++            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
++            (seed >> 33) % below
++        };
++        const WIDE: usize = 64;
++        let draw = |picture: &mut [u64], items: &[Part], cut: Pixels| {
++            for item in items {
++                let r = overlap(item.area, cut);
++                for y in r[1]..r[3] {
++                    for x in r[0]..r[2] {
++                        picture[y as usize * WIDE + x as usize] = item.key;
++                    }
++                }
++            }
++        };
++        let whole = [0, 0, WIDE as i32, WIDE as i32];
++        let mut partly = 0;
++        for _ in 0..2_000 {
++            let mut frame = || -> Vec<Part> {
++                (0..next(9))
++                    .map(|_| {
++                        let (x, y) = (next(56) as i32, next(56) as i32);
++                        Part {
++                            key: 1 + next(5),
++                            area: [x, y, x + 8, y + 8],
++                        }
++                    })
++                    .collect()
++            };
++            let (before, mut after) = (frame(), frame());
++            after.extend(before.iter().step_by(2));
++            let mut fresh = vec![0; WIDE * WIDE];
++            draw(&mut fresh, &after, whole);
++            for note in [ones, threes] {
++                for in_parts in [false, true] {
++                    let mut picture = vec![0; WIDE * WIDE];
++                    draw(&mut picture, &before, whole);
++                    let areas = super::between(&note(&before), &note(&after), in_parts).areas;
++                    partly += usize::from(covered(&areas) < size(whole));
++                    for area in &areas {
++                        for y in area[1]..area[3] {
++                            picture[y as usize * WIDE + area[0] as usize..]
++                                [..(area[2] - area[0]) as usize]
++                                .fill(0);
++                        }
++                        draw(&mut picture, &after, *area);
++                    }
++                    assert!(picture == fresh, "{before:?} {after:?} {areas:?}");
++                }
++            }
++        }
++        assert!(partly > 4_000, "{partly}");
++    }
++
++    #[test]
++    fn many_areas_become_few_that_cover_them() {
++        let areas: Vec<Pixels> = (0..40)
++            .map(|i| [i * 1_000, i * 900, i * 1_000 + 14, i * 900 + 14])
++            .collect();
++        let joined = join(areas.clone());
++        assert!(joined.len() <= MOST);
++        assert!(areas.iter().all(|area| covers(&joined, *area)));
++    }
++
++    #[test]
++    fn a_text_is_not_one_with_the_panel_below_it() {
++        let mut mesh = Mesh::default();
++        mesh.add_colored_rect(
++            Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 700.0)),
++            Color32::RED,
++        );
++        for i in 0..8 {
++            let min = pos2(100.0 + 9.0 * i as f32, 50.0);
++            mesh.add_colored_rect(
++                Rect::from_min_max(min, min + epaint::vec2(8.0, 12.0)),
++                Color32::BLUE,
++            );
++        }
++        let before = noted(&mesh, [0, 0, 900, 700], 1.0);
++        mesh.vertices[4 * 3].color = Color32::GREEN;
++        assert_eq!(
++            between(&before, &noted(&mesh, [0, 0, 900, 700], 1.0)),
++            [[100, 50, 171, 62]]
++        );
++    }
++
++    #[test]
++    fn one_changed_vertex_damages_only_its_part_of_a_mesh() {
++        let mut mesh = Mesh::default();
++        for i in 0..1_000 {
++            let min = pos2(0.0, i as f32 * 1_000.0);
++            mesh.add_colored_rect(
++                Rect::from_min_max(min, min + epaint::vec2(500.0, 900.0)),
++                Color32::RED,
++            );
++        }
++        let items = |mesh: &Mesh| noted(mesh, [0, 0, 2_000, 2_000_000], 2.0);
++        let before = items(&mesh);
++        mesh.vertices[4 * 500].color = Color32::BLUE;
++        let areas = between(&before, &items(&mesh));
++        assert_eq!(areas.len(), 1);
++        assert!(
++            covers(&areas, [0, 1_000_000, 1_000, 1_001_800]),
++            "{areas:?}"
++        );
++        assert!(size(areas[0]) < 33 * 2_000 * 1_000, "{areas:?}");
++    }
++
++    #[test]
++    fn what_is_the_same_as_before_is_not_looked_at_again() {
++        let parts = threes(&[part(1, 0), part(2, 20), part(3, 40)]);
++        let Item::Many(same, _) = parts[0] else {
++            panic!("one part")
++        };
++        let mut notes = Notes {
++            items: Vec::new(),
++            jobs: Vec::new(),
++            before: &parts,
++        };
++        notes.add_many(same, || -> Vec<Part> { panic!("made again") });
++        assert!(between(&parts, &notes.items).is_empty());
++        let mut made = 0;
++        notes.add_many(same, || {
++            made += 1;
++            vec![part(1, 0)]
++        });
++        assert_eq!(made, 1);
++    }
++
++    #[test]
++    fn parts_are_worth_it_when_little_of_a_panel_differs() {
++        let rows = |by: i32| {
++            (0..60).map(move |i| Part {
++                key: i,
++                area: [0, 40 * i as i32 + by, 900, 40 * i as i32 + by + 30],
++            })
++        };
++        let panel = |parts: Vec<Part>| {
++            let area = parts.iter().map(|p| p.area).reduce(around).unwrap();
++            vec![Item::Many(
++                Part {
++                    key: key(parts.iter().map(|p| (p.key, p.area)).collect::<Vec<_>>()),
++                    area,
++                },
++                Arc::new(parts),
++            )]
++        };
++        let before = panel(rows(0).collect());
++        let mut changed: Vec<Part> = rows(0).collect();
++        changed[7].key = 1_000;
++        let one = super::between(&before, &panel(changed), true);
++        assert!(one.is_worth_it);
++        assert_eq!(one.areas, [[0, 280, 900, 310]]);
++        assert!(!super::between(&before, &panel(rows(3).collect()), true).is_worth_it);
++        assert_eq!(
++            super::between(&before, &panel(rows(3).collect()), false).areas,
++            [[0, 0, 900, 2_393]]
++        );
++    }
++}
 --- a/egui-wgpu/src/egui.wgsl
 +++ b/egui-wgpu/src/egui.wgsl
 @@ -15,6 +15,9 @@
@@ -635,9 +1219,34 @@
      // Dither the float color down to eight bits to reduce banding.
      // This step is optional for egui backends.
      if r_locals.dithering == 1 {
+--- a/egui-wgpu/src/fill.wgsl
++++ b/egui-wgpu/src/fill.wgsl
+@@ -0,0 +1,14 @@
++// Overwrites the pixels in the scissor rect with one color.
++
++@group(0) @binding(0) var<uniform> color: vec4<f32>;
++
++@vertex
++fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
++    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
++    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
++}
++
++@fragment
++fn fs_main() -> @location(0) vec4<f32> {
++    return color;
++}
 --- a/egui-wgpu/src/lib.rs
 +++ b/egui-wgpu/src/lib.rs
-@@ -33,8 +33,13 @@
+@@ -19,6 +19,7 @@
+ pub use wgpu;
+ 
+ /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
++pub mod damage;
+ mod renderer;
+ 
+ mod setup;
+@@ -33,8 +34,13 @@
  #[cfg(feature = "capture")]
  pub mod capture;
  
@@ -651,7 +1260,7 @@
  pub mod winit;
  
  use std::sync::Arc;
-@@ -100,6 +105,21 @@
+@@ -100,6 +106,21 @@
      };
  }
  
@@ -675,7 +1284,30 @@
  pub struct RenderState {
 --- a/egui-wgpu/src/renderer.rs
 +++ b/egui-wgpu/src/renderer.rs
-@@ -140,6 +140,13 @@
+@@ -5,6 +5,7 @@
+ use bytemuck::Zeroable as _;
+ use epaint::{PaintCallbackInfo, Primitive, Vertex, emath::NumExt as _};
+ 
++use crate::damage::{self, Notes, Part, Pixels};
+ use wgpu::util::DeviceExt as _;
+ 
+ // Only implements Send + Sync on wasm32 in order to allow storing wgpu resources on the type map.
+@@ -118,6 +119,14 @@
+         render_pass: &mut wgpu::RenderPass<'static>,
+         callback_resources: &CallbackResources,
+     );
++
++    /// Notes what [`Self::paint`] draws. `false` when it cannot tell, and then the whole frame is drawn.
++    ///
++    /// Two callbacks that note the same draw the same. One that notes something may be painted
++    /// several times for a frame, cut off at another `clip_rect` each time.
++    fn note(&self, _info: &PaintCallbackInfo, _notes: &mut Notes<'_>) -> bool {
++        false
++    }
+ }
+ 
+ /// Information about the screen used for rendering.
+@@ -140,6 +149,17 @@
      }
  }
  
@@ -686,10 +1318,14 @@
 +    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
 +}
 +
++pub(crate) fn is_greyscale() -> bool {
++    GREYSCALE.load(core::sync::atomic::Ordering::Relaxed)
++}
++
  /// Uniform buffer used when rendering.
  #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
  #[repr(C)]
-@@ -151,6 +158,10 @@
+@@ -151,6 +171,10 @@
      ///
      /// See also <https://github.com/emilk/egui/issues/5295>.
      predictable_texture_filtering: u32,
@@ -700,7 +1336,83 @@
  }
  
  struct SlicedBuffer {
-@@ -297,6 +308,8 @@
+@@ -234,6 +258,65 @@
+     }
+ }
+ 
++struct Fill {
++    pipeline: wgpu::RenderPipeline,
++    uniform: wgpu::Buffer,
++    bind_group: wgpu::BindGroup,
++    color: [f32; 4],
++}
++
++impl Fill {
++    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, color: [f32; 4]) -> Self {
++        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
++            label: Some("egui_fill"),
++            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("fill.wgsl"))),
++        });
++        // Replaces what is there, as the blend constant is zero. With blending off, RADV on a Radeon RX 7900
++        // sometimes drew it over a few pixels of the next draws of the pass.
++        let replace = wgpu::BlendComponent {
++            src_factor: wgpu::BlendFactor::One,
++            dst_factor: wgpu::BlendFactor::Constant,
++            operation: wgpu::BlendOperation::Add,
++        };
++        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
++            label: Some("egui_fill_pipeline"),
++            layout: None,
++            vertex: wgpu::VertexState {
++                entry_point: Some("vs_main"),
++                module: &module,
++                buffers: &[],
++                compilation_options: Default::default(),
++            },
++            primitive: Default::default(),
++            depth_stencil: None,
++            multisample: Default::default(),
++            fragment: Some(wgpu::FragmentState {
++                module: &module,
++                entry_point: Some("fs_main"),
++                targets: &[Some(wgpu::ColorTargetState {
++                    format,
++                    blend: Some(wgpu::BlendState { color: replace, alpha: replace }),
++                    write_mask: wgpu::ColorWrites::ALL,
++                })],
++                compilation_options: Default::default(),
++            }),
++            multiview_mask: None,
++            cache: None,
++        });
++        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
++            label: Some("egui_fill"),
++            contents: bytemuck::bytes_of(&color),
++            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
++        });
++        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
++            label: Some("egui_fill"),
++            layout: &pipeline.get_bind_group_layout(0),
++            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
++        });
++        Self { pipeline, uniform, bind_group, color }
++    }
++}
++
+ /// Renderer for a egui based GUI.
+ pub struct Renderer {
+     pipeline: wgpu::RenderPipeline,
+@@ -242,6 +325,9 @@
+     /// black, without blending.
+     clear_pipeline: wgpu::RenderPipeline,
+ 
++    /// Overwrites what is drawn again with the color behind everything. Made when it is needed first.
++    fill: Option<Fill>,
++
+     index_buffer: SlicedBuffer,
+     vertex_buffer: SlicedBuffer,
+ 
+@@ -297,6 +383,8 @@
                  screen_size_in_points: [0.0, 0.0],
                  dithering: u32::from(options.dithering),
                  predictable_texture_filtering: u32::from(options.predictable_texture_filtering),
@@ -709,7 +1421,166 @@
              }]),
              usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
          });
-@@ -1038,6 +1051,8 @@
+@@ -525,6 +613,7 @@
+         Self {
+             pipeline,
+             clear_pipeline,
++            fill: None,
+             vertex_buffer: SlicedBuffer {
+                 buffer: create_vertex_buffer(device, VERTEX_BUFFER_START_CAPACITY),
+                 slices: Vec::with_capacity(64),
+@@ -565,6 +654,96 @@
+         paint_jobs: &[epaint::ClippedPrimitive],
+         screen_descriptor: &ScreenDescriptor,
+     ) {
++        self.render_in(render_pass, paint_jobs, screen_descriptor, None);
++    }
++
++    /// Notes what [`Self::render`] draws. `false` when a callback cannot tell.
++    pub fn note(
++        paint_jobs: &[epaint::ClippedPrimitive],
++        screen_descriptor: &ScreenDescriptor,
++        notes: &mut Notes<'_>,
++    ) -> bool {
++        let ScreenDescriptor { size_in_pixels, pixels_per_point } = *screen_descriptor;
++        for epaint::ClippedPrimitive { clip_rect, primitive } in paint_jobs {
++            let clip = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels).pixels();
++            if damage::is_empty(clip) {
++                notes.jobs.push(clip);
++                continue;
++            }
++            let first = notes.items.len();
++            match primitive {
++                Primitive::Mesh(mesh) => notes.add_mesh(mesh, clip, pixels_per_point),
++                Primitive::Callback(callback) => {
++                    let info = PaintCallbackInfo {
++                        viewport: callback.rect,
++                        clip_rect: *clip_rect,
++                        pixels_per_point,
++                        screen_size_px: size_in_pixels,
++                    };
++                    if let Some(callback) = callback.callback.downcast_ref::<Callback>()
++                        && !callback.0.note(&info, notes)
++                    {
++                        return false;
++                    }
++                }
++                Primitive::Clear(rect) => {
++                    let rect = clip_rect.intersect(*rect);
++                    let area = ScissorRect::new(&rect, pixels_per_point, size_in_pixels).pixels();
++                    notes.add(Part { key: damage::key(area), area });
++                }
++            }
++            notes.jobs.push(notes.area_from(first));
++        }
++        true
++    }
++
++    /// Prepares [`Self::render_again`].
++    pub fn prepare_fill(
++        &mut self,
++        device: &wgpu::Device,
++        queue: &wgpu::Queue,
++        format: wgpu::TextureFormat,
++        color: [f32; 4],
++    ) {
++        let fill = self.fill.get_or_insert_with(|| Fill::new(device, format, color));
++        if fill.color != color {
++            fill.color = color;
++            queue.write_buffer(&fill.uniform, 0, bytemuck::bytes_of(&color));
++        }
++    }
++
++    /// Draws `areas` of a frame over what the target shows. Without multisampling, depth and stencil.
++    /// `jobs` is from [`Self::note`].
++    pub fn render_again(
++        &self,
++        render_pass: &mut wgpu::RenderPass<'static>,
++        paint_jobs: &[epaint::ClippedPrimitive],
++        screen_descriptor: &ScreenDescriptor,
++        jobs: &[Pixels],
++        areas: &[Pixels],
++    ) {
++        let fill = self.fill.as_ref().expect("You must call .prepare_fill() before .render_again()");
++        for area in areas {
++            let [left, top, right, bottom] = area.map(|v| v as u32);
++            let [width, height] = screen_descriptor.size_in_pixels.map(|v| v as f32);
++            render_pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
++            render_pass.set_scissor_rect(left, top, right - left, bottom - top);
++            render_pass.set_pipeline(&fill.pipeline);
++            render_pass.set_blend_constant(wgpu::Color::TRANSPARENT);
++            render_pass.set_bind_group(0, &fill.bind_group, &[]);
++            render_pass.draw(0..3, 0..1);
++            self.render_in(render_pass, paint_jobs, screen_descriptor, Some((jobs, *area)));
++        }
++    }
++
++    /// Where each of `paint_jobs` draws, and what cuts off everything.
++    fn render_in(
++        &self,
++        render_pass: &mut wgpu::RenderPass<'static>,
++        paint_jobs: &[epaint::ClippedPrimitive],
++        screen_descriptor: &ScreenDescriptor,
++        within: Option<(&[Pixels], Pixels)>,
++    ) {
+         profiling::function_scope!();
+ 
+         let pixels_per_point = screen_descriptor.pixels_per_point;
+@@ -577,11 +756,17 @@
+         let mut index_buffer_slices = self.index_buffer.slices.iter();
+         let mut vertex_buffer_slices = self.vertex_buffer.slices.iter();
+ 
+-        for epaint::ClippedPrimitive {
+-            clip_rect,
+-            primitive,
+-        } in paint_jobs
+-        {
++        let limit = within.map(|(_, limit)| limit);
++        for (i, epaint::ClippedPrimitive { clip_rect, primitive }) in paint_jobs.iter().enumerate() {
++            if let Some((jobs, limit)) = within
++                && damage::is_empty(damage::overlap(jobs[i], limit))
++            {
++                if let Primitive::Mesh(_) = primitive {
++                    index_buffer_slices.next();
++                    vertex_buffer_slices.next();
++                }
++                continue;
++            }
+             if needs_reset {
+                 render_pass.set_viewport(
+                     0.0,
+@@ -597,7 +782,7 @@
+             }
+ 
+             {
+-                let rect = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels);
++                let rect = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels).within(limit);
+ 
+                 if rect.width == 0 || rect.height == 0 {
+                     // Skip rendering zero-sized clip areas.
+@@ -652,7 +837,10 @@
+ 
+                     let info = PaintCallbackInfo {
+                         viewport: callback.rect,
+-                        clip_rect: *clip_rect,
++                        clip_rect: match limit {
++                            Some(limit) => clip_rect.intersect(points(limit, pixels_per_point)),
++                            None => *clip_rect,
++                        },
+                         pixels_per_point,
+                         screen_size_px: size_in_pixels,
+                     };
+@@ -688,7 +876,8 @@
+                         &clip_rect.intersect(*rect),
+                         pixels_per_point,
+                         size_in_pixels,
+-                    );
++                    )
++                    .within(limit);
+                     if rect.width > 0 && rect.height > 0 {
+                         render_pass.set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
+                         render_pass.set_pipeline(&self.clear_pipeline);
+@@ -1038,6 +1227,8 @@
              screen_size_in_points,
              dithering: u32::from(self.options.dithering),
              predictable_texture_filtering: u32::from(self.options.predictable_texture_filtering),
@@ -718,6 +1589,35 @@
          };
          if uniform_buffer_content != self.previous_uniform_buffer_content {
              profiling::scope!("update uniforms");
+@@ -1318,6 +1509,28 @@
+             height: clip_max_y - clip_min_y,
+         }
+     }
++
++    fn pixels(&self) -> Pixels {
++        [self.x, self.y, self.x + self.width, self.y + self.height].map(|v| v as i32)
++    }
++
++    fn within(self, limit: Option<Pixels>) -> Self {
++        let Some(limit) = limit else {
++            return self;
++        };
++        let [left, top, right, bottom] = damage::overlap(self.pixels(), limit);
++        Self {
++            x: left as u32,
++            y: top as u32,
++            width: (right - left).max(0) as u32,
++            height: (bottom - top).max(0) as u32,
++        }
++    }
++}
++
++fn points(rect: Pixels, pixels_per_point: f32) -> epaint::Rect {
++    let [left, top, right, bottom] = rect.map(|v| v as f32 / pixels_per_point);
++    epaint::Rect::from_min_max(epaint::pos2(left, top), epaint::pos2(right, bottom))
+ }
+ 
+ // Compile-time check that `Renderer` is `Send + Sync`.
 --- a/egui-wgpu/src/threaded.rs
 +++ b/egui-wgpu/src/threaded.rs
 @@ -0,0 +1,351 @@
@@ -736,7 +1636,7 @@
 +use egui::{ViewportId, ViewportIdSet};
 +use epaint::{ClippedPrimitive, Primitive, textures::TexturesDelta};
 +
-+pub use crate::painter::surface_size;
++pub use crate::painter::{draw_whole, drawn, surface_size};
 +use crate::{RenderState, RendererOptions, SurfaceConfig, WgpuConfiguration, WgpuError, painter};
 +
 +/// How often a frame is painted again whose surface was outdated or lost.
@@ -1074,7 +1974,96 @@
 +}
 --- a/egui-wgpu/src/winit.rs
 +++ b/egui-wgpu/src/winit.rs
-@@ -153,6 +153,11 @@
+@@ -3,7 +3,9 @@
+ #![expect(unsafe_code)]
+ 
+ use crate::{RenderState, SurfaceConfig, SurfaceErrorAction, WgpuConfiguration, renderer};
++use crate::damage::{self, Item, Notes};
+ use crate::{RendererOptions, capture::CaptureState};
++use core::sync::atomic::Ordering::Relaxed;
+ use core::num::NonZeroU32;
+ use egui::{Context, ViewportId, ViewportIdMap, ViewportIdSet};
+ use std::sync::Arc;
+@@ -39,6 +41,78 @@
+ 
+     needs_reconfigure: bool,
+     needs_recreate: bool,
++
++    /// What the images of the swapchain show, by the number of the image. `wgpu-core` keeps it, see
++    /// `drawn` in its `present.rs`, and forgets it when the surface is configured.
++    shown: Vec<(u64, Shown)>,
++    /// For so many frames the parts of what differs are not looked at, see [`damage::Damage::is_worth_it`].
++    without_parts: u32,
++    /// How many frames in a row changed too much, and for how many the changes are not looked for.
++    large: u32,
++    resting: u32,
++}
++
++/// What an image of the swapchain shows.
++struct Shown {
++    look: Look,
++    items: Vec<Item>,
++}
++
++/// What every pixel of a frame depends on.
++#[derive(Clone, Copy, PartialEq)]
++struct Look {
++    clear_color: [f32; 4],
++    size: [u32; 2],
++    pixels_per_point: f32,
++    greyscale: bool,
++}
++
++/// A frame that changes more than this share of the window is drawn whole. With half of it, as when a
++/// conversation scrolls, the GPU took as long as for all.
++const MOST_AGAIN: f32 = 0.3;
++/// After so many such frames, the changes of the next [`REST`] are not looked for.
++const LARGE: u32 = 2;
++const REST: u32 = 24;
++/// While all of a panel moves, its parts are looked at once in so many frames.
++const PARTS_AGAIN: u32 = 16;
++
++/// Tells the images of a swapchain apart. `None` where they do not keep what was drawn on them.
++fn image_of(texture: &wgpu::Texture) -> Option<u64> {
++    cfg_select! {
++        target_os = "linux" => {
++            use ash::vk::Handle as _;
++            // SAFETY: Only the number of the image is used.
++            unsafe {
++                let texture = texture.as_hal::<wgpu::hal::api::Vulkan>()?;
++                Some(texture.raw_handle().as_raw())
++            }
++        }
++        _ => {
++            _ = texture;
++            None
++        }
++    }
++}
++
++/// `wgpu-hal` creates swapchains with `clipped`, so a driver may lose the pixels that another window
++/// covered. The drivers of Mesa keep them. No other driver was tried.
++fn keeps_images(adapter: &wgpu::Adapter) -> bool {
++    static KEEPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *KEEPS.get_or_init(|| adapter.get_info().driver_info.starts_with("Mesa"))
++}
++
++static DRAWN: [core::sync::atomic::AtomicU64; 2] = [const { core::sync::atomic::AtomicU64::new(0) }; 2];
++
++/// How many pixels were drawn again since the start, and how many frames were drawn whole.
++pub fn drawn() -> [u64; 2] {
++    DRAWN.each_ref().map(|count| count.load(core::sync::atomic::Ordering::Relaxed))
++}
++
++static IS_WHOLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++
++/// Draws all of each frame, also what did not change.
++pub fn draw_whole(on: bool) {
++    IS_WHOLE.store(on, core::sync::atomic::Ordering::Relaxed);
+ }
+ 
+ impl SurfaceState {
+@@ -153,6 +227,11 @@
      depth_texture_view: ViewportIdMap<wgpu::TextureView>,
      msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
      surfaces: ViewportIdMap<SurfaceState>,
@@ -1086,7 +2075,7 @@
  }
  
  // Compile-time check that `Painter` is `Send + Sync`.
-@@ -199,9 +204,16 @@
+@@ -199,9 +278,16 @@
              depth_texture_view: Default::default(),
              surfaces: Default::default(),
              msaa_texture_view: Default::default(),
@@ -1103,7 +2092,32 @@
      /// Get the [`RenderState`].
      ///
      /// Will return [`None`] if the render state has not been initialized yet.
-@@ -826,6 +838,8 @@
+@@ -325,11 +411,12 @@
+     }
+ 
+     fn configure_surface(
+-        surface_state: &SurfaceState,
++        surface_state: &mut SurfaceState,
+         render_state: &RenderState,
+         config: &SurfaceConfig,
+     ) {
+         profiling::function_scope!();
++        surface_state.shown.clear();
+ 
+         let SurfaceConfig {
+             present_mode,
+@@ -635,6 +722,10 @@
+                 present_with_transaction: false,
+                 needs_reconfigure: false,
+                 needs_recreate: false,
++                shown: Vec::new(),
++                without_parts: 0,
++                large: 0,
++                resting: 0,
+             },
+         );
+         let Some(width) = NonZeroU32::new(width) else {
+@@ -826,6 +917,8 @@
              }
          }
  
@@ -1112,7 +2126,28 @@
          let capture = !capture_data.is_empty();
          let mut vsync_sec = 0.0;
  
-@@ -917,10 +931,12 @@
+@@ -868,6 +961,20 @@
+             pixels_per_point,
+         };
+ 
++        let look = Look {
++            clear_color,
++            size: screen_descriptor.size_in_pixels,
++            pixels_per_point,
++            greyscale: renderer::is_greyscale(),
++        };
++        // Glyphs are added to the atlas where nothing was. Any other change of a texture may show
++        // in places that are otherwise the same.
++        if textures_delta.set.iter().any(|(id, deltas)| {
++            *id != epaint::TextureId::Managed(0) || deltas.iter().any(|delta| delta.is_whole())
++        }) {
++            surface_state.shown.clear();
++        }
++
+         let user_cmd_bufs = {
+             let mut renderer = render_state.renderer.write();
+             #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
+@@ -917,10 +1024,12 @@
              other => {
                  match (*self.config.on_surface_status)(&other) {
                      SurfaceErrorAction::Reconfigure => {
@@ -1125,7 +2160,111 @@
                          // Because of ownership, I could not find an easy way to do a full recovery here,
                          // as that would involve dropping the old surface and creating a new one.
                          // For now, we defer the recreation to the beginning of the next frame (which
-@@ -1093,12 +1109,13 @@
+@@ -938,6 +1047,57 @@
+             }
+         };
+ 
++        let is_resting = surface_state.resting > 0;
++        surface_state.resting = surface_state.resting.saturating_sub(1);
++        let can_keep = !is_resting
++            && keeps_images(&render_state.adapter)
++            && !capture
++            && self.options.msaa_samples <= 1 && self.options.depth_stencil_format.is_none();
++        let image = output_frame.as_ref().and_then(|frame| image_of(&frame.texture));
++        let before = surface_state.shown.last().map_or(&[][..], |(_, shown)| &shown.items);
++        let mut notes = Notes { items: Vec::with_capacity(before.len()), jobs: Vec::with_capacity(clipped_primitives.len()), before };
++        let is_noted = can_keep
++            && image.is_some()
++            && renderer::Renderer::note(clipped_primitives, &screen_descriptor, &mut notes);
++        let Notes { items, jobs, .. } = notes;
++        // Gone from the list until the new frame is presented.
++        let shown = image
++            .and_then(|image| surface_state.shown.iter().position(|(of, _)| *of == image))
++            .map(|at| surface_state.shown.swap_remove(at).1);
++        let whole = f64::from(surface_state.width) * f64::from(surface_state.height);
++        let again = shown
++            .filter(|shown| is_noted && shown.look == look && !IS_WHOLE.load(Relaxed))
++            .map(|shown| {
++                let in_parts = surface_state.without_parts == 0;
++                let found = damage::between(&shown.items, &items, in_parts);
++                if !in_parts {
++                    surface_state.without_parts -= 1;
++                } else if !found.is_worth_it && !found.areas.is_empty() {
++                    surface_state.without_parts = PARTS_AGAIN;
++                }
++                found.areas
++            })
++            .filter(|areas| {
++                let is_large = damage::covered(areas) as f64 > whole * f64::from(MOST_AGAIN);
++                surface_state.large = if is_large { surface_state.large + 1 } else { 0 };
++                if surface_state.large == LARGE {
++                    (surface_state.large, surface_state.resting) = (0, REST);
++                }
++                !is_large
++            });
++        match &again {
++            Some(areas) => {
++                DRAWN[0].fetch_add(damage::covered(areas) as u64, Relaxed);
++                render_state.renderer.write().prepare_fill(
++                    &render_state.device,
++                    &render_state.queue,
++                    render_state.target_format,
++                    clear_color,
++                );
++            }
++            None => _ = DRAWN[1].fetch_add(1, Relaxed),
++        }
++
+         let mut capture_buffer = None;
+         {
+             let renderer = render_state.renderer.read();
+@@ -992,12 +1152,15 @@
+                     view,
+                     resolve_target,
+                     ops: wgpu::Operations {
+-                        load: wgpu::LoadOp::Clear(wgpu::Color {
+-                            r: clear_color[0] as f64,
+-                            g: clear_color[1] as f64,
+-                            b: clear_color[2] as f64,
+-                            a: clear_color[3] as f64,
+-                        }),
++                        load: match again {
++                            Some(_) => wgpu::LoadOp::Load,
++                            None => wgpu::LoadOp::Clear(wgpu::Color {
++                                r: clear_color[0] as f64,
++                                g: clear_color[1] as f64,
++                                b: clear_color[2] as f64,
++                                a: clear_color[3] as f64,
++                            }),
++                        },
+                         store: wgpu::StoreOp::Store,
+                     },
+                     depth_slice: None,
+@@ -1037,11 +1200,18 @@
+             // Forgetting the pass' lifetime means that we are no longer compile-time protected from
+             // runtime errors caused by accessing the parent encoder before the render pass is dropped.
+             // Since we don't pass it on to the renderer, we should be perfectly safe against this mistake here!
+-            renderer.render(
+-                &mut render_pass.forget_lifetime(),
+-                clipped_primitives,
+-                &screen_descriptor,
+-            );
++            let mut render_pass = render_pass.forget_lifetime();
++            match &again {
++                Some(areas) => renderer.render_again(
++                    &mut render_pass,
++                    clipped_primitives,
++                    &screen_descriptor,
++                    &jobs,
++                    areas,
++                ),
++                None => renderer.render(&mut render_pass, clipped_primitives, &screen_descriptor),
++            }
++            drop(render_pass);
+ 
+             if capture && let Some(capture_state) = &mut self.screen_capture_state {
+                 capture_buffer = Some(capture_state.copy_textures(
+@@ -1093,12 +1263,16 @@
          };
  
          if let Some(output_frame) = output_frame {
@@ -1137,9 +2276,93 @@
              let start = web_time::Instant::now();
              render_state.queue.present(output_frame);
 +            self.presented = true;
++            if let Some(image) = image.filter(|_| is_noted) {
++                surface_state.shown.push((image, Shown { look, items }));
++            }
              vsync_sec += start.elapsed().as_secs_f32();
          }
  
+--- a/egui_glow/src/lib.rs
++++ b/egui_glow/src/lib.rs
+@@ -12,7 +12,7 @@
+ 
+ pub mod painter;
+ pub use glow;
+-pub use painter::{CallbackFn, Painter, PainterError};
++pub use painter::{CallbackFn, Painter, PainterError, set_greyscale};
+ mod misc_util;
+ mod shader_version;
+ mod vao;
+--- a/egui_glow/src/painter.rs
++++ b/egui_glow/src/painter.rs
+@@ -70,6 +70,13 @@
+     }
+ }
+ 
++static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++
++/// Draws every mesh in shades of grey from the next frame on, in all windows.
++pub fn set_greyscale(on: bool) {
++    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
++}
++
+ /// An OpenGL painter using [`glow`].
+ ///
+ /// This is responsible for painting egui and managing egui textures.
+@@ -87,6 +94,7 @@
+     program: glow::Program,
+     u_screen_size: glow::UniformLocation,
+     u_sampler: glow::UniformLocation,
++    u_greyscale: glow::UniformLocation,
+     is_webgl_1: bool,
+     vao: crate::vao::VertexArrayObject,
+     srgb_textures: bool,
+@@ -212,6 +220,7 @@
+             gl.delete_shader(frag);
+             let u_screen_size = gl.get_uniform_location(program, "u_screen_size").unwrap();
+             let u_sampler = gl.get_uniform_location(program, "u_sampler").unwrap();
++            let u_greyscale = gl.get_uniform_location(program, "u_greyscale").unwrap();
+ 
+             let vbo = gl.create_buffer()?;
+ 
+@@ -258,6 +267,7 @@
+                 program,
+                 u_screen_size,
+                 u_sampler,
++                u_greyscale,
+                 is_webgl_1,
+                 vao,
+                 srgb_textures,
+@@ -338,6 +348,8 @@
+             self.gl
+                 .uniform_2_f32(Some(&self.u_screen_size), width_in_points, height_in_points);
+             self.gl.uniform_1_i32(Some(&self.u_sampler), 0);
++            let greyscale = GREYSCALE.load(core::sync::atomic::Ordering::Relaxed);
++            self.gl.uniform_1_f32(Some(&self.u_greyscale), f32::from(u8::from(greyscale)));
+             self.gl.active_texture(glow::TEXTURE0);
+ 
+             self.vao.bind(&self.gl);
+--- a/egui_glow/src/shader/fragment.glsl
++++ b/egui_glow/src/shader/fragment.glsl
+@@ -9,6 +9,8 @@
+ #endif
+ 
+ uniform sampler2D u_sampler;
++// 1.0 to draw in shades of grey, 0.0 otherwise.
++uniform float u_greyscale;
+ 
+ #if NEW_SHADER_INTERFACE
+     in vec4 v_rgba_in_gamma;
+@@ -49,6 +51,9 @@
+     // We multiply the colors in gamma space, because that's the only way to get text to look right.
+     vec4 frag_color_gamma = v_rgba_in_gamma * texture_in_gamma;
+ 
++    // The luma, see egui.wgsl of egui-wgpu.
++    frag_color_gamma.rgb = mix(frag_color_gamma.rgb, vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114))), u_greyscale);
++
+     // Dither the float color down to eight bits to reduce banding.
+     // This step is optional for egui backends.
+ #if DITHERING
 --- a/epaint/src/text/font_face.rs
 +++ b/epaint/src/text/font_face.rs
 @@ -11,6 +11,7 @@
@@ -1324,3 +2547,107 @@
      fn layout_without_fonts(text: &str, policy: MissingGlyphPolicy) -> Arc<Galley> {
          let mut fonts = Fonts::new(TextOptions::default(), FontDefinitions::empty())
              .with_missing_glyph_policy(policy);
+--- a/wgpu-core/Cargo.toml
++++ b/wgpu-core/Cargo.toml
+@@ -212,6 +212,10 @@
+ version = "30.0.0"
+ optional = true
+ 
++[target.'cfg(target_os = "linux")'.dependencies.ash]
++version = "0.38"
++default-features = false
++
+ [target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"))'.dependencies.wgpu-core-deps-windows-linux-android]
+ version = "30.0.0"
+ optional = true
+--- a/wgpu-core/src/device/resource.rs
++++ b/wgpu-core/src/device/resource.rs
+@@ -5404,6 +5404,7 @@
+                     device: Arc::clone(self),
+                     config: config.clone(),
+                     acquired_texture: None,
++                    drawn: Vec::new(),
+                 });
+             }
+ 
+--- a/wgpu-core/src/present.rs
++++ b/wgpu-core/src/present.rs
+@@ -36,6 +36,26 @@
+     pub(crate) device: Arc<Device>,
+     pub(crate) config: wgt::SurfaceConfiguration<Vec<wgt::TextureFormat>>,
+     pub(crate) acquired_texture: Option<Arc<resource::Texture>>,
++    /// The images that went to be presented since the surface was configured. They still show what was
++    /// drawn on them, so that a pass which loads one draws over that.
++    pub(crate) drawn: Vec<u64>,
++}
++
++/// Tells the images of a swapchain apart. `None` where they do not keep what was drawn on them.
++fn image_of(texture: &dyn hal::DynSurfaceTexture) -> Option<u64> {
++    #[cfg(all(vulkan, target_os = "linux"))]
++    {
++        use ash::vk::Handle as _;
++        let texture: &dyn hal::DynTexture = texture.borrow();
++        let texture = texture.as_any().downcast_ref::<hal::vulkan::Texture>()?;
++        // SAFETY: Only its number is used.
++        return Some(unsafe { texture.raw_handle() }.as_raw());
++    }
++    #[cfg(not(all(vulkan, target_os = "linux")))]
++    {
++        _ = texture;
++        None
++    }
+ }
+ 
+ #[derive(Clone, Debug, Error)]
+@@ -226,6 +246,7 @@
+ 
+                 let mut presentation = self.presentation.lock();
+                 let present = presentation.as_mut().unwrap();
++                let is_drawn = image_of(&*ast.texture).is_some_and(|image| present.drawn.contains(&image));
+                 let texture = resource::Texture::new(
+                     &device,
+                     resource::TextureInner::Surface { raw: ast.texture },
+@@ -235,7 +256,7 @@
+                     resource::TextureClearMode::Surface {
+                         clear_view: ManuallyDrop::new(clear_view),
+                     },
+-                    true,
++                    !is_drawn,
+                 );
+ 
+                 let texture = Arc::new(texture);
+@@ -244,7 +265,14 @@
+                     .trackers
+                     .lock()
+                     .textures
+-                    .insert_single(&texture, wgt::TextureUses::UNINITIALIZED);
++                    .insert_single(
++                        &texture,
++                        if is_drawn {
++                            wgt::TextureUses::PRESENT
++                        } else {
++                            wgt::TextureUses::UNINITIALIZED
++                        },
++                    );
+ 
+                 if present.acquired_texture.is_some() {
+                     return Err(SurfaceError::AlreadyAcquired);
+@@ -352,8 +380,16 @@
+                 // [`wgpu_hal::Queue::present`] requires the queue to be synchronized with submit calls and
+                 // other present calls. Locking command indices prevents submits which must increment the
+                 // submission index, and by `write`ing prevents other present calls.
+-                let _command_indices = device.command_indices.write();
+-                unsafe { raw_queue.present(raw_surface, raw) }
++                let command_indices = device.command_indices.write();
++                let image = image_of(&*raw);
++                let result = unsafe { raw_queue.present(raw_surface, raw) };
++                drop(command_indices);
++                if let (Some(image), Some(present)) = (image, surface.presentation.lock().as_mut()) {
++                    if !present.drawn.contains(&image) {
++                        present.drawn.push(image);
++                    }
++                }
++                result
+             }
+             _ => unreachable!(),
+         };

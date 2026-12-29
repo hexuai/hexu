@@ -877,12 +877,78 @@ function parseEffectiveSystemdExec(files: string[]): { file: string; value: stri
   return effective;
 }
 
-function renderSystemdDropIn(rewrittenExec: string): string {
+function parseEffectiveSystemdKillMode(files: string[]): string | null {
+  let effective: string | null = null;
+  for (const file of files) {
+    const text = read(file);
+    if (text === undefined) continue;
+    let inService = false;
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+      if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+        inService = trimmed.toLowerCase() === "[service]";
+        continue;
+      }
+      if (!inService) continue;
+      const match = /^KillMode\s*=(.*)$/.exec(trimmed);
+      if (!match) continue;
+      const val = match[1].trim().toLowerCase();
+      if (val) effective = val;
+    }
+  }
+  return effective;
+}
+
+function upsertSystemdKillModeProcess(content: string): string {
+  const lines = content.split("\n");
+  let inService = false;
+  let serviceEnd = -1;
+  let killModeIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      if (inService) {
+        serviceEnd = i;
+        break;
+      }
+      inService = trimmed.toLowerCase() === "[service]";
+      continue;
+    }
+    if (inService && /^\s*KillMode\s*=/.test(lines[i])) {
+      killModeIdx = i;
+    }
+  }
+  if (killModeIdx >= 0) {
+    lines[killModeIdx] = "KillMode=process";
+    return lines.join("\n");
+  }
+  if (inService) {
+    const insertAt = serviceEnd >= 0 ? serviceEnd : lines.length;
+    lines.splice(insertAt, 0, "KillMode=process");
+    return lines.join("\n");
+  }
+  const trimmedEnd = content.replace(/\n*$/, "");
+  return `${trimmedEnd}\n\n[Service]\nKillMode=process\n`;
+}
+
+function renderSystemdDropIn(rewrittenExec: string, execReload?: string): string {
   return [
     "# Written by tp migrate. Remove this file to revert to the vendor unit.",
     "[Service]",
+    "KillMode=process",
     "ExecStart=",
     `ExecStart=${rewrittenExec}`,
+    ...(execReload ? ["ExecReload=", `ExecReload=${execReload}`] : []),
+    "",
+  ].join("\n");
+}
+
+function renderSystemdKillModeDropIn(): string {
+  return [
+    "# Written by tp migrate so detached agent processes and terminals survive service restarts.",
+    "[Service]",
+    "KillMode=process",
     "",
   ].join("\n");
 }
@@ -902,7 +968,9 @@ function renderNewSystemdUserUnit(ctx: MigrateContext): string {
     "",
     "[Service]",
     "Type=simple",
+    "KillMode=process",
     `ExecStart=${execBin} daemon run --home ${homeArg}`,
+    `ExecReload=${execBin} daemon restart --home ${homeArg}`,
     "Restart=on-failure",
     "RestartSec=3",
     "",
@@ -2601,6 +2669,10 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                     apply: () => {
                       const rewritten = rewriteSystemdExecStart(effective.value, desiredExec);
                       if (!rewritten) fail("io", `could not rewrite ExecStart from ${effective.file}`);
+                      const homeArg = samePath(ctx.paseoHome, join(ctx.homeDir, ".paseo"), false)
+                        ? "%h/.paseo"
+                        : systemdQuoteIfNeeded(ctx.paseoHome);
+                      const execReload = `${systemdQuoteIfNeeded(desiredExec)} daemon restart --home ${homeArg}`;
                       mkdirSync(dirname(overridePath), { recursive: true });
                       let backupPath: string | null = null;
                       if (safeLstat(overridePath)) {
@@ -2608,7 +2680,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                         backupPath = nextBackupPath(overridePath);
                         replaceFile(backupPath, prev);
                       }
-                      replaceFile(overridePath, renderSystemdDropIn(rewritten));
+                      replaceFile(overridePath, renderSystemdDropIn(rewritten, execReload));
                       let reloadNote = `wrote ${overridePath}`;
                       if (liveSystemd) {
                         const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
@@ -2688,8 +2760,12 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                     reversible: true,
                     apply: () => {
                       const before = readFileSync(effective.file, "utf8");
-                      const updated = updateSystemdFileContent(before, desiredExec);
-                      if (!updated) fail("io", `could not rewrite ExecStart in ${effective.file}`);
+                      const rewrittenContent = updateSystemdFileContent(before, desiredExec);
+                      if (!rewrittenContent) fail("io", `could not rewrite ExecStart in ${effective.file}`);
+                      const updated =
+                        parseEffectiveSystemdKillMode(filesToRead) === "process"
+                          ? rewrittenContent
+                          : upsertSystemdKillModeProcess(rewrittenContent);
                       const backupPath = nextBackupPath(effective.file);
                       replaceFile(backupPath, before);
                       replaceFile(effective.file, updated);
@@ -2743,6 +2819,77 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
             }
           }
         }
+      }
+
+      // Check KillMode: control-group (default) kills detached agent processes and terminals on service restart.
+      const effectiveKillMode = parseEffectiveSystemdKillMode(filesToRead);
+      const alreadySettingKillModeInExecFix =
+        effective !== null && !isTargetSystemdExec(effective.value, ctx);
+      if (effectiveKillMode !== "process" && !alreadySettingKillModeInExecFix) {
+        const killModeDropInPath = join(userSystemdDir, `${unit}.d`, "zz-turbopaseo-killmode.conf");
+        const targetIsUserUnit = baseUnitFile !== undefined && isUnder(userSystemdDir, baseUnitFile);
+        const editTarget = targetIsUserUnit ? baseUnitFile : killModeDropInPath;
+        const writable = isUserWritablePath(editTarget, ctx);
+        const actionId = `service.killmode_systemd_${unit.replace(/[^a-z0-9]/gi, "_")}`;
+        const existingTarget = safeLstat(editTarget) !== undefined;
+        const backupPreview = existingTarget ? nextBackupPath(editTarget) : null;
+        addFinding(
+          {
+            id: "service.systemd_kill_mode",
+            category: "service",
+            severity: "warning",
+            summary: `systemd user service ${unit} uses KillMode=${effectiveKillMode ?? "control-group"} instead of KillMode=process`,
+            detail:
+              "With KillMode=control-group, restarting the service kills detached running agent processes and terminal workers in its cgroup. Set KillMode=process so agents and terminals survive updates.",
+            path: editTarget,
+            source: "systemd-user",
+            fixable: writable,
+            action_id: writable ? actionId : null,
+            manual_command: writable
+              ? null
+              : `add KillMode=process under [Service] in "${editTarget}" and run: systemctl --user daemon-reload`,
+          },
+          writable
+            ? {
+                id: actionId,
+                finding_id: "service.systemd_kill_mode",
+                kind: "update_systemd_kill_mode",
+                summary: targetIsUserUnit
+                  ? `Set KillMode=process in ${editTarget} (backup ${backupPreview}) and run systemctl --user daemon-reload`
+                  : `Create drop-in ${editTarget} setting KillMode=process and run systemctl --user daemon-reload`,
+                path: editTarget,
+                backup_path: backupPreview,
+                interrupts_daemon: false,
+                reversible: true,
+                apply: () => {
+                  mkdirSync(dirname(editTarget), { recursive: true });
+                  let backupPath: string | null = null;
+                  if (targetIsUserUnit) {
+                    const before = readFileSync(editTarget, "utf8");
+                    backupPath = nextBackupPath(editTarget);
+                    replaceFile(backupPath, before);
+                    replaceFile(editTarget, upsertSystemdKillModeProcess(before));
+                  } else {
+                    if (safeLstat(editTarget)) {
+                      const prev = readFileSync(editTarget, "utf8");
+                      backupPath = nextBackupPath(editTarget);
+                      replaceFile(backupPath, prev);
+                    }
+                    replaceFile(editTarget, renderSystemdKillModeDropIn());
+                  }
+                  let reloadNote = "set KillMode=process";
+                  if (liveSystemd) {
+                    const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
+                    reloadNote =
+                      reload.status === 0
+                        ? "set KillMode=process and ran systemctl --user daemon-reload"
+                        : "set KillMode=process (systemctl --user daemon-reload unavailable; run it manually)";
+                  }
+                  return { backupPath, detail: reloadNote };
+                },
+              }
+            : undefined,
+        );
       }
 
       // Check AssertPathIsMountPoint= paths in unit and drop-ins

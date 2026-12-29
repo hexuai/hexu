@@ -179,6 +179,16 @@ impl GlassPipeline {
 }
 
 impl egui_wgpu::CallbackTrait for GlassCallback {
+    fn note(&self, info: &egui::PaintCallbackInfo, notes: &mut egui_wgpu::damage::Notes<'_>) -> bool {
+        let area = egui_wgpu::damage::pixels(info.clip_rect, info.pixels_per_point);
+        let [width, height] = info.screen_size_px.map(|v| v as i32);
+        let area = egui_wgpu::damage::overlap(area, [0, 0, width, height]);
+        let viewport = [info.viewport.min.x, info.viewport.min.y, info.viewport.max.x, info.viewport.max.y];
+        let look = (self.slot, bytemuck::bytes_of(&self.uniforms), viewport.map(f32::to_bits), area);
+        notes.add(egui_wgpu::damage::Part { key: egui_wgpu::damage::key(look), area });
+        true
+    }
+
     fn prepare(
         &self,
         device: &wgpu::Device,

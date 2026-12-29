@@ -1,5 +1,6 @@
 //! Keeps triangles in GPU buffers between frames, and draws them where they are now.
 
+use eframe::egui_wgpu::damage::{self, Notes, Part, Parts, Pixels, is_empty, overlap, pixels};
 use eframe::egui_wgpu::{self, RenderState};
 use eframe::wgpu;
 use egui::epaint::{Mesh, Primitive, Vertex};
@@ -7,12 +8,14 @@ use egui::{ClippedPrimitive, Color32, PaintCallbackInfo, Pos2, Rect, TextureHand
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// The smallest room for vertices or indices, as a power of two.
 const LEAST: u32 = 6;
 /// So many draws are not worth a copy.
 const FEW: usize = 6;
+/// So many indices more are drawn to save a draw.
+const GAP: u32 = 192;
 
 thread_local! {
     static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
@@ -114,8 +117,15 @@ impl Room {
     }
 }
 
+/// The parts of a [`Draw`], with their indices.
+type Look = Vec<(Part, Range<u32>)>;
+
 /// GPU-resident triangles freed on drop.
 pub struct Baked {
+    /// Pixels for each point.
+    scale: f32,
+    /// What each of `draws` looks like. Made when it is needed first, on the thread that draws.
+    looks: OnceLock<Vec<Look>>,
     chunk: Arc<Chunk>,
     /// Vertex/index start offsets and range sizes.
     at: [(u32, u32); 2],
@@ -136,8 +146,22 @@ impl Drop for Baked {
     }
 }
 
-/// In pixels: left, top, right, bottom.
-type Pixels = [i32; 4];
+impl Baked {
+    fn looks(&self) -> &[Look] {
+        self.looks.get_or_init(|| {
+            let look = |draw: &Draw| {
+                let mut parts = Vec::new();
+                let indices = &self.indices[draw.indices.start as usize..draw.indices.end as usize];
+                damage::parts(&self.vertices, indices, draw.texture, self.scale, |part, of| {
+                    let [from, to] = [of.start, of.end].map(|i| draw.indices.start + i as u32);
+                    parts.push((part, from..to));
+                });
+                parts
+            };
+            self.draws.iter().map(look).collect()
+        })
+    }
+}
 
 /// Single-texture triangles clipped to one rect.
 struct Draw {
@@ -227,7 +251,7 @@ impl<B: Clone + PartialEq> Batches<B> {
 
 impl Batches {
     /// `None` when a texture is gone.
-    fn upload(self, ctx: &egui::Context, gpu: &mut Gpu) -> Option<Arc<Baked>> {
+    fn upload(self, ctx: &egui::Context, gpu: &mut Gpu, scale: f32) -> Option<Arc<Baked>> {
         let mut textures: Vec<TextureHandle> = Vec::new();
         for batch in &self.all {
             if textures.iter().all(|held| held.id() != batch.texture) {
@@ -258,7 +282,8 @@ impl Batches {
         let start = u64::from(at[0].0) * size_of::<Vertex>() as u64;
         queue.write_buffer(&chunk.vertices, start, bytemuck::cast_slice(&self.vertices));
         queue.write_buffer(&chunk.indices, u64::from(at[1].0) * 4, bytemuck::cast_slice(&indices));
-        Some(Arc::new(Baked { chunk, at, draws, _textures: textures, vertices: self.vertices, indices }))
+        let looks = OnceLock::new();
+        Some(Arc::new(Baked { scale, looks, chunk, at, draws, _textures: textures, vertices: self.vertices, indices }))
     }
 }
 
@@ -302,7 +327,7 @@ pub fn fold(ctx: &egui::Context, groups: &[Group], clip: Rect, scale: f32) -> Op
                 batches.add(0, cut, area, (draw.texture, &draw.bind_group), indices.iter().map(|i| i + first));
             }
         }
-        let baked = batches.upload(ctx, gpu)?;
+        let baked = batches.upload(ctx, gpu, scale)?;
         let draws = 0..baked.draws.len();
         Some(Group { baked, draws, by: Vec2::ZERO, clip })
     })
@@ -378,7 +403,7 @@ pub fn upload(
             ranges.push(start..batches.all.len());
         }
         drop(renderer);
-        let baked = batches.upload(ctx, gpu)?;
+        let baked = batches.upload(ctx, gpu, scale)?;
         let group = |draws: Range<usize>| {
             (!draws.is_empty()).then(|| Group { baked: Arc::clone(&baked), draws, by: -down, clip })
         };
@@ -548,6 +573,43 @@ impl Paint {
 }
 
 impl egui_wgpu::CallbackTrait for Paint {
+    fn note(&self, info: &PaintCallbackInfo, notes: &mut Notes<'_>) -> bool {
+        let ([width, height], scale) = (info.screen_size_px, info.pixels_per_point);
+        let page = overlap(pixels(info.clip_rect, scale), [0, 0, width as i32, height as i32]);
+        let away = info.viewport.min - self.home;
+        for step in &self.steps {
+            match step {
+                Step::Kept(groups) => {
+                    let away = self.by + away;
+                    // The list that was noted is not freed before, so another one has another address.
+                    let list = Arc::as_ptr(groups).cast::<()>() as usize;
+                    let key = damage::key((list, [away.x, away.y, scale].map(f32::to_bits), page));
+                    notes.add_many(Part { key, area: page }, || Kept { groups: Arc::clone(groups), away, scale, page });
+                }
+                Step::Moved(all) => {
+                    // Spinners that look the same share a mesh.
+                    let mut last: Option<(&Arc<Mesh>, u64, Rect)> = None;
+                    for Moved { mesh, tint, by, clip } in all {
+                        let (look, bounds) = match last {
+                            Some((same, look, bounds)) if Arc::ptr_eq(same, mesh) => (look, bounds),
+                            _ => {
+                                let bytes: [&[u8]; 2] =
+                                    [bytemuck::cast_slice(&mesh.vertices), bytemuck::cast_slice(&mesh.indices)];
+                                (damage::key(bytes), mesh.calc_bounds())
+                            }
+                        };
+                        last = Some((mesh, look, bounds));
+                        let by = *by + away;
+                        let cut = overlap(pixels(clip.translate(away), scale), page);
+                        let area = overlap(damage::cover(bounds.translate(by), scale), cut);
+                        notes.add(Part { key: damage::key((look, tint, [by.x, by.y].map(f32::to_bits), area)), area });
+                    }
+                }
+            }
+        }
+        true
+    }
+
     fn prepare(
         &self,
         device: &wgpu::Device,
@@ -577,7 +639,11 @@ impl egui_wgpu::CallbackTrait for Paint {
         let mut moved = slot.iter().flat_map(|slot| &slot.draws);
         for step in &self.steps {
             match step {
-                Step::Kept(groups) => draw_kept(groups, self.by + away, &info, page, pass),
+                Step::Kept(groups) => {
+                    #[cfg(feature = "bench")]
+                    super::count_draws(groups);
+                    draw_kept(groups, self.by + away, &info, page, pass);
+                }
                 Step::Moved(_) => {
                     if let (Some(white), Some(slot), Some(draws)) = (&self.white, slot, moved.next()) {
                         pass.set_bind_group(1, white, &[]);
@@ -593,26 +659,11 @@ fn draw_kept(groups: &[Group], away: Vec2, info: &PaintCallbackInfo, page: Pixel
     let ([width, height], scale) = (info.screen_size_px, info.pixels_per_point);
     let (mut chunk, mut bound) = (None, None);
     let (mut viewport, mut scissor) = (None, None);
-    #[cfg(feature = "bench")]
-    super::count_draws(groups);
     for group in groups {
-        let by = (group.by + away) * scale;
-        let outer = pixels(group.clip.translate(away), scale);
-        let [dx, dy] = [by.x.round() as i32, by.y.round() as i32];
-        // Whole-pixel scroll steps drift by up to 1/64 point, as `round_ui` rounds to that.
-        let view = if (by.x - dx as f32).abs() < 0.1 && (by.y - dy as f32).abs() < 0.1 {
-            Vec2::new(dx as f32, dy as f32)
-        } else {
-            by
-        };
         let baked = &group.baked;
-        let shift = |r: Pixels| [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
-        let outer = overlap(outer, page);
-        for draw in &baked.draws[group.draws.clone()] {
-            let cut = overlap(shift(draw.clip), outer);
-            if is_empty(overlap(shift(draw.area), cut)) {
-                continue;
-            }
+        for placed in group.placed(away, scale, page) {
+            let Placed { draw, at, view, cut, .. } = placed;
+            let (whole, draw_is_cut) = (draw.indices.clone(), placed.shown(draw.area) != placed.moved(draw.area));
             if chunk != Some(Arc::as_ptr(&baked.chunk)) {
                 chunk = Some(Arc::as_ptr(&baked.chunk));
                 pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
@@ -632,8 +683,94 @@ fn draw_kept(groups: &[Group], away: Vec2, info: &PaintCallbackInfo, page: Pixel
                 pass.set_scissor_rect(left, top, right - left, bottom - top);
             }
             let start = baked.at[1].0;
-            pass.draw_indexed(start + draw.indices.start..start + draw.indices.end, baked.at[0].0 as i32, 0..1);
+            let mut draw = |of: Range<u32>| pass.draw_indexed(start + of.start..start + of.end, baked.at[0].0 as i32, 0..1);
+            // Where little of a large list is drawn, most of its triangles are not worth a look by the GPU.
+            match baked.looks.get().filter(|_| draw_is_cut) {
+                Some(looks) => {
+                    let mut run: Option<Range<u32>> = None;
+                    for (part, of) in &looks[group.draws.start + at] {
+                        if is_empty(placed.shown(part.area)) {
+                            continue;
+                        }
+                        match &mut run {
+                            Some(run) if of.start - run.end <= GAP => run.end = of.end,
+                            _ => run.replace(of.clone()).into_iter().for_each(&mut draw),
+                        }
+                    }
+                    run.into_iter().for_each(draw);
+                }
+                None => draw(whole),
+            }
         }
+    }
+}
+
+/// What a step draws, see [`Paint::note`](egui_wgpu::CallbackTrait::note).
+struct Kept {
+    groups: Arc<[Group]>,
+    away: Vec2,
+    scale: f32,
+    page: Pixels,
+}
+
+impl Parts for Kept {
+    fn add_to(&self, parts: &mut Vec<Part>) {
+        for group in &*self.groups {
+            let looks = &group.baked.looks()[group.draws.clone()];
+            for placed in group.placed(self.away, self.scale, self.page) {
+                let view = [placed.view.x, placed.view.y].map(f32::to_bits);
+                for (part, _) in &looks[placed.at] {
+                    let area = placed.shown(part.area);
+                    if !is_empty(area) {
+                        parts.push(Part { key: damage::key((part.key, view, area)), area });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A draw in the place where it is now.
+struct Placed<'a> {
+    draw: &'a Draw,
+    /// Which one of the group.
+    at: usize,
+    /// How far the triangles are moved, in pixels.
+    view: Vec2,
+    cut: Pixels,
+    by: [i32; 2],
+    /// Triangles that are between two pixels show in both.
+    more: i32,
+}
+
+impl Placed<'_> {
+    /// Where triangles are now that were in `area`.
+    const fn moved(&self, area: Pixels) -> Pixels {
+        let ([dx, dy], more) = (self.by, self.more);
+        [area[0] + dx - more, area[1] + dy - more, area[2] + dx + more, area[3] + dy + more]
+    }
+
+    fn shown(&self, area: Pixels) -> Pixels {
+        overlap(self.moved(area), self.cut)
+    }
+}
+
+impl Group {
+    /// The draws that show something within `page`.
+    fn placed(&self, away: Vec2, scale: f32, page: Pixels) -> impl Iterator<Item = Placed<'_>> {
+        let by = (self.by + away) * scale;
+        let [dx, dy] = [by.x.round() as i32, by.y.round() as i32];
+        // Whole-pixel scroll steps drift by up to 1/64 point, as `round_ui` rounds to that.
+        let is_whole = (by.x - dx as f32).abs() < 0.1 && (by.y - dy as f32).abs() < 0.1;
+        let view = if is_whole { Vec2::new(dx as f32, dy as f32) } else { by };
+        let more = i32::from(!is_whole);
+        let outer = overlap(pixels(self.clip.translate(away), scale), page);
+        self.baked.draws[self.draws.clone()].iter().enumerate().filter_map(move |(at, draw)| {
+            let [left, top, right, bottom] = draw.clip;
+            let cut = overlap([left + dx, top + dy, right + dx, bottom + dy], outer);
+            let placed = Placed { draw, at, view, cut, by: [dx, dy], more };
+            (!is_empty(placed.shown(draw.area))).then_some(placed)
+        })
     }
 }
 
@@ -667,21 +804,8 @@ fn widest_cut(area: Pixels, cut: Pixels, page: Pixels) -> Pixels {
     if overlap(area, cut) == area { page } else { cut }
 }
 
-/// Rounds like `egui_wgpu` does for its scissor rectangles.
-fn pixels(rect: Rect, scale: f32) -> Pixels {
-    [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|v| (v * scale).round() as i32)
-}
-
-fn overlap(a: Pixels, b: Pixels) -> Pixels {
-    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
-}
-
 fn around(a: Pixels, b: Pixels) -> Pixels {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
-}
-
-const fn is_empty(r: Pixels) -> bool {
-    r[2] <= r[0] || r[3] <= r[1]
 }
 
 #[cfg(feature = "bench")]
@@ -700,10 +824,224 @@ pub fn draw_counts(groups: &[Group]) -> [u32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::pos2;
+    use egui::{Align2, FontId, pos2, vec2};
 
     fn span(top: f32, bottom: f32) -> Rect {
         Rect::from_min_max(pos2(0.0, top), pos2(100.0, bottom))
+    }
+
+    const SIZE: [u32; 2] = [480, 240];
+
+    /// A GPU of this computer, or its software driver, with the renderer that windows have.
+    fn gpu_of_test() -> Option<RenderState> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::PRIMARY;
+        let instance = wgpu::Instance::new(descriptor);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let adapter = runtime.block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        let (device, queue) = runtime.block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let target_format = wgpu::TextureFormat::Rgba8Unorm;
+        let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions::default());
+        let renderer = Arc::new(egui::mutex::RwLock::new(renderer));
+        Some(RenderState { adapter, available_adapters: Vec::new(), instance, device, queue, target_format, renderer })
+    }
+
+    fn target(render: &RenderState) -> wgpu::Texture {
+        render.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: SIZE[0], height: SIZE[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: render.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    /// Draws all of `jobs`, or only `areas` of them over what `target` shows. Returns its pixels.
+    fn draw(render: &RenderState, target: &wgpu::Texture, jobs: &[ClippedPrimitive], scale: f32, areas: Option<(&[Pixels], &[Pixels])>) -> Vec<u8> {
+        const BACK: [f32; 4] = [0.1, 0.2, 0.3, 1.0];
+        let RenderState { device, queue, .. } = render;
+        let mut renderer = render.renderer.write();
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: SIZE, pixels_per_point: scale };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let extra = renderer.update_buffers(device, queue, &mut encoder, jobs, &screen);
+        renderer.prepare_fill(device, queue, render.target_format, BACK);
+        let view = target.create_view(&Default::default());
+        let [r, g, b, a] = BACK.map(f64::from);
+        let load = areas.map_or(wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }), |_| wgpu::LoadOp::Load);
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            })
+            .forget_lifetime();
+        match areas {
+            Some((places, areas)) => renderer.render_again(&mut pass, jobs, &screen, places, areas),
+            None => renderer.render(&mut pass, jobs, &screen),
+        }
+        drop(pass);
+        let row = (SIZE[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let pixels = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * SIZE[1]),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &pixels, layout },
+            target.size(),
+        );
+        queue.submit(extra.into_iter().chain([encoder.finish()]));
+        pixels.slice(..).map_async(wgpu::MapMode::Read, |done| done.expect("the picture"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU");
+        let bytes = pixels.slice(..).get_mapped_range().expect("the picture");
+        bytes.chunks_exact(row as usize).flat_map(|line| &line[..SIZE[0] as usize * 4]).copied().collect()
+    }
+
+    /// What a frame shows. Each field is something that the notes have to tell apart.
+    #[derive(Clone, Copy, Debug)]
+    struct Scene {
+        text: u32,
+        by: Vec2,
+        clip: f32,
+        turn: f32,
+        tint: Color32,
+        rows: usize,
+        cover: Option<Pos2>,
+    }
+
+    #[test]
+    fn drawing_what_changed_gives_the_same_pixels_as_drawing_all() {
+        let Some(render) = gpu_of_test() else {
+            assert!(std::env::var_os("CI").is_none(), "no graphics driver");
+            eprintln!("not run: this computer has no graphics driver");
+            return;
+        };
+        use_gpu(Some(render.clone()));
+        for scale in [1.0, 1.25, 2.0] {
+            let ctx = egui::Context::default();
+            let size = vec2(SIZE[0] as f32, SIZE[1] as f32) / scale;
+            let page = Rect::from_min_size(Pos2::ZERO, size);
+            // Shapes to triangles, with all their glyphs on the GPU.
+            let triangles = |paint: &dyn Fn(&egui::Painter)| {
+                let input = egui::RawInput {
+                    screen_rect: Some(page),
+                    viewports: std::iter::once((
+                        egui::ViewportId::ROOT,
+                        egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() },
+                    ))
+                    .collect(),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| paint(&ui.ctx().debug_painter()));
+                assert_eq!(out.pixels_per_point, scale);
+                for (id, deltas) in out.textures_delta.set.drain() {
+                    for delta in deltas {
+                        render.renderer.write().update_texture(&render.device, &render.queue, id, &delta);
+                    }
+                }
+                out.textures_delta.clear();
+                ctx.tessellate(std::mem::take(&mut out.shapes), scale)
+            };
+            let list = |rows: usize| {
+                let jobs = triangles(&|painter| {
+                    for row in 0..rows {
+                        let at = pos2(12.0, 14.0 + 22.0 * row as f32);
+                        painter.rect_filled(Rect::from_min_size(at, vec2(90.0, 18.0)), 5.0, Color32::from_gray(60));
+                        painter.text(at + vec2(4.0, 2.0), Align2::LEFT_TOP, format!("Row {row}"), FontId::proportional(12.0), Color32::WHITE);
+                    }
+                });
+                let groups = upload(&ctx, &[jobs], page, 0.0, scale).expect("on the GPU");
+                Arc::<[Group]>::from(groups.into_iter().flatten().collect::<Vec<_>>())
+            };
+            let lists = [list(4), list(6)];
+            let spinner = triangles(&|painter| {
+                painter.rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(14.0, 3.0)), 1.0, Color32::WHITE);
+            });
+            let Primitive::Mesh(spinner) = &spinner[0].primitive else { panic!("no triangles") };
+            let mut frame = 0;
+            let mut jobs_of = |scene: &Scene| {
+                let mut jobs = triangles(&|painter| {
+                    painter.rect_filled(page.shrink(4.0), 9.0, Color32::from_rgba_unmultiplied(20, 24, 40, 200));
+                    let at = pos2(130.0, 20.0);
+                    let text = format!("Frame {}", scene.text);
+                    painter.text(at, Align2::LEFT_TOP, text, FontId::proportional(15.0), Color32::LIGHT_BLUE);
+                });
+                let mut turned = spinner.clone();
+                turned.rotate(egui::emath::Rot2::from_angle(scene.turn), pos2(7.0, 1.5));
+                let clip = page.with_max_y(scene.clip);
+                let kept: Vec<Group> = lists[scene.rows].iter().map(|group| group.moved(scene.by, clip)).collect();
+                let mesh = Arc::new(turned);
+                let moved = |by, tint| Moved { mesh: Arc::clone(&mesh), tint, by, clip: page };
+                frame += 1;
+                let steps = vec![
+                    Step::Kept(kept.into()),
+                    Step::Moved(vec![moved(vec2(80.0, 21.0), None), moved(vec2(140.5, 90.25), Some(scene.tint))]),
+                ];
+                let paint = Paint { steps, by: Vec2::ZERO, home: page.min, white: white(), slot: AtomicUsize::new(0), frame };
+                let callback = egui_wgpu::Callback::new_paint_callback(page, paint);
+                jobs.push(ClippedPrimitive { clip_rect: page, primitive: Primitive::Callback(callback) });
+                if let Some(at) = scene.cover {
+                    jobs.extend(triangles(&|painter| {
+                        let rect = Rect::from_min_size(at, vec2(50.0, 40.0));
+                        painter.rect_filled(rect, 8.0, Color32::from_rgba_unmultiplied(200, 40, 40, 120));
+                    }));
+                }
+                jobs
+            };
+            let first =
+                Scene { text: 1, by: Vec2::ZERO, clip: 100.0, turn: 0.0, tint: Color32::RED, rows: 0, cover: None };
+            let cover = Some(pos2(70.0, 10.0));
+            let scenes = [
+                first,
+                first,
+                Scene { turn: 0.4, ..first },
+                Scene { turn: 0.4, text: 2, ..first },
+                Scene { turn: 0.4, text: 2, tint: Color32::GREEN, ..first },
+                Scene { turn: 0.9, by: vec2(0.0, 6.0), ..first },
+                Scene { turn: 0.9, by: vec2(0.3, 6.4), ..first },
+                Scene { turn: 0.9, by: vec2(0.3, 6.4), clip: 61.0, ..first },
+                Scene { rows: 1, ..first },
+                Scene { rows: 1, cover, ..first },
+                Scene { rows: 1, cover, turn: 0.4, ..first },
+                Scene { rows: 1, cover: Some(pos2(76.0, 13.3)), turn: 0.4, ..first },
+                first,
+            ];
+            let note = |jobs: &[ClippedPrimitive], before: &[damage::Item]| {
+                let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: SIZE, pixels_per_point: scale };
+                let mut notes = Notes { items: Vec::new(), jobs: Vec::new(), before };
+                assert!(egui_wgpu::Renderer::note(jobs, &screen, &mut notes));
+                (notes.items, notes.jobs)
+            };
+            let whole = i64::from(SIZE[0]) * i64::from(SIZE[1]);
+            let (kept, fresh) = (target(&render), target(&render));
+            // From each scene to itself and to the next one, and from the first one to all.
+            for (i, before) in scenes.iter().enumerate() {
+                for (_, after) in scenes.iter().enumerate().filter(|(j, _)| i == 0 || *j == i || *j == i + 1) {
+                    let jobs = jobs_of(before);
+                    let (old, _) = note(&jobs, &[]);
+                    draw(&render, &kept, &jobs, scale, None);
+                    let jobs = jobs_of(after);
+                    let (new, places) = note(&jobs, &old);
+                    let areas = damage::between(&old, &new, true).areas;
+                    let again = draw(&render, &kept, &jobs, scale, Some((&places, &areas)));
+                    let all = draw(&render, &fresh, &jobs, scale, None);
+                    assert!(again == all, "{scale}: {before:?} to {after:?} drew {areas:?}");
+                    assert!(areas.is_empty() || !std::ptr::eq(before, after), "{scale}: {before:?} drew {areas:?}");
+                    assert!(damage::covered(&areas) < whole * 6 / 10, "{scale}: {before:?} to {after:?} drew {areas:?}");
+                }
+            }
+        }
+        use_gpu(None);
     }
 
     #[test]

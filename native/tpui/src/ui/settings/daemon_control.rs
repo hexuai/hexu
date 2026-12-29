@@ -6,7 +6,7 @@
 //! confirmation through [`confirm_dialog`].
 
 use super::{
-    ButtonKind, Palette, RichText, STACK_ROW_WIDTH, TextButton, Ui, card, muted, row_rule,
+    ButtonKind, LocalAgents, Palette, RichText, STACK_ROW_WIDTH, TextButton, Ui, card, muted, row_rule,
     section_gap, section_heading, setting_row, status_row,
 };
 use crate::icons::Icon;
@@ -32,6 +32,7 @@ const LOG_LINE_CHOICES: &[(usize, &str)] = &[(100, "100"), (200, "200"), (500, "
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfirmAction {
     Stop,
+    Reload,
     Restart,
     Rollback {
         target_label: String,
@@ -47,6 +48,7 @@ pub enum ConfirmAction {
 enum BusyLifecycle {
     Start,
     Stop,
+    Reload,
     Restart,
     Rollback,
     MigrateFix,
@@ -57,6 +59,7 @@ impl BusyLifecycle {
         match self {
             Self::Start => "Starting daemon",
             Self::Stop => "Stopping daemon",
+            Self::Reload => "Reloading daemon",
             Self::Restart => "Restarting daemon",
             Self::Rollback => "Rolling back release",
             Self::MigrateFix => "Applying migration fixes",
@@ -317,6 +320,7 @@ impl DaemonControlState {
         let name = match action {
             BusyLifecycle::Start => "tp-start",
             BusyLifecycle::Stop => "tp-stop",
+            BusyLifecycle::Reload => "tp-reload",
             BusyLifecycle::Restart => "tp-restart",
             BusyLifecycle::Rollback => "tp-rollback",
             BusyLifecycle::MigrateFix => "tp-migrate-fix",
@@ -325,6 +329,7 @@ impl DaemonControlState {
             let result = match action {
                 BusyLifecycle::Start => cli.start(),
                 BusyLifecycle::Stop => cli.stop(),
+                BusyLifecycle::Reload => cli.reload(),
                 BusyLifecycle::Restart => cli.restart(),
                 BusyLifecycle::Rollback | BusyLifecycle::MigrateFix => {
                     unreachable!("rollback and migrate fix use dedicated spawners")
@@ -480,6 +485,10 @@ impl DaemonControlState {
                                         "Local daemon was already stopped.".to_owned()
                                     }
                                 }
+                                BusyLifecycle::Reload => match outcome.pid {
+                                    Some(pid) => format!("Local daemon reloaded (PID {pid})."),
+                                    None => "Local daemon reloaded.".to_owned(),
+                                },
                                 BusyLifecycle::Restart => match outcome.pid {
                                     Some(pid) => format!("Local daemon restarted (PID {pid})."),
                                     None => "Local daemon restarted.".to_owned(),
@@ -630,7 +639,7 @@ pub(super) fn show(
     ui: &mut Ui,
     p: &Palette,
     state: &mut DaemonControlState,
-    working_agents: usize,
+    local_agents: LocalAgents,
 ) {
     state.poll(ui.ctx());
     if !state.initialized {
@@ -641,7 +650,7 @@ pub(super) fn show(
 
     // If `tp` is not installed, stop after showing the install hint card.
     if matches!(state.status, Some(Err(Trouble::Missing))) {
-        show_confirm_dialog(ui, p, state, working_agents);
+        show_confirm_dialog(ui, p, state, local_agents);
         return;
     }
 
@@ -651,7 +660,7 @@ pub(super) fn show(
     section_gap(ui);
     show_logs_and_diagnostics(ui, p, state);
 
-    show_confirm_dialog(ui, p, state, working_agents);
+    show_confirm_dialog(ui, p, state, local_agents);
 }
 
 fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
@@ -733,10 +742,11 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                 let button = busy_button(TextButton::new(kind, label), busy == Some(action));
                 ui.add_enabled_ui(busy.is_none(), |ui| button.show(ui, p)).inner.clicked()
             };
-            let (mut start, mut stop, mut restart) = (false, false, false);
+            let (mut start, mut stop, mut reload, mut restart) = (false, false, false, false);
             if is_running {
                 stop = button(ButtonKind::Danger, "Stop", BusyLifecycle::Stop);
                 restart = button(ButtonKind::Secondary, "Restart", BusyLifecycle::Restart);
+                reload = button(ButtonKind::Secondary, "Reload", BusyLifecycle::Reload);
             } else if is_installed {
                 start = button(ButtonKind::Primary, "Start", BusyLifecycle::Start);
             }
@@ -744,6 +754,8 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                 state.request_start(ui.ctx());
             } else if stop {
                 state.ask_confirm(ConfirmAction::Stop);
+            } else if reload {
+                state.ask_confirm(ConfirmAction::Reload);
             } else if restart {
                 state.ask_confirm(ConfirmAction::Restart);
             }
@@ -1371,7 +1383,7 @@ fn show_confirm_dialog(
     ui: &Ui,
     p: &Palette,
     state: &mut DaemonControlState,
-    working_agents: usize,
+    local_agents: LocalAgents,
 ) {
     let Some(action) = state.pending_confirm.clone() else {
         return;
@@ -1382,10 +1394,15 @@ fn show_confirm_dialog(
             "Stop the local daemon?".to_owned(),
             TextButton::new(ButtonKind::Danger, "Stop daemon"),
         ),
+        ConfirmAction::Reload => (
+            "tp_confirm_reload",
+            "Reload the local daemon?".to_owned(),
+            TextButton::new(local_agents.restart_button(), "Reload daemon"),
+        ),
         ConfirmAction::Restart => (
             "tp_confirm_restart",
             "Restart the local daemon?".to_owned(),
-            TextButton::new(ButtonKind::Danger, "Restart daemon"),
+            TextButton::new(local_agents.restart_button(), "Restart daemon"),
         ),
         ConfirmAction::Rollback { target_label, .. } => (
             "tp_confirm_rollback",
@@ -1414,17 +1431,23 @@ fn show_confirm_dialog(
                     ))
                     .wrap(),
                 );
-                show_working_agents_warning(ui, p, working_agents);
+                LocalAgents { survive_restart: false, ..local_agents }.show_notice(ui, p);
+            }
+            ConfirmAction::Reload => {
+                let text = format!(
+                    "Reloading switches to the active release. {} Changed resource limits need a restart.",
+                    local_agents.fate(),
+                );
+                ui.add(egui::Label::new(muted(p, text)).wrap());
+                local_agents.show_notice(ui, p);
             }
             ConfirmAction::Restart => {
-                ui.add(
-                    egui::Label::new(muted(
-                        p,
-                        "Restarting switches to the active release and applies saved resource limits. Terminals stay open.",
-                    ))
-                    .wrap(),
+                let text = format!(
+                    "Restarting switches to the active release and applies saved resource limits. {}",
+                    local_agents.fate(),
                 );
-                show_working_agents_warning(ui, p, working_agents);
+                ui.add(egui::Label::new(muted(p, text)).wrap());
+                local_agents.show_notice(ui, p);
             }
             ConfirmAction::Rollback { target_label, .. } => {
                 ui.add(
@@ -1469,6 +1492,7 @@ fn show_confirm_dialog(
         if confirmed {
             match action {
                 ConfirmAction::Stop => state.spawn_lifecycle(ui.ctx(), BusyLifecycle::Stop),
+                ConfirmAction::Reload => state.spawn_lifecycle(ui.ctx(), BusyLifecycle::Reload),
                 ConfirmAction::Restart => state.spawn_lifecycle(ui.ctx(), BusyLifecycle::Restart),
                 ConfirmAction::Rollback {
                     target_label,
@@ -1478,19 +1502,6 @@ fn show_confirm_dialog(
             }
         }
     }
-}
-
-fn show_working_agents_warning(ui: &mut Ui, p: &Palette, working_agents: usize) {
-    if working_agents == 0 {
-        return;
-    }
-    ui.add_space(8.0);
-    let verb = if working_agents == 1 { "is" } else { "are" };
-    let text = format!(
-        "{} {verb} currently working and will be interrupted.",
-        plural(working_agents, "agent")
-    );
-    notice(ui, p, Icon::TriangleAlert, Tone::Warning, &text);
 }
 
 fn is_entered(ui: &Ui, field: &egui::Response) -> bool {
@@ -1550,6 +1561,8 @@ mod tests {
     use crate::theme::ThemeKind;
     use crate::tp::{ConfigSetting, ReleaseEntry};
     use egui::{Event, PointerButton, RawInput, Rect};
+
+    const AT_WORK: LocalAgents = LocalAgents { working: 1, survive_restart: true };
 
     fn seeded_state(running: bool) -> DaemonControlState {
         let mut state = DaemonControlState::default();
@@ -1622,7 +1635,7 @@ mod tests {
         width: f32,
         events: Vec<Event>,
         state: &mut DaemonControlState,
-        working_agents: usize,
+        local_agents: LocalAgents,
     ) -> egui::FullOutput {
         let p = Palette::for_theme(ThemeKind::PaseoDark);
         let input = RawInput {
@@ -1633,7 +1646,7 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    show(ui, &p, state, working_agents);
+                    show(ui, &p, state, local_agents);
                 });
             });
         });
@@ -1680,27 +1693,27 @@ mod tests {
         ctx.enable_accesskit();
         let mut state = seeded_state(true);
 
-        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, 2);
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
         let stop_pos = button_center(&out, "Stop").expect("Stop button present");
 
         // Clicking Stop opens the confirmation dialog and does NOT start stopping.
-        let _ = run_frame(&ctx, 760.0, click_at(stop_pos), &mut state, 2);
-        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, 2);
+        let _ = run_frame(&ctx, 760.0, click_at(stop_pos), &mut state, AT_WORK);
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
         assert_eq!(state.pending_confirm, Some(ConfirmAction::Stop));
         assert_eq!(state.busy_lifecycle, None);
         assert!(button_center(&out, "Stop daemon").is_some());
 
         // Clicking Cancel closes the dialog without invoking `tp stop`.
         let cancel_pos = button_center(&out, "Cancel").expect("Cancel button present");
-        let _ = run_frame(&ctx, 760.0, click_at(cancel_pos), &mut state, 2);
+        let _ = run_frame(&ctx, 760.0, click_at(cancel_pos), &mut state, AT_WORK);
         assert_eq!(state.pending_confirm, None);
         assert_eq!(state.busy_lifecycle, None);
 
         // Let the closed modal layer clear, then click Restart.
-        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, 2);
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
         let restart_pos = button_center(&out, "Restart").expect("Restart button present");
-        let _ = run_frame(&ctx, 760.0, click_at(restart_pos), &mut state, 2);
-        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, 2);
+        let _ = run_frame(&ctx, 760.0, click_at(restart_pos), &mut state, AT_WORK);
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
         assert_eq!(state.pending_confirm, Some(ConfirmAction::Restart));
         assert_eq!(state.busy_lifecycle, None);
         assert!(button_center(&out, "Restart daemon").is_some());
@@ -1754,11 +1767,45 @@ mod tests {
         }));
 
         for width in [340.0, 520.0, 900.0] {
-            let out = run_frame(&ctx, width, Vec::new(), &mut state, 1);
+            let out = run_frame(&ctx, width, Vec::new(), &mut state, AT_WORK);
             assert!(button_center(&out, "Stop").is_some(), "width {width}");
+            assert!(button_center(&out, "Reload").is_some(), "width {width}");
             assert!(button_center(&out, "Restart").is_some(), "width {width}");
             assert!(button_center(&out, "Run doctor").is_some(), "width {width}");
             assert!(button_center(&out, "Run migration check").is_some(), "width {width}");
+        }
+    }
+
+    #[test]
+    fn only_a_daemon_that_hands_its_agents_over_is_said_to_keep_them() {
+        for (survive_restart, action) in [
+            (true, ConfirmAction::Reload),
+            (true, ConfirmAction::Restart),
+            (false, ConfirmAction::Reload),
+            (false, ConfirmAction::Restart),
+        ] {
+            let ctx = egui::Context::default();
+            let mut state = seeded_state(true);
+            state.ask_confirm(action.clone());
+            let agents = LocalAgents { survive_restart, ..AT_WORK };
+            run_frame(&ctx, 760.0, Vec::new(), &mut state, agents);
+            let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, agents);
+            let texts: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            let is_told = |sentence: &str| texts.iter().any(|text| text.contains(sentence));
+            let told = [
+                is_told("Agents and terminals keep running."),
+                is_told("1 agent is working and will keep running."),
+                is_told("Agents at work can be interrupted, terminals stay open."),
+                is_told("1 agent is working and will be interrupted."),
+            ];
+            assert_eq!(told, [survive_restart, survive_restart, !survive_restart, !survive_restart], "{action:?}: {texts:?}");
         }
     }
 
@@ -1807,14 +1854,14 @@ esac
         let mut state = seeded_state(true);
         state.set_cli(TpCli::with_program(&script));
 
-        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, 1);
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
         let stop_pos = button_center(&out, "Stop").unwrap();
-        let _ = run_frame(&ctx, 760.0, click_at(stop_pos), &mut state, 1);
-        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, 1);
+        let _ = run_frame(&ctx, 760.0, click_at(stop_pos), &mut state, AT_WORK);
+        let out = run_frame(&ctx, 760.0, Vec::new(), &mut state, AT_WORK);
         assert!(!marker.exists(), "must not execute before confirmation");
 
         let confirm_pos = button_center(&out, "Stop daemon").unwrap();
-        let _ = run_frame(&ctx, 760.0, click_at(confirm_pos), &mut state, 1);
+        let _ = run_frame(&ctx, 760.0, click_at(confirm_pos), &mut state, AT_WORK);
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {

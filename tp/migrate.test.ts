@@ -945,4 +945,46 @@ describe("tp migrate", () => {
     // Restore db mode so afterEach cleanup succeeds cleanly
     chmodSync(dbPath, 0o600);
   });
+
+  test("systemd user unit install and migration enforce KillMode=process and ExecReload", async () => {
+    const f = makeFixture({
+      commandHandler: (cmd, args) => {
+        if (cmd === "systemctl" && args.includes("show-environment")) return { status: 0, stdout: "HOME=/tmp\n", stderr: "" };
+        if (cmd === "systemctl" && args.includes("daemon-reload")) return { status: 0, stdout: "", stderr: "" };
+        if (cmd === "systemctl" && args.includes("enable")) return { status: 0, stdout: "", stderr: "" };
+        return { status: 1, stdout: "", stderr: "" };
+      },
+    });
+    mkdirSync(f.ctx.systemPaths.systemdRuntime, { recursive: true });
+
+    // 1. Fresh --install-service includes KillMode=process and ExecReload=.
+    const installReport = await runMigrate(f.ctx, {
+      fix: true,
+      yes: true,
+      dryRun: false,
+      includeDaemon: false,
+      installService: true,
+    });
+    const unitPath = join(f.xdgConfigHome, "systemd", "user", "paseo.service");
+    const installed = readFileSync(unitPath, "utf8");
+    expect(installed).toContain("KillMode=process");
+    expect(installed).toContain("ExecReload=");
+    expect(installReport.findings.some((i) => i.id === "service.systemd_kill_mode")).toBe(false);
+
+    // 2. Existing user unit without KillMode=process is detected and fixed reversibly.
+    writeFileSync(
+      unitPath,
+      `[Unit]\nDescription=Paseo\n\n[Service]\nType=exec\nExecStart=${join(f.binDir, "paseo-tp")} daemon run --home %h/.paseo\n`,
+    );
+    const check = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
+    expect(check.findings.some((i) => i.id === "service.systemd_kill_mode")).toBe(true);
+
+    const fixed = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    expect(fixed.applied.some((a) => a.id.startsWith("service.killmode_systemd_"))).toBe(true);
+    expect(readFileSync(unitPath, "utf8")).toContain("KillMode=process");
+
+    // 3. Re-running migrate is clean (idempotent).
+    const after = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
+    expect(after.findings.some((i) => i.id === "service.systemd_kill_mode")).toBe(false);
+  });
 });

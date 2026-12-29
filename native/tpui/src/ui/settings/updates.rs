@@ -2,17 +2,14 @@
 //! `tp`-managed updates) and local native daemon (`paseo-tp` & `tp`) updates via background workers.
 
 use super::{
-    Build, ButtonKind, Palette, SettingsAction, TextButton, Ui, badge, card, muted, row_rule,
+    Build, ButtonKind, LocalAgents, Palette, SettingsAction, TextButton, Ui, badge, card, muted, row_rule,
     section_gap, section_heading, setting_row, setting_row_with, status_row_with,
 };
 use crate::config::{AppConfig, SettingsLevel};
 use crate::releases::ReleaseStatus;
-use crate::state::plural;
-use crate::theme::ui_font;
 use crate::tp::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
 use crate::ui::widgets::{Tone, command_box, confirm_dialog, toggle_switch};
 use crossbeam_channel::Receiver;
-use fastframe_fonts::Weight;
 
 const INSTALL_UNIX: &str =
     "curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh";
@@ -196,7 +193,7 @@ impl TpUpdatesState {
         }
     }
 
-    /// Restarts the local TurboPaseo daemon after explicit user confirmation.
+    /// Reloads the local TurboPaseo daemon after explicit user confirmation.
     fn restart_daemon_confirmed(&mut self, ctx: &egui::Context) {
         if self.is_restarting_daemon() {
             return;
@@ -216,9 +213,9 @@ impl TpUpdatesState {
         self.restart_rx = Some(rx);
         let ctx = ctx.clone();
         let spawn = std::thread::Builder::new()
-            .name("tpui-daemon-restart".into())
+            .name("tpui-daemon-reload".into())
             .spawn(move || {
-                let result = tp::restart_daemon(&local);
+                let result = tp::reload_daemon(&local);
                 let _ = tx.send(result);
                 ctx.request_repaint();
             });
@@ -271,7 +268,7 @@ pub(in crate::ui::settings) fn show(
     p: &Palette,
     build: Build<'_>,
     tp_updates: &mut TpUpdatesState,
-    working_agents: usize,
+    local_agents: LocalAgents,
     action: &mut SettingsAction,
 ) {
     tp_updates.ensure_checked(ui.ctx());
@@ -288,7 +285,7 @@ pub(in crate::ui::settings) fn show(
         "Update the daemon of this computer (paseo-tp) and its launcher (tp).",
     );
     show_daemon_card(ui, p, tp_updates, action);
-    show_restart_confirm_dialog(ui, p, tp_updates, working_agents);
+    show_restart_confirm_dialog(ui, p, tp_updates, local_agents);
 
     if config.settings_level < SettingsLevel::Expert {
         return;
@@ -518,11 +515,11 @@ fn show_daemon_card(
             setting_row(
                 ui,
                 p,
-                "Restarting daemon",
+                "Reloading daemon",
                 "Waiting for the updated TurboPaseo daemon to answer.",
                 |ui| {
                     ui.add_enabled_ui(false, |ui| {
-                        TextButton::new(ButtonKind::Secondary, "Restarting").busy().show(ui, p);
+                        TextButton::new(ButtonKind::Secondary, "Reloading").busy().show(ui, p);
                     });
                 },
             );
@@ -594,6 +591,11 @@ fn show_daemon_card(
         let check_err = snapshot.check.as_ref().and_then(|res| res.as_ref().err());
         let has_release = report.has_release();
         let update_available = check_ok.is_some_and(|check| check.update_available);
+        let up_to_date = if tp_updates.daemon_needs_restart() {
+            "The newest release is installed"
+        } else {
+            "The daemon is up to date"
+        };
 
         let (title, detail, dot_color, text_color) = if let Some(Err(error)) = &tp_updates.last_outcome {
             (
@@ -640,7 +642,7 @@ fn show_daemon_card(
         } else if let Some(Ok(done)) = &tp_updates.last_outcome {
             let summary = outcome_summary(done);
             (
-                "The daemon is up to date".to_owned(),
+                up_to_date.to_owned(),
                 format!("{summary}\n{}", snapshot.checked_at),
                 p.dot_success,
                 p.foreground_muted,
@@ -651,7 +653,7 @@ fn show_daemon_card(
                 .map(|v| format!(", tp {v}"))
                 .unwrap_or_default();
             (
-                "The daemon is up to date".to_owned(),
+                up_to_date.to_owned(),
                 format!("paseo-tp {installed}{tp_ver}\n{}", snapshot.checked_at),
                 p.dot_success,
                 p.foreground_muted,
@@ -708,7 +710,7 @@ fn show_daemon_card(
             let detail = match &tp_updates.daemon_restart_error {
                 Some(err) => err.clone(),
                 None => format!(
-                    "The running daemon ({pid_label}{service_note}) is still on an earlier release. Restarting interrupts active agent turns."
+                    "The running daemon ({pid_label}{service_note}) is still on an earlier release."
                 ),
             };
             let color = if tp_updates.daemon_restart_error.is_some() {
@@ -719,9 +721,9 @@ fn show_daemon_card(
             setting_row_with(
                 ui,
                 p,
-                ("Restart daemon to apply update", &detail, color),
+                ("Reload daemon to apply update", &detail, color),
                 |ui| {
-                    if TextButton::new(ButtonKind::Primary, "Restart daemon")
+                    if TextButton::new(ButtonKind::Primary, "Reload daemon")
                         .show(ui, p)
                         .clicked()
                     {
@@ -784,7 +786,7 @@ fn show_restart_confirm_dialog(
     ui: &Ui,
     p: &Palette,
     tp_updates: &mut TpUpdatesState,
-    working_agents: usize,
+    local_agents: LocalAgents,
 ) {
     if !tp_updates.confirm_daemon_restart {
         return;
@@ -794,33 +796,21 @@ fn show_restart_confirm_dialog(
         .and_then(|local| local.service.as_deref())
         .map(str::to_owned);
     let content = |ui: &mut Ui| {
-        let base = match &service {
-            Some(unit) => format!(
-                "Restart {unit} to switch to the installed paseo-tp release. Clients briefly disconnect; terminals, projects, and conversations stay."
-            ),
-            None => "Restart the local TurboPaseo daemon to switch to the installed paseo-tp release. Clients briefly disconnect; terminals, projects, and conversations stay.".to_owned(),
-        };
-        ui.label(muted(p, &base));
-        ui.add_space(4.0);
-        let warning = if working_agents > 0 {
-            let verb = if working_agents == 1 { "is" } else { "are" };
-            format!("{} {verb} working and will be interrupted.", plural(working_agents, "agent"))
-        } else {
-            "Any in-flight agent turns will be interrupted.".to_owned()
-        };
-        ui.label(
-            egui::RichText::new(warning)
-                .font(ui_font(Weight::Regular, 13.0))
-                .color(p.status_warning),
+        let daemon = service.as_deref().unwrap_or("the local TurboPaseo daemon");
+        let text = format!(
+            "Reloading {daemon} switches it to the installed release. {} Clients reconnect on their own.",
+            local_agents.fate(),
         );
+        ui.label(muted(p, &text));
+        local_agents.show_notice(ui, p);
     };
-    let button = TextButton::new(ButtonKind::Danger, "Restart daemon");
+    let button = TextButton::new(local_agents.restart_button(), "Reload daemon");
     match confirm_dialog(
         ui.ctx(),
         p,
         "updates_restart_daemon",
         420.0,
-        "Restart the daemon?",
+        "Reload the daemon?",
         content,
         button,
     ) {
@@ -930,7 +920,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         let mut out = ctx.run_ui(input, |ui| {
-            show_restart_confirm_dialog(ui, &p, &mut updates, 2);
+            show_restart_confirm_dialog(ui, &p, &mut updates, LocalAgents::default());
         });
         out.textures_delta.clear();
         assert!(!updates.confirm_daemon_restart);
@@ -962,7 +952,7 @@ mod tests {
         };
         let mut action = SettingsAction::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show(ui, &mut state.config, &p, build, &mut tp_updates, 1, &mut action);
+            show(ui, &mut state.config, &p, build, &mut tp_updates, LocalAgents::default(), &mut action);
         });
         out.textures_delta.clear();
         assert!(!tp_updates.is_updating());

@@ -20,7 +20,7 @@ use crate::plugin_aot::{AotPluginStatusView, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{DaemonRelayStatus, WorktreeSettings};
 use crate::session::{recall, remember};
-use crate::state::{ActiveView, LanPairingState, home_relative};
+use crate::state::{ActiveView, LanPairingState, home_relative, plural};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugin_settings;
@@ -248,6 +248,43 @@ pub enum LanSettingsAction {
     },
 }
 
+/// The agents of the daemon on this computer, for the questions asked before it is replaced.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LocalAgents {
+    /// How many work now. Zero while the window shows another computer.
+    pub working: usize,
+    /// Whether the daemon hands them over. False when it is too old to, or not known.
+    pub survive_restart: bool,
+}
+
+impl LocalAgents {
+    fn fate(self) -> &'static str {
+        if self.survive_restart {
+            "Agents and terminals keep running."
+        } else {
+            "Agents at work can be interrupted, terminals stay open."
+        }
+    }
+
+    fn restart_button(self) -> ButtonKind {
+        if self.survive_restart { ButtonKind::Primary } else { ButtonKind::Danger }
+    }
+
+    fn show_notice(self, ui: &mut Ui, p: &Palette) {
+        if self.working == 0 {
+            return;
+        }
+        ui.add_space(8.0);
+        let verb = if self.working == 1 { "is" } else { "are" };
+        let who = format!("{} {verb} working", plural(self.working, "agent"));
+        if self.survive_restart {
+            notice(ui, p, Icon::Info, Tone::Neutral, &format!("{who} and will keep running."));
+        } else {
+            notice(ui, p, Icon::TriangleAlert, Tone::Warning, &format!("{who} and will be interrupted."));
+        }
+    }
+}
+
 pub struct LanConnectionView<'a> {
     pub supported: bool,
     pub current_daemon_url: &'a str,
@@ -350,7 +387,7 @@ pub fn show_settings_screen(
     paseo_skills_host: Option<&str>,
     bug_reports: super::bug_reports::SettingsView<'_>,
     daemon_control: &mut daemon_control::DaemonControlState,
-    working_agents: usize,
+    local_agents: LocalAgents,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -409,7 +446,7 @@ pub fn show_settings_screen(
                 paseo_skills_host,
                 bug_reports,
                 daemon_control,
-                working_agents,
+                local_agents,
                 &mut section,
                 &mut action,
             );
@@ -462,7 +499,7 @@ pub fn show_settings_screen(
                 paseo_skills_host,
                 bug_reports,
                 daemon_control,
-                working_agents,
+                local_agents,
                 &mut section,
                 &mut action,
             );
@@ -599,7 +636,7 @@ fn show_section_body(
     paseo_skills_host: Option<&str>,
     bug_view: super::bug_reports::SettingsView<'_>,
     daemon_control_state: &mut daemon_control::DaemonControlState,
-    working_agents: usize,
+    local_agents: LocalAgents,
     active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
@@ -658,11 +695,11 @@ fn show_section_body(
             );
         }
         SettingsSection::LocalDaemon => {
-            daemon_control::show(ui, p, daemon_control_state, working_agents);
+            daemon_control::show(ui, p, daemon_control_state, local_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p),
         SettingsSection::Updates => {
-            updates::show(ui, config, p, build, tp_updates, working_agents, action)
+            updates::show(ui, config, p, build, tp_updates, local_agents, action)
         }
     }
 }
