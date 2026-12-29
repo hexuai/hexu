@@ -1,6 +1,7 @@
 //! The process list: what every agent runs on this computer, and what that costs.
 
 use crate::clipboard::write_clipboard_text;
+use crate::cpu_limit::{self, CpuLimit, DEFAULT_PERCENT, Group};
 use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::gpu::{GpuInfo, summary_utilization, summary_vram};
@@ -31,7 +32,7 @@ use crate::ui::widgets::{
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, text_tooltip,
     tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
-    submenu_row, TILE_GAP, TILE_PAD,
+    submenu_row, SelectStyle, TILE_GAP, TILE_PAD, select,
 };
 use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
@@ -806,10 +807,60 @@ fn priority_menu(p: &Palette, resp: &egui::Response, row: &Row) -> Option<Action
     })
 }
 
+/// Shows the CPU limit of the daemon and offers others. `pending` is one that is being set. Returns
+/// the percentage that was picked, or `None` in its place to remove the limit.
+fn cpu_limit_menu(
+    ui: &mut Ui,
+    p: &Palette,
+    limit: &CpuLimit,
+    pending: Option<Option<u32>>,
+    cores: usize,
+) -> Option<(Group, Option<u32>)> {
+    const CHOICES: [Option<u32>; 8] =
+        [Some(DEFAULT_PERCENT), Some(90), Some(80), Some(70), Some(60), Some(50), Some(25), None];
+    let of = |percent: Option<u32>| percent.map(|percent| cpu_limit::cores(percent, cores));
+    let now = pending.map_or(limit.cores, of);
+    let current = cpu_limit::label(now, cores);
+    let text = if now.is_some() { format!("CPU limit {current}") } else { "No CPU limit".to_owned() };
+    let style = SelectStyle {
+        icon: Some(Icon::Cpu),
+        tooltip: "CPU that the daemon and all it starts may use together",
+        max_text_width: 170.0,
+        menu_width: 250.0,
+        ..Default::default()
+    };
+    // A narrow window has room for the icon alone.
+    let text = if ui.available_width() < ui_row(200.0) { "" } else { &text };
+    let mut picked = None;
+    select(ui, p, "cpu_limit", text, style, |ui| {
+        let Some(group) = &limit.group else {
+            menu_note(ui, p, "The daemon shares its systemd unit with other programs, or the unit is \
+                              not yours. To limit it, start it with tp start or as a user service of \
+                              its own.");
+            return;
+        };
+        for choice in CHOICES {
+            let label = cpu_limit::label(of(choice), cores);
+            let selected = label == current;
+            let label = if choice == Some(DEFAULT_PERCENT) { format!("{label} (default)") } else { label };
+            let detail = of(choice).map_or_else(String::new, cpu_limit::count_text);
+            let row = MenuRow { label: &label, detail: &detail, selected, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                picked = Some((group.clone(), choice));
+                ui.close();
+            }
+        }
+        menu_separator(ui, p);
+        menu_note(ui, p, "Shared by the daemon, its agents, terminals and scripts, and all they start.");
+    });
+    picked
+}
+
 pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut view = std::mem::take(&mut state.process_page);
     let mut action = None;
+    let mut new_limit = None;
     let mut refresh = false;
 
     page(ui, "paseo_processes_screen", PAGE_WIDTH, |ui| {
@@ -839,6 +890,12 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                     .icon(Icon::RefreshCw)
                     .show(ui, &p)
                     .clicked();
+            }
+            // The smallest windows have no room beside the title.
+            let fits = ui.available_width() >= ui_row(32.0);
+            if here && fits && let Some(limit) = state.cpu_limit() {
+                let pending = state.processes.limiter.pending();
+                new_limit = cpu_limit_menu(ui, &p, limit, pending, snapshot.cores);
             }
         });
         let modes = [
@@ -1119,6 +1176,11 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
     });
 
+    if let Some((group, percent)) = new_limit {
+        let cores = state.processes.snapshot.cores;
+        state.processes.limiter.set(group, percent, cores, ui.ctx());
+        view.ui_rev = view.ui_rev.wrapping_add(1);
+    }
     let behavior = state.config.send_behavior;
     let sent = show_cleanup_confirm_modal(ui.ctx(), &p, behavior, &mut view.pending_prompt);
     action = sent.or(action);
@@ -4082,6 +4144,85 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_cpu_limit_is_picked_from_the_menu() {
+        let p = Palette::for_theme(ThemeKind::Light);
+        let ctx = egui::Context::default();
+        let fonts = fastframe_fonts::FontSetup::default().primary(fastframe_fonts::Primary::Inter);
+        ctx.set_fonts(fonts.definitions());
+        let run = |limit: &CpuLimit, pending, click: Option<Pos2>| {
+            let mut picked = None;
+            let mut texts = Vec::new();
+            // Down, up, and one frame in which an opened menu has its size.
+            for pressed in [Some(true), Some(false), None] {
+                let events = click.zip(pressed).map_or_else(Vec::new, |(pos, pressed)| {
+                    let button = egui::PointerButton::Primary;
+                    let modifiers = egui::Modifiers::NONE;
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton { pos, button, pressed, modifiers },
+                    ]
+                });
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 500.0))),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    if let Some((_, percent)) = cpu_limit_menu(ui, &p, limit, pending, 32) {
+                        picked = Some(percent);
+                    }
+                });
+                texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.visual_bounding_rect().center())),
+                    _ => None,
+                }).collect();
+                output.drop_without_applying_deltas();
+            }
+            (picked, texts)
+        };
+        let at = |texts: &[(String, Pos2)], label: &str| {
+            let found = texts.iter().find(|(text, _)| text == label);
+            found.unwrap_or_else(|| panic!("{label} is not in {texts:?}")).1
+        };
+
+        let own = cpu_limit::limit(&[6767], Some(30.4), Some("paseo.service"));
+        let (_, texts) = run(&own, None, None);
+        let (_, menu) = run(&own, None, Some(at(&texts, "CPU limit 95%")));
+        at(&menu, "95% (default)");
+        at(&menu, "16 cores");
+        assert_eq!(run(&own, None, Some(at(&menu, "50%"))).0, Some(Some(50)));
+        let (_, menu) = run(&own, None, Some(at(&texts, "CPU limit 95%")));
+        assert_eq!(run(&own, None, Some(at(&menu, "No limit"))).0, Some(None));
+        // What is being set shows before systemd is done.
+        at(&run(&own, Some(Some(50)), None).1, "CPU limit 50%");
+        at(&run(&own, Some(None), None).1, "No CPU limit");
+
+        let shared = cpu_limit::limit(&[6767], None, None);
+        let (_, menu) = run(&shared, None, Some(at(&texts, "CPU limit 95%")));
+        at(&menu, "No CPU limit");
+        assert!(menu.iter().all(|(text, _)| text != "50%"), "{menu:?}");
+        assert!(menu.iter().any(|(text, _)| text.contains("tp start")), "{menu:?}");
+    }
+
+    #[test]
+    fn the_cpu_limit_is_that_of_the_connected_daemon() {
+        let mut state = state();
+        let port = |state: &AppState| state.cpu_limit().map(|limit| limit.ports[0]);
+        state.daemon_url = "ws://127.0.0.1:6767/ws".into();
+        assert_eq!(port(&state), None);
+        let limits = [(7000, "a.service"), (7001, "a.service"), (6767, "b.service")];
+        let limits = limits.map(|(port, unit)| cpu_limit::limit(&[port], None, Some(unit)));
+        state.processes.snapshot.cpu_limits = limits.to_vec();
+        assert_eq!(port(&state), Some(6767));
+        state.daemon_url = "ws://127.0.0.1:6800/ws".into();
+        assert_eq!(port(&state), None);
+        state.daemon_url = "unix:///run/user/1000/paseo.sock".into();
+        assert_eq!(port(&state), None);
+        state.processes.snapshot.cpu_limits.pop();
+        assert_eq!(port(&state), Some(7000));
     }
 
     #[test]

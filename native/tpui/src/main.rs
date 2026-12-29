@@ -16,6 +16,7 @@ mod config;
 mod cron;
 #[path = "../mobile/src/connection.rs"]
 mod connection;
+mod cpu_limit;
 mod daemon_socket;
 mod dictation;
 mod diff_cache;

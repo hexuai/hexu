@@ -167,6 +167,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         return;
     }
 
+    if let Some(message) = state.processes.poll_cpu_limit() {
+        state.show_toast(message);
+        had_events = true;
+        state.changes.everything();
+    }
+
     // Frames with new input defer process and plugin polling, so that it does not delay typing,
     // navigation or scrolling.
     let defer_bg = input_snap.has_user_input || state.scrolling.is_active();

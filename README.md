@@ -112,16 +112,19 @@ tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases
 
 `tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
 
-### Memory limit
+### Memory and CPU limits
 
-On Linux, `tp start` caps memory for the daemon, its agents, terminals and scripts at 80% of installed memory by default. At the cap the kernel kills one process in the group, usually the largest, and the rest keep running.
+On Linux, `tp start` limits the daemon, its agents, terminals and scripts, and all they start, to 80% of installed memory and 95% of all processor cores by default. The limits apply to the group as a whole. At the memory limit the kernel kills one process in the group, usually the largest, and the rest keep running. At the CPU limit the whole group slows down, including the daemon.
 
 ```
 tp config set memory 16G  # or 50%, or none
-tp config set swap 0      # also cpu 8 (cores) and tasks 4096; no limit by default
+tp config set cpu 50%     # of all cores; or 8 (cores), or none
+tp config set swap 0      # also tasks 4096; no limit by default
 tp config unset memory    # back to 80%
 tp restart                # apply and keep terminals
 ```
+
+**Resources** in TPUI has a menu that changes the CPU limit of a running daemon on the same computer at once. If `tp` started the daemon, the menu also saves the limit as `tp config set cpu` does. If the daemon runs as a systemd user service, systemd keeps the limit for that service, `tp config` does not apply, and there is no limit until you pick one.
 
 `tp config set sandbox` picks what sets the limits. `auto`, the default, takes the first that works:
 
@@ -362,7 +365,8 @@ click, and download or remove local models.
 started by agents, terminals and scripts, grouped by project and agent with Simple, Standard
 and Expert views. Other tabs list disk space per project, filesystem and SQLite storage stats,
 leftover systemd units and scratch files, the sessions and memories of agents, and what to
-clean up.
+clean up. The menu beside **Refresh** limits the CPU of the daemon and its agents
+([limits](#memory-and-cpu-limits)).
 
 ![Processes of each agent with their CPU, memory and disk use](docs/tpui-resources.png)
 

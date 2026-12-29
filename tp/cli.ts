@@ -267,7 +267,7 @@ export const COMMANDS: Command[] = [
     name: "config set",
     description: "Change a setting",
     notes: "Launcher settings take effect when the daemon starts. Changing worktrees-root requires a daemon restart.",
-    examples: ["tp config set memory 16G", "tp config set memory 50%", "tp config set swap 0"],
+    examples: ["tp config set memory 16G", "tp config set memory 50%", "tp config set cpu 50%", "tp config set swap 0"],
     effects: "idempotent",
     args: [NAME, { name: "value", type: "string", required: true, description: "see tp config for the values" }, HOME],
     errors: ["parse", "io", "daemon"],

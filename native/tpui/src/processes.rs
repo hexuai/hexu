@@ -4,6 +4,7 @@
 //! it starts, and children inherit them. A process therefore keeps its owner after its parent
 //! exits.
 
+use crate::cpu_limit::{self, CpuLimit, Group, Limiter};
 use crate::gpu::{GpuInfo, GpuSampler, summary_utilization, summary_vram};
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -186,6 +187,8 @@ pub struct ProcessSnapshot {
     /// Inotify instances & watches held by tracked processes.
     pub inotify_instances: u64,
     pub inotify_watches: u64,
+    /// One for each process of a daemon that listens on a port. Only Linux has them.
+    pub cpu_limits: Vec<CpuLimit>,
 }
 
 /// Processes of one agent with the same command that have run for long.
@@ -448,6 +451,8 @@ struct Sampler {
     home: Option<PathBuf>,
     gpu: GpuSampler,
     known: HashMap<u32, Known>,
+    /// The cgroups of the daemons, by their path.
+    groups: HashMap<String, Option<Group>>,
     sampled_at: Option<Instant>,
 }
 
@@ -470,11 +475,12 @@ impl Sampler {
             booted_at,
             ticks_per_second,
             page_size,
-            cores: std::thread::available_parallelism().map_or(1, usize::from),
+            cores: core_count(),
             total_memory,
             home: std::env::home_dir(),
             gpu,
             known: HashMap::new(),
+            groups: HashMap::new(),
             sampled_at: None,
         }
     }
@@ -501,7 +507,33 @@ impl Sampler {
         let now = Instant::now();
         let elapsed = self.sampled_at.map(|at| now - at);
         self.sampled_at = Some(now);
-        self.advance(current, &owners, elapsed)
+        let mut snapshot = self.advance(current, &owners, elapsed);
+        snapshot.cpu_limits = self.cpu_limits(&snapshot.processes);
+        snapshot
+    }
+
+    /// The limits on the daemons, by where they listen.
+    fn cpu_limits(&mut self, processes: &[ProcessInfo]) -> Vec<CpuLimit> {
+        let mut found = std::mem::take(&mut self.groups);
+        let mut limits = Vec::new();
+        for process in processes.iter().filter(|p| p.owner == Owner::Paseo && !p.listening_ports.is_empty()) {
+            let Some((path, cores)) = cpu_limit::read(&self.root, process.pid) else { continue };
+            let is_daemon = |pid| self.known.get(&pid).is_some_and(Known::is_daemon);
+            let known = found.remove(&path).or_else(|| self.groups.get(&path).cloned());
+            let mut ask_again = false;
+            let group = known.unwrap_or_else(|| {
+                cpu_limit::find_group(&path, is_daemon).unwrap_or_else(|error| {
+                    log::warn!("cannot tell what else runs in {path}: {error}");
+                    ask_again = error.kind() == io::ErrorKind::TimedOut;
+                    None
+                })
+            });
+            if !ask_again {
+                self.groups.insert(path, group.clone());
+            }
+            limits.push(CpuLimit { ports: process.listening_ports.clone(), cores, group });
+        }
+        limits
     }
 
     /// Whether the previous readings are recent enough to measure against.
@@ -640,6 +672,7 @@ impl Sampler {
             gpus: gpu_snapshot.gpus,
             inotify_instances: total_inotify_instances,
             inotify_watches: total_inotify_watches,
+            cpu_limits: Vec::new(),
         }
     }
 }
@@ -811,6 +844,17 @@ fn system_units() -> (f64, u64) {
     (ticks.max(1) as f64, u64::try_from(page).unwrap_or(4096))
 }
 
+/// The cores of the computer. `available_parallelism` leaves out those that a CPU limit takes from
+/// this process.
+fn core_count() -> usize {
+    #[cfg(target_os = "linux")]
+    // SAFETY: `sysconf` only reads its argument.
+    if let Ok(cores @ 1..) = usize::try_from(unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }) {
+        return cores;
+    }
+    std::thread::available_parallelism().map_or(1, usize::from)
+}
+
 /// The owner of every process: named by its own ids, or else its parent's.
 fn find_owners(known: &HashMap<u32, Known>) -> HashMap<u32, Option<Owner>> {
     let own_pid = std::process::id();
@@ -873,6 +917,7 @@ pub struct ProcessMonitor {
     active: bool,
     collect_history: bool,
     hostname: String,
+    pub limiter: Limiter,
 }
 
 impl Default for ProcessMonitor {
@@ -894,6 +939,7 @@ impl Default for ProcessMonitor {
             active: false,
             collect_history: false,
             hostname: hostname.trim().to_owned(),
+            limiter: Limiter::default(),
         }
     }
 }
@@ -1054,6 +1100,21 @@ impl ProcessMonitor {
         }
         self.record_snapshot(latest);
         true
+    }
+
+    /// What to tell the user once a CPU limit was changed, or could not be.
+    pub fn poll_cpu_limit(&mut self) -> Option<String> {
+        let outcome = self.limiter.poll()?;
+        if let Some((group, cores)) = outcome.applied {
+            for limit in &mut self.snapshot.cpu_limits {
+                if limit.group.as_ref() == Some(&group) {
+                    limit.cores = cores;
+                }
+            }
+        }
+        self.revision += 1;
+        self.request_refresh();
+        Some(outcome.message)
     }
 
     /// Asks a process and everything it started to end, and drops them from the snapshot. One that

@@ -6,6 +6,8 @@ use crate::client::{
 use crate::clipboard::PastedImage;
 use crate::compaction;
 use crate::config::{AppConfig, SendBehavior, SidebarSort, WorkspaceIsolation};
+use crate::connection::Connection;
+use crate::cpu_limit::CpuLimit;
 use crate::dictation::ListenMode;
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes, with_explorer_state};
 use crate::folder_sizes::FolderSizes;
@@ -4008,7 +4010,7 @@ impl AppState {
         self.moving_to = self.client.is_some().then(|| url.clone());
         self.daemon_password.clone_from(&password);
         self.settings_url_draft.clone_from(&url);
-        if crate::connection::Connection::parse(&url).is_ok_and(|target| target.rememberable()) {
+        if Connection::parse(&url).is_ok_and(|target| target.rememberable()) {
             self.config.daemon_url.clone_from(&url);
             self.config.save();
         }
@@ -4156,6 +4158,19 @@ impl AppState {
             _ => self.last_connected_hostname.as_deref(),
         };
         host.is_some_and(|h| self.processes.runs_here(h))
+    }
+
+    /// The CPU limit of the connected daemon, if it runs on this computer.
+    pub fn cpu_limit(&self) -> Option<&CpuLimit> {
+        let limits = &self.processes.snapshot.cpu_limits;
+        let direct = Connection::parse(&self.daemon_url).ok().filter(|target| target.relay.is_none());
+        match direct.and_then(|target| target.url.port_or_known_default()) {
+            Some(port) => limits.iter().find(|limit| limit.ports.contains(&port)),
+            // A relay or a socket does not tell which daemon it is, so there must be only one.
+            None => limits.first().filter(|first| {
+                limits.iter().all(|limit| (&limit.group, limit.cores) == (&first.group, first.cores))
+            }),
+        }
     }
 
     /// Whether Resources telemetry is served via on-demand RPC from a connected remote host.
@@ -10330,6 +10345,7 @@ fn parse_remote_resources_payload(
             gpus: Vec::new(),
             inotify_instances,
             inotify_watches,
+            cpu_limits: Vec::new(),
         },
         FsSnapshot {
             filesystems,
