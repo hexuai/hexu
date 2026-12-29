@@ -14,6 +14,7 @@ pub mod composer;
 pub mod composer_light;
 pub mod cua;
 pub mod curtain;
+pub(crate) mod detail_render;
 pub mod disk;
 pub mod explorer;
 mod execution_timeline;
