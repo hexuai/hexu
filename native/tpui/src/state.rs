@@ -4588,6 +4588,8 @@ impl AppState {
                     self.add_project.folders.reconnected();
                     self.add_project.repos.reconnected();
                     self.new_workspace.branches.reconnected();
+                    // Those on screen are asked for again.
+                    self.remote_images.retain(|_, image| matches!(image, RemoteImageState::Loaded(_)));
                     // Nothing says what the open conversations missed.
                     for tl in self.timelines.values_mut() {
                         tl.disconnected();
@@ -4639,6 +4641,7 @@ impl AppState {
                     self.cleanup.provider_pending.clear();
                     self.cleanup.claude_scan_failed |= std::mem::take(&mut self.cleanup.scanning);
                     self.remote_resources.in_flight = false;
+                    self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
                     self.forget_requests();
                     self.graph.disconnected();
