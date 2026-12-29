@@ -2862,7 +2862,7 @@ fn show_tab(
             Stroke::new(1.0, p.accent_bright.gamma_multiply(0.75)),
             StrokeKind::Inside,
         );
-    } else if tab.in_split && !active {
+    } else if tab.in_split && !active && !p.win2k {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
@@ -2960,7 +2960,7 @@ fn show_tab(
         if tab.in_broadcast {
             tip.push_str("\nGets multi-send messages. Ctrl+Click takes it out.");
         } else if tab.in_split {
-            tip.push_str("\nOpen in another pane");
+            tip.push_str("\nShown in the split view");
         }
         tooltip(resp, p, &tip, None);
     }

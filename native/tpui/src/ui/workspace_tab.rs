@@ -243,7 +243,8 @@ impl Tab<'_> {
             }
         }
 
-        let color = if hot { palette.foreground } else { palette.foreground_muted };
+        let in_split = self.split_pane_id.is_some();
+        let color = if hot || in_split { palette.foreground } else { palette.foreground_muted };
         let cy = rect.center().y;
         let mark = Pos2::new(rect.left() + 16.0, cy);
         if self.loading {
@@ -260,13 +261,9 @@ impl Tab<'_> {
         if hot && tail < trailing {
             cover_title_end(ui, rect, palette.surface_sidebar.blend(fill));
         }
-        if self.split_pane_id.is_some() && !self.selected {
-            let bar = Rect::from_min_max(
-                Pos2::new(rect.left() + 8.0, rect.bottom() - 2.0),
-                Pos2::new(rect.right() - 8.0, rect.bottom()),
-            );
-            ui.painter()
-                .rect_filled(bar, CornerRadius::ZERO, palette.accent.gamma_multiply(0.75));
+        if in_split && !self.selected && !palette.win2k {
+            let stroke = Stroke::new(1.0, palette.border_accent);
+            ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
         if tab.has_focus() {
             let stroke = Stroke::new(1.0, palette.border_focus);
@@ -290,7 +287,7 @@ impl Tab<'_> {
         }
         context_menu(&tab, |ui| {
             if let Some(name) = self.name {
-                ui.set_width(218.0);
+                ui.set_width(260.0);
                 if let Some(name) = name_field(ui, palette, &tab, name, None) {
                     action = Some(Action::Rename(name));
                 }
@@ -337,10 +334,10 @@ impl Tab<'_> {
         if self.selected {
             reveal_selection(ui, ui.scope_id().with("revealed_tab"), self.id, rect);
         }
-        if self.tooltip != self.title || cut || self.split_pane_id.is_some() {
+        if self.tooltip != self.title || cut || in_split {
             let mut tip = self.tooltip.to_owned();
-            if self.split_pane_id.is_some() {
-                tip.push_str("\nOpen in a split pane");
+            if in_split {
+                tip.push_str("\nShown in the split view");
             }
             tooltip(tab, palette, &tip, None);
         }
