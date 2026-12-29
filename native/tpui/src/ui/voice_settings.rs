@@ -39,7 +39,7 @@ struct RecommendedSetup {
 const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     RecommendedSetup {
         scenario: "Best overall (GPU)",
-        summary: "Cohere 2.0 Nano · 14 languages, no word errors in noise, 225x real time on Vulkan/Metal/CUDA.",
+        summary: "Cohere 2.0 Nano · 14 languages, no errors in noise, 225x real time on Vulkan/Metal/CUDA.",
         model_id: "gguf-cohere-transcribe-2.0-nano-q8",
         device: "gpu",
     },
@@ -69,7 +69,7 @@ const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     },
     RecommendedSetup {
         scenario: "Multilingual streaming (40 locales)",
-        summary: "Nemotron 3.5 Streaming (GGUF) · 40 locales, 5.5x faster than ONNX on a CPU, runs on a GPU too.",
+        summary: "Nemotron 3.5 Streaming (GGUF) · 40 locales, 5.5x faster than ONNX on CPU, GPU too.",
         model_id: "gguf-nemotron-3.5-asr-streaming-0.6b-q8",
         device: "auto",
     },
