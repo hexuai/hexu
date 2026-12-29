@@ -5,7 +5,7 @@ pkgver=0.23.0
 pkgrel=2
 arch=('x86_64' 'aarch64')
 url='https://github.com/maci0/turbopaseo'
-license=('Apache-2.0' 'MIT')
+license=('Apache-2.0' 'MIT' 'OFL-1.1')
 makedepends=('git' 'nodejs>=24' 'npm' 'rust' 'cargo' 'pkgconf' 'clang' 'python' 'zig>=0.17' 'cmake' 'zstd')
 options=('!strip' '!debug' '!lto')
 

@@ -309,10 +309,9 @@ Paseo supports two local speech-to-text runtimes in the same model catalog (`pas
 ### Reproducing the Benchmark Lab
 
 ```sh
-git submodule update --init --checkout native/transcribe-cpp
 bun scripts/stt-benchmark-lab.ts
 ```
 
-The submodule has the audio samples. Without `--checkout`, git skips it (`update = none` in `.gitmodules`).
+The script downloads the audio samples from `transcribe.cpp` v0.6.0 into `~/.cache/turbopaseo/stt-samples` and checks their SHA-256.
 
 The harness generates the speed-ramp, SNR-sweep, acoustic-torture, and silence/noise clips with `ffmpeg`, downloads any missing catalog models into `~/.paseo/models/local-speech`, and runs each `(runtime, model, device)` combination in an isolated `node` worker (`scripts/stt-bench-worker.mjs`, required because upstream `transcribe-cpp` N-API finalizers require Node >= 22). Raw JSON metrics are written to `/tmp/stt-bench-lab/results.json`.

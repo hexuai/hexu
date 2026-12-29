@@ -153,6 +153,13 @@ fn atlas_resets(ctx: &egui::Context, ctx_uid: u64) -> u32 {
     resets
 }
 
+/// Voids laid out text because the fonts are about to be replaced. A new atlas that fills up in the
+/// frame it starts in would look like the old one to [`atlas_resets`].
+pub fn expect_new_atlas() {
+    let (ctx_uid, _, resets) = ATLAS.get();
+    ATLAS.set((ctx_uid, f32::INFINITY, resets));
+}
+
 /// Captures per-frame metrics and returns a guard enabling lock-free reads for the duration of the pass.
 pub fn begin_frame_guard(ctx: &egui::Context) -> FrameMetricsGuard {
     begin_frame(ctx);
@@ -1451,14 +1458,15 @@ pub fn select(
             // Less the frame's margin and stroke.
             ui.set_width(menu_width - 10.0);
             ui.spacing_mut().item_spacing.y = 0.0;
+            // Less the gap, the frame and some space at the edge of the window.
+            let [above, below] = [rect.top() - screen.top(), screen.bottom() - rect.bottom()].map(|room| room - 22.0);
+            // Without a height of its own the menu would keep the one that it opened with.
             if style.opens_up {
-                // Less the gap, the frame and some space at the edge of the window.
-                ui.set_max_height(rect.top() - screen.top() - 22.0);
+                ui.set_max_height(above);
                 content(ui);
             } else {
-                egui::ScrollArea::vertical()
-                    .max_height(360.0)
-                    .show(ui, content);
+                ui.set_max_height(above.max(below).min(360.0));
+                egui::ScrollArea::vertical().show(ui, content);
             }
         });
     if open {
@@ -3158,6 +3166,29 @@ mod tests {
         assert!(asks && !removed, "asks {asks}, removed {removed}");
         click(1, &mut asks, &mut removed);
         assert!(!asks && removed, "asks {asks}, removed {removed}");
+    }
+
+    #[test]
+    fn an_open_menu_grows_with_its_rows() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut heights = Vec::new();
+        for pass in 0..12 {
+            let rows = if pass < 6 { 2 } else { 9 };
+            frame(&ctx, Vec::new(), |ui| {
+                if pass == 0 {
+                    egui::Popup::open_id(ui.ctx(), ui.make_persistent_id("menu"));
+                }
+                select(ui, &p, "menu", "Menu", SelectStyle::default(), |ui| {
+                    for _ in 0..rows {
+                        menu_row(ui, &p, MenuRow { label: "Row", ..Default::default() });
+                    }
+                    heights.push((ui.clip_rect().height(), ui.min_rect().height()));
+                });
+            });
+        }
+        let (visible, all) = heights[heights.len() - 1];
+        assert!(all > 200.0 && visible >= all, "{heights:?}");
     }
 
     #[test]

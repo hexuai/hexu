@@ -1396,6 +1396,10 @@ fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: 
     }
     if state.vibe.player.as_ref().is_some_and(Player::has_failed) {
         line(NO_PLAYER, Weight::Regular, 13.0, c.muted);
+        // The intro describes what is heard.
+        if is_record && now - state.vibe.entered < INTRO {
+            return;
+        }
     }
     if is_record && state.vibe.is_potato() && now - state.vibe.entered < INTRO {
         line("Each column follows an agent. Flip its numbered switch to select it.", Weight::Medium, 15.0, c.text);
@@ -2408,6 +2412,24 @@ mod tests {
         state.active_view = ActiveView::NewWorkspace;
         state.insert_dictated_text("start here");
         assert_eq!(state.new_workspace.prompt, "start here");
+    }
+
+    #[test]
+    fn without_a_player_the_intro_says_nothing_about_the_sound() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = window();
+        state.connection = ConnectionState::Connected(Default::default());
+        state.enter_vibe_mode(&ctx);
+        state.vibe.entered = 4.0;
+        let says = |state: &mut AppState, start: &str| {
+            frame(&ctx, state, 5.0, &[])
+                .iter()
+                .any(|c| matches!(&c.shape, Shape::Text(t) if t.galley.text().starts_with(start)))
+        };
+        assert!(says(&mut state, "Your agents are playing"));
+        state.vibe.player = Some(Player::broken());
+        assert!(says(&mut state, NO_PLAYER));
+        assert!(!says(&mut state, "Your agents are playing"));
     }
 
     #[test]

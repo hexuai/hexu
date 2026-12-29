@@ -12,7 +12,25 @@ import os from "node:os";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "..");
-const SAMPLES = path.join(ROOT, "native/transcribe-cpp/samples");
+// Audio from the samples/ directory of transcribe.cpp v0.6.0, fetched once.
+const SAMPLES_URL =
+  "https://raw.githubusercontent.com/handy-computer/transcribe.cpp/fcdf11ce393741db1bf7a84c9d3b6d74c6684866/samples";
+const SAMPLES = path.join(os.homedir(), ".cache/turbopaseo/stt-samples");
+const SAMPLE_SHA256: Record<string, string> = {
+  "jfk.wav": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e",
+  "fleurs-en.wav": "7835bd6ffb54ce38a2a9bcde3905ba424faed94d50a474f21a9cbe9209b869df",
+  "dots.wav": "9ee00cc1b837d6c5c554b3ff491b3c48609849bff875a9d5ae35a57c17fbceeb",
+  "turn-complete-en.wav": "7d6837f2718d37b14722d30f8052b6523b654c064b29601d595cf551feaf671d",
+  "product-names.wav": "fdaf78bad5c6a04424c7d7a699babced0992dc4619ecb7897bdf6c7b1ab79eda",
+  "sava-speech.wav": "d0b371e2ff7de469ac4f97e1b70e293b59b75c2c0c28fa4d79a6a12986a349fe",
+  "silence.wav": "11e86c545f047216cd616baa1efe68dc1507651021837de51a793b355ac871f8",
+  "noise.wav": "982628c8a1292646e1ef156fb1588e609e62fb7aafada81045a291e6814998bb",
+  "fleurs-de.wav": "5ced4640ec223bd9f59601722534acbb2f47087c71167529c513741a86cdae01",
+  "fleurs-es.wav": "24624100418fb70f3947df1912c4b64c6a7ae67a84936c98e3eb9e0162055a6f",
+  "fleurs-fr.wav": "f3bcc73d77ba26bb9c312383cc1a56a84a2c3a8eaa93ff321783c2353c6f9790",
+  "fleurs-ja.wav": "26b6cd491b5d52cf05d89207cb88499cdaba89749aebc29c8f216e834e3d9071",
+  "fleurs-zh.wav": "5214e16584b6498ddbd22f321738c0f62b19117ab1880b21e405fba983986b6a",
+};
 const MODELS = path.join(os.homedir(), ".paseo/models/local-speech");
 const WORK_DIR = "/tmp/stt-bench-lab";
 const AUDIO_DIR = path.join(WORK_DIR, "audio");
@@ -192,7 +210,22 @@ function computeCer(ref: string, hyp: string): number {
   return editDistance(r, h) / r.length;
 }
 
+async function fetchSamples(): Promise<void> {
+  await mkdir(SAMPLES, { recursive: true });
+  for (const [name, sha256] of Object.entries(SAMPLE_SHA256)) {
+    const file = Bun.file(path.join(SAMPLES, name));
+    const hash = (data: ArrayBuffer) => new Bun.CryptoHasher("sha256").update(data).digest("hex");
+    if ((await file.exists()) && hash(await file.arrayBuffer()) === sha256) continue;
+    const res = await fetch(`${SAMPLES_URL}/${name}`, { signal: AbortSignal.timeout(60_000) });
+    if (!res.ok) throw new Error(`${name}: HTTP ${res.status}`);
+    const data = await res.arrayBuffer();
+    if (hash(data) !== sha256) throw new Error(`${name}: SHA-256 mismatch`);
+    await Bun.write(file, data);
+  }
+}
+
 async function prepareClips(): Promise<ClipSpec[]> {
+  await fetchSamples();
   await mkdir(AUDIO_DIR, { recursive: true });
   const jfk = path.join(SAMPLES, "jfk.wav");
   const fleursEn = path.join(SAMPLES, "fleurs-en.wav");

@@ -136,7 +136,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     },
     BuiltinUi {
         id: "nested-workspaces",
-        name: "Nested workspaces",
+        name: "Nested projects",
         summary: "Projects inside projects in the sidebar and in Resources.",
         adds: &[
             (Place::Workspaces, "Projects inside projects"),

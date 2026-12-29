@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / "native" / "tpui"
-NAME = re.compile(r"(.*licen[sc]e|copying|notice|ofl)(?!.*\.(rs|py|json)$)", re.IGNORECASE)
+NAME = re.compile(r"(.*licen[sc]e|copying|notice|(.*-)?ofl)(?!.*\.(rs|py|json)$)", re.IGNORECASE)
 
 
 def texts(folder: Path) -> list[Path]:
@@ -47,7 +47,8 @@ def main() -> None:
         if not files:
             print("The package has no license file.\n")
     assets = ROOT / "assets"
-    for path in sorted(path for name in ("fonts", "icons/*", "prices") for path in assets.glob(f"{name}/*LICENSE*")):
+    folders = [folder for name in ("fonts", "icons/*", "prices") for folder in assets.glob(name)]
+    for path in sorted(path for folder in folders if folder.is_dir() for path in texts(folder)):
         owner = path.parent.relative_to(assets)
         print(f"{'=' * 80}\n{owner}\n")
         show(path, str(owner))

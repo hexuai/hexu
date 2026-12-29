@@ -1,0 +1,319 @@
+//! The monospaced font of code and terminals: JetBrains Mono, which comes with the app, or one that
+//! is installed on this computer.
+
+use crate::ui::widgets;
+use crossbeam_channel::Receiver;
+use egui::epaint::text::{FontData, FontDefinitions, VariationCoords};
+use egui::{Context, FontFamily, FontId};
+use fastframe_text::TextRendering;
+use resvg::usvg::fontdb::{Database, FaceInfo, Source, Style};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Once, OnceLock};
+
+/// The font that comes with the app, in the cut without ligatures.
+pub const INCLUDED: &str = "JetBrains Mono";
+
+/// The faces of the font: regular, bold, italic and both.
+const FACES: [&str; 4] = ["Mono", "Mono Bold", "Mono Italic", "Mono Bold Italic"];
+const BOLD: f32 = 700.0;
+const REGULAR: f32 = 400.0;
+
+/// The data of each face that the font has.
+type Faces = [Option<FontData>; 4];
+
+/// A face of [`FontFamily::Monospace`], with letters of the same width. Only terminals use them all.
+pub fn face(size: f32, bold: bool, italic: bool) -> FontId {
+    static FAMILIES: LazyLock<[FontFamily; 4]> = LazyLock::new(|| {
+        let [_, others @ ..] = FACES.map(|name| FontFamily::Name(name.into()));
+        let [bold, italic, both] = others;
+        [FontFamily::Monospace, bold, italic, both]
+    });
+    FontId::new(size, FAMILIES[usize::from(bold) + 2 * usize::from(italic)].clone())
+}
+
+/// Whether the font in use has italic letters. Those of one without are slanted ones.
+pub fn has_italic(ctx: &Context) -> bool {
+    ctx.fonts(|fonts| fonts.definitions().font_data.contains_key(FACES[2]))
+}
+
+/// Leads the monospaced family of `fonts` with the font called `name`, or with the included one if
+/// that is not installed. Reads files, so it is not for the UI thread unless `name` is [`INCLUDED`].
+pub fn add_to(fonts: &mut FontDefinitions, name: &str) {
+    lead(fonts, faces(name));
+}
+
+fn faces(name: &str) -> Faces {
+    let included = || {
+        let faces: [&'static [u8]; 4] = [
+            include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf"),
+            include_bytes!("../assets/fonts/JetBrainsMonoNL-Bold.ttf"),
+            include_bytes!("../assets/fonts/JetBrainsMonoNL-Italic.ttf"),
+            include_bytes!("../assets/fonts/JetBrainsMonoNL-BoldItalic.ttf"),
+        ];
+        faces.map(|bytes| Some(FontData::from_static(bytes)))
+    };
+    if name == INCLUDED {
+        return included();
+    }
+    let read = |face: &Option<(PathBuf, u32)>| {
+        let (path, index) = face.as_ref()?;
+        let bytes = std::fs::read(path).map_err(|err| log::warn!("could not read {}: {err}", path.display())).ok()?;
+        Some(FontData { index: *index, ..FontData::from_owned(bytes) })
+    };
+    let font = installed().iter().find(|font| font.name == name);
+    let faces = font.map(|font| font.faces.each_ref().map(read));
+    faces.filter(|faces| faces[0].is_some()).unwrap_or_else(included)
+}
+
+fn lead(fonts: &mut FontDefinitions, faces: Faces) {
+    // Of an earlier font.
+    fonts.font_data.retain(|name, _| !FACES.contains(&name.as_str()));
+    fonts.families.retain(|family, _| !matches!(family, FontFamily::Name(name) if FACES.contains(&&**name)));
+    let chain = fonts.families.entry(FontFamily::Monospace).or_default();
+    chain.retain(|name| !FACES.contains(&name.as_str()));
+
+    let [regular, bold, italic, both] = faces;
+    // A variable font has all weights in one file. Others have nothing to vary.
+    let weigh = |data: Option<FontData>, weight: f32| {
+        data.map(|mut data| {
+            data.tweak.coords = VariationCoords::new([(b"wght", weight)]);
+            data
+        })
+    };
+    let bold = bold.or_else(|| regular.clone());
+    let both = both.or_else(|| italic.clone());
+    let faces = [weigh(regular, REGULAR), weigh(bold, BOLD), weigh(italic, REGULAR), weigh(both, BOLD)];
+    let has = faces.each_ref().map(Option::is_some);
+    for (name, data) in FACES.into_iter().zip(faces) {
+        if let Some(data) = data {
+            fonts.font_data.insert(name.to_owned(), Arc::new(data));
+        }
+    }
+    let behind = fonts.families[&FontFamily::Monospace].clone();
+    for (at, name) in FACES.into_iter().enumerate() {
+        // The upright one of the same weight stands in for an italic one.
+        let lead = if has[at] { at } else { at % 2 };
+        let chain = std::iter::once(FACES[lead].to_owned()).chain(behind.iter().cloned()).collect();
+        let family = if at == 0 { FontFamily::Monospace } else { FontFamily::Name(name.into()) };
+        fonts.families.insert(family, chain);
+    }
+}
+
+/// An installed font, with the file and the place in it of each face.
+struct Installed {
+    name: String,
+    faces: [Option<(PathBuf, u32)>; 4],
+}
+
+static INSTALLED: OnceLock<Vec<Installed>> = OnceLock::new();
+
+/// Looks through all font files the first time, so it is not for the UI thread.
+fn installed() -> &'static [Installed] {
+    INSTALLED.get_or_init(|| monospaced(&crate::mermaid::svg_options().fontdb))
+}
+
+/// The names of the installed fonts, in order. `None` until they are known: the first call starts to
+/// look for them, and asks for a frame then.
+pub fn installed_names(ctx: &Context) -> Option<impl Iterator<Item = &'static str> + Clone + use<>> {
+    static SEARCH: Once = Once::new();
+    if INSTALLED.get().is_none() {
+        SEARCH.call_once(|| {
+            let ctx = ctx.clone();
+            let search = move || {
+                installed();
+                ctx.request_repaint();
+            };
+            if let Err(err) = std::thread::Builder::new().name("tpui-mono-fonts".into()).spawn(search) {
+                log::warn!("could not look for fonts: {err}");
+            }
+        });
+    }
+    INSTALLED.get().map(|fonts| fonts.iter().map(|font| font.name.as_str()))
+}
+
+fn monospaced(db: &Database) -> Vec<Installed> {
+    let mut found: Vec<(String, Vec<&FaceInfo>)> = Vec::new();
+    for face in db.faces().filter(|face| face.monospaced) {
+        let Some((name, _)) = face.families.first() else { continue };
+        // Pictures instead of letters.
+        if name.contains("Emoji") || name == INCLUDED {
+            continue;
+        }
+        match found.iter_mut().find(|(known, _)| known == name) {
+            Some((_, faces)) => faces.push(face),
+            None => found.push((name.clone(), vec![face])),
+        }
+    }
+    let mut fonts: Vec<Installed> = found
+        .into_iter()
+        .filter_map(|(name, faces)| {
+            let nearest = |weights: std::ops::RangeInclusive<u16>, goal: u16, italic: bool| {
+                let fits = |face: &&&FaceInfo| weights.contains(&face.weight.0) && (face.style != Style::Normal) == italic;
+                let face = faces.iter().filter(fits).min_by_key(|face| face.weight.0.abs_diff(goal))?;
+                match &face.source {
+                    Source::File(path) | Source::SharedFile(path, _) => Some((path.clone(), face.index)),
+                    Source::Binary(_) => None,
+                }
+            };
+            let faces = [
+                nearest(1..=599, 400, false).or_else(|| nearest(600..=1000, 400, false)),
+                nearest(600..=1000, 700, false),
+                nearest(1..=599, 400, true),
+                nearest(600..=1000, 700, true),
+            ];
+            faces[0].is_some().then_some(Installed { name, faces })
+        })
+        .collect();
+    fonts.sort_by_cached_key(|font| font.name.to_lowercase());
+    fonts
+}
+
+/// Exchanges the font while the app runs.
+pub struct Switch {
+    name: String,
+    loading: Option<Receiver<Faces>>,
+    /// How many fonts there were before the one in use.
+    pub changes: u64,
+}
+
+impl Switch {
+    /// For a window that started with the font called `name`.
+    pub fn new(name: &str) -> Self {
+        Self { name: name.to_owned(), loading: None, changes: 0 }
+    }
+
+    /// Called in each frame. Reads the font called `name` once that is another one than before, and
+    /// returns whether the next frame is the first with it.
+    pub fn follow(&mut self, ctx: &Context, name: &str, rendering: &TextRendering) -> bool {
+        if self.name != name {
+            self.read(ctx, name);
+        }
+        self.loading.is_some() && self.poll(ctx, rendering)
+    }
+
+    fn read(&mut self, ctx: &Context, name: &str) {
+        name.clone_into(&mut self.name);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let (name, ctx) = (name.to_owned(), ctx.clone());
+        let read = move || {
+            let _ = tx.send(faces(&name));
+            ctx.request_repaint();
+        };
+        match std::thread::Builder::new().name("tpui-mono-font".into()).spawn(read) {
+            Ok(_) => self.loading = Some(rx),
+            Err(err) => log::warn!("could not read a font: {err}"),
+        }
+    }
+
+    fn poll(&mut self, ctx: &Context, rendering: &TextRendering) -> bool {
+        let Some(faces) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
+        self.loading = None;
+        let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
+        lead(&mut fonts, faces);
+        for name in FACES {
+            if let Some(data) = fonts.font_data.get_mut(name) {
+                rendering.tweak(&mut Arc::make_mut(data).tweak);
+            }
+        }
+        ctx.set_fonts(fonts);
+        widgets::expect_new_atlas();
+        self.changes += 1;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Color32, Galley};
+
+    fn widths(ctx: &Context) -> [f32; 4] {
+        [(false, false), (true, false), (false, true), (true, true)]
+            .map(|(bold, italic)| ctx.fonts_mut(|fonts| fonts.glyph_width(&face(13.0, bold, italic), 'm')))
+    }
+
+    fn pass(ctx: &Context) {
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    }
+
+    #[test]
+    fn all_faces_have_letters_of_one_width() {
+        let ctx = Context::default();
+        let mut fonts = FontDefinitions::default();
+        add_to(&mut fonts, INCLUDED);
+        ctx.set_fonts(fonts);
+        pass(&ctx);
+        assert!(has_italic(&ctx));
+        let [regular, others @ ..] = widths(&ctx);
+        assert_eq!(others, [regular; 3]);
+    }
+
+    #[test]
+    fn a_font_that_is_gone_leaves_the_included_one() {
+        let [mut fonts, mut included] = [FontDefinitions::default(), FontDefinitions::default()];
+        add_to(&mut fonts, "No such font");
+        add_to(&mut included, INCLUDED);
+        assert!(fonts == included);
+    }
+
+    #[test]
+    fn text_from_before_a_change_is_laid_out_again() {
+        let ctx = Context::default();
+        let mut fonts = FontDefinitions::default();
+        add_to(&mut fonts, INCLUDED);
+        ctx.set_fonts(fonts);
+        let mut switch = Switch::new(INCLUDED);
+        for pass in 0..4 {
+            if pass == 2 {
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                let bold = FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNL-Bold.ttf"));
+                tx.send([Some(bold), None, None, None]).unwrap();
+                switch.loading = Some(rx);
+            }
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                assert_eq!(switch.follow(ui.ctx(), INCLUDED, &TextRendering::default()), pass == 2);
+                widgets::begin_frame(ui.ctx());
+                // The atlas has these in another order after the change.
+                let texts = if pass < 2 { ["code", "Settings"] } else { ["Settings", "code"] };
+                for text in texts {
+                    let font = if text == "code" { face(13.0, false, false) } else { FontId::proportional(13.0) };
+                    let kept = widgets::cached_no_wrap_galley(ui.painter(), text, font.clone(), Color32::WHITE);
+                    let new = ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+                    let places = |galley: &Galley| -> Vec<_> {
+                        galley.rows[0].visuals.mesh.vertices.iter().map(|vertex| vertex.uv).collect()
+                    };
+                    assert_eq!(places(&kept), places(&new), "{text} in pass {pass}");
+                }
+            });
+            out.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn a_font_without_other_faces_replaces_all_of_the_one_before() {
+        let ctx = Context::default();
+        let mut fonts = FontDefinitions::default();
+        let before = fonts.families[&FontFamily::Monospace].clone();
+        add_to(&mut fonts, INCLUDED);
+        ctx.set_fonts(fonts);
+        pass(&ctx);
+
+        let mut switch = Switch::new(INCLUDED);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        switch.loading = Some(rx);
+        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default()), "it is still being read");
+        let regular = FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf"));
+        tx.send([Some(regular), None, None, None]).unwrap();
+        assert!(switch.follow(&ctx, INCLUDED, &TextRendering::default()));
+        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default()), "only once");
+        pass(&ctx);
+
+        assert!(!has_italic(&ctx));
+        let [regular, others @ ..] = widths(&ctx);
+        assert_eq!(others, [regular; 3]);
+        let fonts = ctx.fonts(|fonts| fonts.definitions().clone());
+        assert_eq!(fonts.families[&FontFamily::Monospace][1..], before);
+        assert_eq!(fonts.families[&face(13.0, false, true).family][0], FACES[0]);
+        assert!(fonts.font_data[FACES[0]].tweak.hinting.is_some(), "drawn like the rest");
+    }
+}

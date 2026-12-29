@@ -13,22 +13,28 @@ use egui::Ui;
 use crate::{
     client::UiCommand,
     clipboard::write_clipboard_text,
+    mono_font,
     state::ConnectionState,
     terminal::{
         ImageLayer, KeyAction, KeyCode, KeyInput, MouseAction, Pointer, key_mods, mouse_button,
     },
-    theme::{packed_rgb, ui_font},
-    ui::widgets::{MenuRow, context_menu, menu_row},
+    theme::{contrast, packed_rgb, ui_font},
+    ui::{cell_lines, widgets::{FxBuildHasher, MenuRow, context_menu, menu_row}},
 };
 #[cfg(tpui_ghostty)]
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, FontId, Key, Pos2, Rect, Sense, Stroke, TextFormat,
-    TextureHandle, TextureOptions, Vec2, emath::GuiRounding, text::LayoutJob,
+    Align2, Color32, ColorImage, CornerRadius, FontId, Galley, Key, Mesh, Painter, Pos2, Rect, Sense, Stroke,
+    TextFormat, TextureHandle, TextureOptions, Vec2,
+    emath::GuiRounding,
+    epaint::{Vertex, text::RowVisuals},
+    text::LayoutJob,
 };
 #[cfg(tpui_ghostty)]
 use fastframe_fonts::Weight;
 #[cfg(tpui_ghostty)]
 use std::collections::{HashMap, HashSet};
+#[cfg(tpui_ghostty)]
+use std::sync::Arc;
 #[cfg(tpui_ghostty)]
 use std::time::Duration;
 
@@ -39,8 +45,17 @@ const CLAIM_AFTER: f64 = 5.0;
 #[cfg(tpui_ghostty)]
 pub(super) struct CodeMetrics {
     pub font: FontId,
-    bold: FontId,
+    /// Regular, bold, italic and both.
+    faces: [FontId; 4],
+    has_italic: bool,
     row_height: f32,
+    /// From the top of a cell.
+    baseline: f32,
+    /// The tops of the lines below and through the letters, also from the top of a cell, and how
+    /// thick those are.
+    underline: f32,
+    strike: f32,
+    thickness: f32,
     column_width: f32,
 }
 
@@ -52,11 +67,23 @@ impl CodeMetrics {
         let font = FontId::monospace(size);
         let scale = ctx.pixels_per_point();
         let whole = |length: f32| (length * scale).round().max(1.0) / scale;
-        let column_width = ctx.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+        let (column_width, line) = ctx.fonts_mut(|fonts| {
+            let line = fonts.layout_no_wrap("0".to_owned(), font.clone(), Color32::PLACEHOLDER);
+            (fonts.glyph_width(&font, '0'), line)
+        });
+        let row_height = whole(line.size().y.max(size * 1.25));
+        let baseline = whole((row_height - line.size().y) * 0.5 + baseline_of(&line));
+        let thickness = scale.round().max(1.0) / scale;
         Self {
             font,
-            bold: crate::theme::mono_bold(size),
-            row_height: whole(crate::markdown::line_height(size, 1.25)),
+            faces: [(false, false), (true, false), (false, true), (true, true)]
+                .map(|(bold, italic)| mono_font::face(size, bold, italic)),
+            has_italic: mono_font::has_italic(ctx),
+            row_height,
+            baseline,
+            underline: whole(baseline + size * 0.12).min(row_height - thickness),
+            strike: whole(baseline - size * 0.3),
+            thickness,
             column_width: whole(column_width),
         }
     }
@@ -68,6 +95,89 @@ impl CodeMetrics {
         let (rows, cols) = (fit(area.height(), self.row_height), fit(area.width(), self.column_width));
         (rows.clamp(2, 256), cols.clamp(2, 512))
     }
+}
+
+/// The letters of a terminal, which are painted as a single text. Laying out and painting one for
+/// each cell would take longer than the rest of the frame.
+#[cfg(tpui_ghostty)]
+struct Letters<'a> {
+    painter: &'a Painter,
+    metrics: &'a CodeMetrics,
+    /// Those that were laid out for this frame, with their face.
+    known: HashMap<(char, usize), Arc<Galley>, FxBuildHasher>,
+    mesh: Mesh,
+}
+
+#[cfg(tpui_ghostty)]
+impl<'a> Letters<'a> {
+    fn new(painter: &'a Painter, metrics: &'a CodeMetrics, cells: usize) -> Self {
+        let mut mesh = Mesh::default();
+        // Two rectangles for each cell at most, apart from a few texts of several letters.
+        mesh.reserve_vertices(8 * cells);
+        mesh.reserve_triangles(4 * cells);
+        Self { painter, metrics, known: HashMap::default(), mesh }
+    }
+
+    /// Adds the text of the cell at `pos`. `gain` is how much of it to paint a second time.
+    fn add(&mut self, pos: Pos2, text: &str, face: usize, color: Color32, gain: f32) {
+        let (painter, metrics) = (self.painter, self.metrics);
+        let lay_out = || {
+            let format = TextFormat {
+                font_id: metrics.faces[face].clone(),
+                color: Color32::PLACEHOLDER,
+                italics: face >= 2 && !metrics.has_italic,
+                ..Default::default()
+            };
+            let mut job = LayoutJob::single_section(text.to_owned(), format);
+            job.wrap.max_width = f32::INFINITY;
+            painter.layout_job(job)
+        };
+        let mut characters = text.chars();
+        let several;
+        let line = match (characters.next(), characters.next()) {
+            (None | Some(' '), None) => return,
+            (Some(character), None) => &*self.known.entry((character, face)).or_insert_with(lay_out),
+            _ => {
+                several = lay_out();
+                &several
+            }
+        };
+        let Some(row) = line.rows.first() else { return };
+        let offset = pos.to_vec2() + Vec2::new(0.0, metrics.baseline - baseline_of(line)) + row.pos.to_vec2();
+        let is_picture = row.glyphs.iter().any(|glyph| glyph.is_color);
+        let color = if is_picture { Color32::from_white_alpha(color.a()) } else { color };
+        let again = (gain > 0.0 && !is_picture).then(|| color.gamma_multiply(gain));
+        for color in again.into_iter().chain([color]) {
+            let first = self.mesh.vertices.len() as u32;
+            self.mesh.indices.extend(row.visuals.mesh.indices.iter().map(|index| index + first));
+            let vertices = row.visuals.mesh.vertices.iter();
+            self.mesh.vertices.extend(vertices.map(|v| Vertex { pos: v.pos + offset, uv: v.uv, color }));
+        }
+    }
+
+    fn show(self) {
+        if self.mesh.is_empty() {
+            return;
+        }
+        let bounds = self.mesh.calc_bounds();
+        // Any text will do: its row is replaced.
+        let any = self.painter.layout_no_wrap(" ".to_owned(), self.metrics.font.clone(), Color32::WHITE);
+        let mut text = Galley::clone(&any);
+        (text.rect, text.mesh_bounds) = (bounds, bounds);
+        (text.num_vertices, text.num_indices) = (self.mesh.vertices.len(), self.mesh.indices.len());
+        let row = &mut text.rows[0];
+        row.pos = Pos2::ZERO;
+        let row = Arc::make_mut(&mut row.row);
+        row.glyphs.clear();
+        row.visuals = RowVisuals { mesh: self.mesh, mesh_bounds: bounds, ..Default::default() };
+        self.painter.galley(Pos2::ZERO, Arc::new(text), Color32::WHITE);
+    }
+}
+
+/// The baseline of a line of text, from its top.
+#[cfg(tpui_ghostty)]
+fn baseline_of(line: &Galley) -> f32 {
+    line.rows.first().and_then(|row| Some(row.pos.y + row.glyphs.first()?.pos.y)).unwrap_or_default()
 }
 
 /// Where the cells of a terminal in `pane` go.
@@ -129,7 +239,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 /// Paints what the Quick Terminal showed last, while it goes away.
 #[cfg(tpui_ghostty)]
 pub(super) fn show_leaving(ui: &Ui, state: &mut AppState, pane: Rect, look: Look) {
-    let metrics = CodeMetrics::new(ui.ctx(), state.config.code_font_size);
+    let metrics = CodeMetrics::new(ui.ctx(), state.config.terminal_font_size);
     let dock = state.dock_mut(true);
     let Some(grid) = &mut dock.grid else {
         look.fill(ui.painter(), pane, look.palette.surface0);
@@ -144,7 +254,7 @@ pub(super) fn show_leaving(ui: &Ui, state: &mut AppState, pane: Rect, look: Look
 pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, quick: bool, id: String, look: Look) {
     let p = look.palette;
     let menu_palette = state.palette;
-    let metrics = CodeMetrics::new(ui.ctx(), state.config.code_font_size);
+    let metrics = CodeMetrics::new(ui.ctx(), state.config.terminal_font_size);
     let pane = ui.available_rect_before_wrap();
     let area = cell_area(ui.ctx(), pane);
     let (rows, cols) = metrics.size_in(area);
@@ -938,6 +1048,27 @@ fn theme_colors(p: &Palette) -> crate::terminal::Colors {
     }
 }
 
+/// How much of a glyph to paint a second time over the first. The edges of light letters on dark come
+/// out too dark otherwise, which makes them thin and ragged. What is fully covered stays the same.
+#[cfg(tpui_ghostty)]
+fn edge_gain(text: Color32, behind: Color32) -> f32 {
+    ((text.intensity() - behind.intensity()) * 0.6).max(0.0)
+}
+
+/// The colour of text on a background other than that of the terminal. Programs choose it for a dark
+/// or a light terminal, so it can be hard to read on the other.
+#[cfg(tpui_ghostty)]
+fn legible(text: Color32, behind: Color32, p: &Palette) -> Color32 {
+    const LEAST: f32 = 3.0;
+    // Text of the same colour is hidden on purpose.
+    if text == behind || contrast(text, behind) >= LEAST {
+        return text;
+    }
+    let of = |color: &Color32| contrast(*color, behind);
+    let [a, b] = [p.foreground, p.surface0];
+    if of(&a) > of(&b) { a } else { b }
+}
+
 /// Paints the cells and Kitty graphics into `area`. The rest of `pane` takes the terminal's background.
 #[cfg(tpui_ghostty)]
 #[allow(clippy::too_many_arguments)]
@@ -1002,50 +1133,79 @@ fn paint_terminal(
             size,
         )
     };
+    // One mesh for all cells, since a shape for each would take longer than the rest of the frame.
+    let mut fills = Mesh::default();
+    let mut run: Option<(Rect, Color32)> = None;
     for cell in &frame.cells {
-        if cell.flags & 32 != 0 {
-            painter.rect_filled(rect_at(cell.x, cell.y), 0.0, selection);
-        } else if cell.background != frame.background {
-            painter.rect_filled(rect_at(cell.x, cell.y), 0.0, color(cell.background));
+        let fill = match cell.background {
+            _ if cell.flags & 32 != 0 => selection,
+            background if background != frame.background => color(background),
+            _ => continue,
+        };
+        let rect = rect_at(cell.x, cell.y);
+        match &mut run {
+            Some((last, same)) if *same == fill && last.right_top() == rect.left_top() => last.max.x = rect.max.x,
+            _ => {
+                if let Some((rect, fill)) = run.replace((rect, fill)) {
+                    fills.add_colored_rect(rect, fill);
+                }
+            }
         }
     }
+    if let Some((rect, fill)) = run {
+        fills.add_colored_rect(rect, fill);
+    }
+    painter.add(std::mem::take(&mut fills));
 
     paint_images(ImageLayer::BelowText);
 
     if let Some((x, y, _)) = block {
         painter.rect_filled(rect_at(x, y), 0.0, p.foreground);
     }
+    // What the lines and the letters of a cell are painted with, and how much of the letters twice.
+    let colors_of = |cell: &crate::terminal::Cell, is_under_cursor: bool| {
+        let is_selected = cell.flags & 32 != 0;
+        let [mut foreground, mut behind] = [cell.foreground, cell.background].map(color);
+        if is_under_cursor {
+            [foreground, behind] = [color(frame.background), p.foreground];
+        } else if is_selected {
+            behind = color(frame.background).blend(selection);
+        }
+        let dimmed = |text: Color32| if cell.flags & 16 != 0 { text.gamma_multiply(0.65) } else { text };
+        // Parts of a line that lie over each other would show in a see-through colour.
+        let lines = behind.blend(dimmed(foreground));
+        if is_selected || cell.background != frame.background {
+            foreground = legible(foreground, behind, p);
+        }
+        let letters = dimmed(foreground);
+        (lines, letters, edge_gain(behind.blend(letters), behind))
+    };
+    // Neighbours mostly have the same ones.
+    let mut last = None;
+    let mut letters = Letters::new(&painter, metrics, frame.cells.len());
     for cell in &frame.cells {
         let rect = rect_at(cell.x, cell.y);
-        let mut foreground = color(cell.foreground);
-        if block.is_some_and(|(x, y, _)| (x, y) == (cell.x, cell.y)) {
-            foreground = color(frame.background);
+        let is_under_cursor = block.is_some_and(|(x, y, _)| (x, y) == (cell.x, cell.y));
+        let key = (cell.foreground, cell.background, cell.flags & 48, is_under_cursor);
+        let (lines, foreground, gain) = match last {
+            Some((same, colors)) if same == key => colors,
+            _ => last.insert((key, colors_of(cell, is_under_cursor))).1,
+        };
+        let mut characters = cell.text.chars();
+        let single = characters.next().filter(|_| characters.next().is_none());
+        let is_drawn = single.is_some_and(|character| cell_lines::paint(&painter, &mut fills, rect, character, lines));
+        if !is_drawn {
+            letters.add(rect.min, &cell.text, usize::from(cell.flags >> 2 & 3), foreground, gain);
         }
-        if cell.flags & 16 != 0 {
-            foreground = foreground.gamma_multiply(0.65);
-        }
-        if !cell.text.is_empty() {
-            let font = if cell.flags & 4 != 0 { &metrics.bold } else { &metrics.font };
-            let mut job = LayoutJob::single_section(
-                cell.text.clone(),
-                TextFormat {
-                    font_id: font.clone(),
-                    color: foreground,
-                    italics: cell.flags & 8 != 0,
-                    ..Default::default()
-                },
-            );
-            job.wrap.max_width = f32::INFINITY;
-            let galley = painter.layout_job(job);
-            let pos = Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5);
-            painter.galley(pos, galley, foreground);
-        }
-        for (flag, y) in [(1, rect.bottom() - 2.0), (2, rect.center().y)] {
+        for (flag, y) in [(1, metrics.underline), (2, metrics.strike)] {
             if cell.flags & flag != 0 {
-                painter.hline(rect.x_range(), y, Stroke::new(1.0, foreground));
+                let top = rect.top() + y;
+                fills.add_colored_rect(Rect::from_x_y_ranges(rect.x_range(), top..=top + metrics.thickness), foreground);
             }
         }
     }
+    painter.add(fills);
+    letters.show();
     if let Some((x, y, style)) = frame.cursor.filter(|_| block.is_none()) {
         let rect = rect_at(x, y);
         let stroke = Stroke::new(1.0, if focused { p.foreground } else { p.foreground_muted });
@@ -1149,7 +1309,7 @@ mod tests {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let ctx = egui::Context::default();
             let mut fonts = egui::FontDefinitions::default();
-            crate::theme::add_mono_bold(&mut fonts);
+            crate::mono_font::add_to(&mut fonts, crate::mono_font::INCLUDED);
             ctx.set_fonts(fonts);
             let input = egui::RawInput {
                 viewports: std::iter::once((
@@ -1162,12 +1322,14 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| {
                 for size in [11.0, 12.0, 13.0, 14.5] {
                     let metrics = super::CodeMetrics::new(ui.ctx(), size);
-                    let widths = [&metrics.font, &metrics.bold].map(|f| ui.fonts_mut(|fonts| fonts.glyph_width(f, 'm')));
-                    assert_eq!(widths[0], widths[1], "bold letters keep to their cells");
                     for length in [metrics.column_width, metrics.row_height] {
                         let pixels = length * scale;
                         assert!((pixels - pixels.round()).abs() < 1e-3, "{size} at {scale}: {pixels}");
                     }
+                    let letters = "Mdgjpq|()[]{}".to_owned();
+                    let line = ui.painter().layout_no_wrap(letters, metrics.font.clone(), egui::Color32::WHITE);
+                    let ink = line.mesh_bounds.translate(egui::vec2(0.0, metrics.baseline - super::baseline_of(&line)));
+                    assert!(ink.top() > -0.01 && ink.bottom() < metrics.row_height + 0.01, "{size} at {scale}: {ink}");
                     let cells = egui::vec2(100.0 * metrics.column_width, 20.0 * metrics.row_height);
                     let area = egui::Rect::from_min_size(egui::pos2(7.0, 3.0), cells);
                     assert_eq!(metrics.size_in(area), (20, 100), "{size} at {scale}");
@@ -1175,6 +1337,27 @@ mod tests {
             });
             out.textures_delta.clear();
         }
+    }
+
+    #[cfg(tpui_ghostty)]
+    #[test]
+    fn text_on_a_colour_stays_readable_in_every_theme() {
+        use crate::theme::{Palette, ThemeKind, contrast};
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            let ansi = p.terminal_ansi();
+            for (text, behind) in ansi.iter().flat_map(|text| ansi.iter().map(move |behind| (*text, *behind))) {
+                let shown = super::legible(text, behind, &p);
+                if text == behind {
+                    assert_eq!(shown, text, "hidden text stays hidden");
+                } else {
+                    assert!(contrast(shown, behind) >= 3.0, "{} {text:?} on {behind:?}", kind.name());
+                }
+            }
+        }
+        let [white, black] = [egui::Color32::WHITE, egui::Color32::BLACK];
+        assert_eq!(super::legible(white, black, &Palette::for_theme(ThemeKind::Light)), white, "readable as it is");
+        assert!(super::edge_gain(white, black) > 0.5 && super::edge_gain(black, white) == 0.0);
     }
 
     #[test]

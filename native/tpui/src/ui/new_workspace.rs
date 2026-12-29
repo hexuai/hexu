@@ -11,7 +11,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
     DISC, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
-    composer_column, composer_frame, dictation_disc, fit_pills, model_usage_row_height, quota_gauge, send_disc,
+    composer_column, composer_frame, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
     set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
     show_model_usage_submenu, show_subscription_usage_card, space_below_composer, take_send_key,
     usage_tone,
@@ -853,8 +853,8 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     }
     .copied();
     let active_sub = chosen_account.filter(|a| !a.is_api());
+    let used = active_sub.and_then(|a| a.max_used_percent());
     let account_at = (!accounts.is_empty()).then(|| {
-        let used = chosen_account.filter(|a| !a.is_api()).and_then(|a| a.max_used_percent());
         let base = chosen_account.map_or("Account", |a| a.label.as_str());
         let text = match used {
             Some(pct) => format!("{base} · {pct:.0}%"),
@@ -874,7 +874,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         });
         pills.len() - 1
     });
-    let widths = fit_pills(ui, &pills);
+    let widths = fit_account_pills(ui, &mut pills, account_at.filter(|_| used.is_some()));
     let style = |i: usize, menu_width: f32| SelectStyle {
         icon: Some(pills[i].icon),
         brand: pills[i].brand,

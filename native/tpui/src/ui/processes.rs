@@ -2263,7 +2263,7 @@ fn show_summary_history(ui: &mut Ui, p: &Palette, tile: &Tile) {
         &painter,
         p,
         plot,
-        n,
+        PERF_HISTORY_LEN,
         graph.y_max,
         &graph.series(),
         &[],
@@ -3118,7 +3118,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
             if seg.width() >= 68.0 {
                 let pct = (frac * 100.0).round() as u32;
                 let inner = format!("{} {pct}%", slice.label);
-                let text_col = if p.dark { Color32::WHITE } else { p.foreground };
+                let text_col = share_text(p, slice.color, alpha);
                 paint_truncated_text(
                     ui.painter(),
                     seg.left() + 6.0,
@@ -3149,6 +3149,13 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
         }
     });
     ui.add_space(10.0);
+}
+
+/// The label colour on a segment of the share bar, over its card and track.
+fn share_text(p: &Palette, color: Color32, alpha: f32) -> Color32 {
+    let under = p.surface1.blend(neutral_fill(p)).blend(color.gamma_multiply(alpha));
+    let text = if p.dark { Color32::WHITE } else { p.foreground };
+    p.status_text(text, under)
 }
 
 /// Proportional disk-share bar above the Disk space folder list.
@@ -3228,7 +3235,7 @@ fn show_folder_footprint_bar(
             }
             if seg.width() >= 76.0 {
                 let inner = format!("{} {}", row.agent.project_label, format_memory(row.bytes()));
-                let text_col = if p.dark { Color32::WHITE } else { p.foreground };
+                let text_col = share_text(p, color, alpha);
                 paint_truncated_text(
                     ui.painter(),
                     seg.left() + 6.0,
@@ -4061,7 +4068,7 @@ mod tests {
     use super::*;
     use crate::protocol::AgentSnapshot;
     use crate::state::AgentEntry;
-    use crate::theme::ThemeKind;
+    use crate::theme::{ThemeKind, contrast};
     use crate::ui::widgets::text_baselines;
 
     fn process(pid: u32, parent: u32, agent: &str, name: &str, cpu: f32) -> ProcessInfo {
@@ -4261,15 +4268,16 @@ mod tests {
             ctx.run_ui(input, |ui| show_summary_history(ui, &p, &tile))
         };
         draw(Vec::new()).drop_without_applying_deltas();
-        let output = draw(vec![egui::Event::PointerMoved(Pos2::new(200.0, 70.0))]);
+        let output = draw(vec![egui::Event::PointerMoved(Pos2::new(382.0, 70.0))]);
         let has_text = |needle: &str| {
             output.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(needle))
             })
         };
-        assert!(has_text("Sample 2 of 3"));
-        assert!(has_text("−2 KB"));
+        let (sample, value) = (has_text("Sample 2 of 3"), has_text("−2 KB"));
         output.drop_without_applying_deltas();
+        assert!(sample);
+        assert!(value);
     }
 
     #[test]
@@ -4584,5 +4592,20 @@ mod tests {
         let with = Columns::new(row, true, ResourceMode::Expert);
         assert!(with.gpu.is_some() && with.vram.is_some() && with.disk.is_some() && with.pid.is_some());
         assert!(with.name > 250.0);
+    }
+
+    #[test]
+    fn share_bar_labels_meet_aa_in_every_theme() {
+        for theme in ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            let projects = ["paseo", "spydr", "atlas", "billing", "docs", "web", "infra", "mobile"].map(identity_color);
+            for color in projects.into_iter().chain([p.accent_bright, p.foreground_muted]) {
+                for alpha in [0.68, 0.88] {
+                    let under = p.surface1.blend(neutral_fill(&p)).blend(color.gamma_multiply(alpha));
+                    let ratio = contrast(share_text(&p, color, alpha), under);
+                    assert!(ratio >= 4.5, "{theme:?} {color:?} {alpha} {ratio}");
+                }
+            }
+        }
     }
 }

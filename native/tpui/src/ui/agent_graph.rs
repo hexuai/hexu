@@ -450,7 +450,9 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
                 && (input.smooth_scroll_delta.y != 0.0 || input.zoom_delta() != 1.0))
     });
     if graph.galaxy.bodies.is_empty() || !steering {
-        graph.sync_when_due(&state.agents);
+        graph.sync_when_due(&state.agents, |entry| {
+            state.project_icon_color_for_cwd(&entry.snapshot.cwd).unwrap_or_else(|| entry.identity().0)
+        });
     }
     let dark = Palette::for_theme(ThemeKind::PaseoDark);
     let p = if state.palette.dark { state.palette } else { dark };
@@ -1126,12 +1128,16 @@ impl Scene<'_> {
             let body = &galaxy.bodies[shown.body];
             let is_large = shown.radius >= if is_named { 8.0 } else { 9.0 };
             if is_near || !is_dim && (is_large || self.calls(body)) {
-                let (spots, galley) = self.body_name(painter, shown, is_selected);
+                let Some((spots, galley)) = self.body_name(painter, shown, is_selected) else {
+                    continue;
+                };
                 let side = name_side(body.name_side, |side| {
-                    fits(spots[side as usize], body.named, Some(shown.body))
+                    spots[side as usize].is_some_and(|rect| fits(rect, body.named, Some(shown.body)))
                 });
-                if let Some(side) = side {
-                    shown.name = Some((spots[side as usize], galley));
+                if let Some(side) = side
+                    && let Some(rect) = spots[side as usize]
+                {
+                    shown.name = Some((rect, galley));
                     body_sides[shown.body] = Some(side);
                     names += 1;
                 }
@@ -1160,20 +1166,21 @@ impl Scene<'_> {
     }
 
     fn your_name(&self, painter: &Painter) -> Option<(Rect, Arc<Galley>)> {
-        let seen = self.lens.see(Vec3::default())?;
+        let seen = self.lens.see(Vec3::default()).filter(|seen| self.view.contains(seen.at))?;
         let galley = cached_no_wrap_galley(painter, "You", ui_font(Weight::SemiBold, 13.0), INK);
         let at = seen.at + Vec2::new(-galley.size().x * 0.5, 15.0 * seen.scale + 6.0);
-        Some((Rect::from_min_size(at, galley.size()), galley))
+        Some((keep_name_in_view(Rect::from_min_size(at, galley.size()), self.view)?, galley))
     }
 
     fn system_name(&self, painter: &Painter, system: &System, discs: &[NameDisc]) -> Option<(Rect, Arc<Galley>)> {
         // The point of the circle nearest to the viewer.
         let edge = system.at + Vec3::new(-self.lens.yaw.0, 0.0, -self.lens.yaw.1) * system.radius;
-        let edge = self.lens.see(edge)?;
+        let edge = self.lens.see(edge).filter(|edge| self.view.contains(edge.at))?;
         let galley = truncated_galley(painter, &system.name, ui_font(Weight::SemiBold, 13.0), INK, 180.0);
         let size = galley.size() + Vec2::new(14.0, 0.0);
         let rect = Rect::from_min_size(Pos2::new(edge.at.x - size.x * 0.5, edge.at.y + 5.0), size);
-        Some((clear_project_name(rect, discs), galley))
+        let rect = keep_name_in_view(rect, self.view)?;
+        Some((keep_name_in_view(clear_project_name(rect, discs), self.view)?, galley))
     }
 
     fn name_obstacle_radius(&self, shown: &Shown, selected: bool) -> f32 {
@@ -1200,7 +1207,10 @@ impl Scene<'_> {
         bound
     }
 
-    fn body_name(&self, painter: &Painter, shown: &Shown, is_selected: bool) -> ([Rect; 4], Arc<Galley>) {
+    fn body_name(&self, painter: &Painter, shown: &Shown, is_selected: bool) -> Option<([Option<Rect>; 4], Arc<Galley>)> {
+        if !self.view.contains(shown.seen.at) {
+            return None;
+        }
         let body = &self.graph.galaxy.bodies[shown.body];
         let galley = truncated_galley(painter, &body.title, ui_font(Weight::Regular, 12.0), INK, 170.0);
         let wide = galley.size().x + if self.calls(body) { 16.0 } else { 0.0 };
@@ -1213,7 +1223,11 @@ impl Scene<'_> {
             Vec2::new(below, -high * 0.5),
             Vec2::new(-below - wide, -high * 0.5),
         ];
-        (spots.map(|offset| Rect::from_min_size(at + offset, Vec2::new(wide, high))), galley)
+        let size = Vec2::new(wide, high);
+        let spots = std::array::from_fn(|side| {
+            slide_body_name(Rect::from_min_size(at + spots[side], size), self.view, side < 2)
+        });
+        Some((spots, galley))
     }
 
     /// Writes the names that show. Returns the project whose name is under the pointer.
@@ -1251,10 +1265,13 @@ impl Scene<'_> {
             if body.named == 0.0 {
                 continue;
             }
-            let (rect, galley) = shown.name.clone().unwrap_or_else(|| {
-                let (spots, galley) = self.body_name(painter, shown, Some(shown.body) == selected);
-                (spots[body.name_side as usize], galley)
-            });
+            let Some((rect, galley)) = shown.name.clone().or_else(|| {
+                let (spots, galley) = self.body_name(painter, shown, Some(shown.body) == selected)?;
+                let side = name_side(body.name_side, |side| spots[side as usize].is_some())?;
+                Some((spots[side as usize]?, galley))
+            }) else {
+                continue;
+            };
             let mut left = rect.left();
             if self.calls(body) {
                 let (icon, color, _) = self.status(body);
@@ -1962,6 +1979,21 @@ fn day_and_clock(secs: i64) -> (String, String) {
     (local(secs, "%b %-d"), local(secs, "%H:%M"))
 }
 
+fn keep_name_in_view(rect: Rect, view: Rect) -> Option<Rect> {
+    let size = rect.size();
+    if size.x > view.width() || size.y > view.height() {
+        return None;
+    }
+    let min = rect.min.clamp(view.min, view.max - size);
+    Some(Rect::from_min_size(min, size))
+}
+
+fn slide_body_name(rect: Rect, view: Rect, horizontal: bool) -> Option<Rect> {
+    let fitted = keep_name_in_view(rect, view)?;
+    let fits = if horizontal { fitted.top() == rect.top() } else { fitted.left() == rect.left() };
+    fits.then_some(fitted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1969,6 +2001,30 @@ mod tests {
     use crate::config::AppConfig;
     use crate::protocol::AgentSnapshot;
     use crate::state::{ActiveView, AgentEntry};
+
+    #[test]
+    fn graph_name_keeps_its_full_width_at_the_edge() {
+        let view = Rect::from_min_max(Pos2::ZERO, Pos2::new(100.0, 100.0));
+        let size = Vec2::new(20.0, 10.0);
+        let rect = Rect::from_min_size(Pos2::new(96.0, 93.0), size);
+        let fitted = keep_name_in_view(rect, view).unwrap();
+        assert_eq!(fitted.min, Pos2::new(80.0, 90.0));
+        assert_eq!(fitted.size(), size);
+    }
+
+    #[test]
+    fn body_name_prefers_above_a_disc_at_the_bottom_edge() {
+        let view = Rect::from_min_max(Pos2::ZERO, Pos2::new(100.0, 100.0));
+        let center = Pos2::new(50.0, 95.0);
+        let disc = Rect::from_center_size(center, Vec2::splat(10.0));
+        let size = Vec2::new(20.0, 10.0);
+        let below = Rect::from_min_size(Pos2::new(40.0, 107.0), size);
+        let above = Rect::from_min_size(Pos2::new(40.0, 73.0), size);
+        let spots = [slide_body_name(below, view, true), slide_body_name(above, view, true), None, None];
+        let side = name_side(NameSide::Below, |side| spots[side as usize].is_some()).unwrap();
+        assert_eq!(side, NameSide::Above);
+        assert!(!spots[side as usize].unwrap().intersects(disc));
+    }
 
     const VIEW: Rect = Rect { min: Pos2::new(300.0, 0.0), max: Pos2::new(1500.0, 900.0) };
 

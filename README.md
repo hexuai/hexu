@@ -9,8 +9,6 @@ with regular Paseo or Paseo Bun.
 
 The `paseo` submodule tracks `maci0/paseo` (`0.23.0-tp`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and release files to `dist/`.
 
-The `native/transcribe-cpp` submodule pins `transcribe.cpp` v0.6.0. Only the [transcription benchmark](docs/transcription-benchmark.md) uses it, for its audio samples, so `git submodule update --init` skips it.
-
 ## Quickstart
 
 Install `tp`, native `paseo`, and (on Linux x64) `tpui`:
@@ -336,6 +334,11 @@ last. This works with a stock Paseo 0.23.0 daemon as well.
 Agents can use the same tabs through Paseo's own tools, also with a stock daemon: `browser_*` to read
 and click pages, once browser tools are turned on in the daemon's settings, and `capture_terminal` and
 `send_terminal_keys` for terminals. A page that an agent opens with a click becomes a tab in the background.
+
+Code and terminals use JetBrains Mono, which is built in. **Settings → Text and layout** offers every
+monospaced font installed on the computer instead, and has a text size for terminals. Lines, blocks and
+prompt arrows are drawn to the pixel, so they join in every font. Text that would be hard to read on its
+own background colour turns light or dark.
 
 Press **Ctrl+`** to slide the workspace's Quick Terminal down over the page and again to slide it back up.
 The backtick key alone does the same while neither a text field nor a terminal has the focus. Its shell keeps

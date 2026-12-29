@@ -548,17 +548,35 @@ impl AgentGraph {
         agents.get(id).or_else(|| self.archived.get(id))
     }
 
+    pub fn invalidate_projects(&mut self) {
+        self.galaxy.mark = None;
+        self.synced = None;
+    }
+
     /// Waits longer after an expensive sync.
-    pub fn sync_when_due(&mut self, agents: &HashMap<String, AgentEntry>) {
+    pub fn sync_when_due(
+        &mut self,
+        agents: &HashMap<String, AgentEntry>,
+        project_color: impl Fn(&AgentEntry) -> Color32,
+    ) {
         if self.synced.is_none_or(|(at, took)| at.elapsed() >= took * 20) {
             let start = Instant::now();
-            self.sync(agents);
+            self.sync_with_colors(agents, project_color);
             self.synced = Some((Instant::now(), start.elapsed()));
         }
     }
 
+    #[cfg(test)]
+    fn sync(&mut self, agents: &HashMap<String, AgentEntry>) {
+        self.sync_with_colors(agents, |entry| entry.identity().0);
+    }
+
     /// Brings the galaxy up to date with the agents.
-    pub fn sync(&mut self, agents: &HashMap<String, AgentEntry>) {
+    fn sync_with_colors(
+        &mut self,
+        agents: &HashMap<String, AgentEntry>,
+        project_color: impl Fn(&AgentEntry) -> Color32,
+    ) {
         self.archived.retain(|id, _| !agents.contains_key(id));
         if self.is_listed {
             for (id, entry) in self.known.iter().filter(|(id, _)| !agents.contains_key(*id)) {
@@ -573,7 +591,7 @@ impl AgentGraph {
             sum.wrapping_add(own.wrapping_mul(0x100_0000_01b3).rotate_left(7) ^ status)
         });
         if self.galaxy.mark != Some(mark) {
-            self.galaxy.rebuild(agents, &self.archived, &self.histories);
+            self.galaxy.rebuild(agents, &self.archived, &self.histories, project_color);
             self.galaxy.mark = Some(mark);
         }
         for (from, to) in std::mem::take(&mut self.arrivals) {
@@ -876,6 +894,7 @@ impl Galaxy {
         agents: &HashMap<String, AgentEntry>,
         archived: &HashMap<String, AgentEntry>,
         histories: &HashMap<String, History>,
+        project_color: impl Fn(&AgentEntry) -> Color32,
     ) {
         let gone = |b: &Body| !agents.contains_key(&b.id) && !archived.contains_key(&b.id);
         if self.bodies.iter().any(gone) {
@@ -883,8 +902,8 @@ impl Galaxy {
             self.flights.clear();
         }
         self.index = self.bodies.iter().enumerate().map(|(at, b)| (b.id.clone(), at)).collect();
-        let mut systems: HashMap<String, usize> =
-            self.systems.iter().enumerate().map(|(at, s)| (s.name.clone(), at)).collect();
+        let mut systems: HashMap<String, (usize, bool)> =
+            self.systems.iter().enumerate().map(|(at, s)| (s.name.clone(), (at, false))).collect();
         let mut listed: Vec<&AgentEntry> = agents.values().chain(archived.values()).collect();
         // Place new agents in deterministic order.
         listed.sort_by(|a, b| {
@@ -897,7 +916,7 @@ impl Galaxy {
         let is_filling = count * 4 < listed.len();
         for entry in listed {
             let snap = &entry.snapshot;
-            let system = *systems.entry(entry.project_label.clone()).or_insert_with(|| {
+            let (system, colored) = systems.entry(entry.project_label.clone()).or_insert_with(|| {
                 let at = self.systems.len();
                 // A golden spiral gives each a distinct starting direction.
                 let turn = at as f32 * 2.399_963;
@@ -905,7 +924,7 @@ impl Galaxy {
                 let lift = (chance(seed_of(&entry.project_label)) - 0.5) * 70.0;
                 self.systems.push(System {
                     name: entry.project_label.clone(),
-                    color: glowing(entry.identity().0),
+                    color: project_color(entry),
                     place: Vec3::new(turn.cos() * out, lift, turn.sin() * out),
                     reach: 0.0,
                     at: Vec3::default(),
@@ -913,8 +932,13 @@ impl Galaxy {
                     members: 0,
                     named: 0.0,
                 });
-                at
+                (at, true)
             });
+            let system = *system;
+            if !*colored {
+                self.systems[system].color = project_color(entry);
+                *colored = true;
+            }
             let created = snap.created_at.as_deref().and_then(seconds);
             let created = created.or(entry.updated_secs).unwrap_or(0);
             let usage = snap.last_usage.as_ref();
@@ -1401,18 +1425,25 @@ fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
 }
 
-/// An identity colour as light: the same hue at full strength.
-fn glowing(color: Color32) -> Color32 {
-    let most = f32::from(color.r().max(color.g()).max(color.b()).max(1));
-    let lit = |part: u8| (f32::from(part) * 232.0 / most) as u8;
-    Color32::from_rgb(lit(color.r()), lit(color.g()), lit(color.b()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::protocol::AgentSnapshot;
     use serde_json::json;
+
+    #[test]
+    fn loaded_icon_recolors_the_existing_project() {
+        let entries = agents(&[("one", "project", None)]);
+        let mut graph = AgentGraph::default();
+        graph.sync(&entries);
+        let place = graph.galaxy.systems[0].place;
+        let icon = Color32::from_rgb(32, 128, 224);
+        graph.invalidate_projects();
+        graph.sync_when_due(&entries, |_| icon);
+        assert_eq!(graph.galaxy.systems.len(), 1);
+        assert_eq!(graph.galaxy.systems[0].color, icon);
+        assert_eq!(graph.galaxy.systems[0].place, place);
+    }
 
     fn agents(list: &[(&str, &str, Option<&str>)]) -> HashMap<String, AgentEntry> {
         let entry = |(at, (id, project, parent)): (usize, &(&str, &str, Option<&str>))| {
