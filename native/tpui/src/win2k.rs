@@ -14,6 +14,7 @@ use egui::{
     Shape, StrokeKind, TextureId, Vec2,
 };
 use std::cell::Cell;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -1152,18 +1153,73 @@ fn faces() -> Option<[PathBuf; 2]> {
     })
 }
 
+/// The big-endian number of `N` bytes at `at` of a font.
+fn number<const N: usize>(font: &[u8], at: usize) -> Option<usize> {
+    let bytes = font.get(at..at.checked_add(N)?)?;
+    Some(bytes.iter().fold(0, |n, byte| n << 8 | usize::from(*byte)))
+}
+
+/// Where the table `tag` of a font starts.
+fn table(font: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let mut entries = (0..number::<2>(font, 4)?).map(|i| 12 + 16 * i);
+    let entry = entries.find(|at| font.get(*at..at + 4).is_some_and(|name| name == tag))?;
+    number::<4>(font, entry + 8)
+}
+
+/// Where the outline of `character` lies in a font with a Unicode `cmap` of format 4.
+fn outline(font: &[u8], character: char) -> Option<Range<usize>> {
+    let code = usize::from(u16::try_from(character).ok()?);
+    let cmap = table(font, b"cmap")?;
+    let mut records = (0..number::<2>(font, cmap + 2)?).map(|i| cmap + 4 + 8 * i);
+    let unicode = records.find(|at| number::<4>(font, *at) == Some(0x3_0001))?;
+    let map = cmap.checked_add(number::<4>(font, unicode + 4)?)?;
+    if number::<2>(font, map)? != 4 {
+        return None;
+    }
+    let segments = number::<2>(font, map.checked_add(6)?)?;
+    let ends = map + 14;
+    let end = (ends..ends + segments).step_by(2).find(|at| number::<2>(font, *at).is_some_and(|end| code <= end))?;
+    let start = end + segments + 2;
+    let in_segment = code.checked_sub(number::<2>(font, start)?)?;
+    let delta = number::<2>(font, start + segments)?;
+    let offset_at = start + 2 * segments;
+    let glyph = match number::<2>(font, offset_at)? {
+        0 => code + delta,
+        offset => number::<2>(font, offset_at + offset + 2 * in_segment)? + delta,
+    } & 0xFFFF;
+
+    let (glyphs, places) = (table(font, b"glyf")?, table(font, b"loca")?);
+    let long = number::<2>(font, table(font, b"head")?.checked_add(50)?)? == 1;
+    let place = |glyph: usize| {
+        let place = if long {
+            number::<4>(font, places + 4 * glyph)?
+        } else {
+            2 * number::<2>(font, places + 2 * glyph)?
+        };
+        glyphs.checked_add(place)
+    };
+    let outline = place(glyph)?..place(glyph + 1)?;
+    font.get(outline.clone()).filter(|bytes| !bytes.is_empty())?;
+    Some(outline)
+}
+
+/// Wine's Tahoma has its `·` at the top of the small letters. Its `∙` is at their middle, and its
+/// outline replaces the other one. `None` where the font has no such pair.
+fn lower_middle_dot(font: &mut [u8]) -> Option<()> {
+    let (dot, operator) = (outline(font, '·')?, outline(font, '∙')?);
+    let height = |at: usize| number::<2>(font, at).map(|height| height as u16 as i16);
+    let (bottom, top) = (height(dot.start + 4)?, height(operator.start + 8)?);
+    if bottom <= top || operator.len() > dot.len() {
+        return None;
+    }
+    font.copy_within(operator, dot.start);
+    Some(())
+}
+
 /// Renames the `liga` features of a font, so that text keeps separate letters as in Windows 2000.
 /// `None` where the tables are not as expected, which leaves the rest as it is.
 fn split_ligatures(font: &mut [u8]) -> Option<()> {
-    fn number<const N: usize>(font: &[u8], at: usize) -> Option<usize> {
-        let bytes = font.get(at..at.checked_add(N)?)?;
-        Some(bytes.iter().fold(0, |n, byte| n << 8 | usize::from(*byte)))
-    }
-    let tables = number::<2>(font, 4)?;
-    let entry = (0..tables)
-        .map(|i| 12 + 16 * i)
-        .find(|at| font.get(*at..at + 4).is_some_and(|tag| tag == b"GSUB"))?;
-    let table = number::<4>(font, entry + 8)?;
+    let table = table(font, b"GSUB")?;
     let features = table.checked_add(number::<2>(font, table.checked_add(6)?)?)?;
     for i in 0..number::<2>(font, features)? {
         let at = features + 2 + 6 * i;
@@ -1182,6 +1238,7 @@ pub fn fonts() -> FontDefinitions {
     let read = |file: &PathBuf| {
         let mut font = std::fs::read(file).ok()?;
         let _ = split_ligatures(&mut font);
+        let _ = lower_middle_dot(&mut font);
         Some(Arc::new(egui::FontData::from_owned(font)))
     };
     let Some([regular, bold]) = faces().and_then(|[regular, bold]| Some([read(&regular)?, read(&bold)?])) else {
@@ -1292,6 +1349,43 @@ mod tests {
         let mut far = font.clone();
         far[20..24].fill(0xFF);
         assert_eq!(split_ligatures(&mut far), None);
+    }
+
+    #[test]
+    fn a_middle_dot_that_is_too_high_gets_the_outline_of_the_dot_operator() {
+        let words = |words: &[u16]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<u8>>();
+        // An outline of 12 bytes: one contour, the box, and a mark to tell it by.
+        let glyph = |bottom: u16, top: u16, mark: u16| words(&[1, 0, bottom, 9, top, mark]);
+        // Glyph 1 is `·` through the offset of its segment, glyph 2 is `∙` through its delta.
+        let font = |dot: Vec<u8>, operator: Vec<u8>| {
+            let mut cmap = words(&[0, 1, 3, 1, 0, 12]);
+            cmap.extend(words(&[4, 42, 0, 6, 0, 0, 0]));
+            cmap.extend(words(&[0xB7, 0x2219, 0xFFFF, 0, 0xB7, 0x2219, 0xFFFF]));
+            cmap.extend(words(&[0, 0xDDE9, 1, 6, 0, 0, 1]));
+            let places = words(&[0, 0, 6, 12]);
+            let mut font = words(&[0, 1, 4, 0, 0, 0]);
+            let tables = [(b"cmap", cmap), (b"glyf", [dot, operator].concat()), (b"head", vec![0; 54]), (b"loca", places)];
+            let mut at = 12 + 16 * tables.len();
+            for (tag, table) in &tables {
+                font.extend(*tag);
+                font.extend([0; 4]);
+                font.extend((at as u32).to_be_bytes());
+                font.extend((table.len() as u32).to_be_bytes());
+                at += table.len();
+            }
+            font.extend(tables.into_iter().flat_map(|(_, table)| table));
+            font
+        };
+        let mut high = font(glyph(831, 1118, 7), glyph(540, 794, 8));
+        for len in 0..high.len() {
+            assert_eq!(lower_middle_dot(&mut high[..len].to_vec()), None, "{len}");
+        }
+        assert_eq!(lower_middle_dot(&mut high), Some(()));
+        assert_eq!(high, font(glyph(540, 794, 8), glyph(540, 794, 8)));
+        let centred = font(glyph(518, 905, 7), glyph(468, 849, 8));
+        let mut same = centred.clone();
+        assert_eq!(lower_middle_dot(&mut same), None);
+        assert_eq!(same, centred);
     }
 
     #[test]

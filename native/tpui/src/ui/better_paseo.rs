@@ -567,13 +567,7 @@ fn show_row_details(
                     wrap,
                     raw: true,
                 };
-                crate::ui::detail_render::show_section_header(
-                    ui,
-                    p,
-                    "THINKING",
-                    Some("RAW"),
-                    p.accent_text(),
-                );
+                crate::ui::detail_render::show_section_header(ui, p, "Thinking", None, false);
                 crate::ui::detail_render::show_raw_block(
                     ui,
                     &md.source,
@@ -3571,8 +3565,8 @@ mod tests {
             .collect();
         assert!(texts.contains(&"Formatted"), "{texts:?}");
         assert!(texts.contains(&"Raw"), "{texts:?}");
-        assert!(texts.contains(&"INPUT"), "{texts:?}");
-        assert!(texts.contains(&"OUTPUT"), "{texts:?}");
+        assert!(texts.contains(&"Input"), "{texts:?}");
+        assert!(texts.contains(&"Output"), "{texts:?}");
         assert!(texts.contains(&"JSON"), "{texts:?}");
     }
 }

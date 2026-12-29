@@ -1112,10 +1112,13 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                             return 0.0;
                         }
                         let view = ui.max_rect();
+                        overview::fit(state, view.width());
                         let overview = overview::is_shown(state, view.width());
+                        let wheel = if overview { overview::hold_wheel(ui, view) } else { Vec2::ZERO };
                         timeline::show_timeline(ui, state, opts);
                         let card_from = motion::mark(ui);
                         if overview {
+                            ui.input_mut(|i| i.smooth_scroll_delta += wheel);
                             overview::show_overview(ui, state, view);
                         }
                         let card = overview.then(|| card_from..motion::mark(ui));
@@ -1567,12 +1570,11 @@ fn show_tab_rail(
         && overview::fits(overview_view_width)
     {
         right -= 30.0;
-        let shown = state.config.show_overview;
+        let shown = overview::is_open(state);
         let tip = if shown { "Hide overview" } else { "Show overview" };
         let button = IconButton::new(Icon::Summary, tip).active(shown);
         if button.show_at(ui, p, Pos2::new(right, cy), id.with("overview")).clicked() {
-            state.config.show_overview = !shown;
-            state.config.save();
+            overview::set_open(state, !shown);
         }
     }
 
@@ -3996,7 +3998,6 @@ mod tests {
         let (ctx, mut state) = quiet();
         state.config.content_width = crate::config::ContentWidthPreset::Wide;
         state.config.show_overview = true;
-        state.show_right_explorer = true;
         ctx.enable_accesskit();
 
         let find_top_bar_button = |state: &mut AppState, width: f32, name: &str| {
@@ -4026,6 +4027,19 @@ mod tests {
         assert_eq!(hide_pos, show_pos, "overview toggle button should stay in place");
         click_at(&ctx, &mut state, show_pos);
         assert!(state.config.show_overview, "clicking Show overview should re-enable show_overview");
+
+        // Beside the explorer there is no room, so it opens over the conversation when asked.
+        state.show_right_explorer = true;
+        for _ in 0..40 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let over_pos = find_top_bar_button(&mut state, 1280.0, "Show overview")
+            .expect("the card waits in a narrow view");
+        click_at(&ctx, &mut state, over_pos);
+        assert!(state.overview_over && state.config.show_overview);
+        let close_pos = find_top_bar_button(&mut state, 1280.0, "Hide overview").expect("it closes again");
+        click_at(&ctx, &mut state, close_pos);
+        assert!(!state.overview_over && state.config.show_overview, "the setting stays");
 
         // On tiny viewports below the minimum width, the top-bar button hides cleanly.
         state.show_left_sidebar = false;

@@ -2,15 +2,19 @@
 //! for tool-call inputs, outputs, and Block Details content.
 
 use crate::markdown::{CachedMarkdown, MdStyle, line_height};
-use crate::theme::{Palette, ui_font};
+use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::timeline::DetailStyle;
-use crate::ui::widgets::{frame_render_metrics, muted, paint_text_fades};
+use crate::ui::widgets::{
+    Tone, badge, cached_no_wrap_galley, frame_render_metrics, label_at, muted, paint_text_fades, paint_truncated_text,
+    row_galley_top,
+};
 use egui::{
-    Color32, CornerRadius, FontFamily, FontId, Galley, Margin, Rangef, Stroke, TextFormat, Ui,
+    Color32, CornerRadius, FontFamily, FontId, Galley, Margin, Pos2, Rangef, Stroke, TextFormat, Ui,
     Vec2, text::LayoutJob,
 };
 use fastframe_fonts::Weight;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -95,9 +99,8 @@ impl BlockFormat {
     pub const fn badge(self) -> Option<&'static str> {
         match self {
             Self::Json => Some("JSON"),
-            Self::Markdown => Some("MARKDOWN"),
-            Self::Raw => Some("RAW"),
-            Self::Fields | Self::Plain => None,
+            Self::Markdown => Some("Markdown"),
+            Self::Raw | Self::Fields | Self::Plain => None,
         }
     }
 }
@@ -300,6 +303,34 @@ pub fn first_lines(text: &str, max: usize) -> (&str, bool) {
 }
 
 /// Quick byte check for whether `text` could be a JSON object or array within [`MAX_JSON_BYTES`].
+/// `text` with its tabs as spaces: 4 for each one that indents a line, and up to the next multiple
+/// of 8 after other text, which lines up the columns of a command's output as in a terminal.
+fn with_tab_stops(text: &str) -> Cow<'_, str> {
+    if !text.contains('\t') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut column = 0;
+    let mut is_indent = true;
+    for c in text.chars() {
+        match c {
+            '\n' => (column, is_indent) = (0, true),
+            '\t' => {
+                let next = if is_indent { column + 4 } else { (column / 8 + 1) * 8 };
+                out.extend(std::iter::repeat_n(' ', next - column));
+                column = next;
+                continue;
+            }
+            _ => {
+                column += 1;
+                is_indent &= c == ' ';
+            }
+        }
+        out.push(c);
+    }
+    Cow::Owned(out)
+}
+
 fn looks_like_json_container(trimmed: &str) -> bool {
     if trimmed.len() < 2 || trimmed.len() > MAX_JSON_BYTES {
         return false;
@@ -1020,63 +1051,25 @@ pub fn classify_block(
     BlockFormat::Plain
 }
 
-/// Renders a subtle section header (`INPUT`, `OUTPUT`, `COMMAND`, `ERROR`, etc.) with an optional
-/// format pill (`JSON`, `MARKDOWN`, `RAW`).
-pub fn show_section_header(
-    ui: &mut Ui,
-    p: &Palette,
-    label: &str,
-    badge: Option<&str>,
-    accent_color: Color32,
-) {
-    let label_color = if accent_color == p.status_text(p.status_danger, p.surface1) {
-        accent_color
-    } else {
-        p.foreground_muted
-    };
-    egui::Frame::new()
-        .inner_margin(Margin {
-            left: 12,
-            right: 12,
-            top: 8,
-            bottom: 4,
-        })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(3.0, 11.0), egui::Sense::hover());
-                ui.painter().rect_filled(
-                    dot_rect,
-                    CornerRadius::same(if p.win2k { 0 } else { 2 }),
-                    accent_color,
-                );
-                ui.label(
-                    egui::RichText::new(label)
-                        .font(ui_font(Weight::SemiBold, 10.5))
-                        .color(label_color),
-                );
-                if let Some(badge) = badge {
-                    let badge_bg = p.surface2;
-                    let badge_fg = match badge {
-                        "JSON" => p.status_text(p.dot_running, badge_bg),
-                        "MARKDOWN" => p.status_text(p.accent_bright, badge_bg),
-                        _ => p.status_text(p.foreground_muted, badge_bg),
-                    };
-                    egui::Frame::new()
-                        .fill(badge_bg)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(CornerRadius::same(if p.win2k { 0 } else { 4 }))
-                        .inner_margin(Margin::symmetric(5, 1))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(badge)
-                                    .font(ui_font(Weight::Medium, 9.5))
-                                    .color(badge_fg),
-                            );
-                        });
-                }
-            });
-        });
+/// The heading of a section, such as `Input`, with the `format` of its text. `failed` makes it red.
+pub fn show_section_header(ui: &mut Ui, p: &Palette, label: &str, format: Option<&str>, failed: bool) {
+    let color = if failed { p.status_text(p.status_danger, p.surface1) } else { p.foreground_muted };
+    let margin = Margin { left: 12, right: 12, top: 8, bottom: 4 };
+    egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+        let font = ui_font(Weight::SemiBold, 12.0);
+        show_label(ui, p, egui::RichText::new(label).font(font).color(color), format);
+    });
+}
+
+/// A line with `label` and the `format` of the text below it.
+fn show_label(ui: &mut Ui, p: &Palette, label: egui::RichText, format: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(label);
+        if let Some(format) = format {
+            badge(ui, p, Tone::Neutral, format);
+        }
+    });
 }
 
 fn code_well_frame(p: &Palette) -> egui::Frame {
@@ -1162,7 +1155,7 @@ fn cached_galley_inner(
         GalleyMode::Raw => {
             let (visible, cut) = first_lines(text, max_lines);
             let mut job = LayoutJob::single_section(
-                visible.to_owned(),
+                with_tab_stops(visible).into_owned(),
                 TextFormat {
                     font_id: FontId::new(font_size, FontFamily::Monospace),
                     color: plain_color,
@@ -1296,8 +1289,8 @@ pub fn show_markdown_block(ui: &mut Ui, text: &str, style: DetailStyle<'_>) {
     ui.scope(|ui| doc.render(ui, style.p, md_style, style.cwd));
 }
 
-/// Renders structured `key: value` fields with styled key labels, scalar pills, JSON wells, and
-/// Markdown prose cards.
+/// Renders structured `key: value` fields: short values in a column beside their names, JSON and
+/// longer text below them.
 pub fn show_structured_fields(
     ui: &mut Ui,
     text: &str,
@@ -1317,73 +1310,43 @@ pub fn show_structured_fields(
             bottom: 10,
         })
         .show(ui, |ui| {
+            let width = ui.available_width();
             if style.wrap {
-                ui.set_width(ui.available_width());
+                ui.set_width(width);
             }
+            let names = fields.iter().filter(|field| field.kind == FieldValueKind::Scalar);
+            let names = names.map(|field| {
+                let name = &text[field.key.clone()];
+                cached_no_wrap_galley(ui.painter(), name, field_font(), Color32::PLACEHOLDER).size().x
+            });
+            let column = (names.fold(0.0, f32::max).min(width * 0.4) + 16.0).round();
             for (idx, field) in fields.iter().enumerate() {
-                if idx > 0 {
-                    ui.add_space(8.0);
-                }
                 let key = &text[field.key.clone()];
                 let val = &text[field.value.clone()];
-                match field.kind {
-                    FieldValueKind::Scalar => show_scalar_field(ui, key, val, style),
-                    FieldValueKind::Json => {
-                        show_field_label(ui, p, key, Some("JSON"));
-                        ui.add_space(4.0);
-                        show_json_well_inner(ui, val, style, max_lines);
-                    }
-                    FieldValueKind::Markdown => {
-                        show_field_label(ui, p, key, None);
-                        ui.add_space(4.0);
-                        egui::Frame::new()
-                            .fill(p.surface0)
-                            .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(CornerRadius::same(if p.win2k { 0 } else { 6 }))
-                            .inner_margin(Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                if style.wrap {
-                                    ui.set_width(ui.available_width());
-                                }
-                                show_markdown_block(ui, val, style);
-                            });
-                    }
-                    FieldValueKind::Plain => {
-                        show_field_label(ui, p, key, None);
-                        ui.add_space(4.0);
-                        show_plain_well_inner(ui, val, p.foreground, style, max_lines);
-                    }
+                if field.kind == FieldValueKind::Scalar {
+                    show_scalar_field(ui, key, val, column, style);
+                    continue;
                 }
+                if idx > 0 {
+                    ui.add_space(4.0);
+                }
+                let format = (field.kind == FieldValueKind::Json).then_some("JSON");
+                show_label(ui, p, muted(p, key), format);
+                ui.add_space(4.0);
+                match field.kind {
+                    FieldValueKind::Json => show_json_well_inner(ui, val, style, max_lines),
+                    FieldValueKind::Markdown => show_markdown_block(ui, val, style),
+                    _ => show_plain_well_inner(ui, val, p.foreground, style, max_lines),
+                }
+                ui.add_space(8.0);
             }
         });
     true
 }
 
-fn show_field_label(ui: &mut Ui, p: &Palette, key: &str, badge: Option<&str>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(
-            egui::RichText::new(key)
-                .font(ui_font(Weight::SemiBold, 12.0))
-                .color(p.accent_text()),
-        );
-        if let Some(badge) = badge {
-            let badge_bg = p.surface2;
-            let badge_fg = p.status_text(p.dot_running, badge_bg);
-            egui::Frame::new()
-                .fill(badge_bg)
-                .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(CornerRadius::same(if p.win2k { 0 } else { 4 }))
-                .inner_margin(Margin::symmetric(4, 1))
-                .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(badge)
-                            .font(ui_font(Weight::Medium, 9.5))
-                            .color(badge_fg),
-                    );
-                });
-        }
-    });
+/// The font of the names of fields.
+fn field_font() -> FontId {
+    ui_font(Weight::Regular, 13.0)
 }
 
 fn scalar_value_color(value: &str, p: &Palette, bg: Color32) -> Color32 {
@@ -1399,30 +1362,23 @@ fn scalar_value_color(value: &str, p: &Palette, bg: Color32) -> Color32 {
     }
 }
 
-fn show_scalar_field(ui: &mut Ui, key: &str, value: &str, style: DetailStyle<'_>) {
+/// A field with its name at the left and its value from `column` on.
+fn show_scalar_field(ui: &mut Ui, key: &str, value: &str, column: f32, style: DetailStyle<'_>) {
     let p = style.p;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-        ui.label(
-            egui::RichText::new(format!("{key}:"))
-                .font(ui_font(Weight::SemiBold, 12.0))
-                .color(p.accent_text()),
-        );
-        let pill_bg = p.surface2;
-        let color = scalar_value_color(value, p, pill_bg);
-        let mono = FontId::new(style.code_font_size, FontFamily::Monospace);
-        egui::Frame::new()
-            .fill(pill_bg)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(CornerRadius::same(if p.win2k { 0 } else { 4 }))
-            .inner_margin(Margin::symmetric(6, 2))
-            .show(ui, |ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(value).font(mono).color(color))
-                        .selectable(true),
-                );
-            });
-    });
+    let width = ui.available_width();
+    let color = scalar_value_color(value, p, p.surface1);
+    let room = if style.wrap { width - column } else { f32::INFINITY };
+    let size = style.code_font_size;
+    let (galley, _) = cached_detail_galley(ui, value, p, p.surface1, color, size, room, true, MAX_DETAIL_LINES);
+    let line = galley.rows.first().map_or(0.0, |row| row.height());
+    let row = ui_row(24.0).max(line);
+    let size = Vec2::new(width.max(column + galley.size().x), row + galley.size().y - line);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let center = rect.top() + row * 0.5;
+    let room = column - 12.0;
+    paint_truncated_text(ui.painter(), rect.left(), center, room, key, field_font(), p.foreground_muted);
+    let top = row_galley_top(ui.painter(), center, &galley);
+    label_at(ui, Pos2::new(rect.left() + column, top), galley);
 }
 
 fn show_plain_well_inner(
@@ -1743,6 +1699,14 @@ mod tests {
     }
 
     #[test]
+    fn tabs_after_text_reach_the_next_column_of_eight() {
+        let lined_up = "[200]   4 ms    /a\n[200]   100 ms  /b\n    fn x()\n";
+        assert_eq!(with_tab_stops("[200]\t4 ms\t/a\n[200]\t100 ms\t/b\n\tfn x()\n"), lined_up);
+        assert!(matches!(with_tab_stops("no tab"), Cow::Borrowed("no tab")));
+        assert_eq!(with_tab_stops("12345678\tx"), "12345678        x");
+    }
+
+    #[test]
     fn structured_fields_split_cleanly_and_detect_markdown_vs_scalars() {
         let send_msg = concat!(
             "agentId: 02bf6cbf-e334-49a8-b088-4bc77f818ab8\n",
@@ -1866,8 +1830,8 @@ mod tests {
             })
             .collect();
         let formatted_texts: Vec<&str> = formatted_galleys.iter().map(|g| g.text()).collect();
-        assert!(formatted_texts.contains(&"INPUT"), "{formatted_texts:?}");
-        assert!(formatted_texts.contains(&"OUTPUT"), "{formatted_texts:?}");
+        assert!(formatted_texts.contains(&"Input"), "{formatted_texts:?}");
+        assert!(formatted_texts.contains(&"Output"), "{formatted_texts:?}");
         assert!(formatted_texts.contains(&"JSON"), "{formatted_texts:?}");
         assert!(
             formatted_texts.iter().any(|t| t.contains("02bf6cbf-e334-49a8-b088-4bc77f818ab8")),
@@ -1898,7 +1862,7 @@ mod tests {
         assert_eq!(stats_after_first.json_parses, 1);
         assert_eq!(stats_after_first.field_parses, 1);
         assert_eq!(stats_after_first.md_parses, 1);
-        assert_eq!(stats_after_first.galley_builds, 1);
+        assert_eq!(stats_after_first.galley_builds, 2, "the value of agentId and the JSON");
 
         // Frame 2 (same Formatted inputs): 100% cache hits, zero re-parsing or re-shaping.
         let _ = render(false, &p, screen.width());

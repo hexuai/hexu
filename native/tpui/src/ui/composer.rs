@@ -103,7 +103,7 @@ pub fn column_width(preset: ContentWidthPreset, avail_w: f32) -> f32 {
 pub fn conversation_column(preset: ContentWidthPreset, avail_w: f32, overview: bool) -> (f32, f32) {
     let width = column_width(preset, avail_w);
     let left = ((avail_w - width) * 0.5).floor();
-    let room = avail_w - overview::SPACE;
+    let room = avail_w - overview::space();
     let beside = width.min(room - super::turn_rail::MARGIN).floor();
     if !overview || left + width <= room || beside < LEAST {
         return (left, width);
@@ -1328,7 +1328,9 @@ fn show_status_pills(
     if let Some(current) = state.config.use_better_paseo_agent_steps() {
         let popup_id = ui.make_persistent_id("composer_steps");
         let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-        let part = (Mark::Icon(Icon::Summary), current.label().to_owned());
+        // In a narrow conversation the name would push the last pill to a line of its own.
+        let label = if ui.max_rect().width() < 600.0 { "" } else { current.label() };
+        let part = (Mark::Icon(Icon::Summary), label.to_owned());
         let resp = pill(ui, state, p, &[part], open);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, current.label()));
         egui::Popup::menu(&resp)
@@ -3415,7 +3417,7 @@ mod tests {
         let rail = crate::ui::turn_rail::MARGIN;
         for avail_w in [900.0, 1152.0, 1632.0, 2400.0] {
             for (left, width) in columns(avail_w) {
-                assert!(left + width <= avail_w - overview::SPACE, "{avail_w}: {left}, {width}");
+                assert!(left + width <= avail_w - overview::space(), "{avail_w}: {left}, {width}");
                 assert!(left >= rail && width >= LEAST, "{avail_w}: {left}, {width}");
             }
         }

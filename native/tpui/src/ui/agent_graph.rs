@@ -37,6 +37,8 @@ const INK: Color32 = Color32::from_rgb(232, 235, 244);
 const SOFT_INK: Color32 = Color32::from_rgb(164, 170, 190);
 /// The light of the user.
 const WARM: Color32 = Color32::from_rgb(255, 226, 178);
+/// Size of the icon before the name of an agent that calls.
+const STATUS_ICON: f32 = 14.0;
 const PLATE: Color32 = Color32::from_rgba_premultiplied(12, 14, 22, 226);
 
 const MARGIN: f32 = 14.0;
@@ -1310,10 +1312,10 @@ impl Scene<'_> {
         }
         let body = &self.graph.galaxy.bodies[shown.body];
         let galley = truncated_galley(painter, &body.title, ui_font(Weight::Regular, 12.0), INK, 170.0);
-        let wide = galley.size().x + if self.calls(body) { 16.0 } else { 0.0 };
+        let wide = galley.size().x + if self.calls(body) { STATUS_ICON + 5.0 } else { 0.0 };
         let below = self.name_obstacle_radius(shown, is_selected) + 7.0;
         let at = shown.seen.at;
-        let high = galley.size().y.max(if self.calls(body) { crate::theme::icon_px(12.0) } else { 0.0 });
+        let high = galley.size().y.max(if self.calls(body) { crate::theme::icon_px(STATUS_ICON) } else { 0.0 });
         let spots = [
             Vec2::new(-wide * 0.5, below),
             Vec2::new(-wide * 0.5, -below - high),
@@ -1372,8 +1374,9 @@ impl Scene<'_> {
             let mut left = rect.left();
             if self.calls(body) {
                 let (icon, color, _) = self.status(body);
-                paint_icon(ui, icon, Pos2::new(left + 6.0, rect.center().y), 12.0, color.gamma_multiply(body.named));
-                left += 16.0;
+                let at = Pos2::new(left + STATUS_ICON * 0.5, rect.center().y);
+                paint_icon(ui, icon, at, STATUS_ICON, color.gamma_multiply(body.named));
+                left += STATUS_ICON + 5.0;
             }
             write(painter, Pos2::new(left, rect.top()), galley, (shown.clear + 0.2).min(0.92) * body.named);
         }

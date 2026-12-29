@@ -5,13 +5,14 @@ use crate::cua::{
 use crate::icons::Icon;
 use crate::pane::Pane;
 use crate::state::{AppState, ConnectionState};
-use crate::theme::{Palette, ui_font, ui_mono};
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::explorer::{MARGIN, tab_scroll};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, TextButton, Tone, badge, card, checkbox, confirm_removal, copy_button,
-    empty_state, hairline, muted, notice, paint_icon, segmented_control, text_field,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, MenuRow, TextButton, Tone, badge, card, checkbox,
+    confirm_removal, copy_button, empty_state, fold_row, hairline, menu_row, menu_row_height, middle_elided_galley, muted,
+    notice, paint_cached_text, paint_icon, paint_truncated_text, segmented_control, text_field, tooltip,
 };
-use egui::{Align, Layout, RichText, ScrollArea, Ui, Vec2};
+use egui::{Align, Align2, Layout, Pos2, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
 use serde_json::json;
 
@@ -107,6 +108,50 @@ pub fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
 }
 
+/// The title of a card, with `end` at its right.
+fn heading(ui: &mut Ui, p: &Palette, icon: Option<Icon>, title: &str, end: impl FnOnce(&mut Ui)) {
+    let size = Vec2::new(ui.available_width(), ui_row(24.0));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut slot = ui.new_child(
+        UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)),
+    );
+    end(&mut slot);
+    let cy = rect.center().y;
+    let mut left = rect.left();
+    if let Some(icon) = icon {
+        paint_icon(ui, icon, Pos2::new(left + 8.0, cy), 16.0, p.foreground);
+        left += 24.0;
+    }
+    let room = slot.min_rect().left() - 8.0 - left;
+    paint_truncated_text(ui.painter(), left, cy, room, title, ui_font(Weight::SemiBold, 13.0), p.foreground);
+}
+
+/// A row with `label` at its left and `control` at its right.
+fn option_row(ui: &mut Ui, p: &Palette, label: &str, control: impl FnOnce(&mut Ui)) {
+    let size = Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let font = ui_font(Weight::Regular, 13.0);
+    let text = paint_cached_text(
+        ui.painter(), rect.left_center(), Align2::LEFT_CENTER, label, font, p.foreground_muted,
+    );
+    let area = rect.with_min_x(text.right() + 8.0);
+    let mut slot = ui.new_child(
+        UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)),
+    );
+    control(&mut slot);
+}
+
+/// A path on one line, cut in its middle, with a button that copies it.
+fn path_row(ui: &mut Ui, p: &Palette, label: &str, copy: &str, path: &str) {
+    option_row(ui, p, label, |ui| {
+        copy_button(ui, p, copy, path);
+        let room = ui.available_width();
+        let text = middle_elided_galley(ui.painter(), path, ui_mono(11.5), p.foreground, room);
+        let shown = ui.add(egui::Label::new(text).selectable(true));
+        tooltip(shown, p, path, None);
+    });
+}
+
 fn show_takeover_banner(
     ui: &mut Ui,
     state: &mut AppState,
@@ -116,14 +161,7 @@ fn show_takeover_banner(
     commands: &mut Vec<crate::client::UiCommand>,
 ) {
     card(ui, p, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let icon_rect = ui.allocate_space(Vec2::splat(16.0)).1;
-            paint_icon(ui, Icon::CirclePause, icon_rect.center(), 15.0, p.status_warning);
-            ui.label(
-                RichText::new("You have control")
-                    .font(ui_font(Weight::SemiBold, 13.0))
-                    .color(p.foreground),
-            );
+        heading(ui, p, Some(Icon::CirclePause), "You have control", |ui| {
             badge(ui, p, Tone::Warning, "Paused");
         });
         let detail = match &status.takeover.paused_by {
@@ -152,25 +190,17 @@ fn show_target_card(
     commands: &mut Vec<crate::client::UiCommand>,
 ) {
     card(ui, p, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Where this agent works")
-                    .font(ui_font(Weight::SemiBold, 13.0))
-                    .color(p.foreground),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (tone, text) = if status.takeover.paused {
-                    (Tone::Warning, "Paused")
-                } else {
-                    let tone = match status.resolution.effective {
-                        EffectiveTarget::Off | EffectiveTarget::Unknown => Tone::Neutral,
-                        EffectiveTarget::ThisComputer | EffectiveTarget::PrivateDesktop => Tone::Success,
-                        EffectiveTarget::Unavailable => Tone::Danger,
-                    };
-                    (tone, status.resolution.effective.label())
-                };
-                badge(ui, p, tone, text);
-            });
+        heading(ui, p, None, "Where this agent works", |ui| {
+            let effective = status.resolution.effective;
+            let tone = match effective {
+                EffectiveTarget::Off | EffectiveTarget::Unknown => Tone::Neutral,
+                EffectiveTarget::ThisComputer | EffectiveTarget::PrivateDesktop => Tone::Success,
+                EffectiveTarget::Unavailable => Tone::Danger,
+            };
+            // The marked row below says the same, unless the choice is left to the driver.
+            if effective.label() != status.resolution.requested.label() {
+                badge(ui, p, tone, effective.label());
+            }
         });
 
         let has_agent = status.agent_id.is_some();
@@ -212,30 +242,27 @@ fn show_target_card(
             _ => status.resolution.global_default,
         };
 
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(6.0);
-                for (target, icon) in [
-                    (CuaTarget::Off, Icon::CircleStop),
-                    (CuaTarget::Auto, Icon::Sparkles),
-                    (CuaTarget::ThisComputer, Icon::Monitor),
-                    (CuaTarget::PrivateDesktop, Icon::Server),
-                ] {
-                    let active = selected_target == target;
-                    let kind = if active {
-                        ButtonKind::Primary
-                    } else {
-                        ButtonKind::Secondary
-                    };
-                    let resp = TextButton::new(kind, target.label())
-                        .icon(icon)
-                        .show(ui, p);
-                    if resp.clicked() && !active {
-                        commands.push(state.cua.set_target(scope, Some(target)));
-                    }
-                }
-            });
-        });
+        // The rows reach out of the card's text by the room around their own.
+        const TARGETS: [(CuaTarget, Icon); 4] = [
+            (CuaTarget::Off, Icon::CircleStop),
+            (CuaTarget::Auto, Icon::Sparkles),
+            (CuaTarget::ThisComputer, Icon::Monitor),
+            (CuaTarget::PrivateDesktop, Icon::Server),
+        ];
+        let size = Vec2::new(ui.available_width(), TARGETS.len() as f32 * menu_row_height());
+        let (rows, _) = ui.allocate_exact_size(size, Sense::hover());
+        let mut rows = ui.new_child(UiBuilder::new().max_rect(rows.expand2(Vec2::new(8.0, 0.0))));
+        rows.spacing_mut().item_spacing.y = 0.0;
+        if busy {
+            rows.disable();
+        }
+        for (target, icon) in TARGETS {
+            let selected = selected_target == target;
+            let row = MenuRow { icon: Some(icon), label: target.label(), selected, ..Default::default() };
+            if menu_row(&mut rows, p, row).clicked() && !selected {
+                commands.push(state.cua.set_target(scope, Some(target)));
+            }
+        }
 
         if scope == TargetScope::Agent && status.resolution.agent_override.is_some() {
             ui.horizontal(|ui| {
@@ -266,24 +293,15 @@ fn show_local_card(
     commands: &mut Vec<crate::client::UiCommand>,
 ) {
     card(ui, p, |ui| {
-        ui.horizontal(|ui| {
-            let icon_rect = ui.allocate_space(Vec2::splat(16.0)).1;
-            paint_icon(ui, Icon::Monitor, icon_rect.center(), 15.0, p.foreground);
-            ui.label(
-                RichText::new("This computer")
-                    .font(ui_font(Weight::SemiBold, 13.0))
-                    .color(p.foreground),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (tone, text) = if !status.local.available && !status.local.using_custom_socket {
-                    (Tone::Danger, "Missing driver")
-                } else if status.local.running {
-                    (Tone::Success, "Running")
-                } else {
-                    (Tone::Neutral, "Stopped")
-                };
-                badge(ui, p, tone, text);
-            });
+        heading(ui, p, Some(Icon::Monitor), "This computer", |ui| {
+            let (tone, text) = if !status.local.available && !status.local.using_custom_socket {
+                (Tone::Danger, "Missing driver")
+            } else if status.local.running {
+                (Tone::Success, "Running")
+            } else {
+                (Tone::Neutral, "Stopped")
+            };
+            badge(ui, p, tone, text);
         });
 
         let version_line = match &status.local.version {
@@ -300,21 +318,14 @@ fn show_local_card(
             commands.push(state.cua.set_config(json!({ "localControlEnabled": local_enabled })));
         }
 
-        if !status.local.permissions.summary.is_empty() {
-            let perm_tone = if status.local.permissions.accessibility == "denied"
-                || status.local.permissions.screen_recording == "denied"
-            {
-                Tone::Warning
-            } else {
-                Tone::Neutral
-            };
-            ui.horizontal_wrapped(|ui| {
-                badge(ui, p, perm_tone, &status.local.permissions.platform);
-                ui.label(muted(p, &status.local.permissions.summary));
-            });
-        }
-        if let Some(hint) = &status.local.permissions.action_hint {
-            ui.label(muted(p, hint));
+        let permissions = &status.local.permissions;
+        let hint = permissions.action_hint.as_deref();
+        let text = [permissions.summary.as_str(), hint.unwrap_or("")].into_iter().filter(|text| !text.is_empty());
+        let text = text.collect::<Vec<_>>().join("\n");
+        if permissions.accessibility == "denied" || permissions.screen_recording == "denied" {
+            notice(ui, p, Icon::TriangleAlert, Tone::Warning, &text);
+        } else if !text.is_empty() {
+            ui.label(muted(p, text));
         }
 
         ui.horizontal_wrapped(|ui| {
@@ -351,23 +362,18 @@ fn show_local_card(
                 });
             }
 
-            ui.add_enabled_ui(!busy, |ui| {
-                if status.takeover.paused {
-                    if TextButton::new(ButtonKind::Primary, "Hand back")
-                        .icon(Icon::Play)
+            // While it is paused, the card at the top hands the control back.
+            if !status.takeover.paused {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if TextButton::new(ButtonKind::Secondary, "Take control")
+                        .icon(Icon::Pause)
                         .show(ui, p)
                         .clicked()
                     {
-                        commands.push(state.cua.control("release_control"));
+                        commands.push(state.cua.control("take_control"));
                     }
-                } else if TextButton::new(ButtonKind::Secondary, "Take control")
-                    .icon(Icon::Pause)
-                    .show(ui, p)
-                    .clicked()
-                {
-                    commands.push(state.cua.control("take_control"));
-                }
-            });
+                });
+            }
         });
 
         hairline(ui, p);
@@ -381,8 +387,7 @@ fn show_local_card(
         }
 
         if overlay {
-            ui.horizontal(|ui| {
-                ui.label(muted(p, "Cursor motion"));
+            option_row(ui, p, "Cursor motion", |ui| {
                 ui.add_enabled_ui(!busy, |ui| {
                     if let Some(motion) = segmented_control(
                         ui,
@@ -415,26 +420,17 @@ fn show_private_desktop_card(
     commands: &mut Vec<crate::client::UiCommand>,
 ) {
     card(ui, p, |ui| {
-        ui.horizontal(|ui| {
-            let icon_rect = ui.allocate_space(Vec2::splat(16.0)).1;
-            paint_icon(ui, Icon::Server, icon_rect.center(), 15.0, p.foreground);
-            ui.label(
-                RichText::new("Its own desktop")
-                    .font(ui_font(Weight::SemiBold, 13.0))
-                    .color(p.foreground),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let tone = match status.private_desktop.state {
-                    PrivateDesktopState::Running => Tone::Success,
-                    PrivateDesktopState::Stopped => Tone::Neutral,
-                    PrivateDesktopState::ImageMissing | PrivateDesktopState::RuntimeStopped => {
-                        Tone::Warning
-                    }
-                    PrivateDesktopState::NotInstalled | PrivateDesktopState::Error => Tone::Danger,
-                    PrivateDesktopState::Unknown => Tone::Neutral,
-                };
-                badge(ui, p, tone, status.private_desktop.state.label());
-            });
+        heading(ui, p, Some(Icon::Server), "Its own desktop", |ui| {
+            let tone = match status.private_desktop.state {
+                PrivateDesktopState::Running => Tone::Success,
+                PrivateDesktopState::Stopped => Tone::Neutral,
+                PrivateDesktopState::ImageMissing | PrivateDesktopState::RuntimeStopped => {
+                    Tone::Warning
+                }
+                PrivateDesktopState::NotInstalled | PrivateDesktopState::Error => Tone::Danger,
+                PrivateDesktopState::Unknown => Tone::Neutral,
+            };
+            badge(ui, p, tone, status.private_desktop.state.label());
         });
 
         let runtime = status
@@ -444,7 +440,7 @@ fn show_private_desktop_card(
             .unwrap_or("No container runtime");
         ui.label(muted(
             p,
-            format!("{runtime}  ·  {}", status.private_desktop.container_name),
+            format!("{runtime} · {}", status.private_desktop.container_name),
         ));
 
         if let Some(hint) = &status.private_desktop.setup_hint
@@ -456,8 +452,7 @@ fn show_private_desktop_card(
             notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
         }
 
-        ui.horizontal(|ui| {
-            ui.label(muted(p, "Isolation"));
+        option_row(ui, p, "Isolation", |ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 if let Some(iso) = segmented_control(
                     ui,
@@ -477,8 +472,7 @@ fn show_private_desktop_card(
             });
         });
 
-        ui.horizontal(|ui| {
-            ui.label(muted(p, "Workspace folder"));
+        option_row(ui, p, "Workspace folder", |ui| {
             ui.add_enabled_ui(!busy, |ui| {
                 if let Some(share) = segmented_control(
                     ui,
@@ -565,29 +559,16 @@ fn show_preview_card(
     commands: &mut Vec<crate::client::UiCommand>,
 ) {
     card(ui, p, |ui| {
-        ui.horizontal(|ui| {
-            let icon_rect = ui.allocate_space(Vec2::splat(16.0)).1;
-            paint_icon(ui, Icon::Eye, icon_rect.center(), 15.0, p.foreground);
-            ui.label(
-                RichText::new("Screen preview")
-                    .font(ui_font(Weight::SemiBold, 13.0))
-                    .color(p.foreground),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_enabled_ui(!busy && !state.cua.preview.loading, |ui| {
-                    let label = if state.cua.preview.loading {
-                        "Capturing..."
-                    } else {
-                        "Refresh"
-                    };
-                    if TextButton::new(ButtonKind::Secondary, label)
-                        .icon(Icon::RefreshCw)
-                        .show(ui, p)
-                        .clicked()
-                    {
-                        commands.push(state.cua.capture_preview());
-                    }
-                });
+        heading(ui, p, Some(Icon::Eye), "Screen preview", |ui| {
+            ui.add_enabled_ui(!busy && !state.cua.preview.loading, |ui| {
+                let button = if state.cua.preview.loading {
+                    TextButton::new(ButtonKind::Secondary, "Capturing").busy()
+                } else {
+                    TextButton::new(ButtonKind::Secondary, "Capture").icon(Icon::RefreshCw)
+                };
+                if button.show(ui, p).clicked() {
+                    commands.push(state.cua.capture_preview());
+                }
             });
         });
 
@@ -606,18 +587,18 @@ fn show_preview_card(
                 ui.add(egui::Image::new((handle.id(), Vec2::new(display_w, display_h))));
             }
             if let (Some(w), Some(h)) = (state.cua.preview.width, state.cua.preview.height) {
-                let target = state
-                    .cua
-                    .preview
-                    .target
-                    .as_deref()
-                    .unwrap_or("active screen");
-                ui.label(muted(p, format!("{target}  ·  {w}x{h}")));
+                let target = match state.cua.preview.target.as_deref() {
+                    Some("this-computer") => "This computer",
+                    Some("private-desktop") => "Its own desktop",
+                    Some(other) => other,
+                    None => "Active screen",
+                };
+                ui.label(muted(p, format!("{target}, {w} × {h}")));
             }
         } else {
             ui.label(muted(
                 p,
-                "Press Refresh to capture an on-demand screenshot of the active computer target.",
+                "Capture takes a picture of the screen that the agent works on.",
             ));
         }
     });
@@ -632,27 +613,13 @@ fn show_diagnostics_card(
     commands: &mut Vec<crate::client::UiCommand>,
 ) {
     card(ui, p, |ui| {
-        ui.horizontal(|ui| {
-            let icon = if state.cua.diagnostics_open {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
+        fold_row(ui, p, "Diagnostics", &mut state.cua.diagnostics_open, |ui| {
+            let (tone, label) = match status.local.doctor_ok {
+                Some(true) => (Tone::Success, "Healthy"),
+                Some(false) => (Tone::Warning, "Warnings"),
+                None => (Tone::Neutral, "Not checked"),
             };
-            if TextButton::new(ButtonKind::Ghost, "Diagnostics")
-                .icon(icon)
-                .show(ui, p)
-                .clicked()
-            {
-                state.cua.diagnostics_open = !state.cua.diagnostics_open;
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (tone, label) = match status.local.doctor_ok {
-                    Some(true) => (Tone::Success, "Healthy"),
-                    Some(false) => (Tone::Warning, "Check warnings"),
-                    None => (Tone::Neutral, "Not checked"),
-                };
-                badge(ui, p, tone, label);
-            });
+            badge(ui, p, tone, label);
         });
 
         if !state.cua.diagnostics_open {
@@ -662,25 +629,9 @@ fn show_diagnostics_card(
         hairline(ui, p);
 
         if let Some(bin) = &status.local.binary_path {
-            ui.horizontal(|ui| {
-                ui.label(muted(p, "Binary:"));
-                ui.label(
-                    RichText::new(bin)
-                        .font(ui_mono(11.5))
-                        .color(p.foreground),
-                );
-                copy_button(ui, p, "Copy binary path", bin);
-            });
+            path_row(ui, p, "Binary", "Copy binary path", bin);
         }
-        ui.horizontal(|ui| {
-            ui.label(muted(p, "Socket:"));
-            ui.label(
-                RichText::new(&status.local.socket_path)
-                    .font(ui_mono(11.5))
-                    .color(p.foreground),
-            );
-            copy_button(ui, p, "Copy socket path", &status.local.socket_path);
-        });
+        path_row(ui, p, "Socket", "Copy socket path", &status.local.socket_path);
 
         if !status.local.features.is_empty() {
             let enabled: Vec<_> = status
@@ -700,13 +651,13 @@ fn show_diagnostics_card(
 
         for probe in &status.local.probes {
             ui.horizontal_wrapped(|ui| {
-                let tone = match probe.status.as_str() {
-                    "ok" => Tone::Success,
-                    "warn" => Tone::Warning,
-                    "error" => Tone::Danger,
-                    _ => Tone::Neutral,
+                let (tone, label) = match probe.status.as_str() {
+                    "ok" => (Tone::Success, "OK"),
+                    "warn" => (Tone::Warning, "Warning"),
+                    "error" => (Tone::Danger, "Error"),
+                    other => (Tone::Neutral, other),
                 };
-                badge(ui, p, tone, &probe.status);
+                badge(ui, p, tone, label);
                 ui.label(
                     RichText::new(&probe.label)
                         .font(ui_font(Weight::Medium, 12.0))
@@ -730,7 +681,7 @@ fn show_diagnostics_card(
             p,
             "cua_custom_socket",
             &mut state.cua.custom_socket_draft,
-            "e.g. /tmp/remote-cua.sock",
+            "Such as /tmp/remote-cua.sock",
             ui.available_width(),
             FieldStyle::default(),
         );

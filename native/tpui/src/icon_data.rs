@@ -11,11 +11,6 @@ pub fn app_icon() -> egui::IconData {
     }
 }
 
-/// Loads the embedded turbopaseo application icon.
-pub fn load_app_icon() -> egui::IconData {
-    app_icon()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

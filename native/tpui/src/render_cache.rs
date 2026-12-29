@@ -1064,6 +1064,7 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.yolo) << 63);
     h = hash_u64(h, flags);
     h = hash_u64(h, state.config.alert_mode() as u64);
+    h = hash_u64(h, u64::from(state.overview_over));
     h = hash_u64(h, u64::from(state.config.builtin_plugin_uis.statistics));
     h = hash_u64(
         h,

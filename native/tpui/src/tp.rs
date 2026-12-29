@@ -175,46 +175,30 @@ pub struct DaemonLimits {
 }
 
 impl DaemonLimits {
-    /// Human-readable summary of enforced limits, matching `tp status` text output.
-    pub fn summary(&self) -> String {
-        let mut parts = Vec::new();
-        if let Some(mem) = self.memory_bytes {
+    /// Name and value of each limit that is enforced.
+    pub fn facts(&self) -> Vec<(&'static str, String)> {
+        let mut facts = Vec::new();
+        if let Some(most) = self.memory_bytes {
             let used = format_size_bytes(self.memory_used_bytes.unwrap_or(0));
-            parts.push(format!("Memory {used} / {}", format_size_bytes(mem)));
+            facts.push(("Memory", format!("{used} of {}", format_size_bytes(most))));
+        }
+        if let Some(most) = self.process_memory_bytes {
+            facts.push(("Memory per process", format!("At most {}", format_size_bytes(most))));
         }
         if let Some(swap) = self.swap_bytes {
-            parts.push(format!("Swap {}", format_size_bytes(swap)));
+            facts.push(("Swap", if swap == 0 { "None".to_owned() } else { format!("At most {}", format_size_bytes(swap)) }));
         }
         if let Some(cores) = self.cpu_cores {
-            parts.push(format!("CPU {}", format_cores(cores)));
+            facts.push(("CPU", format!("At most {}", format_cores(cores))));
         }
         if let Some(tasks) = self.tasks {
-            parts.push(format!("{tasks} tasks"));
+            facts.push(("Tasks", format!("At most {tasks}")));
         }
         if let Some(active) = self.workspaces_active.filter(|&n| n > 0) {
-            let unit = if active == 1 { "workspace" } else { "workspaces" };
-            match self.workspaces_memory_bytes {
-                Some(mem) => parts.push(format!("{active} {unit} ({})", format_size_bytes(mem))),
-                None => parts.push(format!("{active} {unit}")),
-            }
+            let memory = self.workspaces_memory_bytes.map(|used| format!(", {}", format_size_bytes(used)));
+            facts.push(("Workspaces", format!("{active} active{}", memory.unwrap_or_default())));
         }
-        let mut sections = Vec::new();
-        if let Some(proc_mem) = self.process_memory_bytes {
-            sections.push(format!("Per-process memory {}", format_size_bytes(proc_mem)));
-        }
-        if !parts.is_empty() {
-            let joined = parts.join(" · ");
-            if let Some(group) = self.group.as_deref().filter(|g| !g.is_empty()) {
-                sections.push(format!("{joined} ({group})"));
-            } else {
-                sections.push(joined);
-            }
-        }
-        if sections.is_empty() {
-            "No resource limits active".to_owned()
-        } else {
-            sections.join("; ")
-        }
+        facts
     }
 }
 
@@ -1454,12 +1438,16 @@ mod tests {
         assert_eq!(status.pid(), Some(4242));
         assert_eq!(status.listen(), Some("127.0.0.1:6767"));
         let limits = status.daemon.as_ref().unwrap().limits.as_ref().unwrap();
-        let summary = limits.summary();
-        assert!(summary.contains("Memory 145 MB / 16.0 GB"), "{summary}");
-        assert!(summary.contains("Swap 0"), "{summary}");
-        assert!(summary.contains("CPU 4 cores"), "{summary}");
-        assert!(summary.contains("4096 tasks"), "{summary}");
-        assert!(summary.contains("2 workspaces (64 MB)"), "{summary}");
+        let facts: Vec<_> = limits.facts().into_iter().map(|(name, value)| format!("{name}: {value}")).collect();
+        let expected = [
+            "Memory: 145 MB of 16.0 GB",
+            "Swap: None",
+            "CPU: At most 4 cores",
+            "Tasks: At most 4096",
+            "Workspaces: 2 active, 64 MB",
+        ];
+        assert_eq!(facts, expected);
+        assert!(DaemonLimits::default().facts().is_empty());
 
         // Minimal / empty status payload still parses via defaults.
         let minimal: StatusReport = parse_json(r#"{}"#, "tp status").unwrap();

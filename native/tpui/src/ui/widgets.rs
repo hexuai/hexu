@@ -6,7 +6,7 @@ use crate::pane;
 use crate::protocol::{AgentModelDefinition, AgentStatus, ThinkingOption};
 use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
-use crate::theme::{Palette, ThemeKind, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
+use crate::theme::{Palette, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
 use crate::win2k::{self, Drawing, Edge, Glyph, Win2kIcon};
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -721,21 +721,7 @@ impl<'a> IconButton<'a> {
             } else {
                 selected_fill(p)
             };
-            if let Some(g) = p.glass {
-                super::glass::paint_glass_control(
-                    ui.painter(),
-                    rect,
-                    f32::from(radius),
-                    p,
-                    g,
-                    super::glass::GlassStyle::Pill,
-                    fill,
-                    1.0,
-                );
-            } else {
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(radius), fill);
-            }
+            paint_latched(ui, p, rect, radius, fill);
         } else {
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(radius), hot);
         }
@@ -786,6 +772,56 @@ pub fn paint_tool_button(ui: &Ui, rect: Rect, hot: bool, held: bool, latched: bo
         let inside = rect.shrink(win2k::line(ui.pixels_per_point()));
         win2k::paint_dither(ui.painter(), inside, win2k::HILIGHT);
     }
+}
+
+/// The `fill` of a button that is on, outside the Windows 2000 theme.
+fn paint_latched(ui: &Ui, p: &Palette, rect: Rect, radius: u8, fill: Color32) {
+    if let Some(g) = p.glass {
+        let style = super::glass::GlassStyle::Pill;
+        super::glass::paint_glass_control(ui.painter(), rect, f32::from(radius), p, g, style, fill, 1.0);
+    } else {
+        ui.painter().rect_filled(rect, CornerRadius::same(radius), fill);
+    }
+}
+
+/// A button with text that stays pressed while it is on, as high as a small [`IconButton`] and
+/// painted like it.
+pub fn tool_chip(ui: &mut Ui, p: &Palette, icon: Option<Icon>, label: &str, on: bool, tip: &str) -> Response {
+    let font = ui_font(Weight::Medium, 12.0);
+    let galley = cached_no_wrap_galley(ui.painter(), label, font, Color32::PLACEHOLDER);
+    let mark = if icon.is_some() { 19.0 } else { 0.0 };
+    let size = Vec2::new((galley.size().x + mark + 16.0).ceil(), 24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hot = resp.hovered() || resp.has_focus();
+    let mut color = if on || hot { p.foreground } else { p.foreground_muted };
+    let mut inside = rect;
+    if p.win2k {
+        let held = resp.is_pointer_button_down_on();
+        paint_tool_button(ui, rect, hot, held, on);
+        if hot || held || on {
+            color = p.on_own_surface().foreground;
+        }
+        if held || on {
+            inside = rect.translate(Vec2::splat(win2k::line(ui.pixels_per_point())));
+        }
+        if resp.has_focus() {
+            win2k::paint_focus(ui.painter(), rect.shrink(2.0), Color32::BLACK);
+        }
+    } else {
+        if on {
+            paint_latched(ui, p, rect, 6, selected_fill(p));
+        } else {
+            paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
+        }
+        paint_focus_ring(ui, p, rect, &resp);
+    }
+    if let Some(icon) = icon {
+        paint_icon(ui, icon, Pos2::new(inside.left() + 15.0, inside.center().y), 14.0, color);
+    }
+    let at = Pos2::new(inside.left() + 8.0 + mark, row_galley_top(ui.painter(), inside.center().y, &galley));
+    ui.painter().galley(at, galley, color);
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), on, label));
+    tooltip(resp, p, tip, None)
 }
 
 /// Asks at the right end of a row before something is removed. Returns the answer once there is one.
@@ -2313,17 +2349,6 @@ fn drop_button(ui: &Ui, rect: Rect) -> Rect {
     inside.with_min_x(inside.right() - win2k::SCROLL_BAR)
 }
 
-/// The two halves of a theme's disc. `Auto` is half light and half dark.
-pub const fn theme_swatch(kind: ThemeKind) -> [Color32; 2] {
-    match kind {
-        ThemeKind::Auto => [
-            ThemeKind::Light.swatch(),
-            Palette::for_theme(ThemeKind::PaseoDark).surface0,
-        ],
-        _ => [kind.swatch(); 2],
-    }
-}
-
 /// A disc in a theme's colours.
 pub fn paint_swatch(ui: &Ui, p: &Palette, center: Pos2, swatch: [Color32; 2]) {
     const RADIUS: f32 = 6.0;
@@ -2473,6 +2498,28 @@ pub fn paint_disclosure(ui: &Ui, p: &Palette, center: Pos2, open: bool, tint: Co
     }
     let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
     paint_icon(ui, chevron, center, 14.0, tint);
+}
+
+/// A row of a card that shows or hides the part below it, with `end` at its right.
+pub fn fold_row(ui: &mut Ui, p: &Palette, title: &str, open: &mut bool, end: impl FnOnce(&mut Ui)) {
+    let size = Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *open = !*open;
+    }
+    let hot = resp.hovered() || resp.has_focus();
+    paint_hover(ui, p, resp.id, rect.expand2(Vec2::new(8.0, 0.0)), CONTROL_RADIUS, hot);
+    let mut slot = ui.new_child(
+        egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)),
+    );
+    end(&mut slot);
+    let left = rect.left() + 16.0;
+    let cy = rect.center().y;
+    paint_disclosure(ui, p, Pos2::new(rect.left() + 4.0, cy), *open, if hot { p.foreground } else { p.foreground_muted });
+    let room = slot.min_rect().left() - 8.0 - left;
+    paint_truncated_text(ui.painter(), left, cy, room, title, ui_font(Weight::Medium, 13.0), p.foreground);
+    let is_open = *open;
+    resp.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, ui.is_enabled(), is_open, title));
 }
 
 /// The height of a [`menu_row`].

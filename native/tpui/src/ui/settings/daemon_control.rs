@@ -14,16 +14,16 @@ use crate::motion;
 use crate::state::plural;
 use crate::theme::{ui_font, ui_mono, ui_row};
 use crate::tp::{
-    self, ConfigChange, ConfigList, ConfigSetting, DaemonStatus, LifecycleResult, LogsResult,
+    self, ConfigChange, ConfigList, ConfigSetting, DaemonLimits, DaemonStatus, LifecycleResult, LogsResult,
     MigrateReport, ReleasesList, Report, RollbackResult, StatusReport, TpCli, Trouble,
 };
 use crate::ui::widgets::{
-    FieldStyle, IconButton, Tone, badge, confirm_dialog, copy_button, field_fill, notice,
-    paint_cached_text, paint_spinner, paint_waiting_ring, segmented_control, text_field,
-    wrapped_galley,
+    CONTROL_HEIGHT, FieldStyle, IconButton, Tone, badge, confirm_dialog, copy_button, field_fill, fold_row,
+    label_at, notice, paint_cached_text, paint_spinner, paint_waiting_ring, row_galley_top, segmented_control,
+    text_field, wrapped_galley,
 };
 use crossbeam_channel::{Receiver, Sender};
-use egui::{Align, Align2, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
+use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::{HashMap, HashSet};
 
@@ -55,11 +55,11 @@ enum BusyLifecycle {
 impl BusyLifecycle {
     const fn label(self) -> &'static str {
         match self {
-            Self::Start => "Starting daemon…",
-            Self::Stop => "Stopping daemon…",
-            Self::Restart => "Restarting daemon…",
-            Self::Rollback => "Rolling back release…",
-            Self::MigrateFix => "Applying migration fixes…",
+            Self::Start => "Starting daemon",
+            Self::Stop => "Stopping daemon",
+            Self::Restart => "Restarting daemon",
+            Self::Rollback => "Rolling back release",
+            Self::MigrateFix => "Applying migration fixes",
         }
     }
 }
@@ -686,123 +686,54 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             return;
         }
 
-        let (title, detail, dot_color, badge_info) = match &state.status {
-            None => (
-                "Checking local daemon".to_owned(),
-                "Running tp status…".to_owned(),
+        let (title, detail, dot_color) = match &state.status {
+            None => ("Checking local daemon", "Running tp status".to_owned(), p.dot_warning),
+            Some(Err(trouble)) => {
+                ("Could not read status", trouble.display_message().to_owned(), p.dot_danger)
+            }
+            Some(Ok(st)) if st.is_running() => {
+                let listen = st.listen().unwrap_or("Starting");
+                let detail = st.pid().map_or_else(|| listen.to_owned(), |pid| format!("{listen}, PID {pid}"));
+                ("Running", detail, p.dot_success)
+            }
+            Some(Ok(st)) if st.is_installed() => ("Stopped", "Ready to start".to_owned(), p.dot_danger),
+            Some(Ok(_)) => (
+                "Daemon not installed",
+                "Run tp install to download the local daemon.".to_owned(),
                 p.dot_warning,
-                Some((Tone::Neutral, "Checking")),
             ),
-            Some(Err(trouble)) => (
-                "Could not read status".to_owned(),
-                trouble.display_message().to_owned(),
-                p.dot_danger,
-                Some((Tone::Danger, "Error")),
-            ),
-            Some(Ok(st)) => {
-                if st.is_running() {
-                    let mut parts = Vec::new();
-                    if let Some(pid) = st.pid() {
-                        parts.push(format!("PID {pid}"));
-                    }
-                    parts.push(st.listen().unwrap_or("Starting").to_owned());
-                    if let Some(tag) = st.tag.as_deref() {
-                        parts.push(tag.to_owned());
-                    }
-                    (
-                        "Running".to_owned(),
-                        parts.join(" · "),
-                        p.dot_success,
-                        Some((Tone::Success, "Running")),
-                    )
-                } else if !st.is_installed() {
-                    (
-                        "Daemon not installed".to_owned(),
-                        "Run tp install to download the local daemon.".to_owned(),
-                        p.dot_warning,
-                        Some((Tone::Warning, "Not installed")),
-                    )
-                } else {
-                    let detail = st
-                        .tag
-                        .as_deref()
-                        .map_or_else(|| "Ready to start".to_owned(), |tag| format!("Installed release {tag}"));
-                    (
-                        "Stopped".to_owned(),
-                        detail,
-                        p.dot_danger,
-                        Some((Tone::Neutral, "Stopped")),
-                    )
-                }
-            }
         };
-
-        status_row(ui, p, (&title, &detail, dot_color), |ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if let Some(busy) = state.busy_lifecycle {
-                loading_pill(ui, p, busy.label());
-            } else if let Some((tone, text)) = badge_info {
-                badge(ui, p, tone, text);
-            }
-        });
-
-        row_rule(ui, p);
-
         let is_running = matches!(&state.status, Some(Ok(st)) if st.is_running());
         let is_installed = matches!(&state.status, Some(Ok(st)) if st.is_installed());
-        let busy = state.busy_lifecycle.is_some();
+        let busy = state.busy_lifecycle;
+        let title = busy.map_or(title, BusyLifecycle::label);
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            let start_enabled = !busy && !is_running && is_installed;
-            let start_btn = busy_button(
-                TextButton::new(ButtonKind::Primary, "Start").icon(Icon::Play),
-                state.busy_lifecycle == Some(BusyLifecycle::Start),
-            );
-            if ui
-                .add_enabled_ui(start_enabled, |ui| start_btn.show(ui, p))
-                .inner
-                .clicked()
-            {
-                state.request_start(ui.ctx());
-            }
-
-            let restart_enabled = !busy && is_installed;
-            let restart_btn = busy_button(
-                TextButton::new(ButtonKind::Secondary, "Restart").icon(Icon::RefreshCw),
-                state.busy_lifecycle == Some(BusyLifecycle::Restart),
-            );
-            if ui
-                .add_enabled_ui(restart_enabled, |ui| restart_btn.show(ui, p))
-                .inner
-                .clicked()
-            {
-                state.ask_confirm(ConfirmAction::Restart);
-            }
-
-            let stop_enabled = !busy && is_running;
-            let stop_btn = busy_button(
-                TextButton::new(ButtonKind::Danger, "Stop").icon(Icon::CircleStop),
-                state.busy_lifecycle == Some(BusyLifecycle::Stop),
-            );
-            if ui
-                .add_enabled_ui(stop_enabled, |ui| stop_btn.show(ui, p))
-                .inner
-                .clicked()
-            {
-                state.ask_confirm(ConfirmAction::Stop);
-            }
-
-            let refresh_btn = busy_button(
-                TextButton::new(ButtonKind::Secondary, "Refresh").icon(Icon::RefreshCw),
-                state.loading_status,
-            );
-            if ui
-                .add_enabled_ui(!state.loading_status, |ui| refresh_btn.show(ui, p))
-                .inner
-                .clicked()
-            {
+        status_row(ui, p, (title, &detail, dot_color), |ui| {
+            // Row runs right to left.
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let refresh = ui.add_enabled_ui(!state.loading_status, |ui| {
+                IconButton::new(Icon::RefreshCw, "Refresh").show(ui, p)
+            });
+            if refresh.inner.clicked() {
                 state.refresh_all(ui.ctx());
+            }
+            let mut button = |kind, label, action| {
+                let button = busy_button(TextButton::new(kind, label), busy == Some(action));
+                ui.add_enabled_ui(busy.is_none(), |ui| button.show(ui, p)).inner.clicked()
+            };
+            let (mut start, mut stop, mut restart) = (false, false, false);
+            if is_running {
+                stop = button(ButtonKind::Danger, "Stop", BusyLifecycle::Stop);
+                restart = button(ButtonKind::Secondary, "Restart", BusyLifecycle::Restart);
+            } else if is_installed {
+                start = button(ButtonKind::Primary, "Start", BusyLifecycle::Start);
+            }
+            if start {
+                state.request_start(ui.ctx());
+            } else if stop {
+                state.ask_confirm(ConfirmAction::Stop);
+            } else if restart {
+                state.ask_confirm(ConfirmAction::Restart);
             }
         });
 
@@ -819,20 +750,19 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
         if let Some(Ok(st)) = &state.status {
             row_rule(ui, p);
             let release = st.tag.as_deref().unwrap_or("Not installed");
-            let listen = st.listen().unwrap_or("Not running");
             let tp_version = if st.tp_version.is_empty() { "Unknown" } else { st.tp_version.as_str() };
             fact_row(ui, p, "Release", release);
-            fact_row(ui, p, "Listen address", listen);
-            if let Some(pid) = st.pid() {
-                fact_row(ui, p, "PID", &pid.to_string());
-            }
-            let limits_text = match st.daemon.as_ref().and_then(|d| d.limits.as_ref()) {
-                Some(limits) => limits.summary(),
-                None if st.is_running() => "Not enforced (Linux cgroups only)".to_owned(),
-                None => "Inactive while stopped".to_owned(),
-            };
-            fact_row(ui, p, "Active limits", &limits_text);
             fact_row(ui, p, "tp version", tp_version);
+            let limits = st.daemon.as_ref().and_then(|d| d.limits.as_ref());
+            match limits.map(DaemonLimits::facts) {
+                Some(facts) if facts.is_empty() => fact_row(ui, p, "Limits", "None"),
+                Some(facts) => facts.iter().for_each(|(name, value)| fact_row(ui, p, name, value)),
+                None if st.is_running() => fact_row(ui, p, "Limits", "Not enforced (Linux cgroups only)"),
+                None => fact_row(ui, p, "Limits", "Inactive while stopped"),
+            }
+            if let Some(group) = limits.and_then(|limits| limits.group.as_deref()).filter(|group| !group.is_empty()) {
+                fact_row(ui, p, "Control group", group);
+            }
         }
     });
 }
@@ -846,7 +776,7 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
     );
     card(ui, p, |ui| {
         if state.loading_config && state.config.is_none() {
-            loading_row(ui, p, "Loading tp configuration…");
+            loading_row(ui, p, "Loading tp configuration");
             return;
         }
         let items = match &state.config {
@@ -882,19 +812,8 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
             if !primary.is_empty() {
                 row_rule(ui, p);
             }
-            let icon = if state.show_more_config {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            };
             let label = format!("Mounts and daemon settings ({})", more.len());
-            if TextButton::new(ButtonKind::Ghost, &label)
-                .icon(icon)
-                .show(ui, p)
-                .clicked()
-            {
-                state.show_more_config = !state.show_more_config;
-            }
+            fold_row(ui, p, &label, &mut state.show_more_config, |_| {});
             if state.show_more_config {
                 for setting in &more {
                     row_rule(ui, p);
@@ -912,6 +831,27 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
     });
 }
 
+/// The words for a setting of `tp config`.
+fn setting_title(name: &str) -> String {
+    let title = match name {
+        "ugit" => "ugit",
+        "cpu" => "CPU",
+        "workspace-cpu" => "Workspace CPU",
+        "tmp-mount" => "Mount for /tmp",
+        "var-tmp-mount" => "Mount for /var/tmp",
+        "cache-mount" => "Mount for ~/.cache",
+        "scratch-mount" => "Mount for ~/.scratch",
+        "npm-mount" => "Mount for ~/.npm",
+        _ => return capitalized(&name.replace('-', " ")),
+    };
+    title.to_owned()
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 fn show_config_row(
     ui: &mut Ui,
     p: &Palette,
@@ -927,21 +867,23 @@ fn show_config_row(
     let saving = state.saving_config.contains(&setting.name);
     let dirty = draft.trim() != setting.value;
     let is_default = setting.is_default();
-    let title = if is_default {
-        format!("{} (default: {})", setting.name, setting.default)
-    } else {
-        format!("{} (saved: {}, default: {})", setting.name, setting.value, setting.default)
-    };
+    let title = setting_title(&setting.name);
+    let mut detail = capitalized(&setting.description);
+    if !detail.is_empty() {
+        detail.push_str(". ");
+    }
+    detail.push_str(&format!("Default: {}", setting.default));
     let width = ui.available_width();
     let field_id = format!("tp_cfg_{}", setting.name);
+    let mut enter = false;
 
     if width >= STACK_ROW_WIDTH {
-        setting_row(ui, p, &title, &setting.description, |ui| {
+        setting_row(ui, p, &title, &detail, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             // Right-to-left row: Reset, Apply, TextField.
             if ui
                 .add_enabled_ui(!saving && !is_default, |ui| {
-                    IconButton::new(Icon::RotateCcw, &format!("Reset {} to default", setting.name))
+                    IconButton::new(Icon::RotateCcw, &format!("Reset {title} to default"))
                         .show(ui, p)
                 })
                 .inner
@@ -965,7 +907,7 @@ fn show_config_row(
             {
                 *pending_set = Some((setting.name.clone(), draft.trim().to_owned()));
             }
-            text_field(
+            let field = text_field(
                 ui,
                 p,
                 &field_id,
@@ -974,6 +916,7 @@ fn show_config_row(
                 120.0,
                 FieldStyle { mono: true, ..Default::default() },
             );
+            enter = is_entered(ui, &field);
         });
     } else {
         ui.label(
@@ -982,12 +925,12 @@ fn show_config_row(
                 .color(p.foreground),
         );
         ui.add_space(2.0);
-        ui.label(muted(p, &setting.description));
+        ui.label(muted(p, &detail));
         ui.add_space(8.0);
         let field_w = (width - 120.0).clamp(100.0, 220.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            text_field(
+            let field = text_field(
                 ui,
                 p,
                 &field_id,
@@ -996,6 +939,7 @@ fn show_config_row(
                 field_w,
                 FieldStyle { mono: true, ..Default::default() },
             );
+            enter = is_entered(ui, &field);
             let apply_btn = busy_button(
                 TextButton::new(
                     if dirty { ButtonKind::Primary } else { ButtonKind::Secondary },
@@ -1014,7 +958,7 @@ fn show_config_row(
             }
             if ui
                 .add_enabled_ui(!saving && !is_default, |ui| {
-                    IconButton::new(Icon::RotateCcw, &format!("Reset {} to default", setting.name))
+                    IconButton::new(Icon::RotateCcw, &format!("Reset {title} to default"))
                         .show(ui, p)
                 })
                 .inner
@@ -1023,6 +967,10 @@ fn show_config_row(
                 *pending_unset = Some(setting.name.clone());
             }
         });
+    }
+
+    if enter && dirty && !saving && !draft.trim().is_empty() {
+        *pending_set = Some((setting.name.clone(), draft.trim().to_owned()));
     }
 
     if let Some(err) = state.config_errors.get(&setting.name) {
@@ -1080,8 +1028,9 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
 
         if state.logs_open {
             row_rule(ui, p);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.set_min_height(ui_row(CONTROL_HEIGHT));
                 ui.label(muted(p, "Lines"));
                 if let Some(next_lines) = segmented_control(ui, p, LOG_LINE_CHOICES, state.log_lines) {
                     state.log_lines = next_lines;
@@ -1095,7 +1044,7 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
             });
             ui.add_space(8.0);
             if state.loading_logs && state.logs.is_none() {
-                loading_row(ui, p, "Reading daemon logs…");
+                loading_row(ui, p, "Reading daemon logs");
             } else {
                 match &state.logs {
                     None => {
@@ -1112,21 +1061,24 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
                             .fill(field_fill(p))
                             .stroke(Stroke::new(1.0, p.border))
                             .corner_radius(6)
-                            .inner_margin(egui::Margin::same(10))
+                            .inner_margin(egui::Margin::same(1))
                             .show(ui, |ui| {
                                 egui::ScrollArea::both()
                                     .id_salt("tp_daemon_logs_scroll")
-                                    .max_height(240.0)
+                                    .max_height(258.0)
                                     .auto_shrink([false, true])
+                                    .stick_to_bottom(true)
                                     .show(ui, |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&logs.text)
-                                                    .font(ui_mono(11.5))
-                                                    .color(p.foreground),
-                                            )
-                                            .selectable(true),
-                                        );
+                                        egui::Frame::new().inner_margin(egui::Margin::same(9)).show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&logs.text)
+                                                        .font(ui_mono(11.5))
+                                                        .color(p.foreground),
+                                                )
+                                                .selectable(true),
+                                            );
+                                        });
                                     });
                             });
                     }
@@ -1143,27 +1095,27 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
             None => (
                 "Doctor".to_owned(),
                 "Check launchers, listener ownership, and local daemon health.".to_owned(),
-                p.foreground_muted,
+                None,
             ),
             Some(Err(trouble)) => (
                 "Doctor failed".to_owned(),
                 trouble.display_message().to_owned(),
-                p.dot_danger,
+                Some(p.dot_danger),
             ),
             Some(Ok((report, _))) => match report.issues.len() {
                 0 => (
                     "Doctor: no issues found".to_owned(),
                     format!("Endpoint {} · listener {}", report.endpoint, report.listener),
-                    p.dot_success,
+                    Some(p.dot_success),
                 ),
                 n => (
                     format!("Doctor: {} found", plural(n, "issue")),
                     format!("Endpoint {} · listener {}", report.endpoint, report.listener),
-                    p.dot_warning,
+                    Some(p.dot_warning),
                 ),
             },
         };
-        status_row(ui, p, (&title, &detail, color), |ui| {
+        result_row(ui, p, (&title, &detail, color), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let btn = busy_button(
                 TextButton::new(ButtonKind::Secondary, "Run doctor").icon(Icon::Activity),
@@ -1197,14 +1149,14 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
         let (title, detail, color) = match &state.migrate {
             None => (
                 "Migration check".to_owned(),
-                "Audit PATH precedence, symlinks, services, and conflicts with tp migrate --dry-run."
+                "Look for other installations, PATH entries and services that get in the way. Changes nothing."
                     .to_owned(),
-                p.foreground_muted,
+                None,
             ),
             Some(Err(trouble)) => (
                 "Migration check failed".to_owned(),
                 trouble.display_message().to_owned(),
-                p.dot_danger,
+                Some(p.dot_danger),
             ),
             Some(Ok(report)) => {
                 let c = &report.counts;
@@ -1222,12 +1174,12 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
                 } else {
                     p.dot_success
                 };
-                ("Migration check".to_owned(), summary, tone_color)
+                ("Migration check".to_owned(), summary, Some(tone_color))
             }
         };
 
         let mut ask_migrate_fix = None;
-        status_row(ui, p, (&title, &detail, color), |ui| {
+        result_row(ui, p, (&title, &detail, color), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let btn = busy_button(
                 TextButton::new(ButtonKind::Secondary, "Run migration check").icon(Icon::ShieldCheck),
@@ -1315,10 +1267,10 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
     card(ui, p, |ui| {
         let mut ask_rollback = None;
         let detail = match &state.releases {
-            None => "Retained local releases managed by tp.".to_owned(),
+            None => "Local releases that tp keeps.".to_owned(),
             Some(Err(trouble)) => trouble.display_message().to_owned(),
-            Some(Ok(list)) if list.items.is_empty() => "No retained releases found.".to_owned(),
-            Some(Ok(list)) => format!("{} retained", plural(list.items.len(), "release")),
+            Some(Ok(list)) if list.items.is_empty() => "tp keeps no releases.".to_owned(),
+            Some(Ok(list)) => format!("{} kept", plural(list.items.len(), "release")),
         };
         setting_row(ui, p, "Installed releases", &detail, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -1360,23 +1312,34 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
             for release in &list.items {
                 row_rule(ui, p);
                 let label = release.display_label();
-                let subtitle = if release.tag.is_some() {
-                    release.directory.as_str()
-                } else {
-                    "Local build"
+                let subtitle = match release.tag.as_deref() {
+                    None => "Local build",
+                    Some(tag) if tag == release.directory => "",
+                    Some(_) => release.directory.as_str(),
                 };
                 setting_row(ui, p, label, subtitle, |ui| {
                     if release.active {
                         badge(ui, p, Tone::Success, "Active");
                     } else if release.rollback {
-                        badge(ui, p, Tone::Warning, "Rollback target");
-                    } else {
-                        badge(ui, p, Tone::Neutral, "Retained");
+                        badge(ui, p, Tone::Neutral, "Rollback target");
                     }
                 });
             }
         }
     });
+}
+
+/// A row for a check, with a dot once it has a result.
+fn result_row(
+    ui: &mut Ui,
+    p: &Palette,
+    (title, detail, dot): (&str, &str, Option<Color32>),
+    control: impl FnOnce(&mut Ui),
+) {
+    match dot {
+        Some(dot) => status_row(ui, p, (title, detail, dot), control),
+        None => setting_row(ui, p, title, detail, control),
+    }
 }
 
 fn show_confirm_dialog(
@@ -1505,6 +1468,10 @@ fn show_working_agents_warning(ui: &mut Ui, p: &Palette, working_agents: usize) 
     notice(ui, p, Icon::TriangleAlert, Tone::Warning, &text);
 }
 
+fn is_entered(ui: &Ui, field: &egui::Response) -> bool {
+    field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
 fn busy_button<'a>(button: TextButton<'a>, busy: bool) -> TextButton<'a> {
     if !busy {
         button
@@ -1513,15 +1480,6 @@ fn busy_button<'a>(button: TextButton<'a>, busy: bool) -> TextButton<'a> {
     } else {
         button.icon(Icon::Hourglass)
     }
-}
-
-fn loading_pill(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        paint_loading_mark(ui, p, rect.center());
-        ui.label(muted(p, text));
-    });
 }
 
 fn loading_row(ui: &mut Ui, p: &Palette, text: &str) {
@@ -1550,19 +1508,15 @@ fn fact_row(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
         ui.add_space(4.0);
         return;
     }
-    let size = Vec2::new(width, ui_row(24.0));
+    let column = ui_row(160.0);
+    let galley = wrapped_galley(ui, value, font.clone(), p.foreground, width - column);
+    let line = galley.rows.first().map_or(0.0, |row| row.height());
+    let size = Vec2::new(width, ui_row(24.0) + galley.size().y - line);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    paint_cached_text(
-        ui.painter(),
-        rect.left_center(),
-        Align2::LEFT_CENTER,
-        name,
-        font.clone(),
-        p.foreground_muted,
-    );
-    let area = rect.with_min_x(rect.left() + ui_row(160.0));
-    let mut cell = ui.new_child(UiBuilder::new().max_rect(area).layout(Layout::left_to_right(Align::Center)));
-    cell.add(egui::Label::new(RichText::new(value).font(font).color(p.foreground)).truncate());
+    let center = rect.top() + ui_row(12.0);
+    paint_cached_text(ui.painter(), Pos2::new(rect.left(), center), Align2::LEFT_CENTER, name, font, p.foreground_muted);
+    let top = row_galley_top(ui.painter(), center, &galley);
+    label_at(ui, Pos2::new(rect.left() + column, top), galley);
 }
 
 fn command_box(ui: &mut Ui, p: &Palette, text: &str) {
@@ -1581,7 +1535,7 @@ fn command_box(ui: &mut Ui, p: &Palette, text: &str) {
 mod tests {
     use super::*;
     use crate::theme::ThemeKind;
-    use crate::tp::{ConfigSetting, DaemonLimits, ReleaseEntry};
+    use crate::tp::{ConfigSetting, ReleaseEntry};
     use egui::{Event, PointerButton, RawInput};
 
     fn seeded_state(running: bool) -> DaemonControlState {

@@ -941,7 +941,7 @@ pub fn show_timeline_for(
     }
     if is_active_pane {
         state.find.first_row = first.get().map(|(row, _)| row);
-        find::show_bar(ui, state, &p, view);
+        find::show_bar(ui, state, &p, view, overview_shown);
     }
     if wants_older {
         state.fetch_older(&agent_id);
@@ -2133,17 +2133,15 @@ fn show_working(
             ui.painter(),
             at,
             Align2::LEFT_CENTER,
-            &base_label,
-            font.clone(),
+            format!("{base_label} ·"),
+            font,
             p.foreground_muted,
         );
-        let sep_x = base_rect.right() + 6.0;
-        let quiet_full = format!("· {quiet_text}");
         let quiet_rect = paint_cached_text(
             ui.painter(),
-            Pos2::new(sep_x, cy),
+            Pos2::new(base_rect.right(), cy),
             Align2::LEFT_CENTER,
-            &quiet_full,
+            format!(" {quiet_text}"),
             ui_font(Weight::Medium, 13.0),
             p.status_warning,
         );
@@ -2174,7 +2172,7 @@ fn show_working(
         }
         if let Some(secs) = quiet_secs {
             let tip = format!(
-                "No activity for {}. The agent may be waiting on a slow command or stalled — inspect the timeline or Stop to cancel.",
+                "No activity for {}. The agent may be waiting for a slow command, or it has stalled.",
                 format_duration_secs(secs)
             );
             tooltip(resp, p, &tip, None);
@@ -2695,7 +2693,7 @@ fn show_message_footer(
     }
     let tokens = ctx.usage.map_or(0, |u| u.input_tokens.unwrap_or(0).saturating_add(u.output_tokens.unwrap_or(0)));
     if details && tokens > 0 {
-        parts.push((None, format!("{} tokens reported", format_tokens(tokens))));
+        parts.push((None, format!("{} tokens", format_tokens(tokens))));
     }
     if details && let Some(cost) = ctx.usage.and_then(|u| u.total_cost_usd).filter(|c| *c > 0.0) {
         parts.push((None, format!("{} reported", format_cost(cost))));
@@ -4158,7 +4156,7 @@ pub(super) fn show_known_detail(
     ui.spacing_mut().item_spacing.y = 0.0;
     if let (Some(plan), None) = (detail.and_then(ToolCallDetail::plan), error) {
         if style.raw {
-            show_section_header(ui, p, "PLAN", Some("RAW"), p.accent_text());
+            show_section_header(ui, p, "Plan", None, false);
             show_raw_block(ui, plan, p.foreground, style, MAX_DETAIL_LINES);
         } else {
             egui::Frame::new()
@@ -4169,23 +4167,20 @@ pub(super) fn show_known_detail(
     }
 
     let drew = Cell::new(false);
-    let start_section = |ui: &mut Ui, label: &str, badge: Option<&str>, accent: Color32| {
+    let start_section = |ui: &mut Ui, label: &str, format: Option<&str>, failed: bool| {
         if drew.replace(true) {
             show_rule(ui, style);
         }
-        show_section_header(ui, p, label, badge, accent);
+        show_section_header(ui, p, label, format, failed);
     };
 
-    let accent = p.accent_text();
-    let success = p.status_text(p.status_success, p.surface1);
     let danger = p.status_text(p.status_danger, p.surface1);
     let has_failure = error.is_some()
         || detail.is_some_and(|d| d.exit_code.is_some_and(|code| code != 0));
 
     if let Some(d) = detail {
         if let Some(command) = d.command.as_deref().filter(|s| !s.trim().is_empty()) {
-            let badge = style.raw.then_some("RAW");
-            start_section(ui, "COMMAND", badge, accent);
+            start_section(ui, "Command", None, false);
             if style.raw {
                 show_raw_block(ui, &format!("$\u{a0}{command}"), p.foreground, style, MAX_DETAIL_LINES);
             } else {
@@ -4194,7 +4189,7 @@ pub(super) fn show_known_detail(
         }
         if let Some(path) = d.file_path.as_deref().or(d.path.as_deref()).filter(|s| !s.trim().is_empty()) {
             let rel = relative_path(path, style.cwd);
-            start_section(ui, "PATH", None, accent);
+            start_section(ui, "Path", None, false);
             if style.raw {
                 show_raw_block(ui, rel, p.foreground, style, MAX_DETAIL_LINES);
             } else {
@@ -4202,7 +4197,7 @@ pub(super) fn show_known_detail(
             }
         }
         if let Some(query) = d.pattern.as_deref().or(d.query.as_deref()).filter(|s| !s.trim().is_empty()) {
-            start_section(ui, "QUERY", None, accent);
+            start_section(ui, "Query", None, false);
             if style.raw {
                 show_raw_block(ui, query, p.foreground, style, MAX_DETAIL_LINES);
             } else {
@@ -4210,7 +4205,7 @@ pub(super) fn show_known_detail(
             }
         }
         if let Some(url) = d.url.as_deref().filter(|s| !s.trim().is_empty()) {
-            start_section(ui, "URL", None, accent);
+            start_section(ui, "URL", None, false);
             if style.raw {
                 show_raw_block(ui, url, p.foreground, style, MAX_DETAIL_LINES);
             } else {
@@ -4219,13 +4214,13 @@ pub(super) fn show_known_detail(
         }
         if let Some(description) = d.description.as_deref().filter(|s| !s.trim().is_empty()) {
             if style.raw {
-                start_section(ui, "DESCRIPTION", Some("RAW"), accent);
+                start_section(ui, "Description", None, false);
                 show_raw_block(ui, description, p.foreground, style, MAX_DETAIL_LINES);
             } else if looks_like_markdown(description) {
-                start_section(ui, "DESCRIPTION", Some("MARKDOWN"), accent);
+                start_section(ui, "Description", Some("Markdown"), false);
                 show_formatted_block(ui, description, BlockFormat::Markdown, false, p.foreground, style, MAX_DETAIL_LINES);
             } else {
-                start_section(ui, "DESCRIPTION", None, accent);
+                start_section(ui, "Description", None, false);
                 show_raw_block(ui, description, p.foreground, style, MAX_DETAIL_LINES);
             }
         }
@@ -4236,7 +4231,7 @@ pub(super) fn show_known_detail(
             .filter(|s| !s.trim().is_empty())
         {
             let fmt = classify_block(input, true, true, style.raw, MAX_DETAIL_LINES);
-            start_section(ui, "INPUT", fmt.badge(), accent);
+            start_section(ui, "Input", fmt.badge(), false);
             show_formatted_block(ui, input, fmt, true, p.foreground, style, MAX_DETAIL_LINES);
         }
         if d.unified_diff.is_some() || d.old_string.is_some() || d.new_string.is_some() {
@@ -4248,13 +4243,12 @@ pub(super) fn show_known_detail(
         if let Some(body) = detail_body(d).filter(|s| !s.trim().is_empty()) {
             let allow_md = !is_code_or_shell_tool(d);
             let fmt = classify_block(body, allow_md, false, style.raw, MAX_DETAIL_LINES);
-            let out_accent = if has_failure { danger } else { success };
-            start_section(ui, "OUTPUT", fmt.badge(), out_accent);
+            start_section(ui, "Output", fmt.badge(), has_failure);
             show_formatted_block(ui, body, fmt, false, p.foreground, style, MAX_DETAIL_LINES);
         }
         if let Some(code) = d.exit_code.filter(|code| *code != 0) {
-            start_section(ui, "EXIT CODE", None, danger);
-            show_raw_block(ui, &format!("Exit code {code}"), danger, style, MAX_DETAIL_LINES);
+            start_section(ui, &format!("Exit code {code}"), None, true);
+            ui.add_space(4.0);
         }
     }
     if detail
@@ -4263,13 +4257,13 @@ pub(super) fn show_known_detail(
         && let Some(description) = extra_description.filter(|s| !s.trim().is_empty())
     {
         if style.raw {
-            start_section(ui, "DESCRIPTION", Some("RAW"), accent);
+            start_section(ui, "Description", None, false);
             show_raw_block(ui, description, p.foreground, style, MAX_DETAIL_LINES);
         } else if looks_like_markdown(description) {
-            start_section(ui, "DESCRIPTION", Some("MARKDOWN"), accent);
+            start_section(ui, "Description", Some("Markdown"), false);
             show_formatted_block(ui, description, BlockFormat::Markdown, false, p.foreground, style, MAX_DETAIL_LINES);
         } else {
-            start_section(ui, "DESCRIPTION", None, accent);
+            start_section(ui, "Description", None, false);
             show_raw_block(ui, description, p.foreground, style, MAX_DETAIL_LINES);
         }
     }
@@ -4277,7 +4271,7 @@ pub(super) fn show_known_detail(
         .filter(|s| !s.trim().is_empty())
         .filter(|error| !detail.is_some_and(|d| error_repeats(d, error)))
     {
-        start_section(ui, "ERROR", None, danger);
+        start_section(ui, "Error", None, true);
         if style.raw {
             show_raw_block(ui, error, danger, style, MAX_DETAIL_LINES);
         } else {
@@ -4605,7 +4599,19 @@ fn show_permission(
             if let Some(plan) = request.plan() {
                 ui.add_space(8.0);
                 show_markdown(ui, p, plan, ctx.md_style(), ctx.cwd);
-            } else if request.detail.is_some() {
+            } else if let Some(detail) = request.detail.as_ref().filter(|detail| !has_diff(detail))
+                && has_known_detail(Some(detail), None)
+            {
+                // The sections bring a margin of 12 px, which the card has already.
+                ui.add_space(4.0);
+                let area = ui.available_rect_before_wrap();
+                let mut body = ui.new_child(egui::UiBuilder::new().max_rect(area.expand2(Vec2::new(12.0, 0.0))));
+                scrolling_body(&mut body, &format!("permission/{}", request.id), |ui| {
+                    show_tool_detail(ui, Some(detail), None, ctx.detail_style());
+                });
+                ui.advance_cursor_after_rect(body.min_rect().intersect(area));
+                ui.add_space(-6.0);
+            } else if request.detail.as_ref().is_some_and(has_diff) {
                 ui.add_space(10.0);
                 egui::Frame::new()
                     .fill(p.surface0)

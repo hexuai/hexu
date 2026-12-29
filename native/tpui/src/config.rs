@@ -946,7 +946,7 @@ pub struct AppConfig {
     pub disabled_plugin_uis: BTreeSet<String>,
     #[serde(default = "default_true")]
     pub show_fps_hud: bool,
-    /// Shows the overview card beside or floating over the conversation when space allows.
+    /// Shows the overview card beside the conversation where there is room.
     #[serde(default = "default_true")]
     pub show_overview: bool,
     /// Shows the app in shades of grey, without animations and effects.

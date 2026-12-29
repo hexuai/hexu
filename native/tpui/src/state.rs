@@ -2834,6 +2834,10 @@ pub struct AppState {
     pub show_left_sidebar: bool,
     pub left_sidebar_width: f32,
     pub show_right_explorer: bool,
+    /// Whether the overview card has no room beside the conversation on screen, and whether it was
+    /// opened over it.
+    pub overview_floats: bool,
+    pub overview_over: bool,
     pub right_explorer_width: f32,
     pub focus_mode: bool,
 
@@ -3182,6 +3186,8 @@ impl AppState {
             show_left_sidebar: true,
             left_sidebar_width: 280.0,
             show_right_explorer: false,
+            overview_floats: false,
+            overview_over: false,
             right_explorer_width: 340.0,
             focus_mode: false,
             explorer: ExplorerState::default(),
