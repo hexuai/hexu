@@ -1,7 +1,7 @@
 //! The help button of the sidebar: how the connection and this window are doing, and where to ask.
 
 use crate::icons::Icon;
-use crate::state::{AppState, ConnectionState, RTT_HISTORY};
+use crate::state::{AppState, ConnectionState, RTT_HISTORY, format_latency};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
     IconButton, MenuRow, lines_tooltip, menu_row, menu_separator, muted, neutral_fill,
@@ -43,16 +43,16 @@ fn facts(state: &AppState) -> Vec<Fact> {
     if matches!(state.connection, ConnectionState::Connected(_)) {
         facts.push(Fact {
             label: "Latency",
-            value: state.rtt_ms.map_or_else(|| "Measuring".to_owned(), |ms| format!("{ms} ms")),
+            value: state.rtt.map_or_else(|| "Measuring".to_owned(), format_latency),
             trace: Some(Trace {
-                shares: newest(&state.rtt_history, |ms| *ms as f32 / LATENCY_LIMIT_MS),
-                explanation: "One bar per check, 15 seconds apart. A full bar is 100 ms or more.",
+                shares: newest(&state.rtt_history, |rtt| rtt.as_secs_f32() * 1_000.0 / LATENCY_LIMIT_MS),
+                explanation: "One bar per check, a second apart. A full bar is 100 ms or more.",
             }),
         });
     }
     facts.push(Fact {
         label: "Layout time",
-        value: format!("{:.2} ms", state.frame_stats.hud.0 / 1_000.0),
+        value: layout_text(state.frame_stats.hud.0),
         trace: Some(Trace {
             shares: newest(&state.frame_stats.frames, |frame| frame.layout_us / LAYOUT_LIMIT_US),
             explanation: "One bar per frame. A full bar is 16.7 ms or more, a whole frame at 60 Hz.",
@@ -71,6 +71,10 @@ fn facts(state: &AppState) -> Vec<Fact> {
     facts.push(fact("tpui", crate::releases::version().to_owned()));
     facts.push(fact("Workspaces", state.workspaces.len().to_string()));
     facts
+}
+
+fn layout_text(us: f32) -> String {
+    if us < 999.5 { format!("{us:.0} µs") } else { format!("{:.2} ms", us / 1_000.0) }
 }
 
 fn newest<T>(items: &std::collections::VecDeque<T>, share: impl Fn(&T) -> f32) -> Vec<f32> {
@@ -222,6 +226,7 @@ fn paint_trace(ui: &Ui, p: &Palette, area: Rect, shares: &[f32]) {
 mod tests {
     use super::*;
     use crate::ui::tests::test_ctx_and_state;
+    use std::time::Duration;
 
     fn connect(state: &mut AppState, info: &str) {
         state.connection = ConnectionState::Connected(serde_json::from_str(info).unwrap());
@@ -265,10 +270,30 @@ mod tests {
     }
 
     #[test]
+    fn times_below_a_millisecond_are_not_zero() {
+        let (ctx, mut state) = test_ctx_and_state();
+        connect(&mut state, "{}");
+        for (ns, shown) in [
+            (840, "840 ns"),
+            (1_000, "1 µs"),
+            (184_300, "184 µs"),
+            (999_999, "999 µs"),
+            (1_000_000, "1 ms"),
+            (42_700_000, "42 ms"),
+        ] {
+            state.rtt = Some(Duration::from_nanos(ns));
+            let texts = texts(&ctx, &state);
+            let label = texts.iter().position(|text| text == "Latency");
+            assert_eq!(label.map(|at| texts[at + 1].as_str()), Some(shown), "{texts:?}");
+        }
+        assert_eq!([840.0, 999.7, 1_170.0].map(layout_text), ["840 µs", "1.00 ms", "1.17 ms"]);
+    }
+
+    #[test]
     fn a_slow_check_fills_its_bar() {
         let (ctx, mut state) = test_ctx_and_state();
         connect(&mut state, "{}");
-        state.rtt_history = [50, 400].into();
+        state.rtt_history = [50, 400].map(Duration::from_millis).into();
         let bars = |state: &AppState, color: Color32| -> Vec<f32> {
             let height = |shape: &egui::Shape| match shape {
                 egui::Shape::Rect(bar) if bar.fill == color => Some(bar.rect.height()),

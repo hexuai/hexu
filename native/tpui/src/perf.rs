@@ -239,6 +239,32 @@ pub struct ProcessUsage {
     pub threads: u64,
 }
 
+/// Resident memory of the connected local Paseo daemon and its helper workers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DaemonMemory {
+    /// Total resident memory (RSS) in bytes across the daemon process and its helper workers
+    /// (supervisor, worker, native plugins, terminal/speech workers; excludes agent processes).
+    pub memory: u64,
+    /// Number of daemon/helper processes included in `memory`.
+    pub processes: u32,
+}
+
+/// Identifies a local connected daemon for background memory sampling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DaemonTarget {
+    pub server_id: String,
+    pub daemon_url: String,
+}
+
+/// Cached TPUI and local daemon usage sampled off the UI thread for the perf popup.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PopupUsageSnapshot {
+    pub sampled: bool,
+    pub tpui: Option<ProcessUsage>,
+    pub daemon_sampled: bool,
+    pub daemon: Option<DaemonMemory>,
+}
+
 /// What this process holds, where the system has `/proc`.
 pub fn process_usage() -> Option<ProcessUsage> {
     parse_usage(&std::fs::read_to_string("/proc/self/status").ok()?)
@@ -255,6 +281,333 @@ fn parse_usage(status: &str) -> Option<ProcessUsage> {
     })
 }
 
+fn parse_rss_bytes(status: &str) -> Option<u64> {
+    let value = status.lines().find_map(|line| line.strip_prefix("VmRSS:"))?;
+    Some(value.split_ascii_whitespace().next()?.parse::<u64>().ok()? * 1024)
+}
+
+fn parse_ppid(status: &str) -> Option<u32> {
+    let value = status.lines().find_map(|line| line.strip_prefix("PPid:"))?;
+    value.split_ascii_whitespace().next()?.parse::<u32>().ok()
+}
+
+fn parse_status_name(status: &str) -> Option<&str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Name:"))
+        .map(str::trim)
+}
+
+fn extract_port(addr: &str) -> Option<u16> {
+    let trimmed = addr.trim();
+    let after_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
+    if after_scheme.starts_with('/') {
+        return None;
+    }
+    let authority = after_scheme.split(['/', '?', '#']).next()?;
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (_, rest) = after_bracket.split_once(']')?;
+        rest.strip_prefix(':')?.parse().ok()
+    } else {
+        authority.rsplit_once(':')?.1.parse().ok()
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PidFile {
+    pid: u32,
+    #[serde(default)]
+    listen: Option<String>,
+    #[serde(default)]
+    server_id: Option<String>,
+}
+
+fn resolve_pid_from_pidfile(json: &str, target: &DaemonTarget) -> Option<u32> {
+    let parsed: PidFile = serde_json::from_str(json).ok()?;
+    if parsed.pid == 0 {
+        return None;
+    }
+    let file_server_id = parsed.server_id.as_deref().map(str::trim).unwrap_or("");
+    let target_server_id = target.server_id.trim();
+    if !file_server_id.is_empty() && !target_server_id.is_empty() {
+        return (file_server_id == target_server_id).then_some(parsed.pid);
+    }
+    let file_port = parsed.listen.as_deref().and_then(extract_port);
+    let target_port = extract_port(&target.daemon_url);
+    if let (Some(fp), Some(tp)) = (file_port, target_port) {
+        return (fp == tp).then_some(parsed.pid);
+    }
+    if target_port.is_some() {
+        return None;
+    }
+    Some(parsed.pid)
+}
+
+/// Returns whether a process is part of the Paseo daemon itself (supervisor, worker, native plugin,
+/// terminal/speech worker) rather than a spawned agent, terminal shell, or user script.
+fn is_daemon_helper(comm: &str, cmdline: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(cmdline);
+    let text = text.trim_end_matches('\0');
+    let mut parts = text.split('\0').filter(|s| !s.is_empty());
+    let program = parts.next().unwrap_or("");
+    let exe_name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let args: Vec<&str> = parts.collect();
+
+    if matches!(
+        exe_name,
+        "paseo-daemon" | "paseo-worker" | "paseo-terminal-worker" | "paseo-speech-worker"
+    ) {
+        return true;
+    }
+    if program.contains("/native-plugins/") && exe_name.ends_with(".plugin") {
+        return true;
+    }
+    if matches!(comm, "paseo-daemon" | "paseo-worker") {
+        return true;
+    }
+    if matches!(exe_name, "paseo" | "paseo-tp" | "node" | "bun" | "paseo-bun") {
+        if args.len() >= 2 && args[0] == "daemon" && args[1] == "run" {
+            return true;
+        }
+        return args.iter().any(|arg| {
+            arg.contains("supervisor-entrypoint")
+                || arg.contains("daemon-worker")
+                || arg.contains("plugin-process")
+                || arg.contains("terminal-worker")
+                || arg.contains("speech-worker")
+        });
+    }
+    false
+}
+
+/// Reads direct child PIDs of `pid` from `/proc/<pid>/task/*/children`.
+/// Returns `None` if the kernel does not expose `task/*/children` files.
+fn read_direct_children_from_task(proc_root: &std::path::Path, pid: u32) -> Option<Vec<u32>> {
+    let task_dir = proc_root.join(pid.to_string()).join("task");
+    let entries = std::fs::read_dir(task_dir).ok()?;
+    let mut found_children_file = false;
+    let mut children = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path().join("children");
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            found_children_file = true;
+            for tok in text.split_ascii_whitespace() {
+                if let Ok(child_pid) = tok.parse::<u32>() {
+                    children.push(child_pid);
+                }
+            }
+        }
+    }
+    found_children_file.then_some(children)
+}
+
+fn build_ppid_map(proc_root: &std::path::Path) -> std::collections::HashMap<u32, Vec<u32>> {
+    let mut map: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    let Ok(entries) = std::fs::read_dir(proc_root) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
+            continue;
+        };
+        if let Some(ppid) = parse_ppid(&status) {
+            map.entry(ppid).or_default().push(pid);
+        }
+    }
+    map
+}
+
+/// Sums resident memory (RSS) for `root_pid` and its daemon helper descendants under `proc_root`.
+/// Stops descending at non-daemon children so agent, terminal, and script processes are excluded.
+fn daemon_memory_in(proc_root: &std::path::Path, root_pid: u32) -> Option<DaemonMemory> {
+    let root_dir = proc_root.join(root_pid.to_string());
+    let root_status = std::fs::read_to_string(root_dir.join("status")).ok()?;
+    let root_comm = parse_status_name(&root_status).unwrap_or("");
+    let root_cmdline = std::fs::read(root_dir.join("cmdline")).unwrap_or_default();
+    if !is_daemon_helper(root_comm, &root_cmdline) {
+        return None;
+    }
+
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    visited.insert(root_pid);
+    queue.push_back((root_pid, Some(root_status)));
+
+    let mut ppid_map: Option<std::collections::HashMap<u32, Vec<u32>>> = None;
+    let mut total_memory = 0u64;
+    let mut processes = 0u32;
+
+    while let Some((pid, cached_status)) = queue.pop_front() {
+        let status = match cached_status {
+            Some(s) => s,
+            None => match std::fs::read_to_string(proc_root.join(pid.to_string()).join("status")) {
+                Ok(s) => s,
+                Err(_) => continue,
+            },
+        };
+        if let Some(rss) = parse_rss_bytes(&status) {
+            total_memory = total_memory.saturating_add(rss);
+            processes += 1;
+        }
+        let children = match read_direct_children_from_task(proc_root, pid) {
+            Some(list) => list,
+            None => {
+                let map = ppid_map.get_or_insert_with(|| build_ppid_map(proc_root));
+                map.get(&pid).cloned().unwrap_or_default()
+            }
+        };
+        for child_pid in children {
+            if !visited.insert(child_pid) {
+                continue;
+            }
+            let child_dir = proc_root.join(child_pid.to_string());
+            let Ok(child_status) = std::fs::read_to_string(child_dir.join("status")) else {
+                continue;
+            };
+            let child_comm = parse_status_name(&child_status).unwrap_or("");
+            let child_cmdline = std::fs::read(child_dir.join("cmdline")).unwrap_or_default();
+            if is_daemon_helper(child_comm, &child_cmdline) {
+                queue.push_back((child_pid, Some(child_status)));
+            }
+        }
+    }
+
+    (processes > 0).then_some(DaemonMemory {
+        memory: total_memory,
+        processes,
+    })
+}
+
+fn sample_daemon_memory(target: &DaemonTarget) -> Option<DaemonMemory> {
+    let home = crate::places::paseo_home()?;
+    let pid_json = std::fs::read_to_string(home.join("paseo.pid")).ok()?;
+    let root_pid = resolve_pid_from_pidfile(&pid_json, target)?;
+    daemon_memory_in(std::path::Path::new("/proc"), root_pid)
+}
+
+#[derive(Default)]
+struct CachedPopupUsage {
+    sampled: bool,
+    sampled_at: Option<std::time::Instant>,
+    tpui: Option<ProcessUsage>,
+    daemon_target: Option<DaemonTarget>,
+    daemon_sampled: bool,
+    daemon: Option<DaemonMemory>,
+}
+
+#[derive(Default)]
+struct SamplerRequest {
+    pending: bool,
+    target: Option<DaemonTarget>,
+    ctx: Option<egui::Context>,
+}
+
+struct PopupUsageSampler {
+    cached: std::sync::Mutex<CachedPopupUsage>,
+    req: std::sync::Mutex<SamplerRequest>,
+    cv: std::sync::Condvar,
+}
+
+static POPUP_USAGE_SAMPLER: std::sync::OnceLock<std::sync::Arc<PopupUsageSampler>> =
+    std::sync::OnceLock::new();
+
+fn popup_usage_sampler() -> &'static std::sync::Arc<PopupUsageSampler> {
+    POPUP_USAGE_SAMPLER.get_or_init(|| {
+        let sampler = std::sync::Arc::new(PopupUsageSampler {
+            cached: std::sync::Mutex::new(CachedPopupUsage::default()),
+            req: std::sync::Mutex::new(SamplerRequest::default()),
+            cv: std::sync::Condvar::new(),
+        });
+        let worker = std::sync::Arc::clone(&sampler);
+        let _ = std::thread::Builder::new()
+            .name("paseo-perf-mem".into())
+            .spawn(move || {
+                lower_worker_thread_priority();
+                loop {
+                    let (target, ctx) = {
+                        let mut req = worker
+                            .req
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        while !req.pending {
+                            req = worker
+                                .cv
+                                .wait(req)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                        req.pending = false;
+                        (req.target.clone(), req.ctx.clone())
+                    };
+                    let tpui = process_usage();
+                    let daemon = target.as_ref().and_then(sample_daemon_memory);
+                    {
+                        let mut cached = worker
+                            .cached
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        cached.sampled = true;
+                        cached.sampled_at = Some(std::time::Instant::now());
+                        cached.tpui = tpui;
+                        cached.daemon_target = target;
+                        cached.daemon_sampled = true;
+                        cached.daemon = daemon;
+                    }
+                    if let Some(ctx) = ctx {
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        sampler
+    })
+}
+
+/// Returns the latest cached TPUI and local daemon usage without doing any filesystem or `/proc`
+/// I/O on the calling thread. Triggers an on-demand background refresh when stale or when `target`
+/// changed; the worker stays parked while the popup is closed.
+pub fn popup_usage_snapshot(
+    target: Option<DaemonTarget>,
+    max_age: std::time::Duration,
+    ctx: &egui::Context,
+) -> PopupUsageSnapshot {
+    let sampler = popup_usage_sampler();
+    let (snapshot, needs_refresh) = {
+        let cached = sampler
+            .cached
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let target_matches = cached.daemon_target == target;
+        let stale = !cached.sampled
+            || !target_matches
+            || cached
+                .sampled_at
+                .is_none_or(|at| at.elapsed() >= max_age);
+        let snap = PopupUsageSnapshot {
+            sampled: cached.sampled,
+            tpui: cached.tpui,
+            daemon_sampled: cached.daemon_sampled && target_matches,
+            daemon: if target_matches { cached.daemon } else { None },
+        };
+        (snap, stale)
+    };
+    if needs_refresh {
+        let mut req = sampler
+            .req
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !req.pending || req.target != target {
+            req.target = target;
+            req.ctx = Some(ctx.clone());
+            req.pending = true;
+            sampler.cv.notify_one();
+        }
+    }
+    snapshot
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +621,229 @@ mod tests {
         };
         assert_eq!(parse_usage(status), Some(usage));
         assert_eq!(parse_usage("Name:\ttpui\n"), None);
+    }
+
+    #[test]
+    fn pidfile_matches_connected_daemon_by_server_id_or_port() {
+        let pidfile = r#"{"pid": 4242, "listen": "127.0.0.1:6767", "serverId": "srv_abc"}"#;
+        assert_eq!(
+            resolve_pid_from_pidfile(
+                pidfile,
+                &DaemonTarget {
+                    server_id: "srv_abc".into(),
+                    daemon_url: "ws://127.0.0.1:6767/ws".into(),
+                }
+            ),
+            Some(4242)
+        );
+        assert_eq!(
+            resolve_pid_from_pidfile(
+                pidfile,
+                &DaemonTarget {
+                    server_id: "srv_other".into(),
+                    daemon_url: "ws://127.0.0.1:6767/ws".into(),
+                }
+            ),
+            None
+        );
+
+        let legacy_pidfile = r#"{"pid": 5151, "listen": "[::1]:6768"}"#;
+        assert_eq!(
+            resolve_pid_from_pidfile(
+                legacy_pidfile,
+                &DaemonTarget {
+                    server_id: String::new(),
+                    daemon_url: "ws://[::1]:6768/ws".into(),
+                }
+            ),
+            Some(5151)
+        );
+        assert_eq!(
+            resolve_pid_from_pidfile(
+                legacy_pidfile,
+                &DaemonTarget {
+                    server_id: String::new(),
+                    daemon_url: "ws://127.0.0.1:6767/ws".into(),
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_pid_from_pidfile(
+                legacy_pidfile,
+                &DaemonTarget {
+                    server_id: String::new(),
+                    daemon_url: "tp3+unix:///home/user/.paseo/tp3.sock".into(),
+                }
+            ),
+            Some(5151)
+        );
+        assert_eq!(
+            resolve_pid_from_pidfile(
+                r#"{"pid": 0, "listen": "127.0.0.1:6767"}"#,
+                &DaemonTarget {
+                    server_id: String::new(),
+                    daemon_url: "ws://127.0.0.1:6767/ws".into(),
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn daemon_helper_classifier_includes_workers_and_excludes_agents() {
+        assert!(is_daemon_helper("paseo-daemon", b"/opt/paseo/paseo-daemon\0"));
+        assert!(is_daemon_helper("paseo-worker", b"/opt/paseo/paseo-worker\0"));
+        assert!(is_daemon_helper(
+            "paseo-terminal-",
+            b"/home/u/.paseo/terminal-worker/paseo-terminal-worker\0--paseo-terminal-worker\0id\0"
+        ));
+        assert!(is_daemon_helper(
+            "paseo-speech-wo",
+            b"/opt/paseo/paseo-speech-worker\0"
+        ));
+        assert!(is_daemon_helper(
+            "05cf826510adeda",
+            b"/home/u/.paseo/native-plugins/05cf826510adeda.plugin\0"
+        ));
+        assert!(is_daemon_helper("paseo", b"/usr/bin/paseo\0daemon\0run\0"));
+        assert!(is_daemon_helper(
+            "node",
+            b"/usr/bin/node\0/srv/paseo/dist/daemon-worker.js\0"
+        ));
+
+        assert!(!is_daemon_helper("agy", b"/usr/lib/antigravity-cli/agy\0acp\0"));
+        assert!(!is_daemon_helper(
+            "claude",
+            b"/home/u/.local/bin/claude\0--resume\0abc\0"
+        ));
+        assert!(!is_daemon_helper(
+            "codex",
+            b"codex\0-c\0shell_environment_policy.set.PASEO_AGENT_ID=1\0"
+        ));
+        assert!(!is_daemon_helper(
+            "node",
+            b"/usr/bin/node\0/home/u/Projects/turbopaseo/scripts/app.js\0"
+        ));
+    }
+
+    #[test]
+    fn daemon_memory_sums_daemon_and_workers_but_excludes_agents() {
+        fn write_proc(
+            root: &std::path::Path,
+            pid: u32,
+            ppid: u32,
+            name: &str,
+            rss_kb: u64,
+            cmdline: &[u8],
+            children: Option<&[u32]>,
+        ) {
+            let dir = root.join(pid.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("status"),
+                format!("Name:\t{name}\nPPid:\t{ppid}\nVmRSS:\t{rss_kb} kB\n"),
+            )
+            .unwrap();
+            std::fs::write(dir.join("cmdline"), cmdline).unwrap();
+            if let Some(kids) = children {
+                let tid_dir = dir.join("task").join(pid.to_string());
+                std::fs::create_dir_all(&tid_dir).unwrap();
+                let list = kids
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                std::fs::write(tid_dir.join("children"), list).unwrap();
+            }
+        }
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        for with_task_children in [true, false] {
+            let dir = std::env::temp_dir().join(format!(
+                "tpui-daemon-mem-test-{unique}-{with_task_children}"
+            ));
+            let kids = |slice: &'static [u32]| with_task_children.then_some(slice);
+            write_proc(
+                &dir,
+                100,
+                1,
+                "paseo-daemon",
+                14_000,
+                b"/opt/paseo/paseo-daemon\0",
+                kids(&[200]),
+            );
+            write_proc(
+                &dir,
+                200,
+                100,
+                "paseo-worker",
+                300_000,
+                b"/opt/paseo/paseo-worker\0",
+                kids(&[201, 202, 203]),
+            );
+            write_proc(
+                &dir,
+                201,
+                200,
+                "abc123",
+                40_000,
+                b"/home/u/.paseo/native-plugins/abc123.plugin\0",
+                kids(&[]),
+            );
+            write_proc(
+                &dir,
+                202,
+                200,
+                "agy",
+                240_000,
+                b"/usr/lib/antigravity-cli/agy\0acp\0",
+                kids(&[204]),
+            );
+            write_proc(
+                &dir,
+                203,
+                200,
+                "claude",
+                150_000,
+                b"/home/u/.local/bin/claude\0--resume\0x\0",
+                kids(&[]),
+            );
+            // Even a child under an agent named like a worker must not be counted.
+            write_proc(
+                &dir,
+                204,
+                202,
+                "paseo-worker",
+                99_000,
+                b"/opt/paseo/paseo-worker\0",
+                kids(&[]),
+            );
+            // Recycled non-daemon root PID must be rejected.
+            write_proc(
+                &dir,
+                999,
+                1,
+                "firefox",
+                500_000,
+                b"/usr/bin/firefox\0",
+                kids(&[]),
+            );
+
+            assert_eq!(
+                daemon_memory_in(&dir, 100),
+                Some(DaemonMemory {
+                    memory: (14_000 + 300_000 + 40_000) * 1024,
+                    processes: 3,
+                })
+            );
+            assert_eq!(daemon_memory_in(&dir, 999), None);
+            assert_eq!(daemon_memory_in(&dir, 888), None);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[cfg(target_os = "linux")]

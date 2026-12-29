@@ -2344,6 +2344,19 @@ impl Context {
         self.write(|ctx| ctx.request_repaint_callback = Some(callback));
     }
 
+    /// Wraps the current [`Self::set_request_repaint_callback`] so an app can adjust
+    /// repaint delays without replacing the integration's callback.
+    pub fn map_request_repaint_callback(
+        &self,
+        map: impl Fn(RequestRepaintInfo) -> RequestRepaintInfo + Send + Sync + 'static,
+    ) {
+        self.write(|ctx| {
+            if let Some(prev) = ctx.request_repaint_callback.take() {
+                ctx.request_repaint_callback = Some(Box::new(move |info| prev(map(info))));
+            }
+        });
+    }
+
     /// For integrations: this observer will be called for every repaint request,
     /// i.e. every call to [`Self::request_repaint`], [`Self::request_repaint_after`] and their variants,
     /// including the ones egui makes itself.

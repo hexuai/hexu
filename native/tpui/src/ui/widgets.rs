@@ -4137,8 +4137,7 @@ pub fn truncated_galley(
     })
 }
 
-/// Lays out text in one format that `job` cuts with an ellipsis, without a space or another dot
-/// before it.
+/// Lays out text that `job` cuts with an ellipsis, without a space or another dot before it.
 pub fn elided_galley(painter: &egui::Painter, job: egui::text::LayoutJob) -> Arc<egui::Galley> {
     let galley = painter.layout_job(job);
     if !galley.elided {
@@ -4153,8 +4152,10 @@ pub fn elided_galley(painter: &egui::Painter, job: egui::text::LayoutJob) -> Arc
     }
     let mut job = (*galley.job).clone();
     job.text = format!("{trimmed}…");
-    if let [section] = job.sections.as_mut_slice() {
-        section.byte_range = egui::text::ByteIndex(0)..egui::text::ByteIndex(job.text.len());
+    // The ellipsis has the format of the text before it.
+    job.sections.retain(|section| section.byte_range.start.0 < trimmed.len());
+    if let Some(last) = job.sections.last_mut() {
+        last.byte_range.end = egui::text::ByteIndex(job.text.len());
     }
     let mut galley = painter.layout_job(job);
     Arc::make_mut(&mut galley).elided = true;
