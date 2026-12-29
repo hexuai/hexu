@@ -12,6 +12,7 @@ import { join } from "node:path";
 const HERE = import.meta.dir;
 /** Crate, version, SHA-256 of the archive on crates.io (the checksum Cargo.lock had for it). */
 const CRATES = [
+  ["egui", "0.38.1", "45edb9465240e7d8b3837bacfeb690bce8bf9d8a63a02de7e6c1f8ae7285db26"],
   ["egui-wgpu", "0.38.1", "e82e660b4546ed85f3130a3aed566861d59fa3b01ed2dc61c42b63224c64088e"],
   ["egui_glow", "0.38.1", "2a0b25f3049f3c6a8dd5b5ed60276e3e8d2f0b36835bdecd5d68c1ed0fa245e7"],
 ] as const;

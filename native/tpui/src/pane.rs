@@ -719,12 +719,12 @@ impl Kept {
             ctx.request_repaint();
         }
         let shown = if inside { self.widgets.len() } else { self.active };
-        for w in &self.widgets[..shown] {
+        let in_view = |w: &WidgetRect| {
             let rect = w.interact_rect.translate(by);
-            if rect.intersects(clip) {
-                ui.interact(rect, w.id, if w.enabled { w.sense } else { Sense::hover() });
-            }
-        }
+            let sense = if w.enabled { w.sense } else { Sense::hover() };
+            rect.intersects(clip).then_some((rect, w.id, sense))
+        };
+        ui.interact_many(self.widgets[..shown].iter().filter_map(in_view));
         if let Some(cursor) = self.cursor
             && inside
         {

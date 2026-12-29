@@ -1,9 +1,12 @@
-# Vendored egui renderers
+# Vendored egui
 
-`egui-wgpu` and `egui_glow` 0.38.1 from crates.io, with [`local.patch`](local.patch):
+`egui`, `egui-wgpu` and `egui_glow` 0.38.1 from crates.io, with [`local.patch`](local.patch):
 
-- Both get `set_greyscale`, which makes the fragment shader draw every mesh in shades of grey: text, icons,
-  pictures, browser pages and plugins alike. Zen mode uses it. egui has no hook for a shader of its own.
+- `egui` gets `Ui::interact_many`, which registers the widgets of a kept panel together instead of one by
+  one. `pane.rs` does it in every frame.
+- Both renderers get `set_greyscale`, which makes the fragment shader draw every mesh in shades of grey:
+  text, icons, pictures, browser pages and plugins alike. Zen mode uses it. egui has no hook for a shader
+  of its own.
 - `egui-wgpu` can paint on a thread of its own ([`threaded.rs`](egui-wgpu/src/threaded.rs)), so that the UI
   thread does not wait for the driver. `main.rs` turns it on for Linux with `winit::use_thread`.
 
@@ -15,8 +18,8 @@ The tests of `tpui` do not include those in these crates. Run them with
 move to another egui version, change the versions and checksums in [`vendor.ts`](vendor.ts), then:
 
 ```sh
-bun native/tpui/vendor/vendor.ts          # writes both crates
+bun native/tpui/vendor/vendor.ts          # writes the crates
 bun native/tpui/vendor/vendor.ts --check  # compares them with the pinned crates and local.patch
 ```
 
-Both are licensed MIT OR Apache-2.0, see [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).
+All are licensed MIT OR Apache-2.0, see [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).

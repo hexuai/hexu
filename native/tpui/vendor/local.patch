@@ -1,3 +1,123 @@
+--- a/egui/src/context.rs
++++ b/egui/src/context.rs
+@@ -1523,6 +1523,58 @@
+ 
+     // ---------------------------------------------------------------------
+ 
++    /// [`Self::create_widget`] for each of `widgets`, which are all in `layer_id`, without a [`Response`].
++    /// `widgets` must not use the context, which is locked while they are read.
++    pub(crate) fn create_widgets(
++        &self,
++        layer_id: LayerId,
++        mut widgets: impl Iterator<Item = WidgetRect>,
++    ) {
++        // Widgets whose id was used before in this pass, while that causes a warning.
++        let mut clashes = Vec::new();
++        self.write(|ctx| {
++            let viewport_id = ctx.viewport_id();
++            let ContextImpl { memory, viewports, .. } = ctx;
++            let viewport = viewports.entry(viewport_id).or_default();
++            // A `Response` lets go of the focus when something else is pressed.
++            let pointer = &viewport.input.pointer;
++            if viewport.this_pass.accesskit_state.is_some()
++                || pointer.any_pressed()
++                || pointer.any_released()
++            {
++                return;
++            }
++            let warn_on_id_clash = memory.options.warn_on_id_clash;
++            let allows_interaction = memory.allows_interaction(layer_id);
++            let focus = memory.focus_mut();
++            let PassState { widgets: all, used_ids, .. } = &mut viewport.this_pass;
++            for w in widgets.by_ref() {
++                debug_assert!(!w.rect.any_nan(), "widget rect is NaN: {:?}", w.rect);
++                all.insert(layer_id, w, Default::default());
++                if w.enabled && w.sense.is_focusable() && allows_interaction {
++                    focus.interested_in_focus(w.id);
++                } else {
++                    focus.ignore_focus(w.id);
++                }
++                if (w.sense.interactive() || w.sense.is_focusable())
++                    && let Some(before) = used_ids.insert(w.id, w.rect)
++                    && warn_on_id_clash
++                {
++                    used_ids.insert(w.id, before);
++                    clashes.push(w);
++                }
++            }
++        });
++        for w in clashes {
++            self.check_for_id_clash(w.id, w.rect, "widget");
++        }
++        // Empty unless it returned above.
++        for w in widgets {
++            self.register_accesskit_parent(w.id, w.parent_id);
++            self.create_widget(w, true, Default::default());
++        }
++    }
++
+     /// Create a widget and check for interaction.
+     ///
+     /// If this is not called, the widget doesn't exist.
+--- a/egui/src/memory/mod.rs
++++ b/egui/src/memory/mod.rs
+@@ -672,7 +672,14 @@
+         self.id_previous_frame == Some(id)
+     }
+ 
+-    fn interested_in_focus(&mut self, id: Id) {
++    pub(crate) fn ignore_focus(&mut self, id: Id) {
++        self.focus_widgets_cache.remove(&id);
++        if self.focused() == Some(id) {
++            self.focused_widget = None;
++        }
++    }
++
++    pub(crate) fn interested_in_focus(&mut self, id: Id) {
+         // The rect is updated at the end of the frame.
+         self.focus_widgets_cache
+             .entry(id)
+@@ -993,11 +1000,7 @@
+     /// Stop offering keyboard focus for a specific widget.
+     #[inline(always)]
+     pub fn ignore_focus(&mut self, id: Id) {
+-        let focus = self.focus_mut();
+-        focus.focus_widgets_cache.remove(&id);
+-        if focus.focused() == Some(id) {
+-            focus.focused_widget = None;
+-        }
++        self.focus_mut().ignore_focus(id);
+     }
+ 
+     /// Move keyboard focus in a specific direction.
+--- a/egui/src/ui.rs
++++ b/egui/src/ui.rs
+@@ -1095,6 +1095,25 @@
+         )
+     }
+ 
++    /// [`Self::interact`] for each of `widgets`, for callers that need no [`Response`].
++    /// `widgets` must not use the context, which is locked while they are read.
++    pub fn interact_many(&self, widgets: impl IntoIterator<Item = (Rect, Id, Sense)>) {
++        let clip_rect = self.clip_rect();
++        let (parent_id, layer_id) = (self.unique_id, self.layer_id());
++        let (enabled, visible) = (self.enabled, self.is_visible());
++        let widgets = widgets.into_iter().map(|(rect, id, sense)| WidgetRect {
++            id,
++            parent_id,
++            layer_id,
++            rect,
++            interact_rect: clip_rect.intersect(rect),
++            sense,
++            enabled,
++            visible,
++        });
++        self.ctx().create_widgets(layer_id, widgets);
++    }
++
+     /// Run `add_contents`, then mark every input widget it added that has no accessible name
+     /// as labelled by `label_id`.
+     ///
 --- a/egui_glow/src/lib.rs
 +++ b/egui_glow/src/lib.rs
 @@ -12,7 +12,7 @@

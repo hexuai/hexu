@@ -590,3 +590,67 @@ fn an_image_in_a_kept_part_is_not_freed() {
     }
     assert!(!is_there(&window, small), "a part that is gone still holds its texture");
 }
+
+#[test]
+fn widgets_registered_together_are_known_as_if_one_by_one() {
+    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let button = |pressed| Event::PointerButton {
+        pos: pos2(15.0, 25.0),
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let frames = [
+        vec![],
+        vec![key(egui::Key::Tab)],
+        vec![key(egui::Key::Tab)],
+        vec![key(egui::Key::ArrowDown)],
+        vec![Event::PointerMoved(pos2(15.0, 25.0))],
+        vec![button(true)],
+        vec![button(false)],
+        vec![],
+    ];
+    let known = |together: bool, accessible: bool| {
+        let ctx = egui::Context::default();
+        if accessible {
+            ctx.enable_accesskit();
+        }
+        let ids = [0, 1, 2, 3, 4, 2].map(|n| Id::unique(("widget", n)));
+        let mut seen = Vec::new();
+        for events in &frames {
+            let input = RawInput { screen_rect: Some(VIEW), events: events.clone(), ..Default::default() };
+            let mut clicked = false;
+            let mut out = ctx.run_ui(input, |ui| {
+                let senses =
+                    [Sense::click(), Sense::hover(), Sense::click_and_drag(), Sense::empty(), Sense::click(), Sense::click()];
+                // The last has the id of the third one, far from it.
+                let widgets = ids.into_iter().zip(senses).enumerate().map(|(n, (id, sense))| {
+                    let rect = Rect::from_min_size(pos2(10.0, 20.0 + 60.0 * n as f32), vec2(40.0, 20.0));
+                    (rect, id, sense)
+                });
+                if together {
+                    ui.interact_many(widgets);
+                } else {
+                    widgets.for_each(|(rect, id, sense)| drop(ui.interact(rect, id, sense)));
+                }
+                clicked = ui.ctx().read_response(ids[0]).is_some_and(|r| r.clicked());
+            });
+            out.textures_delta.clear();
+            let (widgets, used) = ctx.viewport(|v| {
+                let layer = |id| v.prev_pass.widgets.get_layer(id).copied().collect::<Vec<_>>();
+                (layer(LayerId::background()), v.prev_pass.used_ids.clone())
+            });
+            let nodes = out.platform_output.accesskit_update.map(|update| update.nodes.len());
+            seen.push((widgets, used, ctx.memory(|m| m.focused()), clicked, out.shapes.len(), nodes));
+        }
+        seen
+    };
+    for accessible in [false, true] {
+        let one_by_one = known(false, accessible);
+        assert_eq!(known(true, accessible), one_by_one);
+        let focused: Vec<_> = one_by_one.iter().map(|frame| frame.2).collect();
+        assert!(focused[1].is_some() && focused[2] != focused[1], "Tab goes from one to the next: {focused:?}");
+        assert!(one_by_one.iter().any(|frame| frame.3), "the click arrives");
+        assert!(one_by_one[0].4 > 0, "two widgets with one id are reported");
+    }
+}
