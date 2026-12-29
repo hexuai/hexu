@@ -1399,6 +1399,8 @@ struct Matcher {
     is_ascii: bool,
     text: Vec<char>,
     lower: Vec<char>,
+    /// Where the letters of the query are in the text that was scored last.
+    marked: Vec<usize>,
 }
 
 impl Matcher {
@@ -1415,106 +1417,44 @@ impl Matcher {
             is_ascii,
             text: Vec::new(),
             lower: Vec::new(),
+            marked: Vec::new(),
         }
     }
 
-    /// The score without highlight indices; allocates nothing.
-    #[inline]
+    /// The score without the matched characters.
     fn score_only(&mut self, text: &str) -> Option<i32> {
-        if self.query.is_empty() {
+        let Self { query, query_ascii, is_ascii, text: chars, lower, marked } = self;
+        if query.is_empty() {
+            marked.clear();
             return Some(0);
         }
-        if self.is_ascii && text.is_ascii() {
-            return score_ascii_only(text.as_bytes(), &self.query_ascii);
+        if *is_ascii && text.is_ascii() {
+            let bytes = text.as_bytes();
+            let together = find_contiguous_ascii(bytes, query_ascii);
+            let is_letter = |letter: usize, at: usize| bytes[at].eq_ignore_ascii_case(&query_ascii[letter]);
+            let starts_word = |at| is_word_boundary_ascii(bytes, at);
+            return score_letters(query_ascii.len(), bytes.len(), together, marked, is_letter, starts_word);
         }
-        self.score(text).map(|(s, _)| s)
-    }
-
-    /// Returns the score and the indices of the matched characters in `text`. Prefers exact
-    /// matches, prefixes, contiguous substrings, and word-boundary hits.
-    fn score(&mut self, text: &str) -> Option<(i32, Vec<usize>)> {
-        let q_chars = &self.query;
-        if q_chars.is_empty() {
-            return Some((0, Vec::new()));
-        }
-        if self.is_ascii && text.is_ascii() {
-            return score_ascii_with_indices(text.as_bytes(), &self.query_ascii);
-        }
-        self.text.clear();
-        self.text.extend(text.chars());
-        self.lower.clear();
-        self.lower.extend(self.text.iter().map(|c| {
+        chars.clear();
+        chars.extend(text.chars());
+        lower.clear();
+        lower.extend(chars.iter().map(|c| {
             if c.is_ascii() {
                 c.to_ascii_lowercase()
             } else {
                 c.to_lowercase().next().unwrap_or(*c)
             }
         }));
-        let (t_orig, t_lower) = (&self.text, &self.lower);
+        let is_letter = |letter: usize, at: usize| lower[at] == query[letter];
+        let starts_word = |at| is_word_boundary(chars, at);
+        score_letters(query.len(), chars.len(), find_contiguous(lower, query), marked, is_letter, starts_word)
+    }
 
-        if q_chars.len() > t_lower.len() {
-            return None;
-        }
-
-        // A contiguous substring first: it ranks highest and highlights best.
-        if let Some(start) = find_contiguous(t_lower, q_chars) {
-            let mut score = 260;
-            if start == 0 && q_chars.len() == t_lower.len() {
-                score += 900;
-            } else if start == 0 {
-                score += 420;
-            } else if is_word_boundary(t_orig, start) {
-                score += 180;
-            }
-            score -= (start as i32) * 3;
-            score -= t_lower.len() as i32;
-            let indices = (start..start + q_chars.len()).collect();
-            return Some((score, indices));
-        }
-
-        // Subsequence greedy pass with lookahead preference for word boundaries.
-        let mut indices = Vec::new();
-        let mut ti = 0usize;
-        let mut score: i32 = 0;
-        let mut prev_match: Option<usize> = None;
-
-        for &qc in q_chars {
-            let mut chosen: Option<usize> = None;
-            let mut scan = ti;
-            while scan < t_lower.len() {
-                if t_lower[scan] == qc {
-                    if chosen.is_none() {
-                        chosen = Some(scan);
-                    }
-                    // Prefer a boundary or consecutive hit when available near the first match.
-                    let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
-                    if consecutive || is_word_boundary(t_orig, scan) {
-                        chosen = Some(scan);
-                        break;
-                    }
-                }
-                scan += 1;
-            }
-            let pos = chosen?;
-            if let Some(prev) = prev_match {
-                if pos == prev + 1 {
-                    score += 42;
-                } else {
-                    score -= ((pos - prev - 1) as i32) * 4;
-                }
-            } else {
-                score -= (pos as i32) * 2;
-            }
-            if is_word_boundary(t_orig, pos) {
-                score += 36;
-            }
-            indices.push(pos);
-            prev_match = Some(pos);
-            ti = pos + 1;
-        }
-
-        score -= t_lower.len() as i32;
-        Some((score, indices))
+    /// Returns the score and the indices of the matched characters in `text`. Prefers exact
+    /// matches, prefixes, contiguous substrings, and word-boundary hits.
+    fn score(&mut self, text: &str) -> Option<(i32, Vec<usize>)> {
+        let score = self.score_only(text)?;
+        Some((score, self.marked.clone()))
     }
 
     /// Scores an item by its label, or else by a pre-existing `secondary` string (no formatting).
@@ -1564,6 +1504,87 @@ impl Matcher {
     }
 }
 
+/// Scores `len` characters against a query of `query` letters and notes in `marked` where these are.
+/// `together` is where the whole query stands in the text.
+fn score_letters(
+    query: usize,
+    len: usize,
+    together: Option<usize>,
+    marked: &mut Vec<usize>,
+    is_letter: impl Fn(usize, usize) -> bool,
+    starts_word: impl Fn(usize) -> bool,
+) -> Option<i32> {
+    /// Places tried in one text before it counts as not found.
+    const MAX_TRIES: usize = 500;
+    marked.clear();
+    if let Some(start) = together {
+        marked.extend(start..start + query);
+        let place = match start {
+            0 if query == len => 900,
+            0 => 420,
+            _ if starts_word(start) => 180,
+            _ => 0,
+        };
+        return Some(260 + place - start as i32 * 3 - len as i32);
+    }
+    let mut tries = MAX_TRIES;
+    // Most texts lack a letter, which one pass shows.
+    let mut places = 0..len;
+    let has_letters = (0..query).all(|letter| places.any(|at| is_letter(letter, at)));
+    if !has_letters || !place_letters(query, len, marked, &mut tries, &is_letter, &starts_word) {
+        return None;
+    }
+    let mut score = -(len as i32);
+    for (letter, &at) in marked.iter().enumerate() {
+        score += match letter.checked_sub(1).map(|before| at - marked[before] - 1) {
+            None => at as i32 * -2,
+            Some(0) => 42,
+            Some(gap) => gap as i32 * -4,
+        };
+        if starts_word(at) {
+            score += 36;
+        }
+    }
+    Some(score)
+}
+
+/// Finds a place for each letter that `marked` lacks: right after the letter before it, else at the
+/// start of a word, else further on in the word of the letter before it. Letters from anywhere in
+/// the text would find nearly every long title.
+fn place_letters<L: Fn(usize, usize) -> bool, S: Fn(usize) -> bool>(
+    query: usize,
+    len: usize,
+    marked: &mut Vec<usize>,
+    tries: &mut usize,
+    is_letter: &L,
+    starts_word: &S,
+) -> bool {
+    let letter = marked.len();
+    if letter == query {
+        return true;
+    }
+    let next = marked.last().map(|at| at + 1);
+    let from = next.unwrap_or(0);
+    let word_end = if next.is_some() { (from..len).find(|&at| starts_word(at)).unwrap_or(len) } else { 0 };
+    let beside = next.filter(|&at| at < len);
+    let starts = (from..len).filter(|&at| beside != Some(at) && is_letter(letter, at) && starts_word(at));
+    for at in beside.into_iter().chain(starts).chain(from + 1..word_end) {
+        if !is_letter(letter, at) {
+            continue;
+        }
+        if *tries == 0 {
+            return false;
+        }
+        *tries -= 1;
+        marked.push(at);
+        if place_letters(query, len, marked, tries, is_letter, starts_word) {
+            return true;
+        }
+        marked.pop();
+    }
+    false
+}
+
 #[inline]
 fn is_word_boundary_ascii(bytes: &[u8], idx: usize) -> bool {
     if idx == 0 {
@@ -1571,7 +1592,7 @@ fn is_word_boundary_ascii(bytes: &[u8], idx: usize) -> bool {
     }
     let prev = bytes[idx - 1];
     let cur = bytes[idx];
-    matches!(prev, b' ' | b'-' | b'_' | b'/' | b':' | b'.' | b'(' | b'[')
+    (!prev.is_ascii_alphanumeric() && cur.is_ascii_alphanumeric())
         || (prev.is_ascii_lowercase() && cur.is_ascii_uppercase())
 }
 
@@ -1599,130 +1620,6 @@ fn find_contiguous_ascii(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> 
     None
 }
 
-#[inline]
-fn score_ascii_only(bytes: &[u8], q: &[u8]) -> Option<i32> {
-    let qlen = q.len();
-    let tlen = bytes.len();
-    if qlen > tlen {
-        return None;
-    }
-    if let Some(start) = find_contiguous_ascii(bytes, q) {
-        let mut score = 260;
-        if start == 0 && qlen == tlen {
-            score += 900;
-        } else if start == 0 {
-            score += 420;
-        } else if is_word_boundary_ascii(bytes, start) {
-            score += 180;
-        }
-        score -= (start as i32) * 3;
-        score -= tlen as i32;
-        return Some(score);
-    }
-
-    let mut ti = 0usize;
-    let mut score: i32 = 0;
-    let mut prev_match: Option<usize> = None;
-    for &qc in q {
-        let qc_upper = qc.to_ascii_uppercase();
-        let mut chosen: Option<usize> = None;
-        let mut scan = ti;
-        while scan < tlen {
-            let b = bytes[scan];
-            if b == qc || b == qc_upper {
-                if chosen.is_none() {
-                    chosen = Some(scan);
-                }
-                let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
-                if consecutive || is_word_boundary_ascii(bytes, scan) {
-                    chosen = Some(scan);
-                    break;
-                }
-            }
-            scan += 1;
-        }
-        let pos = chosen?;
-        if let Some(prev) = prev_match {
-            if pos == prev + 1 {
-                score += 42;
-            } else {
-                score -= ((pos - prev - 1) as i32) * 4;
-            }
-        } else {
-            score -= (pos as i32) * 2;
-        }
-        if is_word_boundary_ascii(bytes, pos) {
-            score += 36;
-        }
-        prev_match = Some(pos);
-        ti = pos + 1;
-    }
-    score -= tlen as i32;
-    Some(score)
-}
-
-fn score_ascii_with_indices(bytes: &[u8], q: &[u8]) -> Option<(i32, Vec<usize>)> {
-    let qlen = q.len();
-    let tlen = bytes.len();
-    if qlen > tlen {
-        return None;
-    }
-    if let Some(start) = find_contiguous_ascii(bytes, q) {
-        let mut score = 260;
-        if start == 0 && qlen == tlen {
-            score += 900;
-        } else if start == 0 {
-            score += 420;
-        } else if is_word_boundary_ascii(bytes, start) {
-            score += 180;
-        }
-        score -= (start as i32) * 3;
-        score -= tlen as i32;
-        return Some((score, (start..start + qlen).collect()));
-    }
-    let mut indices = Vec::with_capacity(qlen);
-    let mut ti = 0usize;
-    let mut score: i32 = 0;
-    let mut prev_match: Option<usize> = None;
-    for &qc in q {
-        let qc_upper = qc.to_ascii_uppercase();
-        let mut chosen: Option<usize> = None;
-        let mut scan = ti;
-        while scan < tlen {
-            let b = bytes[scan];
-            if b == qc || b == qc_upper {
-                if chosen.is_none() {
-                    chosen = Some(scan);
-                }
-                let consecutive = prev_match.is_some_and(|p| p + 1 == scan);
-                if consecutive || is_word_boundary_ascii(bytes, scan) {
-                    chosen = Some(scan);
-                    break;
-                }
-            }
-            scan += 1;
-        }
-        let pos = chosen?;
-        if let Some(prev) = prev_match {
-            if pos == prev + 1 {
-                score += 42;
-            } else {
-                score -= ((pos - prev - 1) as i32) * 4;
-            }
-        } else {
-            score -= (pos as i32) * 2;
-        }
-        if is_word_boundary_ascii(bytes, pos) {
-            score += 36;
-        }
-        indices.push(pos);
-        prev_match = Some(pos);
-        ti = pos + 1;
-    }
-    score -= tlen as i32;
-    Some((score, indices))
-}
-
 fn find_contiguous(haystack: &[char], needle: &[char]) -> Option<usize> {
     let first = needle.first()?;
     haystack.windows(needle.len()).position(|part| part[0] == *first && part == needle)
@@ -1734,8 +1631,7 @@ fn is_word_boundary(chars: &[char], idx: usize) -> bool {
     }
     let prev = chars[idx - 1];
     let cur = chars[idx];
-    matches!(prev, ' ' | '-' | '_' | '/' | ':' | '.' | '(' | '[')
-        || (prev.is_lowercase() && cur.is_uppercase())
+    (!prev.is_alphanumeric() && cur.is_alphanumeric()) || (prev.is_lowercase() && cur.is_uppercase())
 }
 
 fn sort_scored(list: &mut [ScoredItem], query_non_empty: bool) {
@@ -4049,6 +3945,27 @@ mod tests {
         assert_eq!(idx_fuzzy, vec![0, 7]);
         assert!(s_exact > s_fuzzy);
         assert!(Matcher::new("zzz").score("Toggle sidebar").is_none());
+    }
+
+    #[test]
+    fn letters_with_gaps_start_a_word_or_stay_in_one() {
+        // The second title of each pair takes the path for texts that are not ASCII.
+        let finds = |query: &str, title: &str| {
+            let accented = format!("{title} é");
+            let mut matcher = Matcher::new(query);
+            let marked = matcher.score(title).map(|(_, marked)| marked);
+            assert_eq!(matcher.score(&accented).map(|(_, marked)| marked), marked, "{query} in {title}");
+            assert_eq!(matcher.score_only(title).is_some(), marked.is_some(), "{query} in {title}");
+            marked
+        };
+        assert_eq!(finds("msd", "Migrate staging database"), Some(vec![0, 8, 16]));
+        assert_eq!(finds("chkout", "Redesign checkout flow"), Some(vec![9, 10, 13, 14, 15, 16]));
+        assert_eq!(finds("pr12", "Review PR #12"), Some(vec![7, 8, 11, 12]));
+        assert_eq!(finds("ccm", "openCommandCenter main"), Some(vec![4, 11, 18]));
+        assert_eq!(finds("na/tabs", "native/tpui/src/ui/tabs.rs"), Some(vec![0, 1, 6, 19, 20, 21, 22]));
+        assert_eq!(finds("arch", "Compare address providers and their pricing for the country with this"), None);
+        assert_eq!(finds("eign", "Write release notes in English again"), None);
+        assert_eq!(finds(&format!("{}z", "a".repeat(30)), &format!("{}xz", "aab ".repeat(40))), None, "gives up in time");
     }
 
     #[test]
