@@ -332,7 +332,7 @@ impl Wizard {
             let is_secondary = self.step == Step::Daemon && self.daemon.has_offer();
             let kind = if is_secondary { ButtonKind::Secondary } else { ButtonKind::Primary };
             let resp = ui.add_enabled_ui(!last || can_close, |ui| TextButton::new(kind, next).show(ui, p));
-            if resp.inner.clicked() {
+            if resp.inner.clicked() || (resp.inner.enabled() && !is_secondary && takes_enter(ui.ctx())) {
                 if last {
                     self.finish(ui, state);
                     close = true;
@@ -510,6 +510,16 @@ impl Wizard {
             },
         ));
     }
+}
+
+/// Whether Enter was pressed for the page itself, and not for a control, a menu or a question.
+fn takes_enter(ctx: &egui::Context) -> bool {
+    let is_free = ctx.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none());
+    // A key held down must not go through every page.
+    let pressed = |e: &egui::Event| {
+        matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
+    };
+    is_free && !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.events.iter().any(pressed))
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -707,6 +717,28 @@ mod tests {
             .clear();
         assert_eq!(state.config.project_location, "latest");
         assert!(state.config.sidebar_show_agents && state.config.list_subagents);
+    }
+
+    #[test]
+    fn enter_goes_to_the_next_page_unless_a_control_has_the_focus() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        let mut wizard = Wizard::new(&state.config);
+        let steps = wizard.steps(&state);
+        let mut enter = |wizard: &mut Wizard, pressed: bool| {
+            let modifiers = egui::Modifiers::NONE;
+            let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers };
+            let input = egui::RawInput { events: vec![enter], ..Default::default() };
+            ctx.run_ui(input, |ui| _ = wizard.show(ui, &mut state)).textures_delta.clear();
+        };
+        enter(&mut wizard, true);
+        assert_eq!(wizard.step, steps[1]);
+        // Still down, which egui reports as a repeat.
+        enter(&mut wizard, true);
+        assert_eq!(wizard.step, steps[1]);
+        enter(&mut wizard, false);
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("field")));
+        enter(&mut wizard, true);
+        assert_eq!(wizard.step, steps[1]);
     }
 
     #[test]
