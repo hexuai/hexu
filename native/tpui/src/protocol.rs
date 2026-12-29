@@ -1269,6 +1269,15 @@ impl AgentSnapshot {
             .map_or(0, |work| work.running_count.unwrap_or(work.count))
     }
 
+    /// How much its workspace waits for because of it. A background agent only reports to its
+    /// creator, and an older daemon only knows of background tasks.
+    pub fn workspace_waits_for(&self) -> usize {
+        if self.background == Some(true) {
+            return 0;
+        }
+        self.waiting_on.unwrap_or_else(|| self.background_tasks())
+    }
+
     pub fn display_title(&self) -> &str {
         if let Some(ref t) = self.title {
             let trimmed = t.trim();

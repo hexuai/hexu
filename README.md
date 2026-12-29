@@ -345,6 +345,8 @@ The sidebar is made for hundreds of workspaces:
 - A project with one workspace takes one row. Workspaces with one kind of name, such as
   "Films: Shore" and "Films: Flora", share a row with a dot for the status of each. Three or more
   make a bundle. Click it to open it, or turn off **Bundle related** in the menu of the list.
+- A blue dashed ring with a number at the right of a workspace counts what its agents wait for:
+  background tasks and other agents.
 - Each word of the filter can match the name, project, branch or an agent, so `holiday films` finds
   "Films: Shore" in the project Holiday.
 - **Group by → Activity** sorts by when you last visited a workspace or wrote to it, and folds what

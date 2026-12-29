@@ -402,6 +402,17 @@ pub fn paint_spinner(
     });
 }
 
+/// The still ring of eight dashes that stands for waiting.
+pub fn paint_waiting_ring(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    const DASH: f32 = std::f32::consts::TAU / 16.0;
+    for dash in 0..8_u8 {
+        // A dash is centred on the top, which keeps the ring symmetric.
+        let middle = f32::from(dash) * 2.0 * DASH;
+        let points = [-0.5, -0.17, 0.17, 0.5].map(|at| center + radius * Vec2::angled(middle + at * DASH));
+        painter.line(points.to_vec(), Stroke::new(1.5, color));
+    }
+}
+
 /// The arc of a spinner at `anim_time` around the origin. Spinners that look the same share the work
 /// in a frame.
 fn spinner_arc(ctx: &egui::Context, radius: f32, color: Color32, anim_time: f64) -> egui::Mesh {
