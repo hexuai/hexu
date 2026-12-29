@@ -47,7 +47,7 @@ def main() -> None:
         if not files:
             print("The package has no license file.\n")
     assets = ROOT / "assets"
-    for path in sorted([*assets.glob("icons/*/LICENSE*"), *assets.glob("prices/LICENSE*")]):
+    for path in sorted(path for name in ("fonts", "icons/*", "prices") for path in assets.glob(f"{name}/*LICENSE*")):
         owner = path.parent.relative_to(assets)
         print(f"{'=' * 80}\n{owner}\n")
         show(path, str(owner))
