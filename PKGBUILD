@@ -50,7 +50,7 @@ package_tpui() {
 
   local _bin="${_root}/builds/tpui/tpui"
   install -Dm755 "${_bin}" "${pkgdir}/usr/bin/tpui"
-  install -Dm644 "${_root}/native/ghostty/LICENSE" "${pkgdir}/usr/share/licenses/tpui/libghostty-vt"
+  install -Dm644 "${_root}/builds/tpui/tpui-licenses.txt" -t "${pkgdir}/usr/share/licenses/tpui"
   install -Dm644 "${_root}/native/tpui/assets/tpui.desktop" \
     "${pkgdir}/usr/share/applications/tpui.desktop"
   for _sz in 16x16 32x32 48x48 64x64 128x128 256x256 512x512; do
