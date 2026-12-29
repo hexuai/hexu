@@ -308,6 +308,32 @@ fn a_pull_request_has_buttons_for_more() {
 }
 
 #[test]
+fn a_draft_says_so_and_can_be_made_ready() {
+    let with = |draft| {
+        let mut open = case(Step::Pull, Stage::Done);
+        open.push();
+        open.pull_link = Some(Link { number: 8, url: "https://github.com/o/n/pull/8".into(), ..Link::default() });
+        open.status = Some(crate::bug_reports::github::PullStatus { draft, ..Default::default() });
+        open.run = Some(Run::of("agent-0"));
+        let mut screen = Screen::new(vec![open]);
+        screen.state.bug_reports.open_case = Some(ID.into());
+        screen.page(Vec::new());
+        screen
+    };
+    let mut screen = with(false);
+    assert!(screen.texts.contains("Pull request #8, open") && screen.find("Ready for review").is_none());
+    screen = with(true);
+    assert!(screen.texts.contains("Pull request #8, draft"));
+    screen.click("Ready for review", Screen::page);
+    assert!(screen.actions().iter().any(|action| matches!(action, Action::Ready(id) if id == ID)));
+}
+
+#[test]
+fn the_text_of_a_commit_message_flows() {
+    assert_eq!(flowing("Two functions\nreturn bytes.\nThe ring\n\nNo test.\n- one\n  more\n- two\n"), "Two functions return bytes. The ring\n\nNo test.\n- one more\n- two");
+}
+
+#[test]
 fn a_step_that_is_done_again_does_not_say_done() {
     let mut open = case(Step::Fix, Stage::Working);
     open.do_all();

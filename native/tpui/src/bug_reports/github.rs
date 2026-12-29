@@ -105,6 +105,14 @@ pub struct PullStatus {
     pub head: String,
 }
 
+/// What GitHub says about a case.
+pub struct Looked {
+    pub pull: LinkState,
+    pub status: PullStatus,
+    /// `None` if there is no issue, or it cannot be looked at.
+    pub issue: Option<LinkState>,
+}
+
 /// The line in an issue or pull request that names the crash.
 pub fn marker(id: &str) -> String {
     format!("Bug ID: `{id}`")
@@ -442,6 +450,20 @@ impl Repository {
             create.arg("--draft");
         }
         read_link(&run(&mut create, QUICK)?)
+    }
+
+    /// Says that a draft can be reviewed.
+    pub fn mark_ready(&self, number: u64) -> Result<(), String> {
+        run(&mut gh(["pr", "ready", &number.to_string(), "--repo", &self.name]), QUICK).map(drop)
+    }
+
+    pub fn issue_state(&self, number: u64) -> Result<LinkState, String> {
+        #[derive(Deserialize)]
+        struct Raw {
+            state: String,
+        }
+        let raw: Raw = ask(["issue", "view", &number.to_string(), "--repo", &self.name, "--json", "state"])?;
+        Ok(link_state(&raw.state))
     }
 
     pub fn status(&self, number: u64) -> Result<(LinkState, PullStatus), String> {

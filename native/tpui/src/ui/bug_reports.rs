@@ -1050,19 +1050,20 @@ fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mu
                 LinkState::Open => (Icon::CircleDot, Tone::Success),
                 _ => (Icon::CircleCheck, Tone::Neutral),
             };
-            show_link(ui, p, issue, "Issue", (icon, tone), todo);
+            show_link(ui, p, issue, "Issue", state_text(issue.state), (icon, tone), todo);
         }
         let Some(pull) = &case.pull_link else { return };
         if case.issue_link.is_some() {
             hairline(ui, p);
         }
-        let look = match (pull.state, case.status.as_ref().is_some_and(|status| status.draft)) {
+        let look = match (pull.state, case.is_draft()) {
             (LinkState::Merged, _) => (Icon::GitMerge, Tone::Accent),
             (LinkState::Closed, _) => (Icon::GitPullRequestClosed, Tone::Danger),
             (LinkState::Open, true) => (Icon::GitPullRequestDraft, Tone::Neutral),
             (LinkState::Open, false) => (Icon::GitPullRequest, Tone::Success),
         };
-        show_link(ui, p, pull, "Pull request", look, todo);
+        let text = if case.is_draft() && pull.state == LinkState::Open { "draft" } else { state_text(pull.state) };
+        show_link(ui, p, pull, "Pull request", text, look, todo);
         if pull.state == LinkState::Open {
             egui::Frame::new().inner_margin(Margin { left: 42, right: 14, top: 0, bottom: 12 }).show(ui, |ui| {
                 show_status(ui, p, state, case, todo);
@@ -1072,16 +1073,19 @@ fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mu
     ui.add_space(16.0);
 }
 
-fn show_link(ui: &mut Ui, p: &Palette, link: &Link, what: &str, (icon, tone): (Icon, Tone), todo: &mut Vec<Do>) {
+fn state_text(state: LinkState) -> &'static str {
+    match state {
+        LinkState::Open => "open",
+        LinkState::Closed => "closed",
+        LinkState::Merged => "merged",
+    }
+}
+
+fn show_link(ui: &mut Ui, p: &Palette, link: &Link, what: &str, state: &str, (icon, tone): (Icon, Tone), todo: &mut Vec<Do>) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(42.0)), Sense::click());
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(8), resp.hovered() || resp.has_focus());
     let y = rect.center().y;
     paint_icon(ui, icon, Pos2::new(rect.left() + 22.0, y), 16.0, tone.color(p));
-    let state = match link.state {
-        LinkState::Open => "open",
-        LinkState::Closed => "closed",
-        LinkState::Merged => "merged",
-    };
     let text = format!("{what} #{}, {state}", link.number);
     paint_truncated_text(ui.painter(), rect.left() + 42.0, y, rect.width() - 80.0, &text, ui_font(Weight::Medium, 13.0), p.foreground);
     paint_icon(ui, Icon::ExternalLink, Pos2::new(rect.right() - 20.0, y), 14.0, p.foreground_muted);
@@ -1095,7 +1099,7 @@ fn show_link(ui: &mut Ui, p: &Palette, link: &Link, what: &str, (icon, tone): (I
 fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
     let own = case.run.is_some() && case.is_update();
     let status = case.status.clone().unwrap_or_default();
-    let PullStatus { passed, running, failed, comments, approved, .. } = &status;
+    let PullStatus { passed, running, failed, comments, approved, draft, .. } = &status;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         if !failed.is_empty() {
@@ -1122,6 +1126,14 @@ fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &m
             todo.push(Do::Act(Action::Refresh(case.id.clone())));
         }
     });
+    if own && *draft && !case.is_under_way() {
+        ui.add_space(8.0);
+        let ready = TextButton::new(ButtonKind::Secondary, "Ready for review").icon(Icon::GitPullRequest).show(ui, p);
+        let ready = tooltip(ready, p, "Tells the maintainers that you have looked at the draft", None);
+        if ready.clicked() {
+            todo.push(Do::Act(Action::Ready(case.id.clone())));
+        }
+    }
     if !own || case.is_under_way() || (failed.is_empty() && *comments == 0) {
         return;
     }
@@ -1171,11 +1183,25 @@ fn show_diagnosis(ui: &mut Ui, p: &Palette, case: &Case) {
     ui.add_space(16.0);
 }
 
+/// `text` without the line breaks inside its paragraphs, which a commit message has. Lists keep theirs.
+fn flowing(text: &str) -> String {
+    let mut flowing = String::with_capacity(text.len());
+    for line in text.trim().lines().map(str::trim_end) {
+        let is_item = ["- ", "* "].iter().any(|mark| line.trim_start().starts_with(mark));
+        let is_new = line.is_empty() || is_item || flowing.ends_with('\n');
+        if !flowing.is_empty() {
+            flowing.push(if is_new { '\n' } else { ' ' });
+        }
+        flowing.push_str(if is_new { line } else { line.trim_start() });
+    }
+    flowing
+}
+
 fn show_fix(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
     let Some(fix) = &case.fix else { return };
     section_title(ui, p, "Fix", None);
     card(ui, p, |ui| {
-        ui.add(egui::Label::new(RichText::new(&fix.summary).font(ui_font(Weight::Regular, 13.0)).color(p.foreground)).wrap().selectable(true));
+        ui.add(egui::Label::new(RichText::new(flowing(&fix.summary)).font(ui_font(Weight::Regular, 13.0)).color(p.foreground)).wrap().selectable(true));
         for check in &fix.checks {
             ui.add_space(6.0);
             let (icon, tone) = if check.passed { (Icon::CircleCheck, Tone::Success) } else { (Icon::CircleX, Tone::Danger) };

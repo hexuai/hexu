@@ -21,7 +21,7 @@ use crate::crash::{self, CrashLog};
 use crate::protocol::{AgentSnapshot, CreateAgentParams, ProviderSnapshotEntry, Sandbox, ServerFeatures};
 use crate::redact::Rules;
 use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
-use github::{Change, Found, Link, LinkState, PullStatus, Repository};
+use github::{Change, Found, Link, LinkState, Looked, PullStatus, Repository};
 use needs::{AgentChoice, Check, Need};
 use prompts::{Confidence, Facts, Fix, FollowUp, Triage, Verdict, one_line};
 use serde::{Deserialize, Serialize};
@@ -391,6 +391,11 @@ impl Case {
     }
 
     /// The change is for a pull request that is open already.
+    /// The pull request is a draft, as far as it is known.
+    pub fn is_draft(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| status.draft)
+    }
+
     pub const fn is_update(&self) -> bool {
         !self.pushed.is_empty()
     }
@@ -467,6 +472,8 @@ pub enum Action {
     Retry(String),
     FollowUp { id: String, what: FollowUp, wish: String },
     Refresh(String),
+    /// Makes a pull request of a draft.
+    Ready(String),
     ShowChange(String),
     /// Files what is in the form.
     Report,
@@ -519,7 +526,8 @@ enum Outcome {
     Fix(Result<(Fix, Draft, Option<Change>), String>),
     Issue(Result<Link, String>),
     Pull(Result<Published, String>),
-    Status(Result<(LinkState, PullStatus), String>),
+    Status(Result<Looked, String>),
+    Ready(Result<Looked, String>),
     Diff(Result<Vec<String>, String>),
     Deleted(Result<(), String>),
 }
@@ -860,6 +868,14 @@ impl Desk {
             _ => repository.open_pull(&target, &case.branch, &case.pull.title, &body, self.settings.drafts)?,
         };
         Ok(Published { link, target, branch: case.branch.clone(), commit })
+    }
+
+    /// Looks at the pull request, and at the issue, which GitHub closes with it.
+    fn look(&self, case: &Case, number: u64) -> Result<Looked, String> {
+        let repository = self.repository(case)?;
+        let (pull, status) = repository.status(number)?;
+        let issue = case.issue_link.as_ref().map(|issue| repository.issue_state(issue.number));
+        Ok(Looked { pull, status, issue: issue.and_then(Result::ok) })
     }
 
     /// Deletes a folder that this app made, and nothing else.
@@ -1419,6 +1435,7 @@ impl BugReports {
             let verdict = case.triage.as_ref().map_or(Verdict::Unclear, |triage| triage.verdict);
             let note = match (done, verdict) {
                 _ if is_test => "The test went well. A test is never published",
+                (Step::Pull, _) if case.is_draft() => "The pull request is open as a draft",
                 (Step::Pull, _) => "The pull request is open",
                 (Step::Cause, Verdict::Bug) => "The cause is known",
                 (Step::Cause, verdict) => verdict.label(case.of_daemon),
@@ -1561,28 +1578,36 @@ impl BugReports {
                 let Published { link, target, branch, commit } = published;
                 let what = if case.is_update() { "Updated" } else { "Opened" };
                 case.note(format!("{what} pull request #{}", link.number), &link.url);
+                let is_draft = if case.is_update() { case.is_draft() } else { settings.drafts };
+                case.status = is_draft.then(|| PullStatus { draft: true, ..PullStatus::default() });
                 (case.target, case.branch, case.pushed) = (target, branch, commit);
-                (case.pull_link, case.status, case.checked) = (Some(link), None, 0);
+                (case.pull_link, case.checked) = (Some(link), 0);
                 self.go_on(&id, Step::Pull, settings, state, ctx);
             }
-            Outcome::Status(result) => {
+            Outcome::Ready(Err(error)) => self.notices.push((id, "The pull request is still a draft".into(), error)),
+            Outcome::Status(result) | Outcome::Ready(result) => {
                 let Some(case) = self.case_mut(&id) else { return };
                 case.checked = now();
                 match result {
-                    Ok((state, status)) => {
-                        let url = case.pull_link.as_ref().map(|link| link.url.clone()).unwrap_or_default();
-                        if let Some(link) = &mut case.pull_link
-                            && link.state != state
-                        {
+                    Ok(Looked { pull, status, issue }) => {
+                        if let (Some(link), Some(state)) = (&mut case.issue_link, issue) {
                             link.state = state;
-                            let what = match state {
-                                LinkState::Open => "The pull request is open again",
+                        }
+                        let was_draft = case.is_draft();
+                        if let Some(link) = &mut case.pull_link {
+                            let what = match pull {
                                 LinkState::Closed => "The pull request was closed",
                                 LinkState::Merged => "The pull request was merged",
+                                LinkState::Open if link.state != pull => "The pull request is open again",
+                                LinkState::Open => "The pull request is ready for review",
                             };
-                            case.note(what, &url);
-                            if case.stage == Stage::Done {
-                                what.clone_into(&mut case.note);
+                            let is_ready = pull == LinkState::Open && was_draft && !status.draft;
+                            if std::mem::replace(&mut link.state, pull) != pull || is_ready {
+                                let url = link.url.clone();
+                                case.note(what, &url);
+                                if case.stage == Stage::Done {
+                                    what.clone_into(&mut case.note);
+                                }
                             }
                         }
                         case.status = Some(status);
@@ -1854,8 +1879,16 @@ impl BugReports {
                 let Some(case) = self.case(&id).cloned() else { return };
                 let Some(number) = case.pull_link.as_ref().map(|link| link.number) else { return };
                 if !self.jobs.contains_key(&id) {
+                    self.job(&id, settings, ctx, move |desk| Outcome::Status(desk.look(&case, number)));
+                }
+            }
+            Action::Ready(id) => {
+                let Some(case) = self.case(&id).cloned() else { return };
+                let Some(number) = case.pull_link.as_ref().map(|link| link.number) else { return };
+                if !self.jobs.contains_key(&id) {
                     self.job(&id, settings, ctx, move |desk| {
-                        Outcome::Status(desk.repository(&case).and_then(|repository| repository.status(number)))
+                        let marked = desk.repository(&case).and_then(|repository| repository.mark_ready(number));
+                        Outcome::Ready(marked.and_then(|()| desk.look(&case, number)))
                     });
                 }
             }

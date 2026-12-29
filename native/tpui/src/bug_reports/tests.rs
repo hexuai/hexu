@@ -862,3 +862,33 @@ fn a_long_title_ends_after_a_whole_word() {
     assert_eq!(cut("Clippy stops with errors", 18), "Clippy stops with…");
     assert_eq!(cut(&"ä".repeat(30), 10), format!("{}…", "ä".repeat(9)));
 }
+
+#[test]
+fn a_draft_becomes_ready_and_its_issue_closes_with_it() {
+    let mut app = App::new(Level::Pull);
+    app.start();
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    app.reports.case_mut(ID).expect("the case").issue_link = Some(link(5, LinkState::Open));
+    app.answer(published('c'));
+    assert!(app.case().is_draft(), "it is opened as one");
+    let looked = |pull, draft, issue| Looked { pull, status: PullStatus { draft, ..PullStatus::default() }, issue };
+    app.answer(Outcome::Status(Ok(looked(LinkState::Open, true, None))));
+    let before = app.case().history.len();
+    app.answer(Outcome::Ready(Err("no network".into())));
+    assert!(app.case().is_draft() && app.case().history.len() == before);
+    assert!(app.reports.notices.iter().any(|(_, title, text)| title.contains("still a draft") && text == "no network"));
+    app.answer(Outcome::Ready(Ok(looked(LinkState::Open, false, Some(LinkState::Open)))));
+    assert!(!app.case().is_draft() && app.case().history.len() == before + 1);
+    app.answer(Outcome::Status(Ok(looked(LinkState::Open, false, None))));
+    assert_eq!(app.case().history.len(), before + 1, "nothing new");
+    let states = |app: &App| [&app.case().issue_link, &app.case().pull_link].map(|link| link.as_ref().map(|link| link.state));
+    assert_eq!(states(&app), [Some(LinkState::Open); 2], "an issue that cannot be looked at stays as it was");
+    app.answer(Outcome::Status(Ok(looked(LinkState::Merged, false, Some(LinkState::Closed)))));
+    assert_eq!(states(&app), [Some(LinkState::Closed), Some(LinkState::Merged)]);
+
+    let mut app = App::new(Level::Pull);
+    app.settings.drafts = false;
+    app.start();
+    app.answer(published('c'));
+    assert!(!app.case().is_draft());
+}

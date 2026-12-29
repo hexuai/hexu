@@ -1763,10 +1763,11 @@ mod tests {
 
     #[test]
     fn shm_spsc_ring_roundtrips_and_wraps_cleanly() {
-        let path = format!("/tmp/tp3-shm-unit-{}.shm", std::process::id());
-        let _ = std::fs::remove_file(&path);
-        let mut srv = ShmRegion::open_or_create(&path, true).unwrap();
-        let mut cli = ShmRegion::open_or_create(&path, false).unwrap();
+        let path = std::env::temp_dir().join(format!("tp3-shm-unit-{}.shm", std::process::id()));
+        let path = path.to_str().unwrap();
+        let _ = std::fs::remove_file(path);
+        let mut srv = ShmRegion::open_or_create(path, true).unwrap();
+        let mut cli = ShmRegion::open_or_create(path, false).unwrap();
 
         // Write and read >1.5 MiB across the 1 MiB circular ring to verify wrap-around
         let chunk = vec![0xABu8; 4096];

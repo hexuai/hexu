@@ -618,10 +618,10 @@ question, it asks in its chat.
 
 **Settings → Bug reports** sets how far it goes: **Triage**, **Issue**, **Pull request** or **Full
 auto**. Finding the cause asks first or runs by itself. Each later step can also be off. TPUI does the
-publishing, not the agent, and takes out secrets and personal data first. When it asks, you see the exact
-text and change. In Full auto it still asks if the agent is not sure of the cause, the bug was not
-reproduced, a check failed, or the change touches build files. Pictures go only to the agent. TPUI cannot
-hide what is private in them.
+publishing, not the agent, and takes out secrets and personal data first. When it asks, you see the
+exact text and change. A pull request opens as a draft until you click **Ready for review**. In Full
+auto it still asks if the agent is not sure of the cause, the bug was not reproduced, a check failed, or
+the change touches build files. Pictures go only to the agent. TPUI cannot hide what is private in them.
 
 Claude Code works in a sandbox: its commands have no network, change only the folder of the bug, and see
 nothing else of your home folder except the programs for a build. No command can leave it. The agent
