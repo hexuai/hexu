@@ -1059,7 +1059,7 @@ fn edge_gain(text: Color32, behind: Color32) -> f32 {
 /// or a light terminal, so it can be hard to read on the other.
 #[cfg(tpui_ghostty)]
 fn legible(text: Color32, behind: Color32, p: &Palette) -> Color32 {
-    const LEAST: f32 = 3.0;
+    const LEAST: f32 = 4.5;
     // Text of the same colour is hidden on purpose.
     if text == behind || contrast(text, behind) >= LEAST {
         return text;

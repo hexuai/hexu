@@ -27,7 +27,7 @@ use crate::ui::timeline::{
 use crate::ui::frame_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, TextButton, Tone, cached_no_wrap_galley,
-    context_menu, copy_button, elided_galley,
+    context_menu, copy_button, elided_galley, first_baseline,
     empty_state, hairline, hover_fill, key_hints, label_at, menu_row, menu_separator, notice, page_header, paint_cached_text,
     paint_file_icon, paint_hover, paint_icon, paint_meter_mark, paint_status_indicator, paint_truncated_text, painted_fill,
     pointer_in, row_galley_top, search_field_with_key, segmented_control, show_with_end_fades,
@@ -1037,6 +1037,16 @@ impl KanbanLane {
         }
     }
 
+    const fn empty_text(self) -> &'static str {
+        match self {
+            Self::Waiting => "Nothing waits for you",
+            Self::Running => "Nothing runs",
+            Self::Review => "Nothing to review",
+            Self::Done => "Nothing done yet",
+            Self::Archived => "Nothing archived",
+        }
+    }
+
     const fn accent(self, p: &Palette) -> Color32 {
         match self {
             Self::Waiting => p.dot_warning,
@@ -1607,6 +1617,13 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
                         remember(&lane.fold_key(), !folded);
                     }
                     if folded {
+                        continue;
+                    }
+                    if ids.is_empty() {
+                        let text = if filter.is_empty() && provider_filter.is_empty() { lane.empty_text() } else { "No matches" };
+                        let at = Pos2::new(rect.center().x, rect.top() + ui_row(LANE_HEADER + 20.0));
+                        let font = ui_font(Weight::Regular, 12.0);
+                        paint_cached_text(ui.painter(), at, Align2::CENTER_CENTER, text, font, p.foreground_extra_muted);
                         continue;
                     }
                     let scroll_to = selected_id.clone().filter(|_| scroll_to_card);
@@ -2753,6 +2770,11 @@ fn attach_card_menu(
     });
 }
 
+/// The middle of the capitals of a line of text at `top`, to half a point.
+fn capital_middle(top: f32, galley: &egui::Galley, size: f32) -> f32 {
+    ((top + first_baseline(galley) - size * 0.3636) * 2.0).round() * 0.5
+}
+
 /// Compact Tasks summary card shown at the top of the left sidebar.
 pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     state.ensure_archived_agents_listed(ui.ctx());
@@ -2848,7 +2870,7 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
     let statuses = [
         (KanbanLane::Waiting, "Waiting", counts.waiting),
         (KanbanLane::Running, "Running", counts.running),
-        (KanbanLane::Review, "Review", counts.review),
+        (KanbanLane::Review, "To review", counts.review),
     ];
     for (idx, (lane, label, count)) in statuses.into_iter().enumerate() {
         let left = inner.left() + idx as f32 * (col_w + col_gap);
@@ -2870,13 +2892,14 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
         let y1 = col_rect.top() + col_rect.height() * 0.28;
         let y2 = col_rect.top() + col_rect.height() * 0.72;
         let glyph_w = 9.0;
-        let gap = 4.0;
+        let gap = 5.0;
         let max_label_w = (col_w - glyph_w - gap - 4.0).max(0.0);
         let label_color = if hot { p.foreground } else { p.foreground_muted };
         let galley = truncated_galley(ui.painter(), label, label_font.clone(), label_color, max_label_w);
         let group_w = glyph_w + gap + galley.size().x;
         let start_x = col_rect.center().x - group_w * 0.5;
-        let glyph_c = Pos2::new(start_x + glyph_w * 0.5, y1);
+        let label_top = row_galley_top(ui.painter(), y1, &galley);
+        let glyph_c = Pos2::new(start_x + glyph_w * 0.5, capital_middle(label_top, &galley, label_font.size));
         match lane {
             KanbanLane::Waiting => {
                 ui.painter().circle_stroke(glyph_c, 3.8, Stroke::new(1.5, p.dot_warning));
@@ -2894,7 +2917,6 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
             }
             KanbanLane::Done | KanbanLane::Archived => {}
         }
-        let label_top = row_galley_top(ui.painter(), y1, &galley);
         ui.painter()
             .galley(Pos2::new(start_x + glyph_w + gap, label_top), galley, label_color);
 
@@ -2970,7 +2992,9 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
             icon_size + gap_b + count_w
         };
         let mut x = pill_rect.center().x - total_w * 0.5;
-        paint_icon(ui, icon, Pos2::new(x + icon_size * 0.5, cy), icon_size, icon_tint);
+        let count_top = row_galley_top(ui.painter(), cy, &count_galley);
+        let middle = capital_middle(count_top, &count_galley, pill_num_font.size);
+        paint_icon(ui, icon, Pos2::new(x + icon_size * 0.5, middle), icon_size, icon_tint);
         x += icon_size;
         if show_label {
             x += gap_a;
@@ -2980,7 +3004,6 @@ pub(crate) fn show_sidebar_tasks_card(ui: &mut Ui, state: &mut AppState, p: &Pal
         } else {
             x += gap_b;
         }
-        let count_top = row_galley_top(ui.painter(), cy, &count_galley);
         ui.painter().galley(Pos2::new(x, count_top), count_galley, p.foreground);
 
         pill_resp.widget_info(|| {

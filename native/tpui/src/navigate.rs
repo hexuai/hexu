@@ -1,9 +1,10 @@
 //! Finding a workspace among hundreds: where the user has been, focus sets, bundles of related
 //! workspaces, how long each has been quiet, and the words to look for in a half-remembered search.
 
+use crate::markdown::InlineSpan;
 use crate::protocol::{AgentStatus, WorkspaceDescriptor};
 use crate::state::{AppState, SidebarGrouping, TimelineRowKind, parse_iso_secs};
-use crate::ui::widgets::single_line_summary;
+use crate::ui::tabs::{clean_snippet, message_snippet};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -219,7 +220,7 @@ pub type SweepLater = BTreeMap<String, i64>;
 /// What was last said in a workspace.
 pub struct LastMessage {
     pub from_user: bool,
-    pub text: String,
+    pub spans: Vec<InlineSpan>,
 }
 
 /// How the list "by activity" sorts workspaces.
@@ -429,13 +430,12 @@ impl AppState {
             .cloned()
             .or_else(|| self.latest_agent_in(workspace_id))?;
         self.timelines.get(&agent)?.rows.iter().rev().take(40).find_map(|row| {
-            let (from_user, text) = match &row.kind {
-                TimelineRowKind::User { text, .. } => (true, text),
-                TimelineRowKind::Assistant { md, .. } => (false, &md.source),
+            let (from_user, spans) = match &row.kind {
+                TimelineRowKind::User { text, .. } => (true, vec![InlineSpan::Text(clean_snippet(text, max_chars))]),
+                TimelineRowKind::Assistant { md, .. } => (false, message_snippet(md, max_chars)),
                 _ => return None,
             };
-            let text = single_line_summary(text, max_chars);
-            (!text.is_empty()).then_some(LastMessage { from_user, text })
+            spans.iter().any(|span| !span.text().is_empty()).then_some(LastMessage { from_user, spans })
         })
     }
 

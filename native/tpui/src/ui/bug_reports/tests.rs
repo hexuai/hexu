@@ -157,8 +157,28 @@ fn the_question_says_what_is_missing() {
     }
     assert_eq!(screen.find("Find the cause").map(|found| found.1), Some(false));
     assert_eq!(screen.find("Not now").map(|found| found.1), Some(true));
+    assert!(screen.find("Open the settings").is_none(), "they do not help with the connection");
     screen.frame(Vec::new(), |ui, state| show_question(&ui.ctx().clone(), state, true));
     assert!(screen.find("Not now").is_none(), "another question comes first");
+}
+
+#[test]
+fn without_an_agent_there_is_a_way_to_the_settings() {
+    let ways: [fn(&mut Screen, Vec<Event>); 2] = [Screen::question, Screen::page];
+    for (at, content) in ways.into_iter().enumerate() {
+        let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
+        screen.state.bug_reports.ask_about(ID);
+        screen.state.bug_reports.open_case = Some(ID.into());
+        for _ in 0..2 {
+            content(&mut screen, Vec::new());
+        }
+        assert!(screen.find("Open the settings").is_none(), "nothing is missing");
+        screen.state.bug_reports.forget_use();
+        screen.click("Open the settings", content);
+        assert!(screen.texts.contains("Choose an agent"), "{}", screen.texts);
+        assert_eq!(screen.state.active_view, crate::state::ActiveView::Settings);
+        assert_eq!(screen.actions().len(), usize::from(at == 0), "the question does not cover the settings");
+    }
 }
 
 #[test]

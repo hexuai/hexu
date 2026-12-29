@@ -1,15 +1,18 @@
 //! Every workspace as a tile, project by project. A tile keeps its place while its size and mark
 //! change, so that it can be found by where it is.
 
+use crate::markdown::InlineSpan;
 use crate::navigate::{DAY, WEEK};
 use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, plural, relative_time};
-use crate::theme::{identity_color, ui_font, ui_row};
+use crate::sidebar_tree::identity_initial;
+use crate::theme::{contrast, identity_color, ui_font, ui_row};
 use crate::ui::widgets::{
-    empty_state, lines_tooltip, page, page_header, paint_status_indicator, paint_truncated_text, pulse_phase, search_field,
+    empty_state, lines_tooltip, page, page_header, paint_project_icon, paint_status_indicator, paint_truncated_text, pulse_phase,
+    search_field,
 };
 use crate::icons::Icon;
-use egui::{Color32, CornerRadius, Key, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::BTreeMap;
 
@@ -17,6 +20,8 @@ const CELL: f32 = 30.0;
 const COLUMNS: usize = 6;
 const BLOCK_GAP: Vec2 = Vec2::new(24.0, 18.0);
 const LABEL_HEIGHT: f32 = 22.0;
+/// Size of the icon beside a project's name.
+const ICON: f32 = 14.0;
 /// Room for a project's name above a single tile.
 const NARROWEST: f32 = 4.0 * CELL;
 
@@ -27,7 +32,7 @@ struct Tile {
 
 struct Block {
     label: String,
-    color: Color32,
+    project_id: Option<String>,
     tiles: Vec<Tile>,
 }
 
@@ -69,8 +74,12 @@ fn blocks(state: &AppState) -> Vec<Block> {
     projects
         .into_iter()
         .map(|(_, members)| {
-            let label = state.workspaces[members[0].1].effective_project_name().to_owned();
-            Block { color: identity_color(&label), label, tiles: members.iter().map(|(_, id)| tile(id)).collect() }
+            let first = &state.workspaces[members[0].1];
+            Block {
+                label: first.effective_project_name().to_owned(),
+                project_id: first.project_id.clone(),
+                tiles: members.iter().map(|(_, id)| tile(id)).collect(),
+            }
         })
         .collect()
 }
@@ -130,6 +139,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             if !is_visible && (query.is_empty() || first.is_some()) {
                 continue;
             }
+            let own = identity_color(&block.label);
+            let id = block.project_id.as_deref();
+            // A black or white icon would leave the tiles invisible.
+            let color = match id.and_then(|id| state.project_icon_color(id)) {
+                Some(color) if contrast(color, p.surface0) < 1.6 => p.foreground_extra_muted,
+                Some(color) => color,
+                None => own,
+            };
             let mut any = false;
             for (n, tile) in block.tiles.iter().enumerate() {
                 let found = finds(&tile.id);
@@ -141,16 +158,23 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     let cell = Vec2::new((n % COLUMNS) as f32, (n / COLUMNS) as f32) * CELL;
                     let cell = Rect::from_min_size(place.min + Vec2::new(0.0, label_height) + cell, Vec2::splat(CELL));
                     let is_first = !query.is_empty() && first.as_deref() == Some(tile.id.as_str());
-                    if show_tile(ui, state, tile, block.color, cell, found, is_first) {
+                    if show_tile(ui, state, tile, color, cell, found, is_first) {
                         open = Some(tile.id.clone());
                     }
                 }
             }
             if is_visible {
-                let tint = if any { p.foreground_muted } else { p.foreground_extra_muted.gamma_multiply(0.4) };
                 let y = place.top() + label_height * 0.5 - 2.0;
                 let font = ui_font(Weight::Medium, 12.0);
-                paint_truncated_text(ui.painter(), place.left() + 2.0, y, size.x - 4.0, &block.label, font, tint);
+                let image = id.and_then(|id| state.project_icon_for_project_id(id));
+                let mut ui = ui.new_child(UiBuilder::new());
+                if !any {
+                    ui.multiply_opacity(0.4);
+                }
+                let at = Pos2::new(place.left() + 2.0 + ICON * 0.5, y);
+                paint_project_icon(&ui, at, ICON, image, (own, identity_initial(&block.label)));
+                let left = place.left() + ICON + 8.0;
+                paint_truncated_text(ui.painter(), left, y, place.right() - 2.0 - left, &block.label, font, p.foreground_muted);
             }
         }
         ui.allocate_space(Vec2::new(width, at.y + shelf));
@@ -218,7 +242,7 @@ fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect,
             lines.push((format!("Last visit: {}", relative_time(secs, state.frame_now_secs)), false));
         }
         if let Some(last) = state.last_message(&tile.id, 120) {
-            lines.push((last.text, false));
+            lines.push((last.spans.iter().map(InlineSpan::text).collect(), false));
         }
         lines_tooltip(response, p, &lines);
     }

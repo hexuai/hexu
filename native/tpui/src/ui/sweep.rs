@@ -7,7 +7,7 @@ use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::switcher::paint_last_message;
 use crate::ui::widgets::{
-    ButtonKind, TextButton, card, empty_state, key_hints, muted, page, page_header, paint_project_icon,
+    ButtonKind, TextButton, card, empty_state, key_cap, muted, page, page_header, paint_project_icon,
     paint_truncated_text,
 };
 use egui::{Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2};
@@ -72,16 +72,16 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         card(ui, &p, |ui| show_workspace(ui, state, &p, id, *touched));
         ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for (choice, _, label) in VERDICTS {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (choice, key, label) in VERDICTS {
                 let kind = if choice == Verdict::Keep { ButtonKind::Primary } else { ButtonKind::Secondary };
                 if TextButton::new(kind, label).show(ui, &p).clicked() {
                     verdict = Some(choice);
                 }
+                key_cap(ui, &p, key.name());
+                ui.add_space(8.0);
             }
         });
-        ui.add_space(10.0);
-        ui.horizontal(|ui| key_hints(ui, &p, &[("K", "keep"), ("S", "snooze"), ("A", "archive"), ("O", "open")]));
     });
     let is_covered = state.command_center.open
         || state.loss_question.is_some()
