@@ -10,6 +10,7 @@ use crate::motion;
 use crate::pane;
 use crate::state::{TimelineRow, TimelineRowKind, format_duration_secs, plural};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::timeline::tool_row_icon;
 use crate::ui::widgets::{
     cached_no_wrap_galley, hover_fill, paint_cached_text, paint_hover,
     paint_icon, paint_icon_at, paint_truncated_text, tooltip,
@@ -79,6 +80,9 @@ struct Event<'a> {
     row_id: u64,
     kind: EventKind,
     label: &'a str,
+    detail: Option<&'a crate::protocol::ToolCallDetail>,
+    /// Whether a call has the icon of what it runs, as in the conversation.
+    by_program: bool,
     summary: &'a str,
     state: &'static str,
     at_ms: Option<i64>,
@@ -112,7 +116,7 @@ impl Event<'_> {
             EventKind::Assistant => Icon::MessageSquare,
             EventKind::Error => Icon::CircleX,
             EventKind::Marker => Icon::Zap,
-            EventKind::Tool => tool_icon(self.label),
+            EventKind::Tool => tool_row_icon(self.label, self.detail, self.by_program),
         }
     }
 
@@ -127,40 +131,6 @@ impl Event<'_> {
             EventKind::Error => p.status_danger,
             EventKind::Marker => p.status_warning,
         }
-    }
-}
-
-fn tool_icon(name: &str) -> Icon {
-    let lower = name.to_ascii_lowercase();
-    if lower.contains("bash")
-        || lower.contains("shell")
-        || lower.contains("exec")
-        || lower.contains("terminal")
-        || lower.contains("command")
-    {
-        Icon::SquareTerminal
-    } else if lower.contains("grep")
-        || lower.contains("glob")
-        || lower.contains("find")
-        || lower.contains("search")
-    {
-        Icon::Search
-    } else if lower.contains("edit")
-        || lower.contains("patch")
-        || lower.contains("write")
-        || lower.contains("replace")
-    {
-        Icon::FileDiff
-    } else if lower.contains("read") || lower.contains("view") || lower.contains("file") {
-        Icon::FileText
-    } else if lower.contains("web")
-        || lower.contains("fetch")
-        || lower.contains("browser")
-        || lower.contains("url")
-    {
-        Icon::Globe
-    } else {
-        Icon::Wrench
     }
 }
 
@@ -243,7 +213,7 @@ fn max_opt(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     }
 }
 
-fn events(rows: &[TimelineRow], now_ms: Option<i64>) -> Vec<Event<'_>> {
+fn events(rows: &[TimelineRow], now_ms: Option<i64>, by_program: bool) -> Vec<Event<'_>> {
     let mut failures = HashSet::new();
     rows.iter()
         .filter_map(|row| {
@@ -252,6 +222,8 @@ fn events(rows: &[TimelineRow], now_ms: Option<i64>) -> Vec<Event<'_>> {
                 row_id: row.id,
                 kind: EventKind::Marker,
                 label: "",
+                detail: None,
+                by_program,
                 summary: "",
                 state: "",
                 at_ms,
@@ -289,6 +261,7 @@ fn events(rows: &[TimelineRow], now_ms: Option<i64>) -> Vec<Event<'_>> {
                 } => {
                     event.kind = EventKind::Tool;
                     event.label = name;
+                    event.detail = detail.as_ref();
                     event.summary = summary;
                     event.failed = is_failed_tool(status, error, detail);
                     event.state = if event.failed {
@@ -327,6 +300,7 @@ pub(super) fn show(
     prompt: &TimelineRow,
     rows: &[TimelineRow],
     active: bool,
+    by_program: bool,
 ) -> Action {
     let summary = summarize_turn(prompt, rows, active);
     let id = ui.make_persistent_id(("execution_timeline", prompt.id));
@@ -349,7 +323,7 @@ pub(super) fn show(
     }
 
     let now = active.then(|| jiff::Timestamp::now().as_millisecond());
-    let all_events = events(rows, now);
+    let all_events = events(rows, now, by_program);
     let any_running = all_events.iter().any(Event::is_running);
     if any_running {
         crate::render_cache::mark_unbaked();
@@ -1612,7 +1586,7 @@ mod tests {
             .parse::<jiff::Timestamp>()
             .unwrap()
             .as_millisecond();
-        assert_eq!(events(&timeline.rows, Some(at))[0].duration_ms(), Some(800));
+        assert_eq!(events(&timeline.rows, Some(at), true)[0].duration_ms(), Some(800));
         push_tool(&mut timeline, "one", "running", "2026-01-01T00:00:00.200Z");
         push_tool(&mut timeline, "one", "failed", "2026-01-01T00:00:01.225Z");
         push_tool(&mut timeline, "one", "failed", "2026-01-01T00:00:02.000Z");
@@ -1622,7 +1596,7 @@ mod tests {
             "completed",
             "2026-01-01T00:00:03.000Z",
         );
-        let events = events(&timeline.rows, None);
+        let events = events(&timeline.rows, None, true);
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].duration_ms(), Some(1125));
         assert!(events[0].failed);
@@ -1643,7 +1617,7 @@ mod tests {
         }))
         .unwrap();
         timeline.push_item(item, "2026-01-01T00:00:02.150Z", None);
-        let events = events(&timeline.rows, None);
+        let events = events(&timeline.rows, None, true);
         let event = &events[0];
         assert_eq!(event.at_ms.unwrap() % 1_000, 150);
         assert_eq!(event.duration_ms(), None);
@@ -1677,16 +1651,6 @@ mod tests {
         assert_eq!(sum.failed, 1);
         assert_eq!(sum.assistant, 1);
         assert_eq!(sum.span_ms, 3000);
-    }
-
-    #[test]
-    fn tool_icons_map_common_tool_families() {
-        assert_eq!(tool_icon("bash"), Icon::SquareTerminal);
-        assert_eq!(tool_icon("grep_search"), Icon::Search);
-        assert_eq!(tool_icon("edit_file"), Icon::FileDiff);
-        assert_eq!(tool_icon("read_file"), Icon::FileText);
-        assert_eq!(tool_icon("browser_navigate"), Icon::Globe);
-        assert_eq!(tool_icon("custom_tool"), Icon::Wrench);
     }
 
     #[test]
@@ -1725,7 +1689,7 @@ mod tests {
             // Collapsed pass.
             let mut out = ctx.run_ui(raw.clone(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    let action = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false);
+                    let action = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false, true);
                     assert!(matches!(action, Action::None));
                 });
             });
@@ -1750,7 +1714,7 @@ mod tests {
                             },
                         );
                     });
-                    let _ = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false);
+                    let _ = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false, true);
                     ui.data_mut(|d| {
                         d.insert_temp(
                             pid,
@@ -1761,7 +1725,7 @@ mod tests {
                             },
                         );
                     });
-                    let _ = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false);
+                    let _ = show(ui, &p, &timeline.rows[0], &timeline.rows[1..], false, true);
                 });
             });
             out.textures_delta.clear();

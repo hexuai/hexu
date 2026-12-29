@@ -2016,7 +2016,7 @@ fn show_next_row(
             let active = end.is_none() && ctx.live;
             let folds = ctx.opts.display == ChatDisplay::CollapseTurns && folded_until(rows, i + 1, ctx.live).is_some();
             let above = ui.cursor().top();
-            match execution_timeline::show(ui, ctx.p, &rows[i], turn_rows, active) {
+            match execution_timeline::show(ui, ctx.p, &rows[i], turn_rows, active, ctx.opts.tool_icons) {
                 execution_timeline::Action::Jump(row) => {
                     remember(&turn_key(rows[i].id), true);
                     ctx.execution_selection.set(Some(row));
@@ -5425,6 +5425,9 @@ mod tests {
         assert_eq!(tool_icon("subagent", None), Icon::Bot);
         assert_eq!(tool_icon("delegate_to_agent", None), Icon::Bot);
         assert_eq!(tool_icon("run_workflow", None), Icon::Bot);
+        assert_eq!(tool_icon("post_message", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("Board post", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("Read board", None), Icon::MessageSquare);
         assert_eq!(tool_icon("swarm", None), Icon::Bot);
         assert_eq!(tool_icon("SendMessage", None), Icon::MessageSquare);
         assert_eq!(tool_icon("send_input", None), Icon::MessageSquare);
