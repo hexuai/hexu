@@ -1,5 +1,5 @@
 <p align="center"><img src="docs/images/logo.png" alt="" width="36" height="36"></p>
-<h1 align="center">TurboPaseo</h1>
+<h1 align="center">TurboPaseo (UI)</h1>
 
 <p align="center"><strong>TPUI, a full, fresh native Rust rewrite of the Paseo UI</strong><br>built from scratch without Electron or a WebView, plus an experimental daemon that runs without Node.js</p>
 
@@ -7,7 +7,7 @@
 
 [Quickstart](#quickstart) · [TPUI guide](docs/guides/tpui.md) · [Native daemon guide](docs/guides/daemon.md) · [Benchmarks](#performance)
 
-[![Latest release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=release&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain)
+[![Latest release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=release&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain) [![Upstream Paseo tests](https://img.shields.io/endpoint?url=https://maci0.github.io/turbopaseo/badges/upstream-paseo-tests.json)](docs/guides/porffor-port.md#upstream-paseo-test-suite)
 
 </div>
 

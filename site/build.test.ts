@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { anchors, benchmarks, docUrl, downloads, themeNote, type Release } from "./build.ts";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { anchors, benchmarks, copyBadges, docUrl, downloads, themeNote, type Release } from "./build.ts";
 
 const release = (...names: string[]): Release => ({
   tag_name: "v1.0.0",
@@ -57,4 +60,31 @@ test("bars show the medians of the table", () => {
   expect(html).toContain("800.0 MB");
   expect(html).not.toContain("900.0");
   expect(() => benchmarks(table.replace("1,000.0 ms", "fast"))).toThrow("Cannot read");
+});
+
+test("copyBadges copies upstream-paseo-tests.json and validates endpoint JSON", () => {
+  const outDir = mkdtempSync(join(tmpdir(), "turbopaseo-site-badges-"));
+  const badDir = mkdtempSync(join(tmpdir(), "turbopaseo-site-bad-badges-"));
+  try {
+    const copied = copyBadges(outDir);
+    expect(copied).toContain("upstream-paseo-tests.json");
+    const badge = JSON.parse(readFileSync(join(outDir, "badges/upstream-paseo-tests.json"), "utf8"));
+    expect(badge.schemaVersion).toBe(1);
+    expect(badge.label).toBe("upstream Paseo tests");
+    expect(badge.message).toMatch(/^\d+\/\d+ passing$/);
+    expect(["brightgreen", "green", "yellowgreen", "yellow", "orange"]).toContain(badge.color);
+
+    expect(() => copyBadges(outDir, badDir)).toThrow("Missing badge file");
+    writeFileSync(join(badDir, "upstream-paseo-tests.json"), JSON.stringify({ schemaVersion: 2 }));
+    expect(() => copyBadges(outDir, badDir)).toThrow("Invalid Shields.io endpoint JSON");
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+    rmSync(badDir, { recursive: true, force: true });
+  }
+});
+
+test("porffor-port.md has the upstream Paseo test suite heading for the README badge", () => {
+  expect(docUrl("porffor-port.md#upstream-paseo-test-suite")).toMatch(
+    /\/blob\/main\/docs\/guides\/porffor-port\.md#upstream-paseo-test-suite$/,
+  );
 });

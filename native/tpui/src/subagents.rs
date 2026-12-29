@@ -115,6 +115,61 @@ impl Subagents {
     }
 }
 
+/// Orders provider subagents in deterministic parent-before-child tree order with nesting depth.
+pub fn order_provider_subagents_tree<'a>(
+    descs: &'a [ProviderSubagentDescriptor],
+) -> Vec<(usize, &'a ProviderSubagentDescriptor)> {
+    let by_id: HashSet<&str> = descs.iter().map(|d| d.id.as_str()).collect();
+    let mut children_of: HashMap<&str, Vec<&'a ProviderSubagentDescriptor>> = HashMap::new();
+    let mut roots: Vec<&'a ProviderSubagentDescriptor> = Vec::new();
+    for desc in descs {
+        let parent = desc
+            .parent_subagent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|pid| !pid.is_empty() && *pid != desc.id.as_str() && by_id.contains(*pid));
+        if let Some(pid) = parent {
+            children_of.entry(pid).or_default().push(desc);
+        } else {
+            roots.push(desc);
+        }
+    }
+    let mut ordered = Vec::with_capacity(descs.len());
+    let mut visited = HashSet::with_capacity(descs.len());
+    fn visit<'a>(
+        node: &'a ProviderSubagentDescriptor,
+        depth: usize,
+        children_of: &HashMap<&str, Vec<&'a ProviderSubagentDescriptor>>,
+        visited: &mut HashSet<&'a str>,
+        out: &mut Vec<(usize, &'a ProviderSubagentDescriptor)>,
+    ) {
+        if !visited.insert(node.id.as_str()) {
+            return;
+        }
+        out.push((depth, node));
+        if let Some(children) = children_of.get(node.id.as_str()) {
+            for child in children {
+                visit(child, depth + 1, children_of, visited, out);
+            }
+        }
+    }
+    for root in roots {
+        visit(root, 0, &children_of, &mut visited, &mut ordered);
+    }
+    // Include any cycle remnants so no subagent is ever silently dropped.
+    for desc in descs {
+        if !visited.contains(desc.id.as_str()) {
+            visit(desc, 0, &children_of, &mut visited, &mut ordered);
+        }
+    }
+    ordered
+}
+
+/// Returns the first swarm title advertised by a coordinator's provider subagents, if any.
+pub fn swarm_title_of(descs: &[ProviderSubagentDescriptor]) -> Option<&str> {
+    descs.iter().find_map(ProviderSubagentDescriptor::swarm_title)
+}
+
 /// Combines an agent's status with active provider-internal subagents (e.g. background Claude,
 /// Codex, Antigravity, OpenCode, Pi, OMP, or Muse subagents still working after the parent stops).
 pub fn provider_status(own: AgentStatus, children: &[ProviderSubagentDescriptor]) -> AgentStatus {
@@ -321,7 +376,9 @@ pub fn classify_internal_subagent_call(
         "define_subagent" => (InternalSubagentAction::Define, "Define subagent"),
         "manage_subagents" => (InternalSubagentAction::Manage, "Manage subagents"),
         "run_workflow" | "workflow" => (InternalSubagentAction::Workflow, "Workflow"),
-        "swarm" | "post_message" | "read_board" => (InternalSubagentAction::Swarm, "Swarm"),
+        "swarm" => (InternalSubagentAction::Swarm, "Swarm"),
+        "post_message" => (InternalSubagentAction::Swarm, "Board post"),
+        "read_board" => (InternalSubagentAction::Swarm, "Read board"),
         "swarm_wait" => (InternalSubagentAction::Wait, "Wait for swarm"),
         // Microagent, Pi, OMP, Muse, Gemini CLI, Goose, Hermes, Mistral Vibe, Cursor, Copilot, ACP
         "subagent"
@@ -455,6 +512,67 @@ pub fn referenced_subagent_ids<'a>(name: &str, detail: Option<&'a ToolCallDetail
         }
     }
     ids
+}
+
+/// Extracts candidate swarm worker roster names referenced by `swarm`, `post_message`, or
+/// `read_board` tool calls (such as `Name: parser`, `@parser`, or `"name": "parser"`).
+pub fn referenced_swarm_names<'a>(name: &str, detail: Option<&'a ToolCallDetail>) -> Vec<&'a str> {
+    let Some(detail) = detail else {
+        return Vec::new();
+    };
+    let norm = normalize_tool_name(name);
+    if !matches!(norm.as_str(), "swarm" | "post_message" | "read_board" | "swarm_wait") {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    let mut push = |candidate: &'a str| {
+        let candidate = candidate
+            .trim()
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ':' | '.' | ')' | ']' | '}'));
+        if !candidate.is_empty()
+            && !matches!(candidate, "all" | "coordinator")
+            && !candidate.starts_with('#')
+            && candidate
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            && !names.contains(&candidate)
+        {
+            names.push(candidate);
+        }
+    };
+    let texts = [
+        detail.input.as_ref().map(|i| i.text.as_str()),
+        detail.output.as_deref(),
+        detail.result.as_deref(),
+        detail.text.as_deref(),
+    ];
+    for text in texts.into_iter().flatten() {
+        for line in text.lines() {
+            let trimmed = line.trim();
+            for key in ["Name:", "Fork:"] {
+                if let Some(rest) = trimmed.strip_prefix(key) {
+                    push(rest);
+                }
+            }
+            // Match `"name":"worker"` or `"name": "worker"` inside JSON tool output.
+            let mut rest = trimmed;
+            while let Some(pos) = rest.find("\"name\":") {
+                rest = rest[pos + "\"name\":".len()..].trim_start();
+                if let Some(token) =
+                    rest.split(|c: char| c.is_whitespace() || matches!(c, ',' | '}' | ']')).next()
+                {
+                    push(token);
+                }
+            }
+            // Match `@worker` mentions in board messages.
+            for token in trimmed.split_whitespace() {
+                if let Some(mention) = token.strip_prefix('@') {
+                    push(mention);
+                }
+            }
+        }
+    }
+    names
 }
 
 #[cfg(test)]
@@ -732,5 +850,66 @@ mod tests {
             provider_status(AgentStatus::NeedsInput, &[mk("running", false)]),
             AgentStatus::NeedsInput
         );
+    }
+
+    #[test]
+    fn swarm_metadata_tree_ordering_and_name_extraction_work() {
+        let lead = ProviderSubagentDescriptor {
+            id: "w-lead".into(),
+            parent_agent_id: "coord".into(),
+            provider: "antigravity".into(),
+            title: Some("lead".into()),
+            subtitle: Some("Swarm: Parser rewrite · waiting · Model A (High)".into()),
+            status: "completed".into(),
+            ..Default::default()
+        };
+        let helper = ProviderSubagentDescriptor {
+            id: "w-helper".into(),
+            parent_agent_id: "coord".into(),
+            parent_subagent_id: Some("w-lead".into()),
+            provider: "antigravity".into(),
+            title: Some("lead-helper".into()),
+            subtitle: Some("Swarm: Parser rewrite · working · Model B (Low)".into()),
+            status: "running".into(),
+            ..Default::default()
+        };
+        let killed = ProviderSubagentDescriptor {
+            id: "w-killed".into(),
+            parent_agent_id: "coord".into(),
+            provider: "antigravity".into(),
+            title: Some("old-worker".into()),
+            subtitle: Some("Swarm: Parser rewrite · killed · Model A (High)".into()),
+            status: "canceled".into(),
+            ..Default::default()
+        };
+        assert!(lead.is_swarm());
+        assert_eq!(lead.swarm_title(), Some("Parser rewrite"));
+        assert_eq!(lead.swarm_state(), Some("waiting"));
+        assert_eq!(lead.swarm_model(), Some("Model A (High)"));
+        assert_eq!(helper.state_label(), "working");
+        assert_eq!(killed.state_label(), "killed");
+
+        // Helper listed before parent still orders parent first with depth 0 and helper depth 1.
+        let items = [helper.clone(), lead.clone(), killed.clone()];
+        let ordered = order_provider_subagents_tree(&items);
+        let summary: Vec<(usize, &str)> = ordered.iter().map(|(d, s)| (*d, s.id.as_str())).collect();
+        assert_eq!(summary, [(0, "w-lead"), (1, "w-helper"), (0, "w-killed")]);
+        assert_eq!(swarm_title_of(&[lead, helper, killed]), Some("Parser rewrite"));
+
+        let post_detail = ToolCallDetail {
+            kind: "plain_text".into(),
+            text: Some("@lead @lead-helper please verify @all".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            referenced_swarm_names("post_message", Some(&post_detail)),
+            ["lead", "lead-helper"]
+        );
+        let kill_detail = ToolCallDetail {
+            kind: "plain_text".into(),
+            text: Some("Action: kill\nName: old-worker".into()),
+            ..Default::default()
+        };
+        assert_eq!(referenced_swarm_names("swarm", Some(&kill_detail)), ["old-worker"]);
     }
 }

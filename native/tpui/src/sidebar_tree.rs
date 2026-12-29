@@ -102,6 +102,19 @@ pub enum SidebarRowKind {
         /// Whether this row is a subagent nested below its parent agent.
         is_subagent: bool,
     },
+    /// Provider-owned subagent or swarm worker nested below its coordinator agent.
+    ProviderSubagent {
+        parent_agent_id: String,
+        subagent_id: String,
+        /// Pre-computed display title (roster name for swarm workers).
+        title: String,
+        /// Pre-computed truncated meta line (state and model/provider).
+        meta: String,
+        /// Number of 1px vertical `tree_guide` lines to paint on the left.
+        guide_depth: u8,
+        /// Whether this subagent is a swarm worker.
+        is_swarm: bool,
+    },
 }
 
 /// What tells the project of a workspace's row.
@@ -209,6 +222,7 @@ impl SidebarTree {
                     SidebarRowKind::Workspace { has_top_gap: true, .. } => (group_gap, row_h),
                     SidebarRowKind::Workspace { .. }
                     | SidebarRowKind::Agent { .. }
+                    | SidebarRowKind::ProviderSubagent { .. }
                     | SidebarRowKind::Bundle { .. } => (0.0, row_h),
                 };
                 y += gap;
@@ -490,7 +504,8 @@ impl SidebarTree {
             ^ ((state.config.sidebar_show_agents as u64) << 3)
             ^ ((state.config.list_subagents as u64) << 2)
             ^ ((nested as u64) << 1)
-            ^ (state.sidebar_filter.len() as u64);
+            ^ (state.sidebar_filter.len() as u64)
+            ^ state.provider_subagents_version.wrapping_mul(0x517c_c1b7_2722_0a95);
         // The sections go by age.
         let fast_fp = if state.sidebar_grouping == SidebarGrouping::ByActivity {
             fast_fp ^ (state.frame_now_secs / 600).cast_unsigned().wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -994,12 +1009,16 @@ impl SidebarTree {
             };
             let agents = state.agents_in(ws_id);
             let agent_count = agents.len();
+            let inline_agent = state.agent_in_row(ws, agents);
             let below: &[String] = if show_agents {
                 state.agents_below(ws, agents, show_subagents)
             } else {
                 &[]
             };
-            let expandable = show_agents && !below.is_empty();
+            let has_provider_below = show_agents
+                && show_subagents
+                && inline_agent.is_some_and(|id| !state.provider_subagents_of(id).is_empty());
+            let expandable = show_agents && (!below.is_empty() || has_provider_below);
             let collapse_key = if expandable {
                 format!("ws:{ws_id}")
             } else {
@@ -1038,7 +1057,7 @@ impl SidebarTree {
             });
 
             if expandable && !collapsed {
-                let below_subagent = state.agent_in_row(ws, agents).is_some();
+                let below_subagent = inline_agent.is_some();
                 let agent_depth = guide_depth.saturating_add(1);
                 for agent_id in below {
                     self.push_agent_with_subagents(
@@ -1048,6 +1067,11 @@ impl SidebarTree {
                         show_subagents,
                         below_subagent,
                     );
+                }
+                if let Some(inline_id) = inline_agent
+                    && show_subagents
+                {
+                    self.push_provider_subagents(state, inline_id, agent_depth);
                 }
             }
         }
@@ -1077,6 +1101,50 @@ impl SidebarTree {
             for child_id in state.subagents.of(agent_id) {
                 self.push_agent_with_subagents(state, child_id, child_depth, true, true);
             }
+            self.push_provider_subagents(state, agent_id, child_depth);
+        }
+    }
+
+    fn push_provider_subagents(
+        &mut self,
+        state: &AppState,
+        parent_agent_id: &str,
+        base_depth: u8,
+    ) {
+        let descs = state.provider_subagents_of(parent_agent_id);
+        if descs.is_empty() {
+            return;
+        }
+        for (depth, desc) in crate::subagents::order_provider_subagents_tree(descs) {
+            let is_swarm = desc.is_swarm();
+            let mut meta = String::new();
+            if is_swarm {
+                meta.push_str(desc.state_label());
+                if let Some(model) = desc.swarm_model() {
+                    meta.push_str(" · ");
+                    meta.push_str(model);
+                }
+            } else {
+                let provider = if desc.provider.trim().is_empty() {
+                    Cow::Borrowed("Internal")
+                } else {
+                    crate::state::provider_label_cow(desc.provider.trim())
+                };
+                meta.push_str(provider.as_ref());
+                meta.push_str(" · ");
+                meta.push_str(desc.state_label());
+            }
+            truncate_in_place(&mut meta, MAX_META_CHARS);
+            self.rows.push(SidebarRow {
+                kind: SidebarRowKind::ProviderSubagent {
+                    parent_agent_id: parent_agent_id.to_owned(),
+                    subagent_id: desc.id.clone(),
+                    title: desc.display_title().to_owned(),
+                    meta,
+                    guide_depth: base_depth.saturating_add(depth.min(4) as u8),
+                    is_swarm,
+                },
+            });
         }
     }
 
@@ -1389,6 +1457,9 @@ impl SidebarTree {
                 guide_depth.saturating_add(level),
                 level > 0,
             ));
+            if state.lists_subagents() {
+                self.push_provider_subagents(state, id, guide_depth.saturating_add(level).saturating_add(1));
+            }
         }
     }
 }
@@ -1920,6 +1991,11 @@ mod tests {
                     guide_depth,
                     ..
                 } => ("agent", agent_id.as_str(), *guide_depth),
+                SidebarRowKind::ProviderSubagent {
+                    subagent_id,
+                    guide_depth,
+                    ..
+                } => ("psub", subagent_id.as_str(), *guide_depth),
             })
             .collect();
 
@@ -1962,6 +2038,11 @@ mod tests {
                     agent_id.as_str(),
                     *guide_depth,
                 ),
+                SidebarRowKind::ProviderSubagent {
+                    subagent_id,
+                    guide_depth,
+                    ..
+                } => ("psub", subagent_id.as_str(), *guide_depth),
             })
             .collect();
 
@@ -2007,7 +2088,9 @@ mod tests {
             SidebarRowKind::GroupHeader { label, depth, count_label, .. } => {
                 format!("{}# {label} {count_label}", " ".repeat((*depth).into()))
             }
-            SidebarRowKind::Workspace { title, guide_depth, .. } | SidebarRowKind::Agent { title, guide_depth, .. } => {
+            SidebarRowKind::Workspace { title, guide_depth, .. }
+            | SidebarRowKind::Agent { title, guide_depth, .. }
+            | SidebarRowKind::ProviderSubagent { title, guide_depth, .. } => {
                 format!("{}{title}", " ".repeat((*guide_depth).into()))
             }
             SidebarRowKind::Bundle { label, members, guide_depth, .. } => {
@@ -2160,6 +2243,7 @@ mod tests {
                 }
                 SidebarRowKind::Workspace { workspace_id, guide_depth, .. } => (workspace_id.as_str(), *guide_depth),
                 SidebarRowKind::Agent { agent_id, guide_depth, .. } => (agent_id.as_str(), *guide_depth),
+                SidebarRowKind::ProviderSubagent { subagent_id, guide_depth, .. } => (subagent_id.as_str(), *guide_depth),
             })
             .collect();
         let pinned = [("Pinned", 0), ("ws_main", 1), ("a1", 2), ("sub1", 3), ("a2", 2)];
@@ -2410,6 +2494,11 @@ mod tests {
                     guide_depth,
                     ..
                 } => (workspace_id.as_str(), *guide_depth),
+                SidebarRowKind::ProviderSubagent {
+                    subagent_id,
+                    guide_depth,
+                    ..
+                } => (subagent_id.as_str(), *guide_depth),
             })
             .collect();
 
@@ -2529,6 +2618,7 @@ mod tests {
                 SidebarRowKind::GroupHeader { label, .. } => label.as_str(),
                 SidebarRowKind::Bundle { label, .. } => panic!("unexpected bundle {label}"),
                 SidebarRowKind::Agent { agent_id, .. } => agent_id.as_str(),
+                SidebarRowKind::ProviderSubagent { subagent_id, .. } => subagent_id.as_str(),
                 SidebarRowKind::Workspace { workspace_id, .. } => workspace_id.as_str(),
             })
             .collect();
@@ -2602,5 +2692,60 @@ mod tests {
             .collect();
 
         assert_eq!(depths, vec![("api", 0), ("app", 0)]);
+    }
+
+    #[test]
+    fn antigravity_swarm_workers_and_nested_helpers_nest_under_coordinator_in_sidebar() {
+        let mut state = make_state(vec![("coord", "/srv/app", None, None)]);
+        state.config.list_subagents = true;
+        state.provider_subagents.insert(
+            "coord".into(),
+            vec![
+                crate::protocol::ProviderSubagentDescriptor {
+                    id: "w-helper".into(),
+                    parent_agent_id: "coord".into(),
+                    parent_subagent_id: Some("w-lead".into()),
+                    provider: "antigravity".into(),
+                    title: Some("lead-helper".into()),
+                    subtitle: Some("Swarm: Core refactor · working · Model B".into()),
+                    status: "running".into(),
+                    ..Default::default()
+                },
+                crate::protocol::ProviderSubagentDescriptor {
+                    id: "w-lead".into(),
+                    parent_agent_id: "coord".into(),
+                    provider: "antigravity".into(),
+                    title: Some("lead".into()),
+                    subtitle: Some("Swarm: Core refactor · waiting · Model A".into()),
+                    status: "completed".into(),
+                    ..Default::default()
+                },
+            ],
+        );
+        state.provider_subagents_version = 1;
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, false);
+
+        let subs: Vec<(&str, &str, u8, bool)> = tree
+            .rows()
+            .iter()
+            .filter_map(|r| match &r.kind {
+                SidebarRowKind::ProviderSubagent {
+                    title,
+                    meta,
+                    guide_depth,
+                    is_swarm,
+                    ..
+                } => Some((title.as_str(), meta.as_str(), *guide_depth, *is_swarm)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            subs,
+            vec![
+                ("lead", "waiting · Model A", 2, true),
+                ("lead-helper", "working · Model B", 3, true),
+            ]
+        );
     }
 }
