@@ -1142,39 +1142,122 @@ fn show_wish(ui: &mut Ui, p: &Palette, case: &Case, todo: &mut Vec<Do>) {
     }
 }
 
+fn pull_look(state: LinkState, is_draft: bool) -> (Icon, Tone) {
+    match (state, is_draft) {
+        (LinkState::Merged, _) => (Icon::GitMerge, Tone::Accent),
+        (LinkState::Closed, _) => (Icon::GitPullRequestClosed, Tone::Danger),
+        (LinkState::Open, true) => (Icon::GitPullRequestDraft, Tone::Neutral),
+        (LinkState::Open, false) => (Icon::GitPullRequest, Tone::Success),
+    }
+}
+
 /// The issue and the pull request on GitHub, and what can be done about them.
 fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
-    if case.issue_link.is_none() && case.pull_link.is_none() {
+    let has_links = case.issue_link.is_some() || case.pull_link.is_some() || !case.related_pulls.is_empty();
+    let can_recheck = !case.is_under_way() && (case.stage == Stage::Done || has_links);
+    if !has_links && !can_recheck {
         return;
     }
     section_title(ui, p, "On GitHub", None);
     list_card(ui, p, |ui| {
+        let mut shown = false;
         if let Some(issue) = &case.issue_link {
             let (icon, tone) = match issue.state {
                 LinkState::Open => (Icon::CircleDot, Tone::Success),
                 _ => (Icon::CircleCheck, Tone::Neutral),
             };
             show_link(ui, p, issue, "Issue", state_text(issue.state), (icon, tone), todo);
+            shown = true;
         }
-        let Some(pull) = &case.pull_link else { return };
-        if case.issue_link.is_some() {
-            hairline(ui, p);
+        if let Some(pull) = &case.pull_link {
+            if shown {
+                hairline(ui, p);
+            }
+            let text = if case.is_draft() && pull.state == LinkState::Open { "draft" } else { state_text(pull.state) };
+            show_link(ui, p, pull, "Pull request", text, pull_look(pull.state, case.is_draft()), todo);
+            if pull.state == LinkState::Open {
+                egui::Frame::new().inner_margin(Margin { left: 42, right: 14, top: 0, bottom: 12 }).show(ui, |ui| {
+                    show_status(ui, p, state, case, todo);
+                });
+            }
+            shown = true;
         }
-        let look = match (pull.state, case.is_draft()) {
-            (LinkState::Merged, _) => (Icon::GitMerge, Tone::Accent),
-            (LinkState::Closed, _) => (Icon::GitPullRequestClosed, Tone::Danger),
-            (LinkState::Open, true) => (Icon::GitPullRequestDraft, Tone::Neutral),
-            (LinkState::Open, false) => (Icon::GitPullRequest, Tone::Success),
-        };
-        let text = if case.is_draft() && pull.state == LinkState::Open { "draft" } else { state_text(pull.state) };
-        show_link(ui, p, pull, "Pull request", text, look, todo);
-        if pull.state == LinkState::Open {
-            egui::Frame::new().inner_margin(Margin { left: 42, right: 14, top: 0, bottom: 12 }).show(ui, |ui| {
-                show_status(ui, p, state, case, todo);
+        for pull in &case.related_pulls {
+            if shown {
+                hairline(ui, p);
+            }
+            show_link(ui, p, pull, "Related pull request", state_text(pull.state), pull_look(pull.state, false), todo);
+            shown = true;
+        }
+        if can_recheck {
+            if shown {
+                hairline(ui, p);
+            }
+            egui::Frame::new().inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 10 }).show(ui, |ui| {
+                show_recheck(ui, p, state, case, todo);
             });
         }
     });
     ui.add_space(16.0);
+}
+
+/// Explicit GitHub recheck and direct pull request linking.
+fn show_recheck(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
+    let is_busy = state.bug_reports.is_refreshing(&case.id);
+    let can_act = !is_busy && !state.bug_reports.is_elsewhere();
+    let open_key = egui::Id::unique(("bug_link_pr_open", &case.id));
+    let text_key = egui::Id::unique(("bug_link_pr_text", &case.id));
+    let mut is_linking: bool = ui.data(|data| data.get_temp(open_key)).unwrap_or(false);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(can_act, |ui| {
+            let check = TextButton::new(ButtonKind::Secondary, if is_busy { "Checking GitHub" } else { "Check GitHub" });
+            let check = if is_busy { check.busy() } else { check.icon(Icon::RefreshCw) };
+            if check.show(ui, p).clicked() {
+                todo.push(Do::Act(Action::Refresh(case.id.clone())));
+            }
+            if !is_linking && TextButton::new(ButtonKind::Ghost, "Link a pull request").icon(Icon::Link).show(ui, p).clicked() {
+                is_linking = true;
+                ui.data_mut(|data| data.insert_temp(open_key, true));
+                ui.ctx().request_repaint();
+            }
+        });
+    });
+    if !is_linking {
+        return;
+    }
+    ui.add_space(8.0);
+    let mut reference: String = ui.data(|data| data.get_temp(text_key)).unwrap_or_default();
+    let width = ui.available_width();
+    let field = text_field(ui, p, ("bug_link_pr_field", &case.id), &mut reference, "Pull request # or URL", width, FieldStyle { mono: true, ..FieldStyle::default() });
+    if field.changed() {
+        ui.data_mut(|data| data.insert_temp(text_key, reference.clone()));
+    }
+    let submitted = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        let has_ref = !reference.trim().is_empty();
+        let mut submit = submitted && has_ref && can_act;
+        ui.add_enabled_ui(can_act && has_ref, |ui| {
+            if TextButton::new(ButtonKind::Secondary, "Link").icon(Icon::Link).show(ui, p).clicked() {
+                submit = true;
+            }
+        });
+        if TextButton::new(ButtonKind::Ghost, "Cancel").show(ui, p).clicked() {
+            ui.data_mut(|data| {
+                data.remove::<bool>(open_key);
+                data.remove::<String>(text_key);
+            });
+            ui.ctx().request_repaint();
+        }
+        if submit {
+            todo.push(Do::Act(Action::LinkPull { id: case.id.clone(), reference: reference.trim().to_owned() }));
+            ui.data_mut(|data| {
+                data.remove::<bool>(open_key);
+                data.remove::<String>(text_key);
+            });
+            ui.ctx().request_repaint();
+        }
+    });
 }
 
 fn state_text(state: LinkState) -> &'static str {
@@ -1619,7 +1702,7 @@ pub fn show_settings(
         });
         if *is_on {
             row_rule(ui, p);
-            setting_row(ui, p, "Crashes of the Paseo daemon", "Looks for them in its log when TPUI connects to the daemon of this computer. They end with an issue, not with a fix.", |ui| {
+            setting_row(ui, p, "Crashes of the Paseo daemon", "Looks for them in its log when TPUI connects to the daemon of this computer. Fixes begin only when you say so.", |ui| {
                 toggle_switch(ui, p, &mut settings.daemon, "Crashes of the Paseo daemon");
             });
         }

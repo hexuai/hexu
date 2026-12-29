@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Measures how tpui scales and draws the results.
 
-    scripts/tpui-scale-report.py                                 draws docs/tpui-perf.html from docs/tpui-perf.json
+    scripts/tpui-scale-report.py                                 draws docs/performance/benchmarks/tpui-perf.html from docs/performance/benchmarks/tpui-perf.json
     scripts/tpui-scale-report.py --run Original=old Now=new      measures these binaries first, about 100 s for each
 
 Build a binary with `cargo build --profile bench-fast --features bench` in native/tpui. Sizes that were not measured are
 projected if the model predicts the largest measured size from smaller ones, and are otherwise left out with the reason.
-Use --output-stem NAME to save or redraw a measured-only report under docs/NAME.{json,html}.
+Use --output-stem NAME to save or redraw a measured-only report under docs/performance/benchmarks/NAME.{json,html}.
 """
 
 import argparse
@@ -22,8 +22,8 @@ from itertools import groupby
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "docs/tpui-perf.json"
-PAGE = ROOT / "docs/tpui-perf.html"
+DATA = ROOT / "docs/performance/benchmarks/tpui-perf.json"
+PAGE = ROOT / "docs/performance/benchmarks/tpui-perf.html"
 SIZES = [10**k for k in range(12)]
 # Concurrent cases balanced for similar duration.
 GROUPS = [
@@ -364,7 +364,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", nargs="+", metavar="LABEL[@REVISION]=BINARY", default=[], help="measure these binaries, the one to compare with first")
     ap.add_argument("--cases", nargs="+", default=GROUPS, help="benchmark groups, each a comma-separated list of case prefixes")
-    ap.add_argument("--output-stem", metavar="NAME", help="save or redraw a measured-only report as docs/NAME.{json,html}")
+    ap.add_argument("--output-stem", metavar="NAME", help="save or redraw a measured-only report as docs/performance/benchmarks/NAME.{json,html}")
     args = ap.parse_args()
     data, output = DATA, PAGE
     if args.output_stem is not None:

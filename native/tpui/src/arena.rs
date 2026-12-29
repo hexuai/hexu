@@ -545,6 +545,7 @@ fn launch(round: &mut Round, index: usize, now: Instant) -> UiCommand {
             mode_id: None,
             thinking_option_id: None,
             subscription_account_id: None,
+            daybreak: None,
             initial_prompt: Some(role.input.clone()),
             client_message_id: None,
             images: Vec::new(),

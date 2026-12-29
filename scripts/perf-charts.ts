@@ -1,11 +1,13 @@
 #!/usr/bin/env bun
 // Generates the SVG performance charts and differential CPU flamegraphs from the measurements in
-// docs/.
+// docs/performance/benchmarks/ into docs/images/charts/.
 import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const DOCS = path.join(ROOT, "docs");
+const BENCHMARKS = path.join(DOCS, "performance", "benchmarks");
+const IMAGES = path.join(DOCS, "images", "charts");
 
 function esc(s: string): string {
   return s
@@ -73,7 +75,7 @@ ${body}
 function generateFrametimeChart(): void {
   const W = 1120;
   const H = 450;
-  // Exact midpoints + observed ranges from docs/performance.md (two paired 10s runs per part,
+  // Exact midpoints + observed ranges from docs/performance/performance.md (two paired 10s runs per part,
   // 320 agents, 24 working, 300 conversation rows, split diff, 2419x1623 @ 60 fps, Ryzen 9 9950X + RX 7900)
   const rows = [
     {
@@ -200,12 +202,12 @@ function generateFrametimeChart(): void {
     out += `  <text x="${rx + rw - 43}" y="${cy + 18}" text-anchor="middle" class="badge mono" style="fill:${PALETTE.after}">${ratio.toFixed(1)}× less</text>\n`;
   });
 
-  out += `  <text x="24" y="${H - 14}" class="foot">Source: docs/performance.md (after 64fff24). Idle draw calls dropped from 313 to ~70; RSS +1.6 MB (198.6 → 200.2 MB), GPU reserved unchanged at 267.6 MB.</text>\n`;
-  fs.writeFileSync(path.join(DOCS, "perf-tpui-frametime.svg"), svgWrap(W, H, "TPUI Whole-Frame Cost", out));
+  out += `  <text x="24" y="${H - 14}" class="foot">Source: docs/performance/performance.md (after 64fff24). Idle draw calls dropped from 313 to ~70; RSS +1.6 MB (198.6 → 200.2 MB), GPU reserved unchanged at 267.6 MB.</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-tpui-frametime.svg"), svgWrap(W, H, "TPUI Whole-Frame Cost", out));
 }
 
 // ---------------------------------------------------------------------------
-// 2. TPUI 12-decade log-log scaling curves (from docs/tpui-perf.json)
+// 2. TPUI 12-decade log-log scaling curves (from docs/performance/benchmarks/tpui-perf.json)
 // ---------------------------------------------------------------------------
 interface PerfPoint {
   n: number;
@@ -219,7 +221,7 @@ interface PerfJson {
 }
 
 function generateScalingChart(): void {
-  const data: PerfJson = JSON.parse(fs.readFileSync(path.join(DOCS, "tpui-perf.json"), "utf8"));
+  const data: PerfJson = JSON.parse(fs.readFileSync(path.join(BENCHMARKS, "tpui-perf.json"), "utf8"));
   const before = data.runs.find((r) => r.label === "Before")!.cases;
   const after = data.runs.find((r) => r.label === "After")!.cases;
 
@@ -306,8 +308,8 @@ function generateScalingChart(): void {
     }
   });
 
-  out += `  <text x="24" y="${H - 14}" class="foot">Source: docs/tpui-perf.json (Ryzen 9 9950X, Linux 7.4.0-6-cachyos, bench-fast --features bench). Interactive 22-workload report: docs/tpui-perf.html.</text>\n`;
-  fs.writeFileSync(path.join(DOCS, "perf-tpui-scaling.svg"), svgWrap(W, H, "TPUI Algorithmic Scaling", out));
+  out += `  <text x="24" y="${H - 14}" class="foot">Source: docs/performance/benchmarks/tpui-perf.json (Ryzen 9 9950X, Linux 7.4.0-6-cachyos, bench-fast --features bench). Interactive 22-workload report: docs/performance/benchmarks/tpui-perf.html.</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-tpui-scaling.svg"), svgWrap(W, H, "TPUI Algorithmic Scaling", out));
 }
 
 // ---------------------------------------------------------------------------
@@ -357,8 +359,8 @@ function generateTpuiSpeedupsChart(): void {
     out += `  <text x="${W - 38}" y="${y + 13}" text-anchor="end" class="tick mono">${esc(it.metric)}</text>\n`;
   });
 
-  out += `  <text x="24" y="${H - 12}" class="foot">Sources: docs/tpui-perf.json, docs/tpui-pickers.json, docs/performance.md, and skills.rs warm-rescan verification (158 skills / 38 duplicates).</text>\n`;
-  fs.writeFileSync(path.join(DOCS, "perf-tpui-speedups.svg"), svgWrap(W, H, "TPUI Measured Speedups", out));
+  out += `  <text x="24" y="${H - 12}" class="foot">Sources: docs/performance/benchmarks/tpui-perf.json, docs/performance/benchmarks/tpui-pickers.json, docs/performance/performance.md, and skills.rs warm-rescan verification (158 skills / 38 duplicates).</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-tpui-speedups.svg"), svgWrap(W, H, "TPUI Measured Speedups", out));
 }
 
 // ---------------------------------------------------------------------------
@@ -435,8 +437,8 @@ function generateRuntimeComparisonChart(): void {
     out += `  <text x="${rx + rw - 10}" y="${y + 24}" text-anchor="end" class="muted mono">${esc(it.detail)}</text>\n`;
   });
 
-  out += `  <text x="24" y="${H - 14}" class="foot">Sources: docs/performance.md, docs/porffor-primitive-sweep.json, docs/porffor-pty-bench.json. Binary .rela.dyn relocations dropped 99.96% (3.53 MB → 1.34 KB).</text>\n`;
-  fs.writeFileSync(path.join(DOCS, "perf-runtime-comparison.svg"), svgWrap(W, H, "Porffor Native vs Node.js", out));
+  out += `  <text x="24" y="${H - 14}" class="foot">Sources: docs/performance/performance.md, docs/performance/benchmarks/porffor-primitive-sweep.json, docs/performance/benchmarks/porffor-pty-bench.json. Binary .rela.dyn relocations dropped 99.96% (3.53 MB → 1.34 KB).</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-runtime-comparison.svg"), svgWrap(W, H, "Porffor Native vs Node.js", out));
 }
 
 // ---------------------------------------------------------------------------
@@ -564,7 +566,7 @@ function generateFlamegraphs(): void {
 
   let out = "";
   out += `  <text x="24" y="34" class="title">TPUI Differential CPU Flamegraphs (perf_event instructions:u)</text>\n`;
-  out += `  <text x="24" y="54" class="subtitle">Same input and operation count before vs after · Blue frames show eliminated instructions · Interactive HTML versions linked in docs/performance-tpui.md</text>\n`;
+  out += `  <text x="24" y="54" class="subtitle">Same input and operation count before vs after · Blue frames show eliminated instructions · Interactive HTML versions linked in docs/performance/performance-tpui.md</text>\n`;
   // Color scale legend
   out += `  <rect x="860" y="21" width="14" height="12" rx="2" fill="rgb(28,180,240)"/>\n`;
   out += `  <text x="879" y="31" class="muted">-100% (cut)</text>\n`;
@@ -574,15 +576,15 @@ function generateFlamegraphs(): void {
   out += `  <text x="1031" y="31" class="muted">+100%</text>\n`;
 
   specs.forEach((sp, idx) => {
-    const raw = JSON.parse(fs.readFileSync(path.join(DOCS, sp.file), "utf8"));
+    const raw = JSON.parse(fs.readFileSync(path.join(BENCHMARKS, sp.file), "utf8"));
     const py = 72 + idx * (panelH + 14);
     out += renderDiffFlamePanel(raw.before, raw.after, 24, py, W - 48, depth, rowH, sp.title, sp.sub);
   });
-  out += `  <text x="24" y="${H - 12}" class="foot">Sources: docs/tpui-palette-flamegraph.json, docs/tpui-frame-board-flamegraph.json, docs/tpui-update-workspace-flamegraph.json.</text>\n`;
-  fs.writeFileSync(path.join(DOCS, "perf-flamegraph-tpui.svg"), svgWrap(W, H, "TPUI Differential CPU Flamegraphs", out));
+  out += `  <text x="24" y="${H - 12}" class="foot">Sources: docs/performance/benchmarks/tpui-palette-flamegraph.json, docs/performance/benchmarks/tpui-frame-board-flamegraph.json, docs/performance/benchmarks/tpui-update-workspace-flamegraph.json.</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-flamegraph-tpui.svg"), svgWrap(W, H, "TPUI Differential CPU Flamegraphs", out));
 
   // 6. Porffor daemon worker differential flamegraph
-  const pRaw = JSON.parse(fs.readFileSync(path.join(DOCS, "porffor-flamegraph.json"), "utf8"));
+  const pRaw = JSON.parse(fs.readFileSync(path.join(BENCHMARKS, "porffor-flamegraph.json"), "utf8"));
   const pDepth = 16;
   const pPanelH = 58 + (pDepth + 1) * rowH + 16;
   const pH = 96 + pPanelH + 24;
@@ -606,8 +608,8 @@ function generateFlamegraphs(): void {
     "Daemon Worker Before (54aa1a1) → After (Porffor patches 24–26 + zero-copy terminal codec)",
     "82,956 → 62,718 samples (-24.4% total worker instructions; terminal output -75%, workspace list -26%, timeline -27%)",
   );
-  pOut += `  <text x="24" y="${pH - 12}" class="foot">Source: docs/porffor-flamegraph.json. Interactive zoomable flamegraph: docs/porffor-flamegraph.html.</text>\n`;
-  fs.writeFileSync(path.join(DOCS, "perf-flamegraph-porffor.svg"), svgWrap(W, pH, "Porffor Daemon Differential Flamegraph", pOut));
+  pOut += `  <text x="24" y="${pH - 12}" class="foot">Source: docs/performance/benchmarks/porffor-flamegraph.json. Interactive zoomable flamegraph: docs/performance/benchmarks/porffor-flamegraph.html.</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-flamegraph-porffor.svg"), svgWrap(W, pH, "Porffor Daemon Differential Flamegraph", pOut));
 }
 
 // ---------------------------------------------------------------------------
@@ -693,14 +695,14 @@ function generateSpeechAndStorageChart(): void {
   out += `  <text x="${rx + 28}" y="${ry + 270}" class="muted">• O(1) WAL checkpoint (10.3K ins @ 259 MB) vs Turso O(N) (1.40M ins, 135.8×)</text>\n`;
   out += `  <text x="${rx + 28}" y="${ry + 286}" class="muted">• 1 alloc / 160 B per 50-row query vs libSQL 308 allocs / 13.3 KB &amp; Turso 264 allocs / 9.7 KB</text>\n`;
 
-  out += `  <text x="24" y="${H - 14}" class="foot">Sources: docs/transcription-benchmark.md and docs/turso-vs-sqlite.md (interactive 1 → 100B row charts in docs/turso-vs-sqlite.html).</text>\n`;
-  fs.writeFileSync(path.join(DOCS, "perf-speech-and-storage.svg"), svgWrap(W, H, "Speech and Storage Benchmarks", out));
+  out += `  <text x="24" y="${H - 14}" class="foot">Sources: docs/research/transcription-benchmark.md and docs/research/turso-vs-sqlite.md (interactive 1 → 100B row charts in docs/performance/benchmarks/turso-vs-sqlite.html).</text>\n`;
+  fs.writeFileSync(path.join(IMAGES, "perf-speech-and-storage.svg"), svgWrap(W, H, "Speech and Storage Benchmarks", out));
 }
 
 // The README chart: transparent, large type for phones, one file for each GitHub theme.
 function generateReadmeCharts() {
   const names = ["Node + Electron", "Node + TPUI", "Native + TPUI"];
-  // Medians of the full-stack comparison in docs/performance-tpui.md.
+  // Medians of the full-stack comparison in docs/performance/performance-tpui.md.
   const panels = [
     { title: "UI ready and connected", unit: "ms", vals: [1512.8, 137.9, 133.3] },
     { title: "Cold start including daemon", unit: "ms", vals: [3717.6, 2244.3, 765.1] },
@@ -731,7 +733,7 @@ function generateReadmeCharts() {
       });
       out += `  <path d="M${x - 0.5} ${top + 26}v74" stroke="${c.axis}"/>\n`;
     });
-    fs.writeFileSync(path.join(DOCS, `perf-readme-${theme}.svg`), `${out}</svg>\n`);
+    fs.writeFileSync(path.join(IMAGES, `perf-readme-${theme}.svg`), `${out}</svg>\n`);
   }
 }
 
@@ -742,4 +744,4 @@ generateRuntimeComparisonChart();
 generateFlamegraphs();
 generateSpeechAndStorageChart();
 generateReadmeCharts();
-console.log("Generated 8 SVG performance charts and flamegraphs in docs/");
+console.log("Generated 8 SVG performance charts and flamegraphs in docs/images/charts/");

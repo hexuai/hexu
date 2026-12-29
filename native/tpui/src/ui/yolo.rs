@@ -9,10 +9,10 @@ use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::question::{asked, title as request_title};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, TextButton, Tone, card, hairline, hover_fill, muted, page, page_header,
-    paint_icon, paint_truncated_text, pulse_phase, segmented_control,
+    notice, paint_icon, paint_truncated_text, pulse_phase, segmented_control,
 };
 use egui::{
-    Align, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+    Align, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,17 @@ enum YoloPageAction {
         answer: PermissionAnswer,
     },
     ClearLog,
+    StopPlugin,
+}
+
+/// Time left until `until`, as `14:32` or `1:04:05`.
+fn countdown(until: i64, now: i64) -> String {
+    let left = (until - now).max(0);
+    let (hours, minutes, seconds) = (left / 3600, left / 60 % 60, left % 60);
+    match hours {
+        0 => format!("{minutes:02}:{seconds:02}"),
+        _ => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
 }
 
 pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
@@ -82,7 +93,22 @@ pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
     page(ui, "paseo_yolo_screen", PAGE_WIDTH, |ui| {
         let subtitle = "Choose whether agents ask before they run commands or change files.";
         page_header(ui, &p, "YOLO mode", subtitle, |_| {});
-        show_hero_card(ui, state, &p, enabled);
+        if let Some(plugin) = state.yolo_plugin.as_ref().filter(|plugin| plugin.enabled) {
+            let end = match plugin.expires_at {
+                Some(at) => format!(" It stops in {}.", countdown(at / 1000, now_secs)),
+                None => String::new(),
+            };
+            let text = format!(
+                "The paseo-yolo plugin approves requests of every agent on this daemon, for all apps.{end}"
+            );
+            notice(ui, &p, Icon::Zap, Tone::Warning, &text);
+            ui.add_space(8.0);
+            if TextButton::new(ButtonKind::Danger, "Turn off in the plugin").show(ui, &p).clicked() {
+                action = Some(YoloPageAction::StopPlugin);
+            }
+            ui.add_space(16.0);
+        }
+        show_hero_card(ui, state, &p, enabled, now_secs);
 
         // Waiting approvals and questions across all agents.
         let waiting = collect_waiting_requests(state);
@@ -114,11 +140,12 @@ pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
         Some(YoloPageAction::ClearLog) => {
             state.clear_yolo_audit_log();
         }
+        Some(YoloPageAction::StopPlugin) => state.ask_yolo_plugin("yolo.disable"),
         None => {}
     }
 }
 
-fn show_hero_card(ui: &mut Ui, state: &mut AppState, p: &Palette, enabled: bool) {
+fn show_hero_card(ui: &mut Ui, state: &mut AppState, p: &Palette, enabled: bool, now: i64) {
     let pulse = if enabled && crate::motion::is_on() {
         crate::render_cache::mark_dynamic_animation();
         Some(pulse_phase(ui.input(|i| i.time)))
@@ -211,8 +238,28 @@ fn show_hero_card(ui: &mut Ui, state: &mut AppState, p: &Palette, enabled: bool)
             if !enabled {
                 button = button.icon(Icon::Zap);
             }
-            if button.show(ui, p).clicked() {
-                state.request_toggle_yolo_mode();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if button.show(ui, p).clicked() {
+                    state.request_toggle_yolo_mode();
+                }
+                if !enabled {
+                    return;
+                }
+                let Some(until) = state.yolo_until else {
+                    ui.label(muted(p, "Stays on until you turn it off"));
+                    return;
+                };
+                if TextButton::new(ButtonKind::Secondary, "Add 15 min").show(ui, p).clicked() {
+                    state.extend_yolo_mode(15);
+                }
+                if TextButton::new(ButtonKind::Secondary, "Keep on").show(ui, p).clicked() {
+                    state.yolo_until = None;
+                }
+                ui.label(muted(p, format!("Turns off in {}", countdown(until, now))));
+            });
+            if enabled && state.yolo_until.is_some() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }
 
             ui.add_space(16.0);
@@ -398,7 +445,8 @@ fn show_waiting_row(
                 let text_w = (ui.available_width() - buttons_w - 8.0).max(80.0);
                 let (text_rect, resp) =
                     ui.allocate_exact_size(Vec2::new(text_w, ui_row(34.0)), Sense::click());
-                if resp.hovered() {
+                resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Open {title}. {subtitle}")));
+                if resp.hovered() || resp.has_focus() {
                     ui.painter()
                         .rect_filled(text_rect.expand2(Vec2::new(4.0, 2.0)), CornerRadius::same(6), hover_fill(p));
                 }
@@ -533,7 +581,11 @@ fn show_audit_row(
         Vec2::new(ui.available_width(), row_h),
         if can_open { Sense::click() } else { Sense::hover() },
     );
-    if can_open && resp.hovered() {
+    if can_open {
+        let name = format!("Open {}. {}, {}", entry.agent_title, entry.title, entry.action_label);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    }
+    if can_open && (resp.hovered() || resp.has_focus()) {
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, hover_fill(p));
     }
@@ -881,5 +933,112 @@ mod tests {
         assert_eq!(state.yolo_total_approved, 1);
         assert_eq!(state.yolo_audit_log.len(), 1);
         render(&mut state);
+    }
+
+    fn connected() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>, crossbeam_channel::Sender<DaemonEvent>) {
+        let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = crate::ui::tests::test_ctx_and_state().1;
+        state.on_agents = OnAgents::Nothing;
+        state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+        (state, sent, events)
+    }
+
+    fn ask_for_bash(id: &str) -> DaemonEvent {
+        let request = json!({ "id": id, "kind": "tool", "name": "Bash" });
+        DaemonEvent::PermissionRequested { agent_id: "agent-0".into(), request: serde_json::from_value(request).unwrap() }
+    }
+
+    #[test]
+    fn a_request_after_the_time_is_over_waits_for_the_user() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent, events) = connected();
+        state.enable_yolo_mode_for(Some(15));
+        events.send(ask_for_bash("p1")).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.yolo_total_approved, 1);
+
+        // The time ends before a frame could notice.
+        state.yolo_until = Some(jiff::Timestamp::now().as_second());
+        events.send(ask_for_bash("p2")).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.yolo_mode && state.yolo_until.is_none());
+        assert_eq!(state.yolo_total_approved, 1);
+        assert_eq!(state.pending_approvable_permission_count(), 1);
+    }
+
+    #[test]
+    fn more_time_ends_at_a_day_and_always_has_no_end() {
+        let (mut state, _sent, _events) = connected();
+        state.enable_yolo_mode_for(None);
+        state.extend_yolo_mode(15);
+        assert_eq!(state.yolo_until, None);
+        state.expire_yolo_mode(i64::MAX);
+        assert!(state.yolo_mode);
+
+        state.enable_yolo_mode_for(Some(15));
+        let before = state.yolo_until.unwrap();
+        state.extend_yolo_mode(15);
+        assert_eq!(state.yolo_until, Some(before + 900));
+        state.extend_yolo_mode(100_000);
+        assert!(state.yolo_until.unwrap() <= jiff::Timestamp::now().as_second() + 86_400);
+        state.disable_yolo_mode();
+        assert_eq!(state.yolo_until, None);
+    }
+
+    #[test]
+    fn the_command_asks_first_and_turns_off_at_once() {
+        let (mut state, _sent, _events) = connected();
+        let run = |state: &mut AppState, text: &str| {
+            state.composer_text = text.into();
+            state.send_composer_message();
+            state.composer_text.clone()
+        };
+        assert_eq!(run(&mut state, "/yolo"), "");
+        assert!(state.yolo_confirm_open && !state.yolo_mode);
+        state.enable_yolo_mode();
+        assert_eq!(run(&mut state, "/yolo off"), "");
+        assert!(!state.yolo_mode);
+        assert_eq!(run(&mut state, "/yolo of"), "/yolo of", "a typo keeps the text");
+        run(&mut state, "/yolo log");
+        assert_eq!(state.active_view, crate::state::ActiveView::Yolo);
+    }
+
+    #[test]
+    fn countdowns_have_hours_only_when_needed() {
+        assert_eq!([countdown(872, 0), countdown(3_845, 0), countdown(0, 9)], ["14:32", "1:04:05", "00:00"]);
+    }
+
+    #[test]
+    fn an_armed_plugin_is_shown_and_can_be_turned_off_here() {
+        let ctx = egui::Context::default();
+        let (mut state, mut sent, events) = connected();
+        let plugin = json!({ "id": "paseo-yolo", "name": "YOLO", "path": "/p", "enabled": true, "status": "running" });
+        state.plugins = vec![serde_json::from_value(plugin).unwrap()];
+        let answer = |method: &str, enabled: bool| DaemonEvent::PluginRpcResponse {
+            plugin_id: "paseo-yolo".into(),
+            method: method.into(),
+            refresh_usage: false,
+            output: json!({ "enabled": enabled, "armedAt": 1, "expiresAt": null, "approvedCount": 0 }),
+        };
+        let texts = |state: &mut AppState| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 720.0)));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| show_yolo_screen(ui, state));
+            out.textures_delta.clear();
+            let has = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("paseo-yolo plugin")));
+            out.drop_without_applying_deltas();
+            has
+        };
+        assert!(!texts(&mut state));
+        events.send(answer("yolo.status", true)).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(texts(&mut state));
+        while sent.try_recv().is_ok() {}
+        state.ask_yolo_plugin("yolo.disable");
+        assert!(matches!(sent.try_recv(), Ok(UiCommand::PluginRpc { method, .. }) if method == "yolo.disable"));
+        events.send(answer("yolo.disable", false)).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!texts(&mut state));
     }
 }

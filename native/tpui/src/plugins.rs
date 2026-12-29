@@ -163,6 +163,44 @@ pub struct AccountUsage {
     pub windows: Vec<UsageWindow>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub resets: Option<UsageResets>,
+}
+
+/// Resets of the limits that the provider gave the account to use when it likes.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UsageResets {
+    pub available: u32,
+    pub usable_now: bool,
+    pub blocked_reason: Option<String>,
+    pub expires_at: Option<String>,
+    /// The limits that a reset refills.
+    pub refills: Vec<String>,
+}
+
+/// A sign-in that the plugin runs.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LoginView {
+    pub id: String,
+    pub family: String,
+    /// "browser" or "code"
+    pub method: String,
+    /// "starting" | "waiting" | "verifying" | "done" | "failed" | "canceled"
+    pub step: String,
+    pub url: Option<String>,
+    /// The page that shows a code to paste.
+    pub code_url: Option<String>,
+    /// The code to enter on the page.
+    pub user_code: Option<String>,
+    pub message: Option<String>,
+}
+
+impl LoginView {
+    pub fn is_open(&self) -> bool {
+        matches!(self.step.as_str(), "starting" | "waiting" | "verifying")
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -198,9 +236,24 @@ pub struct SubscriptionAccount {
     pub auth: String,
     #[serde(default)]
     pub spent: Option<f64>,
+    /// Settings of an account that pays through Amazon or Google.
+    #[serde(default)]
+    pub bedrock: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    pub vertex: Option<serde::de::IgnoredAny>,
 }
 
 impl SubscriptionAccount {
+    pub fn can_sign_in(&self) -> bool {
+        crate::accounts::SIGN_IN_FAMILIES.contains(&self.family.as_str())
+            && !self.is_api() && self.bedrock.is_none() && self.vertex.is_none()
+    }
+
+    /// The banked resets, if one can be used now.
+    pub fn usable_reset(&self) -> Option<&UsageResets> {
+        self.usage.as_ref()?.resets.as_ref().filter(|resets| resets.usable_now && resets.available > 0)
+    }
+
     pub fn is_api(&self) -> bool {
         self.auth == "api" || self.plan.as_deref() == Some("API key")
     }
@@ -276,6 +329,11 @@ pub struct SubscriptionsStateView {
     pub auto_switch: bool,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub logins: Vec<LoginView>,
+    /// The daemon's computer can open a browser.
+    #[serde(default)]
+    pub browser_sign_in: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +350,32 @@ pub struct AliasesState {
     pub error: Option<String>,
     /// The alias whose row asks whether to remove it.
     pub removing: Option<String>,
+    /// What the plugin was asked to store, until it answers.
+    pub saving: Option<AliasChange>,
+    /// The `/alias` message that started `saving`.
+    pub unsent: Option<String>,
+    /// Why the stored aliases could not be read.
+    pub load_error: Option<String>,
+    /// Whether the text field takes the focus in the next frame.
+    pub focus_text: bool,
+}
+
+/// A change of one alias. Without a text it is removed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AliasChange {
+    pub name: String,
+    pub text: Option<String>,
+}
+
+impl AliasesState {
+    /// The names whose command or text contains the filter.
+    pub fn found(&self) -> Vec<&str> {
+        let term = self.filter.trim().to_lowercase();
+        let matches = |(name, text): &(&String, &String)| {
+            term.is_empty() || format!("/{name}").contains(&term) || text.to_lowercase().contains(&term)
+        };
+        self.aliases.iter().filter(matches).map(|(name, _)| name.as_str()).collect()
+    }
 }
 
 const MAX_ALIAS_DEPTH: usize = 4;
@@ -356,6 +440,33 @@ fn split_first_word(s: &str) -> (&str, &str) {
         Some(idx) => (&s[..idx], s[idx..].trim_start()),
         None => (s, ""),
     }
+}
+
+/// What `/alias` in a message asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AliasCommand {
+    List,
+    Change(AliasChange),
+}
+
+/// Parses `/alias [list | add <name> <text> | remove <name>]` as `paseo-alias` does.
+pub fn parse_alias_command(text: &str) -> Option<Result<AliasCommand, String>> {
+    let (head, rest) = split_first_word(text.trim());
+    if head != "/alias" {
+        return None;
+    }
+    let (verb, rest) = split_first_word(rest);
+    let (name, text) = split_first_word(rest);
+    let name = name.strip_prefix('/').unwrap_or(name).to_owned();
+    Some(match verb {
+        "" | "list" => Ok(AliasCommand::List),
+        "add" | "set" if name.is_empty() || text.is_empty() => Err("Use /alias add <name> <text>".to_owned()),
+        "add" | "set" => validate_alias_name(&name)
+            .map(|()| AliasCommand::Change(AliasChange { name, text: Some(text.to_owned()) })),
+        "remove" | "rm" | "delete" if name.is_empty() => Err("Use /alias remove <name>".to_owned()),
+        "remove" | "rm" | "delete" => Ok(AliasCommand::Change(AliasChange { name, text: None })),
+        _ => Err("Use /alias add <name> <text>, /alias remove <name> or /alias list".to_owned()),
+    })
 }
 
 pub fn validate_alias_name(name: &str) -> Result<(), String> {
@@ -424,7 +535,8 @@ pub struct StuckAgent {
 pub struct CleanupState {
     pub stuck_agents: Vec<StuckAgent>,
     pub unresolved: u32,
-    pub missing_paths: Vec<String>,
+    /// Folders of quiet workspaces and unused projects that the daemon did not find.
+    pub missing_paths: HashSet<String>,
     pub provider_pending: HashSet<String>,
     pub provider_checked: HashSet<String>,
     pub provider_failed: usize,
@@ -432,6 +544,11 @@ pub struct CleanupState {
     pub claude_scan_failed: bool,
     pub scanning: bool,
     pub last_message: Option<String>,
+    pub error: Option<String>,
+    /// What `stuck.purge` was asked to end, until it answers.
+    pub purging: Option<StuckAgent>,
+    /// For the agents and workspaces of these versions, in this minute.
+    pub stale: ((u64, u64, i64), crate::stale::Stale),
     /// Of the process sample with this revision, in this minute.
     pub long_running: ((u64, i64), Vec<LongRunning>),
 }
@@ -446,9 +563,9 @@ impl CleanupState {
 // 4. paseo-daybreak (Codex Daybreak + hardware-key eligibility)
 // ---------------------------------------------------------------------------
 
-pub const DAYBREAK_KEY: &str = "paseo-daybreak.enabled";
 pub const DAYBREAK_ELIGIBLE_KEY: &str = "paseo-daybreak.eligible";
 pub const DAYBREAK_UNSUPPORTED_KEY: &str = "paseo-daybreak.unsupportedModels";
+pub use crate::protocol::DAYBREAK_KEY;
 pub const DAYBREAK_PENDING_KEY: &str = "paseo-daybreak.pending";
 pub const DAYBREAK_ERROR_KEY: &str = "paseo-daybreak.error";
 

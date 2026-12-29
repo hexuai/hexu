@@ -2,7 +2,7 @@
 
 Prepared 2026-12-24 against Porffor `728a70c` (alpha 28); unsent. `AI_POLICY.md` requires disclosing AI tool/scope, understanding the whole change, and human-written PR descriptions/comments (notes below are facts to write from, not paste-ready text; code/reproductions were written with Claude Code and must be disclosed).
 
-Each fix is one commit on its branch in `.scratch/porf-up/` (`fs-watch` stacks on `process-signals`); each reproduction in `.scratch/porf-up/repro/` ran on untouched `728a70c` vs its branch. On alpha 30 only patches `01`, `04`, `05`, `06`, `08`, `10`, `11`, `13`, `26`, `27`, `28`, and `29` remain in `patches/porffor/` ([verdicts](porffor-port.md#porffor-alpha-30)); others are in git history.
+Each fix is one commit on its branch in `.scratch/porf-up/` (`fs-watch` stacks on `process-signals`); each reproduction in `.scratch/porf-up/repro/` ran on untouched `728a70c` vs its branch. On alpha 30 only patches `01`, `04`, `05`, `06`, `08`, `10`, `11`, `13`, `26`, `27`, `28`, and `29` remain in `patches/porffor/` ([verdicts](../guides/porffor-port.md#porffor-alpha-30)); others are in git history.
 
 | Branch | Reproduction | Node | `728a70c` | Branch |
 | --- | --- | --- | --- | --- |

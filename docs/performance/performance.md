@@ -4,19 +4,19 @@
 
 | Document | Scope | Interactive / Raw Artifacts |
 | --- | --- | --- |
-| [TPUI Frame Budgets, Scaling & Flamegraphs](performance-tpui.md) | Retained GPU panels (`pane.rs`), 12-decade scaling (`N = 1` to `100K`), Find, Markdown, skills scanning, differential CPU flamegraphs | [tpui-perf.html](tpui-perf.html) ([JSON](tpui-perf.json)), [7 HTML flamegraphs](performance-tpui.md#interactive-flamegraph-and-regression-index) |
-| [Native Porffor Runtime & Subsystems](performance-runtime.md) | Quiet-host 3-way Porffor vs Node comparison, Porffor patches 24-26, PTY pipe & coalescing, `node:sqlite` cache, `native/xterm`, 3-hour soak | [porffor-flamegraph.html](porffor-flamegraph.html), [porffor-primitive-sweep.html](porffor-primitive-sweep.html), [porffor-pty-bench.json](porffor-pty-bench.json) |
-| [Desktop Pickers & Web Turn Timing](picker-performance.md) | Empty split picker (381x), `@` / `@task` mentions (7.8x / 5.5x), `deriveStreamTurnTiming` (13.7x), 25-workload desktop regression sweep | [tpui-pickers.html](tpui-pickers.html), [tpui-desktop-check.html](tpui-desktop-check.html), [picker-profiles/](picker-profiles/) |
-| [SQLite 3.55.0 vs libSQL vs Turso 0.8.4](turso-vs-sqlite.md) | 1 -> 100B row scaling, 52-query Paseo SQL audit, 14 `vitest` suites, 16-reader WAL contention | [turso-vs-sqlite.html](turso-vs-sqlite.html) ([JSON](turso-vs-sqlite.json)) |
-| [Transcription Benchmark Lab](transcription-benchmark.md) | `sherpa-onnx` v2.0.4 vs `transcribe.cpp` v0.6.0 (CPU & Vulkan GPU): latency, xRT, WER across speed/noise/torture, peak RSS | [scripts/stt-benchmark-lab.ts](../scripts/stt-benchmark-lab.ts) |
+| [TPUI Frame Budgets, Scaling & Flamegraphs](performance-tpui.md) | Retained GPU panels (`pane.rs`), 12-decade scaling (`N = 1` to `100K`), Find, Markdown, skills scanning, differential CPU flamegraphs | [tpui-perf.html](benchmarks/tpui-perf.html) ([JSON](benchmarks/tpui-perf.json)), [7 HTML flamegraphs](performance-tpui.md#interactive-flamegraph-and-regression-index) |
+| [Native Porffor Runtime & Subsystems](performance-runtime.md) | Quiet-host 3-way Porffor vs Node comparison, Porffor patches 24-26, PTY pipe & coalescing, `node:sqlite` cache, `native/xterm`, 3-hour soak | [porffor-flamegraph.html](benchmarks/porffor-flamegraph.html), [porffor-primitive-sweep.html](benchmarks/porffor-primitive-sweep.html), [porffor-pty-bench.json](benchmarks/porffor-pty-bench.json) |
+| [Desktop Pickers & Web Turn Timing](../research/picker-performance.md) | Empty split picker (381x), `@` / `@task` mentions (7.8x / 5.5x), `deriveStreamTurnTiming` (13.7x), 25-workload desktop regression sweep | [tpui-pickers.html](benchmarks/tpui-pickers.html), [tpui-desktop-check.html](benchmarks/tpui-desktop-check.html), [picker-profiles/](benchmarks/picker-profiles/) |
+| [SQLite 3.55.0 vs libSQL vs Turso 0.8.4](../research/turso-vs-sqlite.md) | 1 -> 100B row scaling, 52-query Paseo SQL audit, 14 `vitest` suites, 16-reader WAL contention | [turso-vs-sqlite.html](benchmarks/turso-vs-sqlite.html) ([JSON](benchmarks/turso-vs-sqlite.json)) |
+| [Transcription Benchmark Lab](../research/transcription-benchmark.md) | `sherpa-onnx` v2.0.4 vs `transcribe.cpp` v0.6.0 (CPU & Vulkan GPU): latency, xRT, WER across speed/noise/torture, peak RSS | [scripts/stt-benchmark-lab.ts](../../scripts/stt-benchmark-lab.ts) |
 
 `bun scripts/perf-charts.ts` regenerates the static SVG figures for GitHub from saved JSON data:
-[frame time](perf-tpui-frametime.svg),
-[TPUI scaling](perf-tpui-scaling.svg), [TPUI speedups](perf-tpui-speedups.svg),
-[runtime comparison](perf-runtime-comparison.svg), [TPUI flamegraphs](perf-flamegraph-tpui.svg),
-[Porffor flamegraph](perf-flamegraph-porffor.svg), and
-[speech & storage](perf-speech-and-storage.svg). The README charts ([light](perf-readme-light.svg),
-[dark](perf-readme-dark.svg)) use the full-stack medians in [performance-tpui.md](performance-tpui.md).
+[frame time](../images/charts/perf-tpui-frametime.svg),
+[TPUI scaling](../images/charts/perf-tpui-scaling.svg), [TPUI speedups](../images/charts/perf-tpui-speedups.svg),
+[runtime comparison](../images/charts/perf-runtime-comparison.svg), [TPUI flamegraphs](../images/charts/perf-flamegraph-tpui.svg),
+[Porffor flamegraph](../images/charts/perf-flamegraph-porffor.svg), and
+[speech & storage](../images/charts/perf-speech-and-storage.svg). The README charts ([light](../images/charts/perf-readme-light.svg),
+[dark](../images/charts/perf-readme-dark.svg)) use the full-stack medians in [performance-tpui.md](performance-tpui.md).
 
 ---
 
@@ -411,7 +411,7 @@ At 10 daemon events/s (streaming + status): p50 0.99–1.97 → 0.58–1.14 ms, 
 
 ### What changed
 
-- GPU-retained panels/rows ([`pane.rs`](../native/tpui/src/pane.rs)); `state.rs` tracks dirty scope per daemon event (other-agent update → its sidebar row + tabs; active-agent stream → tail rows).
+- GPU-retained panels/rows ([`pane.rs`](../../native/tpui/src/pane.rs)); `state.rs` tracks dirty scope per daemon event (other-agent update → its sidebar row + tabs; active-agent stream → tail rows).
 - Retained parts hold ref-counted texture handles (avoiding `egui-wgpu` freeing unrequested SVG sizes while a bind group still references them).
 - Non-overlapping triangle sorting by texture and clip rect cut idle draw calls 313 → ~70; identical spinners share one tessellated arc/frame; per-row IDs keep hover bound during scroll.
 
@@ -487,7 +487,7 @@ TPUI_PANES=0 <bench build>   # keeps nothing
 
 ## Full-repository optimization pass (`8dd4e99` → `b4a6358`)
 
-2026-12-28, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X (16C/32T), `perf_event_paranoid = 1` (`instructions:u` hardware counters; `bpftrace` unavailable without `CAP_DAC_READ_SEARCH`). TPUI compares clean `bench-fast` (`--features bench`) builds at `8dd4e99` (Before) and `b4a6358` (After) across all 22 cases in the [12-decade scale report](tpui-perf.html) ([raw JSON](tpui-perf.json)).
+2026-12-28, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X (16C/32T), `perf_event_paranoid = 1` (`instructions:u` hardware counters; `bpftrace` unavailable without `CAP_DAC_READ_SEARCH`). TPUI compares clean `bench-fast` (`--features bench`) builds at `8dd4e99` (Before) and `b4a6358` (After) across all 22 cases in the [12-decade scale report](benchmarks/tpui-perf.html) ([raw JSON](benchmarks/tpui-perf.json)).
 
 ### TPUI scaling and frame budgets
 
@@ -517,7 +517,7 @@ TPUI_PANES=0 <bench build>   # keeps nothing
 | `sort.agents` | 10,000 | 48.45 M → 35.98 M | 1.35× | 50,015 → 12,002 | 3.47 MB → 435 KB |
 | `stream.table` | 10,000 | 5.14 M → 4.99 M | 1.03× | 2,798 → 1,922 | 1.14 MB → 1.09 MB |
 
-Differential CPU flamegraphs (same input and operation count, `instructions:u`): [update.workspace](tpui-update-workspace-flamegraph.html), [palette.idle](tpui-palette-flamegraph.html), [frame.board](tpui-frame-board-flamegraph.html), [history.load](tpui-history-flamegraph.html), [stream.code](tpui-stream-code-flamegraph.html), [frame.hover](tpui-frame-hover-flamegraph.html).
+Differential CPU flamegraphs (same input and operation count, `instructions:u`): [update.workspace](benchmarks/tpui-update-workspace-flamegraph.html), [palette.idle](benchmarks/tpui-palette-flamegraph.html), [frame.board](benchmarks/tpui-frame-board-flamegraph.html), [history.load](benchmarks/tpui-history-flamegraph.html), [stream.code](benchmarks/tpui-stream-code-flamegraph.html), [frame.hover](benchmarks/tpui-frame-hover-flamegraph.html).
 
 ### Native, Porffor, xterm, and CLI improvements
 
@@ -549,13 +549,13 @@ Differential CPU flamegraphs (same input and operation count, `instructions:u`):
 ```sh
 python3 scripts/tpui-scale-report.py --run Before@8dd4e99=<old> After@b4a6358=<new>
 scripts/tpui-profile.sh <binary> update.workspace=10000 after_update_workspace.data
-python3 scripts/porffor-flamegraph.py --before before.data --after after.data --out-json docs/tpui-update-workspace-flamegraph.json --out-html docs/tpui-update-workspace-flamegraph.html
+python3 scripts/porffor-flamegraph.py --before before.data --after after.data --out-json docs/performance/benchmarks/tpui-update-workspace-flamegraph.json --out-html docs/performance/benchmarks/tpui-update-workspace-flamegraph.html
 make -s porffor-pty-bench
 ```
 
 ## TPUI Find and streamed Markdown
 
-Linux x86-64, Ryzen 9 9950X. Synthetic cases used optimized builds from `9a4d83f` with and without the changes ([scale report](tpui-perf.html) includes original audit and prior builds; [raw data](tpui-perf.json) has repeats, ranges, CPU counters, allocator stats).
+Linux x86-64, Ryzen 9 9950X. Synthetic cases used optimized builds from `9a4d83f` with and without the changes ([scale report](benchmarks/tpui-perf.html) includes original audit and prior builds; [raw data](benchmarks/tpui-perf.json) has repeats, ranges, CPU counters, allocator stats).
 
 | Workload | Instructions/op (before → after) | Allocs/op (before → after) |
 | --- | ---: | ---: |
@@ -564,13 +564,13 @@ Linux x86-64, Ryzen 9 9950X. Synthetic cases used optimized builds from `9a4d83f
 | Streamed table, 10,000 bytes | 6.86 M → 5.14 M | 5,210 → 2,798 |
 | Idle Find, 10,000 rows | 4.15 M → 4.15 M | 790 → 790 |
 
-Find selects the active result in one pass over ordered rows and matches (O(rows × matches) → O(rows + matches)); ASCII counting skips folded allocation (non-ASCII keeps case-folding). Markdown retains completed top-level blocks and re-parses only the active suffix (O(suffix) per append for prose; link definitions trigger full parse; open tables re-parse while reusing unchanged cell layouts). History forecasts exclude setup time (synthetic 100K load exceeded forecast; production pages history). [Find flamegraphs](tpui-find-flamegraph.html): 2,599 before vs 121 after samples (identical input/ops; eBPF tracer lacked capability). Verification: 530 isolated TPUI tests passed (3 ignored); 100K generated Markdown streaming parity tests, optimized build, and Clippy passed on Linux.
+Find selects the active result in one pass over ordered rows and matches (O(rows × matches) → O(rows + matches)); ASCII counting skips folded allocation (non-ASCII keeps case-folding). Markdown retains completed top-level blocks and re-parses only the active suffix (O(suffix) per append for prose; link definitions trigger full parse; open tables re-parse while reusing unchanged cell layouts). History forecasts exclude setup time (synthetic 100K load exceeded forecast; production pages history). [Find flamegraphs](benchmarks/tpui-find-flamegraph.html): 2,599 before vs 121 after samples (identical input/ops; eBPF tracer lacked capability). Verification: 530 isolated TPUI tests passed (3 ignored); 100K generated Markdown streaming parity tests, optimized build, and Clippy passed on Linux.
 
 ```sh
 python3 scripts/tpui-scale-report.py
 python3 scripts/tpui-scale-report.py --run Before=<old> After=<new> --cases find stream.prose,stream.table=10000
 scripts/tpui-profile.sh <binary> find.type=10000 find.data
-python3 scripts/porffor-flamegraph.py --from-json docs/tpui-find-flamegraph.json --out-html docs/tpui-find-flamegraph.html
+python3 scripts/porffor-flamegraph.py --from-json docs/performance/benchmarks/tpui-find-flamegraph.json --out-html docs/performance/benchmarks/tpui-find-flamegraph.html
 ```
 
 ## Native terminal readiness
@@ -585,7 +585,7 @@ Linux x86-64, Ryzen 9 9950X; identical synthetic workload and compiler flags (ou
 | Echo median / p95 (100 RTT) | 6.33 / 10.57 ms | 0.36 / 1.88 ms |
 | Idle worker CPU/s | 6.59 ms | 0.07 ms |
 
-Native thread waits on PTY readiness and wakes JS via pipe: first post-idle read runs immediately, then batches in 64 KiB buffers while active. Verified on Linux (smoke: ordered UTF-8, queued input, resize, exit; native worker: auth, output, shutdown; FD-exhaustion child reaping); macOS/Windows pending. Run `make -s porffor-pty-bench`; [saved samples](porffor-pty-bench.json) include 10 MB candidate (timer build skipped via forecast).
+Native thread waits on PTY readiness and wakes JS via pipe: first post-idle read runs immediately, then batches in 64 KiB buffers while active. Verified on Linux (smoke: ordered UTF-8, queued input, resize, exit; native worker: auth, output, shutdown; FD-exhaustion child reaping); macOS/Windows pending. Run `make -s porffor-pty-bench`; [saved samples](benchmarks/porffor-pty-bench.json) include 10 MB candidate (timer build skipped via forecast).
 
 ## Porffor patches 24–26 and the terminal codec
 
@@ -607,7 +607,7 @@ Native thread waits on PTY readiness and wakes JS via pipe: first post-idle read
 | Ten-second mock agent turn | 910 | 868 | -5% | 353 |
 | Read a timeline | 6.5 | 4.7 | -27% | 2.8 |
 
-Post-load private memory: 171–188 MB (216–218 before, 212 Node). 3 s post-start worker holds 150 vs 131 MB (fewer early GC cycles); idle collection 2 s later drops both to ~120 MB. Five binaries grew +1.4 MB (+1.0%). Self-contained [flamegraphs](porffor-flamegraph.html) and [primitive sweeps](porffor-primitive-sweep.html) (1 to 10¹¹ items); commands below.
+Post-load private memory: 171–188 MB (216–218 before, 212 Node). 3 s post-start worker holds 150 vs 131 MB (fewer early GC cycles); idle collection 2 s later drops both to ~120 MB. Five binaries grew +1.4 MB (+1.0%). Self-contained [flamegraphs](benchmarks/porffor-flamegraph.html) and [primitive sweeps](benchmarks/porffor-primitive-sweep.html) (1 to 10¹¹ items); commands below.
 
 ### What changed
 
@@ -634,8 +634,8 @@ Slower: `RegExp.test` +11%, throw/catch +6%, `parseInt` +5%. GC cap above 32 MB 
 
 ```sh
 node scripts/porffor-load.mjs <paseo> <web-ui-dir> [--perf out.data]
-python3 scripts/porffor-primitive-sweep.py --base <old> --new <new> --load base=<a.json> new=<b.json> node=<c.json> --out-json docs/porffor-primitive-sweep.json --out-html docs/porffor-primitive-sweep.html
-python3 scripts/porffor-flamegraph.py --before <old.data> --after <new.data> --out-json docs/porffor-flamegraph.json --out-html docs/porffor-flamegraph.html
+python3 scripts/porffor-primitive-sweep.py --base <old> --new <new> --load base=<a.json> new=<b.json> node=<c.json> --out-json docs/performance/benchmarks/porffor-primitive-sweep.json --out-html docs/performance/benchmarks/porffor-primitive-sweep.html
+python3 scripts/porffor-flamegraph.py --before <old.data> --after <new.data> --out-json docs/performance/benchmarks/porffor-flamegraph.json --out-html docs/performance/benchmarks/porffor-flamegraph.html
 ```
 
 `--from-json` redraws either page from saved results.
@@ -739,7 +739,7 @@ by up to 40%, so ignore small differences.
 Node is ahead on the idle daemon and on small HTML responses.
 
 These runs had no workspace open, so they missed the folder polling described in the
-[port log](porffor-port.md#native-verification). With a clone of the Paseo repository
+[port log](../guides/porffor-port.md#native-verification). With a clone of the Paseo repository
 open (one 2026-12-25 run each, `packages/app` removed for the 693-folder rows), after
 20 s to settle:
 
@@ -813,7 +813,7 @@ touches one unit rebuilds the terminal or speech worker in about 20 seconds.
 The JavaScript step now builds protocol and relay once each and builds the three independent packages in parallel.
 
 Older figures below are `-O0` builds. The v0.20.1 CI comparison is in the
-[research notes](porffor-research.md#paseo-v0201-in-ci).
+[research notes](../research/porffor-research.md#paseo-v0201-in-ci).
 
 ## Paseo v0.20.0
 
