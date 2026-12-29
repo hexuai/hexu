@@ -219,6 +219,12 @@ them to one agent or the open workspace.
   largest first. A `~/.cache` folder counts if an agent named it within an hour of its creation, except
   shared tool caches such as `uv`. Click a row to open its workspace or agent. The tab needs a
   local daemon.
+- **Processes**, beside **Disk**, lists processes spawned by agents in the current workspace. It groups
+  processes by agent by default and collapses repeated identical siblings into expandable groups. Filter
+  by command, PID or `:port`, toggle **All**, **Active** or **Ports**, sort by **CPU**, **RAM**,
+  **Name** or **Ports**, switch between **By agent** and **Tree**, or expand and collapse all groups.
+  Click a process to inspect its raw command line, PID, PPID, folder, uptime and ports, or end a
+  process, tree, group or agent's spawned processes after confirming.
 - Click a workspace diff line to append its location and text to the draft;
   add feedback and repeat before sending. **Turn edits** shows patches
   recorded by tools in one turn. The arrows switch turns.

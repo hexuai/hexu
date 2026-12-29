@@ -45,6 +45,10 @@ pub(crate) fn command_line(info: &ProcessInfo) -> String {
 }
 
 fn lines_of(info: &ProcessInfo, started_by: Option<String>) -> Vec<Line> {
+    lines_of_with_parent(info, started_by, false)
+}
+
+fn lines_of_with_parent(info: &ProcessInfo, started_by: Option<String>, show_parent: bool) -> Vec<Line> {
     let command = command_line(info);
     let shown = command.chars().take(COMMAND_CHARS).collect();
     let mut lines = vec![Line::code("Command", shown, "Copy command", command)];
@@ -54,6 +58,10 @@ fn lines_of(info: &ProcessInfo, started_by: Option<String>) -> Vec<Line> {
     }
     let pid = info.pid.to_string();
     lines.push(Line { copy: Some(("Copy PID", pid.clone())), ..Line::text("PID", pid) });
+    if show_parent && info.parent > 0 {
+        let ppid = info.parent.to_string();
+        lines.push(Line { copy: Some(("Copy PPID", ppid.clone())), ..Line::text("PPID", ppid) });
+    }
     if let Some(agent) = started_by {
         lines.push(Line::text("Started by", agent));
     }
@@ -127,7 +135,31 @@ pub(crate) fn show_process_details(
     inset: f32,
     radius: CornerRadius,
 ) -> Rect {
-    let mut lines = lines_of(info, started_by);
+    show_process_details_inner(ui, p, info, started_by, inset, radius, false)
+}
+
+/// Shows process details including parent PID when known.
+pub(crate) fn show_process_details_with_parent(
+    ui: &mut Ui,
+    p: &Palette,
+    info: &ProcessInfo,
+    started_by: Option<String>,
+    inset: f32,
+    radius: CornerRadius,
+) -> Rect {
+    show_process_details_inner(ui, p, info, started_by, inset, radius, true)
+}
+
+fn show_process_details_inner(
+    ui: &mut Ui,
+    p: &Palette,
+    info: &ProcessInfo,
+    started_by: Option<String>,
+    inset: f32,
+    radius: CornerRadius,
+    show_parent: bool,
+) -> Rect {
+    let mut lines = lines_of_with_parent(info, started_by, show_parent);
     let label_font = ui_font(Weight::Regular, 12.0);
     let label_width = |line: &Line| {
         let galley = ui
