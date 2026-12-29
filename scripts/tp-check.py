@@ -322,7 +322,8 @@ def main() -> None:
         if os.name == "nt":
             assert str(release / "paseo.exe") in cli.read_text(encoding="utf-8")
         else:
-            assert cli.resolve() == release / "paseo"
+            # The temporary folder of macOS is behind a link.
+            assert cli.resolve() == (release / "paseo").resolve()
         assert data("remove")["changed"]
         assert original.read_text(encoding="utf-8") == "other install"
         assert not cli.exists() and not cli.is_symlink()
