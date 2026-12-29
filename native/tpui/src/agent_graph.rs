@@ -318,6 +318,8 @@ impl History {
 
 /// The revisions of the agents and of the graph.
 type Source = (u64, u64);
+/// The time, whether archived agents are hidden, and the only project to show.
+type Asked = (i64, bool, Option<usize>);
 
 /// Graph state and the resulting galaxy layout.
 #[derive(Default)]
@@ -880,7 +882,7 @@ pub struct Galaxy {
     pub span: (i64, i64),
     mark: Option<u64>,
     /// The last answer of `totals`, and what was asked.
-    counted: Cell<Option<((i64, bool, Option<usize>), Totals)>>,
+    counted: Cell<Option<(Asked, Totals)>>,
     pub hide_archived: bool,
     /// The only project to show. Systems are never removed, so it keeps its index.
     only: Option<usize>,
