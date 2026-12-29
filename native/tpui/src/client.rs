@@ -2296,6 +2296,13 @@ async fn run_client_loop(
                     }
                 }
 
+                for (_, ask) in requests.asks.drain() {
+                    if matches!(ask, Ask::PluginRegistry | Ask::InstallPlugin(_)) {
+                        emit(&event_tx, &egui_ctx, DaemonEvent::Answered {
+                            ask, output: Err(CONNECTION_DROPPED.into()),
+                        });
+                    }
+                }
                 for (_, (agent_id, _)) in requests.detaches.drain() {
                     emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
                         agent_id, result: Err(CONNECTION_DROPPED.into()),

@@ -532,6 +532,10 @@ Open **YOLO mode** in the sidebar to control built-in auto-approval. Its switch 
 row there, choose **Plugin UI**, select **Turn on** to run compiled plugins, and compile the plugin
 if prompted.
 
+Open **Settings → Plugins → Browse** to search the connected daemon’s registry by name, author,
+or category. Select **Install**, review the source, then choose **Trust and install**. Plugins run
+with the daemon’s permissions.
+
 **Settings → Plugins** lists the plugins of the daemon, failed ones first with their error. The
 drawing beside each plugin shows which parts of the window it adds to. Click a row to list them,
 choose which UI the app shows, open the plugin's page, read its log, or restart or remove it.

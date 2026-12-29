@@ -24,8 +24,71 @@ pub struct PluginListItem {
     #[serde(default)]
     pub required: Option<bool>,
     #[serde(default)]
+    pub installation: Option<Installation>,
+    #[serde(default)]
     pub status: String, // "running" | "disabled" | "failed"
     #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Installation {
+    #[serde(default)]
+    pub identity: SourceIdentity,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SourceIdentity {
+    #[serde(default)]
+    pub registry: Option<RegistryIdentity>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RegistryIdentity {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Listing {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub repository: Option<Repository>,
+    #[serde(default)]
+    pub author: Option<Author>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Author {
+    #[serde(default)]
+    pub github: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Repository {
+    pub url: String,
+}
+
+impl Listing {
+    pub fn matches(&self, query: &str) -> bool {
+        query.is_empty() || [&self.name, &self.id, &self.description].into_iter()
+            .chain(&self.categories)
+            .chain(self.author.iter().flat_map(|author| std::iter::once(&author.github).chain(&author.name)))
+            .any(|field| field.to_lowercase().contains(query))
+    }
+}
+
+#[derive(Default)]
+pub struct Gallery {
+    pub listings: Option<Vec<Listing>>,
+    pub loading: bool,
+    pub installing: Option<String>,
     pub error: Option<String>,
 }
 

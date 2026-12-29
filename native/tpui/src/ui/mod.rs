@@ -768,6 +768,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
         _ => None,
     };
+    let features = state.features();
     let speech_supported = matches!(
         &state.connection,
         ConnectionState::Connected(info) if info.features.speech_settings
@@ -798,6 +799,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             drafts: &mut state.voice_drafts,
         },
         settings::PluginsView {
+            gallery: &state.gallery,
+            features,
             plugins: &state.plugins,
             catalog: &state.plugin_catalog,
             logs: &state.plugin_logs,
@@ -835,6 +838,16 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     if let Some(pa) = action.plugin_action {
         match pa {
+            settings::PluginAction::Browse => {
+                state.gallery.loading = true;
+                state.gallery.error = None;
+                state.ask(crate::ask::Ask::PluginRegistry);
+            }
+            settings::PluginAction::Install(source) => {
+                state.gallery.installing = Some(source.clone());
+                state.gallery.error = None;
+                state.ask(crate::ask::Ask::InstallPlugin(source));
+            }
             settings::PluginAction::RefreshList => state.send_cmd(UiCommand::PluginList),
             settings::PluginAction::SetEnabled(plugin_id, enabled) => {
                 if enabled {

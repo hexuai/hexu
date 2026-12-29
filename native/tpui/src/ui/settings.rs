@@ -142,6 +142,8 @@ impl SettingsSection {
 
 #[derive(Clone, Debug)]
 pub enum PluginAction {
+    Browse,
+    Install(String),
     RefreshList,
     SetEnabled(String, bool),
     Reload(String),
@@ -158,6 +160,8 @@ pub enum PluginAction {
 /// Read-only view of daemon plugin state passed into Settings → Plugins.
 #[derive(Clone, Copy)]
 pub struct PluginsView<'a> {
+    pub gallery: &'a crate::plugins::Gallery,
+    pub features: crate::protocol::ServerFeatures,
     pub plugins: &'a [PluginListItem],
     pub catalog: &'a [PluginCatalogEntry],
     pub logs: &'a HashMap<String, Vec<PluginLogEntry>>,

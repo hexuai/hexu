@@ -2627,6 +2627,7 @@ pub struct AppState {
 
     // Native plugin state (paseo-subscriptions, paseo-alias, paseo-cleanup)
     pub plugins: Vec<PluginListItem>,
+    pub gallery: crate::plugins::Gallery,
     pub plugin_catalog: Vec<PluginCatalogEntry>,
     pub plugin_logs: HashMap<String, Vec<PluginLogEntry>>,
     pub subscriptions: SubscriptionsStateView,
@@ -2912,6 +2913,7 @@ impl AppState {
             open_when_back: None,
             staged_switches: HashMap::new(),
             plugins: Vec::new(),
+            gallery: Default::default(),
             plugin_catalog: Vec::new(),
             plugin_logs: HashMap::new(),
             subscriptions: SubscriptionsStateView::default(),
@@ -7838,6 +7840,7 @@ impl AppState {
         self.project_icon_colors.clear();
         self.graph.invalidate_projects();
         self.plugins.clear();
+        self.gallery = Default::default();
         self.plugin_catalog.clear();
         self.plugin_logs.clear();
         self.daemon_config = None;
