@@ -4299,70 +4299,39 @@ fn error_repeats(detail: &ToolCallDetail, error: &str) -> bool {
 /// The lines a tool call removed and added.
 pub fn show_diff(ui: &mut Ui, detail: &ToolCallDetail, style: DetailStyle<'_>) {
     ui.add_space(4.0);
-    let mut shown = 0;
-    let mut line = |ui: &mut Ui, sign: char, text: &str| {
-        shown += 1;
-        if shown <= MAX_DETAIL_LINES {
-            show_diff_line(ui, sign, text, style);
-        }
-    };
-    if let Some(diff) = detail.unified_diff.as_deref().filter(|d| !d.is_empty()) {
-        let multi_file = diff.lines().filter(|l| l.starts_with("diff --git ")).count() > 1;
-        let mut in_hunk = false;
-        for text in diff.lines() {
-            if text.starts_with("diff --git ") {
-                in_hunk = false;
-                if multi_file {
-                    line(ui, '@', text);
-                }
-                continue;
+    let surface = crate::diff_highlight::active_diff_surface(ui, style.p);
+    let mono = FontId::monospace(style.code_font_size);
+    let column_width = ui.fonts_mut(|f| f.glyph_width(&mono, '0'));
+    let ctx = ui.ctx().clone();
+    let hidden = crate::diff_highlight::with_prepared_detail_diff(
+        &ctx,
+        detail,
+        MAX_DETAIL_LINES,
+        |prepared| {
+            let gutter = if prepared.max_line_number > 0 {
+                let digits = prepared.max_line_number.max(1).ilog10() + 1;
+                (digits.max(2) as f32 * column_width + 12.0).ceil()
+            } else {
+                0.0
+            };
+            for (idx, row) in prepared.rows.iter().enumerate() {
+                show_diff_line(
+                    ui,
+                    row,
+                    prepared.spans_for(idx),
+                    surface,
+                    &mono,
+                    gutter,
+                    style,
+                );
             }
-            if !in_hunk
-                && (text.starts_with("+++")
-                    || text.starts_with("---")
-                    || text.starts_with("index "))
-            {
-                continue;
-            }
-            if text.starts_with("@@") {
-                in_hunk = true;
-                line(ui, '@', text);
-                continue;
-            }
-            if text.starts_with("\\ No newline") {
-                line(ui, '@', text);
-                continue;
-            }
-            match text.chars().next() {
-                Some(sign @ ('+' | '-' | ' ')) => line(ui, sign, &text[1..]),
-                Some('@') => line(ui, '@', text),
-                _ => line(ui, ' ', text),
-            }
-        }
-    } else {
-        match (detail.old_string.as_deref(), detail.new_string.as_deref()) {
-            (Some(old), Some(new)) if !old.is_empty() && !new.is_empty() => {
-                crate::diff_cache::with_unified_diff(old, new, |lines| {
-                    for diff_line in lines {
-                        line(ui, diff_line.sign, &diff_line.text);
-                    }
-                });
-            }
-            (old, new) => {
-                for text in old.into_iter().flat_map(str::lines) {
-                    line(ui, '-', text);
-                }
-                for text in new.into_iter().flat_map(str::lines) {
-                    line(ui, '+', text);
-                }
-            }
-        }
-    }
-    if shown > MAX_DETAIL_LINES {
+            prepared.hidden
+        },
+    );
+    if hidden > 0 {
         egui::Frame::new()
             .inner_margin(Margin::symmetric(12, 4))
             .show(ui, |ui| {
-                let hidden = shown - MAX_DETAIL_LINES;
                 ui.label(muted(style.p, format!("{hidden} more lines")));
             });
     }
@@ -4375,25 +4344,73 @@ pub fn show_rule(ui: &mut Ui, style: DetailStyle<'_>) {
     paint_hairline(ui, style.p, style.band(ui, rect));
 }
 
-fn show_diff_line(ui: &mut Ui, sign: char, text: &str, style: DetailStyle<'_>) {
+#[inline]
+fn format_line_number(mut n: u32, buf: &mut [u8; 10]) -> &str {
+    let mut i = buf.len();
+    if n == 0 {
+        i -= 1;
+        buf[i] = b'0';
+    } else {
+        while n > 0 {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+    }
+    // SAFETY: `buf[i..]` contains only ASCII digits.
+    unsafe { std::str::from_utf8_unchecked(&buf[i..]) }
+}
+
+fn show_diff_line(
+    ui: &mut Ui,
+    row: &crate::diff_highlight::DetailDiffRow,
+    spans: &[crate::highlight::Span],
+    surface: Color32,
+    mono: &FontId,
+    gutter: f32,
+    style: DetailStyle<'_>,
+) {
     let p = style.p;
-    let (fill, sign_color, color) = match sign {
-        '+' => (p.diff_add_bg, p.diff_add_text, p.foreground),
-        '-' => (p.diff_del_bg, p.diff_del_text, p.foreground),
-        '@' => (Color32::TRANSPARENT, Color32::TRANSPARENT, p.foreground_extra_muted),
-        _ => (Color32::TRANSPARENT, Color32::TRANSPARENT, p.foreground_muted),
+    let sign = row.sign;
+    let text = row.text.as_str();
+    let (fill, sign_color) = match sign {
+        '+' => (p.diff_add_bg, p.diff_add_text),
+        '-' => (p.diff_del_bg, p.diff_del_text),
+        _ => (Color32::TRANSPARENT, Color32::TRANSPARENT),
     };
-    let mono = FontId::monospace(style.code_font_size);
     let sign_width = diff_sign_width(style.code_font_size);
-    let indent = if sign == '@' { 0.0 } else { sign_width };
+    let indent = if sign == '@' { 0.0 } else { gutter + sign_width };
     let mut column = ui.available_width();
-    let width = if style.wrap { column - 24.0 - indent } else { f32::INFINITY };
+    let width = if style.wrap {
+        (column - 24.0 - indent).floor().max(1.0)
+    } else {
+        f32::INFINITY
+    };
     let first_line = ui.available_rect_before_wrap();
     let first_line = style.band(ui, first_line.with_max_y(first_line.top() + style.code_font_size));
     if ui.is_rect_visible(first_line) {
-        fit::lacks(ui.painter(), |width| width(text, &mono) + 24.0 + indent - first_line.width());
+        fit::lacks(ui.painter(), |width| width(text, mono) + 24.0 + indent - first_line.width());
     }
-    let galley = wrapped_galley(ui, text, mono.clone(), color, width);
+    let galley = if sign == '@' {
+        wrapped_galley(ui, text, mono.clone(), p.foreground_extra_muted, width)
+    } else {
+        let kind = match sign {
+            '+' => crate::diff_cache::DiffLineKind::Add,
+            '-' => crate::diff_cache::DiffLineKind::Remove,
+            _ => crate::diff_cache::DiffLineKind::Context,
+        };
+        crate::diff_highlight::cached_diff_galley(
+            ui,
+            p,
+            surface,
+            kind,
+            text,
+            spans,
+            row.word_highlight,
+            mono,
+            width,
+        )
+    };
     column = column.max(galley.size().x + 24.0 + indent);
     let height = galley.size().y;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(column, height), Sense::hover());
@@ -4403,16 +4420,42 @@ fn show_diff_line(ui: &mut Ui, sign: char, text: &str, style: DetailStyle<'_>) {
     }
     ui.painter().rect_filled(band, CornerRadius::ZERO, fill);
     if matches!(sign, '+' | '-') {
+        let accent_bar = Rect::from_min_max(
+            band.min,
+            Pos2::new((band.left() + 2.0).min(band.right()), band.bottom()),
+        );
+        ui.painter().rect_filled(
+            accent_bar,
+            CornerRadius::ZERO,
+            sign_color.gamma_multiply(0.85),
+        );
+    }
+    if sign != '@'
+        && gutter > 0.0
+        && let Some(num) = row.new_line.or(row.old_line)
+    {
+        let mut buf = [0u8; 10];
+        let num_text = format_line_number(num, &mut buf);
+        let num_galley =
+            cached_no_wrap_galley(ui.painter(), num_text, mono.clone(), p.foreground_extra_muted);
+        let num_x = rect.left() + 12.0 + gutter - 6.0 - num_galley.size().x;
+        ui.painter().galley(
+            Pos2::new(num_x, rect.top()),
+            num_galley,
+            p.foreground_extra_muted,
+        );
+    }
+    if matches!(sign, '+' | '-') {
         let marker = if sign == '-' { "−" } else { "+" };
-        let marker = wrapped_galley(ui, marker, mono, sign_color, sign_width);
+        let marker = cached_no_wrap_galley(ui.painter(), marker, mono.clone(), sign_color);
         ui.painter()
-            .galley(rect.min + Vec2::new(12.0, 0.0), marker, sign_color);
+            .galley(rect.min + Vec2::new(12.0 + gutter, 0.0), marker, sign_color);
     }
     let left = rect.left() + 12.0;
-    let text = Rangef::new(left, left + indent + galley.size().x);
+    let text_range = Rangef::new(left, left + indent + galley.size().x);
     label_at(ui, rect.min + Vec2::new(12.0 + indent, 0.0), galley);
     if !style.wrap {
-        paint_text_fades(ui, band, text, fill);
+        paint_text_fades(ui, band, text_range, fill);
     }
 }
 
@@ -4959,6 +5002,85 @@ mod tests {
         assert!(texts.contains(&"@@ -7,7 +7,7 @@"), "texts={texts:?}");
         assert!(texts.contains(&"line 7") && texts.contains(&"line 13"));
         assert!(!texts.contains(&"line 1") && !texts.contains(&"line 20"));
+    }
+
+    #[test]
+    fn show_diff_renders_syntax_colors_and_word_diff_on_html_style_diff() {
+        let ctx = egui::Context::default();
+        while !crate::highlight::is_ready("html", "<html><style>:root{}</style></html>", &ctx) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(700.0, 500.0));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let diff = [
+            "diff --git a/docs/index.html b/docs/index.html",
+            "--- a/docs/index.html",
+            "+++ b/docs/index.html",
+            "@@ -1,6 +1,6 @@",
+            " <html lang=\"en\">",
+            " <style>",
+            " :root {",
+            "-  --bg: #0d1117;",
+            "+  --bg: #0a0d12;",
+            " }",
+        ]
+        .join("\n");
+        let detail = ToolCallDetail {
+            file_path: Some("docs/index.html".into()),
+            unified_diff: Some(diff),
+            ..Default::default()
+        };
+        let style = DetailStyle {
+            p: &p,
+            cwd: None,
+            font_size: 15.0,
+            code_font_size: 12.0,
+            wrap: false,
+            raw: false,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            show_diff(ui, &detail, style);
+        });
+        output.textures_delta.clear();
+
+        let find_galley = |needle: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text().contains(needle) => Some(&t.galley),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing text shape for {needle:?}"))
+        };
+
+        let ctx_galley = find_galley("<html lang=\"en\">");
+        let ctx_colors: std::collections::HashSet<_> =
+            ctx_galley.job.sections.iter().map(|s| s.format.color).collect();
+        assert!(ctx_colors.len() >= 3, "expected syntax-highlighted HTML context line");
+
+        let rem_galley = find_galley("--bg: #0d1117;");
+        let rem_colors: std::collections::HashSet<_> =
+            rem_galley.job.sections.iter().map(|s| s.format.color).collect();
+        assert!(rem_colors.len() >= 2, "expected syntax-highlighted CSS removed line");
+        assert!(
+            rem_galley.job.sections.iter().any(|s| s.format.background != Color32::TRANSPARENT),
+            "expected inline word-diff background on removed line"
+        );
+
+        let add_galley = find_galley("--bg: #0a0d12;");
+        let add_colors: std::collections::HashSet<_> =
+            add_galley.job.sections.iter().map(|s| s.format.color).collect();
+        assert!(add_colors.len() >= 2, "expected syntax-highlighted CSS added line");
+        assert!(
+            add_galley.job.sections.iter().any(|s| s.format.background != Color32::TRANSPARENT),
+            "expected inline word-diff background on added line"
+        );
     }
 
     fn tool_row(kind: &str) -> TimelineRow {

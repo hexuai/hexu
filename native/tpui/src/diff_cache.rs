@@ -333,6 +333,7 @@ pub struct DiffCache {
     wrapped_offsets: Option<([u32; 4], Vec<f32>)>,
     minimap_cache: Option<([u32; 4], usize, Vec<DiffMinimapMark>)>,
     file_headers: Vec<usize>,
+    file_syntax_keys: Vec<Option<Option<crate::diff_highlight::FileDiffSyntaxKey>>>,
     max_line_number: usize,
     total_additions: u32,
     total_deletions: u32,
@@ -476,6 +477,7 @@ impl DiffCache {
         self.wrapped_offsets = None;
         self.minimap_cache = None;
         self.file_headers.clear();
+        self.file_syntax_keys.clear();
         self.rows.reserve(est_rows.saturating_sub(self.rows.capacity()));
 
         let mut max_line_number = 0u32;
@@ -618,6 +620,26 @@ impl DiffCache {
             self.minimap_cache = None;
         }
         (&self.rows, offsets, &self.file_headers)
+    }
+
+    /// Lazily resolves and caches the syntax cache key for `files[file_idx]`.
+    pub fn syntax_key(
+        &mut self,
+        files: &[ParsedDiffFile],
+        file_idx: usize,
+    ) -> Option<crate::diff_highlight::FileDiffSyntaxKey> {
+        if file_idx >= files.len() {
+            return None;
+        }
+        if self.file_syntax_keys.len() < files.len() {
+            self.file_syntax_keys.resize(files.len(), None);
+        }
+        if let Some(cached) = self.file_syntax_keys[file_idx] {
+            return cached;
+        }
+        let computed = crate::diff_highlight::file_syntax_key(&files[file_idx]);
+        self.file_syntax_keys[file_idx] = Some(computed);
+        computed
     }
 
     pub const fn max_line_number(&self) -> usize {
