@@ -170,7 +170,7 @@ pub fn show_account_dialog(ctx: &egui::Context, state: &mut AppState) {
             }
             AccountTask::Remove => {
                 let moves = matches!(dialog.family.as_str(), "claude" | "pi");
-                wrapped(ui, muted(&p, "The plugin signs the account out on the daemon's computer and keeps its folder for 7 days. An account whose folder the plugin did not make only leaves the list."));
+                wrapped(ui, muted(&p, "The plugin signs the account out on the daemon’s computer and keeps its folder for 7 days. An account whose folder the plugin did not make only leaves the list."));
                 wrapped(ui, muted(&p, if moves {
                     "Agents on it move to the default account and keep their conversations."
                 } else {

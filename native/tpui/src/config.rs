@@ -453,7 +453,7 @@ impl ChatDisplay {
     pub const fn hint(self, steps: Option<AgentStepsLevel>) -> &'static str {
         match (self, steps) {
             (Self::Full | Self::CollapseToolCalls, Some(AgentStepsLevel::Simple | AgentStepsLevel::Standard)) => {
-                "Better Paseo's agent steps decide how tool calls show."
+                "Better Paseo’s agent steps decide how tool calls show."
             }
             _ => self.description(),
         }

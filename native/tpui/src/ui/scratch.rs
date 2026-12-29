@@ -120,7 +120,7 @@ fn name_group(state: &AppState, listing: &Listing, group: &scratch::Group) -> Gr
             detail: if listing.problem.is_some() {
                 String::new()
             } else {
-                "no agent's commands name these".into()
+                "no agent’s commands name these".into()
             },
             ..Group::default()
         },
@@ -406,7 +406,7 @@ pub(super) fn describe(listing: &Listing, entry: &Entry, now: i64) -> Vec<(Strin
         if unread {
             lines.push(("The history from then is not read yet".to_owned(), false));
         } else if listing.problem.is_none() {
-            lines.push(("No agent's commands name it".to_owned(), false));
+            lines.push(("No agent’s commands name it".to_owned(), false));
         }
         return lines;
     };
@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(lines.iter().map(|(line, _)| line).collect::<Vec<_>>(), expected);
         assert!(lines[3].1 && !lines[2].1);
         let lines = describe(listing, &listing.entries[4], 7200);
-        assert_eq!(lines[2].0, "No agent's commands name it");
+        assert_eq!(lines[2].0, "No agent’s commands name it");
         assert_eq!(time_ago(7180, 7200), "just now");
     }
 }

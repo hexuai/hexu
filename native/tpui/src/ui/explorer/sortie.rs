@@ -11,7 +11,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     } else if !matches!(state.connection, ConnectionState::Connected(_)) {
         Some(("Paseo is disconnected", "Reconnect to see sessions on its Sortie host."))
     } else if !state.has_plugin("sortie") {
-        Some(("Sortie plugin unavailable", "Install and enable Sortie on the workspace's daemon."))
+        Some(("Sortie plugin unavailable", "Install and enable Sortie on the workspace’s daemon."))
     } else if !state.lists_compiled("sortie") {
         Some(("Sortie UI disabled", "Enable the Sortie UI and Run compiled plugins in Settings → Plugins."))
     } else if state.sortie_explorer_workspace().is_none() {

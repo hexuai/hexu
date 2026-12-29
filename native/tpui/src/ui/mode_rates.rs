@@ -143,7 +143,7 @@ fn grok(id: &str) -> Usage {
         "claude-haiku-5-5" => HAIKU,
         _ if GPT6.contains(&id) => Usage::new(
             "Fast 2×",
-            "Above 272K input tokens, multiply either speed's prices by 2 for input and cache and 1.5 for output.",
+            "Above 272K input tokens, multiply either speed’s prices by 2 for input and cache and 1.5 for output.",
         )
         .with_modes(FAST_TWO),
         _ => Usage::default(),

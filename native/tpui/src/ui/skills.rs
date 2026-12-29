@@ -113,7 +113,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 Icon::TriangleAlert,
                 Tone::Warning,
                 &format!(
-                    "Couldn't verify {}.",
+                    "Couldn’t verify {}.",
                     plural(unavailable, "skill")
                 ),
             );

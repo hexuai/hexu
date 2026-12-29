@@ -1702,7 +1702,7 @@ fn show_notifications_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Notifications", "Choose when to get desktop alerts while you're in another window.");
+    section_heading(ui, p, "Notifications", "Choose when to get desktop alerts while you’re in another window.");
     let mut changed = false;
     ui.add_enabled_ui(alerts::SUPPORTED, |ui| {
         card(ui, p, |ui| {
