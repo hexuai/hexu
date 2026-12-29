@@ -83,6 +83,7 @@ fastframe_icons::icons! {
         Info => "lucide/info",
         KeyRound => "lucide/key-round",
         LayoutGrid => "lucide/layout-grid",
+        Leaf => "lucide/leaf",
         Link => "lucide/link",
         ListChecks => "lucide/list-checks",
         ListChevronsDownUp => "lucide/list-chevrons-down-up",

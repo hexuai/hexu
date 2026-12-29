@@ -573,6 +573,7 @@ fn follow_working(state: &mut AppState) {
 fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
     enum Act {
         Leave,
+        Zen,
         CloseTyping,
         CancelTalk,
         Talk,
@@ -616,6 +617,9 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         let mut pressed = |modifiers: Modifiers, key: Key| i.consume_key(modifiers, key);
         if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::J) {
             return Some(Act::Leave);
+        }
+        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
+            return Some(Act::Zen);
         }
         if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
             return Some(Act::Agent(-1));
@@ -675,6 +679,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
     match act {
         None => {}
         Some(Act::Leave) => state.exit_vibe_mode(ctx),
+        Some(Act::Zen) => state.toggle_zen_mode(ctx),
         Some(Act::CloseTyping) => {
             state.vibe.typing = false;
             state.vibe.typed.clear();

@@ -10154,6 +10154,12 @@ impl AppState {
         }
     }
 
+    pub fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
+        self.config.zen_mode = !self.config.zen_mode;
+        self.config.save();
+        ctx.request_repaint();
+    }
+
     pub fn toggle_vibe_mode(&mut self, ctx: &egui::Context) {
         if self.vibe.active {
             self.exit_vibe_mode(ctx);

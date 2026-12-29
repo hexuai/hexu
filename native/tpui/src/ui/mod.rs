@@ -980,6 +980,20 @@ fn show_tab_rail(
         let ctx = ui.ctx().clone();
         state.toggle_vibe_mode(&ctx);
     }
+    right -= 30.0;
+    let zen = if state.config.zen_mode {
+        IconButton::new(Icon::Leaf, "Leave Zen mode").active(true)
+    } else {
+        IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.")
+    };
+    if zen
+        .shortcut("Ctrl+Shift+H")
+        .show_at(ui, p, Pos2::new(right, cy), id.with("zen"))
+        .clicked()
+    {
+        let ctx = ui.ctx().clone();
+        state.toggle_zen_mode(&ctx);
+    }
     if sidebar_hidden {
         right -= 30.0;
         let palette_btn = IconButton::new(Icon::Search, "Command palette")
@@ -996,7 +1010,7 @@ fn show_tab_rail(
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
     // A narrow bar has room for these or for the tabs of terminals.
-    if in_conversation && bar.width() >= ui_row(440.0) {
+    if in_conversation && bar.width() >= ui_row(470.0) {
         right -= 30.0;
         let split_v = IconButton::new(Icon::Rows2, "Split down")
             .shortcut("Ctrl+Shift+\\");
@@ -1547,6 +1561,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let mut cycle_theme = false;
     let mut stroll = false;
     let mut toggle_vibe = false;
+    let mut toggle_zen = false;
     let mut toggle_dictation = false;
     let mut finish_dictation = false;
     let mut cancel_dictation = false;
@@ -1634,6 +1649,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::J) {
             toggle_vibe = true;
+        }
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
+            toggle_zen = true;
         }
         if i.consume_key(Modifiers::COMMAND, Key::D) {
             toggle_dictation = true;
@@ -1856,6 +1874,9 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     }
     if toggle_vibe {
         state.toggle_vibe_mode(ctx);
+    }
+    if toggle_zen {
+        state.toggle_zen_mode(ctx);
     }
     if cancel_dictation {
         state.cancel_dictation(ctx);
@@ -2934,6 +2955,35 @@ mod tests {
         assert!(!is_still(&mut state));
         assert!(motion::is_on() && !state.vibe.is_potato());
         assert!(ctx.global_style().visuals.text_cursor.blink);
+    }
+
+    #[test]
+    fn a_key_and_a_button_turn_zen_mode_on_and_off() {
+        let (ctx, mut state) = quiet();
+        ctx.enable_accesskit();
+        let button = |state: &mut AppState, name: &str| {
+            state.changes.everything();
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.take().expect("accessible names");
+            let at = update.nodes.iter().find(|(_, node)| node.label().is_some_and(|label| label.starts_with(name)));
+            let rect = at.unwrap_or_else(|| panic!("no button {name}")).1.bounds().expect("its place");
+            Pos2::new((rect.x0 + rect.x1) as f32 * 0.5, (rect.y0 + rect.y1) as f32 * 0.5)
+        };
+        let on = button(&mut state, "Zen mode");
+        click_at(&ctx, &mut state, on);
+        assert!(state.config.zen_mode);
+        let off = button(&mut state, "Leave Zen mode");
+        assert_eq!(on, off, "the button stays in its place");
+        click_at(&ctx, &mut state, off);
+        assert!(!state.config.zen_mode);
+
+        let keys = || press_with(Key::H, Modifiers::COMMAND | Modifiers::SHIFT);
+        run_pass(&ctx, &mut state, keys());
+        assert!(state.config.zen_mode);
+        state.enter_vibe_mode(&ctx);
+        run_pass(&ctx, &mut state, keys());
+        assert!(!state.config.zen_mode && state.vibe.active, "it works in Vibe mode too");
     }
 
     fn card_left(out: &egui::FullOutput, state: &AppState) -> f32 {

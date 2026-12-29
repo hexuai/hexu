@@ -560,7 +560,7 @@ impl Command {
             Self::ToggleFocus => Icon::Maximize2,
             Self::ToggleOverview => Icon::Summary,
             Self::CycleTheme => Icon::Palette,
-            Self::ToggleZen => Icon::Eye,
+            Self::ToggleZen => Icon::Leaf,
             Self::Density(_) => Icon::ListChevronsDownUp,
             Self::ContentWidth(_) => Icon::TextWrap,
             Self::SidebarSort(_) => Icon::ListFilter,
@@ -604,6 +604,7 @@ impl Command {
             Self::CycleTheme => "Ctrl+Alt+T",
             Self::Stroll => "Ctrl+Shift+P",
             Self::ToggleVibeMode => "Ctrl+Shift+J",
+            Self::ToggleZen => "Ctrl+Shift+H",
             Self::Open(Page::Tasks) if state.config.use_better_paseo_kanban() => "Ctrl+Shift+Y",
             _ => "",
         }
@@ -3596,10 +3597,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::ToggleVibeMode => state.toggle_vibe_mode(ctx),
         Command::ToggleYoloMode => state.request_toggle_yolo_mode(),
         Command::Stroll => crate::ui::stroll::open(ctx),
-        Command::ToggleZen => {
-            state.config.zen_mode = !state.config.zen_mode;
-            state.config.save();
-        }
+        Command::ToggleZen => state.toggle_zen_mode(ctx),
         Command::ToggleHud => {
             state.frame_stats.show_hud = !state.frame_stats.show_hud;
             state.config.show_fps_hud = state.frame_stats.show_hud;
