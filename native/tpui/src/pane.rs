@@ -67,7 +67,7 @@ impl Pane {
 }
 
 /// What the daemon changed since the last frame.
-#[derive(Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Changes {
     all: bool,
     panes: u8,

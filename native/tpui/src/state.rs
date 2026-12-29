@@ -12217,6 +12217,48 @@ mod tests {
     }
 
     #[test]
+    fn a_new_status_of_another_agent_concerns_only_its_rows_and_the_tabs() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        let mut changes = |agent: &AgentSnapshot, state: &mut AppState| {
+            state.changes = crate::pane::Changes::default();
+            events.send(DaemonEvent::AgentUpsert(agent.clone(), None)).unwrap();
+            state.drain_daemon_events(&ctx);
+            std::mem::take(&mut state.changes)
+        };
+        let agent = |id: &str| AgentSnapshot {
+            id: id.into(),
+            status: "idle".into(),
+            workspace_id: Some("ws".into()),
+            ..Default::default()
+        };
+        let (shown, mut other) = (agent("shown"), agent("other"));
+        changes(&shown, &mut state);
+        changes(&other, &mut state);
+        state.select_agent("shown".into());
+
+        other.status = "running".into();
+        let mut expected = crate::pane::Changes::default();
+        expected.pane(crate::pane::Pane::Tabs);
+        expected.listed("other", Some("ws"));
+        assert_eq!(changes(&other, &mut state), expected);
+
+        other.title = Some("Another title".into());
+        let mut expected = crate::pane::Changes::default();
+        expected.everything();
+        assert_eq!(changes(&other, &mut state), expected);
+    }
+
+    #[test]
     fn a_refused_message_returns_to_the_composer() {
         let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
         let (events, event_rx) = crossbeam_channel::unbounded();
