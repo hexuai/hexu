@@ -5622,9 +5622,17 @@ impl AppState {
                     self.provider_subagent_listed.clear();
                     self.provider_subagent_rate_limit_checked.clear();
                     self.subscribe_timelines();
+                    let mut fetched = Vec::new();
                     if let Some(id) = self.selected_agent_id.clone() {
                         self.fetch_timeline(&id);
                         self.ensure_provider_subagents_listed(&id);
+                        fetched.push(id);
+                    }
+                    for id in self.split_visible_agents() {
+                        if !fetched.iter().any(|seen| seen == &id) {
+                            self.fetch_timeline(&id);
+                            fetched.push(id);
+                        }
                     }
                     if let Some((parent_id, sub_id)) = self.viewing_provider_subagent.clone() {
                         self.fetch_provider_subagent_timeline(&parent_id, &sub_id);
@@ -17848,5 +17856,63 @@ mod tests {
         let _second_req = cmd_rx.try_recv().unwrap();
         state.finish_control_request(&first_req, Some("stale timeout".into()), None);
         assert_eq!(state.agents["a1"].snapshot.model.as_deref(), Some("model-c"));
+    }
+
+    #[test]
+    fn daemon_hot_reload_reconnect_preserves_drafts_tabs_and_refreshes_timelines() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::TextRendering::default(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.open_tabs = vec!["a1".into(), "a2".into()];
+        state.selected_agent_id = Some("a1".into());
+        state.composer_text = "unsent active draft".into();
+        state.drafts.insert(
+            "a2".into(),
+            ComposerDraft { text: "unsent background draft".into(), images: Vec::new() },
+        );
+
+        // Simulate disconnect during daemon worker hot-reload, then reconnect.
+        event_tx
+            .send(DaemonEvent::Disconnected { reason: "daemon restarting".into() })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.composer_text, "unsent active draft");
+        assert_eq!(state.drafts["a2"].text, "unsent background draft");
+        assert_eq!(state.open_tabs, vec!["a1", "a2"]);
+
+        let mut info = ServerInfo::default();
+        info.server_id = "srv-handover".into();
+        info.hostname = "localhost".into();
+        info.features.agents_survive_restart = true;
+        info.features.terminals_survive_restart = true;
+        event_tx.send(DaemonEvent::Connected(info)).unwrap();
+        state.drain_daemon_events(&ctx);
+
+        assert_eq!(state.composer_text, "unsent active draft");
+        assert_eq!(state.drafts["a2"].text, "unsent background draft");
+        assert_eq!(state.open_tabs, vec!["a1", "a2"]);
+        let mut fetched_a1 = false;
+        let mut subscribed = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                UiCommand::FetchTimeline { agent_id, .. } if agent_id == "a1" => fetched_a1 = true,
+                UiCommand::SubscribeTimelines { agent_ids }
+                    if agent_ids.contains(&"a1".to_owned()) && agent_ids.contains(&"a2".to_owned()) =>
+                {
+                    subscribed = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(subscribed, "reconnect must re-subscribe open tabs");
+        assert!(fetched_a1, "reconnect must refresh the selected agent timeline");
     }
 }

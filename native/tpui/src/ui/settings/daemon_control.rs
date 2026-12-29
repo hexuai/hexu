@@ -32,6 +32,7 @@ const LOG_LINE_CHOICES: &[(usize, &str)] = &[(100, "100"), (200, "200"), (500, "
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfirmAction {
     Stop,
+    Reload,
     Restart,
     Rollback {
         target_label: String,
@@ -47,6 +48,7 @@ pub enum ConfirmAction {
 enum BusyLifecycle {
     Start,
     Stop,
+    Reload,
     Restart,
     Rollback,
     MigrateFix,
@@ -57,6 +59,7 @@ impl BusyLifecycle {
         match self {
             Self::Start => "Starting daemon",
             Self::Stop => "Stopping daemon",
+            Self::Reload => "Reloading daemon",
             Self::Restart => "Restarting daemon",
             Self::Rollback => "Rolling back release",
             Self::MigrateFix => "Applying migration fixes",
@@ -317,6 +320,7 @@ impl DaemonControlState {
         let name = match action {
             BusyLifecycle::Start => "tp-start",
             BusyLifecycle::Stop => "tp-stop",
+            BusyLifecycle::Reload => "tp-reload",
             BusyLifecycle::Restart => "tp-restart",
             BusyLifecycle::Rollback => "tp-rollback",
             BusyLifecycle::MigrateFix => "tp-migrate-fix",
@@ -325,6 +329,7 @@ impl DaemonControlState {
             let result = match action {
                 BusyLifecycle::Start => cli.start(),
                 BusyLifecycle::Stop => cli.stop(),
+                BusyLifecycle::Reload => cli.reload(),
                 BusyLifecycle::Restart => cli.restart(),
                 BusyLifecycle::Rollback | BusyLifecycle::MigrateFix => {
                     unreachable!("rollback and migrate fix use dedicated spawners")
@@ -480,6 +485,10 @@ impl DaemonControlState {
                                         "Local daemon was already stopped.".to_owned()
                                     }
                                 }
+                                BusyLifecycle::Reload => match outcome.pid {
+                                    Some(pid) => format!("Daemon worker reloaded (supervisor PID {pid})."),
+                                    None => "Daemon worker reloaded.".to_owned(),
+                                },
                                 BusyLifecycle::Restart => match outcome.pid {
                                     Some(pid) => format!("Local daemon restarted (PID {pid})."),
                                     None => "Local daemon restarted.".to_owned(),
@@ -733,10 +742,11 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                 let button = busy_button(TextButton::new(kind, label), busy == Some(action));
                 ui.add_enabled_ui(busy.is_none(), |ui| button.show(ui, p)).inner.clicked()
             };
-            let (mut start, mut stop, mut restart) = (false, false, false);
+            let (mut start, mut stop, mut reload, mut restart) = (false, false, false, false);
             if is_running {
                 stop = button(ButtonKind::Danger, "Stop", BusyLifecycle::Stop);
                 restart = button(ButtonKind::Secondary, "Restart", BusyLifecycle::Restart);
+                reload = button(ButtonKind::Secondary, "Reload", BusyLifecycle::Reload);
             } else if is_installed {
                 start = button(ButtonKind::Primary, "Start", BusyLifecycle::Start);
             }
@@ -744,6 +754,8 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                 state.request_start(ui.ctx());
             } else if stop {
                 state.ask_confirm(ConfirmAction::Stop);
+            } else if reload {
+                state.ask_confirm(ConfirmAction::Reload);
             } else if restart {
                 state.ask_confirm(ConfirmAction::Restart);
             }
@@ -1381,10 +1393,15 @@ fn show_confirm_dialog(
             "Stop the local daemon?".to_owned(),
             TextButton::new(ButtonKind::Danger, "Stop daemon"),
         ),
+        ConfirmAction::Reload => (
+            "tp_confirm_reload",
+            "Hot-reload the daemon worker?".to_owned(),
+            TextButton::new(ButtonKind::Primary, "Reload daemon"),
+        ),
         ConfirmAction::Restart => (
             "tp_confirm_restart",
             "Restart the local daemon?".to_owned(),
-            TextButton::new(ButtonKind::Danger, "Restart daemon"),
+            TextButton::new(ButtonKind::Primary, "Restart daemon"),
         ),
         ConfirmAction::Rollback { target_label, .. } => (
             "tp_confirm_rollback",
@@ -1415,15 +1432,41 @@ fn show_confirm_dialog(
                 );
                 show_working_agents_warning(ui, p, working_agents);
             }
+            ConfirmAction::Reload => {
+                ui.add(
+                    egui::Label::new(muted(
+                        p,
+                        "Hot-reloads paseo-worker into the active release while keeping the supervisor, running agents, and terminals alive.",
+                    ))
+                    .wrap(),
+                );
+                if working_agents > 0 {
+                    ui.add_space(8.0);
+                    let verb = if working_agents == 1 { "is" } else { "are" };
+                    let text = format!(
+                        "{} {verb} currently working and will stay running.",
+                        plural(working_agents, "agent")
+                    );
+                    notice(ui, p, Icon::Info, Tone::Neutral, &text);
+                }
+            }
             ConfirmAction::Restart => {
                 ui.add(
                     egui::Label::new(muted(
                         p,
-                        "Restarting switches to the active release and applies saved resource limits. Running agents will be interrupted while terminals stay alive.",
+                        "Replaces both supervisor and worker on the active release and applies saved resource limits. Active agents and terminals stay alive across the handover on Linux and macOS.",
                     ))
                     .wrap(),
                 );
-                show_working_agents_warning(ui, p, working_agents);
+                if working_agents > 0 {
+                    ui.add_space(8.0);
+                    let verb = if working_agents == 1 { "is" } else { "are" };
+                    let text = format!(
+                        "{} {verb} currently working. Updated daemons hand them over cleanly; older daemons may interrupt active turns.",
+                        plural(working_agents, "agent")
+                    );
+                    notice(ui, p, Icon::Info, Tone::Neutral, &text);
+                }
             }
             ConfirmAction::Rollback { target_label, .. } => {
                 ui.add(
@@ -1468,6 +1511,7 @@ fn show_confirm_dialog(
         if confirmed {
             match action {
                 ConfirmAction::Stop => state.spawn_lifecycle(ui.ctx(), BusyLifecycle::Stop),
+                ConfirmAction::Reload => state.spawn_lifecycle(ui.ctx(), BusyLifecycle::Reload),
                 ConfirmAction::Restart => state.spawn_lifecycle(ui.ctx(), BusyLifecycle::Restart),
                 ConfirmAction::Rollback {
                     target_label,
@@ -1767,6 +1811,7 @@ mod tests {
         for width in [340.0, 520.0, 900.0] {
             let out = run_frame(&ctx, width, Vec::new(), &mut state, 1);
             assert!(button_center(&out, "Stop").is_some(), "width {width}");
+            assert!(button_center(&out, "Reload").is_some(), "width {width}");
             assert!(button_center(&out, "Restart").is_some(), "width {width}");
             assert!(button_center(&out, "Run doctor").is_some(), "width {width}");
             assert!(button_center(&out, "Run migration check").is_some(), "width {width}");

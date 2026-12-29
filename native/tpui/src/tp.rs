@@ -64,10 +64,10 @@ impl Report {
     /// Whether the running TurboPaseo daemon is still on an older release than `current`.
     pub fn daemon_needs_restart(&self) -> bool {
         self.runs_turbopaseo()
-            && self
-                .issues
-                .iter()
-                .any(|issue| issue.contains("run tp restart to switch releases"))
+            && self.issues.iter().any(|issue| {
+                issue.contains("run tp restart to switch releases")
+                    || issue.contains("run tp reload")
+            })
     }
 
     fn is_ready(&self) -> bool {
@@ -625,6 +625,22 @@ impl TpCli {
         parse_json(&text, "tp stop")
     }
 
+    /// Runs `tp reload --json` to hot-reload the daemon worker without interrupting active agents
+    /// or terminals. Falls back to `tp restart --json` when an older `tp` binary predates `reload`.
+    pub fn reload(&self) -> Result<LifecycleResult, Trouble> {
+        let mut args = vec!["reload".to_owned(), "--json".to_owned()];
+        self.push_home_arg(&mut args);
+        match self.run_raw(&args, CHANGE, true) {
+            Ok(text) => parse_json(&text, "tp reload"),
+            Err(Trouble::Failed(ref msg))
+                if msg.contains("unknown command") || msg.contains("no command") =>
+            {
+                self.restart()
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Runs `tp restart --json`. Callers MUST confirm with the user before invoking.
     pub fn restart(&self) -> Result<LifecycleResult, Trouble> {
         let mut args = vec!["restart".to_owned(), "--json".to_owned()];
@@ -826,6 +842,12 @@ pub fn start() -> Result<LifecycleResult, Trouble> {
 #[allow(dead_code)]
 pub fn stop() -> Result<LifecycleResult, Trouble> {
     TpCli::default().stop()
+}
+
+/// Runs `tp reload --json`. Callers MUST confirm with the user before invoking.
+#[allow(dead_code)]
+pub fn reload() -> Result<LifecycleResult, Trouble> {
+    TpCli::default().reload()
 }
 
 /// Runs `tp restart --json`. Callers MUST confirm with the user before invoking.
@@ -1099,6 +1121,28 @@ fn run_streaming(
     }
 }
 
+/// Hot-reloads the local TurboPaseo daemon worker into the active release without interrupting
+/// running agents or terminals. Falls back to [`restart_daemon`] when the installed `tp` predates
+/// `tp reload`. Call ONLY after explicit user confirmation.
+pub fn reload_daemon(local: &Local) -> Result<(), String> {
+    let folder = format!("TP_PREFIX={}", local.report.prefix);
+    let tp = Path::new(&local.report.prefix)
+        .join("bin")
+        .join(if cfg!(windows) { "tp.exe" } else { "tp" });
+    let words = ["reload", "--home", local.report.home.as_str(), "--json"];
+    let mut command = in_shell(tp.as_os_str(), &folder, &words);
+    match cpu_limit::run_within(&mut command, CHANGE) {
+        Ok(_) => wait_until_ready(Report::runs_turbopaseo),
+        Err(error) => {
+            let text = crate::state::error_text(&error);
+            if text.contains("unknown command") || text.contains("no command") {
+                return restart_daemon(local);
+            }
+            Err(message_of(&text))
+        }
+    }
+}
+
 /// Restarts the local TurboPaseo daemon to apply an installed update.
 /// Call ONLY after explicit user confirmation.
 pub fn restart_daemon(local: &Local) -> Result<(), String> {
@@ -1269,10 +1313,12 @@ fn service_override(shell: &str, paseo: &str, home: &str) -> String {
         format!("\"{word}\"")
     };
     let words = [shell, "-ilc", EXEC, paseo, "daemon", "run", "--home", home].map(quote);
+    let reload_words = [paseo, "daemon", "restart", "--home", home].map(quote);
     format!(
         "# Written by the setup wizard of tpui. Without this file the service runs its earlier daemon.\n\
-         [Service]\nType=exec\nExecStop=\nExecStart=\nExecStart={}\n",
-        words.join(" ")
+         [Service]\nType=exec\nKillMode=process\nExecStop=\nExecStart=\nExecStart={}\nExecReload=\nExecReload={}\n",
+        words.join(" "),
+        reload_words.join(" ")
     )
 }
 
@@ -1298,13 +1344,23 @@ mod tests {
     #[test]
     fn a_service_starts_the_daemon_in_the_users_shell() {
         let text = service_override("/bin/zsh", "/opt/my apps/100%/paseo", "/home/me/.paseo");
-        let start = text.lines().last().unwrap();
+        let start = text
+            .lines()
+            .find(|line| line.starts_with("ExecStart=") && line.len() > "ExecStart=".len())
+            .unwrap();
         assert_eq!(
             start,
             r#"ExecStart="/bin/zsh" "-ilc" "exec \"$$0\" \"$$@\"" "/opt/my apps/100%%/paseo" "daemon" "run" "--home" "/home/me/.paseo""#
         );
         // Without an empty one before it, systemd would add the command to the earlier one.
         assert!(text.contains("\nExecStart=\nExecStart="), "{text}");
+        assert!(text.contains("\nKillMode=process\n"), "{text}");
+        assert!(
+            text.contains(
+                r#"ExecReload="/opt/my apps/100%%/paseo" "daemon" "restart" "--home" "/home/me/.paseo""#
+            ),
+            "{text}"
+        );
     }
 
     #[cfg(unix)]
@@ -1714,6 +1770,8 @@ esac
         assert_eq!(st.pid(), Some(777));
         assert_eq!(cli.start().unwrap().pid, Some(888));
         assert!(!cli.stop().unwrap().running);
+        // Fake script does not define `reload`, so `TpCli::reload` falls back cleanly to `restart`.
+        assert_eq!(cli.reload().unwrap().pid, Some(999));
         assert_eq!(cli.restart().unwrap().pid, Some(999));
         let logs = cli.logs(50).unwrap();
         assert_eq!(logs.text, "line 1\nline 2\n");
@@ -1739,5 +1797,21 @@ esac
         assert_eq!(missing, Err(Trouble::Missing));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn doctor_report_detects_reload_and_restart_release_mismatch() {
+        let mut report = Report {
+            prefix: "/home/me/.local".into(),
+            daemon: Some(Daemon { pid: Some(42), listen: Some("127.0.0.1:6767".into()) }),
+            executable: Some("/home/me/.local/opt/turbopaseo/paseo-1/paseo-daemon".into()),
+            issues: vec!["daemon worker is running paseo-1; run tp reload to switch releases".into()],
+            ..Report::default()
+        };
+        assert!(report.daemon_needs_restart());
+        report.issues = vec!["daemon is running paseo-1; run tp restart to switch releases".into()];
+        assert!(report.daemon_needs_restart());
+        report.issues.clear();
+        assert!(!report.daemon_needs_restart());
     }
 }

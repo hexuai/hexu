@@ -219,9 +219,9 @@ impl TpUpdatesState {
         self.restart_rx = Some(rx);
         let ctx = ctx.clone();
         let spawn = std::thread::Builder::new()
-            .name("tpui-daemon-restart".into())
+            .name("tpui-daemon-reload".into())
             .spawn(move || {
-                let result = tp::restart_daemon(&local);
+                let result = tp::reload_daemon(&local);
                 let _ = tx.send(result);
                 ctx.request_repaint();
             });
@@ -710,7 +710,7 @@ fn show_daemon_card(
             let detail = match &tp_updates.daemon_restart_error {
                 Some(err) => err.clone(),
                 None => format!(
-                    "The running daemon ({pid_label}{service_note}) is still on an earlier release. Restarting interrupts active agent turns."
+                    "The running daemon ({pid_label}{service_note}) is still on an earlier release. Hot-reloading switches the worker while active agents and terminals keep running."
                 ),
             };
             let color = if tp_updates.daemon_restart_error.is_some() {
@@ -721,9 +721,9 @@ fn show_daemon_card(
             setting_row_with(
                 ui,
                 p,
-                ("Restart daemon to apply update", &detail, color),
+                ("Reload daemon to apply update", &detail, color),
                 |ui| {
-                    if TextButton::new(ButtonKind::Primary, "Restart daemon")
+                    if TextButton::new(ButtonKind::Primary, "Reload daemon")
                         .show(ui, p)
                         .clicked()
                     {
@@ -798,31 +798,32 @@ fn show_restart_confirm_dialog(
     let content = |ui: &mut Ui| {
         let base = match &service {
             Some(unit) => format!(
-                "Restart {unit} to switch to the installed paseo-tp release. Clients briefly disconnect; terminals, projects, and conversations stay."
+                "Hot-reload the daemon worker for {unit} to switch to the installed paseo-tp release. Clients briefly reconnect; active agents, terminals, projects, and conversations keep running."
             ),
-            None => "Restart the local TurboPaseo daemon to switch to the installed paseo-tp release. Clients briefly disconnect; terminals, projects, and conversations stay.".to_owned(),
+            None => "Hot-reload the local TurboPaseo daemon worker to switch to the installed paseo-tp release. Clients briefly reconnect; active agents, terminals, projects, and conversations keep running.".to_owned(),
         };
         ui.label(muted(p, &base));
-        ui.add_space(4.0);
-        let warning = if working_agents > 0 {
+        if working_agents > 0 {
+            ui.add_space(4.0);
             let verb = if working_agents == 1 { "is" } else { "are" };
-            format!("{} {verb} working and will be interrupted.", plural(working_agents, "agent"))
-        } else {
-            "Any in-flight agent turns will be interrupted.".to_owned()
-        };
-        ui.label(
-            egui::RichText::new(warning)
-                .font(ui_font(Weight::Regular, 13.0))
-                .color(p.status_warning),
-        );
+            let note = format!(
+                "{} {verb} working and will stay running across the reload.",
+                plural(working_agents, "agent")
+            );
+            ui.label(
+                egui::RichText::new(note)
+                    .font(ui_font(Weight::Regular, 13.0))
+                    .color(p.foreground_muted),
+            );
+        }
     };
-    let button = TextButton::new(ButtonKind::Danger, "Restart daemon");
+    let button = TextButton::new(ButtonKind::Primary, "Reload daemon");
     match confirm_dialog(
         ui.ctx(),
         p,
         "updates_restart_daemon",
         420.0,
-        "Restart the daemon?",
+        "Reload the daemon?",
         content,
         button,
     ) {
