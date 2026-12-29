@@ -3838,7 +3838,7 @@ mod tests {
                 descendant_count: 0,
             },
         };
-        let mut worst = |inspected: bool, under: Color32| {
+        let worst = |inspected: bool, under: Color32| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 show_workspace_row(ui, &state, &p, &row, &[], inspected, None, true, 8);
             });

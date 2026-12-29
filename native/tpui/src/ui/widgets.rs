@@ -4759,12 +4759,12 @@ mod tests {
                         Some((text.visual_bounding_rect(), item.clip_rect))
                     }
                     _ => None,
-            // Slim and see-through, as the floating ones of pages.
                 });
                 let (rect, clip) = shown.unwrap_or_else(|| panic!("{case}: no {wanted}"));
                 assert!(screen.intersect(clip).contains_rect(rect), "{case}: {wanted} is cut off");
                 rect
             };
+            // Slim and see-through, as the floating ones of pages.
             let bars: Vec<_> = shapes
                 .iter()
                 .filter_map(|item| match &item.shape {
