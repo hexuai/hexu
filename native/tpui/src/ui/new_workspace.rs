@@ -769,29 +769,23 @@ pub(super) fn provider_menu(ui: &mut Ui, p: &Palette, providers: &[ProviderSnaps
         }
         return picked;
     }
-    let (cloud, other): (Vec<_>, Vec<_>) = providers
+    let (cloud, local): (Vec<_>, Vec<_>) = providers
         .iter()
         .filter(|entry| entry.enabled != Some(false))
         .partition(|entry| entry.provider.ends_with("-cloud"));
-    if cloud.is_empty() && other.is_empty() {
+    if cloud.is_empty() && local.is_empty() {
         menu_message(ui, p, "No enabled providers");
         return None;
     }
-    let grouped = !cloud.is_empty();
-    for (heading, entries) in [("Cloud agents", cloud), ("Other providers", other)] {
-        if entries.is_empty() {
-            continue;
-        }
-        if grouped {
-            if heading == "Other providers" {
-                menu_separator(ui, p);
-            }
-            menu_message(ui, p, heading);
-        }
-        for entry in entries {
-            let usable = entry.error.is_none();
-            provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), usable);
-        }
+    let separated = !cloud.is_empty() && !local.is_empty();
+    for entry in local {
+        provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), entry.error.is_none());
+    }
+    if separated {
+        menu_separator(ui, p);
+    }
+    for entry in cloud {
+        provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), entry.error.is_none());
     }
     picked
 }
@@ -983,7 +977,40 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
 
 #[cfg(test)]
 mod tests {
-    use super::{folder_name, short_path};
+    use super::{folder_name, provider_menu, short_path};
+    use crate::protocol::ProviderSnapshotEntry;
+
+    #[test]
+    fn provider_menu_puts_cloud_providers_last_below_a_line() {
+        // The texts of the menu from top to bottom, with "-" for a line.
+        let rows = |ids: &[&str]| {
+            let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+            let entry = |id: &&str| ProviderSnapshotEntry {
+                provider: (*id).into(),
+                label: Some((*id).into()),
+                ..Default::default()
+            };
+            let providers: Vec<_> = ids.iter().map(entry).collect();
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                provider_menu(ui, &state.palette, &providers, "");
+            });
+            output.textures_delta.clear();
+            let mut rows: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(text) => Some((text.pos.y, text.galley.text().to_owned())),
+                    egui::Shape::LineSegment { points, .. } => Some((points[0].y, "-".to_owned())),
+                    _ => None,
+                })
+                .collect();
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            rows.into_iter().map(|(_, text)| text).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&["a-cloud", "b", "c-cloud", "d"]), ["b", "d", "-", "a-cloud", "c-cloud"]);
+        assert_eq!(rows(&["b", "d"]), ["b", "d"]);
+        assert_eq!(rows(&["a-cloud"]), ["a-cloud"]);
+    }
 
     #[test]
     fn folder_name_is_the_last_part_of_the_path() {
