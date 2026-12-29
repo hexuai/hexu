@@ -341,12 +341,14 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
         match features.dictation.stt.provider.as_str() {
             "local" => {
                 row_rule(ui, p);
+                let cpu_only = cpu_only_model(&models.models, features.dictation.stt.model.as_deref());
                 show_local_device_row(
                     ui,
                     p,
                     "features.dictation.stt",
                     &mut features.dictation.stt,
                     &env_overrides,
+                    cpu_only,
                     &mut out,
                     |device| {
                         json!({
@@ -520,12 +522,14 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
                     },
                 );
                 row_rule(ui, p);
+                let cpu_only = cpu_only_model(&models.models, features.voice_mode.stt.model.as_deref());
                 show_local_device_row(
                     ui,
                     p,
                     "features.voiceMode.stt",
                     &mut features.voice_mode.stt,
                     &env_overrides,
+                    cpu_only,
                     &mut out,
                     |device| {
                         json!({
@@ -701,6 +705,14 @@ fn show_tts_provider_row(
     });
 }
 
+/// The name of the listening model in use, if it can only run on the CPU.
+fn cpu_only_model<'a>(models: &'a [LocalSpeechModel], saved: Option<&str>) -> Option<&'a str> {
+    let saved = saved.filter(|id| !id.is_empty());
+    let used = |m: &&LocalSpeechModel| m.kind == "stt" && saved.map_or(m.is_default, |id| m.id == id);
+    let model = models.iter().find(used)?;
+    (model.runtime.as_deref().unwrap_or("sherpa-onnx") == "sherpa-onnx").then_some(model.label.as_str())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_local_device_row(
     ui: &mut Ui,
@@ -708,9 +720,17 @@ fn show_local_device_row(
     site_path: &str,
     stt: &mut SpeechSttSettings,
     env_overrides: &BTreeMap<String, String>,
+    cpu_only: Option<&str>,
     out: &mut VoiceOutcome,
     build_patch: impl FnOnce(&str) -> Value,
 ) {
+    if let Some(model) = cpu_only {
+        let why = format!("{model} runs on sherpa-onnx, which only uses the CPU.");
+        setting_row(ui, p, "Compute device", &why, |ui| {
+            badge(ui, p, Tone::Neutral, "CPU");
+        });
+        return;
+    }
     let device_env = env_overrides.get(&format!("{site_path}.device"));
     let hint = device_env
         .map(|v| format!("Set by {v}"))
@@ -1753,6 +1773,16 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn only_a_model_on_sherpa_onnx_fixes_the_device_to_the_cpu() {
+        let mut models = sample_models().models;
+        assert_eq!(cpu_only_model(&models, Some("parakeet-tdt-0.6b-v2-int8")), Some("Parakeet v2"));
+        assert_eq!(cpu_only_model(&models, None), Some("Parakeet v2"), "the default model");
+        assert_eq!(cpu_only_model(&models, Some("unknown")), None);
+        models[0].runtime = Some("transcribe-cpp".into());
+        assert_eq!(cpu_only_model(&models, None), None);
     }
 
     #[test]
