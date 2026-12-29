@@ -106,6 +106,9 @@ Linux and macOS can also use
 excludes finished work; when only unread results remain, **Finished** counts them.
 **Working** lists running agents. **Tools** has tasks, schedules, resources and statistics.
 Unused pages can be turned off in **Settings → Plugins**; schedules still run without theirs.
+The sidebar header shows the active workspace or worktree with its project icon; hover for its
+branch and path, or click to switch workspaces. The window title follows the active workspace,
+agent, or view.
 
 ### Workspace board
 

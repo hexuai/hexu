@@ -113,7 +113,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
         .flatten()
         .and_then(|id| state.agents.get(id).map(|agent| (id, agent)));
     let (title, detail) = if library {
-        ("Workspaces", None)
+        ("Workspaces".to_owned(), None)
     } else if let Some((id, agent)) = agent {
         let (status, color) = agent_status(state.agent_status(id), palette);
         let detail = if agent.project_label.is_empty() {
@@ -121,9 +121,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
         } else {
             format!("{status} · {}", agent.project_label)
         };
-        (agent.snapshot.display_title(), Some((detail, color)))
+        (agent.snapshot.display_title().to_owned(), Some((detail, color)))
+    } else if let Some(label) = super::view_label(state) {
+        (label.to_owned(), None)
+    } else if let Some(ws) = super::active_workspace(state) {
+        (ws.title_across_projects().to_owned(), None)
     } else {
-        ("Paseo", None)
+        (super::APP_TITLE.to_owned(), None)
     };
     let text_box = Rect::from_min_max(
         Pos2::new(left, bar.top() + if detail.is_some() { 8.0 } else { 13.0 }),

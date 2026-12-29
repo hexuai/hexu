@@ -98,6 +98,276 @@ use std::time::{Duration, Instant};
 const CARD_MARGIN: f32 = 8.0;
 const CARD_RADIUS: f32 = 12.0;
 
+/// Default OS window title and brand fallback when no workspace or view is active.
+pub const APP_TITLE: &str = "TurboPaseo";
+
+/// Maximum character count for the agent prefix in the OS window title.
+const MAX_WINDOW_TITLE_AGENT_CHARS: usize = 48;
+
+/// Human-readable label for a non-conversation view.
+pub(crate) fn view_label(state: &AppState) -> Option<&str> {
+    match state.active_view {
+        ActiveView::Conversation => None,
+        ActiveView::NewWorkspace => Some(if state.starts_agent_in().is_some() {
+            "New agent"
+        } else {
+            "New Workspace"
+        }),
+        ActiveView::Terminal => Some("Terminal"),
+        ActiveView::Browser => Some("Browser"),
+        ActiveView::AotPlugin => state
+            .selected_aot_screen
+            .as_ref()
+            .map(|(plugin, _)| state.plugin_name(plugin)),
+        ActiveView::Settings => Some("Settings"),
+        view => command_center::Page::ordered()
+            .find(|page| page.view() == view)
+            .map(|page| page.label()),
+    }
+}
+
+/// Resolves the active workspace from `selected_workspace_id`, falling back to
+/// `selected_agent_id`'s workspace (by `workspace_id` or matching directory).
+pub(crate) fn active_workspace(state: &AppState) -> Option<&crate::protocol::WorkspaceDescriptor> {
+    if let Some(ws) = state
+        .selected_workspace_id
+        .as_deref()
+        .and_then(|id| state.workspaces.get(id))
+    {
+        return Some(ws);
+    }
+    let agent = state
+        .selected_agent_id
+        .as_deref()
+        .and_then(|id| state.agents.get(id))?;
+    if let Some(ws) = agent
+        .snapshot
+        .workspace_id
+        .as_deref()
+        .and_then(|id| state.workspaces.get(id))
+    {
+        return Some(ws);
+    }
+    let cwd = agent.snapshot.cwd.trim_end_matches(['/', '\\']);
+    if !cwd.is_empty() {
+        return state.workspaces.values().find(|ws| {
+            let dir = ws.directory().trim_end_matches(['/', '\\']);
+            !dir.is_empty() && dir == cwd
+        });
+    }
+    None
+}
+
+/// Canonical project name for `ws`, preferring the `projects` registry when present.
+pub(crate) fn workspace_project_name<'a>(
+    state: &'a AppState,
+    ws: &'a crate::protocol::WorkspaceDescriptor,
+) -> &'a str {
+    ws.project_id
+        .as_deref()
+        .and_then(|pid| state.projects.get(pid))
+        .map_or_else(|| ws.effective_project_name(), |project| project.effective_name())
+}
+
+/// Resolves the cached `(uri, bytes)` project icon for `ws` using the same lookup as sidebar rows.
+pub(crate) fn workspace_project_icon<'a>(
+    state: &'a AppState,
+    ws: &crate::protocol::WorkspaceDescriptor,
+) -> Option<&'a (String, std::sync::Arc<[u8]>)> {
+    ws.project_id
+        .as_deref()
+        .and_then(|pid| state.project_icon_for_project_id(pid))
+        .or_else(|| state.project_icon_for_cwd(ws.directory()))
+        .or_else(|| {
+            ws.project_root_path
+                .as_deref()
+                .and_then(|root| state.project_icon_for_cwd(root))
+        })
+}
+
+fn push_truncated_chars(out: &mut String, text: &str, max_chars: usize) {
+    let mut chars = text.chars();
+    for _ in 0..max_chars {
+        let Some(ch) = chars.next() else {
+            return;
+        };
+        out.push(ch);
+    }
+    if chars.next().is_some() {
+        if let Some((idx, _)) = out.char_indices().next_back() {
+            out.truncate(idx);
+        }
+        out.push('…');
+    }
+}
+
+fn write_workspace_short_label(
+    state: &AppState,
+    ws: &crate::protocol::WorkspaceDescriptor,
+    out: &mut String,
+) {
+    let project = workspace_project_name(state, ws).trim();
+    let ws_name = ws.sidebar_name(state.config.workspace_names).trim();
+    let branch = ws.branch.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let slug = ws.worktree_slug.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if ws.is_worktree() {
+        let wt_name = if !ws_name.is_empty() && !ws_name.eq_ignore_ascii_case(project) {
+            ws_name
+        } else {
+            branch.or(slug).unwrap_or(ws_name)
+        };
+        if !project.is_empty() && !wt_name.is_empty() && !wt_name.eq_ignore_ascii_case(project) {
+            out.push_str(project);
+            out.push('/');
+            out.push_str(wt_name);
+        } else if !wt_name.is_empty() {
+            out.push_str(wt_name);
+        } else {
+            out.push_str(project);
+        }
+    } else if crate::protocol::is_main_name(ws_name) {
+        if !project.is_empty() {
+            out.push_str(project);
+            if let Some(b) = ws.telling_branch() {
+                out.push('/');
+                out.push_str(b);
+            }
+        } else {
+            out.push_str(ws_name);
+        }
+    } else if !project.is_empty() && !ws_name.is_empty() && !ws_name.eq_ignore_ascii_case(project) {
+        out.push_str(project);
+        out.push('/');
+        out.push_str(ws_name);
+    } else if !ws_name.is_empty() {
+        out.push_str(ws_name);
+    } else {
+        out.push_str(project);
+    }
+}
+
+/// Formats the current OS window title into `out` without intermediate allocations on hot frames.
+pub fn write_window_title(state: &AppState, out: &mut String) {
+    if state.vibe.active {
+        out.push_str("Vibe mode - ");
+        out.push_str(APP_TITLE);
+        return;
+    }
+    if state.setup.is_some() {
+        out.push_str("Setup - ");
+        out.push_str(APP_TITLE);
+        return;
+    }
+    let start_len = out.len();
+    match state.active_view {
+        ActiveView::Conversation => {
+            let ws = active_workspace(state);
+            let agent = state
+                .selected_agent_id
+                .as_deref()
+                .and_then(|id| state.agents.get(id));
+            let agent_title = agent
+                .map(|a| a.snapshot.display_title().trim())
+                .filter(|s| !s.is_empty());
+            let ws_matches_agent = |title: &str| {
+                if let Some(ws) = ws {
+                    title.eq_ignore_ascii_case(ws.display_name().trim())
+                        || title.eq_ignore_ascii_case(ws.sidebar_name(state.config.workspace_names).trim())
+                        || title.eq_ignore_ascii_case(workspace_project_name(state, ws).trim())
+                } else if let Some(a) = agent {
+                    let project = a.project_label.trim();
+                    !project.is_empty() && title.eq_ignore_ascii_case(project)
+                } else {
+                    false
+                }
+            };
+            let fallback_project = if ws.is_none() {
+                agent
+                    .filter(|a| a.project.is_some() || !a.snapshot.cwd.trim().is_empty())
+                    .and_then(|a| {
+                        let label = a.project_label.trim();
+                        if !label.is_empty() {
+                            Some(label)
+                        } else {
+                            a.snapshot
+                                .cwd
+                                .trim_end_matches(['/', '\\'])
+                                .rsplit(['/', '\\'])
+                                .find(|s| !s.is_empty())
+                        }
+                    })
+            } else {
+                None
+            };
+            let has_ws_part = ws.is_some() || fallback_project.is_some();
+            if let Some(title) = agent_title
+                && (!has_ws_part || !ws_matches_agent(title))
+            {
+                push_truncated_chars(out, title, MAX_WINDOW_TITLE_AGENT_CHARS);
+                if has_ws_part {
+                    out.push_str(" · ");
+                }
+            }
+            if let Some(ws) = ws {
+                write_workspace_short_label(state, ws, out);
+            } else if let Some(project) = fallback_project {
+                out.push_str(project);
+            }
+        }
+        ActiveView::Terminal | ActiveView::Browser => {
+            if let Some(label) = view_label(state) {
+                out.push_str(label);
+            }
+            if let Some(ws) = active_workspace(state) {
+                out.push_str(" · ");
+                write_workspace_short_label(state, ws, out);
+            }
+        }
+        ActiveView::NewWorkspace => {
+            if let Some(label) = view_label(state) {
+                out.push_str(label);
+            }
+            if state.starts_agent_in().is_some()
+                && let Some(ws) = active_workspace(state)
+            {
+                out.push_str(" · ");
+                write_workspace_short_label(state, ws, out);
+            }
+        }
+        _ => {
+            if let Some(label) = view_label(state)
+                && !label.is_empty()
+            {
+                out.push_str(label);
+            }
+        }
+    }
+    if out.len() > start_len {
+        out.push_str(" - ");
+    }
+    out.push_str(APP_TITLE);
+}
+
+/// Computes the current OS window title.
+pub fn window_title(state: &AppState) -> String {
+    let mut out = String::with_capacity(64);
+    write_window_title(state, &mut out);
+    out
+}
+
+/// Sends `ViewportCommand::Title` only when the computed window title changes.
+pub fn sync_window_title(ctx: &egui::Context, state: &mut AppState) {
+    let mut buf = std::mem::take(&mut state.window_title_buf);
+    buf.clear();
+    write_window_title(state, &mut buf);
+    if buf != state.last_window_title {
+        state.last_window_title.clear();
+        state.last_window_title.push_str(&buf);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(state.last_window_title.clone()));
+    }
+    state.window_title_buf = buf;
+}
+
 /// Counts a press and release as a click however long they are apart. With egui's limit of 0.8 s, a
 /// slow frame between the two loses the click.
 pub fn accept_slow_clicks(ctx: &egui::Context) {
@@ -185,6 +455,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             paint_vibe_cover(&ctx, color);
         }
         let first_pass = ctx.current_pass_index() == 0;
+        if !ctx.will_discard() {
+            sync_window_title(&ctx, state);
+        }
         state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
         return;
     }
@@ -210,6 +483,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
         if win2k {
             win2k::dress(&ctx);
+        }
+        if !ctx.will_discard() {
+            sync_window_title(&ctx, state);
         }
         return;
     }
@@ -324,7 +600,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     handle_shortcuts(&ctx, state);
     navigate_frame(&ctx, state);
 
-    let shown = (state.active_view, state.selected_agent_id.clone());
+    let shown = (
+        state.active_view,
+        state.selected_workspace_id.clone(),
+        state.selected_agent_id.clone(),
+    );
 
     // 4. 3-region horizontal shell: Left Sidebar | Center Workspace | Right Explorer
     let trace_frame0 = crate::startup_perf::is_enabled() && ctx.cumulative_pass_nr() == 0;
@@ -510,8 +790,15 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         crate::render_cache::mark_dynamic_animation();
     }
 
-    // A click that changed the view came after parts of this frame were drawn for the old one.
-    if shown != (state.active_view, state.selected_agent_id.clone()) {
+    // A click that changed the view or active workspace came after parts of this frame were drawn for the old one.
+    if shown
+        != (
+            state.active_view,
+            state.selected_workspace_id.clone(),
+            state.selected_agent_id.clone(),
+        )
+    {
+        state.changes.pane(Pane::Sidebar);
         ctx.request_discard("the view changed");
     }
     state.panes.end(&ctx);
@@ -521,6 +808,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     if state.palette.win2k != win2k {
         ctx.request_discard("the theme draws its controls differently");
+    }
+    if !ctx.will_discard() {
+        sync_window_title(&ctx, state);
     }
 
     if replay_active {
@@ -5225,11 +5515,13 @@ mod tests {
         state.rebuild_sorted_agents();
         state.sidebar_tree.mark_dirty();
 
-        let text_y = |shapes: &[egui::epaint::ClippedShape], label: &str| -> f32 {
+        let text_y = |shapes: &[egui::epaint::ClippedShape], min_y: f32, label: &str| -> f32 {
             shapes
                 .iter()
                 .find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.y),
+                    egui::Shape::Text(text) if text.pos.y >= min_y && text.galley.text() == label => {
+                        Some(text.pos.y)
+                    }
                     _ => None,
                 })
                 .unwrap_or_else(|| panic!("sidebar text `{label}` not found"))
@@ -5238,18 +5530,24 @@ mod tests {
         state.config.density = crate::config::DensityPreset::Compact;
         run_pass(&ctx, &mut state, Vec::new());
         let (compact_shapes, _) = shapes_and_page(&mut state, &ctx);
-        let compact_nav_pitch = text_y(&compact_shapes, "Schedules") - text_y(&compact_shapes, "Tasks");
-        let compact_list_top = text_y(&compact_shapes, "Workspaces");
-        let compact_row_pitch = text_y(&compact_shapes, "Running task") - text_y(&compact_shapes, "repo");
-        let compact_group_step = text_y(&compact_shapes, "repo") - text_y(&compact_shapes, "Other task");
+        let compact_nav_pitch =
+            text_y(&compact_shapes, BAR_HEIGHT, "Schedules") - text_y(&compact_shapes, BAR_HEIGHT, "Tasks");
+        let compact_list_top = text_y(&compact_shapes, BAR_HEIGHT, "Workspaces");
+        let compact_row_pitch =
+            text_y(&compact_shapes, compact_list_top, "Running task") - text_y(&compact_shapes, compact_list_top, "repo");
+        let compact_group_step =
+            text_y(&compact_shapes, compact_list_top, "repo") - text_y(&compact_shapes, compact_list_top, "Other task");
 
         state.config.density = crate::config::DensityPreset::Default;
         run_pass(&ctx, &mut state, Vec::new());
         let (default_shapes, _) = shapes_and_page(&mut state, &ctx);
-        let default_nav_pitch = text_y(&default_shapes, "Schedules") - text_y(&default_shapes, "Tasks");
-        let default_list_top = text_y(&default_shapes, "Workspaces");
-        let default_row_pitch = text_y(&default_shapes, "Running task") - text_y(&default_shapes, "repo");
-        let default_group_step = text_y(&default_shapes, "repo") - text_y(&default_shapes, "Other task");
+        let default_nav_pitch =
+            text_y(&default_shapes, BAR_HEIGHT, "Schedules") - text_y(&default_shapes, BAR_HEIGHT, "Tasks");
+        let default_list_top = text_y(&default_shapes, BAR_HEIGHT, "Workspaces");
+        let default_row_pitch =
+            text_y(&default_shapes, default_list_top, "Running task") - text_y(&default_shapes, default_list_top, "repo");
+        let default_group_step =
+            text_y(&default_shapes, default_list_top, "repo") - text_y(&default_shapes, default_list_top, "Other task");
 
         assert!(
             compact_nav_pitch < default_nav_pitch,
@@ -5811,6 +6109,7 @@ mod tests {
             run_pass(&ctx, &mut state, Vec::new());
         }
         let tab_pos = |state: &mut AppState, ctx: &egui::Context, needle: &str| -> Pos2 {
+            let sidebar_right = state.left_sidebar_width;
             let (shapes, _) = shapes_and_page(state, ctx);
             shapes
                 .iter()
@@ -5819,7 +6118,7 @@ mod tests {
                         if t.galley.text().contains(needle) && t.pos.y < BAR_HEIGHT =>
                     {
                         let p = shape.transform_after_tessellation * t.pos;
-                        Some(Pos2::new(p.x + 12.0, BAR_HEIGHT * 0.5))
+                        (p.x >= sidebar_right).then(|| Pos2::new(p.x + 12.0, BAR_HEIGHT * 0.5))
                     }
                     _ => None,
                 })
@@ -6009,5 +6308,174 @@ mod tests {
             ],
         );
         assert!(state.tab_groups.group_of("tab-1").is_none());
+    }
+
+    #[test]
+    fn window_title_formats_workspaces_worktrees_agents_and_views() {
+        let (_, mut state) = test_ctx_and_state();
+        state.agents.clear();
+        state.workspaces.clear();
+        state.selected_agent_id = None;
+        state.selected_workspace_id = None;
+
+        // Empty fallback.
+        assert_eq!(window_title(&state), "TurboPaseo");
+
+        // Regular main workspace + agent.
+        let main_ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-main",
+            "projectDisplayName": "turbopaseo",
+            "workspaceDirectory": "/tmp/turbopaseo",
+            "workspaceKind": "main",
+            "name": "main",
+            "branch": "main"
+        }))
+        .expect("main workspace");
+        state.workspaces.insert("ws-main".into(), main_ws);
+        state.selected_workspace_id = Some("ws-main".into());
+        assert_eq!(window_title(&state), "turbopaseo - TurboPaseo");
+
+        let agent = AgentEntry::from_snapshot(
+            AgentSnapshot {
+                id: "a-main".into(),
+                workspace_id: Some("ws-main".into()),
+                cwd: "/tmp/turbopaseo".into(),
+                title: Some("Investigate bug".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        state.agents.insert("a-main".into(), agent);
+        state.selected_agent_id = Some("a-main".into());
+        assert_eq!(window_title(&state), "Investigate bug · turbopaseo - TurboPaseo");
+
+        // Git worktree + distinct agent.
+        let wt_ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-wt",
+            "projectDisplayName": "turbopaseo",
+            "workspaceDirectory": "/tmp/worktrees/fix-inbox",
+            "workspaceKind": "worktree",
+            "name": "fix-inbox",
+            "branch": "fix-inbox"
+        }))
+        .expect("worktree workspace");
+        state.workspaces.insert("ws-wt".into(), wt_ws);
+        let wt_agent = AgentEntry::from_snapshot(
+            AgentSnapshot {
+                id: "a-wt".into(),
+                workspace_id: Some("ws-wt".into()),
+                cwd: "/tmp/worktrees/fix-inbox".into(),
+                title: Some("Check red inbox item".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        state.agents.insert("a-wt".into(), wt_agent);
+        state.selected_workspace_id = Some("ws-wt".into());
+        state.selected_agent_id = Some("a-wt".into());
+        assert_eq!(
+            window_title(&state),
+            "Check red inbox item · turbopaseo/fix-inbox - TurboPaseo"
+        );
+
+        // Agent title matching workspace name avoids duplicating it.
+        state.agents.get_mut("a-wt").unwrap().snapshot.title = Some("fix-inbox".into());
+        assert_eq!(window_title(&state), "turbopaseo/fix-inbox - TurboPaseo");
+
+        // Long agent title is truncated cleanly while keeping workspace and app name intact.
+        state.agents.get_mut("a-wt").unwrap().snapshot.title =
+            Some("This is an extraordinarily verbose agent session title that exceeds the limit".into());
+        let long_title = window_title(&state);
+        assert!(long_title.contains('…'));
+        assert!(long_title.ends_with(" · turbopaseo/fix-inbox - TurboPaseo"));
+
+        // Workspace-scoped Terminal & Browser views include active worktree.
+        state.active_view = ActiveView::Terminal;
+        assert_eq!(window_title(&state), "Terminal · turbopaseo/fix-inbox - TurboPaseo");
+        state.active_view = ActiveView::Browser;
+        assert_eq!(window_title(&state), "Browser · turbopaseo/fix-inbox - TurboPaseo");
+
+        // Non-workspace views show view name.
+        state.active_view = ActiveView::Settings;
+        assert_eq!(window_title(&state), "Settings - TurboPaseo");
+        state.active_view = ActiveView::Processes;
+        assert_eq!(window_title(&state), "Resources - TurboPaseo");
+        state.active_view = ActiveView::NewWorkspace;
+        state.new_workspace.workspace_id = None;
+        assert_eq!(window_title(&state), "New Workspace - TurboPaseo");
+
+        // Vibe mode takes precedence.
+        state.vibe.active = true;
+        assert_eq!(window_title(&state), "Vibe mode - TurboPaseo");
+    }
+
+    #[test]
+    fn window_title_emits_viewport_command_only_when_title_changes() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.agents.clear();
+        state.workspaces.clear();
+        state.selected_agent_id = None;
+        state.selected_workspace_id = None;
+        state.last_window_title = APP_TITLE.to_owned();
+
+        let mut time = 0.0;
+        let mut run_titles = |state: &mut AppState| -> Vec<String> {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            out.viewport_output
+                .values()
+                .flat_map(|vp| vp.commands.iter())
+                .filter_map(|cmd| match cmd {
+                    egui::ViewportCommand::Title(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Initial state matches APP_TITLE ("TurboPaseo"), so no redundant ViewportCommand::Title is sent.
+        assert!(run_titles(&mut state).is_empty());
+
+        // Switching to a worktree + agent emits exactly one Title command.
+        let wt_ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "ws-wt",
+            "projectDisplayName": "turbopaseo",
+            "workspaceDirectory": "/tmp/worktrees/fix-inbox",
+            "workspaceKind": "worktree",
+            "name": "fix-inbox",
+            "branch": "fix-inbox"
+        }))
+        .expect("worktree");
+        state.workspaces.insert("ws-wt".into(), wt_ws);
+        let agent = AgentEntry::from_snapshot(
+            AgentSnapshot {
+                id: "a1".into(),
+                workspace_id: Some("ws-wt".into()),
+                cwd: "/tmp/worktrees/fix-inbox".into(),
+                title: Some("Fix header".into()),
+                ..Default::default()
+            },
+            None,
+        );
+        state.agents.insert("a1".into(), agent);
+        state.select_agent("a1".into());
+        assert_eq!(
+            run_titles(&mut state),
+            vec!["Fix header · turbopaseo/fix-inbox - TurboPaseo".to_owned()]
+        );
+
+        // Subsequent unchanged frames emit zero Title commands.
+        assert!(run_titles(&mut state).is_empty());
+        assert!(run_titles(&mut state).is_empty());
+
+        // Switching to Settings emits one Title command, then stays quiet.
+        state.open_view(ActiveView::Settings);
+        assert_eq!(run_titles(&mut state), vec!["Settings - TurboPaseo".to_owned()]);
+        assert!(run_titles(&mut state).is_empty());
     }
 }
