@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { limits, loadSavedLog, loadSessions, plainText } from "./sortie";
+import { limits, loadSavedLog, loadSessions, openSortieTerminal, plainText } from "./sortie";
 
 const bin = mkdtempSync(path.join(tmpdir(), "sortie-plugin-"));
 const originalPath = process.env.PATH;
@@ -199,4 +199,77 @@ test("separates an empty log, a missing log and a failed read", async () => {
     summary: "The saved log could not be read.",
     details: "Exit code 1\nsortie: permission denied",
   });
+});
+
+test("opens explicit Sortie session commands in a workspace terminal", async () => {
+  fakeList([{ id, name: "Worker", backend: "grok", machine: "running" }]);
+  await list();
+  const input = {
+    workspaceId: "workspace",
+    sessionId: id,
+    profile: "",
+    backend: "",
+    confirmation: "",
+  };
+  const calls: { command: string; args: string[] }[] = [];
+  const create = async (options: { command: string; args: string[] }) => {
+    calls.push(options);
+  };
+  for (const action of ["attach", "follow", "stop", "resume"] as const) {
+    expect(
+      (await openSortieTerminal({ ...input, action }, create)).error
+    ).toBeNull();
+  }
+  expect(
+    (await openSortieTerminal({ ...input, action: "release" }, create)).error
+  ).not.toBeNull();
+  expect(
+    (
+      await openSortieTerminal(
+        { ...input, action: "release", confirmation: "Worker" },
+        create
+      )
+    ).error
+  ).toBeNull();
+  expect(calls.map(({ command, args }) => [command, ...args])).toEqual([
+    ["sortie", "attach", id],
+    ["sortie", "logs", "--follow=true", "--tail=100", id],
+    ["sortie", "stop", id],
+    ["sortie", "resume", id],
+    ["sortie", "rm", id],
+  ]);
+  fakeList([]);
+  await list();
+  expect(
+    (await openSortieTerminal({ ...input, action: "stop" }, create)).error
+  ).not.toBeNull();
+  expect(calls).toHaveLength(5);
+});
+
+test("passes only a built-in profile name and supported backend to a detached launch", async () => {
+  const input = {
+    action: "launch" as const,
+    workspaceId: "workspace",
+    sessionId: "",
+    profile: "shell",
+    backend: "ssh",
+    confirmation: "",
+  };
+  const calls: string[][] = [];
+  const create = async (options: { args: string[] }) => {
+    calls.push(options.args);
+  };
+  expect(
+    (await openSortieTerminal({ ...input, profile: "./launch" }, create)).error
+  ).not.toBeNull();
+  expect(
+    (
+      await openSortieTerminal(
+        { ...input, backend: "ssh --host=other" },
+        create
+      )
+    ).error
+  ).not.toBeNull();
+  expect((await openSortieTerminal(input, create)).error).toBeNull();
+  expect(calls).toEqual([["run", "--detach", "--backend=ssh", "shell"]]);
 });

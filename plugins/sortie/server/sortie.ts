@@ -1,6 +1,9 @@
 import { homedir } from "node:os";
 import { execCommand } from "@getpaseo/plugin/server";
 import type { Failure, SavedLog, Session, Snapshot } from "../shared/contracts";
+import { launchBackends } from "../shared/contracts";
+import type { RpcInput } from "@getpaseo/plugin";
+import type { startTerminal } from "../shared/contracts";
 
 // The two ID forms that Sortie accepts: YYYYMMDD-HHMMSS and the older MMDD-HHMMSS.
 const sessionId = /^(?:[0-9]{4})?[0-9]{4}-[0-9]{6}$/;
@@ -30,6 +33,7 @@ class SortieError extends Error {
 }
 
 const stopping = new AbortController();
+const currentSessions = new Map<string, Session>();
 const listedIds = new Set<string>();
 let activeLogs = 0;
 let lastJob = 0;
@@ -189,6 +193,8 @@ async function readSnapshot(): Promise<Snapshot> {
       created: field(item.created),
     });
   }
+  currentSessions.clear();
+  for (const session of sessions) currentSessions.set(session.id, session);
   const skipped = items.length - sessions.length;
   if (skipped)
     warnings.push(`Skipped ${skipped} invalid or duplicate session records.`);
@@ -279,5 +285,93 @@ export async function loadSavedLog({ id }: { id: string }) {
     return { log: await readLog(id), error: null };
   } catch (error) {
     return { log: null, error: describe(error) };
+  }
+}
+
+export async function loadProfiles() {
+  try {
+    const { stdout } = await run(
+      ["-o", "json", "profiles"],
+      limits.logMs,
+      "Sortie could not load launch profiles."
+    );
+    const items: unknown = JSON.parse(stdout)?.items;
+    if (!Array.isArray(items))
+      throw new SortieError("Sortie returned an unsupported profile list.");
+    const profiles = items
+      .map((item) => item?.name)
+      .filter(
+        (name): name is string =>
+          typeof name === "string" && /^[a-z][a-z0-9-]{0,40}$/.test(name)
+      );
+    return { profiles, error: null };
+  } catch (error) {
+    return { profiles: [], error: describe(error) };
+  }
+}
+
+const sessionCommands = {
+  attach: { title: "Attach", args: ["attach"] },
+  follow: {
+    title: "Follow logs",
+    args: ["logs", "--follow=true", "--tail=100"],
+  },
+  stop: { title: "Stop workload", args: ["stop"] },
+  resume: { title: "Resume machine", args: ["resume"] },
+  release: { title: "Release machine", args: ["rm"] },
+} as const;
+
+export async function openSortieTerminal(
+  input: RpcInput<typeof startTerminal>,
+  create: (options: {
+    name: string;
+    command: string;
+    args: string[];
+  }) => Promise<unknown>
+) {
+  try {
+    let args: string[];
+    let title: string;
+    if (input.action === "launch") {
+      if (!launchBackends.some((backend) => backend === input.backend))
+        throw new SortieError("Choose an available backend.");
+      if (!/^[a-z][a-z0-9-]{0,40}$/.test(input.profile))
+        throw new SortieError("Choose a built-in Sortie launch profile.");
+      args = ["run", "--detach", `--backend=${input.backend}`, input.profile];
+      title = `Sortie launch · ${input.profile}`;
+    } else {
+      const session = currentSessions.get(input.sessionId);
+      if (!sessionId.test(input.sessionId) || !session)
+        throw new SortieError(
+          "This session is no longer listed. Refresh sessions and try again."
+        );
+      if (
+        input.action === "release" &&
+        input.confirmation !== (session.name || session.id)
+      )
+        throw new SortieError(
+          "Enter the session name or ID exactly to confirm release."
+        );
+      if (
+        input.action === "resume" &&
+        !["grok", "runpod"].includes(session.backend)
+      )
+        throw new SortieError(
+          "This backend does not support resuming machines."
+        );
+      const command = sessionCommands[input.action];
+      args = [...command.args, session.id];
+      title = `Sortie · ${command.title} · ${session.name || session.id}`;
+    }
+    try {
+      await create({ name: title, command: "sortie", args });
+    } catch {
+      throw new SortieError(
+        "Paseo could not start the terminal. Check the workspace and the daemon’s Sortie installation."
+      );
+    }
+    return { title, error: null };
+  } catch (error) {
+    return { title: "", error: describe(error) };
   }
 }

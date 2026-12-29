@@ -12,6 +12,12 @@ import {
 } from "react-native";
 import {
   listSessions,
+  launchBackends,
+  launchProfiles,
+  startTerminal,
+  workspaceChoices,
+  type TerminalAction,
+  type WorkspaceChoice,
   readSavedLog,
   type Failure,
   type SavedLog,
@@ -82,6 +88,7 @@ function Button({
   label,
   onPress,
   disabled = false,
+  disableInteraction = false,
   expanded,
 }: {
   theme: Theme;
@@ -89,6 +96,7 @@ function Button({
   label?: string;
   onPress: () => void;
   disabled?: boolean;
+  disableInteraction?: boolean;
   expanded?: boolean;
 }) {
   return (
@@ -96,6 +104,7 @@ function Button({
       accessibilityRole="button"
       accessibilityLabel={label}
       // Not the `disabled` prop: a browser would drop keyboard focus when a button becomes disabled.
+      disabled={disableInteraction && disabled}
       aria-disabled={disabled}
       aria-expanded={expanded}
       onPress={() => {
@@ -148,7 +157,7 @@ function FailureNotice({
 }: {
   failure: Failure;
   theme: Theme;
-  onRetry: () => void;
+  onRetry?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const color = theme.colors.foreground;
@@ -170,7 +179,9 @@ function FailureNotice({
         </Text>
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        <Button theme={theme} title="Retry" onPress={onRetry} />
+        {onRetry ? (
+          <Button theme={theme} title="Retry" onPress={onRetry} />
+        ) : null}
         {failure.details ? (
           <Button
             theme={theme}
@@ -326,11 +337,13 @@ function SessionDetails({
   removed,
   theme,
   headingRef,
+  onTerminal,
 }: {
   session: Session;
   removed: boolean;
   theme: Theme;
   headingRef: RefObject<View | null>;
+  onTerminal: (action: TerminalAction) => void;
 }) {
   const [copied, setCopied] = useState("");
   const color = theme.colors.foreground;
@@ -408,6 +421,13 @@ function SessionDetails({
           <Text key={label} style={{ color }}>{`${label}: ${value}`}</Text>
         ))}
       </View>
+      {!removed ? (
+        <SessionActions
+          theme={theme}
+          session={session}
+          onTerminal={onTerminal}
+        />
+      ) : null}
       <SavedRunLog id={session.id} theme={theme} />
     </View>
   );
@@ -417,10 +437,13 @@ export function SortieScreen(props: PluginScreenProps) {
   return <Sessions key={props.host.id} {...props} />;
 }
 
-function Sessions({ host, layout, theme }: PluginScreenProps) {
+function Sessions({ host, layout, navigation, theme }: PluginScreenProps) {
   const list = useRpc(listSessions);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [opened, setOpened] = useState<Session | null>(null);
+  const [terminalAction, setTerminalAction] = useState<TerminalAction | null>(
+    null
+  );
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const [error, setError] = useState<Failure | null>(null);
@@ -568,7 +591,11 @@ function Sessions({ host, layout, theme }: PluginScreenProps) {
               fontWeight: "700",
             }}
           >
-            {shown ? "Session details" : "Sortie sessions"}
+            {terminalAction
+              ? terminalTitles[terminalAction]
+              : shown
+              ? "Session details"
+              : "Sortie sessions"}
           </Text>
           <Text style={{ color: muted }}>{`Host: ${host.label}`}</Text>
           <Text accessibilityLiveRegion="polite" style={{ color: muted }}>
@@ -580,7 +607,20 @@ function Sessions({ host, layout, theme }: PluginScreenProps) {
             </Text>
           ) : null}
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {shown ? (
+            {terminalAction ? (
+              <Button
+                theme={theme}
+                title="Back"
+                onPress={() => setTerminalAction(null)}
+              />
+            ) : !shown ? (
+              <Button
+                theme={theme}
+                title="Launch session"
+                onPress={() => setTerminalAction("launch")}
+              />
+            ) : null}
+            {shown && !terminalAction ? (
               <Button
                 theme={theme}
                 title="Back to sessions"
@@ -604,13 +644,22 @@ function Sessions({ host, layout, theme }: PluginScreenProps) {
           ) : null}
         </View>
 
-        {shown ? (
+        {terminalAction ? (
+          <TerminalForm
+            key={terminalAction}
+            action={terminalAction}
+            session={shown}
+            theme={theme}
+            navigation={navigation}
+          />
+        ) : shown ? (
           <SessionDetails
             key={shown.id}
             session={shown}
             removed={!listed}
             theme={theme}
             headingRef={heading}
+            onTerminal={setTerminalAction}
           />
         ) : snapshot ? (
           <View style={{ gap: 10 }}>
@@ -745,5 +794,342 @@ function Sessions({ host, layout, theme }: PluginScreenProps) {
         ) : null}
       </View>
     </ScrollView>
+  );
+}
+
+const terminalTitles: Record<TerminalAction, string> = {
+  attach: "Open terminal",
+  follow: "Follow logs",
+  launch: "Launch session",
+  stop: "Stop workload",
+  resume: "Resume machine",
+  release: "Release machine",
+};
+
+function SessionActions({
+  theme,
+  session,
+  onTerminal,
+}: {
+  theme: Theme;
+  session: Session;
+  onTerminal: (action: TerminalAction) => void;
+}) {
+  return (
+    <View style={{ gap: 8 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+        <Button
+          theme={theme}
+          title={terminalTitles.attach}
+          onPress={() => onTerminal("attach")}
+        />
+        <Button
+          theme={theme}
+          title={terminalTitles.follow}
+          onPress={() => onTerminal("follow")}
+        />
+        {session.machine === "running" ? (
+          <Button
+            theme={theme}
+            title={terminalTitles.stop}
+            onPress={() => onTerminal("stop")}
+          />
+        ) : null}
+        {session.machine !== "running" &&
+        ["grok", "runpod"].includes(session.backend) ? (
+          <Button
+            theme={theme}
+            title={terminalTitles.resume}
+            onPress={() => onTerminal("resume")}
+          />
+        ) : null}
+      </View>
+      <View style={{ alignItems: "flex-start" }}>
+        <Button
+          theme={theme}
+          title={terminalTitles.release}
+          onPress={() => onTerminal("release")}
+        />
+      </View>
+    </View>
+  );
+}
+
+function TerminalForm({
+  action,
+  session,
+  theme,
+  navigation,
+}: {
+  action: TerminalAction;
+  session: Session | null;
+  theme: Theme;
+  navigation: PluginScreenProps["navigation"];
+}) {
+  const browse = useRpc(workspaceChoices);
+  const profilesRpc = useRpc(launchProfiles);
+  const start = useRpc(startTerminal);
+  const [query, setQuery] = useState("");
+  const [choices, setChoices] = useState<WorkspaceChoice[]>([]);
+  const [more, setMore] = useState(false);
+  const [workspace, setWorkspace] = useState<WorkspaceChoice | null>(null);
+  const [profiles, setProfiles] = useState<string[]>([]);
+  const [profile, setProfile] = useState("");
+  const [backend, setBackend] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [starting, setStarting] = useState(false);
+  const [started, setStarted] = useState("");
+  const searching = useRef(false);
+  const submitting = useRef(false);
+  const color = theme.colors.foreground;
+  const muted = theme.colors.foregroundMuted;
+  const launching = action === "launch";
+  const sessionName = session?.name || session?.id || "";
+  const inputStyle = {
+    color,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: 8,
+    backgroundColor: theme.colors.surface1,
+  };
+
+  async function findWorkspaces() {
+    if (searching.current) return;
+    searching.current = true;
+    setLoading(true);
+    setFailure(null);
+    try {
+      const reply = await browse({ query });
+      setChoices(reply.workspaces);
+      setMore(reply.more);
+    } catch (error) {
+      setFailure(unreachable(error));
+    } finally {
+      searching.current = false;
+      setLoading(false);
+    }
+  }
+
+  async function getProfiles() {
+    try {
+      const reply = await profilesRpc({});
+      setProfiles(reply.profiles);
+      if (reply.error) setFailure(reply.error);
+    } catch (error) {
+      setFailure(unreachable(error));
+    }
+  }
+
+  useEffect(() => {
+    void findWorkspaces();
+    if (launching) void getProfiles();
+  }, []);
+
+  const enabled =
+    !!workspace &&
+    !starting &&
+    !started &&
+    (launching ? workspace.git && !!profile && !!backend : !!session) &&
+    (action !== "release" || confirmation === sessionName);
+
+  async function submit() {
+    if (!workspace || !enabled || submitting.current) return;
+    submitting.current = true;
+    setStarting(true);
+    setFailure(null);
+    try {
+      const reply = await start({
+        workspaceId: workspace.id,
+        action,
+        sessionId: session?.id ?? "",
+        profile,
+        backend,
+        confirmation,
+      });
+      if (reply.error) setFailure(reply.error);
+      else setStarted(reply.title);
+    } catch (error) {
+      setFailure(unreachable(error));
+    } finally {
+      submitting.current = false;
+      setStarting(false);
+    }
+  }
+
+  return (
+    <View style={{ gap: 12 }}>
+      {started && workspace ? (
+        <View style={{ gap: 8 }}>
+          <Text accessibilityLiveRegion="polite" style={{ color }}>
+            {`Created “${started}” in ${workspace.name}. Open its terminal to see the output.`}
+          </Text>
+          {navigation?.openWorkspace ? (
+            <View style={{ alignItems: "flex-start" }}>
+              <Button
+                theme={theme}
+                title="Open workspace"
+                onPress={() =>
+                  navigation.openWorkspace({ workspaceId: workspace.id })
+                }
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : (
+        <View style={{ gap: 12 }}>
+          {sessionName ? (
+            <Text style={{ color }}>{`Session: ${sessionName}`}</Text>
+          ) : null}
+          {action === "follow" ? (
+            <Text style={{ color: muted }}>
+              Close the terminal to stop following the log. The workload keeps
+              running.
+            </Text>
+          ) : null}
+          {action === "stop" ? (
+            <Text style={{ color: muted }}>
+              This stops the workload and preserves its machine and files.
+            </Text>
+          ) : null}
+          {action === "release" ? (
+            <Text style={{ color: muted }}>
+              Release removes the machine and may permanently delete its cloud
+              conversation and files. Sortie’s safety checks still apply.
+            </Text>
+          ) : null}
+          <Text accessibilityRole="header" style={{ color, fontWeight: "700" }}>
+            Workspace terminal
+          </Text>
+          {workspace ? (
+            <View style={{ gap: 6, alignItems: "flex-start" }}>
+              <Text style={{ color }}>{workspace.name}</Text>
+              <Button
+                theme={theme}
+                title="Change workspace"
+                onPress={() => setWorkspace(null)}
+              />
+            </View>
+          ) : (
+            <View style={{ gap: 8 }}>
+              <TextInput
+                accessibilityLabel="Find a workspace"
+                placeholder="Search by workspace name"
+                placeholderTextColor={muted}
+                value={query}
+                onChangeText={setQuery}
+                onSubmitEditing={findWorkspaces}
+                style={inputStyle}
+              />
+              <View style={{ alignItems: "flex-start" }}>
+                <Button
+                  theme={theme}
+                  title={loading ? "Loading workspaces…" : "Search workspaces"}
+                  onPress={findWorkspaces}
+                  disabled={loading}
+                />
+              </View>
+              {!loading && !choices.length ? (
+                <Text style={{ color: muted }}>
+                  No matching workspaces. Select a host with an active workspace
+                  or change the search.
+                </Text>
+              ) : null}
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {choices.map((choice) => (
+                  <Button
+                    key={choice.id}
+                    theme={theme}
+                    title={choice.name}
+                    onPress={() => setWorkspace(choice)}
+                    disabled={launching && !choice.git}
+                  />
+                ))}
+              </View>
+              {more ? (
+                <Text style={{ color: muted }}>
+                  Refine the search to find more workspaces.
+                </Text>
+              ) : null}
+            </View>
+          )}
+          {launching && workspace ? (
+            <View style={{ gap: 8 }}>
+              <Text style={{ color }}>{`Repository: ${
+                workspace.project || workspace.name
+              } · Branch: ${workspace.branch || "current checkout"}`}</Text>
+              <Text
+                accessibilityRole="header"
+                style={{ color, fontWeight: "700" }}
+              >
+                Backend
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {launchBackends.map((choice) => (
+                  <Button
+                    key={choice}
+                    theme={theme}
+                    title={backend === choice ? `✓ ${choice}` : choice}
+                    onPress={() => setBackend(choice)}
+                  />
+                ))}
+              </View>
+              <Text
+                accessibilityRole="header"
+                style={{ color, fontWeight: "700" }}
+              >
+                Profile
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {profiles.map((choice) => (
+                  <Button
+                    key={choice}
+                    theme={theme}
+                    title={profile === choice ? `✓ ${choice}` : choice}
+                    onPress={() => setProfile(choice)}
+                  />
+                ))}
+              </View>
+              {!profiles.length ? (
+                <Button
+                  theme={theme}
+                  title="Reload profiles"
+                  onPress={getProfiles}
+                />
+              ) : null}
+              <Text style={{ color: muted }}>
+                The selected backend may charge for the machine. Sortie does not
+                provide a cost estimate for this launch.
+              </Text>
+            </View>
+          ) : null}
+          {action === "release" ? (
+            <TextInput
+              accessibilityLabel={`Type ${sessionName} to confirm release`}
+              placeholder={`Type ${sessionName} to confirm`}
+              placeholderTextColor={muted}
+              value={confirmation}
+              onChangeText={setConfirmation}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={inputStyle}
+            />
+          ) : null}
+          <View style={{ alignItems: "flex-start" }}>
+            <Button
+              theme={theme}
+              title={starting ? "Starting terminal…" : terminalTitles[action]}
+              onPress={submit}
+              disabled={!enabled}
+              disableInteraction
+            />
+          </View>
+        </View>
+      )}
+      {failure ? <FailureNotice failure={failure} theme={theme} /> : null}
+    </View>
   );
 }

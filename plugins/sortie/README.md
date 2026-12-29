@@ -14,6 +14,14 @@ Open **Sortie** in the sidebar. TurboPaseo’s native client uses its existing P
 
 ## Session data
 
-Refresh updates the list and its UTC timestamp. If a refresh fails, the previous snapshot stays visible and is marked stale. The dashboard is read-only.
+Refresh updates the list and its UTC timestamp. If a refresh fails, the previous snapshot stays visible and is marked stale.
 
-Saved log previews are loaded on demand and show up to 200 lines and 16,000 characters. The **Load saved log** button reads the local saved log for the selected session. It never attaches to the machine. Both RPCs require daemon-owner access because they read data from the daemon host.
+Saved log previews are loaded on demand and show up to 200 lines and 16,000 characters. The **Load saved log** button reads the local saved log for the selected session. It never attaches to the machine. Plugin RPCs require daemon-owner access because they read data from the daemon host.
+
+## Workspace terminals
+
+**Open terminal** attaches to the selected Sortie session from a Paseo workspace. **Follow logs** starts a live tail in a separate terminal. Close that terminal to stop following.
+
+**Launch session** starts a detached run from a Git workspace. Review the repository, branch, backend, and profile before launching. The backend may charge for the machine. Launch progress and errors appear in the workspace terminal.
+
+**Stop workload** preserves the machine. **Resume machine** supports Grok and RunPod. **Release machine** requires the exact session name, or the ID for an unnamed session, and uses Sortie’s removal checks. Refresh the session list after the terminal command finishes.

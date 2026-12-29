@@ -53,3 +53,52 @@ export const readSavedLog = defineRpc({
   input: z.object({ id: z.string() }),
   output: z.object({ log: savedLog.nullable(), error: failure.nullable() }),
 });
+
+const workspaceChoice = z.object({
+  id: z.string(),
+  name: z.string(),
+  project: z.string(),
+  branch: z.string(),
+  git: z.boolean(),
+});
+
+export type WorkspaceChoice = z.infer<typeof workspaceChoice>;
+
+export const workspaceChoices = defineRpc({
+  name: "terminals.workspaces",
+  input: z.object({ query: z.string() }),
+  output: z.object({ workspaces: z.array(workspaceChoice), more: z.boolean() }),
+});
+
+export const launchProfiles = defineRpc({
+  name: "terminals.profiles",
+  input: z.object({}),
+  output: z.object({
+    profiles: z.array(z.string()),
+    error: failure.nullable(),
+  }),
+});
+
+export const terminalActions = [
+  "attach",
+  "follow",
+  "launch",
+  "stop",
+  "resume",
+  "release",
+] as const;
+export const launchBackends = ["grok", "runpod", "ssh", "provider"] as const;
+export type TerminalAction = (typeof terminalActions)[number];
+
+export const startTerminal = defineRpc({
+  name: "terminals.start",
+  input: z.object({
+    workspaceId: z.string(),
+    action: z.enum(terminalActions),
+    sessionId: z.string(),
+    profile: z.string(),
+    backend: z.string(),
+    confirmation: z.string(),
+  }),
+  output: z.object({ title: z.string(), error: failure.nullable() }),
+});
