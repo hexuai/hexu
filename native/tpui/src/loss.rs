@@ -301,6 +301,13 @@ impl AppState {
         }
     }
 
+    /// Whether a new build starts now. In a pause it starts by itself, but not before a question is
+    /// answered and a tab that waits for its background work has closed: both would be forgotten.
+    pub(crate) fn takes_restart(&mut self, paused: bool) -> bool {
+        let is_settled = self.loss_question.is_none() && self.closing_tabs.is_empty();
+        std::mem::take(&mut self.restart_requested) || paused && self.config.restart_on_update && is_settled
+    }
+
     /// Archives a workspace, after a question if that stops work or deletes files.
     pub fn ask_to_archive_workspace(&mut self, workspace_id: String) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
@@ -682,6 +689,20 @@ mod tests {
             forget(&mut state);
             assert!(state.closing_tabs.is_empty(), "its close button would do nothing");
         }
+    }
+
+    #[test]
+    fn a_new_build_waits_for_a_tab_that_is_about_to_close() {
+        let (mut state, _sent) = with_background(json!([shell("a")]), 1);
+        assert!(!state.takes_restart(true), "the question is open");
+        state.answer_loss_question(true);
+        assert!(!state.takes_restart(true), "the work still ends");
+        state.restart_requested = true;
+        assert!(state.takes_restart(false) && !state.restart_requested, "the user may restart anyway");
+        state.take_answer(stop("a"), Ok(json!({})));
+        assert!(!is_open(&state) && state.takes_restart(true) && !state.takes_restart(false));
+        state.config.restart_on_update = false;
+        assert!(!state.takes_restart(true));
     }
 
     #[test]

@@ -6144,7 +6144,8 @@ impl AppState {
         self.rebuild_sorted_agents();
         self.rebuild_sorted_workspaces();
         if had_selection && self.selected_agent_id.is_none() {
-            if let Some(parent) = parent_for_redirect.filter(|p| self.agents.contains_key(p)) {
+            let is_open = |id: &String| self.agents.contains_key(id) && !self.closed_tabs.contains(id);
+            if let Some(parent) = parent_for_redirect.filter(is_open) {
                 self.select_agent(parent);
             } else if let Some(ws_id) = ws_for_redirect
                 && let Some(next) = self.agents_in(&ws_id).iter().find(|id| !self.closed_tabs.contains(*id)).cloned()
@@ -11671,6 +11672,29 @@ mod tests {
         assert_eq!(state.workspace_tabs(), ["parent", "child"]);
         state.close_tab("child");
         assert_eq!(state.workspace_tabs(), ["parent"]);
+    }
+
+    #[test]
+    fn archiving_a_subagent_leaves_the_closed_tab_of_its_parent_closed() {
+        for closed in [false, true] {
+            let text = fastframe_text::detect();
+            let mut state = AppState::new(String::new(), None, ThemeKind::PaseoDark, text, None, AppConfig::default());
+            for (id, labels) in [("parent", json!({})), ("child", json!({"paseo.parent-agent-id": "parent"}))] {
+                let snapshot = json!({ "id": id, "cwd": "/w", "status": "idle", "workspaceId": "w1", "labels": labels });
+                let snapshot = serde_json::from_value(snapshot).expect("snapshot");
+                state.agents.insert(id.into(), AgentEntry::from_snapshot(snapshot, None));
+            }
+            state.rebuild_sorted_agents();
+            state.select_agent("parent".into());
+            state.select_agent("child".into());
+            if closed {
+                state.close_tab("parent");
+            }
+            state.remove_archived_agent("child");
+            let left: &[&str] = if closed { &[] } else { &["parent"] };
+            assert_eq!(state.workspace_tabs(), left);
+            assert_eq!(state.selected_agent_id.as_deref(), left.first().copied());
+        }
     }
 
     #[test]

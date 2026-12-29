@@ -347,8 +347,7 @@ impl PaseoApp {
         };
         let paused = updater.poll(&self.ctx);
         self.state.update_ready = updater.available;
-        let requested = std::mem::take(&mut self.state.restart_requested);
-        if !(requested || paused && self.state.config.restart_on_update) {
+        if !self.state.takes_restart(paused) {
             return;
         }
         self.save_session();
