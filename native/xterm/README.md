@@ -12,7 +12,7 @@ because one npm package's webpack bundle crashed during native initialisation.
   `--check`. It copies the listed files at the pinned commits, rewrites imports to
   relative paths, then applies `local.patch`.
 - `headless.ts`, `addon-serialize.ts`, `addon-unicode-graphemes.ts`: the entries.
-- `types.ts`: the public type names bound to the implementation classes.
+- `types.ts`: the public types, with `Terminal` bound to its implementation class.
 
 `local.patch` and the comments it adds date from an earlier native compiler, scriptc.
 Its rewrites (direct service construction, `Map` handler tables, no parameter
