@@ -1234,13 +1234,14 @@ fn save_execution_selection(ui: &Ui, id: egui::Id, row: Option<u64>) {
 /// Fades rows out above the composer, which they would otherwise be cut off at.
 fn paint_bottom_fade(ui: &Ui, p: &Palette, view: Rect) {
     const HEIGHT: f32 = 16.0;
-    let clear = p.surface0.gamma_multiply(0.0);
+    let screen = ui.ctx().content_rect();
+    let page = |at| p.glass.map_or(p.surface0, |g| super::glass::card_color(screen, at, p, g));
     let top = view.bottom() - HEIGHT;
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(Pos2::new(view.left(), top), clear);
-    mesh.colored_vertex(Pos2::new(view.right(), top), clear);
-    mesh.colored_vertex(view.left_bottom(), p.surface0);
-    mesh.colored_vertex(view.right_bottom(), p.surface0);
+    mesh.colored_vertex(Pos2::new(view.left(), top), Color32::TRANSPARENT);
+    mesh.colored_vertex(Pos2::new(view.right(), top), Color32::TRANSPARENT);
+    mesh.colored_vertex(view.left_bottom(), page(view.left_bottom()));
+    mesh.colored_vertex(view.right_bottom(), page(view.right_bottom()));
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(1, 2, 3);
     ui.painter().add(Shape::mesh(mesh));

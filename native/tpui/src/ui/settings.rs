@@ -776,10 +776,10 @@ pub(super) fn theme_card(
         .rect_stroke(rect, radius, stroke, StrokeKind::Inside);
 
     let cy = preview.bottom() + label_h * 0.5;
-    let label_max_w = (rect.width() - if selected { 40.0 } else { 24.0 }).max(1.0);
+    let label_max_w = (rect.width() - if selected { 38.0 } else { 22.0 }).max(1.0);
     paint_truncated_text(
         ui.painter(),
-        rect.left() + 12.0,
+        rect.left() + 11.0,
         cy,
         label_max_w,
         name,
@@ -794,7 +794,7 @@ pub(super) fn theme_card(
         paint_icon(
             ui,
             Icon::Check,
-            Pos2::new(rect.right() - 19.0, cy),
+            Pos2::new(rect.right() - 17.0, cy),
             14.0,
             p.accent_bright,
         );

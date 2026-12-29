@@ -3138,21 +3138,17 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
     let off_fill = if p.dark { p.surface3 } else { p.surface4 };
     let fill = off_fill.lerp_to_gamma(p.accent, on);
     if let Some(g) = p.glass {
-        super::glass::paint_glass_control(
-            ui.painter(),
-            rect,
-            10.0,
-            p,
-            g,
-            if on > 0.5 {
-                super::glass::GlassStyle::PrimaryButton
+        if on > 0.5 {
+            let style = super::glass::GlassStyle::PrimaryButton;
+            super::glass::paint_glass_control(ui.painter(), rect, 10.0, p, g, style, fill, on * 0.6);
+        } else {
+            // A field is as white as the knob in a light theme.
+            if p.dark {
+                let style = super::glass::GlassStyle::Field;
+                super::glass::paint_glass_control(ui.painter(), rect, 10.0, p, g, style, fill, 0.0);
             } else {
-                super::glass::GlassStyle::Field
-            },
-            fill,
-            on * 0.6,
-        );
-        if on <= 0.5 {
+                ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
+            }
             ui.painter().rect_stroke(
                 rect,
                 CornerRadius::same(10),

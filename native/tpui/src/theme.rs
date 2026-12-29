@@ -629,6 +629,10 @@ impl Palette {
             row.status_danger = self.status_text(self.status_danger, under);
             row.foreground_muted = self.status_text(self.foreground_muted, under);
             row.foreground_extra_muted = row.foreground_muted;
+            if self.glass.is_some() {
+                // The glass of the row lies over the lines of the tree.
+                row.tree_guide = Color32::TRANSPARENT;
+            }
         }
         row
     }
@@ -817,7 +821,7 @@ impl Palette {
         p.dot_success = Color32::from_rgb(0x3E, 0xDB, 0x96);
         p.dot_idle = Color32::from_rgb(0x6A, 0x8C, 0xAB);
         p.diff_add_text = Color32::from_rgb(0x5A, 0xE8, 0xAC);
-        p.diff_del_text = Color32::from_rgb(0xFF, 0x88, 0x94);
+        p.diff_del_text = Color32::from_rgb(0xFF, 0xA8, 0xB1);
         p.diff_add_bg = rgba_translucent(0x28, 0xD8, 0x90, 34);
         p.diff_del_bg = rgba_translucent(0xFF, 0x68, 0x78, 30);
         p
