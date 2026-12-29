@@ -1772,12 +1772,13 @@ fn task_card(
             Some((single_line_summary(&asks, 120), p.status_warning))
         }
         (None, Some(error)) if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited) && !error.is_empty() => {
-            Some((single_line_summary(error, 120), p.status_danger))
+            Some((single_line_summary(error, 400), p.status_danger))
         }
         _ => None,
     };
     let note = note.map(|(text, color)| {
-        lines_galley(ui, &text, ui_font(Weight::Regular, 12.0), color, text_w, 1)
+        let lines = if request.is_some() { 1 } else { 3 };
+        lines_galley(ui, &text, ui_font(Weight::Regular, 12.0), color, text_w, lines)
     });
     let command = command.map(|command| {
         // A very long command is cut before it is laid out.
@@ -2547,7 +2548,7 @@ mod tests {
     }
 
     #[test]
-    fn cards_show_the_command_they_ask_about() {
+    fn cards_show_the_command_and_the_whole_error() {
         let (ctx, mut state) = test_ctx_and_state();
         let entry = state.agents.get_mut("agent-0").expect("agent");
         entry.snapshot.status = "idle".into();
@@ -2556,6 +2557,13 @@ mod tests {
             "detail": { "type": "shell", "command": "psql -f migrations/042.sql" },
         }))
         .expect("request")]);
+        let error = format!("The provider closed the stream: {}the cause", "529 overloaded ".repeat(4));
+        let mut failed = state.agents["agent-0"].clone();
+        failed.snapshot.id = "agent-1".into();
+        failed.snapshot.status = "error".into();
+        failed.snapshot.pending_permissions = None;
+        failed.snapshot.last_error = Some(error.clone());
+        state.agents.insert("agent-1".into(), failed);
         state.rebuild_sorted_agents();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))),
@@ -2576,6 +2584,8 @@ mod tests {
         }
         let find = |text: &str| galleys.iter().find(|galley| galley.text() == text);
         assert!(find("psql -f migrations/042.sql").is_some(), "no command");
+        let shown = find(&error).expect("no error");
+        assert!(shown.rows.len() > 1 && shown.rows.len() <= 3 && !shown.elided, "{}", shown.rows.len());
     }
 
     #[test]
