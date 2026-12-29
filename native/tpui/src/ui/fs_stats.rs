@@ -5,13 +5,13 @@ use crate::fs_stats::{
     BcachefsStats, BtrfsStats, DeviceRate, Ext4Stats, F2fsStats, FsDetail, FsHealth, FsPerfSample,
     FsSpace, HealthLevel, MountedFs, NfsStats, WorktreeEntry, WorktreeLink, WorktreeSummary,
     XfsStats, ZfsStats, compact_btrfs_feature, format_compact_count, format_duration_ms,
-    format_rate_compact, sparkline_bars,
+    sparkline_bars,
 };
 use crate::icons::Icon;
 use crate::state::{AppState, home_relative, plural, relative_time};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::list_card;
-use crate::ui::processes::{Action, format_memory};
+use crate::ui::processes::{Action, format_memory, format_rate};
 use crate::ui::widgets::{
     IconButton, Tone, badge, copy_icon, empty_state, hairline, hover_fill, mark_copied,
     neutral_fill, paint_cached_text, paint_icon, paint_meter, paint_spinner, paint_truncated_text,
@@ -574,8 +574,8 @@ fn show_kernel_card(
             format_memory(swap.swap_used_bytes),
             format_memory(swap.swap_total_bytes),
             swap.swap_used_pct(),
-            format_rate_compact(swap.swap_in_bps),
-            format_rate_compact(swap.swap_out_bps),
+            format_rate(swap.swap_in_bps),
+            format_rate(swap.swap_out_bps),
             format_memory(swap.zram_orig_bytes),
             format_memory(swap.zram_compr_bytes),
             format_memory(swap.zram_mem_used_bytes),
@@ -609,8 +609,8 @@ fn show_kernel_card(
 
         let net_val = format!(
             "↓{} · ↑{}",
-            format_rate_compact(kernel.net.rx_bps),
-            format_rate_compact(kernel.net.tx_bps),
+            format_rate(kernel.net.rx_bps),
+            format_rate(kernel.net.tx_bps),
         );
         let net_tip = if kernel.net.ifaces.is_empty() {
             "No active network interfaces".to_owned()
@@ -624,8 +624,8 @@ fn show_kernel_card(
                     format!(
                         "{}: RX {} · TX {} (err {}/{})",
                         i.name,
-                        format_rate_compact(i.rx_bps),
-                        format_rate_compact(i.tx_bps),
+                        format_rate(i.rx_bps),
+                        format_rate(i.tx_bps),
                         i.rx_errs,
                         i.tx_errs,
                     )
@@ -715,10 +715,10 @@ fn show_kernel_card(
             let total_r: u64 = kernel.devices.iter().map(|d| d.read_bps).sum();
             let total_w: u64 = kernel.devices.iter().map(|d| d.write_bps).sum();
             let summary = format!(
-                "{} · R {}  W {} · fd {} / {}",
+                "{} · R {} · W {} · {} of {} files open",
                 plural(kernel.devices.len(), "block device"),
-                format_rate_compact(total_r),
-                format_rate_compact(total_w),
+                format_rate(total_r),
+                format_rate(total_w),
                 format_compact_count(kernel.vfs.open_files),
                 format_compact_count(kernel.vfs.max_files),
             );
@@ -878,9 +878,9 @@ fn show_device_rows(ui: &mut Ui, p: &Palette, devices: &[DeviceRate]) {
             pct_color,
         );
         let rw = format!(
-            "R {:>8}   W {:>8}",
-            format_rate_compact(dev.read_bps),
-            format_rate_compact(dev.write_bps),
+            "R {:>9}   W {:>9}",
+            format_rate(dev.read_bps),
+            format_rate(dev.write_bps),
         );
         let mut right_edge = right;
         let q_color = if dev.queue_depth >= 8 {
@@ -1421,8 +1421,8 @@ fn show_zfs_body(ui: &mut Ui, p: &Palette, space: Option<&FsSpace>, z: &ZfsStats
     );
     let arc_sub_r = format!(
         "R {} · W {} · q{}/{}",
-        format_rate_compact(z.read_bps),
-        format_rate_compact(z.write_bps),
+        format_rate(z.read_bps),
+        format_rate(z.write_bps),
         z.wait_queue,
         z.run_queue,
     );
@@ -1526,8 +1526,8 @@ fn nfs_latency(n: &NfsStats) -> String {
 fn show_nfs_body(ui: &mut Ui, p: &Palette, n: &NfsStats) {
     let rw = format!(
         "R {} · W {}",
-        format_rate_compact(n.read_bps),
-        format_rate_compact(n.write_bps),
+        format_rate(n.read_bps),
+        format_rate(n.write_bps),
     );
     let ops = format!("{:.1} ops/s", n.ops_per_sec);
     let rtt = nfs_latency(n);
@@ -2751,12 +2751,52 @@ pub(crate) fn format_scrub_age(samples_ago: usize, window: GraphWindow) -> Strin
     };
     let secs = samples_ago * step_secs;
     if secs < 60 {
-        format!("-{secs}s")
+        format!("{secs}s ago")
     } else if secs % 60 == 0 {
-        format!("-{}m", secs / 60)
+        format!("{}m ago", secs / 60)
     } else {
-        format!("-{}m{:02}s", secs / 60, secs % 60)
+        format!("{}m {}s ago", secs / 60, secs % 60)
     }
+}
+
+/// What a graph is called, or the time of the sample under the pointer.
+fn graph_title(name: &str, hit: Option<ScrubHit>, window: GraphWindow) -> String {
+    match hit {
+        Some(hit) if hit.marked => format!("{} · stall", format_scrub_age(hit.samples_ago, window)),
+        Some(hit) => format_scrub_age(hit.samples_ago, window),
+        None => name.to_owned(),
+    }
+}
+
+/// The line above a graph: `title` on the left as far as `figures` on the right leave room.
+#[expect(clippy::too_many_arguments)]
+fn paint_graph_heading(
+    ui: &Ui,
+    p: &Palette,
+    left: f32,
+    right: f32,
+    y: f32,
+    title: &str,
+    figures: &str,
+    color: Color32,
+) {
+    let figures = paint_cached_text(
+        ui.painter(),
+        Pos2::new(right, y),
+        Align2::RIGHT_CENTER,
+        figures,
+        ui_mono(10.0),
+        color,
+    );
+    paint_truncated_text(
+        ui.painter(),
+        left,
+        y,
+        (figures.left() - 8.0 - left).max(0.0),
+        title,
+        ui_font(Weight::Medium, 11.0),
+        p.foreground_muted,
+    );
 }
 
 /// Translucent area + antialiased polyline graph in a single mesh.
@@ -2982,52 +3022,30 @@ fn show_kernel_perf_graphs(
             &g.stalls,
             pointer,
         );
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            hy,
-            100.0,
-            "Block I/O",
-            ui_font(Weight::Medium, 11.0),
-            p.foreground_muted,
-        );
-        let (right_lbl, right_col) = if let Some(h) = hit {
+        let (figures, color) = if let Some(h) = hit {
             let rv = g.read_vals.get(h.index).copied().unwrap_or(0.0) as u64;
             let wv = g.write_vals.get(h.index).copied().unwrap_or(0.0) as u64;
-            let age = format_scrub_age(h.samples_ago, g.window);
-            let stall_tag = if h.marked { " · STALL" } else { "" };
             (
-                format!(
-                    "{age} · R {} · W {}{stall_tag}",
-                    format_rate_compact(rv),
-                    format_rate_compact(wv)
-                ),
+                format!("R {} · W {}", format_rate(rv), format_rate(wv)),
                 if h.marked { Tone::Danger.color(p) } else { p.foreground },
             )
         } else {
             (
-                format!("R {} · W {}", format_rate_compact(peak_r), format_rate_compact(peak_w)),
+                format!("peak R {} · W {}", format_rate(peak_r), format_rate(peak_w)),
                 p.foreground_extra_muted,
             )
         };
-        paint_cached_text(
-            ui.painter(),
-            Pos2::new(r, hy),
-            Align2::RIGHT_CENTER,
-            &right_lbl,
-            ui_mono(10.0),
-            right_col,
-        );
+        paint_graph_heading(ui, p, x, r, hy, &graph_title("Block I/O", hit, g.window), &figures, color);
         let resp = ui.interact(b, slot.id.with("io_graph"), Sense::hover());
         if resp.hovered() && hit.is_none() {
             let tip = format!(
                 "Block I/O ({}, {n} samples, {} stall markers)\nCurrent: R {} · W {}\nPeak: R {} · W {}\nMax device busy: {:.0}%\nHover plot to scrub history",
                 g.window.label(),
                 g.stall_count,
-                format_rate_compact(last.read_bps),
-                format_rate_compact(last.write_bps),
-                format_rate_compact(peak_r),
-                format_rate_compact(peak_w),
+                format_rate(last.read_bps),
+                format_rate(last.write_bps),
+                format_rate(peak_r),
+                format_rate(peak_w),
                 last.max_busy_pct,
             );
             text_tooltip(resp, p, &tip, ui_mono(11.0));
@@ -3060,37 +3078,22 @@ fn show_kernel_perf_graphs(
             &g.stalls,
             pointer,
         );
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            hy,
-            110.0,
-            "IO PSI",
-            ui_font(Weight::Medium, 11.0),
-            p.foreground_muted,
-        );
-        let (right_lbl, right_col) = if let Some(h) = hit {
+        let (figures, color) = if let Some(h) = hit {
             let sv = g.psi_some.get(h.index).copied().unwrap_or(0.0);
             let fv = g.psi_full.get(h.index).copied().unwrap_or(0.0);
-            let age = format_scrub_age(h.samples_ago, g.window);
-            let stall_tag = if h.marked { " · STALL" } else { "" };
             (
-                format!("{age} · {sv:.1}% / {fv:.1}%{stall_tag}"),
+                format!("some {sv:.1}% · full {fv:.1}%"),
                 if h.marked || fv >= 5.0 { Tone::Danger.color(p) } else { p.foreground },
             )
         } else if g.stall_count > 0 {
-            (format!("peak {peak_psi:.1}% · {}!", g.stall_count), Tone::Danger.color(p))
+            (
+                format!("peak {peak_psi:.1}% · {}", plural(g.stall_count, "stall")),
+                Tone::Danger.color(p),
+            )
         } else {
             (format!("peak {peak_psi:.1}%"), p.foreground_extra_muted)
         };
-        paint_cached_text(
-            ui.painter(),
-            Pos2::new(r, hy),
-            Align2::RIGHT_CENTER,
-            &right_lbl,
-            ui_mono(10.0),
-            right_col,
-        );
+        paint_graph_heading(ui, p, x, r, hy, &graph_title("IO PSI", hit, g.window), &figures, color);
         let resp = ui.interact(b, slot.id.with("psi_graph"), Sense::hover());
         if resp.hovered() && hit.is_none() {
             let tip = format!(
@@ -3132,53 +3135,33 @@ fn show_kernel_perf_graphs(
             &[],
             pointer,
         );
-        paint_truncated_text(
-            ui.painter(),
-            x,
-            hy,
-            100.0,
-            "Network I/O",
-            ui_font(Weight::Medium, 11.0),
-            p.foreground_muted,
-        );
-        let (right_lbl, right_col) = if let Some(h) = hit {
+        let (figures, color) = if let Some(h) = hit {
             let rxv = g.rx_vals.get(h.index).copied().unwrap_or(0.0) as u64;
             let txv = g.tx_vals.get(h.index).copied().unwrap_or(0.0) as u64;
-            let age = format_scrub_age(h.samples_ago, g.window);
-            (
-                format!("{age} · ↓{} ↑{}", format_rate_compact(rxv), format_rate_compact(txv)),
-                p.foreground,
-            )
+            (format!("↓{} · ↑{}", format_rate(rxv), format_rate(txv)), p.foreground)
         } else {
             (
-                format!("↓{} · ↑{}", format_rate_compact(g.peak_rx), format_rate_compact(g.peak_tx)),
+                format!("peak ↓{} · ↑{}", format_rate(g.peak_rx), format_rate(g.peak_tx)),
                 p.foreground_extra_muted,
             )
         };
-        paint_cached_text(
-            ui.painter(),
-            Pos2::new(r, hy),
-            Align2::RIGHT_CENTER,
-            &right_lbl,
-            ui_mono(10.0),
-            right_col,
-        );
+        paint_graph_heading(ui, p, x, r, hy, &graph_title("Network I/O", hit, g.window), &figures, color);
         let resp = ui.interact(b, slot.id.with("net_graph"), Sense::hover());
         if resp.hovered() && hit.is_none() {
             let iface_list = net
                 .ifaces
                 .iter()
                 .take(4)
-                .map(|i| format!("{}: ↓{} ↑{}", i.name, format_rate_compact(i.rx_bps), format_rate_compact(i.tx_bps)))
+                .map(|i| format!("{}: ↓{} ↑{}", i.name, format_rate(i.rx_bps), format_rate(i.tx_bps)))
                 .collect::<Vec<_>>()
                 .join("\n");
             let tip = format!(
                 "Network I/O ({}, {n} samples)\nCurrent: ↓{} · ↑{}\nPeak: ↓{} · ↑{}\n{iface_list}",
                 g.window.label(),
-                format_rate_compact(last.rx_bps),
-                format_rate_compact(last.tx_bps),
-                format_rate_compact(g.peak_rx),
-                format_rate_compact(g.peak_tx),
+                format_rate(last.rx_bps),
+                format_rate(last.tx_bps),
+                format_rate(g.peak_rx),
+                format_rate(g.peak_tx),
             );
             text_tooltip(resp, p, &tip, ui_mono(11.0));
         }

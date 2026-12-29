@@ -18,7 +18,7 @@ use crate::state::{
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
 use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
 use crate::ui::fs_stats::{
-    FsPage, GraphSeries, GraphWindow, format_scrub_age, paint_area_graph,
+    FsPage, GraphSeries, GraphWindow, ScrubHit, format_scrub_age, paint_area_graph,
     paint_area_graph_scrubbable, show_filesystem,
 };
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
@@ -643,7 +643,7 @@ fn rate_figure(bytes: u64, size: f64) -> String {
     }
 }
 
-fn format_rate(bytes: u64) -> String {
+pub(super) fn format_rate(bytes: u64) -> String {
     let (unit, size) = rate_unit(bytes);
     format!("{} {unit}", rate_figure(bytes, size))
 }
@@ -1478,6 +1478,52 @@ impl TileGraph {
     }
 }
 
+/// What a tile says about the sample under the pointer.
+struct PastFigures {
+    value: String,
+    age: String,
+    /// The last line, where it changes with the value.
+    foot: Option<String>,
+    /// The value as a part of the latest one.
+    part: f32,
+}
+
+impl PastFigures {
+    fn at(graph: &TileGraph, hit: ScrubHit) -> Self {
+        let first = graph.primary.get(hit.index).copied().unwrap_or(0.0);
+        let second = graph
+            .secondary
+            .as_ref()
+            .and_then(|(values, _)| values.get(hit.index).copied())
+            .unwrap_or(0.0);
+        let latest = graph.primary.last().copied().unwrap_or(0.0);
+        let mut base = 0.0;
+        let (value, foot) = match graph.scrub {
+            TileScrubKind::Cpu => (format_cpu(first), None),
+            TileScrubKind::Memory => (format_memory(first as u64), None),
+            TileScrubKind::DiskRate => {
+                let disk = DiskUse { read: first as u64, written: second as u64 };
+                (format_rate(disk.total()), Some(disk_split(disk)))
+            }
+            TileScrubKind::NetRate => {
+                let (received, sent) = (first as u64, second as u64);
+                (format_rate(received + sent), Some(net_split(received, sent)))
+            }
+            TileScrubKind::DiskUsedBase(used) => {
+                base = used as f32;
+                (format_memory(used.saturating_add(first as u64)), None)
+            }
+            TileScrubKind::CacheActivity => {
+                let share = first / (first + second).max(1.0);
+                let counts = format!("{} hit, {} missed", first as u64, second as u64);
+                (format!("{:.0}% hit", share * 100.0), Some(counts))
+            }
+        };
+        let part = if base + latest > 0.0 { (base + first) / (base + latest) } else { 1.0 };
+        Self { value, age: format_scrub_age(hit.samples_ago, graph.window), foot, part }
+    }
+}
+
 /// One figure of the summary.
 struct Tile {
     label: &'static str,
@@ -1993,10 +2039,7 @@ fn show_summary(
         foot: Foot::Text(if net.ifaces.is_empty() {
             String::new()
         } else {
-            let (unit, size) = rate_unit(net.rx_bps.max(net.tx_bps));
-            let rx = rate_figure(net.rx_bps, size);
-            let tx = rate_figure(net.tx_bps, size);
-            format!("↓ {rx}  ↑ {tx} {unit}")
+            net_split(net.rx_bps, net.tx_bps)
         }),
         graph: net_graph,
         tooltip: None,
@@ -2617,6 +2660,12 @@ fn disk_text(disk: DiskUse) -> String {
     format!("{read} read, {written} written")
 }
 
+/// Both directions in the unit of the larger one.
+fn net_split(received: u64, sent: u64) -> String {
+    let (unit, size) = rate_unit(received.max(sent));
+    format!("↓ {}  ↑ {} {unit}", rate_figure(received, size), rate_figure(sent, size))
+}
+
 /// Both directions in the unit that [`format_rate`] picks for their total.
 fn disk_split(disk: DiskUse) -> String {
     let (_, size) = rate_unit(disk.total());
@@ -2648,38 +2697,8 @@ fn paint_tile(
     const LABEL_X: f32 = 20.0;
     paint_icon(ui, tile.icon, Pos2::new(x + 7.0, label_y), 14.0, muted);
     let label_max = (max - 16.0 - LABEL_X).max(0.0);
-    let label_w =
-        LABEL_X + paint_truncated_text(painter, x + LABEL_X, label_y, label_max, tile.label, small, muted);
-    let y = rect.top() + ui_row(44.0);
-    let large = ui_font(Weight::SemiBold, 18.0);
-    let value = truncated_galley(painter, &tile.value, large, p.foreground, max);
-    let value_top = row_galley_top(painter, y, &value);
-    // The detail is left out where only a stub of it would fit.
-    let regular = ui_font(Weight::Regular, 12.0);
-    let detail_x = x + value.size().x + 8.0;
-    let detail_max = rect.right() - TILE_PAD - detail_x;
-    if !tile.detail.is_empty() && detail_max > 0.0 {
-        let full = painter.layout_no_wrap(tile.detail.clone(), regular.clone(), muted);
-        let detail = if full.size().x <= detail_max {
-            Some(full)
-        } else if detail_max >= 72.0 {
-            Some(truncated_galley(
-                painter,
-                &tile.detail,
-                regular.clone(),
-                muted,
-                detail_max,
-            ))
-        } else {
-            None
-        };
-        if let Some(detail) = detail {
-            let detail_top = value_top + first_baseline(&value) - first_baseline(&detail);
-            painter.galley(Pos2::new(detail_x, detail_top), detail, muted);
-        }
-    }
-    painter.galley(Pos2::new(x, value_top), value, p.foreground);
-    let mut scrubbing = false;
+    paint_truncated_text(painter, x + LABEL_X, label_y, label_max, tile.label, small, muted);
+    let mut past = None;
     if let Some(graph) = &tile.graph {
         let foot_top = match &tile.foot {
             Foot::Meter(_, _) => (rect.bottom() - 22.0).round_to_pixels(ui.pixels_per_point()),
@@ -2703,73 +2722,58 @@ fn paint_tile(
                 &[],
                 pointer,
             ) {
-                scrubbing = true;
-                let pv = graph.primary.get(hit.index).copied().unwrap_or(0.0);
-                let sv = graph
-                    .secondary
-                    .as_ref()
-                    .and_then(|(v, _)| v.get(hit.index).copied())
-                    .unwrap_or(0.0);
-                let age = format_scrub_age(hit.samples_ago, graph.window);
-                let readout = match graph.scrub {
-                    TileScrubKind::Cpu => format!("{age} · {}", format_cpu(pv)),
-                    TileScrubKind::Memory => format!("{age} · {}", format_memory(pv as u64)),
-                    TileScrubKind::DiskRate => {
-                        format!(
-                            "{age} · R {} W {}",
-                            crate::fs_stats::format_rate_compact(pv as u64),
-                            crate::fs_stats::format_rate_compact(sv as u64)
-                        )
-                    }
-                    TileScrubKind::NetRate => {
-                        format!(
-                            "{age} · ↓{} ↑{}",
-                            crate::fs_stats::format_rate_compact(pv as u64),
-                            crate::fs_stats::format_rate_compact(sv as u64)
-                        )
-                    }
-                    TileScrubKind::DiskUsedBase(base) => {
-                        format!("{age} · {}", format_memory(base.saturating_add(pv as u64)))
-                    }
-                    TileScrubKind::CacheActivity => {
-                        format!("{age} · {} hit {} miss", pv as u64, sv as u64)
-                    }
-                };
-                let pill_right = rect.right() - 28.0;
-                let pill_max = (pill_right - (x + label_w + 8.0)).max(0.0);
-                if pill_max >= 48.0 {
-                    let galley = truncated_galley(
-                        painter,
-                        &readout,
-                        ui_mono(10.0),
-                        p.foreground,
-                        pill_max - 8.0,
-                    );
-                    let pw = (galley.size().x + 8.0).ceil();
-                    let prect = Rect::from_min_size(
-                        Pos2::new(pill_right - pw, (label_y - 8.0).round_to_pixels(ui.pixels_per_point())),
-                        Vec2::new(pw, 16.0),
-                    );
-                    painter.rect_filled(prect, CornerRadius::same(4), hover_fill(p));
-                    painter.galley(prect.center() - galley.size() * 0.5, galley, p.foreground);
-                }
+                past = Some(PastFigures::at(graph, hit));
             }
         }
     }
+    let (value, detail) = past
+        .as_ref()
+        .map_or((&tile.value, &tile.detail), |past| (&past.value, &past.age));
+    let y = rect.top() + ui_row(44.0);
+    let large = ui_font(Weight::SemiBold, 18.0);
+    let value = truncated_galley(painter, value, large, p.foreground, max);
+    let value_top = row_galley_top(painter, y, &value);
+    // The detail is left out where only a stub of it would fit.
+    let regular = ui_font(Weight::Regular, 12.0);
+    let detail_x = x + value.size().x + 8.0;
+    let detail_max = rect.right() - TILE_PAD - detail_x;
+    if !detail.is_empty() && detail_max > 0.0 {
+        let full = painter.layout_no_wrap(detail.clone(), regular.clone(), muted);
+        let detail = if full.size().x <= detail_max {
+            Some(full)
+        } else if detail_max >= 72.0 {
+            Some(truncated_galley(
+                painter,
+                detail,
+                regular.clone(),
+                muted,
+                detail_max,
+            ))
+        } else {
+            None
+        };
+        if let Some(detail) = detail {
+            let detail_top = value_top + first_baseline(&value) - first_baseline(&detail);
+            painter.galley(Pos2::new(detail_x, detail_top), detail, muted);
+        }
+    }
+    painter.galley(Pos2::new(x, value_top), value, p.foreground);
     match &tile.foot {
         Foot::Meter(share, color) => {
             let bar = Rect::from_min_size(
                 Pos2::new(x, (rect.bottom() - 18.0).round_to_pixels(ui.pixels_per_point())),
                 Vec2::new(max, 4.0),
             );
-            paint_meter(ui, p, bar, *share, *color);
+            let share = share * past.as_ref().map_or(1.0, |past| past.part);
+            paint_meter(ui, p, bar, share, *color);
         }
         Foot::Text(text) => {
             let y = rect.bottom() - 16.0;
+            let text = past.as_ref().and_then(|past| past.foot.as_ref()).unwrap_or(text);
             paint_truncated_text(painter, x, y, max, text, regular, muted);
         }
     }
-    scrubbing
+    past.is_some()
 }
 
 /// Right edges of the columns in a row, and whether the CPU column has room for its bar.
@@ -4265,6 +4269,29 @@ mod tests {
         assert!(has_text("Sample 2 of 3"));
         assert!(has_text("−2 KB"));
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_tile_shows_the_sample_under_the_pointer_in_its_own_figures() {
+        const MB: f32 = 1_048_576.0;
+        let at = |scrub, index, samples_ago| {
+            let graph = TileGraph {
+                primary: vec![3.0 * MB, MB],
+                primary_color: Color32::RED,
+                secondary: Some((vec![5.0 * MB, MB], Color32::RED)),
+                y_max: 8.0 * MB,
+                window: GraphWindow::TwoMin,
+                scrub,
+            };
+            let past = PastFigures::at(&graph, ScrubHit { index, samples_ago, marked: false });
+            (past.value, past.age, past.foot.unwrap_or_default(), past.part)
+        };
+        let disk = at(TileScrubKind::DiskRate, 0, 40);
+        assert_eq!(disk, ("8.0 MB/s".into(), "1m 20s ago".into(), "3.0 read, 5.0 written".into(), 3.0));
+        let network = at(TileScrubKind::NetRate, 1, 0);
+        assert_eq!(network, ("2.0 MB/s".into(), "now".into(), "↓ 1.0  ↑ 1.0 MB/s".into(), 1.0));
+        let memory = at(TileScrubKind::Memory, 0, 1);
+        assert_eq!(memory, ("3 MB".into(), "2s ago".into(), String::new(), 3.0));
     }
 
     #[test]

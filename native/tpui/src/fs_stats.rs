@@ -4011,22 +4011,6 @@ pub fn format_duration_ms(ms: u64) -> String {
     }
 }
 
-pub fn format_rate_compact(bps: u64) -> String {
-    if bps == 0 {
-        "0".to_owned()
-    } else if bps >= 1_073_741_824 {
-        format!("{:.1}G/s", bps as f64 / 1_073_741_824.0)
-    } else if bps >= 104_857_600 {
-        format!("{:.0}M/s", bps as f64 / 1_048_576.0)
-    } else if bps >= 1_048_576 {
-        format!("{:.1}M/s", bps as f64 / 1_048_576.0)
-    } else if bps >= 1024 {
-        format!("{}K/s", (bps + 512) / 1024)
-    } else {
-        format!("{bps}B/s")
-    }
-}
-
 pub fn compact_btrfs_feature(feature: &str) -> &str {
     match feature {
         "compress_zstd" => "zstd",
