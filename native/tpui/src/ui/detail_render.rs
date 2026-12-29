@@ -1286,7 +1286,7 @@ pub fn show_markdown_block(ui: &mut Ui, text: &str, style: DetailStyle<'_>) {
         code_font_size: style.code_font_size,
         muted: false,
     };
-    ui.scope(|ui| doc.render(ui, style.p, md_style, style.cwd));
+    ui.scope(|ui| doc.render(ui, &style.p.on_card(), md_style, style.cwd));
 }
 
 /// Renders structured `key: value` fields: short values in a column beside their names, JSON and

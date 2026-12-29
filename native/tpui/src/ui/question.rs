@@ -293,7 +293,7 @@ fn show_form(
     let icon_at = row.min + Vec2::new(8.0, line_height(style.font_size, 1.4) * 0.5);
     paint_icon(ui, Icon::MessageCircleQuestionMark, icon_at, 16.0, p.status_warning);
     let text = UiBuilder::new().max_rect(row.with_min_x(row.left() + TEXT_X));
-    ui.scope_builder(text, |ui| entry.text.render(ui, p, style, None));
+    ui.scope_builder(text, |ui| entry.text.render(ui, &p.on_card(), style, None));
     ui.add_space(8.0);
     for i in 0..option_count {
         if show_option(ui, p, entry, i, style) {
@@ -420,11 +420,13 @@ fn show_option(ui: &mut Ui, p: &Palette, entry: &Entry, index: usize, style: MdS
     let hot = resp.hovered() || resp.has_focus();
     if picked {
         ui.painter().rect_filled(rect, radius, selected_fill(p));
-        let bar = Rect::from_min_max(
-            Pos2::new(rect.left() + 1.0, rect.top() + 5.0),
-            Pos2::new(rect.left() + 3.5, rect.bottom() - 5.0),
-        );
-        ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent_bright);
+        if !p.win2k {
+            let bar = Rect::from_min_max(
+                Pos2::new(rect.left() + 1.0, rect.top() + 5.0),
+                Pos2::new(rect.left() + 3.5, rect.bottom() - 5.0),
+            );
+            ui.painter().rect_filled(bar, CornerRadius::same(2), p.accent_bright);
+        }
     }
     paint_hover(ui, p, resp.id, rect, radius, !picked && hot);
     if resp.has_focus() {

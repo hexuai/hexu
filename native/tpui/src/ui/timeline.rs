@@ -2471,9 +2471,10 @@ fn show_user_message(
     let mut parsed = parsed
         .as_ref()
         .map(|parsed| parsed.lock().unwrap_or_else(PoisonError::into_inner));
+    let text_palette = p.on_card();
     let paragraph = parsed
         .as_mut()
-        .and_then(|md| md.single_paragraph_galley(ui, p, style.font_size, max_text));
+        .and_then(|md| md.single_paragraph_galley(ui, &text_palette, style.font_size, max_text));
     let galley = (!markdown && !text.is_empty()).then(|| {
         let body = Weight::Regular.font_id(ctx.opts.content_font_size);
         wrapped_galley(ui, text, body, p.foreground, max_text)
@@ -2526,9 +2527,9 @@ fn show_user_message(
         let mut has_above = false;
         if let Some(md) = parsed.as_mut() {
             if let Some(galley) = paragraph {
-                md.render_single_paragraph(ui, p, galley, ctx.cwd);
+                md.render_single_paragraph(ui, &text_palette, galley, ctx.cwd);
             } else {
-                md.render(ui, p, style, ctx.cwd);
+                md.render(ui, &text_palette, style, ctx.cwd);
             }
             has_above = true;
         } else if let Some(galley) = galley {
@@ -3599,7 +3600,7 @@ fn show_reasoning(
             };
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| md.render(ui, ctx.p, style, ctx.cwd));
+                .show(ui, |ui| md.render(ui, &ctx.p.on_card(), style, ctx.cwd));
         });
     });
     if clicked {

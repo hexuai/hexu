@@ -180,6 +180,7 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
 struct LayoutCacheKey {
     dark: bool,
     surface0: Color32,
+    code_fill: Color32,
     foreground: Color32,
     accent: Color32,
     font_size_bits: u32,
@@ -190,6 +191,7 @@ impl LayoutCacheKey {
         Self {
             dark: p.dark,
             surface0: p.surface0,
+            code_fill: p.surface2,
             foreground: p.foreground,
             accent: p.accent_bright,
             font_size_bits: font_size.to_bits(),
@@ -670,7 +672,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
                 let gutter = ((ui.available_width() - 680.0) / 2.0).clamp(16.0, 120.0);
                 egui::Frame::new().inner_margin(Margin::symmetric(gutter.round() as i8, 20)).show(ui, |ui| {
                     let cwd = path.parent().and_then(|parent| parent.to_str());
-                    document.render(ui, p, style, cwd);
+                    document.render(ui, &p.on_card(), style, cwd);
                 });
             }
         });
@@ -1687,6 +1689,8 @@ fn render_table(
     if columns == 0 {
         return;
     }
+    let header = p.on_card();
+    let palette_of = |row: usize| if row == 0 && has_header { &header } else { p };
     let weight_of = |row: usize| {
         if row == 0 && has_header {
             Weight::SemiBold
@@ -1710,7 +1714,7 @@ fn render_table(
             let width = match cell.natural_width {
                 Some((k, width)) if k == measure_key => width,
                 _ => {
-                    let mut job = build_inline_job(&cell.spans, p, font_size, weight_of(r), color);
+                    let mut job = build_inline_job(&cell.spans, palette_of(r), font_size, weight_of(r), color);
                     // Keep the built job on `cell.cache` for the layout pass.
                     if cell.cache.job_key != Some(key) || cell.cache.job.is_none() {
                         cell.cache.job = Some(Arc::new(job.clone()));
@@ -1785,7 +1789,7 @@ fn render_table(
                                 p,
                                 font_size,
                                 width - 2.0 * PAD_X,
-                                || build_inline_job(spans, p, font_size, weight_of(r), color),
+                                || build_inline_job(spans, palette_of(r), font_size, weight_of(r), color),
                             )
                         })
                         .collect();
@@ -2855,6 +2859,23 @@ mod tests {
                 assert!(row.visuals.mesh_bounds.right() < before.visuals.mesh_bounds.right());
             }
             assert!(without_fill_at_wraps(&galley).is_none_or(|job| job == *galley.job));
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn inline_code_stands_out_on_a_gray_card() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Windows2000);
+        let mut md = CachedMarkdown::from_text("Run `cargo test` now".to_owned());
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut fill = |p: &Palette| {
+                let galley = md.single_paragraph_galley(ui, p, 14.0, 400.0).unwrap();
+                galley.job.sections.iter().map(|section| section.format.background).find(|c| *c != Color32::TRANSPARENT)
+            };
+            assert_eq!(fill(&p), Some(p.surface2));
+            assert_ne!(fill(&p.on_card()), Some(p.surface1), "one document is shown on a page and on a card");
+            assert_eq!(fill(&p), Some(p.surface2));
         });
         output.drop_without_applying_deltas();
     }

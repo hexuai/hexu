@@ -579,7 +579,7 @@ fn show_row_details(
                 let style = MdStyle { font_size: prose_size, code_font_size: code_size, muted: false };
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(12, 10))
-                    .show(ui, |ui| md.render(ui, p, style, cwd.as_deref()));
+                    .show(ui, |ui| md.render(ui, &p.on_card(), style, cwd.as_deref()));
             }
         }
         TimelineRowKind::Todo { items } => {
