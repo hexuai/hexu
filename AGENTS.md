@@ -17,6 +17,34 @@ Leave generated files, third-party files and submodules alone.
 - Check the diff once for omissions, new assumptions, weakened requirements and behavior changes.
   Repeat only for corrections.
 
+## Documentation rules
+
+Apply these rules when adding or revising human-facing guides, references, and comments (leave
+generated files, third-party code, and submodules alone):
+
+- **One home per fact.** Keep each rule, procedure, or reference table in one owning document and
+  link to it elsewhere instead of restating it. Keep `AGENTS.md` entries to standing rules of one
+  to three lines and link deeper guides for rationale or examples.
+- **Match form and depth to the reader.** Separate task guides (ordered steps from a stated
+  starting state to an observable outcome) from references (lookup of current behavior, flags, or
+  limits), or label each part clearly. Open every substantial guide with a short outcome-focused
+  summary and every major section with an orienting sentence before tables, commands, or
+  subsections. Order guides from basic use (prerequisites, shortest safe path, verification,
+  recovery) to advanced operations and maintainer detail.
+- **Document current state.** Write user guides and references in the present tense about shipped
+  behavior. Keep history, release notes, and design investigations in commits, PRs, or dedicated
+  research/roadmap docs. Omit implementation-status labels and reasoning transcripts (step-by-step
+  derivation, test walkthroughs, review chatter) from docs and comments; keep the resulting
+  contract, constraints, and non-obvious rationale.
+- **Write direct technical prose.** Name the actor and action, use one consistent term per concept,
+  and put one instruction per sentence (use a list for three or more steps or conditions). Split
+  paragraph walls that mix unrelated rules or parenthetical asides. Reserve bold and alerts for
+  clauses that change behavior, risks before acting, or key UI labels.
+- **Verify claims and keep links clean.** Verify commands, flags, defaults, and paths against the
+  current checkout before documenting them, and update affected docs in the same change as code
+  changes. Use relative Markdown links without line numbers for repository files; use tags or PR
+  numbers for historical references.
+
 # Tooling
 
 - Use `bun` instead of `npm` wherever possible, except in `paseo/` (uses `npm` and its `package-lock.json`).
