@@ -584,5 +584,6 @@ checks Linux x64 (Ubuntu 24.04), macOS arm64 and x64, and Windows x64.
 ## Docs
 
 - [Performance](docs/performance.md): index of the [benchmark reports](#performance-document-set)
+- [Dictation research](docs/dictation-research.md): settings, delays, hints and word prediction, with the [roadmap](docs/dictation-roadmap.md)
 - [Ideas](docs/ideas.md) for model comparison, verified changes and configuration recovery
 - [Upstream candidates](docs/upstream.md): fixes worth sending to other projects
