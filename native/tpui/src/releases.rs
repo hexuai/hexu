@@ -338,7 +338,9 @@ fn cleanup_old_with(
 
 #[cfg(windows)]
 fn cleanup_old(program: &Path) {
-    cleanup_old_with(program, Duration::from_secs(5), Duration::from_millis(200), std::fs::remove_file);
+    cleanup_old_with(program, Duration::from_secs(5), Duration::from_millis(200), |path: &Path| {
+        std::fs::remove_file(path)
+    });
 }
 
 /// Renames a file that a virus scanner may have open for a moment, since it is new or just ran.
