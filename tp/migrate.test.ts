@@ -53,6 +53,7 @@ function makeFixture(opts?: {
   includePrefixOnPath?: boolean;
   extraPathPrefix?: string[];
   extraPathSuffix?: string[];
+  includeGit?: boolean;
   tpVersion?: string;
   isInteractive?: boolean;
   commandHandler?: (cmd: string, args: string[]) => CommandResult;
@@ -106,9 +107,16 @@ function makeFixture(opts?: {
   writeFileSync(join(binDir, win ? "tp.exe" : "tp"), "#!/bin/sh\n");
   writeFileSync(join(paseoHome, "config.json"), JSON.stringify({ daemon: { listen: "127.0.0.1:6767" } }));
 
+  const sysBin = join(root, "sys-bin");
+  if (opts?.includeGit !== false) {
+    mkdirSync(sysBin, { recursive: true });
+    writeFileSync(join(sysBin, win ? "git.exe" : "git"), "#!/bin/sh\n");
+  }
+
   const pathParts: string[] = [
     ...(opts?.extraPathPrefix ?? []),
     ...(opts?.includePrefixOnPath === false ? [] : [binDir]),
+    ...(opts?.includeGit !== false ? [sysBin] : []),
     ...(opts?.extraPathSuffix ?? []),
   ];
   const delim = win ? ";" : ":";
@@ -132,6 +140,7 @@ function makeFixture(opts?: {
       paseoHome,
       env: {
         HOME: homeDir,
+        USER: "tester",
         PATH: pathParts.join(delim),
         SHELL: "/bin/zsh",
       },
@@ -142,6 +151,12 @@ function makeFixture(opts?: {
       tpConfigPath: join(xdgConfigHome, "turbopaseo", "config.json"),
       systemPaths: {
         systemdSystemDirs: [join(root, "etc", "systemd", "system")],
+        systemdUserVendorDirs: [
+          join(root, "etc", "systemd", "user"),
+          join(root, "usr", "lib", "systemd", "user"),
+          join(root, "lib", "systemd", "user"),
+        ],
+        xdgAutostartSystemDirs: [join(root, "etc", "xdg", "autostart")],
         launchdSystemDirs: [join(root, "Library", "LaunchDaemons")],
         homebrewRoots: [join(root, "opt", "homebrew")],
         nixProfileBins: [join(root, "nix-profile", "bin")],
@@ -153,6 +168,8 @@ function makeFixture(opts?: {
         dpkgStatus: join(root, "var", "lib", "dpkg", "status"),
         rpmDbs: [join(root, "var", "lib", "rpm")],
         systemdRuntime: join(root, "run", "systemd", "system"),
+        cgroupRoot: join(root, "sys", "fs", "cgroup"),
+        mountsFile: join(root, "proc", "self", "mountinfo"),
       },
       probeSystemPackages: true,
       runCommand: (cmd, args) => {
@@ -659,5 +676,273 @@ describe("tp migrate", () => {
     const verified = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
     expect(verified.counts.blockers).toBe(0);
     expect(verified.counts.warnings).toBe(0);
+  });
+
+  test("detects vendor /usr/lib/systemd/user/paseo.service, creates zz-turbopaseo.conf drop-in with backup, respects masking and idempotency", async () => {
+    const f = makeFixture({
+      commandHandler: (cmd, args) => {
+        if (cmd === "systemctl" && args.includes("daemon-reload")) return { status: 0, stdout: "", stderr: "" };
+        if (cmd === "systemctl" && args.includes("is-enabled")) return { status: 0, stdout: "enabled\n", stderr: "" };
+        if (cmd === "systemctl" && args.includes("is-active")) return { status: 0, stdout: "active\n", stderr: "" };
+        return { status: 1, stdout: "", stderr: "" };
+      },
+    });
+    mkdirSync(f.ctx.systemPaths.systemdRuntime, { recursive: true });
+    const vendorDir = f.ctx.systemPaths.systemdUserVendorDirs[1]; // /usr/lib/systemd/user
+    mkdirSync(vendorDir, { recursive: true });
+    const vendorUnit = join(vendorDir, "paseo.service");
+    const vendorContent = "[Unit]\nDescription=Vendor Paseo\n\n[Service]\nExecStart=/usr/bin/paseo daemon run --home %h/.paseo\n";
+    writeFileSync(vendorUnit, vendorContent);
+
+    // Pre-existing zz-turbopaseo.conf without ExecStart (should be backed up before replacing)
+    const dropInDir = join(f.xdgConfigHome, "systemd", "user", "paseo.service.d");
+    mkdirSync(dropInDir, { recursive: true });
+    const overridePath = join(dropInDir, "zz-turbopaseo.conf");
+    writeFileSync(overridePath, "# old comment only\n[Service]\nEnvironment=FOO=1\n");
+
+    const report = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    expect(report.changed).toBe(true);
+    const finding = report.findings.find((i) => i.id === "service.stale_systemd_vendor_user")!;
+    expect(finding).toBeDefined();
+    expect(finding.severity).toBe("blocker");
+    expect(finding.fixable).toBe(true);
+
+    // Vendor unit must NEVER be modified!
+    expect(readFileSync(vendorUnit, "utf8")).toBe(vendorContent);
+    // Existing zz-turbopaseo.conf backed up and replaced with ExecStart= reset + rewritten ExecStart
+    expect(readFileSync(`${overridePath}.pre-tp-migrate.bak`, "utf8")).toContain("Environment=FOO=1");
+    const dropIn = readFileSync(overridePath, "utf8");
+    expect(dropIn).toContain("ExecStart=\nExecStart=%h/.local/bin/paseo-tp daemon run --home %h/.paseo");
+    expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("daemon-reload"))).toBe(true);
+    expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("restart"))).toBe(false);
+
+    // Idempotent second run
+    const second = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    expect(second.findings.some((i) => i.id === "service.stale_systemd_vendor_user")).toBe(false);
+    expect(second.changed).toBe(false);
+
+    // Masked vendor unit in ~/.config/systemd/user/paseo.service -> /dev/null is skipped
+    rmSync(overridePath, { force: true });
+    symlinkSync("/dev/null", join(f.xdgConfigHome, "systemd", "user", "paseo.service"));
+    const masked = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
+    expect(masked.findings.some((i) => i.id === "service.stale_systemd_vendor_user")).toBe(false);
+  });
+
+  test("reports failed, disabled, conflicting enabled systemd user units, linger disabled, and missing AssertPathIsMountPoint", async () => {
+    const f = makeFixture({
+      commandHandler: (cmd, args) => {
+        if (cmd === "systemctl" && args[1] === "is-enabled" && args[2] === "paseo.service") {
+          return { status: 1, stdout: "disabled\n", stderr: "" };
+        }
+        if (cmd === "systemctl" && args[1] === "is-active" && args[2] === "paseo.service") {
+          return { status: 3, stdout: "failed\n", stderr: "" };
+        }
+        if (cmd === "systemctl" && args[1] === "is-enabled" && args[2] === "paseo-bun.service") {
+          return { status: 0, stdout: "enabled\n", stderr: "" };
+        }
+        if (cmd === "systemctl" && args[1] === "is-active" && args[2] === "paseo-bun.service") {
+          return { status: 0, stdout: "active\n", stderr: "" };
+        }
+        if (cmd === "loginctl" && args[0] === "show-user") {
+          return { status: 0, stdout: "no\n", stderr: "" };
+        }
+        return { status: 1, stdout: "", stderr: "" };
+      },
+    });
+    mkdirSync(f.ctx.systemPaths.systemdRuntime, { recursive: true });
+    const userDir = join(f.xdgConfigHome, "systemd", "user");
+    mkdirSync(userDir, { recursive: true });
+
+    const unmountedDir = join(f.root, "mnt", "paseo-xfs");
+    mkdirSync(unmountedDir, { recursive: true });
+    const missingMount = join(f.root, "mnt", "missing-vol");
+    mkdirSync(join(f.root, "proc", "self"), { recursive: true });
+    writeFileSync(f.ctx.systemPaths.mountsFile, "22 1 0:21 / / rw,relatime - ext4 /dev/sda1 rw\n");
+
+    writeFileSync(
+      join(userDir, "paseo.service"),
+      [
+        "[Unit]",
+        `AssertPathIsMountPoint=${unmountedDir}`,
+        `AssertPathIsMountPoint=${missingMount}`,
+        "[Service]",
+        "ExecStart=%h/.local/bin/paseo-tp daemon run --home %h/.paseo",
+      ].join("\n"),
+    );
+
+    // Single disabled & failed unit
+    const single = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
+    const singleIds = single.findings.map((i) => i.id);
+    expect(singleIds).toContain("service.systemd_unit_failed");
+    expect(singleIds).toContain("service.systemd_unit_disabled");
+    expect(singleIds).toContain("service.systemd_linger_disabled");
+    expect(singleIds).toContain("service.systemd_mount_missing");
+    expect(singleIds).toContain("service.systemd_mount_not_mounted");
+    const failedFinding = single.findings.find((i) => i.id === "service.systemd_unit_failed")!;
+    expect(failedFinding.manual_command).toContain("journalctl --user -u paseo.service");
+    expect(single.findings.find((i) => i.id === "service.systemd_linger_disabled")!.manual_command).toBe(
+      "loginctl enable-linger tester",
+    );
+
+    // Add second enabled conflicting unit paseo-bun.service
+    writeFileSync(
+      join(userDir, "paseo-bun.service"),
+      "[Service]\nExecStart=%h/.local/bin/paseo-tp daemon run --home %h/.paseo\n",
+    );
+    const conflict = await runMigrate(f.ctx, { fix: false, yes: false, dryRun: true, includeDaemon: false });
+    const conflictFinding = conflict.findings.find((i) => i.id === "service.conflicting_systemd_units")!;
+    expect(conflictFinding).toBeDefined();
+    expect(conflictFinding.summary).toContain("paseo-bun.service (enabled, active)");
+    expect(conflictFinding.summary).toContain("paseo.service (disabled, failed)");
+    expect(conflictFinding.manual_command).toBe("systemctl --user disable --now paseo-bun.service");
+  });
+
+  test("offers opt-in --install-service when no user unit exists, never overwrites existing unit, never starts without --include-daemon", async () => {
+    const f = makeFixture({
+      commandHandler: (cmd, args) => {
+        if (cmd === "systemctl" && args.includes("show-environment")) return { status: 0, stdout: "HOME=/tmp\n", stderr: "" };
+        if (cmd === "systemctl" && args.includes("daemon-reload")) return { status: 0, stdout: "", stderr: "" };
+        if (cmd === "systemctl" && args.includes("enable")) return { status: 0, stdout: "", stderr: "" };
+        if (cmd === "systemctl" && args.includes("start")) return { status: 0, stdout: "", stderr: "" };
+        return { status: 1, stdout: "", stderr: "" };
+      },
+    });
+    mkdirSync(f.ctx.systemPaths.systemdRuntime, { recursive: true });
+    const unitPath = join(f.xdgConfigHome, "systemd", "user", "paseo.service");
+
+    // Without --install-service: info finding only, NOT fixable, nothing created
+    const infoOnly = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    const infoFinding = infoOnly.findings.find((i) => i.id === "service.no_systemd_user_unit")!;
+    expect(infoFinding).toBeDefined();
+    expect(infoFinding.severity).toBe("info");
+    expect(infoFinding.fixable).toBe(false);
+    expect(existsSync(unitPath)).toBe(false);
+
+    // With --install-service --fix --yes (no --include-daemon): creates + reloads + enables, NEVER starts!
+    const installed = await runMigrate(f.ctx, {
+      fix: true,
+      yes: true,
+      dryRun: false,
+      includeDaemon: false,
+      installService: true,
+    });
+    expect(installed.changed).toBe(true);
+    expect(installed.install_service).toBe(true);
+    expect(existsSync(unitPath)).toBe(true);
+    const unitContent = readFileSync(unitPath, "utf8");
+    expect(unitContent).toContain("ExecStart=%h/.local/bin/paseo-tp daemon run --home %h/.paseo");
+    expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("daemon-reload"))).toBe(true);
+    expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("enable"))).toBe(true);
+    expect(f.commandsRun.some((c) => c.cmd === "systemctl" && c.args.includes("start"))).toBe(false);
+
+    // Re-running with --install-service refuses to overwrite existing unit and is idempotent
+    writeFileSync(unitPath, `${unitContent}# user customization\n`);
+    const again = await runMigrate(f.ctx, {
+      fix: true,
+      yes: true,
+      dryRun: false,
+      includeDaemon: false,
+      installService: true,
+    });
+    expect(again.changed).toBe(false);
+    expect(again.findings.some((i) => i.id === "service.no_systemd_user_unit")).toBe(false);
+    expect(readFileSync(unitPath, "utf8")).toContain("# user customization");
+  });
+
+  test("audits stale sockets, orphaned Paseo processes, PASEO_HOME writability, worktrees.root, legacy ~/.paseo-bun, git/cgroup/bwrap/glibc, autostart, tpui.desktop, agent configs, and crontab", async () => {
+    const f = makeFixture({
+      includeGit: false,
+      commandHandler: (cmd, args) => {
+        if (cmd === "ldd" && args[0] === "--version") {
+          return { status: 0, stdout: "ldd (GNU libc) 2.27\n", stderr: "" };
+        }
+        if (cmd === "crontab" && args[0] === "-l") {
+          return { status: 0, stdout: "@reboot /home/u/.bun/bin/paseo-bun daemon start\n", stderr: "" };
+        }
+        return { status: 1, stdout: "", stderr: "" };
+      },
+    });
+
+    // Stale sockets in home and XDG_RUNTIME_DIR
+    const homeSock = join(f.paseoHome, "daemon.sock");
+    const runtimeDir = join(f.root, "run-user");
+    mkdirSync(runtimeDir, { recursive: true });
+    f.ctx.env.XDG_RUNTIME_DIR = runtimeDir;
+    const runtimeSock = join(runtimeDir, "paseo-ipc.sock");
+    writeFileSync(homeSock, "");
+    writeFileSync(runtimeSock, "");
+
+    // Orphaned Paseo worker in /proc
+    mkdirSync(join(f.ctx.systemPaths.procRoot, "7777"), { recursive: true });
+    f.ctx.processExecutableFn = (pid) => (pid === 7777 ? "/opt/old/paseo-worker" : null);
+    f.ctx.processCmdlineFn = (pid) => (pid === 7777 ? "/opt/old/paseo-worker --home /tmp/x" : null);
+
+    // Unwritable daemon.db, missing worktrees.root, legacy ~/.paseo-bun
+    const dbPath = join(f.paseoHome, "daemon.db");
+    writeFileSync(dbPath, "");
+    chmodSync(dbPath, 0o400);
+    const missingWorktrees = join(f.root, "missing-worktrees");
+    writeFileSync(
+      join(f.paseoHome, "config.json"),
+      JSON.stringify({ daemon: { listen: "127.0.0.1:6767" }, worktrees: { root: missingWorktrees } }),
+    );
+    mkdirSync(join(f.homeDir, ".paseo-bun"), { recursive: true });
+
+    // tpui installed with stale tpui.desktop Exec=
+    writeFileSync(join(f.releaseDir, "tpui"), "#!/bin/sh\n");
+    writeFileSync(join(f.releaseDir, "tpui.desktop"), "[Desktop Entry]\nName=TPUI\nExec=/placeholder\nIcon=/placeholder\n");
+    symlinkSync(join(f.optDir, "current", "tpui"), join(f.binDir, "tpui"));
+    const desktopDir = join(f.prefix, "share", "applications");
+    mkdirSync(desktopDir, { recursive: true });
+    const tpuiDesktop = join(desktopDir, "tpui.desktop");
+    writeFileSync(tpuiDesktop, "[Desktop Entry]\nName=TPUI\nExec=/opt/old/tpui\n");
+
+    // XDG autostart entries (user + system)
+    const userAutostart = join(f.xdgConfigHome, "autostart");
+    const sysAutostart = f.ctx.systemPaths.xdgAutostartSystemDirs[0];
+    mkdirSync(userAutostart, { recursive: true });
+    mkdirSync(sysAutostart, { recursive: true });
+    const userAutoFile = join(userAutostart, "paseo-bun.desktop");
+    writeFileSync(userAutoFile, "[Desktop Entry]\nName=Paseo Bun\nExec=/home/u/.bun/bin/paseo-bun\n");
+    writeFileSync(join(sysAutostart, "paseo.desktop"), "[Desktop Entry]\nName=Paseo\nExec=/usr/bin/paseo\n");
+
+    // Agent/editor MCP config & crontab binary on PATH
+    const cronBin = join(f.root, "cron-bin");
+    mkdirSync(cronBin, { recursive: true });
+    writeFileSync(join(cronBin, "crontab"), "#!/bin/sh\n");
+    f.ctx.env.PATH = `${f.binDir}:${cronBin}`;
+    const claudeCfg = join(f.homeDir, ".claude.json");
+    writeFileSync(claudeCfg, JSON.stringify({ mcpServers: { paseo: { command: "/usr/bin/paseo" } } }));
+
+    const report = await runMigrate(f.ctx, { fix: true, yes: true, dryRun: false, includeDaemon: false });
+    const ids = report.findings.map((i) => i.id);
+
+    expect(ids).toContain("daemon.stale_socket");
+    expect(ids).toContain("daemon.orphaned_processes");
+    expect(ids).toContain("home.ownership_or_permissions");
+    expect(ids).toContain("home.worktrees_root_missing");
+    expect(ids).toContain("home.legacy_paseo_bun_home");
+    expect(ids).toContain("environment.missing_git");
+    expect(ids).toContain("environment.cgroup_v2_unavailable");
+    expect(ids).toContain("environment.missing_sandbox_tools");
+    expect(ids).toContain("environment.glibc_too_old");
+    expect(ids).toContain("service.xdg_autostart_paseo");
+    expect(ids).toContain("service.xdg_autostart_system");
+    expect(ids).toContain("links.stale_tpui");
+    expect(ids).toContain("environment.agent_config_old_paseo");
+    expect(ids).toContain("service.crontab_old_paseo");
+
+    // Safe fixes applied: stale sockets removed, user autostart disabled with backup, tpui.desktop refreshed with backup
+    expect(existsSync(homeSock)).toBe(false);
+    expect(existsSync(runtimeSock)).toBe(false);
+    expect(existsSync(`${userAutoFile}.pre-tp-migrate.bak`)).toBe(true);
+    expect(readFileSync(userAutoFile, "utf8")).toContain("Hidden=true");
+    expect(existsSync(`${tpuiDesktop}.pre-tp-migrate.bak`)).toBe(true);
+    expect(readFileSync(tpuiDesktop, "utf8")).toContain(join(f.binDir, "tpui"));
+    // Agent config was NOT modified
+    expect(readFileSync(claudeCfg, "utf8")).toContain("/usr/bin/paseo");
+
+    // Restore db mode so afterEach cleanup succeeds cleanly
+    chmodSync(dbPath, 0o600);
   });
 });

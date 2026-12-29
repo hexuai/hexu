@@ -687,9 +687,10 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const yes = args.yes === "true";
       const dryRun = args["dry-run"] === "true";
       const includeDaemon = args["include-daemon"] === "true";
+      const installService = args["install-service"] === "true";
       const ctx = defaultMigrateContext(PREFIX, directory, SELF, VERSION);
       ctx.withLock = lockedSync;
-      const migrateReport = await runMigrate(ctx, { fix, yes, dryRun, includeDaemon });
+      const migrateReport = await runMigrate(ctx, { fix, yes, dryRun, includeDaemon, installService });
       emitMigrateReport(migrateReport);
       return;
     }

@@ -51,6 +51,11 @@ const INCLUDE_DAEMON: Arg = {
   type: "boolean",
   description: "also switch a running daemon or restart an updated user service (interrupts active agents)",
 };
+const INSTALL_SERVICE: Arg = {
+  name: "--install-service",
+  type: "boolean",
+  description: "create and enable ~/.config/systemd/user/paseo.service when no Paseo user service exists (Linux)",
+};
 const GLOBAL: Arg[] = [
   {
     name: "--output",
@@ -228,15 +233,16 @@ export const COMMANDS: Command[] = [
   {
     name: "migrate",
     description: "Audit existing Paseo installations for conflicts and offer safe fixes",
-    notes: "Inspects system packages, PATH precedence, symlinks, shell configs, daemons, services, plugins and home data. In a terminal, offers to apply safe, reversible fixes; non-interactive and JSON runs never prompt and apply fixes only with --fix or --apply. Stopping or restarting a running daemon requires --include-daemon (and --yes when non-interactive).",
+    notes: "Inspects system packages, PATH precedence, symlinks, shell configs, daemons, services, autostart entries, runtime prerequisites, plugins and home data. In a terminal, offers to apply safe, reversible fixes; non-interactive and JSON runs never prompt and apply fixes only with --fix or --apply. Creating a new systemd user service requires --install-service. Stopping or restarting a running daemon requires --include-daemon (and --yes when non-interactive).",
     examples: [
       "tp migrate",
       "tp migrate --dry-run",
       "tp migrate --fix --yes",
+      "tp migrate --install-service --fix --yes",
       "tp migrate --home ~/.paseo --json",
     ],
     effects: "idempotent",
-    args: [HOME, FIX, APPLY, YES, MIGRATE_DRY_RUN, INCLUDE_DAEMON],
+    args: [HOME, FIX, APPLY, YES, MIGRATE_DRY_RUN, INCLUDE_DAEMON, INSTALL_SERVICE],
     errors: ["io", "daemon", "conflict", "locked"],
     output: {
       cardinality: "single",
@@ -246,6 +252,7 @@ export const COMMANDS: Command[] = [
         { name: "dry_run", type: "boolean" },
         { name: "fix_requested", type: "boolean" },
         { name: "include_daemon", type: "boolean" },
+        { name: "install_service", type: "boolean" },
         CHANGED,
         {
           name: "counts",
@@ -541,7 +548,7 @@ export function parse(argv: string[]): Invocation {
   }
   const words: string[] = [];
   const options: Record<string, string> = {};
-  const local = [HOME, FORCE, FOLLOW, LINES, DRY_RUN, FIX, APPLY, YES, INCLUDE_DAEMON];
+  const local = [HOME, FORCE, FOLLOW, LINES, DRY_RUN, FIX, APPLY, YES, INCLUDE_DAEMON, INSTALL_SERVICE];
   const known = [...GLOBAL, ...local];
   let onlyWords = false;
   for (let index = 0; index < argv.length; index++) {
