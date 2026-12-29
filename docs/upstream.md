@@ -74,3 +74,12 @@ All were reproduced on unmodified `main` (`63ea3e5`) before filing. No patches.
 | Paseo `toCodexMcpConfig` cast to `{ type: never }` | Not a bug: a working exhaustiveness check (`tsc` rejects a new config type; the branch throws at run time). | Nothing to fix. |
 | quick-format-unescaped skipping `args[0]` after an object format argument | The project's own test asserts that output; the README does not describe the case. | Tested behaviour, not a bug by the project's own definition. |
 | sherpa-onnx-node: no `free()`, `dictDir` dropped | Not bugs: native objects are released by a finalizer on garbage collection, and the C API marks `dict_dir` as unused. Paseo's `free?.()` calls do nothing and it passes a field that is ignored. | Nothing to send upstream. A cleanup in Paseo at most. |
+
+## Agents in a sandbox (2026-12-29)
+
+Found while the bug reports of `tpui` learned to keep Claude Code in a sandbox, checked against Paseo `main` at `68de943`.
+
+| Candidate | Finding | Action |
+| --- | --- | --- |
+| Paseo: Claude's request for network access has no title | When a sandboxed command reaches for a host, Claude Code 2.1.358 asks with the tool `SandboxNetworkAccess`. The chat shows that name, and the notification is `{"host":"example.com"}`. With the fix both read "Allow network access to example.com". Tried with a real agent on daemons built from `main` and from the branch, on Linux only. The new test fails on `main`; `agent.test.ts` passes 158 of 158. `tpui` makes its own title, so it does not wait for this. | Issue https://github.com/getpaseo/paseo/issues/15487, PR https://github.com/getpaseo/paseo/pull/15488 |
+| Paseo: Codex options that turn off apps, plugins and the shell | `providerOptions.features` rejects `apps`, `plugins` and `shell_tool`, so a Codex agent keeps the apps and MCP servers of the user. | Not sent: https://github.com/getpaseo/paseo/pull/10625 by another contributor adds the three switches and is open. MCP servers from the user's own Codex config stay reachable after it, unless each is replaced by name, so `tpui` still treats Codex as not confined. |
