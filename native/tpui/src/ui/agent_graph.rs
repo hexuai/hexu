@@ -361,6 +361,7 @@ struct Shown {
     radius: f32,
     /// How clear it is: further away and beside the point is dimmer.
     clear: f32,
+    name: Option<(Rect, Arc<Galley>)>,
 }
 
 impl Scene<'_> {
@@ -384,7 +385,7 @@ impl Scene<'_> {
         self.graph.view.glide(&self.graph.galaxy, if moves { dt } else { 60.0 });
 
         let texture = self.graph.view.texture(ui.ctx());
-        let shown = self.project();
+        let mut shown = self.project();
         let hovered = sky.hover_pos().filter(|at| !self.graph.view.card.contains(*at));
         let under = hovered.filter(|_| !sky.dragged()).and_then(|at| body_at(&shown, at));
         let selected = self.graph.view.selected.as_ref()
@@ -416,8 +417,8 @@ impl Scene<'_> {
             }
             painter.add(Shape::mesh(canvas.mesh));
         }
-        is_fading |= self.place_names(&painter, &shown, selected, fade);
-        let system = self.draw_names(ui, &painter, &shown, selected, hovered);
+        is_fading |= self.place_names(&painter, &mut shown, selected, fade);
+        let system = self.draw_names(ui, &painter, &shown, hovered);
         if let Some(shown) = shown.iter().find(|shown| Some(shown.body) == lit && lit != selected) {
             let mut painter = painter.clone();
             painter.multiply_opacity(self.graph.galaxy.bodies[shown.body].lit);
@@ -606,6 +607,7 @@ impl Scene<'_> {
                     seen,
                     radius: radius.max(1.6),
                     clear,
+                    name: None,
                 })
             })
             .collect();
@@ -947,7 +949,7 @@ impl Scene<'_> {
     }
 
     /// Finds the names that fit and fades them in, and the others out. Returns whether some still change.
-    fn place_names(&mut self, painter: &Painter, shown: &[Shown], selected: Option<usize>, fade: f32) -> bool {
+    fn place_names(&mut self, painter: &Painter, shown: &mut [Shown], selected: Option<usize>, fade: f32) -> bool {
         let (view, now) = (self.view, self.graph.view.now);
         let mut taken = vec![
             Rect::from_min_size(view.min, Vec2::new(300.0, 58.0)),
@@ -956,16 +958,19 @@ impl Scene<'_> {
         ];
         // A name that shows keeps its place, and a new one needs some more room than it takes, or names that
         // are close to each other would take turns while the view moves.
-        let mut fits = |rect: Rect, named: f32| {
+        let discs: Vec<_> = shown.iter().map(|s| (s.seen.at, (s.radius + 4.0).powi(2))).collect();
+        let mut fits = |rect: Rect, named: f32, avoid_discs: bool| {
             let room = if named > 0.0 { rect } else { rect.expand(4.0) };
-            let is_free = view.contains_rect(rect) && !taken.iter().any(|t| t.intersects(room));
+            let is_free = view.contains_rect(rect)
+                && !taken.iter().any(|t| t.intersects(room))
+                && (!avoid_discs || misses_discs(rect, &discs));
             if is_free {
                 taken.push(rect.expand(3.0));
             }
             is_free
         };
         if let Some((rect, _)) = self.your_name(painter) {
-            fits(rect, 1.0);
+            fits(rect, 1.0, false);
         }
         let galaxy = &self.graph.galaxy;
         let mut systems: Vec<usize> = (0..galaxy.systems.len()).filter(|at| galaxy.systems[*at].members > 0).collect();
@@ -981,12 +986,12 @@ impl Scene<'_> {
             if now.see(view, system.at).is_some_and(|middle| system.radius * middle.scale >= least)
                 && let Some((rect, _)) = self.system_name(painter, system)
             {
-                system_named[at] = fits(rect, system.named);
+                system_named[at] = fits(rect, system.named, false);
             }
         }
         // First those one looks for, then those that show, then the largest.
         let is_dim = self.graph.view.dim > 0.5;
-        let mut order: Vec<_> = shown.iter()
+        let mut order: Vec<_> = shown.iter_mut()
             .filter(|s| s.clear > 0.3 && s.radius > 3.0)
             .map(|s| {
                 let body = &galaxy.bodies[s.body];
@@ -1005,8 +1010,11 @@ impl Scene<'_> {
             let body = &galaxy.bodies[shown.body];
             let is_large = shown.radius >= if is_named { 8.0 } else { 9.0 };
             if is_near || !is_dim && (is_large || self.calls(body)) {
-                let (rect, _) = self.body_name(painter, shown, is_selected);
-                body_named[shown.body] = fits(rect, body.named);
+                let (spots, galley) = self.body_name(painter, shown, is_selected);
+                if let Some(rect) = spots.into_iter().find(|&rect| fits(rect, body.named, true)) {
+                    shown.name = Some((rect, galley));
+                    body_named[shown.body] = true;
+                }
                 names += usize::from(body_named[shown.body]);
             }
         }
@@ -1045,14 +1053,21 @@ impl Scene<'_> {
         Some((Rect::from_min_size(Pos2::new(edge.at.x - size.x * 0.5, edge.at.y + 5.0), size), galley))
     }
 
-    fn body_name(&self, painter: &Painter, shown: &Shown, is_selected: bool) -> (Rect, Arc<Galley>) {
+    fn body_name(&self, painter: &Painter, shown: &Shown, is_selected: bool) -> ([Rect; 4], Arc<Galley>) {
         let body = &self.graph.galaxy.bodies[shown.body];
         let galley = truncated_galley(painter, &body.title, ui_font(Weight::Regular, 12.0), INK, 170.0);
         let wide = galley.size().x + if self.calls(body) { 16.0 } else { 0.0 };
         // Below the marks around the chosen one.
         let below = if is_selected { shown.radius * 1.3 + 14.0 } else { shown.radius + 7.0 };
-        let min = shown.seen.at + Vec2::new(-wide * 0.5, below);
-        (Rect::from_min_size(min, Vec2::new(wide, galley.size().y)), galley)
+        let at = shown.seen.at;
+        let high = galley.size().y;
+        let spots = [
+            Vec2::new(-wide * 0.5, below),
+            Vec2::new(-wide * 0.5, -below - high),
+            Vec2::new(below, -high * 0.5),
+            Vec2::new(-below - wide, -high * 0.5),
+        ];
+        (spots.map(|offset| Rect::from_min_size(at + offset, Vec2::new(wide, high))), galley)
     }
 
     /// Writes the names that show. Returns the project whose name is under the pointer.
@@ -1061,7 +1076,6 @@ impl Scene<'_> {
         ui: &Ui,
         painter: &Painter,
         shown: &[Shown],
-        selected: Option<usize>,
         pointer: Option<Pos2>,
     ) -> Option<usize> {
         let galaxy = &self.graph.galaxy;
@@ -1089,14 +1103,14 @@ impl Scene<'_> {
             if body.named == 0.0 {
                 continue;
             }
-            let (rect, galley) = self.body_name(painter, shown, Some(shown.body) == selected);
+            let Some((rect, galley)) = &shown.name else { continue };
             let mut left = rect.left();
             if self.calls(body) {
                 let (icon, color, _) = self.status(body);
                 paint_icon(ui, icon, Pos2::new(left + 6.0, rect.center().y), 12.0, color.gamma_multiply(body.named));
                 left += 16.0;
             }
-            write(painter, Pos2::new(left, rect.top()), galley, (shown.clear + 0.2).min(0.92) * body.named);
+            write(painter, Pos2::new(left, rect.top()), galley.clone(), (shown.clear + 0.2).min(0.92) * body.named);
         }
         found
     }
@@ -1662,6 +1676,12 @@ fn ease(value: &mut f32, is_on: bool, by: f32) -> bool {
 }
 
 /// Text on a soft shadow, readable on any part of the sky.
+fn misses_discs(rect: Rect, discs: &[(Pos2, f32)]) -> bool {
+    discs.iter().all(|&(center, radius_squared)| {
+        rect.clamp(center).distance_sq(center) >= radius_squared
+    })
+}
+
 fn write(painter: &Painter, at: Pos2, galley: Arc<Galley>, clear: f32) {
     let shadow = SKY.gamma_multiply(0.85 * clear);
     let back = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(7.0, 2.0));
@@ -1783,12 +1803,23 @@ mod tests {
     }
 
     #[test]
+    fn a_disc_blocks_labels_within_four_points() {
+        let center = Pos2::new(20.0, 20.0);
+        let discs = [(center, (10.0_f32 + 4.0).powi(2))];
+        let label = |x, y| Rect::from_min_size(Pos2::new(x, y), Vec2::new(20.0, 10.0));
+        assert!(!misses_discs(label(15.0, 33.0), &discs));
+        assert!(misses_discs(label(15.0, 34.0), &discs));
+        assert!(misses_discs(label(31.0, 31.0), &discs));
+    }
+
+    #[test]
     fn the_pointer_takes_the_nearest_body_and_small_ones_are_easy_to_hit() {
         let shown = |body: usize, x: f32, radius: f32, clear: f32| Shown {
             body,
             seen: Seen { at: Pos2::new(x, 0.0), scale: 1.0, depth: -(body as f32) },
             radius,
             clear,
+            name: None,
         };
         // In the order they are drawn: the last one is nearest.
         let all = [shown(0, 0.0, 30.0, 1.0), shown(1, 20.0, 12.0, 1.0), shown(2, 100.0, 2.0, 1.0), shown(3, 0.0, 40.0, 0.0)];
