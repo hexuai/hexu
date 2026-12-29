@@ -2069,7 +2069,7 @@ fn show_api_session_summary(
 }
 
 /// Groups an account's usage windows into display sections (such as Antigravity's
-/// `Gemini Models` and `Claude and GPT models`), with cleaned row labels.
+/// `Gemini models` and `Claude and GPT models`), with cleaned row labels.
 fn group_usage_windows(account: &SubscriptionAccount) -> Vec<(Option<&'static str>, Vec<(&UsageWindow, String)>)> {
     let Some(usage) = &account.usage else {
         return Vec::new();
@@ -2095,7 +2095,7 @@ fn group_usage_windows(account: &SubscriptionAccount) -> Vec<(Option<&'static st
         let has_named = !gemini.is_empty() || !claude_gpt.is_empty();
         let mut groups = Vec::new();
         for (title, mut windows) in [
-            (Some("Gemini Models"), gemini),
+            (Some("Gemini models"), gemini),
             (Some("Claude and GPT models"), claude_gpt),
             (has_named.then_some("Other models"), other),
         ] {
@@ -2135,7 +2135,6 @@ fn usage_window_display_label(window: &UsageWindow, grouped: bool) -> String {
             }
         }
         for prefix in [
-            "Gemini Models ",
             "Gemini models ",
             "Gemini ",
             "Claude and GPT models ",
@@ -3295,7 +3294,7 @@ mod tests {
 
         let groups = group_usage_windows(&account);
         assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].0, Some("Gemini Models"));
+        assert_eq!(groups[0].0, Some("Gemini models"));
         assert_eq!(
             groups[0].1.iter().map(|(_, label)| label.as_str()).collect::<Vec<_>>(),
             vec!["5h limit", "Weekly limit"]

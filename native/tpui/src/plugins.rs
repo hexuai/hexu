@@ -63,12 +63,17 @@ pub struct PluginLogEntry {
 pub struct UsageWindow {
     #[serde(default)]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_window_label")]
     pub label: String,
     #[serde(default)]
     pub used_percent: f64,
     #[serde(default)]
     pub resets_at: Option<String>,
+}
+
+/// Google writes "Gemini Models" beside "Claude and GPT models".
+fn read_window_label<'de, D: serde::Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    Ok(String::deserialize(from)?.replace("Gemini Models", "Gemini models"))
 }
 
 impl UsageWindow {
@@ -760,5 +765,20 @@ mod quota_tests {
         assert_eq!(account.max_used_percent(), Some(24.0));
         account.usage.as_mut().unwrap().windows.pop();
         assert_eq!(account.max_used_percent(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_groups_of_models_are_written_alike() {
+        let label = |label: &str| {
+            let window = serde_json::json!({ "id": "w", "label": label });
+            serde_json::from_value::<UsageWindow>(window).expect("a window").label
+        };
+        assert_eq!(label("Weekly · Gemini Models"), "Weekly · Gemini models");
+        assert_eq!(label("Weekly · Claude and GPT models"), "Weekly · Claude and GPT models");
     }
 }
