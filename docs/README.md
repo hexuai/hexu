@@ -1,34 +1,30 @@
 # TurboPaseo documentation
 
-Guides, release procedures, performance reports, research notes, and media for TPUI and the native Porffor daemon.
-
 ## Guides (`guides/`)
 
-- [TPUI guide](guides/tpui.md) — installing, building, and using the native Rust desktop interface.
-- [Native daemon guide](guides/daemon.md) — running, migrating, and configuring the Porffor daemon (`tp`).
-- [Porffor port](guides/porffor-port.md) — build architecture, compiler patches, and verification notes.
-- [Model usage](guides/model-usage.md) — picker rate hints, billing routes, and refresh steps.
+- [TPUI](guides/tpui.md): install, build and use the native desktop client.
+- [Native daemon](guides/daemon.md): run, migrate to and configure the Porffor daemon (`tp`).
+- [Porffor port](guides/porffor-port.md): build architecture, compiler patches, verification.
+- [Model usage](guides/model-usage.md): picker rate hints, billing routes, refresh steps.
 
 ## Releases (`releases/`)
 
-- [Release checklist](releases/releases.md) — release verification gates and publishing flow.
+- [Release checklist](releases/releases.md)
 
 ## Performance (`performance/`)
 
-- [Performance overview and log](performance/performance.md)
+- [Overview and log](performance/performance.md)
 - [TPUI frame times and scaling](performance/performance-tpui.md)
-- [Runtime, speech, and storage measurements](performance/performance-runtime.md)
-- [Benchmark artifacts](performance/benchmarks/) — raw JSON results, interactive HTML reports, flamegraphs, and picker profiles.
+- [Runtime, speech and storage](performance/performance-runtime.md)
+- [Benchmark artifacts](performance/benchmarks/): raw JSON, HTML reports, flamegraphs, picker profiles
 
 ## Research (`research/`)
 
-- [Porffor research](research/porffor-research.md), [roadmap](research/porffor-roadmap.md), and [upstream fixes](research/porffor-upstream.md)
-- [Dictation research](research/dictation-research.md), [roadmap](research/dictation-roadmap.md), and [transcription benchmark](research/transcription-benchmark.md)
-- [Picker performance](research/picker-performance.md) and [Turso vs SQLite](research/turso-vs-sqlite.md)
-- [Agent suspend research](research/agent-suspend-research.md), [Paseo upstream fixes](research/upstream.md), and [ideas](research/ideas.md)
+- Porffor: [research](research/porffor-research.md), [roadmap](research/porffor-roadmap.md), [upstream fixes](research/porffor-upstream.md)
+- Dictation: [research](research/dictation-research.md), [roadmap](research/dictation-roadmap.md), [transcription benchmark](research/transcription-benchmark.md)
+- [Picker performance](research/picker-performance.md), [Turso vs SQLite](research/turso-vs-sqlite.md), [agent suspend](research/agent-suspend-research.md)
+- [Paseo upstream fixes](research/upstream.md), [ideas](research/ideas.md)
 
 ## Images (`images/`)
 
-- [Logo](images/logo.png) — project branding.
-- [Screenshots](images/screenshots/) — TPUI interface and theme screenshots.
-- [Charts](images/charts/) — generated SVG performance charts and flamegraphs.
+[Logo](images/logo.png), [screenshots](images/screenshots/), [generated charts and flamegraphs](images/charts/)
