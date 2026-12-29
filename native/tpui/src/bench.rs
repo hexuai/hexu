@@ -317,7 +317,11 @@ impl Bench {
 }
 
 /// Steers the real window through `TPUI_SCRIPT="idle=6,hover=4,scroll=4"` and prints what the frames of
-/// each part cost the UI thread. The parts are listed in [`Script::drive`]. Seconds follow the name.
+/// each part cost the UI thread. The parts are listed in [`Script::drive`] and [`act`]. Seconds follow
+/// the name.
+///
+/// `first_us` holds the whole frames from the one that takes the action in, `gaps_ms` the time from one
+/// frame to the next while something moves, and `late` how many of them missed a refresh of the display.
 pub struct Script {
     parts: Vec<(String, f64)>,
     part: usize,
@@ -329,7 +333,94 @@ pub struct Script {
     cpu_us: f64,
     allocs: u64,
     allocs_seen: Vec<f64>,
+    /// When the frame before began, and the time between frames that asked for the next at once.
+    frame_at: Option<Instant>,
+    gaps: Vec<f32>,
+    refresh_ms: f32,
     report: Vec<serde_json::Value>,
+}
+
+/// The step in which a part acts. The costs of a frame are known two frames later.
+const ACTS_AT: u32 = 4;
+
+/// Does what the name of a part says, as in `key.ctrl+shift+k`, `text.word`, `view.Settings`,
+/// `click.0.5.0.9`, `rclick.0.1.0.3`, `point.0.5.0.5`, `notch.0.5.0.5` and `drag.0.2.0.5.0.4.0.5`.
+/// Places are shares of the window. Returns whether the name is one of these.
+fn act(name: &str, step: u32, size: egui::Vec2, input: &mut egui::RawInput, state: &mut AppState) -> bool {
+    use egui::{Event, Modifiers, PointerButton, pos2};
+    let Some((verb, rest)) = name.split_once('.') else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('.').collect();
+    let place = |at: usize| {
+        // Two numbers with a point each.
+        let number = |i: usize| format!("{}.{}", parts[i], parts[i + 1]).parse::<f32>().expect("a share");
+        pos2(size.x * number(at * 4), size.y * number(at * 4 + 2))
+    };
+    let press = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+    let since = step.saturating_sub(ACTS_AT);
+    let acts = step == ACTS_AT;
+    match verb {
+        "key" if acts => {
+            let mut modifiers = Modifiers::NONE;
+            let mut key = None;
+            for word in rest.split('+') {
+                match word {
+                    "ctrl" => (modifiers.ctrl, modifiers.command) = (true, true),
+                    "shift" => modifiers.shift = true,
+                    "alt" => modifiers.alt = true,
+                    word => key = egui::Key::from_name(word),
+                }
+            }
+            let key = key.unwrap_or_else(|| panic!("no key in {name}"));
+            input.events.push(Event::ModifiersChanged(modifiers));
+            for pressed in [true, false] {
+                input.events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+            }
+            input.events.push(Event::ModifiersChanged(Modifiers::NONE));
+        }
+        "text" if acts => input.events.push(Event::Text(rest.to_owned())),
+        "view" if acts => {
+            let view = serde_json::from_value(json!(rest)).unwrap_or_else(|_| panic!("no page {rest}"));
+            state.open_view(view);
+            crate::pane::changed();
+        }
+        "point" if acts => input.events.push(Event::PointerMoved(place(0))),
+        "click" | "rclick" => {
+            let button = if verb == "click" { PointerButton::Primary } else { PointerButton::Secondary };
+            match since {
+                0 if acts => input.events.push(Event::PointerMoved(place(0))),
+                2 => input.events.push(press(place(0), button, true)),
+                4 => input.events.push(press(place(0), button, false)),
+                _ => {}
+            }
+        }
+        "notch" if acts => {
+            input.events.push(Event::PointerMoved(place(0)));
+            input.events.push(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, -3.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            });
+        }
+        // There and back again, a hundred frames each way.
+        "drag" => match since {
+            0 if acts => input.events.push(Event::PointerMoved(place(0))),
+            0 => {}
+            1 => input.events.push(press(place(0), PointerButton::Primary, true)),
+            2..=201 => {
+                let part = 1.0 - ((since - 1) as f32 / 100.0 - 1.0).abs();
+                input.events.push(Event::PointerMoved(place(0) + (place(1) - place(0)) * part));
+            }
+            202 => input.events.push(press(place(0), PointerButton::Primary, false)),
+            _ => {}
+        },
+        "key" | "text" | "view" | "point" | "notch" => {}
+        _ => return false,
+    }
+    true
 }
 
 impl Script {
@@ -349,6 +440,9 @@ impl Script {
             cpu_us: 0.0,
             allocs: 0,
             allocs_seen: Vec::new(),
+            frame_at: None,
+            gaps: Vec::new(),
+            refresh_ms: 1000.0 / 60.0,
             report: Vec::new(),
         })
     }
@@ -362,6 +456,15 @@ impl Script {
             return;
         };
         let began = *self.began.get_or_insert_with(Instant::now);
+        let now = Instant::now();
+        let before = self.frame_at.replace(now);
+        // After a longer gap nothing moved.
+        if self.step > ACTS_AT
+            && let Some(before) = before
+            && now - before < std::time::Duration::from_millis(100)
+        {
+            self.gaps.push((now - before).as_secs_f32() * 1e3);
+        }
         // The first frames of a part still belong to the one before.
         if self.step > 3 && let Some(last) = last {
             let [a, b, c, d] = events.map(|n| n as f64);
@@ -383,6 +486,10 @@ impl Script {
         }
         input.focused = true;
         let (step, size) = (self.step as f32, input.screen_rect.unwrap_or(egui::Rect::NOTHING).size());
+        if let Some(rate) = ctx.input(|i| i.viewport().monitor_refresh_rate).filter(|rate| *rate > 1.0) {
+            self.refresh_ms = 1e3 / rate;
+        }
+        let is_action = act(&name, self.step, size, input, state);
         // Up and down between 0 and 1.
         let swing = 1.0 - ((step * 0.004) % 2.0 - 1.0).abs();
         let mut busy = true;
@@ -433,8 +540,13 @@ impl Script {
                     _ => {}
                 }
             }
-            // `idle` draws only what the app itself asks for.
-            _ => busy = false,
+            // `idle` and actions draw only what the app itself asks for.
+            _ => busy = self.step <= ACTS_AT + 1 || name.starts_with("drag."),
+        }
+        if is_action || name == "idle" {
+            // The part ends even if nothing moves.
+            let left = seconds - began.elapsed().as_secs_f64();
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.001)));
         }
         if busy {
             ctx.request_repaint();
@@ -453,9 +565,16 @@ impl Script {
         let frames = std::mem::take(&mut self.frames);
         let of = |i: usize| crate::frame_stats::percentiles(frames.iter().map(|f| f[i] as f32));
         let allocs = crate::frame_stats::percentiles(std::mem::take(&mut self.allocs_seen).into_iter().map(|n| n as f32));
+        let gaps = std::mem::take(&mut self.gaps);
+        let refresh = self.refresh_ms;
+        let late = gaps.iter().filter(|gap| **gap > refresh * 1.5).count();
+        let slowest = frames.iter().enumerate().max_by(|a, b| a.1[1].total_cmp(&b.1[1])).map(|(at, _)| at);
+        let first: Vec<f64> = frames.iter().skip(1).take(12).map(|f| f[1].round()).collect();
         let mut part = json!({
             "part": name, "frames": frames.len(), "fps": frames.len() as f64 / seconds,
             "layout_us": of(0), "total_us": of(1), "thread_cpu_us": of(2), "allocs": allocs, "why": why,
+            "first_us": first, "slowest": slowest, "gaps_ms": crate::frame_stats::percentiles(gaps.iter().copied()),
+            "asked": gaps.len(), "late": late,
         });
         for (i, name) in counters::NAMES.iter().enumerate() {
             part[*name] = json!(of(3 + i));
