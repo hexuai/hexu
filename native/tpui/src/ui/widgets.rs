@@ -3405,6 +3405,18 @@ pub fn titled_block(
         .rect_stroke(block.response.rect, radius, stroke, StrokeKind::Inside);
 }
 
+/// A command to run in a terminal, with a button that copies it.
+pub fn command_box(ui: &mut Ui, p: &Palette, text: &str) {
+    let width = ui.available_width();
+    let galley = wrapped_galley(ui, text, ui_mono(12.0), p.foreground, (width - 52.0).max(80.0));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, (galley.size().y + 16.0).round()), Sense::hover());
+    ui.painter().rect(rect, 6, field_fill(p), Stroke::new(1.0, p.border), StrokeKind::Inside);
+    ui.painter().galley(rect.min + Vec2::new(12.0, 8.0), galley, p.foreground);
+    let button = Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.center().y), Vec2::splat(24.0));
+    // A scope would let the next row start below the button instead of the box.
+    copy_button(&mut ui.new_child(egui::UiBuilder::new().max_rect(button)), p, "Copy the command", text);
+}
+
 /// A copy button that shows a check mark for a moment after a click.
 pub fn copy_button(ui: &mut Ui, p: &Palette, tooltip: &str, text: &str) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());

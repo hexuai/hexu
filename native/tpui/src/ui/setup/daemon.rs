@@ -8,8 +8,8 @@ use crate::theme::{Palette, ui_font, ui_row};
 use crate::tp::{self, Local, Trouble};
 use crate::ui::settings::{setting_row, setting_row_with};
 use crate::ui::widgets::{
-    ButtonKind, TextButton, Tone, badge, card, confirm_dialog, copy_button, field_fill, muted, paint_hairline,
-    paint_icon, paint_truncated_text, wrapped_galley,
+    ButtonKind, TextButton, Tone, badge, card, command_box, confirm_dialog, muted, paint_hairline, paint_icon,
+    paint_truncated_text,
 };
 use crate::win2k::{self, Edge};
 use egui::{CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -268,7 +268,8 @@ impl Daemon {
             self.look_again(ui, p);
         });
         if let Some(local) = local {
-            command(ui, p, &tp::typed(&local.report, "stop"));
+            ui.add_space(12.0);
+            command_box(ui, p, &tp::typed(&local.report, "stop"));
         }
     }
 
@@ -277,7 +278,8 @@ impl Daemon {
             Err(Trouble::Missing) => {
                 let how = "Run this command in a terminal. It installs next to your Paseo and changes nothing else yet.";
                 setting_row(ui, p, "TurboPaseo is not installed", how, |ui| self.look_again(ui, p));
-                command(ui, p, INSTALL);
+                ui.add_space(12.0);
+                command_box(ui, p, INSTALL);
                 return;
             }
             Err(Trouble::Failed(error)) => {
@@ -292,7 +294,8 @@ impl Daemon {
             setting_row(ui, p, "The daemon is not installed", "Run this command in a terminal to download it.", |ui| {
                 self.look_again(ui, p);
             });
-            command(ui, p, &tp::typed(&local.report, "install"));
+            ui.add_space(12.0);
+            command_box(ui, p, &tp::typed(&local.report, "install"));
             return;
         }
         if matches!(&state.connection, ConnectionState::Connected(info) if info.desktop_managed) {
@@ -395,18 +398,6 @@ impl Daemon {
 /// The folder that both daemons use, as in a sentence.
 pub(super) fn data_folder() -> String {
     crate::places::paseo_home().map_or_else(|| "~/.paseo".to_owned(), |home| home_relative(&home))
-}
-
-/// A command to run in a terminal, with a button that copies it.
-fn command(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.add_space(12.0);
-    let width = ui.available_width();
-    let galley = wrapped_galley(ui, text, crate::theme::ui_mono(12.0), p.foreground, width - 52.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, (galley.size().y + 16.0).round()), Sense::hover());
-    ui.painter().rect(rect, 6, field_fill(p), Stroke::new(1.0, p.border), StrokeKind::Inside);
-    ui.painter().galley(rect.min + Vec2::new(12.0, 8.0), galley, p.foreground);
-    let button = Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.center().y), Vec2::splat(24.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| copy_button(ui, p, "Copy the command", text));
 }
 
 struct Fact {

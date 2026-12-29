@@ -18,12 +18,12 @@ use crate::tp::{
     MigrateReport, ReleasesList, Report, RollbackResult, StatusReport, TpCli, Trouble,
 };
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, FieldStyle, IconButton, Tone, badge, confirm_dialog, copy_button, field_fill, fold_row,
+    CONTROL_HEIGHT, FieldStyle, IconButton, Tone, badge, command_box, confirm_dialog, copy_button, field_fill, fold_row,
     label_at, notice, paint_cached_text, paint_spinner, paint_waiting_ring, row_galley_top, segmented_control,
     text_field, wrapped_galley,
 };
 use crossbeam_channel::{Receiver, Sender};
-use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
+use egui::{Align2, Color32, Pos2, Sense, Stroke, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::{HashMap, HashSet};
 
@@ -1520,24 +1520,12 @@ fn fact_row(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
     label_at(ui, Pos2::new(rect.left() + column, top), galley);
 }
 
-fn command_box(ui: &mut Ui, p: &Palette, text: &str) {
-    let width = ui.available_width();
-    let galley = wrapped_galley(ui, text, ui_mono(12.0), p.foreground, (width - 52.0).max(80.0));
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, (galley.size().y + 16.0).round()), Sense::hover());
-    ui.painter().rect(rect, 6, field_fill(p), Stroke::new(1.0, p.border), StrokeKind::Inside);
-    ui.painter().galley(rect.min + Vec2::new(12.0, 8.0), galley, p.foreground);
-    let button = Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.center().y), Vec2::splat(24.0));
-    ui.scope_builder(UiBuilder::new().max_rect(button), |ui| {
-        copy_button(ui, p, "Copy command", text);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::theme::ThemeKind;
     use crate::tp::{ConfigSetting, ReleaseEntry};
-    use egui::{Event, PointerButton, RawInput};
+    use egui::{Event, PointerButton, RawInput, Rect};
 
     fn seeded_state(running: bool) -> DaemonControlState {
         let mut state = DaemonControlState::default();

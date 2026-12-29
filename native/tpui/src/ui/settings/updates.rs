@@ -10,11 +10,8 @@ use crate::releases::ReleaseStatus;
 use crate::state::plural;
 use crate::theme::ui_font;
 use crate::tp::{self, Local, Trouble, UpdateCheck, UpdateOutcome};
-use crate::ui::widgets::{
-    Tone, confirm_dialog, copy_button, field_fill, toggle_switch, wrapped_galley,
-};
+use crate::ui::widgets::{Tone, command_box, confirm_dialog, toggle_switch};
 use crossbeam_channel::Receiver;
-use egui::{Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use fastframe_fonts::Weight;
 
 const INSTALL_UNIX: &str =
@@ -570,6 +567,7 @@ fn show_daemon_card(
                     },
                 );
                 let install_cmd = if cfg!(windows) { INSTALL_WINDOWS } else { INSTALL_UNIX };
+                ui.add_space(12.0);
                 command_box(ui, p, install_cmd);
                 return;
             }
@@ -830,28 +828,6 @@ fn show_restart_confirm_dialog(
         Some(false) => tp_updates.confirm_daemon_restart = false,
         None => {}
     }
-}
-
-fn command_box(ui: &mut Ui, p: &Palette, text: &str) {
-    ui.add_space(12.0);
-    let width = ui.available_width();
-    let galley = wrapped_galley(ui, text, crate::theme::ui_mono(12.0), p.foreground, width - 52.0);
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(width, (galley.size().y + 16.0).round()), Sense::hover());
-    ui.painter().rect(
-        rect,
-        6,
-        field_fill(p),
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
-    );
-    ui.painter()
-        .galley(rect.min + Vec2::new(12.0, 8.0), galley, p.foreground);
-    let button =
-        Rect::from_center_size(Pos2::new(rect.right() - 20.0, rect.center().y), Vec2::splat(24.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
-        copy_button(ui, p, "Copy the command", text)
-    });
 }
 
 #[cfg(test)]
