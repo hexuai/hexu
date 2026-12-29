@@ -1200,6 +1200,16 @@ impl AppConfig {
         let mut cfg = Self::read(&path, Self::save_path().is_some()).unwrap_or_else(|| {
             let mut imported = Self::default();
             imported.import_official_paseo_settings();
+            if cfg!(target_os = "linux") && crate::plugin_aot::find_compiler_script().is_some() {
+                imported.experimental_aot_plugins = true;
+                imported.builtin_plugin_uis.subscriptions = false;
+                imported.builtin_plugin_uis.aliases = false;
+                imported.builtin_plugin_uis.cleanup = false;
+                imported.builtin_plugin_uis.yolo = false;
+                imported.builtin_plugin_uis.better_paseo = false;
+                imported.builtin_plugin_uis.daybreak = false;
+                imported.builtin_plugin_uis.nested_workspaces = false;
+            }
             imported.setup_pending = true;
             imported
         });

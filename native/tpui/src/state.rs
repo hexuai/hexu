@@ -3565,8 +3565,9 @@ impl AppState {
             .map(|p| (p.id.clone(), std::path::PathBuf::from(&p.path)))
             .collect();
         for (id, dir) in enabled {
-            if self.aot_plugins.try_load_cached(&id) {
-                // Recompile stale .so compiled by an older shim automatically.
+            if self.aot_plugins.try_load_cached(&id)
+                && crate::plugin_aot::find_client_entry(&dir).is_some()
+            {
                 let _ = self.aot_plugins.start_compile(id, dir, ctx.clone());
             }
         }

@@ -3696,7 +3696,7 @@ impl AotPluginHost {
     }
 
     /// Attempts to load a previously compiled `.so` from the cache directory once per plugin.
-    /// Returns `true` if a stale `.so` (older than the compiler script) was found and needs recompile.
+    /// Returns `true` on the first check when the plugin has no current library.
     pub fn try_load_cached(&mut self, plugin_id: &str) -> bool {
         let entry = self.entries.entry(plugin_id.to_owned()).or_default();
         if entry.cached_checked || entry.status == AotLoadStatus::Compiling || entry.status == AotLoadStatus::Loaded {
@@ -3705,7 +3705,7 @@ impl AotPluginHost {
         entry.cached_checked = true;
         let cache_dir = AppConfig::aot_cache_dir();
         let Some(so_path) = newest_cached_so(&cache_dir, plugin_id) else {
-            return false;
+            return true;
         };
         if is_so_older_than_compiler(&so_path) {
             return true;
