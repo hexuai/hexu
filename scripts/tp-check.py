@@ -1,12 +1,30 @@
 #!/usr/bin/env python3
 """Checks that a built tp keeps to clig.dev and clispec.dev, with a home and prefix of its own."""
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
+
+
+def release(folder: Path, name: str) -> str:
+    """Packs a release whose paseo, tpui and menu entry only have their names."""
+    files = folder / name
+    files.mkdir(parents=True)
+    for file in ("paseo", "tpui", "tpui.png"):
+        (files / file).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (files / file).chmod(0o755)
+    (files / "tpui.desktop").write_text("[Desktop Entry]\nExec=tpui\nIcon=tpui\n", encoding="utf-8")
+    tarball = folder / f"{name}.tar.gz"
+    with tarfile.open(tarball, "w:gz") as archive:
+        archive.add(files, arcname=name)
+    digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
+    Path(f"{tarball}.sha256").write_text(f"{digest}  {tarball.name}\n", encoding="utf-8")
+    return str(tarball)
 
 
 def main() -> None:
@@ -130,8 +148,30 @@ def main() -> None:
             json.dumps({"worktrees": {"root": "/mnt/paseo xfs/worktrees"}}), encoding="utf-8"
         )
         assert data("config", "get", "worktrees-root")["value"] == "/mnt/paseo xfs/worktrees"
+        assert os.listdir(Path(root) / "turbopaseo") == ["config.json"], "a draft stays"
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")
+
+        if os.name == "posix":
+            (Path(root) / "turbopaseo" / "config.json").unlink()
+            opt, links = Path(root) / "opt" / "turbopaseo", Path(root) / "bin"
+            for name in ("paseo-1", "paseo-2"):
+                done = run("install", release(Path(root) / "built", name))
+                assert done.returncode == 0, done
+                assert os.readlink(opt / "current") == name
+                for command in ("paseo", "tpui"):
+                    assert os.readlink(links / command) == str(opt / "current" / command)
+            assert (opt / "previous").read_text() == "paseo-1\n"
+            assert run("rollback").returncode == 0
+            assert os.readlink(opt / "current") == "paseo-1"
+            assert sorted(os.listdir(links)) == ["paseo", "tpui"], "a draft stays"
+            assert sorted(os.listdir(opt)) == [
+                "current",
+                "paseo-1",
+                "paseo-2",
+                "previous",
+                "release",
+            ]
     print("tp-check: passed")
 
 

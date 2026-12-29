@@ -42,7 +42,8 @@ base_url="https://github.com/$REPO/releases/latest/download"
 asset="tp-$host"
 
 tmp_dir="$(mktemp -d)"
-trap 'rm -rf "$tmp_dir"' EXIT INT TERM
+new_tp="$BIN_DIR/.tp.$$"
+trap 'rm -rf "$tmp_dir" "$new_tp"' EXIT INT TERM
 
 printf 'Downloading %s...\n' "$asset"
 curl -fsSL "$base_url/$asset" -o "$tmp_dir/$asset"
@@ -54,7 +55,8 @@ curl -fsSL "$base_url/$asset.sha256" -o "$tmp_dir/$asset.sha256"
 )
 
 mkdir -p "$BIN_DIR"
-install -m 755 "$tmp_dir/$asset" "$BIN_DIR/tp"
+install -m 755 "$tmp_dir/$asset" "$new_tp"
+mv -f "$new_tp" "$BIN_DIR/tp"
 
 TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install
 
