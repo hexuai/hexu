@@ -2324,6 +2324,7 @@ fn show_workspace_row(
         );
     }
     flow::opens(&resp);
+    let (on_page, p) = (p, &p.in_row(inspected));
 
     let cy = rect.center().y;
     let vis_depth = row.depth.min(6);
@@ -2502,7 +2503,7 @@ fn show_workspace_row(
                     spoken,
                 )
             });
-            paint_agent_context_menu(p, &resp, row, can_end, &mut action);
+            paint_agent_context_menu(on_page, &resp, row, can_end, &mut action);
             let mut tip = vec![(title.clone(), true)];
             let mut meta = plural(*process_count, "process");
             if let Some(st) = status_desc {
@@ -2512,7 +2513,7 @@ fn show_workspace_row(
             if !shown_ports.is_empty() {
                 tip.push((format_ports_tooltip(shown_ports), false));
             }
-            lines_tooltip(resp, p, &tip);
+            lines_tooltip(resp, on_page, &tip);
         }
         WorkspaceProcessRowKind::CoalescedGroup {
             label,
@@ -2568,7 +2569,7 @@ fn show_workspace_row(
                     spoken,
                 )
             });
-            paint_coalesced_context_menu(p, &resp, row, can_end, &mut action);
+            paint_coalesced_context_menu(on_page, &resp, row, can_end, &mut action);
             let mut tip = vec![(raw_command.clone(), true)];
             let sub = if *total_processes > *instance_count {
                 format!(
@@ -2591,7 +2592,7 @@ fn show_workspace_row(
             if !shown_ports.is_empty() {
                 tip.push((format_ports_tooltip(shown_ports), false));
             }
-            lines_tooltip(resp, p, &tip);
+            lines_tooltip(resp, on_page, &tip);
         }
         WorkspaceProcessRowKind::Process {
             info,
@@ -2651,10 +2652,10 @@ fn show_workspace_row(
                     ),
                 )
             });
-            paint_process_context_menu(p, &resp, row, inspected, shown_ports, can_end, &mut action);
+            paint_process_context_menu(on_page, &resp, row, inspected, shown_ports, can_end, &mut action);
             if !inspected {
                 let tip = process_hover_tooltip(state, info, shown_ports);
-                lines_tooltip(resp, p, &tip);
+                lines_tooltip(resp, on_page, &tip);
             }
         }
     }
@@ -3814,6 +3815,44 @@ mod tests {
         .collect();
         assert_eq!(cached_after, fresh_after);
         assert_eq!(cached_after.len(), 2, "agent header + remaining cargo process");
+    }
+
+    #[test]
+    fn the_texts_of_an_inspected_row_are_readable_on_the_classic_selection() {
+        let ctx = egui::Context::default();
+        let state = test_state();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Windows2000);
+        let info = test_proc(20, 1, "vite", "--port 5173", Owner::Paseo, 0.0, 10_000_000, vec![]);
+        let row = WorkspaceProcessRow {
+            key: "p20".into(),
+            depth: 1,
+            total_cpu: 0.0,
+            total_memory: info.memory,
+            listening_ports: Vec::new(),
+            open: Some(true),
+            kind: WorkspaceProcessRowKind::Process {
+                label: ProcessLabel { primary: "vite".into(), detail: "--port 5173".into() },
+                info,
+                agent_id: None,
+                has_children: true,
+                descendant_count: 0,
+            },
+        };
+        let mut worst = |inspected: bool, under: Color32| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                show_workspace_row(ui, &state, &p, &row, &[], inspected, None, true, 8);
+            });
+            out.textures_delta.clear();
+            let inks = out.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.override_text_color.unwrap_or(text.fallback_color)),
+                _ => None,
+            });
+            let contrasts: Vec<_> = inks.map(|ink| crate::theme::contrast(under.blend(ink), under)).collect();
+            assert_eq!(contrasts.len(), 4, "name, command, processor and memory");
+            contrasts.into_iter().fold(f32::INFINITY, f32::min)
+        };
+        assert!(worst(true, crate::win2k::SELECTION) >= 4.5);
+        assert!(worst(false, crate::win2k::WINDOW) >= 4.5);
     }
 
     #[test]
