@@ -96,4 +96,4 @@ The first build applies `patches/porffor/` to the pinned compiler in `.scratch/p
 - [Daemon commands](docs/daemon.md#commands), [resource limits](docs/daemon.md#memory-and-cpu-limits) and [scratch and cache mounts](docs/daemon.md#temporary-filesystem)
 - [Porffor research](docs/porffor-research.md), [roadmap](docs/porffor-roadmap.md) and [upstream fixes](docs/porffor-upstream.md)
 - [Dictation research](docs/dictation-research.md) and [roadmap](docs/dictation-roadmap.md)
-- [Ideas](docs/ideas.md) and [Paseo upstream fixes](docs/upstream.md)
+- [Ideas](docs/ideas.md), [agent suspend research](docs/agent-suspend-research.md) and [Paseo upstream fixes](docs/upstream.md)
