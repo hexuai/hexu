@@ -8,7 +8,7 @@ use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::explorer::{MARGIN, tab_scroll};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, MenuRow, TextButton, Tone, badge, card, checkbox,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, MenuRow, TextButton, Tone, badge, card, checkbox, command_box,
     confirm_removal, copy_button, empty_state, fold_row, hairline, menu_row, menu_row_height, middle_elided_galley, muted,
     notice, paint_cached_text, paint_icon, paint_truncated_text, segmented_control, text_field, tooltip,
 };
@@ -139,6 +139,33 @@ fn option_row(ui: &mut Ui, p: &Palette, label: &str, control: impl FnOnce(&mut U
         UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)),
     );
     control(&mut slot);
+}
+
+/// Shows a hint of the daemon, with a button that copies the command which it ends with.
+fn show_hint(ui: &mut Ui, p: &Palette, hint: &str) {
+    match command_at_end(hint) {
+        Some((text, command)) => {
+            ui.label(muted(p, text));
+            command_box(ui, p, command);
+        }
+        None => show_note(ui, p, hint),
+    }
+}
+
+/// Splits "Pull the image first: `podman pull image`." into its text and its command.
+fn command_at_end(hint: &str) -> Option<(&str, &str)> {
+    let (text, rest) = hint.split_once('`')?;
+    let command = rest.trim_end_matches('.').strip_suffix('`')?;
+    let is_command = command.contains(' ') && !command.contains('`');
+    is_command.then(|| (text.trim_end().trim_end_matches(':'), command))
+}
+
+/// Shows a text of the daemon, which puts names and commands in backticks.
+fn show_note(ui: &mut Ui, p: &Palette, text: &str) {
+    let style = crate::markdown::MdStyle { font_size: 13.0, code_font_size: 12.0, muted: true };
+    let doc = super::detail_render::cached_markdown_doc(text);
+    let mut doc = doc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    ui.push_id(text, |ui| doc.render(ui, p, style, None));
 }
 
 /// A path on one line, cut in its middle, with a button that copies it.
@@ -446,7 +473,7 @@ fn show_private_desktop_card(
         if let Some(hint) = &status.private_desktop.setup_hint
             && status.private_desktop.state != PrivateDesktopState::Running
         {
-            ui.label(muted(p, hint));
+            show_hint(ui, p, hint);
         }
         if let Some(err) = &status.private_desktop.error {
             notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
@@ -670,7 +697,7 @@ fn show_diagnostics_card(
         if !status.hints.is_empty() {
             hairline(ui, p);
             for hint in &status.hints {
-                ui.label(muted(p, format!("• {hint}")));
+                show_note(ui, p, &format!("- {hint}"));
             }
         }
 
@@ -730,6 +757,29 @@ mod tests {
     use crate::state::ExplorerTab;
     use crate::ui::explorer::show_right_explorer;
     use egui::Pos2;
+
+    #[test]
+    fn a_hint_that_ends_with_a_command_offers_it() {
+        let hint = "Pull the desktop image first: `podman pull ghcr.io/desktop:latest`.";
+        assert_eq!(command_at_end(hint), Some(("Pull the desktop image first", "podman pull ghcr.io/desktop:latest")));
+        let hints = ["Place `cua-driver` in `~/.local/bin`.", "Try Reset desktop to recreate a clean container.", "Run `it`"];
+        for hint in hints {
+            assert_eq!(command_at_end(hint), None, "{hint}");
+        }
+    }
+
+    #[test]
+    fn the_row_after_a_command_starts_below_it() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let top = ui.cursor().top();
+            command_box(ui, &p, "one\ntwo\nthree");
+            let height = ui.min_rect().bottom() - top;
+            assert!(ui.cursor().top() >= top + height, "{} is inside of the box", ui.cursor().top());
+        });
+        output.drop_without_applying_deltas();
+    }
 
     fn make_state(has_plugin: bool) -> AppState {
         let mut state = AppState::new(
