@@ -562,6 +562,57 @@ fn continues(shown: Option<&str>, next: Option<&str>) -> bool {
     next.is_none() || next == shown
 }
 
+fn is_delivered_prompt_call_id(call_id: &str) -> bool {
+    call_id.starts_with("paseo-agent-message:")
+        || call_id.starts_with("paseo-change-request:")
+        || call_id.starts_with("paseo-system:")
+}
+
+/// Out-of-band rows that can land mid-stream without starting a new assistant reply.
+fn is_assistant_stream_interruption(kind: &TimelineRowKind) -> bool {
+    match kind {
+        TimelineRowKind::Notification { .. } => true,
+        TimelineRowKind::ToolCall { call_id, .. } => is_delivered_prompt_call_id(call_id),
+        TimelineRowKind::Marker { icon: Icon::Plug, .. } => true,
+        TimelineRowKind::Marker { icon: Icon::ArrowRightLeft, text } => {
+            !text.starts_with("Switched from ")
+        }
+        _ => false,
+    }
+}
+
+/// Row index that an incoming `AssistantMessage` chunk continues, if any.
+/// Adjacent chunks merge per [`continues`]; crossing an out-of-band interruption row
+/// (notice, plugin marker, or daemon-delivered agent/system message) requires an
+/// explicit matching provider `message_id` so a separate reply never merges.
+fn find_continuing_assistant_index(
+    rows: &[TimelineRow],
+    message_id: Option<&str>,
+    turn_id: Option<&str>,
+) -> Option<usize> {
+    let last_idx = rows.len().checked_sub(1)?;
+    let mut idx = last_idx;
+    while is_assistant_stream_interruption(&rows[idx].kind) {
+        idx = idx.checked_sub(1)?;
+    }
+    let skipped = idx < last_idx;
+    let candidate = &rows[idx];
+    if !candidate.turn_metrics.is_empty()
+        || candidate.turn_id.as_deref().zip(turn_id).is_some_and(|(a, b)| a != b)
+    {
+        return None;
+    }
+    let TimelineRowKind::Assistant { message_id: shown, .. } = &candidate.kind else {
+        return None;
+    };
+    let matches_id = if skipped {
+        message_id.is_some() && shown.as_deref() == message_id
+    } else {
+        continues(shown.as_deref(), message_id)
+    };
+    matches_id.then_some(idx)
+}
+
 impl TimelineRow {
     /// True if sent locally and unconfirmed in history.
     const fn is_sent(&self) -> bool {
@@ -1041,7 +1092,15 @@ impl AgentTimeline {
             return None;
         }
         match &live.item {
-            TimelineItem::AssistantMessage { .. } | TimelineItem::Reasoning { .. } => Some(last),
+            TimelineItem::AssistantMessage { message_id, .. } => Some(
+                find_continuing_assistant_index(
+                    &self.rows,
+                    message_id.as_deref(),
+                    live.turn_id.as_deref(),
+                )
+                .map_or(last, |index| index.min(last)),
+            ),
+            TimelineItem::Reasoning { .. } => Some(last),
             TimelineItem::ToolCall { call_id, .. } => {
                 Some(self.call_id_index.get(call_id).map_or(last, |&index| index.min(last)))
             }
@@ -1342,25 +1401,21 @@ impl AgentTimeline {
                 }
             }
             TimelineItem::AssistantMessage { text, message_id } => {
-                let can_merge = self.rows.last().is_some_and(|last| {
-                    matches!(
-                        &last.kind,
-                        TimelineRowKind::Assistant { message_id: shown, .. }
-                            if continues(shown.as_deref(), message_id.as_deref())
-                    ) && last.turn_metrics.is_empty()
-                        && !last.turn_id.as_ref().zip(turn_id.as_ref()).is_some_and(|(a, b)| a != b)
-                });
-                if can_merge {
+                if let Some(idx) = find_continuing_assistant_index(
+                    &self.rows,
+                    message_id.as_deref(),
+                    turn_id.as_deref(),
+                ) {
                     let (clock, ts_secs) = self.resolve_timestamp(timestamp);
-                    if let Some(last) = self.rows.last_mut()
-                        && let TimelineRowKind::Assistant { md, .. } = &mut last.kind
+                    if let Some(target) = self.rows.get_mut(idx)
+                        && let TimelineRowKind::Assistant { md, .. } = &mut target.kind
                     {
                         md.append(&text);
                         if ts_secs.is_some() {
-                            last.ts_secs = ts_secs;
-                            last.time = clock;
+                            target.ts_secs = ts_secs;
+                            target.time = clock;
                         }
-                        set_metrics(last, turn_id, turn_metrics);
+                        set_metrics(target, turn_id, turn_metrics);
                     }
                     return;
                 }
@@ -15855,5 +15910,113 @@ mod tests {
         assert_eq!(provider_entry_name("grok", Some("Grok Work")), "Grok Work");
         assert_eq!(provider_entry_name("grok-cloud", Some("Grok Cloud")), "Grok Build Cloud");
         assert_eq!(provider_entry_name("grok-cloud", Some("Grok Build Cloud")), "Grok Build Cloud");
+    }
+
+    #[test]
+    fn mid_token_agent_message_does_not_split_streamed_assistant_table() {
+        let mut tl = AgentTimeline::new("a");
+        tl.loaded = true;
+        let part1 = "| `/home/maci/Projects/ad5m-decomp` | `e19eca64` | resume `AppClient::getUserInfo` (`0x001";
+        let part2 = "bbebc`) |\n| `/home/maci/Desktop/holiday-archive` | `fb0d55cb` | done |";
+
+        let chunk1 = LiveItem {
+            item: TimelineItem::AssistantMessage {
+                text: part1.into(),
+                message_id: Some("msg-1".into()),
+            },
+            timestamp: "2026-12-29T10:00:01Z".into(),
+            at: None,
+            turn_id: Some("turn-1".into()),
+            turn_metrics: Vec::new(),
+        };
+        tl.push_live(chunk1);
+
+        let agent_msg = LiveItem {
+            item: TimelineItem::ToolCall {
+                call_id: "paseo-agent-message:steer-1".into(),
+                name: "agent_message".into(),
+                mcp: None,
+                status: "completed".into(),
+                error: None,
+                detail: None,
+                metadata: None,
+            },
+            timestamp: "2026-12-29T10:00:02Z".into(),
+            at: None,
+            turn_id: Some("turn-1".into()),
+            turn_metrics: Vec::new(),
+        };
+        tl.push_live(agent_msg);
+
+        let chunk2 = LiveItem {
+            item: TimelineItem::AssistantMessage {
+                text: part2.into(),
+                message_id: Some("msg-1".into()),
+            },
+            timestamp: "2026-12-29T10:00:03Z".into(),
+            at: None,
+            turn_id: Some("turn-1".into()),
+            turn_metrics: Vec::new(),
+        };
+        // Retained row cache must be invalidated from the merged assistant row (index 0).
+        assert_eq!(tl.first_changed_by(&chunk2), Some(0));
+        tl.push_live(chunk2);
+
+        assert_eq!(tl.rows.len(), 2);
+        match &tl.rows[0].kind {
+            TimelineRowKind::Assistant { md, message_id } => {
+                assert_eq!(message_id.as_deref(), Some("msg-1"));
+                assert_eq!(md.source, format!("{part1}{part2}"));
+            }
+            other => panic!("expected unbroken assistant row at 0, got {other:?}"),
+        }
+        assert!(matches!(
+            &tl.rows[1].kind,
+            TimelineRowKind::ToolCall { call_id, .. } if call_id == "paseo-agent-message:steer-1"
+        ));
+
+        // A distinct assistant reply after the agent message stays a separate row.
+        let reply2 = LiveItem {
+            item: TimelineItem::AssistantMessage {
+                text: "Second reply".into(),
+                message_id: Some("msg-2".into()),
+            },
+            timestamp: "2026-12-29T10:00:04Z".into(),
+            at: None,
+            turn_id: Some("turn-1".into()),
+            turn_metrics: Vec::new(),
+        };
+        tl.push_live(reply2);
+        assert_eq!(tl.rows.len(), 3);
+
+        // A regular model tool call is never crossed even with the same message ID.
+        let model_tool = LiveItem {
+            item: TimelineItem::ToolCall {
+                call_id: "call-1".into(),
+                name: "bash".into(),
+                mcp: None,
+                status: "completed".into(),
+                error: None,
+                detail: None,
+                metadata: None,
+            },
+            timestamp: "2026-12-29T10:00:05Z".into(),
+            at: None,
+            turn_id: Some("turn-1".into()),
+            turn_metrics: Vec::new(),
+        };
+        tl.push_live(model_tool);
+        let after_tool = LiveItem {
+            item: TimelineItem::AssistantMessage {
+                text: "After tool".into(),
+                message_id: Some("msg-2".into()),
+            },
+            timestamp: "2026-12-29T10:00:06Z".into(),
+            at: None,
+            turn_id: Some("turn-1".into()),
+            turn_metrics: Vec::new(),
+        };
+        tl.push_live(after_tool);
+        assert_eq!(tl.rows.len(), 5);
     }
 }
