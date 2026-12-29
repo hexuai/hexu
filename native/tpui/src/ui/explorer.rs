@@ -848,6 +848,7 @@ fn show_code(
 ) {
     let metrics = CodeMetrics::new(ui, font_size, 1.5);
     let gutter = metrics.gutter(lines.len());
+    super::glass::paint_code_plate(ui.painter(), ui.available_rect_before_wrap(), p);
     ui.add_space(4.0);
     let view = ui.available_rect_before_wrap();
     let code_w = gutter + max_columns as f32 * metrics.column_width + 16.0;
@@ -2850,6 +2851,9 @@ fn show_diff_rows(
                 if matches!(row, FlatDiffRow::SplitLine { .. }) {
                     pane::zone(rect.with_max_x(rect.center().x.floor()));
                 }
+                if !matches!(row, FlatDiffRow::FileHeader { .. }) {
+                    super::glass::paint_code_plate(ui.painter(), rect, p);
+                }
                 let row_hovered = !over_pinned && ui.rect_contains_pointer(rect);
                 if row_hovered {
                     let target = match row {
@@ -3297,10 +3301,6 @@ mod tests {
     use crate::processes::{Owner, ProcessInfo};
 
     #[test]
-    fn gutter_digits_share_code_baselines_across_sizes_and_scales() {
-        for scale in [1.0, 1.25, 1.5] {
-            let ctx = egui::Context::default();
-    #[test]
     fn every_tab_ends_before_the_refresh_button() {
         let (ctx, mut state) = super::super::tests::test_ctx_and_state();
         ctx.enable_accesskit();
@@ -3333,6 +3333,10 @@ mod tests {
         }
     }
 
+    #[test]
+    fn gutter_digits_share_code_baselines_across_sizes_and_scales() {
+        for scale in [1.0, 1.25, 1.5] {
+            let ctx = egui::Context::default();
             ctx.set_pixels_per_point(scale);
             let p = Palette::for_theme(crate::theme::ThemeKind::Light);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

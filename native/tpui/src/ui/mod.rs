@@ -390,6 +390,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         win2k_window::hide();
     }
     win2k::set_active(win2k);
+    glass::set_active(state.palette.glass.is_some());
     win2k_window::sync(&ctx, state);
     if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, win2k) {
         state.changes.everything();

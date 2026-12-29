@@ -494,11 +494,16 @@ fn diff_kind_colors(p: &Palette, kind: DiffLineKind) -> (Color32, Color32) {
     }
 }
 
+/// What code lies on where no frame has a fill.
+fn bare_surface(p: &Palette) -> Color32 {
+    crate::ui::glass::code_plate_color(p).unwrap_or(p.surface1)
+}
+
 /// Resolves the opaque background surface under the current UI region.
 #[inline]
 pub fn active_diff_surface(ui: &Ui, p: &Palette) -> Color32 {
     let bg = ui.stack().bg_color();
-    if bg == Color32::TRANSPARENT { p.surface1 } else { bg }
+    if bg.is_opaque() { bg } else { bare_surface(p).blend(bg) }
 }
 
 /// Builds a syntax-highlighted + word-diff-composited `Galley` without consulting the cache.
@@ -1323,6 +1328,30 @@ mod tests {
             saw_distinct_word_colors.len() >= 2,
             "expected distinct syntax colours inside word-diff span"
         );
+    }
+
+    #[test]
+    fn code_is_readable_on_its_plate_over_every_part_of_the_glass_backdrop() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(20.0));
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            let Some(g) = p.glass else { continue };
+            for diff_kind in [DiffLineKind::Context, DiffLineKind::Add, DiffLineKind::Remove] {
+                let (row_bg, accent) = diff_kind_colors(&p, diff_kind);
+                let colors = DiffColors::new(&p, bare_surface(&p), row_bg, accent);
+                for at in (0..=400).map(|i| egui::Pos2::new((i % 20) as f32, (i / 20) as f32)) {
+                    let under = crate::ui::glass::card_color(screen, at, &p, g).blend(row_bg);
+                    for token in Token::ALL {
+                        let ratio = contrast(colors.row[token as usize], under);
+                        assert!(ratio >= 4.5, "{kind:?} {diff_kind:?} {token:?} at {at:?} on {under:?}: {ratio:.2}");
+                        if diff_kind == DiffLineKind::Context {
+                            let ratio = contrast(token.color(&p), under);
+                            assert!(ratio >= 4.5, "{kind:?} preview {token:?} at {at:?} on {under:?}: {ratio:.2}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

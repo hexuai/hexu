@@ -15,9 +15,22 @@ use eframe::{egui_wgpu, wgpu};
 use egui::{
     Color32, CornerRadius, Id, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::f32::consts::TAU;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+thread_local! {
+    static ACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this frame is drawn in a glass theme, for code that has no palette at hand.
+pub fn is_active() -> bool {
+    ACTIVE.with(Cell::get)
+}
+
+pub fn set_active(active: bool) {
+    ACTIVE.with(|a| a.set(active));
+}
 
 /// Stores the desktop/iOS wgpu swapchain format for `glass.wgsl`.
 pub fn set_target_format(ctx: &egui::Context, format: wgpu::TextureFormat) {
@@ -523,6 +536,30 @@ pub fn card_color(screen: Rect, at: Pos2, p: &Palette, g: GlassMaterial) -> Colo
     let u = ((at.x - screen.min.x) / screen.width().max(1.0)).clamp(0.0, 1.0);
     let v = ((at.y - screen.min.y) / screen.height().max(1.0)).clamp(0.0, 1.0);
     aurora_sample(u, v, g).blend(with_alpha(p.surface0, g.card_alpha))
+}
+
+/// Paints the fill of the main content card under code that lies on the shell backdrop, which is too
+/// bright in places for the colors of the code. Does nothing in themes without glass.
+pub fn paint_code_plate(painter: &Painter, rect: Rect, p: &Palette) {
+    if let Some(g) = p.glass {
+        painter.rect_filled(rect, CornerRadius::ZERO, with_alpha(p.surface0, g.card_alpha));
+    }
+}
+
+/// The color of the code plate where the backdrop leaves the text the least contrast.
+pub fn code_plate_color(p: &Palette) -> Option<Color32> {
+    static COLORS: [OnceLock<Color32>; 2] = [OnceLock::new(), OnceLock::new()];
+    let g = p.glass?;
+    Some(*COLORS[g.kind as usize].get_or_init(|| {
+        const STEPS: usize = 32;
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::splat(STEPS as f32));
+        let ink = if p.dark { Color32::WHITE } else { Color32::BLACK };
+        (0..=STEPS)
+            .flat_map(|x| (0..=STEPS).map(move |y| Pos2::new(x as f32, y as f32)))
+            .map(|at| card_color(screen, at, p, g))
+            .min_by(|a, b| crate::theme::contrast(*a, ink).total_cmp(&crate::theme::contrast(*b, ink)))
+            .unwrap_or(p.surface0)
+    }))
 }
 
 /// Paints the main content card's translucent glass backdrop + subtle top optical sheen.
