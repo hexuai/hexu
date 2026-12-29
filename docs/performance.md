@@ -119,6 +119,22 @@ otherwise. The two ways differ by one of 256 levels in 4 pixels of a 1145 by 845
 cells takes 0.47 ms more. A terminal is only painted when it changes, but one full of letters is still
 over the budget of 1 ms.
 
+## Process sampler
+
+2026-12-29, Ryzen 9 9950X in daily use with 1,750 to 2,030 processes, release build. CPU time of the thread
+that reads `/proc` every two seconds, over 30 to 80 s in a visible window. The three builds ran one after
+the other, not in turns, and other work went on.
+
+| Build | Files read of each process | CPU of one core |
+| --- | --- | ---: |
+| `d45162f` | open files and watches in each sample | 14.6% |
+| `cd20e2d` | open files of an idle process in each fifth sample | 12.9% |
+| `4aee2cc` | and its file watches in each fifteenth | 6.2% |
+
+With `d45162f` 76% of the samples of `perf` were in reading open files. With `cd20e2d` 55% were in the
+`fdinfo` files of inotify handles, which list every watch. A process that opens files is read at once. The
+thread stops while nobody reads its samples: a hidden window used about 10% of a core before `8f7cd84`.
+
 ## Static Linux programs
 
 2026-12-29. Paseo 0.23.0 built twice from the same sources on a virtual machine with 4 cores and
