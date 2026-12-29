@@ -8,8 +8,8 @@ use crate::client::{DaemonClientHandle, Replay};
 use crate::config::AppConfig;
 use crate::icons::{FileIcon, Icon};
 use crate::mono_font;
-use crate::protocol::{AgentSnapshot, FileEntry, TimelineItem, WorkspaceDescriptor};
-use crate::state::{ActiveView, AgentEntry, AgentTimeline, AppState, CommandScope};
+use crate::protocol::{AgentSnapshot, FileEntry, ProviderSnapshotEntry, TimelineItem, WorkspaceDescriptor};
+use crate::state::{ActiveView, AgentEntry, AgentTimeline, AppState, CommandScope, ConnectionState};
 use crate::theme::{self, ThemeKind};
 use crate::ui;
 use serde_json::json;
@@ -573,6 +573,28 @@ impl App {
         app
     }
 
+    /// The page that imports sessions, with `n` of them.
+    fn with_import(n: usize) -> Self {
+        let mut app = Self::new();
+        let state = app.state();
+        let info = json!({ "features": { "importSessionSearch": true } });
+        state.connection = ConnectionState::Connected(serde_json::from_value(info).expect("server info"));
+        state.providers = vec![ProviderSnapshotEntry { provider: "claude".into(), ..Default::default() }];
+        state.open_view(ActiveView::ImportSessions);
+        app.settle();
+        let entries: Vec<_> = (0..n).map(|i| json!({
+            "providerId": "claude", "providerHandleId": format!("s{i}"), "cwd": format!("/home/dev/project-{}", i % 40),
+            "title": format!("Task {}: tidy up part {i} of the export", i * 31 % 977),
+            "firstPromptPreview": "Tidy up the export", "lastPromptPreview": format!("Now the tests of part {i} as well, and tell me what they miss"),
+            "lastActivityAt": stamp(i),
+        })).collect();
+        let generation = app.state.session_import.generation;
+        app.state().take_importable("claude", generation, Ok(json!({ "entries": entries })));
+        app.settle();
+        assert_eq!(app.state.session_import.rows().len(), n);
+        app
+    }
+
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.paint(events, |primitives| {
             std::hint::black_box(primitives.len());
@@ -891,6 +913,18 @@ pub fn run(only: &str) {
         }
     });
 
+    bench.sweep("frame.import", "sessions", &[10, 100, 1_000, 10_000], |_| 16, App::with_import, |app, _| {
+        for i in 0..16 {
+            app.frame(vec![egui::Event::PointerMoved(egui::pos2(700.0, 260.0 + 30.0 * i as f32))]);
+        }
+    });
+    bench.sweep("import.type", "sessions", &[10, 100, 1_000, 10_000], |_| 4, App::with_import, |app, _| {
+        for text in ["t", "ta", "tas", "task"] {
+            app.state().session_import.query = text.to_owned();
+            app.state.session_import.typed();
+            app.frame(Vec::new());
+        }
+    });
     bench.sweep("frame.graph", "agents", &[10, 100, 300, 1_000], |_| 16, App::with_graph, |app, _| {
         for _ in 0..16 {
             app.frame(Vec::new());
