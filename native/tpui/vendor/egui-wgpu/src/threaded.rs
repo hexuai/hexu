@@ -13,7 +13,7 @@ use core::num::NonZeroU32;
 use egui::{ViewportId, ViewportIdSet};
 use epaint::{ClippedPrimitive, Primitive, textures::TexturesDelta};
 
-pub use crate::painter::surface_size;
+pub use crate::painter::{draw_whole, drawn, surface_size};
 use crate::{RenderState, RendererOptions, SurfaceConfig, WgpuConfiguration, WgpuError, painter};
 
 /// How often a frame is painted again whose surface was outdated or lost.

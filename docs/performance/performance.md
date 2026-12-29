@@ -113,6 +113,62 @@ they would starve other threads on their cores. On Wayland a window without focu
 rate and priority of both threads in the running window, in both
 directions. Power and input latency were not measured.
 
+## Drawing only what changed
+
+2026-12-30, Ryzen 9 9950X with a Radeon RX 7900 XTX (Mesa 26.3.3), `release` builds, a window of 2419×1623 at
+60 frames a second in headless KWin, `0bc0550` against the same commit with the change. Each image
+of the swapchain keeps what was drawn on it. The next frame for that image draws only the rectangles that
+differ ([`damage.rs`](../../native/tpui/vendor/egui-wgpu/src/damage.rs)).
+
+GPU cache counters of one frame in which only spinners and a text move, from two RGP traces of each build.
+They count all work of the GPU during that frame, also that of the compositor:
+
+| | Before | After | |
+| --- | ---: | ---: | ---: |
+| Requests to the L0 cache | 2.72 M, 2.72 M | 0.14 M, 0.14 M | 19 times fewer |
+| L1 misses | 392 k, 393 k | 31 k, 30 k | 13 times fewer |
+| L2 misses | 313 k, 314 k | 18.6 k, 18.1 k | 17 times fewer |
+| Read by shaders | 5.5, 5.6 MB | 0.75, 0.72 MB | 7 times less |
+| Written | 6.6, 6.6 MB | 0.30, 0.30 MB | 22 times less |
+
+Medians of three runs each in turns, with the range of the three in brackets, host load 7 to 21. The cycles and times vary more
+between runs than between the builds, except for the GPU time while idle:
+
+| | Idle before | Idle after | Scrolling before | Scrolling after |
+| --- | ---: | ---: | ---: | ---: |
+| UI thread, p50 / p95 / p99 in ms | 0.33 / 0.61 / 0.97 | 0.34 / 0.75 / 1.00 | 0.72 / 1.20 / 1.49 | 0.66 / 1.06 / 1.48 |
+| UI thread, k instructions | 436 | 457 | 1,123 | 1,142 |
+| Render thread, k instructions | 491 | 717 | 568 | 634 |
+| Render thread, k cycles | 1,482 (726 to 1,680) | 1,530 (819 to 1,902) | 1,517 (1,022 to 1,718) | 955 (948 to 1,930) |
+| CPU cache misses of the process, k | 66 (62 to 67) | 69 (55 to 70) | 90 (86 to 91) | 87 (86 to 91) |
+| GPU time (`drm-engine-gfx`), µs per frame | 255 (213 to 271) | 172 (103 to 179) | 235 (211 to 286) | 241 (203 to 280) |
+
+- The render thread runs 46% more instructions while idle to find the changes. CPU cache misses do not change.
+  A C program that only shows such frames through Vulkan and Wayland has 13.8 k misses per frame, which leaves
+  a factor of 5 at most as long as something moves.
+- Frames that change more than 30% of the window are drawn whole. Scrolling therefore gains nothing: with half
+  of the window drawn again, the GPU took as long as for all of it.
+- Only Vulkan drivers of Mesa on Linux take part, and only the one for this Radeon was tried on a real GPU.
+  `TPUI_DAMAGE=0` turns it off.
+
+### Checks
+
+- A build that also draws each such frame whole and compares the pixels: 0 of 55,300 frames differ since the fill has
+  blending, over all pages, in the light, Liquid Glass, Vista and Windows 2000 themes, zen mode, and at a scale of 1.3.
+- `drawing_what_changed_gives_the_same_pixels_as_drawing_all` does the same on the software driver, at three
+  scales. Nine planted faults each fail it or a test of `damage.rs`.
+- `--bench-digest`: none of 1,345 frames differs. It does not see this change, which comes after it.
+
+### Tried and rejected
+
+- A fill without blending before the draws of a rectangle. In the same pass, the fill sometimes landed over a
+  few pixels of the next draw: 82 of 3,200 frames had a hole of 2×2 or 4×2 pixels. With blending on and a blend
+  constant of zero it was 0 of 3,200. Rectangles in whole blocks of 8×8 pixels only made it rarer (1 of 4,000).
+- Comparing all triangles in each frame: 1.87 M instructions on the render thread while idle, 3.5 M while
+  scrolling. Kept panels now compare as one, and their parts only when they differ.
+- 16 rectangles with less joined: half the L0 requests and L2 misses of now (70 k and 10.5 k, one trace
+  of a `bench-fast` build), for more commands on the render thread.
+
 ## Motion and interactions at 120 Hz
 
 2026-12-29, `release`, 3840×2160 at 120 Hz in

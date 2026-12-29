@@ -5,6 +5,7 @@ use ahash::HashMap;
 use bytemuck::Zeroable as _;
 use epaint::{PaintCallbackInfo, Primitive, Vertex, emath::NumExt as _};
 
+use crate::damage::{self, Notes, Part, Pixels};
 use wgpu::util::DeviceExt as _;
 
 // Only implements Send + Sync on wasm32 in order to allow storing wgpu resources on the type map.
@@ -118,6 +119,14 @@ pub trait CallbackTrait: Send + Sync {
         render_pass: &mut wgpu::RenderPass<'static>,
         callback_resources: &CallbackResources,
     );
+
+    /// Notes what [`Self::paint`] draws. `false` when it cannot tell, and then the whole frame is drawn.
+    ///
+    /// Two callbacks that note the same draw the same. One that notes something may be painted
+    /// several times for a frame, cut off at another `clip_rect` each time.
+    fn note(&self, _info: &PaintCallbackInfo, _notes: &mut Notes<'_>) -> bool {
+        false
+    }
 }
 
 /// Information about the screen used for rendering.
@@ -145,6 +154,10 @@ static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBoo
 /// Draws every mesh in shades of grey from the next frame on, in all windows.
 pub fn set_greyscale(on: bool) {
     GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn is_greyscale() -> bool {
+    GREYSCALE.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 /// Uniform buffer used when rendering.
@@ -245,6 +258,65 @@ impl Default for RendererOptions {
     }
 }
 
+struct Fill {
+    pipeline: wgpu::RenderPipeline,
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    color: [f32; 4],
+}
+
+impl Fill {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, color: [f32; 4]) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("egui_fill"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("fill.wgsl"))),
+        });
+        // Replaces what is there, as the blend constant is zero. With blending off, RADV on a Radeon RX 7900
+        // sometimes drew it over a few pixels of the next draws of the pass.
+        let replace = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::Constant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("egui_fill_pipeline"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                entry_point: Some("vs_main"),
+                module: &module,
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState { color: replace, alpha: replace }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("egui_fill"),
+            contents: bytemuck::bytes_of(&color),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("egui_fill"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
+        });
+        Self { pipeline, uniform, bind_group, color }
+    }
+}
+
 /// Renderer for a egui based GUI.
 pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
@@ -252,6 +324,9 @@ pub struct Renderer {
     /// Draws [`Primitive::Clear`]: overwrites the pixels inside the scissor rect with transparent
     /// black, without blending.
     clear_pipeline: wgpu::RenderPipeline,
+
+    /// Overwrites what is drawn again with the color behind everything. Made when it is needed first.
+    fill: Option<Fill>,
 
     index_buffer: SlicedBuffer,
     vertex_buffer: SlicedBuffer,
@@ -538,6 +613,7 @@ impl Renderer {
         Self {
             pipeline,
             clear_pipeline,
+            fill: None,
             vertex_buffer: SlicedBuffer {
                 buffer: create_vertex_buffer(device, VERTEX_BUFFER_START_CAPACITY),
                 slices: Vec::with_capacity(64),
@@ -578,6 +654,96 @@ impl Renderer {
         paint_jobs: &[epaint::ClippedPrimitive],
         screen_descriptor: &ScreenDescriptor,
     ) {
+        self.render_in(render_pass, paint_jobs, screen_descriptor, None);
+    }
+
+    /// Notes what [`Self::render`] draws. `false` when a callback cannot tell.
+    pub fn note(
+        paint_jobs: &[epaint::ClippedPrimitive],
+        screen_descriptor: &ScreenDescriptor,
+        notes: &mut Notes<'_>,
+    ) -> bool {
+        let ScreenDescriptor { size_in_pixels, pixels_per_point } = *screen_descriptor;
+        for epaint::ClippedPrimitive { clip_rect, primitive } in paint_jobs {
+            let clip = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels).pixels();
+            if damage::is_empty(clip) {
+                notes.jobs.push(clip);
+                continue;
+            }
+            let first = notes.items.len();
+            match primitive {
+                Primitive::Mesh(mesh) => notes.add_mesh(mesh, clip, pixels_per_point),
+                Primitive::Callback(callback) => {
+                    let info = PaintCallbackInfo {
+                        viewport: callback.rect,
+                        clip_rect: *clip_rect,
+                        pixels_per_point,
+                        screen_size_px: size_in_pixels,
+                    };
+                    if let Some(callback) = callback.callback.downcast_ref::<Callback>()
+                        && !callback.0.note(&info, notes)
+                    {
+                        return false;
+                    }
+                }
+                Primitive::Clear(rect) => {
+                    let rect = clip_rect.intersect(*rect);
+                    let area = ScissorRect::new(&rect, pixels_per_point, size_in_pixels).pixels();
+                    notes.add(Part { key: damage::key(area), area });
+                }
+            }
+            notes.jobs.push(notes.area_from(first));
+        }
+        true
+    }
+
+    /// Prepares [`Self::render_again`].
+    pub fn prepare_fill(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        color: [f32; 4],
+    ) {
+        let fill = self.fill.get_or_insert_with(|| Fill::new(device, format, color));
+        if fill.color != color {
+            fill.color = color;
+            queue.write_buffer(&fill.uniform, 0, bytemuck::bytes_of(&color));
+        }
+    }
+
+    /// Draws `areas` of a frame over what the target shows. Without multisampling, depth and stencil.
+    /// `jobs` is from [`Self::note`].
+    pub fn render_again(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        paint_jobs: &[epaint::ClippedPrimitive],
+        screen_descriptor: &ScreenDescriptor,
+        jobs: &[Pixels],
+        areas: &[Pixels],
+    ) {
+        let fill = self.fill.as_ref().expect("You must call .prepare_fill() before .render_again()");
+        for area in areas {
+            let [left, top, right, bottom] = area.map(|v| v as u32);
+            let [width, height] = screen_descriptor.size_in_pixels.map(|v| v as f32);
+            render_pass.set_viewport(0.0, 0.0, width, height, 0.0, 1.0);
+            render_pass.set_scissor_rect(left, top, right - left, bottom - top);
+            render_pass.set_pipeline(&fill.pipeline);
+            render_pass.set_blend_constant(wgpu::Color::TRANSPARENT);
+            render_pass.set_bind_group(0, &fill.bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
+            self.render_in(render_pass, paint_jobs, screen_descriptor, Some((jobs, *area)));
+        }
+    }
+
+    /// Where each of `paint_jobs` draws, and what cuts off everything.
+    fn render_in(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        paint_jobs: &[epaint::ClippedPrimitive],
+        screen_descriptor: &ScreenDescriptor,
+        within: Option<(&[Pixels], Pixels)>,
+    ) {
         profiling::function_scope!();
 
         let pixels_per_point = screen_descriptor.pixels_per_point;
@@ -590,11 +756,17 @@ impl Renderer {
         let mut index_buffer_slices = self.index_buffer.slices.iter();
         let mut vertex_buffer_slices = self.vertex_buffer.slices.iter();
 
-        for epaint::ClippedPrimitive {
-            clip_rect,
-            primitive,
-        } in paint_jobs
-        {
+        let limit = within.map(|(_, limit)| limit);
+        for (i, epaint::ClippedPrimitive { clip_rect, primitive }) in paint_jobs.iter().enumerate() {
+            if let Some((jobs, limit)) = within
+                && damage::is_empty(damage::overlap(jobs[i], limit))
+            {
+                if let Primitive::Mesh(_) = primitive {
+                    index_buffer_slices.next();
+                    vertex_buffer_slices.next();
+                }
+                continue;
+            }
             if needs_reset {
                 render_pass.set_viewport(
                     0.0,
@@ -610,7 +782,7 @@ impl Renderer {
             }
 
             {
-                let rect = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels);
+                let rect = ScissorRect::new(clip_rect, pixels_per_point, size_in_pixels).within(limit);
 
                 if rect.width == 0 || rect.height == 0 {
                     // Skip rendering zero-sized clip areas.
@@ -665,7 +837,10 @@ impl Renderer {
 
                     let info = PaintCallbackInfo {
                         viewport: callback.rect,
-                        clip_rect: *clip_rect,
+                        clip_rect: match limit {
+                            Some(limit) => clip_rect.intersect(points(limit, pixels_per_point)),
+                            None => *clip_rect,
+                        },
                         pixels_per_point,
                         screen_size_px: size_in_pixels,
                     };
@@ -701,7 +876,8 @@ impl Renderer {
                         &clip_rect.intersect(*rect),
                         pixels_per_point,
                         size_in_pixels,
-                    );
+                    )
+                    .within(limit);
                     if rect.width > 0 && rect.height > 0 {
                         render_pass.set_scissor_rect(rect.x, rect.y, rect.width, rect.height);
                         render_pass.set_pipeline(&self.clear_pipeline);
@@ -1333,6 +1509,28 @@ impl ScissorRect {
             height: clip_max_y - clip_min_y,
         }
     }
+
+    fn pixels(&self) -> Pixels {
+        [self.x, self.y, self.x + self.width, self.y + self.height].map(|v| v as i32)
+    }
+
+    fn within(self, limit: Option<Pixels>) -> Self {
+        let Some(limit) = limit else {
+            return self;
+        };
+        let [left, top, right, bottom] = damage::overlap(self.pixels(), limit);
+        Self {
+            x: left as u32,
+            y: top as u32,
+            width: (right - left).max(0) as u32,
+            height: (bottom - top).max(0) as u32,
+        }
+    }
+}
+
+fn points(rect: Pixels, pixels_per_point: f32) -> epaint::Rect {
+    let [left, top, right, bottom] = rect.map(|v| v as f32 / pixels_per_point);
+    epaint::Rect::from_min_max(epaint::pos2(left, top), epaint::pos2(right, bottom))
 }
 
 // Compile-time check that `Renderer` is `Send + Sync`.

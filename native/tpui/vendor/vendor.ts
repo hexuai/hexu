@@ -16,6 +16,7 @@ const CRATES = [
   ["epaint", "0.38.1", "7e3c896059bf64a121101c8f6c2f45d067f95a8856e197f31a1b362c3e7380ba"],
   ["egui-wgpu", "0.38.1", "e82e660b4546ed85f3130a3aed566861d59fa3b01ed2dc61c42b63224c64088e"],
   ["egui_glow", "0.38.1", "2a0b25f3049f3c6a8dd5b5ed60276e3e8d2f0b36835bdecd5d68c1ed0fa245e7"],
+  ["wgpu-core", "30.0.2", "ad661da2ee99f208c30090b585284b2ab5b8bf2358ddf2d2215592808ec62f1a"],
 ] as const;
 /** What Cargo adds to an archive and a path dependency does not use. */
 const LEFT_OUT = ["Cargo.lock", "Cargo.toml.orig", ".cargo_vcs_info.json"];
@@ -37,7 +38,7 @@ try {
     await $`rm -f ${LEFT_OUT.map((left) => join(work, name, left))}`;
     // Cargo hides the warnings of crates from the registry, and shows those of a path dependency.
     const manifest = join(work, name, "Cargo.toml");
-    const [settings] = (await Bun.file(manifest).text()).split("[lints.clippy]\n");
+    const [settings] = (await Bun.file(manifest).text()).split(/^\[lints\./m);
     await Bun.write(manifest, `${settings}[lints.rust]\nwarnings = "allow"\n`);
   }
   await $`patch --quiet --no-backup-if-mismatch -p1 -d ${work} -i ${join(HERE, "local.patch")}`;
