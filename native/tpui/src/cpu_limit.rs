@@ -1,7 +1,9 @@
 //! The limit on the CPU that the daemon and all it starts use together. The kernel keeps it on their
 //! cgroup, which belongs to the scope that `tp start` makes or to a systemd service of the daemon.
 
+use crate::host;
 use crossbeam_channel::Receiver;
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -16,14 +18,14 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_PERCENT: u32 = 95;
 
 /// The cgroup of a systemd unit that runs the daemon and nothing else.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     path: String,
     /// `tp` applies its own setting whenever it starts the daemon.
     from_tp: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CpuLimit {
     /// Where the daemon listens.
     pub ports: Vec<u16>,
@@ -43,7 +45,14 @@ pub fn read(proc: &Path, pid: u32) -> Option<(String, Option<f32>)> {
 
 /// systemd turns the CPU controller on when a unit needs it, so without the file there is no limit.
 fn cores_of(path: &str) -> Option<f32> {
-    parse_cpu_max(&std::fs::read_to_string(format!("/sys/fs/cgroup{path}/cpu.max")).ok()?)
+    let file = format!("/sys/fs/cgroup{path}/cpu.max");
+    // The sandbox of a Flatpak has no such folder.
+    let text = if host::is_flatpak() {
+        run(host::command("cat", &[]).arg(file))
+    } else {
+        std::fs::read_to_string(file)
+    };
+    parse_cpu_max(&text.ok()?)
 }
 
 fn parse_cpu_max(text: &str) -> Option<f32> {
@@ -57,7 +66,7 @@ pub fn find_group(path: &str, is_daemon: impl Fn(u32) -> bool) -> io::Result<Opt
     if !name.ends_with(".service") && !name.ends_with(".scope") {
         return Ok(None);
     }
-    let mut command = Command::new("systemctl");
+    let mut command = host::command("systemctl", &[]);
     command.args(["--user", "show", "--property=ControlGroup,Description,MainPID", "--", name]);
     Ok(group_from(path, &run(&mut command)?, is_daemon))
 }
@@ -123,7 +132,7 @@ fn apply(group: &Group, percent: Option<u32>, all: usize) -> io::Result<()> {
     let limit = percent.map(|percent| cores(percent, all));
     // systemd counts in percent of one core. An empty value removes the limit.
     let quota = percent.map_or_else(String::new, |percent| format!("{}%", percent as usize * all));
-    let mut command = Command::new("systemctl");
+    let mut command = host::command("systemctl", &[]);
     command.args(["--user", "set-property", "--", unit_name(&group.path)]);
     run(command.arg(format!("CPUQuota={quota}")))?;
     // systemd may write the file after it answers, and ignores the limit if it has no control of it.
@@ -139,11 +148,13 @@ fn apply(group: &Group, percent: Option<u32>, all: usize) -> io::Result<()> {
 /// Has `tp` use the limit the next time it starts the daemon.
 fn save(percent: Option<u32>) -> io::Result<()> {
     let value = percent.map_or_else(|| "none".to_owned(), |percent| format!("{percent}%"));
-    let tp = |program: &Path| run(Command::new(program).args(["config", "set", "cpu", &value, "--json"]));
+    let tp = |program: &Path| run(host::command(program, &[]).args(["config", "set", "cpu", &value, "--json"]));
+    let installed = std::env::home_dir().unwrap_or_default().join(".local/bin/tp");
     let result = match tp(Path::new("tp")) {
-        // An app that the desktop starts can lack this folder in its path.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            tp(&std::env::home_dir().unwrap_or_default().join(".local/bin/tp"))
+        // An app that the desktop starts can lack this folder in its path. A Flatpak does not learn
+        // why a program did not start.
+        Err(error) if error.kind() == io::ErrorKind::NotFound || host::is_flatpak() && installed.exists() => {
+            tp(&installed)
         }
         result => result,
     };
