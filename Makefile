@@ -481,7 +481,7 @@ porffor-cli-suite:
 # extensions resolve siblings from their executable directory.
 .PHONY: porffor-dist porffor-package
 .NOTPARALLEL: porffor-dist
-# UI= omits the desktop client from the archive.
+# UI= leaves out the desktop client.
 UI ?= $(if $(filter linux-x64,$(HOST_NAME)),tpui)
 CARGO ?= cargo
 TPUI_TARGET ?= $(BUILD_DIR)/tpui-target

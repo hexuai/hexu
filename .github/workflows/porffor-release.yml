@@ -200,7 +200,8 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           curl -fsSL "https://ziglang.org/download/0.17.1/$ZIG_ARCHIVE" -o "$ZIG_ARCHIVE"
-          printf '%s  %s\n' "$ZIG_SHA256" "$ZIG_ARCHIVE" | shasum -a 256 -c -
+          sum=$(command -v shasum >/dev/null && echo shasum -a 256 || echo sha256sum) # Windows has only this
+          printf '%s  %s\n' "$ZIG_SHA256" "$ZIG_ARCHIVE" | $sum -c -
           case "$ZIG_ARCHIVE" in
             *.zip) unzip -q "$ZIG_ARCHIVE" ;;
             *) tar -xf "$ZIG_ARCHIVE" ;;
