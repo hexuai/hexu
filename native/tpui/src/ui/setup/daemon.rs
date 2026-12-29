@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 /// Installs next to another Paseo, whose `paseo` command stays.
-const INSTALL: &str = r#"curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | TP_PREFIX="$HOME/.local/turbopaseo" sh"#;
+const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh";
 /// What Paseo keeps its projects and conversations in. Older versions had folders.
 const DATA: [&str; 5] = ["paseo.db", "daemon.sqlite", "agents", "projects", "workspaces"];
 /// The least memory of a graphics card that speech models run well on.
