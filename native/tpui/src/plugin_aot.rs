@@ -3496,26 +3496,23 @@ pub fn find_compiler_script() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    let manifest_rel = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/build-porffor-plugin-so.mjs");
-    if manifest_rel.is_file() {
-        return Some(manifest_rel);
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        let rel = cwd.join("scripts/build-porffor-plugin-so.mjs");
-        if rel.is_file() {
-            return Some(rel);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors() {
-            let rel = ancestor.join("scripts/build-porffor-plugin-so.mjs");
-            if rel.is_file() {
-                return Some(rel);
-            }
-        }
-    }
-    None
+    compiler_script_in(
+        std::env::current_exe().ok().as_deref(),
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        std::env::current_dir().ok().as_deref(),
+    )
+}
+
+/// The tree around the executable comes before the one it was built from: a release can be built
+/// from a copy of the tree, which has no Porffor.
+fn compiler_script_in(exe: Option<&Path>, manifest_dir: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
+    let source = manifest_dir.join("../..");
+    exe.into_iter()
+        .flat_map(Path::ancestors)
+        .chain([source.as_path()])
+        .chain(cwd)
+        .map(|root| root.join("scripts/build-porffor-plugin-so.mjs"))
+        .find(|script| script.is_file())
 }
 
 fn sanitize_id(id: &str) -> String {
@@ -4078,6 +4075,31 @@ mod tests {
         assert_eq!(registry.answer_wait("a", true), Duration::ZERO, "its page is on screen");
         assert_eq!(registry.answer_wait("a", false), Duration::ZERO, "it was just looked at");
         assert_eq!(registry.answer_wait("unknown", false), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_release_built_from_a_copy_compiles_with_the_tree_it_is_installed_in() {
+        let dir = std::env::temp_dir().join(format!("tpui-compiler-script-{}", std::process::id()));
+        let [installed, copy, cwd] = ["installed", "copy", "cwd"].map(|name| dir.join(name));
+        let script = |root: &Path| root.join("scripts/build-porffor-plugin-so.mjs");
+        for root in [&installed, &copy, &cwd] {
+            std::fs::create_dir_all(root.join("scripts")).unwrap();
+            std::fs::create_dir_all(root.join("native/tpui")).unwrap();
+            std::fs::write(script(root), "").unwrap();
+        }
+        let manifest_dir = copy.join("native/tpui");
+        let find = |exe: &Path| {
+            let found = compiler_script_in(Some(exe), &manifest_dir, Some(&cwd));
+            found.map(|path| path.canonicalize().unwrap())
+        };
+        let real = |root: &Path| Some(script(root).canonicalize().unwrap());
+
+        let exe = installed.join("native/tpui/target/release/tpui");
+        assert_eq!(find(&exe), real(&installed));
+        assert_eq!(find(Path::new("/usr/bin/tpui")), real(&copy), "outside any tree");
+        std::fs::remove_file(script(&copy)).unwrap();
+        assert_eq!(find(Path::new("/usr/bin/tpui")), real(&cwd), "the copy is gone");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
