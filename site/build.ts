@@ -166,6 +166,15 @@ async function glass(name: string, title: string, text: string): Promise<string>
   return `<article class="look ${name}${file ? "" : " pending"}"><div class="wrap"><div class="dialog"><h3>${title}</h3><div class="body">${about}</div></div>${image}</div></article>`;
 }
 
+/** Tags from before the Windows Vista Aero, macOS Liquid Glass and Windows 2000 themes. */
+const WITHOUT_THEMES = ["v0.23.0-tp-6", "v0.23.0-tp-7"];
+
+/** Says that the themes need a build from source while the latest release lacks them. */
+export function themeNote(release: Release): string {
+  if (!WITHOUT_THEMES.includes(release.tag_name)) return "";
+  return `<p>They are newer than ${release.tag_name}, the latest release. To use them now, <a href="#source">build TPUI from source</a>.</p>`;
+}
+
 /** Numbers that index.html quotes, with the file that has to contain them. */
 const QUOTED: [string, string][] = [
   ["README.md", "43.25–43.31 ms on native versus 436.7–438.8 ms on Node"],
@@ -211,6 +220,7 @@ export async function build(release: Release): Promise<void> {
   html = html
     .replace("{{benchmarks}}", () => benchmarks(readme))
     .replace("{{downloads}}", () => downloads(release))
+    .replace("{{theme-note}}", () => themeNote(release))
     .replaceAll("{{release}}", escapeHtml(release.tag_name))
     .replaceAll("{{measured-paseo}}", versions[1])
     .replaceAll("{{measured-tp}}", versions[2]);

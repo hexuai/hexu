@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { anchors, benchmarks, docUrl, downloads, type Release } from "./build.ts";
+import { anchors, benchmarks, docUrl, downloads, themeNote, type Release } from "./build.ts";
 
 const release = (...names: string[]): Release => ({
   tag_name: "v1.0.0",
@@ -28,6 +28,11 @@ test("an address outside the repository is refused", () => {
   const bad = release("tp-linux-x64");
   bad.assets[0].browser_download_url = "https://example.com/tp-linux-x64";
   expect(() => downloads(bad)).toThrow("Unexpected address");
+});
+
+test("the themes are marked as unreleased only for releases without them", () => {
+  expect(themeNote({ tag_name: "v0.23.0-tp-6", assets: [] })).toContain('href="#source"');
+  expect(themeNote(release())).toBe("");
 });
 
 test("headings get the anchors of GitHub", () => {
