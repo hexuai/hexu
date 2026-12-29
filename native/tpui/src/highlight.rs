@@ -1,6 +1,8 @@
-//! Highlight code blocks and file previews with `syntect` tokens and the GitHub palette used by Paseo.
+//! Syntax colours for code blocks and file previews: `syntect` finds the tokens, and the palette
+//! is the GitHub one the Paseo app uses, or that of Visual C++ 6 in the Windows 2000 theme.
 
 use crate::theme::Palette;
+use crate::win2k::rgb;
 use egui::{Color32, TextFormat, text::LayoutJob};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -50,6 +52,9 @@ impl Token {
     ];
 
     pub const fn color(self, p: &Palette) -> Color32 {
+        if p.win2k {
+            return self.win2k_color(p);
+        }
         let (dark, light) = match self {
             Self::Plain => return p.foreground,
             // The palette's own colours, which are readable on every theme's surfaces.
@@ -63,9 +68,21 @@ impl Token {
             Self::Class => (0xFF_A6_57, 0x95_38_00),
             Self::Tag => (0x7E_E7_87, 0x11_63_29),
         };
-        let color: u32 = if p.dark { dark } else { light };
-        let [_, r, g, b] = color.to_be_bytes();
-        Color32::from_rgb(r, g, b)
+        rgb(if p.dark { dark } else { light })
+    }
+
+    /// The colours of Visual C++ 6, whose code is mostly black.
+    const fn win2k_color(self, p: &Palette) -> Color32 {
+        rgb(match self {
+            Self::Plain | Self::Function => return p.foreground,
+            Self::Added => return p.diff_add_text,
+            Self::Removed => return p.diff_del_text,
+            Self::Comment => 0x00_60_00,
+            Self::Keyword => 0x00_00_FF,
+            Self::Text | Self::Tag => 0x80_00_00,
+            Self::Constant => 0x00_00_80,
+            Self::Class => 0x00_60_60,
+        })
     }
 }
 

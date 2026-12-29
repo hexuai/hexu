@@ -64,6 +64,7 @@ pub mod vibe;
 pub mod voice_settings;
 pub mod widgets;
 pub mod yolo;
+pub mod win2k_window;
 
 use crate::client::UiCommand;
 use crate::icons::Icon;
@@ -75,6 +76,7 @@ use crate::pane::{self, Pane};
 use crate::sidebar_tree::SidebarRowKind;
 use crate::state::{ActiveView, AppState, CommandScope, ConnectionState};
 use crate::theme::{self, Palette, ui_font, ui_px, ui_row};
+use crate::win2k::{self, Edge};
 use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
@@ -105,7 +107,14 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);
-    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering) {
+    let win2k = state.palette.win2k;
+    if !win2k && win2k::is_active() {
+        win2k::undress(&ctx);
+        win2k_window::hide();
+    }
+    win2k::set_active(win2k);
+    win2k_window::sync(&ctx, state);
+    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, win2k) {
         state.changes.everything();
         ctx.request_repaint();
     }
@@ -122,7 +131,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     state.frame_now_secs = jiff::Timestamp::now().as_second();
     state.tick_animations(input_snap.now_time);
-    motion::tick(input_snap.now_time, state.config.animates_interface());
+    motion::tick(input_snap.now_time, state.config.animates_interface() && !win2k);
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
@@ -149,7 +158,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         let _frame_guard = widgets::begin_frame_guard(&ctx);
         state.apply_next_look(&ctx);
         let p = state.palette;
-        vibe::render_vibe_mode(ui, state);
+        if win2k {
+            vibe::render_vibe_mode(&mut win2k_window::show(ui, state), state);
+        } else {
+            vibe::render_vibe_mode(ui, state);
+        }
         show_yolo_confirm_modal(&ctx, state);
         show_detach_confirm_modal(&ctx, state);
         media::show_lightbox_if_open(&ctx, &p);
@@ -157,6 +170,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         // Below the controls and the YOLO badge.
         let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + ui_row(40.0));
         show_toast(&ctx, state, toast_anchor);
+        if win2k {
+            win2k::dress(&ctx);
+        }
         if let Some(color) = state.vibe.exit_cover(input_snap.now_time, motion::is_on()) {
             paint_vibe_cover(&ctx, color);
         }
@@ -173,10 +189,20 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if let Some(mut wizard) = state.setup.take() {
         let _frame_guard = widgets::begin_frame_guard(&ctx);
         state.apply_next_look(&ctx);
+        let mut client;
+        let ui = if win2k {
+            client = win2k_window::show(ui, state);
+            &mut client
+        } else {
+            ui
+        };
         if !wizard.show(ui, state) {
             state.setup = Some(wizard);
         }
         show_toast(&ctx, state, ctx.content_rect().center_bottom() - Vec2::new(0.0, 24.0));
+        if win2k {
+            win2k::dress(&ctx);
+        }
         return;
     }
 
@@ -297,6 +323,14 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if trace_frame0 {
         crate::startup_perf::mark("ui_before_sidebar");
     }
+    let mut client;
+    let ui = if win2k {
+        client = win2k_window::show(ui, state);
+        &mut client
+    } else {
+        win2k_window::hide();
+        ui
+    };
     let ground = ui.painter().add(egui::Shape::Noop);
     if let Some(g) = state.palette.glass {
         let window = ui.ctx().viewport_rect();
@@ -332,6 +366,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let center = egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
+            if win2k && !phone {
+                return show_sheet(ui, state, &p, tabs_on_left);
+            }
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let rail_from = motion::mark(ui);
@@ -378,8 +415,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 state.active_view,
                 ActiveView::Conversation | ActiveView::NewWorkspace | ActiveView::AgentGraph
             );
-            if state.frame_stats.show_hud && !leaves_room {
-                page.max.y -= frame_stats::STRIP;
+            if !leaves_room {
+                page.max.y -= frame_stats::strip(state);
             }
             let mut content = ui.new_child(
                 egui::UiBuilder::new().max_rect(page).ui_stack_info(widgets::painted_fill(p.surface0)),
@@ -470,6 +507,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         ctx.request_discard("the view changed");
     }
 
+    if win2k {
+        win2k::dress(&ctx);
+    }
+    if state.palette.win2k != win2k {
+        ctx.request_discard("the theme draws its controls differently");
+    }
+
     if replay_active {
         crate::render_cache::finish_full_frame(
             &ctx,
@@ -519,6 +563,39 @@ fn paint_vibe_cover(ctx: &egui::Context, color: Color32) {
     ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("vibe_exit")))
         .rect_filled(ctx.viewport_rect(), 0.0, color);
     ctx.request_repaint();
+}
+
+/// Draws the tabs and the page of a property sheet with the current view on it. Returns where a
+/// toast sits.
+fn show_sheet(ui: &mut Ui, state: &mut AppState, p: &Palette, tabs_on_left: bool) -> Pos2 {
+    /// Space between the edge of the sheet and what is on it.
+    const PAD: f32 = 6.0;
+    let mut sheet = ui.available_rect_before_wrap();
+    sheet.min.y += BAR_HEIGHT;
+    sheet.max.x -= 2.0;
+    if !state.show_left_sidebar || state.focus_mode {
+        sheet.min.x += 2.0;
+    }
+    // The active tab covers the edge of the sheet.
+    win2k::paint_bevel(ui.painter(), sheet, win2k::FACE, Edge::Raised);
+    let spacing = ui.spacing().item_spacing;
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    show_tab_rail(ui, state, p, tabs_on_left);
+    ui.spacing_mut().item_spacing = spacing;
+
+    let page = sheet.shrink(PAD);
+    // A page of controls is grey. The conversation is white in a well of its own.
+    let on_page = if state.active_view == ActiveView::Conversation { *p } else { p.on_face() };
+    let stack = widgets::painted_fill(on_page.surface0);
+    let mut content = ui.new_child(egui::UiBuilder::new().max_rect(page).ui_stack_info(stack));
+    content.set_clip_rect(page.intersect(ui.clip_rect()));
+    state.palette = on_page;
+    let toast_anchor = show_active_view(&mut content, state, &on_page, page);
+    // The settings can pick another theme meanwhile.
+    if state.palette == on_page {
+        state.palette = *p;
+    }
+    toast_anchor
 }
 
 fn across(x: f32) -> egui::emath::TSTransform {
@@ -671,7 +748,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             let column = composer::composer_column(ui, state).with_min_y(0.0).with_max_y(0.0);
             let page_fill = if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface0 };
             let composer = egui::Panel::bottom("paseo_composer_panel")
-                .frame(egui::Frame::new().fill(page_fill))
+                .frame(egui::Frame::new().fill(if p.win2k { win2k::FACE } else { page_fill }))
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     pane::show(ui, Pane::Composer, ui.max_rect(), |ui| {
@@ -706,8 +783,12 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                 rich_turn_footer: bp_builtin && bp.use_rich_footer(),
                 quote_actions: bp_builtin && bp.use_quote_actions(),
             };
+            let mut well = egui::Frame::new().fill(page_fill);
+            if p.win2k {
+                well = well.stroke(Stroke::new(1.0, p.border)).inner_margin(1.0);
+            }
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(page_fill))
+                .frame(well)
                 .show(ui, |ui| {
                     let from = motion::mark(ui);
                     if !state.is_split() {

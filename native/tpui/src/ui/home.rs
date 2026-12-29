@@ -255,7 +255,7 @@ pub(super) fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate:
         }
     };
     paint(true, Color32::from_rgb(81, 176, 255));
-    paint_mark(&painter, center, &motion);
+    paint_turbine(&painter, center, MARK, motion.angle, bend(center, motion.pointer, motion.lens));
     paint(false, Color32::from_rgb(255, 139, 44));
 }
 
@@ -320,7 +320,7 @@ fn dust(i: usize, motion: &Motion, center: Pos2) -> Grain {
     }
 }
 
-fn paint_mark(painter: &egui::Painter, center: Pos2, motion: &Motion) {
+pub(super) fn paint_turbine(painter: &egui::Painter, center: Pos2, width: f32, angle: f32, at: Pos2) {
     let ctx = painter.ctx();
     let id = egui::Id::unique("home_turbine");
     let texture = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
@@ -334,12 +334,11 @@ fn paint_mark(painter: &egui::Painter, center: Pos2, motion: &Motion) {
 
     // Rotate just the left half of the atlas. The bolt stays upright over the blades.
     let mut mesh = egui::Mesh::with_texture(texture.id());
-    let size = Vec2::splat(MARK);
+    let size = Vec2::splat(width);
     let rotor = Rect::from_min_max(Pos2::ZERO, Pos2::new(0.5, 1.0));
     mesh.add_rect_with_uv(Rect::from_center_size(center, size), rotor, Color32::WHITE);
-    mesh.rotate(egui::emath::Rot2::from_angle(motion.angle), center);
+    mesh.rotate(egui::emath::Rot2::from_angle(angle), center);
     let bolt = rotor.translate(Vec2::new(0.5, 0.0));
-    let at = bend(center, motion.pointer, motion.lens);
     mesh.add_rect_with_uv(Rect::from_center_size(at, size), bolt, Color32::WHITE);
     painter.add(Shape::mesh(mesh));
 }

@@ -18,6 +18,7 @@ use crate::ui::processes::{
     paint_name,
 };
 use crate::ui::units::project_label;
+use crate::ui::win2k_window;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, Tone, copy_icon, dialog_backdrop, dialog_buttons, empty_state, growing_field,
     hairline, mark_copied, muted, notice, paint_cached_text, paint_hover, paint_icon, text_tooltip,
@@ -1220,6 +1221,7 @@ pub fn show_cleanup_confirm_modal(
                     let width = width - 2.0 * PAD;
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing.y = 4.0;
+                    close |= win2k_window::dialog_caption(ui, "Cleanup", PAD);
                     let title = RichText::new("Ask an agent to clean up?")
                         .font(ui_font(Weight::SemiBold, 15.0))
                         .color(p.foreground);

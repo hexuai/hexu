@@ -94,6 +94,7 @@ mod ui;
 mod units;
 mod update;
 mod wayland_dnd;
+mod win2k;
 mod worktrees;
 #[cfg(target_os = "ios")]
 #[path = "../mobile/ios/host.rs"]
@@ -125,15 +126,16 @@ impl StartupPreload {
     /// Spawns font discovery, desktop text-rendering detection, TZ build-time lookup,
     /// external host discovery, and startup shell icon pre-rasterization in parallel with
     /// `eframe`'s window and GPU initialization.
-    fn spawn(daemon_url: String, config: &AppConfig) -> Self {
+    fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind) -> Self {
         let ui_font_size = config.ui_font_size;
         let mono_font = config.mono_font.clone();
+        let win2k = theme == ThemeKind::Windows2000;
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("tpui-init-fonts".into())
             .spawn(move || {
                 perf::lower_worker_thread_priority();
-                let mut fonts = fastframe_fonts::FontSetup::default().definitions();
+                let mut fonts = theme::fonts_of(win2k);
                 mono_font::add_to(&mut fonts, &mono_font);
                 let _ = fonts_tx.send(fonts);
             });
@@ -236,7 +238,11 @@ impl PaseoApp {
             fonts
         });
         startup_perf::mark("after_font_definitions");
-        text_rendering.apply_to(&mut fonts);
+        if theme_kind == ThemeKind::Windows2000 {
+            win2k::text_rendering(&text_rendering).apply_to(&mut fonts);
+        } else {
+            text_rendering.apply_to(&mut fonts);
+        }
         cc.egui_ctx.set_fonts(fonts);
         startup_perf::mark("after_set_fonts");
 
@@ -406,18 +412,15 @@ fn with_vsync(
 }
 
 impl eframe::App for PaseoApp {
-    #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.state.palette.win2k {
+            win2k::steer_scroll_bars(ctx, input);
+        }
+        #[cfg(target_os = "macos")]
         mac_menu::drain(ctx, input);
-    }
-
-    #[cfg(target_os = "ios")]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(target_os = "ios")]
         ios_host::update_insets(input);
-    }
-
-    #[cfg(all(feature = "bench", not(any(target_os = "macos", target_os = "ios"))))]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(all(feature = "bench", not(any(target_os = "macos", target_os = "ios"))))]
         if let Some(script) = &mut self.script {
             script.drive(ctx, input, &mut self.state);
         }
@@ -1179,7 +1182,7 @@ fn main() -> eframe::Result {
         crash::install(&dir);
     }
     startup_perf::mark("after_crash_log");
-    let preload = StartupPreload::spawn(url.clone(), &config);
+    let preload = StartupPreload::spawn(url.clone(), &config, theme);
 
     let session = session::state_dir().map(|dir| {
         let session = Session::load(&dir);
@@ -1195,6 +1198,8 @@ fn main() -> eframe::Result {
         .with_min_inner_size([640.0, 440.0])
         .with_maximized(args.size.is_none() && window.maximized)
         .with_fullscreen(args.size.is_none() && window.fullscreen)
+        // This theme draws its own caption.
+        .with_decorations(theme != ThemeKind::Windows2000)
         // A restart does not take the keyboard from another window.
         .with_active(update::takeover().is_none() || window.focused);
     // Wayland ignores client-supplied window icons (`winit` uses `.desktop` `app_id`).

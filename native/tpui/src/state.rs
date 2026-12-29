@@ -2945,7 +2945,7 @@ impl AppState {
             changes: crate::pane::Changes::default(),
             theme,
             palette: Palette::for_theme(theme),
-            mono_font: crate::mono_font::Switch::new(&config.mono_font),
+            mono_font: crate::mono_font::Switch::new(&config.mono_font, theme == ThemeKind::Windows2000),
             config,
             sidebar_tree: SidebarTree::default(),
             text_rendering,

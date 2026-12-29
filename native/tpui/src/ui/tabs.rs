@@ -2776,7 +2776,8 @@ fn show_tab(
     let lit = resp.has_focus() || has_open_menu(ui, &resp) || pointer_in(ui, rect);
     let hot = active || lit;
     // Until the pill is there, the tab under the pointer stays lit.
-    let bare = !active || pill.select(ui, Id::unique(("tab", id)), rect);
+    let classic = p.win2k && !tab.vertical;
+    let bare = !active || (!classic && pill.select(ui, Id::unique(("tab", id)), rect));
     let glow = motion::hover(resp.id, lit && bare);
     let marked = if tab.in_broadcast {
         p.accent.gamma_multiply(0.14)
@@ -2804,13 +2805,23 @@ fn show_tab(
             ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
         }
     }
-    let fill = p.surface_sidebar.blend(if active {
-        p.surface_sidebar_selected
-    } else if tab.in_broadcast {
-        marked
+    let fill = if classic {
+        let shape = rect.with_min_y(rect.top() + if active { 1.0 } else { 3.0 });
+        crate::win2k::paint_tab(ui.painter(), shape, active);
+        if lit {
+            crate::win2k::paint_focus(ui.painter(), rect.shrink2(Vec2::new(3.0, 5.0)), p.foreground);
+        }
+        crate::win2k::FACE
     } else {
-        marked.blend(hover_fill(p))
-    });
+        p.surface_sidebar.blend(if active {
+            p.surface_sidebar_selected
+        } else if tab.in_broadcast {
+            marked
+        } else {
+            marked.blend(hover_fill(p))
+        })
+    };
+    let p = &if p.win2k && tab.vertical && active { p.on_selection() } else { *p };
     if tab.in_broadcast {
         ui.painter().rect_stroke(
             rect,

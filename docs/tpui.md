@@ -419,6 +419,12 @@ longer lists them, and the 2,000 that were active last are shown.
 
 ## Appearance and motion
 
+Choose **Windows 2000** in **Settings → Appearance** or start `tpui --theme win2k`.
+This theme uses its own window controls, menu and status bars, beveled controls, scroll arrows
+and the icons from [win2kcss](https://github.com/maci0/win2kcss).
+
+![A conversation and its changes in the Windows 2000 theme](tpui-windows-2000.png)
+
 Double-click the edge of the sidebar, the explorer or another side panel to fit it to the texts in
 view.
 
