@@ -323,6 +323,7 @@ impl PaseoApp {
                 self.updater_started = true;
                 icon_atlas::clear_preloaded_icons();
                 self.updater = Updater::spawn(&self.ctx);
+                perf::keep_in_memory();
             }
         }
     }

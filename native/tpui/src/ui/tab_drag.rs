@@ -4,7 +4,7 @@ use crate::icons::Icon;
 use crate::motion;
 use crate::protocol::AgentStatus;
 use crate::state::AppState;
-use crate::tabs_layout::{SplitDropZone, TabGroupsState};
+use crate::tabs_layout::{SplitDropZone, SplitLayout, TabGroupsState};
 use crate::theme::{Palette, ui_font};
 use crate::ui::widgets::{paint_icon_at, paint_status_indicator, paint_truncated_text};
 use egui::emath::GuiRounding as _;
@@ -46,6 +46,8 @@ struct DragSnapshot {
     tab_order: Option<Vec<String>>,
     open_tabs: Vec<String>,
     tab_groups: TabGroupsState,
+    selected: Option<String>,
+    split_layout: Option<SplitLayout>,
 }
 
 impl DragSnapshot {
@@ -59,6 +61,18 @@ impl DragSnapshot {
             tab_order,
             open_tabs: state.open_tabs.clone(),
             tab_groups: state.tab_groups.clone(),
+            selected: state.selected_agent_id.clone(),
+            split_layout: state.split_layout.clone(),
+        }
+    }
+
+    /// Shows the conversation that the press on the tab replaced, so that the tab can be dropped
+    /// beside it.
+    fn restore_page(&self, state: &mut AppState) {
+        let shown = self.selected.clone().filter(|id| state.agents.contains_key(id));
+        if let Some(id) = shown.filter(|id| state.selected_agent_id.as_ref() != Some(id)) {
+            state.split_layout.clone_from(&self.split_layout);
+            state.select_agent(id);
         }
     }
 
@@ -291,6 +305,7 @@ pub fn tab_bar_drag(ctx: &egui::Context, state: &mut AppState, bar: Rect) -> Opt
                 drag.snapshot.restore(state);
                 drag.reordered_in_bar = false;
             }
+            drag.snapshot.restore_page(state);
             ctx.data_mut(|d| d.insert_temp(state_id(), drag));
         }
         None
@@ -326,6 +341,7 @@ pub fn vertical_tab_bar_drag(
                 drag.snapshot.restore(state);
                 drag.reordered_in_bar = false;
             }
+            drag.snapshot.restore_page(state);
             ctx.data_mut(|d| d.insert_temp(state_id(), drag));
         }
         None

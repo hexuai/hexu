@@ -2677,6 +2677,11 @@ fn paint_background_badge(ctx: &egui::Context, painter: &egui::Painter, p: &Pale
     paint_icon_at(ctx, painter, Icon::SquareTerminal, center, 15.0, p.dot_running);
 }
 
+/// Holds the tab that the last press of the mouse selected, whose release has nothing left to do.
+fn selected_by_press() -> Id {
+    Id::unique("tab_selected_by_press")
+}
+
 fn show_tab(
     ui: &mut Ui,
     state: &AppState,
@@ -2707,6 +2712,12 @@ fn show_tab(
                 (pos.y - rect.top()).clamp(0.0, height),
             ),
         );
+        // A finger may be about to scroll, and Ctrl+Click is for multi-send. Both wait for the release.
+        let selects = ui.input(|i| !i.any_touches() && !i.modifiers.command);
+        if selects {
+            action = Some(Action::Select(id.to_owned()));
+        }
+        ui.data_mut(|data| data.insert_temp(selected_by_press(), selects.then(|| id.to_owned())));
     }
     let reveal_pin = ui.data_mut(|data| {
         let key = Id::unique("reveal_pinned_tab");
@@ -2821,10 +2832,11 @@ fn show_tab(
     if resp.middle_clicked() {
         action = Some(Action::Close(id.to_owned()));
     } else if resp.clicked() && action.is_none() && !tab_drag::is_active(ui.ctx()) {
-        let ctrl = ui.input(|i| i.modifiers.command);
+        let (ctrl, released) = ui.input(|i| (i.modifiers.command, i.pointer.primary_released()));
+        let pressed = ui.data_mut(|data| data.remove_temp::<Option<String>>(selected_by_press())).flatten();
         if ctrl {
             action = Some(Action::ToggleBroadcast(id.to_owned()));
-        } else {
+        } else if !released || pressed.as_deref() != Some(id) {
             action = Some(Action::Select(id.to_owned()));
         }
     }

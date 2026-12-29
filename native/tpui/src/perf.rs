@@ -1,5 +1,8 @@
 //! OS-level thread priority tuning so the UI thread stays responsive under extreme system load.
 
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 #[cfg(unix)]
 unsafe extern "C" {
     fn setpriority(which: i32, who: u32, prio: i32) -> i32;
@@ -121,6 +124,63 @@ fn reset_to_sched_other() {
     }
 }
 
+/// The part of the physical memory that [`keep_in_memory`] may take.
+#[cfg(target_os = "linux")]
+const LOCKED_SHARE: u64 = 16;
+#[cfg(target_os = "linux")]
+static LOCKED: AtomicBool = AtomicBool::new(false);
+
+/// Keeps what this process has touched, and what it will touch, out of swap. Otherwise the first
+/// frame of a tab that was not on screen for a while waits for a page fault per 4 KiB of its history.
+///
+/// Tells whether it did. It needs an unlimited `RLIMIT_MEMLOCK`, as allocations fail at a limit.
+pub fn keep_in_memory() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: the calls read and write only `limit`.
+        let unlimited = unsafe {
+            libc::getrlimit(libc::RLIMIT_MEMLOCK, &raw mut limit) == 0
+                && limit.rlim_max == libc::RLIM_INFINITY
+                && {
+                    limit.rlim_cur = libc::RLIM_INFINITY;
+                    libc::setrlimit(libc::RLIMIT_MEMLOCK, &raw const limit) == 0
+                }
+        };
+        // SAFETY: the call takes no pointers. Memory that was never touched stays unused.
+        let locked = unlimited
+            && unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT) } == 0;
+        LOCKED.store(locked, Relaxed);
+        locked
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// Lets the system swap this process again.
+#[cfg(target_os = "linux")]
+pub fn release_memory() {
+    if LOCKED.swap(false, Relaxed) {
+        // SAFETY: the call takes no arguments.
+        unsafe { libc::munlockall() };
+    }
+}
+
+/// Gives up [`keep_in_memory`] once the process has grown past its part of the physical memory. Reads
+/// `/proc`, so call it from a worker.
+pub fn release_memory_if_large() {
+    #[cfg(target_os = "linux")]
+    if LOCKED.load(Relaxed) {
+        // SAFETY: the calls take no pointers.
+        let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+        let physical = u64::try_from(pages).unwrap_or(0) * u64::try_from(size).unwrap_or(0);
+        if let Some(usage) = process_usage().filter(|usage| usage.memory > physical / LOCKED_SHARE) {
+            log::warn!("{} MB in use, no longer kept out of swap", usage.memory >> 20);
+            release_memory();
+        }
+    }
+}
+
 /// CPU time the whole process has used, in seconds.
 pub fn cpu_time() -> Option<f64> {
     #[cfg(target_os = "linux")]
@@ -175,6 +235,29 @@ mod tests {
         };
         assert_eq!(parse_usage(status), Some(usage));
         assert_eq!(parse_usage("Name:\ttpui\n"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kept_memory_is_not_paged_out() {
+        const PAGE: usize = 4096;
+        const PAGES: usize = 256;
+        // SAFETY: a new mapping, which only this test uses and takes down.
+        unsafe {
+            let (access, kind) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
+            let at = libc::mmap(std::ptr::null_mut(), PAGES * PAGE, access, kind, -1, 0);
+            assert_ne!(at, libc::MAP_FAILED);
+            std::ptr::write_bytes(at.cast::<u8>(), 7, PAGES * PAGE);
+            // Without the right to lock memory there is nothing to see.
+            if keep_in_memory() {
+                libc::madvise(at, PAGES * PAGE, libc::MADV_PAGEOUT);
+                let mut resident = [0u8; PAGES];
+                assert_eq!(libc::mincore(at, PAGES * PAGE, resident.as_mut_ptr()), 0);
+                assert!(resident.iter().all(|page| page & 1 == 1));
+                release_memory();
+            }
+            libc::munmap(at, PAGES * PAGE);
+        }
     }
 
     #[cfg(target_os = "linux")]

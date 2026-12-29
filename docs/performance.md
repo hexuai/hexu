@@ -36,6 +36,37 @@ The clicks ran in release builds under Xvfb. The times of 165 and 169 ms are tho
 picture taken after the click, so they are upper limits. The last row comes from the unoptimized test
 build, and `a_page_that_never_answers_does_not_hold_up_closing_its_tab` checks its limit.
 
+## TPUI tab switches on a loaded host
+
+2026-12-29, Ryzen 9 9950X with 123 GB, load 135 to 210 from other builds. The running app had 905 MB in
+zram and 145 MB in memory. Its UI thread had taken 711,000 major page faults, but had waited only 6.6 s
+for a CPU in 4,268 s of work, as it is already `SCHED_RR`. A page from zram costs the thread 4.1 to 5.2 µs.
+
+`--bench-scale switch` times the first frame after another tab is selected: layout and tessellation
+without a window, in two runs with `bench-fast`. `switch.swapped` first moves the heap to swap with
+`MADV_PAGEOUT`. `switch.kept` does the same after `perf::keep_in_memory`.
+
+| Rows | Never swapped | Swapped, before | Kept, after | First time shown |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 0.65–0.66 ms | 5.33–5.95 ms | 0.65–0.74 ms | 4.08–4.30 ms |
+| 100 | 1.07–1.24 ms | 8.51–8.65 ms | 1.08–1.24 ms | 5.36–5.64 ms |
+| 1,000 | 2.31–2.51 ms | 15.99–17.56 ms | 2.17–2.32 ms | 5.55–5.57 ms |
+| 10,000 | 9.62–11.43 ms | 34.53–34.76 ms | 9.32–10.59 ms | 13.49–14.26 ms |
+
+- `perf::keep_in_memory` calls `mlockall` after the first frame, for what is touched from then on as well.
+  It took 4 ms with 64 MB in memory. It needs an unlimited `RLIMIT_MEMLOCK` (`ulimit -l`), and does nothing
+  elsewhere, as allocations would fail at the limit. Past a sixteenth of the physical memory the app
+  gives the lock up until it restarts.
+- A press of the mouse opens a tab. Before, the release did, so each click also waited for as long as the
+  button was down. A finger and Ctrl+Click still act on the release. A tab dragged out of the strip brings
+  back the conversation from before the press, to be dropped beside it.
+- Rows in the sidebar still open on the release: dragging one into the message box needs the
+  conversation that is open.
+
+What remains: the frame goes over all rows of the history twice, at about 500 instructions per row, so
+its cost follows the length of the history. Switches of the real window, with upload and GPU time, were
+not measured.
+
 ## Agent graph label placement
 
 2026-12-29, Ryzen 9 9950X, Xvfb at 1440×900 with the 15-agent stand-in daemon. The graph places

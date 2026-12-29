@@ -474,6 +474,10 @@ Click to save or press Esc to cancel. **Afterburner** pairs navy panels with amb
 
 Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. While an agent works, a light circles its message box. It closes into a ring when the turn ends: green when done, amber for a question, red for a failure. Changes are in place and clickable from the first frame. Disable animation in **Settings → Motion**.
 
+Tabs open when the mouse button goes down. On Linux with an unlimited `ulimit -l`, the app keeps its
+memory out of swap, so that switching stays fast while other programs need the memory. It stops doing
+so when it uses more than a sixteenth of the physical memory.
+
 **Settings** also change the daemon: which providers can be started, which tools agents get, what
 happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone
 connected to that daemon gets the change.

@@ -202,6 +202,10 @@ struct Bench {
 }
 
 impl Bench {
+    fn runs(&self, case: &str) -> bool {
+        self.only.is_empty() || self.only.iter().any(|(only, _)| case.starts_with(only.as_str()))
+    }
+
     /// Measures `run` at each size. It gets fresh input from `setup`, which is not measured, and
     /// does its work `ops` times, so results are per operation.
     fn sweep<S>(
@@ -518,6 +522,21 @@ impl App {
         app
     }
 
+    /// Two tabs with `rows` rows each. The first is on screen, and the second was before if `seen`.
+    fn with_two_tabs(rows: usize, seen: bool) -> Self {
+        let mut app = Self::with_workspaces(4);
+        for id in ["ag-0", "ag-1"] {
+            app.state().timelines.insert(id.into(), history(rows));
+        }
+        for id in ["ag-0", "ag-1", "ag-0"] {
+            if seen || id == "ag-0" {
+                app.state().select_agent(id.into());
+                app.settle();
+            }
+        }
+        app
+    }
+
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.paint(events, |primitives| {
             std::hint::black_box(primitives.len());
@@ -553,6 +572,24 @@ impl App {
     fn receive(&mut self, message: &str) {
         self.daemon.receive(message, &self.ctx);
         self.state.drain_daemon_events(&self.ctx);
+    }
+}
+
+/// Moves the heap of this process to swap, as the kernel does with an idle one when memory is short.
+/// Locked memory stays.
+#[cfg(target_os = "linux")]
+fn page_out_heap() {
+    let maps = std::fs::read_to_string("/proc/self/maps").expect("the memory map");
+    for line in maps.lines() {
+        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
+        let heap = fields.len() == 5 || fields.get(5) == Some(&"[heap]");
+        if fields[1] != "rw-p" || !heap {
+            continue;
+        }
+        let (from, to) = fields[0].split_once('-').expect("a range");
+        let [from, to] = [from, to].map(|at| usize::from_str_radix(at, 16).expect("an address"));
+        // SAFETY: the call keeps the contents. It fails for memory that is locked or gone.
+        unsafe { libc::madvise(from as *mut libc::c_void, to - from, libc::MADV_PAGEOUT) };
     }
 }
 
@@ -631,6 +668,7 @@ const DELTA: usize = 48;
 /// have a size, as in `frame.hover=100`.
 pub fn run(only: &str) {
     const TO_100K: [usize; 6] = [1, 10, 100, 1_000, 10_000, 100_000];
+    const TO_10K: [usize; 5] = [1, 10, 100, 1_000, 10_000];
     const TO_1M: [usize; 7] = [1, 10, 100, 1_000, 10_000, 100_000, 1_000_000];
     let only = only.split(',').filter(|o| !o.is_empty());
     let only = only.map(|o| match o.split_once('=') {
@@ -702,6 +740,30 @@ pub fn run(only: &str) {
                 app.frame(Vec::new());
             }
         });
+    }
+
+    // The first frame after a click on another tab.
+    let switch = |app: &mut App, _: usize| {
+        app.state().select_agent("ag-1".into());
+        app.frame(Vec::new());
+    };
+    bench.sweep("switch.seen", "rows", &TO_10K, one, |n| App::with_two_tabs(n, true), switch);
+    bench.sweep("switch.new", "rows", &TO_10K, one, |n| App::with_two_tabs(n, false), switch);
+    #[cfg(target_os = "linux")]
+    bench.sweep("switch.swapped", "rows", &TO_10K, one, |n| {
+        let app = App::with_two_tabs(n, true);
+        page_out_heap();
+        app
+    }, switch);
+    #[cfg(target_os = "linux")]
+    {
+        assert!(crate::perf::keep_in_memory() || !bench.runs("switch.kept"), "needs ulimit -l unlimited");
+        bench.sweep("switch.kept", "rows", &TO_10K, one, |n| {
+            let app = App::with_two_tabs(n, true);
+            page_out_heap();
+            app
+        }, switch);
+        crate::perf::release_memory();
     }
 
     // Frames that the pointer or the wheel keeps from being replayed.

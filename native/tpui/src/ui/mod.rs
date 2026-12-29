@@ -4489,6 +4489,75 @@ mod tests {
     }
 
     #[test]
+    fn a_press_of_the_mouse_shows_a_tab_before_the_release() {
+        let (ctx, mut state) = state_with_tabs(2);
+        for (id, title) in [("tab-0", "Alpha"), ("tab-1", "Beta")] {
+            state.agents.get_mut(id).unwrap().snapshot.title = Some(title.into());
+        }
+        // Tabs that glide are painted beside the place that takes the press.
+        state.config.animate_interface = false;
+        state.select_agent("agent-0".into());
+        for _ in 0..6 {
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let place = |state: &mut AppState, title: &str| -> Pos2 {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            let at = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text().contains(title) && t.pos.y < BAR_HEIGHT => {
+                    Some(shape.transform_after_tessellation * t.pos)
+                }
+                _ => None,
+            });
+            Pos2::new(at.expect("the tab is painted").x + 12.0, BAR_HEIGHT * 0.5)
+        };
+        let button = |pos, pressed, modifiers| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+
+        let beta = place(&mut state, "Beta");
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(beta)]);
+        run_pass(&ctx, &mut state, vec![button(beta, true, Modifiers::NONE)]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("tab-1"));
+        // Selecting again would clear this.
+        state.history_cursor = Some(0);
+        run_pass(&ctx, &mut state, vec![button(beta, false, Modifiers::NONE)]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("tab-1"));
+        assert_eq!(state.history_cursor, Some(0));
+
+        // A finger selects when it lifts, as it may scroll the tabs instead.
+        let alpha = place(&mut state, "Alpha");
+        let touch = |phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(0),
+            phase,
+            pos: alpha,
+            force: None,
+        };
+        let down = vec![
+            touch(egui::TouchPhase::Start),
+            egui::Event::PointerMoved(alpha),
+            button(alpha, true, Modifiers::NONE),
+        ];
+        run_pass(&ctx, &mut state, down);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("tab-1"));
+        run_pass(&ctx, &mut state, vec![touch(egui::TouchPhase::End), button(alpha, false, Modifiers::NONE)]);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("tab-0"));
+
+        // Ctrl+Click takes the tab into multi-send and leaves the page alone.
+        let beta = place(&mut state, "Beta");
+        let ctrl = egui::Event::ModifiersChanged(Modifiers::COMMAND);
+        run_pass(&ctx, &mut state, vec![ctrl, egui::Event::PointerMoved(beta)]);
+        for pressed in [true, false] {
+            run_pass(&ctx, &mut state, vec![button(beta, pressed, Modifiers::COMMAND)]);
+            assert_eq!(state.selected_agent_id.as_deref(), Some("tab-0"));
+        }
+        assert!(state.broadcast.is_targeted("tab-1"));
+    }
+
+    #[test]
     fn dragging_tabs_reorders_in_bar_and_drops_into_split_view() {
         let (ctx, mut state) = state_with_tabs(3);
         for (id, title) in [("tab-0", "Alpha"), ("tab-1", "Beta"), ("tab-2", "Gamma")] {

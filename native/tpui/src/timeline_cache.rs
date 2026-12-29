@@ -836,6 +836,7 @@ fn worker_loop(
                 state.evict(&server_key, &agent_id);
             }
         }
+        perf::release_memory_if_large();
         mailbox.0.lock().unwrap_or_else(|e| e.into_inner()).stats = state.stats;
     }
 }
