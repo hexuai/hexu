@@ -159,7 +159,7 @@ In **Resources → Auto I/O**, choose **Auto** to limit disk activity when Btrfs
 
 The control requires a local daemon with a dedicated systemd unit and a writable cgroup v2 `io.max`. It targets the populated `workspaces/` subtree when available, otherwise the daemon and its children. The menu shows the target and disks. Existing disk caps prevent activation. **Off** or a normal TPUI exit removes this session's limits.
 
-## Temporary, scratch, and cache filesystems
+## Temporary filesystem
 
 On Linux (especially Btrfs hosts), Paseo and its agents can use separate RAM-backed `tmpfs` or dedicated disk mounts (e.g. ext4/XFS loopback) for high-churn temp, scratch, and cache directories:
 
