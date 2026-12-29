@@ -66,7 +66,8 @@ use crate::ui::settings::ConnectionTone;
 use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase, tooltip,
+    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase,
+    single_line_summary, tooltip,
 };
 use egui::{
     Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
@@ -1203,22 +1204,27 @@ fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     let p = state.palette;
-    let waiting = match state.pending_approvable_permission_count() {
-        0 => String::new(),
-        1 => " 1 request that waits now is approved at once.".to_owned(),
-        n => format!(" {n} requests that wait now are approved at once."),
-    };
+    let mut warning = "Commands, file edits, tool calls and plans of every agent are approved without asking you. Agents can change or delete any of your files while this is on.".to_owned();
+    let mut waiting = state
+        .sorted_agent_ids
+        .iter()
+        .filter_map(|id| state.agents.get(id)?.snapshot.pending_permissions.as_deref())
+        .flatten()
+        .filter(|request| request.auto_approve_answer().is_some());
+    if let Some(first) = waiting.next() {
+        warning = format!("{warning}\n\nApproves now: {}", single_line_summary(&question::short_title(first), 120));
+        if let Some(subject) = question::subject(first) {
+            warning = format!("{warning}\n{}", single_line_summary(subject, 120));
+        }
+        match waiting.count() {
+            0 => {}
+            more => warning = format!("{warning}\nand {more} more"),
+        }
+    }
     let content = |ui: &mut egui::Ui| {
-        notice(
-            ui,
-            &p,
-            Icon::TriangleAlert,
-            Tone::Warning,
-            "Commands, file edits, tool calls and plans of every agent are approved without asking you. Agents can change or delete any of your files while this is on.",
-        );
+        notice(ui, &p, Icon::TriangleAlert, Tone::Warning, &warning);
         ui.add_space(6.0);
-        let detail = format!("Questions still wait for your answer.{waiting}");
-        ui.add(egui::Label::new(muted(&p, detail)).wrap());
+        ui.add(egui::Label::new(muted(&p, "Questions still wait for your answer.")).wrap());
     };
     let enable = TextButton::new(ButtonKind::Danger, "Enable YOLO mode").icon(Icon::Zap);
     match confirm_dialog(ctx, &p, "paseo_yolo_confirm_panel", 460.0, "Enable YOLO mode?", content, enable) {
@@ -2472,6 +2478,33 @@ mod tests {
         click(yolo_center, &mut state);
         assert!(!state.yolo_mode);
         assert!(!state.yolo_confirm_open);
+    }
+
+    #[test]
+    fn the_yolo_warning_names_what_it_approves_at_once() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let request = |id: &str, command: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": "Bash", "kind": "tool", "title": "Run database migration",
+                "detail": { "type": "shell", "command": command },
+            }))
+            .expect("request")
+        };
+        let entry = state.agents.get_mut("agent-0").expect("agent");
+        entry.snapshot.pending_permissions = Some(vec![request("a", "psql -f 042.sql"), request("b", "rm -r old")]);
+        state.yolo_confirm_open = true;
+        let mut shown = false;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| show_yolo_confirm_modal(ui.ctx(), &mut state));
+            out.textures_delta.clear();
+            shown = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                if t.galley.text().ends_with("Approves now: Run database migration\npsql -f 042.sql\nand 1 more")));
+        }
+        assert!(shown);
     }
 
     #[test]
