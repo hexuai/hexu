@@ -40,6 +40,7 @@ mod media;
 mod mermaid;
 mod motion;
 mod pane;
+mod paseo_tables;
 mod perf;
 mod places;
 mod plugin_aot;

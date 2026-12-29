@@ -180,7 +180,7 @@ fn read_past(db: &Connection) -> rusqlite::Result<Vec<Past>> {
                  AND json_extract(row, '$.item.trigger') = 'auto'
                  AND json_extract(row, '$.item.preTokens') > 0
              ORDER BY seq_start DESC LIMIT 1)
-         CROSS JOIN agent_catalog_records a ON a.id = s.agent_id
+         CROSS JOIN paseo_agents a ON a.id = s.agent_id
          WHERE s.subagent_id IS NULL
              AND json_extract(r.row, '$.provider') = json_extract(a.record, '$.provider')",
     )?;
@@ -322,6 +322,7 @@ impl Compacting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paseo_tables::fixtures::{self, Layout};
     use crate::protocol::AgentUsage;
     use serde_json::json;
 
@@ -375,8 +376,8 @@ mod tests {
             r#"CREATE TABLE timeline_scopes (id INTEGER, agent_id TEXT, subagent_id TEXT);
                CREATE TABLE timeline_rows
                    (scope_id INTEGER, seq_start INTEGER, retired_by INTEGER, item_type TEXT, row TEXT);
-               CREATE TABLE agent_catalog_records (id TEXT, record TEXT);
-               INSERT INTO agent_catalog_records VALUES
+               CREATE TABLE paseo_agents (id TEXT, record TEXT);
+               INSERT INTO paseo_agents VALUES
                    ('a', '{"provider": "claude", "config": {"model": "past-opus"}}'),
                    ('b', '{"provider": "claude", "config": {"model": "past-haiku"}}'),
                    ('c', '{"provider": "codex", "config": {"model": "past-sol"}}');
@@ -571,5 +572,19 @@ mod tests {
         assert_eq!(point(&grok), Some(Point::Seen(700_000)));
         keep(&key(&grok), 1_200_000, "2026-12-28T11:00:00Z");
         assert_eq!(point(&grok), None);
+    }
+
+    #[test]
+    fn every_layout_of_the_tables_has_the_same_compactions() {
+        for layout in fixtures::WITH_DATA.into_iter().chain([Layout::Empty]) {
+            let home = fixtures::home(layout);
+            let history = History::open_file(&home.file).unwrap();
+            let past = read_past(&history.db).unwrap();
+            let mut past: Vec<_> = past.iter().map(|past| (past.key.clone(), past.tokens)).collect();
+            past.sort();
+            let of = |model, tokens| (key_of("claude", Some(model)), tokens);
+            let expected = [of("model-a", 1000), of("model-b", 2000)];
+            assert_eq!(past, if layout == Layout::Empty { &[][..] } else { &expected[..] }, "{layout:?}");
+        }
     }
 }

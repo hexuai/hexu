@@ -26,6 +26,8 @@ const MAX_CALLS: usize = 32;
 /// Beats a chord lasts.
 const CHORD_BEATS: f64 = 8.0;
 pub const MAX_VOLUME: u8 = 10;
+/// What is left of the music while the user speaks, so that the microphone hears the voice above it.
+const HUSH: f32 = 0.5;
 
 /// Modulation depths in the range 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -511,7 +513,7 @@ fn touch_of(name: &str, kind: &str) -> Touch {
 pub struct Band {
     started: Instant,
     stage: Mutex<Stage>,
-    /// Quiet while the user speaks.
+    /// Quieter while the user speaks.
     hushed: AtomicBool,
     volume: AtomicU8,
     /// How loud it is right now, as the bits of an `f32`.
@@ -632,7 +634,7 @@ impl Band {
             load: stage.load,
             working: count(AgentStatus::Running),
             waiting: count(AgentStatus::NeedsInput),
-            gain: if self.hushed.load(Ordering::Relaxed) { 0.0 } else { loudness * loudness },
+            gain: loudness * loudness * if self.hushed.load(Ordering::Relaxed) { HUSH } else { 1.0 },
             notes: stage.unplayed.drain(..).collect(),
         }
     }
@@ -665,6 +667,17 @@ mod tests {
         assert_eq!(band.score().load, Load { cpu: 0.5, memory: 0.5, disk: 0.5 });
         let over = PerfSample { disk_read: u64::MAX, ..sample };
         assert_eq!(Load::from_sample(over, 0, 0), Load { cpu: 1.0, memory: 0.0, disk: 1.0 });
+    }
+
+    #[test]
+    fn the_music_goes_on_quieter_while_the_user_speaks() {
+        let band = Band::default();
+        let full = band.score().gain;
+        band.hush(true);
+        let hushed = band.score().gain;
+        assert!(hushed > 0.0 && hushed < full);
+        band.hush(false);
+        assert_eq!(band.score().gain, full);
     }
 
     #[test]

@@ -11,7 +11,9 @@ The `paseo` submodule tracks `maci0/paseo` (`0.23.0-tp`), which carries the guar
 
 The `native/transcribe-cpp` submodule pins `transcribe.cpp` v0.6.0. Only the [transcription benchmark](docs/transcription-benchmark.md) uses it, for its audio samples, so `git submodule update --init` skips it.
 
-## Install
+## Quickstart
+
+Install `tp`, native `paseo`, and (on Linux x64) `tpui`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
@@ -41,6 +43,71 @@ agents you use have to be installed.
 
 The static programs find hosts only in `/etc/hosts` and DNS. A `.local` name that Avahi resolves
 for other programs does not work in them.
+
+### Use `tpui` with an existing Paseo or Paseo Bun daemon
+
+Keep your current Node Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) daemon running and
+use only `tpui`. If `~/.local/bin/paseo` already belongs to another installation, install into a
+separate prefix (`TP_PREFIX`) so `tp` leaves your existing `paseo` link untouched:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | \
+  TP_PREFIX="$HOME/.local/turbopaseo" sh
+
+# Connect tpui to your existing daemon on port 6767:
+"$HOME/.local/turbopaseo/bin/tpui" --url ws://127.0.0.1:6767/ws
+```
+
+If `~/.local/bin/paseo` was not already taken, the default `install.sh` puts `tpui` on your `PATH`;
+run `tpui` directly (or pass `--url ws://<host>:<port>/ws` for another host or port).
+
+### Migrate fully from Paseo or Paseo Bun
+
+TurboPaseo shares `~/.paseo` and port `6767`, and imports agents and workspaces from previous Paseo
+or Paseo Bun tables on startup.
+
+1. **Install or update TurboPaseo**:
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
+   # Or, if already installed:
+   tp update
+   ```
+   If `~/.local/bin/paseo` points to another install (such as `/usr/bin/paseo-bun`), install with
+   `TP_PREFIX="$HOME/.local/turbopaseo"` and switch your `PATH` link when ready:
+   ```sh
+   ln -sfn "$HOME/.local/turbopaseo/bin/paseo" "$HOME/.local/bin/paseo"
+   ```
+
+2. **Switch the daemon**:
+   - **Manual daemon**:
+     ```sh
+     paseo daemon stop        # or: paseo-bun daemon stop
+     tp start                 # starts native Paseo within memory limits
+     ```
+   - **Existing systemd user service (`paseo.service`)**:
+     Point `ExecStart` at `~/.local/bin/paseo` (or `%h/.local/turbopaseo/bin/paseo`), then reload:
+     ```ini
+     [Service]
+     ExecStart=
+     ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo daemon run --home %h/.paseo"
+     ```
+     ```sh
+     systemctl --user daemon-reload
+     systemctl --user restart paseo.service
+     ```
+
+3. **Verify**:
+   ```sh
+   tp doctor
+   tp status
+   paseo --version
+   ```
+
+To test side by side before switching, start the native daemon with a separate home:
+`tp start --home ~/.paseo-native`. To roll back, stop the native daemon (`tp stop` or revert
+`ExecStart` in `paseo.service`), restore your previous `paseo` link, and restart it on `~/.paseo`.
+
+### Commands
 
 ```
 tp status        # installed release, link target, daemon and its limits
@@ -350,10 +417,12 @@ a groove and a typeface, and its actions become notes. Move the pointer to bend 
 the record. Old captions drift into the distance while the current one stays in place.
 A repeating phrase means an agent has a question. Press **J** to go to it. A resolving chord
 marks a finished turn, and silence means nobody is working.
-Space lets you talk to the chosen agent through Paseo's dictation, which hushes the music. Every
-other message box takes dictation too, with Ctrl+D or its microphone button. With the built-in
-YOLO UI selected, Vibe mode enables auto-approval on entry and turns it off on exit if Vibe mode
-turned it on.
+Hold Space to talk to the chosen agent through Paseo's dictation, and let go to send. A short tap
+keeps the microphone open until you press Enter. The music goes on at half its level meanwhile.
+Your words stand large below the record as you speak, fly into its label when you let go, and make
+it pulse once the message goes out. Every other message box takes dictation too, with Ctrl+D or its
+microphone button. With the built-in YOLO UI selected, Vibe mode enables auto-approval on entry and
+turns it off on exit if Vibe mode turned it on.
 
 Open **YOLO mode** in the sidebar to control built-in auto-approval. Its switch in
 **Settings → Plugins** removes the built-in UI. To use the UI of an installed `paseo-yolo`, open its

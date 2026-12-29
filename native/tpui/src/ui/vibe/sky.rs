@@ -93,9 +93,54 @@ pub(super) struct Record {
     pub edge: Color32,
     pub mood: Mood,
     pub dark: bool,
+    /// How much the label glows from what the user said, from 0 to 1.
+    pub heat: f32,
+    /// The radius and strength of the ring that runs out from it.
+    pub ring: Option<(f32, f32)>,
+}
+
+/// Light above the record, in the same texture.
+pub(super) struct Light(Mesh);
+
+impl Light {
+    pub fn glow(&mut self, at: Pos2, half: Vec2, color: Color32) {
+        halo(&mut self.0, at, half, color);
+    }
+
+    /// A soft line through points, each with half its width and its colour.
+    pub fn ribbon(&mut self, points: impl Iterator<Item = (Pos2, f32, Color32)>) {
+        let mesh = &mut self.0;
+        let start = mesh.vertices.len() as u32;
+        let mut before: Option<Pos2> = None;
+        for (at, half, color) in points {
+            if let Some(from) = before {
+                let side = (at - from).normalized().rot90() * half;
+                let index = mesh.vertices.len() as u32;
+                for (pos, x) in [(at - side, 192.0), (at + side, 319.0)] {
+                    mesh.vertices.push(Vertex { pos, uv: uv(x, 192.0), color });
+                }
+                if index > start {
+                    mesh.add_triangle(index - 2, index - 1, index);
+                    mesh.add_triangle(index, index - 1, index + 1);
+                }
+            }
+            before = Some(at);
+        }
+    }
+
+    pub fn paint(self, painter: &Painter) {
+        if !self.0.is_empty() {
+            painter.add(Shape::mesh(self.0));
+        }
+    }
 }
 
 impl Sky {
+    /// Light to paint above the record, once that was painted.
+    pub fn light(&self) -> Option<Light> {
+        self.texture.as_ref().map(|texture| Light(Mesh::with_texture(texture.id())))
+    }
+
     pub fn surging(&self) -> bool {
         self.words.active() || self.energy > 0.015 || self.last - self.burst_at < BURST_SECONDS
     }
@@ -125,7 +170,7 @@ impl Sky {
         }
         // Integrate speed so a new note never moves a star backwards.
         if moving {
-            let target = (level + 0.68 * pulse.hit + 0.35 * pulse.warp).min(1.0);
+            let target = (level + 0.68 * pulse.hit + 0.35 * pulse.warp + 0.9 * record.heat).min(1.0);
             self.energy += (target - self.energy) * (1.0 - (-dt as f32 * 12.0).exp());
             self.travel += dt * f64::from(0.055 + 0.24 * self.energy + 1.65 * pulse.warp);
         } else {
@@ -160,6 +205,7 @@ impl Sky {
             scene.debris();
         }
         scene.disc();
+        scene.strike();
         if scene.record.large {
             for flare in pulse.flares {
                 scene.flare(flare);
@@ -188,18 +234,23 @@ fn light(color: Color32, power: f32) -> Color32 {
     Color32::from_rgb_additive(color.r(), color.g(), color.b()).gamma_multiply(power)
 }
 
+/// Light on something dark, and a tint on something bright.
+pub(super) fn ink(dark: bool, color: Color32, power: f32) -> Color32 {
+    if dark { light(color, power) } else { color.lerp_to_gamma(Color32::BLACK, 0.3).gamma_multiply(power) }
+}
+
+fn halo(mesh: &mut Mesh, at: Pos2, half: Vec2, color: Color32) {
+    let uv = Rect::from_min_max(uv(0.5, 132.5), uv(127.5, 255.5));
+    mesh.add_rect_with_uv(Rect::from_center_size(at, half * 2.0), uv, color);
+}
+
 impl Scene {
     fn ink(&self, color: Color32, power: f32) -> Color32 {
-        if self.record.dark {
-            light(color, power)
-        } else {
-            color.lerp_to_gamma(Color32::BLACK, 0.3).gamma_multiply(power)
-        }
+        ink(self.record.dark, color, power)
     }
 
     fn glow(&mut self, at: Pos2, half: Vec2, color: Color32) {
-        let uv = Rect::from_min_max(uv(0.5, 132.5), uv(127.5, 255.5));
-        self.mesh.add_rect_with_uv(Rect::from_center_size(at, half * 2.0), uv, color);
+        halo(&mut self.mesh, at, half, color);
     }
 
     /// One cross section of a textured strip. U repeats along its length.
@@ -317,6 +368,40 @@ impl Scene {
             self.glow(at, Vec2::splat(76.0 * scale), self.ink(color, power * 0.68));
             self.glow(at, vec2(160.0 * scale, 3.0), self.ink(color, power));
             self.glow(at, Vec2::splat(12.0 * scale), self.ink(core, power));
+        }
+    }
+
+    /// The light of what the user said. It lies on the vinyl, which is dark in every theme.
+    fn strike(&mut self) {
+        let Record { center, radius, label, edge, heat, ring, .. } = self.record;
+        let hot = edge.lerp_to_gamma(Color32::WHITE, 0.55);
+        if heat > 0.004 {
+            self.glow(center, Vec2::splat(label * 2.4 + radius * 1.1 * heat), light(edge, heat));
+            self.glow(center, Vec2::splat(label * (2.4 + 3.2 * heat)), light(edge, heat));
+            self.glow(center, Vec2::splat(label * (1.7 + 1.3 * heat)), light(hot, heat));
+            self.glow(center, vec2(radius * (0.4 + 0.8 * heat), 3.0 + label * 0.09), light(hot, heat * 0.85));
+        }
+        if let Some((at, power)) = ring {
+            let half = label * 0.42;
+            let start = self.mesh.vertices.len() as u32;
+            for j in 0..=128 {
+                let out = Vec2::angled(j as f32 / 128.0 * TAU);
+                // A sharp front, and a long tail towards the middle.
+                let front = edge.lerp_to_gamma(Color32::WHITE, 0.5 * power);
+                for (r, x, color) in
+                    [(at - half * 2.4, 192.0, edge), (at, 255.5, front), (at + half * 0.5, 319.0, front)]
+                {
+                    let pos = center + out * r.max(0.0);
+                    self.mesh.vertices.push(Vertex { pos, uv: uv(x, 192.0), color: light(color, power) });
+                }
+                if j > 0 {
+                    let index = start + 3 * j;
+                    for i in [index, index + 1] {
+                        self.mesh.add_triangle(i - 3, i - 2, i);
+                        self.mesh.add_triangle(i, i - 2, i + 1);
+                    }
+                }
+            }
         }
     }
 
@@ -472,6 +557,8 @@ mod tests {
                     edge: Color32::WHITE,
                     mood: Mood::Aurora,
                     dark: true,
+                    heat: 0.0,
+                    ring: None,
                 };
                 sky.paint(ui.painter(), record, &[], clock, 0.6);
             });
@@ -508,6 +595,8 @@ mod tests {
                 edge: Color32::from_rgb(92, 205, 168),
                 mood: Mood::Aurora,
                 dark: false,
+                heat: 0.0,
+                ring: None,
             },
         };
         scene.flare(Flare { age: 0.3, power: 1.0, color: Color32::from_rgb(43, 243, 193) });

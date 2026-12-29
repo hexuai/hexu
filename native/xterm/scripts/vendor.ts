@@ -1,4 +1,4 @@
-// Rebuilds native/xterm/src from a pinned xterm.js checkout, or checks that the committed tree
+// Rebuilds native/xterm/upstream from a pinned xterm.js checkout, or checks that the committed tree
 // matches what the pinned sources, the mechanical rewrites below and local.patch produce.
 //
 // usage: bun native/xterm/scripts/vendor.ts <xterm.js clone> [--check]

@@ -4,6 +4,7 @@
 //! without spawning subprocesses, and stays completely idle (zero threads, zero syscalls) while
 //! the Resources Filesystem/Suggestions views are not shown.
 
+use crate::paseo_tables;
 use crate::places::{self, Places};
 use crate::sidebar_tree::normalize_folder_path;
 use crate::state::{AppState, ConnectionState};
@@ -3364,6 +3365,13 @@ impl WorktreeCatalog {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let Ok(db) = Connection::open_with_flags(&db_path, flags) else { return };
         let _ = db.busy_timeout(Duration::from_millis(500));
+        self.read_db(&db);
+    }
+
+    fn read_db(&mut self, db: &Connection) {
+        if let Err(error) = paseo_tables::create_views(db) {
+            log::warn!("cannot read the agents of the daemon: {error}");
+        }
 
         // Archived / historical workspaces.
         if let Ok(mut stmt) = db.prepare(
@@ -3373,7 +3381,7 @@ impl WorktreeCatalog {
                     json_extract(record, '$.mainRepoRoot'),
                     json_extract(record, '$.branch'),
                     coalesce(json_extract(record, '$.archivedAt'), '') <> ''
-             FROM workspace_registry_records",
+             FROM paseo_workspaces",
         ) && let Ok(rows) = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -3424,7 +3432,7 @@ impl WorktreeCatalog {
                     coalesce(nullif(json_extract(record, '$.title'), ''), id),
                     coalesce(json_extract(record, '$.cwd'), ''),
                     workspace_id
-             FROM agent_catalog_records",
+             FROM paseo_agents",
         ) && let Ok(rows) = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -3458,9 +3466,7 @@ impl WorktreeCatalog {
 
         // Provider handles (Claude, Codex, Antigravity, OpenCode, Cursor, etc.).
         if let Ok(mut stmt) = db.prepare(
-            "SELECT h.handle, h.provider, a.id
-             FROM agent_catalog_provider_handles h
-             JOIN agent_catalog_records a ON a.position = h.position",
+            "SELECT handle, provider, agent_id FROM paseo_sessions",
         ) && let Ok(rows) = stmt.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
         }) {
@@ -4046,6 +4052,7 @@ pub fn compact_btrfs_feature(feature: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paseo_tables::fixtures::{self, Layout};
 
     #[test]
     fn mountinfo_parses_and_groups_btrfs_subvols_and_nfs() {
@@ -4283,5 +4290,41 @@ mod tests {
         assert_eq!(monitor.history_15m.len(), 1);
         assert_eq!(monitor.history_15m[0].rx_bps, 50_000_000);
         assert!(monitor.history_15m[0].is_stall());
+    }
+
+    #[test]
+    fn every_layout_of_the_tables_links_the_same_paths() {
+        for layout in fixtures::WITH_DATA.into_iter().chain([Layout::Empty]) {
+            let home = fixtures::home(layout);
+            let mut catalog = WorktreeCatalog::default();
+            catalog.read_db(&crate::scratch::History::connect(&home.file).unwrap());
+            let mut links: Vec<_> = catalog.by_path.iter().chain(&catalog.by_token).map(|(at, link)| {
+                let (id, title) = match link {
+                    WorktreeLink::Workspace { id, title, .. }
+                    | WorktreeLink::Agent { id, title, .. } => (id, title),
+                    other => panic!("{other:?}"),
+                };
+                format!("{at} {id} {title}")
+            }).collect();
+            links.sort();
+            if layout == Layout::Empty {
+                assert!(links.is_empty());
+                continue;
+            }
+            assert_eq!(
+                links,
+                [
+                    "/w/app w1 app",
+                    "/w/app-tree w1 app",
+                    "/w/lib b Task b",
+                    "a a Task a",
+                    "b b Task b",
+                    "previous-session-b1 b Task b",
+                    "shared-session-0001 a Task a",
+                    "w1 w1 app",
+                ],
+                "{layout:?}"
+            );
+        }
     }
 }
