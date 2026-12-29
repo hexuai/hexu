@@ -420,7 +420,7 @@ pub fn open_link(
         Some(path) if external => {
             let url = path_to_file_url(&path);
             if let Some(browser) = find_browser_binary() {
-                std::process::Command::new(browser)
+                crate::host::command(browser, &[])
                     .arg(&url)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -507,7 +507,12 @@ fn spawn_system_opener(target: &str) -> Result<(), String> {
         }
         let mut last_err = String::from("No system URL opener found");
         for (program, args) in candidates {
-            let mut cmd = std::process::Command::new(program);
+            // The sandbox of a Flatpak has the first two, which ask the desktop, but no browser.
+            let mut cmd = if browser_owned.as_deref() == Some(program) {
+                crate::host::command(program, &[])
+            } else {
+                std::process::Command::new(program)
+            };
             cmd.args(&args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -559,7 +564,7 @@ fn spawn_system_opener(target: &str) -> Result<(), String> {
 pub fn find_browser_binary() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("PASEO_BROWSER_BIN") {
         let p = PathBuf::from(explicit.trim());
-        if !explicit.trim().is_empty() && p.is_file() {
+        if !explicit.trim().is_empty() && crate::host::has(&p) {
             return Some(p);
         }
     }
@@ -605,22 +610,7 @@ fn discover_browser_binary() -> Option<PathBuf> {
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     let names: &[&str] = &[];
 
-    let path_var = std::env::var_os("PATH");
-    for candidate in names {
-        let path = Path::new(candidate);
-        if path.is_absolute() && path.is_file() {
-            return Some(path.to_path_buf());
-        }
-        if let Some(ref pv) = path_var {
-            for dir in std::env::split_paths(pv) {
-                let full = dir.join(candidate);
-                if full.is_file() {
-                    return Some(full);
-                }
-            }
-        }
-    }
-    None
+    names.iter().find_map(|name| crate::host::find(name))
 }
 
 fn browser_profile_dir() -> PathBuf {
@@ -650,10 +640,13 @@ fn local_hostname() -> String {
         return host.trim().to_owned();
     }
     #[cfg(unix)]
-    if let Ok(host) = std::fs::read_to_string("/etc/hostname")
-        && !host.trim().is_empty()
-    {
-        return host.trim().to_owned();
+    // A Flatpak does not have the second one.
+    for file in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
+        if let Ok(host) = std::fs::read_to_string(file)
+            && !host.trim().is_empty()
+        {
+            return host.trim().to_owned();
+        }
     }
     if let Ok(host) = std::env::var("COMPUTERNAME")
         && !host.trim().is_empty()
@@ -799,6 +792,11 @@ fn is_singleton_lock_live(lock_path: &Path) -> bool {
     if pid <= 0 {
         return false;
     }
+    if crate::host::is_flatpak() {
+        // The browser runs outside, where this process cannot see it.
+        let mut check = crate::host::command("kill", &[]);
+        return check.args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    }
     // SAFETY: kill(pid, 0) checks process existence without delivering a signal.
     let rc = unsafe { libc::kill(pid, 0) };
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
@@ -815,7 +813,7 @@ impl CdpClient {
         })?;
         let profile = prepare_profile_dir(profile_override)?;
 
-        let mut cmd = TokioCommand::new(&binary);
+        let mut cmd = TokioCommand::from(crate::host::command(&binary, &[]));
         cmd.args([
             "--headless=new",
             "--remote-debugging-port=0",

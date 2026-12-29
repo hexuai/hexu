@@ -529,7 +529,7 @@ fn homes_of_accounts(paseo: &Path) -> Homes {
 pub(crate) fn homes() -> Homes {
     let home = std::env::home_dir().unwrap_or_default();
     let set = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let data = set("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+    let data = crate::host::folder("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
     let mut homes = homes_in(&home);
     homes.extend(["opencode", "amp", "goose"].map(|provider| (provider, data.join(provider))));
     let moved = [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")];

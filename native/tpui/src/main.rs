@@ -24,12 +24,15 @@ mod dictation;
 mod diff_cache;
 mod diff_stream;
 mod file_dialog;
+#[cfg(target_os = "linux")]
+mod flatpak_portal;
 mod flow;
 mod folder_sizes;
 mod frame_stats;
 mod fs_stats;
 mod gpu;
 mod highlight;
+mod host;
 mod host_layout;
 mod icon_atlas;
 mod icon_data;
@@ -57,6 +60,7 @@ mod queue;
 mod redact;
 #[path = "../mobile/src/relay.rs"]
 mod relay;
+mod releases;
 mod render_cache;
 mod scratch;
 mod search;
@@ -341,7 +345,7 @@ impl PaseoApp {
             if !self.updater_started {
                 self.updater_started = true;
                 icon_atlas::clear_preloaded_icons();
-                self.updater = Updater::spawn(&self.ctx);
+                self.updater = Updater::spawn(self.state.config.download_updates, &self.ctx);
                 perf::keep_in_memory();
             }
         }
@@ -362,6 +366,13 @@ impl PaseoApp {
         };
         let paused = updater.poll(&self.ctx);
         self.state.update_ready = updater.available;
+        if let Some(releases) = &mut updater.releases {
+            releases.poll(self.state.config.download_updates);
+            self.state.updates_itself = true;
+            if self.state.update_note != releases.note {
+                self.state.update_note.clone_from(&releases.note);
+            }
+        }
         if !self.state.takes_restart(paused) {
             return;
         }
@@ -1073,6 +1084,29 @@ fn run_headless_bench() {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    host::add_homebrew_to_path();
+    // A tpui in a Flatpak starts the first two on the computer itself.
+    #[cfg(target_os = "linux")]
+    match std::env::args().nth(1).as_deref() {
+        Some("host-processes") => {
+            processes::serve_samples();
+            return Ok(());
+        }
+        Some("host-end") => {
+            processes::end_listed(std::env::args().skip(2));
+            return Ok(());
+        }
+        Some("desktop-files") => {
+            let folder = std::env::args_os().nth(2).unwrap_or_else(|| ".".into());
+            if let Err(error) = host::write_desktop_files(std::path::Path::new(&folder)) {
+                eprintln!("tpui: {}: {error}", folder.display());
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if std::env::args().nth(1).as_deref() == Some("tabbar") {
         if let Err(err) = tabbar::cli(&std::env::args().skip(2).collect::<Vec<_>>()) {
@@ -1083,6 +1117,8 @@ fn main() -> eframe::Result {
     }
     startup_perf::init_at_main();
     env_logger::init();
+    #[cfg(tpui_keyboard_libraries)]
+    host::load_keyboard_libraries();
     perf::boost_ui_thread_priority();
     startup_perf::mark("after_env_logger");
     let mut config = AppConfig::load_fast();
@@ -1127,7 +1163,7 @@ fn main() -> eframe::Result {
     let window = session.as_ref().map(|(_, s)| s.window).unwrap_or_default();
     let inner = args.size.or(window.size).unwrap_or([1280.0, 820.0]);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_app_id("tpui")
+        .with_app_id(host::app_id())
         .with_title("Paseo")
         .with_inner_size(inner)
         .with_min_inner_size([640.0, 440.0])
@@ -1165,7 +1201,9 @@ fn main() -> eframe::Result {
     };
 
     let bench_startup = args.bench_startup;
-    eframe::run_native(
+    #[cfg(target_os = "linux")]
+    let default_renderer = args.renderer.is_none();
+    let result = eframe::run_native(
         "Paseo",
         options,
         Box::new(move |cc| {
@@ -1180,5 +1218,17 @@ fn main() -> eframe::Result {
                 bench_startup,
             )))
         }),
-    )
+    );
+    // A computer without a driver for Vulkan may have one for OpenGL. Only a new process can open a
+    // window again.
+    #[cfg(target_os = "linux")]
+    if default_renderer && matches!(result, Err(eframe::Error::Wgpu(_))) {
+        if let Ok(exe) = std::env::current_exe() {
+            let mut command = std::process::Command::new(exe);
+            command.args(std::env::args_os().skip(1)).args(["--renderer", "glow"]);
+            let error = std::os::unix::process::CommandExt::exec(&mut command);
+            log::error!("could not start again with OpenGL: {error}");
+        }
+    }
+    result
 }

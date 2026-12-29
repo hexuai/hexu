@@ -633,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn low_dopamine_mode_scrolls_a_notch_in_one_step() {
+    fn zen_mode_scrolls_a_notch_in_one_step() {
         let ctx = Context::default();
         let mut s = SmoothScrolling::with(120.0, 2.5, true);
         let dt = 1.0 / 120.0;

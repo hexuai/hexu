@@ -101,11 +101,11 @@ const START: ErrorKind[] = ["not_found", "parse", "unsupported", "daemon", "io"]
 export const COMMANDS: Command[] = [
   {
     name: "install",
-    description: "Install the latest release, or a local tarball",
-    notes: "On Linux this includes tpui, the desktop client. Does nothing if the latest release is installed. A tarball needs its .sha256 file beside it and is always unpacked.",
-    examples: ["tp install", "tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz"],
+    description: "Install the latest release, or a local build",
+    notes: "On Linux this includes tpui, the desktop client. Does nothing if the latest release is installed. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
+    examples: ["tp install", "tp install dist/paseo-tp-linux-x64"],
     effects: "idempotent",
-    args: [{ name: "tarball", type: "path", description: "tarball from make dist" }],
+    args: [{ name: "file", type: "path", description: "paseo-tp from make dist" }],
     errors: INSTALL,
     output: { cardinality: "single", fields: [{ name: "tag", type: "string" }, { name: "path", type: "string" }, CHANGED] },
   },

@@ -24,7 +24,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu,
     hairline,
     has_open_menu, hover_fill, menu_row, menu_separator, muted, paint_cached_text, paint_icon, paint_project_icon, paint_status_badge,
-    paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in, search_field,
+    paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, search_field,
     select, menu_caption,
 };
 use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -1592,6 +1592,18 @@ fn draw_bundle_row(
 }
 
 /// Paints one vertical guide per ancestor, under the centre of that ancestor's icon.
+/// A dashed ring and how much a workspace waits for, nothing for 0. Returns the room it took.
+fn paint_waiting_count(ui: &Ui, p: &Palette, right: f32, cy: f32, count: usize) -> f32 {
+    if count == 0 {
+        return 0.0;
+    }
+    let font = ui_font(Weight::Medium, 11.0);
+    let at = Pos2::new(right, cy);
+    let width = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, &count.to_string(), font, p.dot_running).width();
+    paint_waiting_ring(ui.painter(), Pos2::new(right - width - 9.0, cy), 5.0, p.dot_running);
+    width + 23.0
+}
+
 fn paint_tree_guides(ui: &Ui, slot: Rect, levels: u8, row_spacing: f32, p: &Palette) {
     for level in 0..levels {
         let x = slot.left() + ICON_COLUMN_X + f32::from(level) * INDENT_STEP;
@@ -1678,6 +1690,7 @@ fn draw_workspace_row(
     let icon_center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, title_y);
     let anim_time = state.anim_time();
     let status = state.workspace_status(workspace_id);
+    let waiting_on = state.workspace_waiting_on(workspace_id);
 
     let mut toggled_expand = false;
     if *expandable && (*collapsed || hovered) {
@@ -1758,6 +1771,7 @@ fn draw_workspace_row(
     } else if let Some(cpu) = state.busy_workspaces.get(workspace_id) {
         let cores = state.processes.snapshot.cores;
         right -= paint_cpu_use(ui, p, right, title_y, *cpu, cores) + 8.0;
+        right -= paint_waiting_count(ui, p, right, title_y, waiting_on);
     } else {
         match state.config.sidebar_trailing {
             SidebarTrailing::Timestamp => {
@@ -1787,6 +1801,7 @@ fn draw_workspace_row(
             _ => {}
         }
         right -= 8.0;
+        right -= paint_waiting_count(ui, p, right, title_y, waiting_on);
         if *agent_count > 1 && !agents_listed && !two_line {
             let count = paint_cached_text(
                 ui.painter(),
@@ -1845,7 +1860,11 @@ fn draw_workspace_row(
         );
     }
     resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, title)
+        let role = egui::Role::Button;
+        if waiting_on == 0 {
+            return egui::WidgetInfo::selected(role, ui.is_enabled(), selected, title);
+        }
+        egui::WidgetInfo::selected(role, ui.is_enabled(), selected, format!("{title}, waiting for {waiting_on}"))
     });
     let ws_dir = ws.directory();
     context_menu(&resp, |ui| {
@@ -2583,5 +2602,46 @@ mod tests {
         assert_eq!(host_detail(&host("devbox", false), Some("devbox")), "");
         assert_eq!(host_detail(&host("Office", false), None), "");
         assert_eq!(host_detail(&host("Office", true), Some("devbox")), "relay");
+    }
+
+    #[test]
+    fn a_workspace_row_shows_and_says_how_much_it_waits_for() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        ctx.enable_accesskit();
+        let ws = serde_json::json!({ "id": "ws", "name": "harbour", "workspaceDirectory": "/tmp/repo" });
+        state.workspaces.insert("ws".into(), serde_json::from_value(ws).expect("a workspace"));
+        state.agents.get_mut("agent-0").expect("the agent").snapshot.workspace_id = Some("ws".into());
+        let row = |state: &mut AppState, waiting_on: usize| {
+            state.agents.get_mut("agent-0").expect("the agent").snapshot.waiting_on = Some(waiting_on);
+            state.rebuild_sorted_agents();
+            state.rebuild_sorted_workspaces();
+            state.changes.everything();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            let update = out.platform_output.accesskit_update.take().expect("accessible names");
+            let blue = state.palette.dot_running;
+            let count = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == "37" => Some(text.visual_bounding_rect()),
+                _ => None,
+            });
+            let dashes = out.shapes.iter().filter(|shape| match (&shape.shape, count) {
+                (egui::Shape::Path(path), Some(count)) => {
+                    path.stroke.color == egui::epaint::ColorMode::Solid(blue)
+                        && path.visual_bounding_rect().right() < count.left()
+                        && path.visual_bounding_rect().left() > count.left() - 18.0
+                }
+                _ => false,
+            });
+            let dashes = dashes.count();
+            out.textures_delta.clear();
+            let names = update.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned));
+            let name = names.into_iter().find(|name| name.starts_with("harbour")).expect("the row");
+            (name, count.is_some(), dashes)
+        };
+        assert_eq!(row(&mut state, 37), ("harbour, waiting for 37".to_owned(), true, 8));
+        assert_eq!(row(&mut state, 0), ("harbour".to_owned(), false, 0));
     }
 }

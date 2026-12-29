@@ -911,13 +911,16 @@ pub struct AppConfig {
     pub show_overview: bool,
     /// Shows the app in shades of grey, without animations and effects.
     #[serde(default)]
-    pub low_dopamine: bool,
+    pub zen_mode: bool,
     /// Lets selections, pages, panels and menus move to their place. See [`AppConfig::animates_interface`].
     #[serde(default = "default_true")]
     pub animate_interface: bool,
     /// Moves the dust and the mark on the empty page of a new conversation.
     #[serde(default = "default_true")]
     pub animate_home: bool,
+    /// Downloads and installs new releases, in a build that updates itself.
+    #[serde(default = "default_true")]
+    pub download_updates: bool,
     /// Restarts into a new build of the app without asking.
     #[serde(default = "default_true")]
     pub restart_on_update: bool,
@@ -998,9 +1001,10 @@ impl Default for AppConfig {
             disabled_plugin_uis: BTreeSet::new(),
             show_fps_hud: true,
             show_overview: true,
-            low_dopamine: false,
+            zen_mode: false,
             animate_interface: true,
             animate_home: true,
+            download_updates: true,
             restart_on_update: true,
             experimental_plugin_catalog: false,
             experimental_aot_plugins: false,
@@ -1018,9 +1022,9 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// Whether the interface moves: low dopamine mode overrides the setting without changing it.
+    /// Whether the interface moves: Zen mode overrides the setting without changing it.
     pub const fn animates_interface(&self) -> bool {
-        self.animate_interface && !self.low_dopamine
+        self.animate_interface && !self.zen_mode
     }
 
     pub fn alert_mode(&self) -> AlertMode {

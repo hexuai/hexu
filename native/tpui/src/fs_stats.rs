@@ -1008,7 +1008,7 @@ impl FsMonitor {
         let name_copy = repo_name.clone();
         let path_copy = repo_path.clone();
         let spawned = std::thread::Builder::new().name("paseo-git-gc".into()).spawn(move || {
-            let res = match std::process::Command::new("git")
+            let res = match crate::host::command("git", &[])
                 .args(["-C", &path_copy, "gc", "--auto"])
                 .output()
             {
@@ -1160,7 +1160,7 @@ fn prune_repos(repos: &[(String, String, usize)]) -> PruneResult {
     let mut pruned = 0usize;
     let mut errors = Vec::new();
     for (name, path, expected) in repos {
-        match std::process::Command::new("git")
+        match crate::host::command("git", &[])
             .args(["-C", path, "worktree", "prune"])
             .output()
         {
@@ -1424,7 +1424,13 @@ impl FsCollector {
         let nvme_by_ctrl: HashMap<&str, &NvmeHealth> =
             nvme.iter().map(|n| (n.ctrl.as_str(), n)).collect();
 
-        let mountinfo_text = read_text(&self.proc_root.join("self/mountinfo"));
+        let mountinfo_text = if crate::host::is_flatpak() {
+            // The mounts of the sandbox are its own.
+            let list = crate::host::command("cat", &[]).arg("/proc/self/mountinfo").output();
+            list.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default()
+        } else {
+            read_text(&self.proc_root.join("self/mountinfo"))
+        };
         let mounts = parse_mountinfo(&mountinfo_text);
         let has_nfs = mounts.iter().any(|m| m.fstype.starts_with("nfs"));
         let has_zfs = mounts.iter().any(|m| m.fstype == "zfs");
@@ -1468,7 +1474,9 @@ impl FsCollector {
         for group in grouped {
             let dev_name = device_basename(&group.source);
             let space = if is_safe_local_statvfs_fs(&group.fstype) {
-                self.stat_fs_guarded(&group.mount_point)
+                // The root of a Flatpak is its own too, but it has a folder of the computer's.
+                let is_hidden_root = crate::host::is_flatpak() && group.mount_point == "/";
+                self.stat_fs_guarded(if is_hidden_root { "/run/host/usr" } else { &group.mount_point })
             } else {
                 None
             };

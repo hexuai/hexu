@@ -222,10 +222,8 @@ fn worker_loop(mailbox: Arc<(Mutex<Mailbox>, Condvar)>, tx: Sender<LocalDiffResu
 }
 
 fn git_command(cwd: &str) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::host::command("git", &[("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C")]);
     cmd.current_dir(cwd)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
         .env_remove("GIT_LITERAL_PATHSPECS")
         .stdin(Stdio::null())
         .stderr(Stdio::null());

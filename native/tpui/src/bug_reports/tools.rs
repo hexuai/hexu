@@ -15,6 +15,8 @@ const NOWHERE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 /// complained with. Not for the UI thread.
 pub fn run(command: &mut Command, limit: Duration) -> Result<String, String> {
     let name = Path::new(command.get_program()).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let mut on_computer = crate::host::is_flatpak().then(|| crate::host::on_computer(command));
+    let command = on_computer.as_mut().unwrap_or(command);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
@@ -73,9 +75,13 @@ pub fn clip(text: &str, most: usize) -> &str {
 
 /// Looks for a program. An app that was started from a menu may not have the folders of a shell.
 pub fn find(name: &str) -> Option<PathBuf> {
+    let home = std::env::home_dir().unwrap_or_default();
+    if crate::host::is_flatpak() {
+        let by_rustup = home.join(".cargo/bin").join(name);
+        return crate::host::find(name).or_else(|| by_rustup.is_file().then_some(by_rustup));
+    }
     let file = if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() };
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let home = std::env::home_dir().unwrap_or_default();
     let extra = [home.join(".cargo/bin"), home.join(".local/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()];
     std::env::split_paths(&path)
         .chain(extra)

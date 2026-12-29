@@ -8,28 +8,122 @@ import json
 import os
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+PASEO = """#!/bin/sh
+case "$1" in --unpack=*) ;; *) exit 1 ;; esac
+mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1
+printf '#!/bin/sh\\necho %s\\n' > paseo
+chmod 755 paseo
+printf '{"version":"1.2.3"}' > package.json
+"""
+UI = """#!/bin/sh
+[ "$1" = desktop-files ] || exit 1
+printf '[Desktop Entry]\\nExec=tpui\\nIcon=tpui\\n' > "$2/tpui.desktop"
+: > "$2/tpui.png"
+"""
 
-def release(folder: Path, name: str, extra: dict[str, str] | None = None) -> str:
-    """Packs a release whose paseo, tpui and menu entry only have their names."""
-    files = folder / name
-    files.mkdir(parents=True)
-    for file in ("paseo", "tpui", "tpui.png"):
-        (files / file).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        (files / file).chmod(0o755)
-    for file, text in (extra or {}).items():
-        (files / file).write_text(text, encoding="utf-8")
-    (files / "tpui.desktop").write_text("[Desktop Entry]\nExec=tpui\nIcon=tpui\n", encoding="utf-8")
-    tarball = folder / f"{name}.tar.gz"
-    with tarfile.open(tarball, "w:gz") as archive:
-        archive.add(files, arcname=name)
-    digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
-    Path(f"{tarball}.sha256").write_text(f"{digest}  {tarball.name}\n", encoding="utf-8")
-    return str(tarball)
+
+def check_install(tp: str) -> None:
+    """Installs and updates from a stand-in for GitHub whose programs are shell scripts."""
+    host = Path(tp).name.removeprefix("tp-")
+    names = [f"paseo-tp-{host}"] + (["tpui-linux-x64"] if host == "linux-x64" else [])
+    files: dict[str, bytes] = {}
+    latest = "v1.2.3-1"
+
+    def release(tag: str, *programs: str) -> None:
+        for name, program in zip(names, programs):
+            digest = hashlib.sha256(program.encode()).hexdigest()
+            files[f"/download/{tag}/{name}"] = program.encode()
+            files[f"/download/{tag}/{name}.sha256"] = f"{digest}  {name}\n".encode()
+
+    class GitHub(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            path = self.path.removeprefix("/maci0/turbopaseo/releases")
+            body = files.get(path, b"")
+            self.send_response(302 if path == "/latest" else 200 if path in files else 404)
+            if path == "/latest":
+                self.send_header("Location", self.path.replace("latest", f"tag/{latest}"))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), GitHub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory() as root:
+        env = {
+            **os.environ,
+            "HOME": root,
+            "XDG_CONFIG_HOME": root,
+            "TP_PREFIX": root,
+            "PASEO_HOME": f"{root}/daemon",
+            "TP_GITHUB": f"http://127.0.0.1:{server.server_port}",
+        }
+
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [tp, *args], check=False, env=env, capture_output=True, text=True, timeout=60
+            )
+
+        def installed() -> tuple[str, bool]:
+            paseo = subprocess.run(
+                [f"{root}/bin/paseo"], check=True, capture_output=True, text=True, timeout=60
+            )
+            entry = Path(root) / "share/applications/tpui.desktop"
+            assert entry.exists() == (Path(root) / "bin/tpui").exists()
+            return paseo.stdout.strip(), entry.exists()
+
+        opt, links = Path(root) / "opt/turbopaseo", Path(root) / "bin"
+        has_ui = len(names) > 1
+        release("v1.2.3-1", PASEO % "one", UI)
+        done = run("install")
+        assert done.returncode == 0 and json.loads(done.stdout)["changed"], done
+        assert installed() == ("one", has_ui)
+        assert sorted(os.listdir(links)) == ["paseo", "tpui"][: len(names)], "a draft stays"
+        for command in os.listdir(links):
+            assert os.readlink(links / command) == str(opt / "current" / command)
+        assert json.loads(run("install").stdout)["changed"] is False
+
+        latest = "v1.2.3-2"
+        release(latest, PASEO % "two", "#!/bin/sh\nexit 127\n")
+        done = run("install")
+        assert done.returncode == 0 and ("left out tpui" in done.stderr) == has_ui, done
+        assert installed() == ("two", False)
+
+        latest = "v1.2.3-3"
+        release(latest, PASEO % "three", UI)
+        files[f"/download/{latest}/{names[-1]}"] += b"#"
+        done = run("install")
+        assert done.returncode != 0 and "checksum mismatch" in done.stderr, done
+        release(latest, "#!/bin/sh\nexit 1\n", UI)
+        done = run("install")
+        assert done.returncode != 0 and "could not unpack itself" in done.stderr, done
+        assert installed() == ("two", False)
+
+        local = Path(root) / names[0]
+        local.write_text(PASEO % "local", encoding="utf-8")
+        assert "does not exist" in run("install", str(local)).stderr
+        digest = hashlib.sha256(local.read_bytes()).hexdigest()
+        Path(f"{local}.sha256").write_text(f"{digest}  {names[0]}\n", encoding="utf-8")
+        assert run("install", str(local)).returncode == 0
+        assert installed() == ("local", False)
+
+        kept = [f"paseo-1.2.3-porffor-{host}{revision}" for revision in ("", "-2", "-3")]
+        assert os.readlink(opt / "current") == kept[2]
+        assert (opt / "previous").read_text() == f"{kept[1]}\n"
+        assert run("rollback").returncode == 0
+        assert os.readlink(opt / "current") == kept[1] and installed() == ("two", False)
+        assert os.listdir(links) == ["paseo"], "a draft stays"
+        assert sorted(os.listdir(opt)) == ["current", *kept, "previous", "release"]
+    server.shutdown()
+
+
 
 
 def check_transcribe(folder: Path, run, fails) -> None:
@@ -47,11 +141,17 @@ def check_transcribe(folder: Path, run, fails) -> None:
         url = f"http://127.0.0.1:{server.server_port}/library.tar.gz"
         digest = hashlib.sha256((served / "library.tar.gz").read_bytes()).hexdigest()
 
-        def manifest(sha256: str) -> dict:
-            return {"transcribe.json": json.dumps({"version": "1", "url": url, "sha256": sha256})}
+        def release(name: str, sha256: str) -> str:
+            """A paseo-tp stand-in whose files hold a manifest."""
+            manifest = json.dumps({"version": "1", "url": url, "sha256": sha256})
+            program = folder / name
+            program.write_text(f"{PASEO % name}printf '%s' '{manifest}' > transcribe.json\n", encoding="utf-8")
+            line = f"{hashlib.sha256(program.read_bytes()).hexdigest()}  {name}\n"
+            Path(f"{program}.sha256").write_text(line, encoding="utf-8")
+            return str(program)
 
-        fails("checksum", "install", release(folder, "bad-library", manifest("0" * 64)))
-        done = run("install", release(folder, "good-library", manifest(digest)))
+        fails("checksum", "install", release("bad-library", "0" * 64))
+        done = run("install", release("good-library", digest))
         assert done.returncode == 0, done
         installed = folder.parent / "opt" / "turbopaseo" / "current" / "transcribe"
         assert (installed / "libtranscribe.so").read_text(encoding="utf-8") == "library"
@@ -61,6 +161,8 @@ def check_transcribe(folder: Path, run, fails) -> None:
 
 def main() -> None:
     tp = str(Path(sys.argv[1]).resolve())
+    if not tp.endswith(".exe"):
+        check_install(tp)
     with tempfile.TemporaryDirectory() as root:
         # Nothing listens on port 9, so no command reaches GitHub.
         env = {
@@ -186,25 +288,6 @@ def main() -> None:
 
         if os.name == "posix":
             check_transcribe(Path(root) / "transcribe", run, fails)
-            (Path(root) / "turbopaseo" / "config.json").unlink()
-            opt, links = Path(root) / "opt" / "turbopaseo", Path(root) / "bin"
-            for name in ("paseo-1", "paseo-2"):
-                done = run("install", release(Path(root) / "built", name))
-                assert done.returncode == 0, done
-                assert os.readlink(opt / "current") == name
-                for command in ("paseo", "tpui"):
-                    assert os.readlink(links / command) == str(opt / "current" / command)
-            assert (opt / "previous").read_text() == "paseo-1\n"
-            assert run("rollback").returncode == 0
-            assert os.readlink(opt / "current") == "paseo-1"
-            assert sorted(os.listdir(links)) == ["paseo", "tpui"], "a draft stays"
-            assert sorted(os.listdir(opt)) == [
-                "current",
-                "paseo-1",
-                "paseo-2",
-                "previous",
-                "release",
-            ]
     print("tp-check: passed")
 
 

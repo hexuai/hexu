@@ -86,7 +86,7 @@ enum Command {
     ToggleFocus,
     ToggleOverview,
     CycleTheme,
-    ToggleLowDopamine,
+    ToggleZen,
     Density(DensityPreset),
     ContentWidth(ContentWidthPreset),
     SidebarSort(SidebarSort),
@@ -232,7 +232,7 @@ impl Command {
         Self::ToggleFocus,
         Self::ToggleOverview,
         Self::CycleTheme,
-        Self::ToggleLowDopamine,
+        Self::ToggleZen,
         Self::Density(DensityPreset::Compact),
         Self::Density(DensityPreset::Default),
         Self::Density(DensityPreset::Comfortable),
@@ -274,7 +274,7 @@ impl Command {
         match self {
             Self::Open(page) => page.is_available(state),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
-            Self::Stroll => !state.config.low_dopamine,
+            Self::Stroll => !state.config.zen_mode,
             Self::ToggleTasksCard => {
                 state.use_builtin_better_paseo() && state.config.better_paseo.enabled
             }
@@ -396,7 +396,7 @@ impl Command {
             Self::ToggleFocus => "Toggle focus mode",
             Self::ToggleOverview => "Toggle conversation overview",
             Self::CycleTheme => "Cycle theme",
-            Self::ToggleLowDopamine => "Low dopamine mode",
+            Self::ToggleZen => "Zen mode",
             Self::Density(DensityPreset::Compact) => "Layout density: compact",
             Self::Density(DensityPreset::Default) => "Layout density: default",
             Self::Density(DensityPreset::Comfortable) => "Layout density: comfortable",
@@ -481,10 +481,10 @@ impl Command {
             Self::Find => "search text match history",
             Self::AnswerRequest { allow: true } => "approve accept permission yes",
             Self::AnswerRequest { allow: false } => "reject refuse permission no",
-            Self::ToggleFocus => "zen distraction free fullscreen",
+            Self::ToggleFocus => "distraction free fullscreen",
             Self::ToggleOverview => "outline summary toc",
             Self::CycleTheme => "appearance colors dark light next",
-            Self::ToggleLowDopamine => "calm focus greyscale grayscale monochrome colors animations motion effects",
+            Self::ToggleZen => "calm focus low dopamine greyscale grayscale monochrome colors animations motion effects",
             Self::Density(_) => "spacing padding row height",
             Self::ContentWidth(_) => "column reading narrow wide",
             Self::SidebarSort(_) => "order alphabetical name",
@@ -560,7 +560,7 @@ impl Command {
             Self::ToggleFocus => Icon::Maximize2,
             Self::ToggleOverview => Icon::Summary,
             Self::CycleTheme => Icon::Palette,
-            Self::ToggleLowDopamine => Icon::Eye,
+            Self::ToggleZen => Icon::Eye,
             Self::Density(_) => Icon::ListChevronsDownUp,
             Self::ContentWidth(_) => Icon::TextWrap,
             Self::SidebarSort(_) => Icon::ListFilter,
@@ -621,7 +621,7 @@ impl Command {
                 state.dictation.is_recording() || state.dictation.is_transcribing()
             }
             Self::ToggleVibeMode => state.vibe.active,
-            Self::ToggleLowDopamine => state.config.low_dopamine,
+            Self::ToggleZen => state.config.zen_mode,
             Self::ToggleYoloMode => state.yolo_mode,
             Self::ToggleBroadcastAll => state.broadcast.active,
             Self::UnsplitAll => state.is_split(),
@@ -639,7 +639,7 @@ impl Command {
                 Some(("Transcribing".into(), false))
             }
             Self::ToggleVibeMode if state.vibe.active => Some(("On".into(), true)),
-            Self::ToggleLowDopamine if state.config.low_dopamine => Some(("On".into(), true)),
+            Self::ToggleZen if state.config.zen_mode => Some(("On".into(), true)),
             Self::ToggleYoloMode if state.yolo_mode => Some(("On".into(), true)),
             Self::ToggleBroadcastAll if state.broadcast.active => Some((
                 format!("{} tabs", state.broadcast_valid_targets().len()),
@@ -3596,8 +3596,8 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::ToggleVibeMode => state.toggle_vibe_mode(ctx),
         Command::ToggleYoloMode => state.request_toggle_yolo_mode(),
         Command::Stroll => crate::ui::stroll::open(ctx),
-        Command::ToggleLowDopamine => {
-            state.config.low_dopamine = !state.config.low_dopamine;
+        Command::ToggleZen => {
+            state.config.zen_mode = !state.config.zen_mode;
             state.config.save();
         }
         Command::ToggleHud => {

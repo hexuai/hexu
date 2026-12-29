@@ -4,11 +4,11 @@
 //! is open already, with numbers formatted by hand. It then puts back the handler from before and
 //! returns, so that the fault happens again and is reported and dumped as it would be without it.
 
-use super::{CrashLog, Kind, PAGES, PAGE, PANICKED};
+use super::{CrashLog, Kind, PAGES, PAGE, PANICKED, REVISION};
 use std::ffi::c_void;
 use std::io::{Read as _, Write as _};
 use std::os::fd::IntoRawFd as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, Ordering::Relaxed};
 use std::time::Duration;
@@ -43,6 +43,8 @@ pub fn open(dir: &Path, template: &CrashLog) -> Option<String> {
         use std::os::unix::fs::OpenOptionsExt as _;
         let mut file = std::fs::OpenOptions::new().create_new(true).append(true).mode(0o600).open(dir.join(&name))?;
         let exe = std::env::current_exe().unwrap_or_default();
+        // Tells other windows that this one runs. In a Flatpak its number does not.
+        let _ = file.lock();
         writeln!(file, "{}\nexe {}", serde_json::to_string(template)?, exe.display())?;
         Ok(file)
     });
@@ -162,18 +164,15 @@ extern "C" fn handle(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut c_
 pub fn collect(dir: &Path, own: Option<&str>) {
     for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(name) = file.file_name().into_string() else { continue };
-        let Some(process) = name.strip_prefix(PREFIX).and_then(|rest| rest.split('-').next()?.parse().ok()) else {
-            continue;
-        };
-        if Some(name.as_str()) == own || !name.ends_with(".log") {
+        if Some(name.as_str()) == own || !name.starts_with(PREFIX) || !name.ends_with(".log") {
             continue;
         }
+        let Ok(opened) = std::fs::File::open(file.path()) else { continue };
+        let is_running = matches!(opened.try_lock(), Err(std::fs::TryLockError::WouldBlock));
         let mut text = Vec::new();
-        let read = std::fs::File::open(file.path()).and_then(|file| file.take(MAX_FILE).read_to_end(&mut text));
+        let read = opened.take(MAX_FILE).read_to_end(&mut text);
         let text = String::from_utf8_lossy(&text);
         let has_crash = text.contains("\nframes\n");
-        // SAFETY: signal 0 only asks whether the process is there.
-        let is_running = process != std::process::id() as i32 && unsafe { libc::kill(process, 0) } == 0;
         if read.is_err() || (is_running && !has_crash) {
             continue;
         }
@@ -197,7 +196,7 @@ pub fn collect(dir: &Path, own: Option<&str>) {
     }
 }
 
-fn parse(text: &str, name_frames: impl Fn(&str, i64, &mut [String])) -> Option<CrashLog> {
+fn parse(text: &str, name_frames: impl Fn(&str, &CrashLog, &mut [String])) -> Option<CrashLog> {
     let (head, frames) = text.split_once("\nframes\n")?;
     let (first, notes) = head.split_once('\n')?;
     let mut log: CrashLog = serde_json::from_str(first).ok()?;
@@ -221,22 +220,33 @@ fn parse(text: &str, name_frames: impl Fn(&str, i64, &mut [String])) -> Option<C
     }
     log.kind = Kind::Signal;
     log.ended = true;
-    log.frames = frames.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+    let mut frames: Vec<String> =
+        frames.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
     // The handler itself, and how the system called it.
-    let handler = usize::from(log.frames.len() > 2) * 2;
-    log.frames.drain(..handler);
-    name_frames(exe, log.built, &mut log.frames);
+    let handler = usize::from(frames.len() > 2) * 2;
+    frames.drain(..handler);
+    name_frames(exe, &log, &mut frames);
     if !exe.is_empty() {
-        for frame in &mut log.frames {
+        for frame in &mut frames {
             *frame = frame.replace(exe, "tpui");
         }
     }
+    log.frames = frames;
     Some(log)
 }
 
-/// Finds the functions of frames such as `/usr/bin/tpui(+0x1a2b)[0x55d0]`, if the same build is still
-/// there.
-fn name_frames(exe: &str, built: i64, frames: &mut [String]) {
+/// The file of the build that crashed, if it is still there or this process runs it. An AppImage has
+/// another path at each start, and a Flatpak keeps its path in each version.
+fn program_of(exe: &str, log: &CrashLog) -> Option<PathBuf> {
+    if crate::update::made_at(Path::new(exe)) == Some(log.built) {
+        return Some(exe.into());
+    }
+    let is_own = log.revision == REVISION && !REVISION.is_empty() && !REVISION.ends_with("-dirty");
+    is_own.then(crate::host::own_program)?
+}
+
+/// Finds the functions of frames such as `/usr/bin/tpui(+0x1a2b)[0x55d0]`.
+fn name_frames(exe: &str, log: &CrashLog, frames: &mut [String]) {
     let start = format!("{exe}(+");
     let offset = |frame: &String| {
         let hex = frame.strip_prefix(&start)?.split(')').next()?.strip_prefix("0x")?;
@@ -244,11 +254,12 @@ fn name_frames(exe: &str, built: i64, frames: &mut [String]) {
         usize::from_str_radix(hex, 16).ok()?.checked_sub(1)
     };
     let offsets: Vec<(usize, usize)> = frames.iter().enumerate().filter_map(|(at, frame)| Some((at, offset(frame)?))).collect();
-    if exe.is_empty() || offsets.is_empty() || crate::update::made_at(Path::new(exe)) != Some(built) {
+    if exe.is_empty() || offsets.is_empty() {
         return;
     }
+    let Some(program) = program_of(exe, log) else { return };
     let mut command = Command::new("addr2line");
-    command.args(["-f", "-C", "-e", exe]).args(offsets.iter().map(|(_, offset)| format!("0x{offset:x}")));
+    command.args(["-f", "-C", "-e"]).arg(program).args(offsets.iter().map(|(_, offset)| format!("0x{offset:x}")));
     let Ok(names) = crate::bug_reports::tools::run(&mut command, Duration::from_secs(20)) else { return };
     // Two lines for each address: the function and the place in the source.
     for ((at, _), name) in offsets.iter().zip(names.lines().step_by(2)) {
@@ -270,8 +281,8 @@ mod tests {
 
     #[test]
     fn the_lines_of_a_signal_become_a_log() {
-        let log = parse(TEXT, |exe, built, frames| {
-            assert_eq!((exe, built, frames.len()), ("/opt/tpui", 7, 2));
+        let log = parse(TEXT, |exe, log, frames| {
+            assert_eq!((exe, log.built, frames.len()), ("/opt/tpui", 7, 2));
         })
         .expect("a log");
         assert_eq!(log.message, "SIGSEGV, invalid memory access at 0x10");
@@ -302,6 +313,27 @@ mod tests {
                 assert!(log.message.starts_with("SIGSEGV"));
             }
         }
+    }
+
+    #[test]
+    fn only_files_of_windows_that_ended_are_taken() {
+        let dir = std::env::temp_dir().join(format!("tpui-signal-files-{}", crate::browser::new_uuid_v4()));
+        std::fs::create_dir(&dir).expect("a folder");
+        let write = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).expect("a file");
+            std::fs::File::open(dir.join(name)).expect("the file")
+        };
+        let running = write("native-2-1.log", "{}\nexe /opt/tpui\n");
+        running.lock().expect("a lock");
+        drop(write("native-2-2.log", "{}\nexe /opt/tpui\n"));
+        drop(write("native-2-3.log", TEXT));
+        collect(&dir, Some("native-2-4.log"));
+        let mut names: Vec<_> = std::fs::read_dir(&dir).expect("the folder").map(|file| file.expect("a file").file_name()).collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names[0], "native-2-1.log");
+        assert!(names[1].to_string_lossy().starts_with("tpui-"), "{names:?}");
+        std::fs::remove_dir_all(dir).expect("the folder");
     }
 
     const CHILD: &str = "TPUI_TEST_CRASH";

@@ -7,7 +7,7 @@ A native [Paseo](https://github.com/getpaseo/paseo) v0.23.0 port using Porffor.
 The Porffor daemon started by `tp start` is experimental. You can run [tpui](#tpui)
 with regular Paseo or Paseo Bun.
 
-The `paseo` submodule tracks `maci0/paseo` (`0.23.0-tp`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and candidate archives to `dist/`.
+The `paseo` submodule tracks `maci0/paseo` (`0.23.0-tp`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and release files to `dist/`.
 
 ## Quickstart
 
@@ -24,8 +24,24 @@ On Windows, download `tp-windows-x64.exe` from the
 The script installs `tp`, which installs the latest
 [release](https://github.com/maci0/turbopaseo/releases). Both verify each file against its
 `.sha256` asset. Under `~/.local` (override with `TP_PREFIX`), `tp` places the release in
-`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`. On Linux x64 the release
-includes [tpui](#tpui), which `tp` links as `bin/tpui` and adds to the desktop's menu.
+`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`. On Linux x64 it also
+installs [tpui](#tpui), links it as `bin/tpui` and adds it to the desktop's menu.
+
+A release has one file for each program:
+
+| File | Contents | Needs on Linux |
+|---|---|---|
+| `tp-<host>` | the installer | nothing, it is static |
+| `paseo-tp-<host>` | the daemon and the `paseo` command | nothing, its programs are static |
+| `tpui-linux-x64` | the desktop client | glibc 2.28 or newer and the graphics driver, which works only with the system's C library |
+
+`paseo-tp` also runs without `tp`: `./paseo-tp-linux-x64 daemon start`. On its first start it
+unpacks its programs to `~/.local/share/paseo-tp`, or the folder in `PASEO_TP_DIR`. A new version
+unpacks beside the old one, whose folder you can delete once no daemon runs from it. Git and the
+agents you use have to be installed, and `clang` for [plugins with server code](docs/porffor-port.md#external-plugins-without-nodejs).
+
+The static programs find hosts only in `/etc/hosts` and DNS. A `.local` name that Avahi resolves
+for other programs does not work in them.
 
 ### Use `tpui` with an existing Paseo or Paseo Bun daemon
 
@@ -43,6 +59,9 @@ curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | 
 
 If `~/.local/bin/paseo` was not already taken, the default `install.sh` puts `tpui` on your `PATH`;
 run `tpui` directly (or pass `--url ws://<host>:<port>/ws` for another host or port).
+
+Without `tp`, download `tpui-linux-x64` from the
+[latest release](https://github.com/maci0/turbopaseo/releases/latest), make it executable and run it.
 
 ### Migrate fully from Paseo or Paseo Bun
 
@@ -97,7 +116,7 @@ tp status        # installed release, link target, daemon and its limits
 tp update        # update tp and Paseo to the latest release; also tp upgrade
 tp start         # start the daemon within limits; also tp stop, tp restart
 tp config        # show the limits; change one with tp config set
-tp install dist/paseo-0.23.0-porffor-linux-x64.tar.gz   # a local build
+tp install dist/paseo-tp-linux-x64   # a local build
 tp remove        # delete the release and its links; ~/.paseo and tp stay
 tp doctor        # check the install, launchers and daemon target
 tp logs -n 50 -f # follow the daemon log after showing its last 50 lines
@@ -110,7 +129,7 @@ tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases
 
 `tp install` also downloads the precompiled `transcribe.cpp` library for the machine (Vulkan and CPU on Linux and Windows, Metal on Apple Silicon, CPU on Intel Macs) and checks its SHA-256. Each TurboPaseo build records the latest upstream release in `transcribe.json`.
 
-`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
+`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. With a `tp` of v0.22.4-13 or older, run `tp update` twice: the first run updates only `tp`. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
 
 ### Memory and CPU limits
 
@@ -275,11 +294,24 @@ text errors, not JSON ones. `make tp-check` tests a build.
 
 ## tpui
 
-`tpui` is a native desktop client for Paseo, in development. It is in the Linux x64 release and
-needs OpenGL and Wayland or X11. To build the client standalone, run `make tpui` with Rust 1.98
-and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and the binary is at
+`tpui` is a native desktop client for Paseo, in development. `tp` installs it on Linux x64. It
+needs Vulkan or OpenGL, and Wayland or X11. To build the client standalone, run `make tpui` with
+Rust 1.98 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and the binary is at
 `builds/tpui/tpui`. `make tpui TPUI_PGO=1` takes two builds and makes a
 [faster one](docs/performance.md#profile-guided-build).
+
+[Releases](https://github.com/maci0/turbopaseo/releases) also have the client alone, without a daemon:
+
+- `tpui-linux-x64.AppImage` needs glibc 2.28 or newer. Make it executable and start it.
+- `tpui-linux-x64.flatpak` installs with `flatpak install --user <file>` and starts with
+  `flatpak run io.github.maci0.tpui`. [What differs](native/tpui/linux/README.md#flatpak) in it.
+- `tpui-macos.dmg` is for Apple silicon and Intel with macOS 13 or newer. The app is not
+  notarized: after the first start fails, allow it in **System Settings → Privacy & Security**.
+
+These three, and a `tpui-linux-x64` that you downloaded yourself, update themselves. They ask GitHub
+for a newer release 10 seconds after they start and then every 6 hours, compare the download with its
+SHA-256 sum, install it and restart once you pause. **Settings → Updates** turns off each step. What
+`tp` installed waits for `tp update`, and a build of your own never replaces itself.
 
 Unless your daemon is already running, start one of these:
 
@@ -347,6 +379,8 @@ The sidebar is made for hundreds of workspaces:
 - A project with one workspace takes one row. Workspaces with one kind of name, such as
   "Films: Shore" and "Films: Flora", share a row with a dot for the status of each. Three or more
   make a bundle. Click it to open it, or turn off **Bundle related** in the menu of the list.
+- A blue dashed ring with a number at the right of a workspace counts what its agents wait for:
+  background tasks and other agents.
 - Each word of the filter can match the name, project, branch or an agent, so `holiday films` finds
   "Films: Shore" in the project Holiday.
 - **Group by → Activity** sorts by when you last visited a workspace or wrote to it, and folds what
@@ -589,7 +623,7 @@ Click to save or press Esc to cancel. **Afterburner** pairs navy panels with amb
 
 Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. While an agent works, a light circles its message box. It closes into a ring when the turn ends: green when done, amber for a question, red for a failure. Changes are in place and clickable from the first frame. Disable animation in **Settings → Motion**.
 
-**Low dopamine mode** shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine and the sidebar its traffic graph, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
+**Zen mode** shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine and the sidebar its traffic graph, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
 
 Tabs open when the mouse button goes down. On Linux with an unlimited `ulimit -l`, the app keeps its
 memory out of swap, so that switching stays fast while other programs need the memory. It stops doing

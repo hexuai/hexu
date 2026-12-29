@@ -3723,7 +3723,8 @@ fn show_row(
         None
     };
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    if list.can_end && let Some(picked) = priority_menu(p, &resp, row) {
+    // Inside a Flatpak a priority cannot be set, and this menu has nothing else.
+    if list.can_end && !crate::host::is_flatpak() && let Some(picked) = priority_menu(p, &resp, row) {
         action = Some(picked);
     }
     let mut right = columns.name;

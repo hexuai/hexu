@@ -18,7 +18,11 @@ on:
   workflow_dispatch:
     inputs:
       compare_performance:
-        description: Compare the installed archive with npm Paseo
+        description: Compare the installed release with npm Paseo
+        type: boolean
+        default: false
+      tpui_only:
+        description: Build only the AppImage, Flatpak and disk image of tpui
         type: boolean
         default: false
 
@@ -29,8 +33,168 @@ concurrency:
   group: porffor-release-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
+env:
+  # A build with it looks for newer releases and installs them (native/tpui/src/releases.rs).
+  TPUI_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
 jobs:
+  tpui:
+    name: Package tpui for ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x64
+            label: Linux x64
+            runner: ubuntu-24.04
+            zig: x86_64-linux
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+            rust_targets: x86_64-unknown-linux-gnu
+          - host: macos
+            label: macOS
+            runner: macos-15
+            zig: aarch64-macos
+            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - name: Install Rust and Zig
+        env:
+          ZIG_BUILD: zig-${{ matrix.zig }}-0.17.1
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+          RUST_TARGETS: ${{ matrix.rust_targets }}
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add $RUST_TARGETS
+          curl -fsSL "https://ziglang.org/download/0.17.1/$ZIG_BUILD.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
+          printf '%s  %s\n' "$ZIG_SHA256" "$RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c -
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            builds/tpui-target
+            builds/ghostty-vt*
+          key: tpui-${{ matrix.host }}-${{ hashFiles('native/tpui/Cargo.lock', 'Makefile') }}
+      - name: Install packaging tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools flatpak flatpak-builder xvfb
+          # Ubuntu 24.04 keeps programs without an AppArmor profile from making sandboxes.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub \
+            org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+      - name: Install what records the profile of tpui (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y mesa-vulkan-drivers xvfb
+          rustup component add llvm-tools
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
+          printf '%s  %s\n' a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e bun.zip | sha256sum -c -
+          unzip -q bun.zip
+          printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+      - name: Build and verify the AppImage and the Flatpak
+        if: runner.os == 'Linux'
+        run: |
+          make tpui-appimage tpui-flatpak TPUI_PGO=1
+          (cd dist && sha256sum -c *.sha256)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          # Both run on what a distribution with the oldest supported glibc has.
+          newest=$(objdump -T builds/tpui/tpui | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
+          test "$(APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-*.AppImage --version)" = "tpui $version"
+          flatpak install --user -y --noninteractive dist/tpui-*.flatpak
+          test "$(flatpak run io.github.maci0.tpui --version)" = "tpui $version"
+          # A program that cannot open a window ends with an error, so staying up is the check.
+          for run in "env APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-linux-x64.AppImage" \
+            "dbus-run-session flatpak run io.github.maci0.tpui"; do
+            status=0
+            LIBGL_ALWAYS_SOFTWARE=1 timeout 20 xvfb-run -a $run --url ws://127.0.0.1:1/ws || status=$?
+            test "$status" -eq 124
+          done
+      - name: Verify that the AppImage and the Flatpak update themselves
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          app=io.github.maci0.tpui
+          cp dist/tpui-linux-x64.AppImage "$RUNNER_TEMP/tpui.AppImage"
+          xvfb-run -a node scripts/tpui-update-check.ts dist/tpui-linux-x64.AppImage "$RUNNER_TEMP/tpui.AppImage"
+          # An update needs another commit than the installed one.
+          before=$(flatpak info --user --show-commit $app)
+          mkdir "$RUNNER_TEMP/new"
+          flatpak build-export --subject=new builds/flatpak/repo builds/flatpak/app stable
+          flatpak build-bundle builds/flatpak/repo "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" $app stable
+          # The new version gets its variables from the session bus, so the check has to start that too.
+          xvfb-run -a node scripts/tpui-update-check.ts \
+            "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" dbus-run-session flatpak run $app
+          test "$(flatpak info --user --show-commit $app)" != "$before"
+      - name: Build and verify the disk image
+        if: runner.os == 'macOS'
+        run: |
+          make tpui-dmg
+          (cd dist && shasum -a 256 -c *.sha256)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          mount="$RUNNER_TEMP/dmg"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" dist/tpui-*.dmg
+          test "$(readlink "$mount/Applications")" = /Applications
+          app="$mount/TPUI.app"
+          codesign --verify --strict --deep "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
+          lipo "$app/Contents/MacOS/TPUI" -verify_arch arm64 x86_64
+          for arch in arm64 x86_64; do
+            vtool -arch "$arch" -show-build "$app/Contents/MacOS/TPUI" | grep -E 'minos 13.0'
+          done
+          if otool -L "$app/Contents/MacOS/TPUI" | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
+          test "$("$app/Contents/MacOS/TPUI" --version)" = "tpui $version"
+          # It has to stay up with a window, started like a double click does.
+          open -n "$app" --args --url ws://127.0.0.1:1/ws
+          sleep 15
+          pgrep -f "$app/Contents/MacOS/TPUI"
+          swift native/tpui/macos/window-check.swift
+          screencapture -x "$RUNNER_TEMP/tpui.png" || true
+          pkill -f "$app/Contents/MacOS/TPUI"
+          ditto "$app" /Applications/TPUI.app
+          hdiutil detach -quiet "$mount"
+      - name: Verify that the app updates itself
+        if: runner.os == 'macOS'
+        run: |
+          exe=/Applications/TPUI.app/Contents/MacOS/TPUI
+          before=$(stat -f %i "$exe")
+          node scripts/tpui-update-check.ts dist/tpui-macos.dmg "$exe"
+          test "$(stat -f %i "$exe")" != "$before"
+          codesign --verify --strict --deep /Applications/TPUI.app
+          swift native/tpui/macos/window-check.swift
+          screencapture -x "$RUNNER_TEMP/tpui-updated.png" || true
+          test ! -e /Applications/.TPUI.app.update
+          pkill -f "$exe"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: porffor-tpui-${{ matrix.host }}
+          path: dist/tpui-*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        with:
+          name: tpui-macos-screenshot
+          path: ${{ runner.temp }}/tpui*.png
+          if-no-files-found: ignore
+
   build:
+    if: ${{ !inputs.tpui_only }}
     name: Build and verify ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
@@ -41,15 +205,23 @@ jobs:
           - host: linux-x64
             label: Linux x64
             runner: ubuntu-24.04
+            zig: x86_64-linux-0.17.1.tar.xz
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
           - host: darwin-arm64
             label: macOS arm64
             runner: macos-15
+            zig: aarch64-macos-0.17.1.tar.xz
+            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
           - host: darwin-x64
             label: macOS x64
             runner: macos-15-intel
+            zig: x86_64-macos-0.17.1.tar.xz
+            zig_sha256: 9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7
           - host: windows-x64
             label: Windows x64
             runner: windows-2022
+            zig: x86_64-windows-0.17.1.zip
+            zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -68,21 +240,30 @@ jobs:
           version=$(node -p 'require("./paseo/packages/server/package.json").version')
           # Optional -tp and -N suffixes mark TurboPaseo builds of the same Paseo version.
           [[ "$GITHUB_REF_NAME" =~ ^"v$version"(-tp)?(-[1-9][0-9]*)?$ ]]
+      - name: Install Zig
+        shell: bash
+        env:
+          ZIG_ARCHIVE: zig-${{ matrix.zig }}
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL "https://ziglang.org/download/0.17.1/$ZIG_ARCHIVE" -o "$ZIG_ARCHIVE"
+          sum=$(command -v shasum >/dev/null && echo shasum -a 256 || echo sha256sum) # Windows has only this
+          printf '%s  %s\n' "$ZIG_SHA256" "$ZIG_ARCHIVE" | $sum -c -
+          case "$ZIG_ARCHIVE" in
+            *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$ZIG_ARCHIVE" ;; # bash has no unzip here
+            *) tar -xf "$ZIG_ARCHIVE" ;;
+          esac
+          folder=${ZIG_ARCHIVE%.zip}
+          printf '%s\n' "$RUNNER_TEMP/${folder%.tar.xz}" >> "$GITHUB_PATH"
       - name: Install native build dependencies (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libuv1-dev libssl-dev \
-            libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-0
+          sudo apt-get install -y build-essential cmake pkg-config zstd libsqlite3-0
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
-          zig_tar="$RUNNER_TEMP/zig-x86_64-linux-0.17.1.tar.xz"
-          curl -fsSL https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o "$zig_tar"
-          printf '%s  %s\n' 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a "$zig_tar" | sha256sum -c -
-          tar -xf "$zig_tar" -C "$RUNNER_TEMP"
-          printf '%s\n' "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/zig-x86_64-linux-0.17.1/zig" version
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Install native build dependencies (macOS)
         if: runner.os == 'macOS'
@@ -147,6 +328,21 @@ jobs:
           key: porffor-units-${{ matrix.host }}-${{ hashFiles('porffor-revision', 'patches/**', 'Makefile') }}
           restore-keys: porffor-units-${{ matrix.host }}-
           save-always: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os == 'Linux'
+        with:
+          path: builds/static
+          key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
+      - name: Install what records the profile of tpui (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y mesa-vulkan-drivers xvfb
+          rustup component add llvm-tools
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
+          printf '%s  %s\n' a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e bun.zip | sha256sum -c -
+          unzip -q bun.zip
+          printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
       - name: Prepare pinned Porffor compiler
         shell: bash
         run: make porffor-compiler
@@ -159,7 +355,7 @@ jobs:
           make porffor-smoke
           make porffor-pty-check
           make porffor-deps
-          make dist
+          make dist TPUI_PGO=1
           make tp-check
           if [ "$RUNNER_OS" = Linux ]; then
             (root="$PWD"; cd native/tpui && TPUI_GHOSTTY_PREFIX="$root/builds/ghostty-vt" CARGO_TARGET_DIR="$root/builds/tpui-target" cargo test --release --locked)
@@ -183,7 +379,7 @@ jobs:
             if [[ "$HOST_NAME" == windows-* ]]; then exe=".exe"; fi
             cd dist
             version=$(node -p 'require("../paseo/packages/server/package.json").version')
-            archive="paseo-$version-porffor-$HOST_NAME.tar.gz"
+            archive="paseo-tp-$HOST_NAME$exe"
             sha256_check "$archive.sha256" "tp-$HOST_NAME$exe.sha256"
             prefix="${RUNNER_TEMP//\\//}/installed"
             if [[ "$HOST_NAME" == windows-* ]]; then
@@ -199,6 +395,15 @@ jobs:
                 grep -qi display "$RUNNER_TEMP/tpui.log"
               fi
               candidate=$(readlink -f "$prefix/bin/paseo")
+            fi
+            if [ "$HOST_NAME" = linux-x64 ]; then
+              # All but tpui, which loads the graphics driver, run without the system's libraries.
+              for bin in "tp-$HOST_NAME" "$archive" "${candidate%/*}"/{paseo*,plugin-runtime/{porf,paseo-plugin-compiler}}; do
+                if readelf -lW "$bin" | grep INTERP; then
+                  echo "$bin is not static" >&2
+                  exit 1
+                fi
+              done
             fi
             cd ..
             if [ "$(uname -s)" = "Darwin" ]; then
@@ -240,9 +445,10 @@ jobs:
         with:
           name: porffor-${{ matrix.host }}
           path: |
-            dist/paseo-*-porffor-${{ matrix.host }}.tar.gz
-            dist/paseo-*-porffor-${{ matrix.host }}.tar.gz.sha256
+            dist/paseo-tp-${{ matrix.host }}*
             dist/tp-${{ matrix.host }}*
+            dist/tpui-${{ matrix.host }}*
+            dist/licenses-${{ matrix.host }}.txt
           if-no-files-found: error
 
       - name: Compare with Node Paseo
@@ -276,7 +482,7 @@ jobs:
   publish:
     name: Publish GitHub release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, tpui]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

@@ -1,72 +1,91 @@
-// The part of the `transcribe-cpp` package that Paseo uses, backed by a precompiled libtranscribe on Porffor.
-import { readFileSync } from "node:fs";
-import { dlopen, suffix } from "node:ffi";
+// The part of the `transcribe-cpp` package that Paseo uses, backed on Porffor by the paseo-transcribe
+// program and a precompiled libtranscribe. One process holds one loaded model.
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-const SYMBOLS = {
-  tx_last_error: { return: "int32", arguments: ["buffer", "uint64"] },
-  tx_open: { return: "int32", arguments: ["buffer", "buffer"] },
-  tx_model_load: { return: "pointer", arguments: ["buffer", "int32"] },
-  tx_transcribe: { return: "int32", arguments: ["pointer", "buffer", "int32", "buffer", "buffer", "uint64"] },
-  tx_model_free: { return: "void", arguments: ["pointer"] },
-};
+const EXE = process.platform === "win32" ? ".exe" : "";
 
-let library;
-function binding() {
-  if (library) return library.functions;
-  const root = dirname(process.execPath);
-  const opened = dlopen(join(root, `libpaseo-transcribe.${suffix}`), SYMBOLS);
-  const { version } = JSON.parse(readFileSync(join(root, "transcribe.json"), "utf8"));
-  if (!opened.functions.tx_open(cString(join(root, "transcribe")), cString(version))) {
-    throw new Error(`transcribe.cpp is unavailable (tp install fetches it): ${lastError(opened.functions)}`);
-  }
-  library = opened;
-  return library.functions;
-}
-
-function cString(value) {
-  return Buffer.from(`${value}\0`, "utf8");
-}
-
-function lastError(functions) {
-  const out = Buffer.alloc(1024);
-  functions.tx_last_error(out, out.byteLength);
-  return out.toString("utf8", 0, out.indexOf(0));
-}
-
-/** One entry when the device setting is "gpu": the shim picks the GPU itself. */
+/** One entry when the device setting is "gpu": paseo-transcribe picks the GPU itself. */
 export async function getAvailableBackendsAsync() {
   return [{ deviceType: "gpu" }];
 }
 
 export class TranscribeModel {
-  #handle;
+  #child;
+  #received = Buffer.alloc(0);
+  #waiting = [];
+  #failed;
+  #stderr = "";
 
   static async load(path, options = {}) {
-    const device = options.device ? 1 : options.backend === "cpu" ? 2 : 0;
-    const handle = binding().tx_model_load(cString(path), device);
-    if (!handle) throw new Error(lastError(binding()));
+    const root = dirname(process.execPath);
+    const library = join(root, "transcribe");
+    if (!existsSync(library)) throw new Error("transcribe.cpp is not installed here: tp install fetches it");
+    const { version } = JSON.parse(readFileSync(join(root, "transcribe.json"), "utf8"));
+    const device = options.device ? "gpu" : options.backend === "cpu" ? "cpu" : "auto";
     const model = new TranscribeModel();
-    model.#handle = handle;
+    model.#start(join(root, `paseo-transcribe${EXE}`), [library, version, path, device]);
+    await model.#reply();
     return model;
   }
 
-  async transcribe(pcm, options = {}) {
-    if (!this.#handle) throw new Error("transcribe.cpp model is disposed");
-    const samples = Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-    const language = cString(options.language ?? "");
-    let out = Buffer.alloc(16 * 1024);
-    let length = binding().tx_transcribe(this.#handle, samples, pcm.length, language, out, out.byteLength);
-    if (length >= out.byteLength) {
-      out = Buffer.alloc(length + 1);
-      length = binding().tx_transcribe(this.#handle, samples, pcm.length, language, out, out.byteLength);
+  #start(program, args) {
+    this.#child = spawn(program, args, { stdio: ["pipe", "pipe", "pipe"] });
+    this.#child.stdout.on("data", (chunk) => {
+      this.#received = Buffer.concat([this.#received, chunk]);
+      this.#deliver();
+    });
+    // The libraries log here. The end of it explains a crash.
+    this.#child.stderr.on("data", (chunk) => {
+      this.#stderr = (this.#stderr + chunk).slice(-2000);
+    });
+    const end = (reason) => {
+      this.#failed ??= new Error(`paseo-transcribe ${reason}\n${this.#stderr}`.trim());
+      this.#deliver();
+    };
+    this.#child.on("error", (error) => end(`did not start: ${error.message}`));
+    this.#child.stdin.on("error", (error) => end(`stopped reading: ${error.message}`));
+    this.#child.on("close", (code) => end(`ended with ${code}`));
+  }
+
+  /** The text of the next reply. Replies come in the order of the requests. */
+  #reply() {
+    return new Promise((resolve, reject) => {
+      this.#waiting.push({ resolve, reject });
+      this.#deliver();
+    });
+  }
+
+  #deliver() {
+    while (this.#waiting.length > 0) {
+      const line = this.#received.indexOf(10);
+      const [status, size] = line < 0 ? [] : this.#received.toString("utf8", 0, line).split(" ");
+      const end = line + 1 + Number(size);
+      if (line >= 0 && this.#received.length >= end) {
+        const text = this.#received.toString("utf8", line + 1, end);
+        this.#received = this.#received.subarray(end);
+        const { resolve, reject } = this.#waiting.shift();
+        if (status === "ok") resolve(text);
+        else reject(new Error(text));
+      } else if (this.#failed) {
+        this.#waiting.shift().reject(this.#failed);
+      } else {
+        return;
+      }
     }
-    if (length < 0) throw new Error(lastError(binding()));
-    return { text: out.toString("utf8", 0, length) };
+  }
+
+  async transcribe(pcm, options = {}) {
+    if (!this.#child) throw new Error("transcribe.cpp model is disposed");
+    const text = this.#reply();
+    this.#child.stdin.write(`run ${pcm.length} ${options.language || "-"}\n`);
+    this.#child.stdin.write(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+    return { text: await text };
   }
 
   dispose() {
-    if (this.#handle) binding().tx_model_free(this.#handle);
-    this.#handle = null;
+    this.#child?.stdin.end();
+    this.#child = undefined;
   }
 }

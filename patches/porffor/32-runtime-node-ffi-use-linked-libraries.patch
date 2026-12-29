@@ -1,0 +1,60 @@
+diff --git a/runtime/node/ffi.js b/runtime/node/ffi.js
+--- a/runtime/node/ffi.js
++++ b/runtime/node/ffi.js
+@@ -14,6 +14,23 @@
+   if (!n) snprintf(buf, sizeof(buf), "error %lu", (unsigned long)e);
+   return buf;
+ }
++#elif defined(PORF_FFI_LINKED)
++// a static program cannot load libraries: the build links them in and lists their functions here,
++// grouped by library and ended by an empty row
++typedef struct { const char *library, *name; void *fn; } porf_ffi_linked_fn;
++extern const porf_ffi_linked_fn porf_ffi_linked[];
++
++static const porf_ffi_linked_fn *porf_ffi_linked_open(const char *path) {
++  const char *slash = path ? strrchr(path, '/') : NULL;
++  const char *library = slash ? slash + 1 : path;
++  for (const porf_ffi_linked_fn *x = porf_ffi_linked; library && x->library; x++) if (!strcmp(x->library, library)) return x;
++  return NULL;
++}
++
++static void *porf_ffi_linked_find(const porf_ffi_linked_fn *first, const char *name) {
++  for (const porf_ffi_linked_fn *x = first; x->library && !strcmp(x->library, first->library); x++) if (!strcmp(x->name, name)) return x->fn;
++  return NULL;
++}
+ #else
+ #include <dlfcn.h>
+ #endif
+@@ -400,6 +417,11 @@
+   free(p);
+   if (h) ${handle} = (f64)(u64)h;
+     else ${err} = porf_node_cstr(porf_ffi_win_err());
++#elif defined(PORF_FFI_LINKED)
++  const porf_ffi_linked_fn *h = porf_ffi_linked_open(p);
++  free(p);
++  if (h) ${handle} = (f64)(u64)h;
++    else ${err} = porf_node_cstr("this static program was built without the library");
+ #else
+   void *h = dlopen(p, RTLD_LAZY);
+   free(p);
+@@ -433,7 +455,7 @@
+     Porffor.c`
+ #ifdef _WIN32
+   FreeLibrary((HMODULE)(u64)${handle}.val);
+-#else
++#elif !defined(PORF_FFI_LINKED)
+   dlclose((void*)(u64)${handle}.val);
+ #endif
+ `;
+@@ -457,6 +479,11 @@
+   free(n);
+   if (p) ${ptr} = (f64)(u64)p;
+     else ${err} = porf_node_cstr(porf_ffi_win_err());
++#elif defined(PORF_FFI_LINKED)
++  void *p = porf_ffi_linked_find((const porf_ffi_linked_fn*)(u64)${handle}.val, n);
++  free(n);
++  if (p) ${ptr} = (f64)(u64)p;
++    else ${err} = porf_node_cstr("this static program was built without the function");
+ #else
+   dlerror();
+   void *p = dlsym((void*)(u64)${handle}.val, n);

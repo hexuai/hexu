@@ -124,8 +124,9 @@ mod imp {
         fn notify(&self, alert: &Alert) -> zbus::Result<()> {
             let mut shown = lock(&self.shown);
             let replaces = shown.get(&alert.id).map_or(0, |(id, _)| *id);
+            let app = crate::host::app_id();
             let mut hints = HashMap::from([
-                ("desktop-entry", Value::from("tpui")),
+                ("desktop-entry", Value::from(app.as_str())),
                 ("category", Value::from("im.received")),
                 ("suppress-sound", Value::from(!alert.sound)),
             ]);
@@ -135,7 +136,7 @@ mod imp {
             let actions = ["default", "Open"];
             let body = escape(&alert.body);
             let args = (
-                "TurboPaseo", replaces, "tpui", alert.title.as_str(), body.as_str(), &actions[..], hints, -1,
+                "TurboPaseo", replaces, app.as_str(), alert.title.as_str(), body.as_str(), &actions[..], hints, -1,
             );
             let reply = self.conn.call_method(Some(NAME), PATH, Some(NAME), "Notify", &args)?;
             let id: u32 = reply.body().deserialize()?;

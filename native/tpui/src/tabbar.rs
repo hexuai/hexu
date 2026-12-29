@@ -129,7 +129,7 @@ fn apply(state: &mut AppState, request: Request) -> Result<Value, String> {
         })
         .collect();
     Ok(json!({
-        "instance": std::process::id(),
+        "instance": crate::host::instance(),
         "workspace": state.selected_workspace_id,
         "tabs": tabs,
         "groups": groups,
@@ -168,7 +168,7 @@ pub struct Server {
 
 impl Server {
     pub fn start(ctx: egui::Context) -> io::Result<Self> {
-        let socket = socket_dir()?.join(format!("{}.sock", std::process::id()));
+        let socket = socket_dir()?.join(format!("{}.sock", crate::host::instance()));
         if socket.exists() && UnixStream::connect(&socket).is_err() {
             fs::remove_file(&socket)?;
         }

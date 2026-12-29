@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Prints the licenses of the crates, icons and prices that tpui contains."""
+"""Prints the licenses of the crates, icons and prices that tpui contains, and those in the arguments."""
 
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent / "native" / "tpui"
-NAME = re.compile(r"(.*licen[sc]e|copying|notice|ofl)(?!.*\.(rs|py|json)$)", re.IGNORECASE)
+NAME = re.compile(r"(.*licen[sc]e|copying|notice|(.*-)?ofl)(?!.*\.(rs|py|json)$)", re.IGNORECASE)
 
 
 def texts(folder: Path) -> list[Path]:
@@ -31,13 +32,13 @@ def main() -> None:
         print(f"{path.name}:\n\n{text}\n")
 
     for package in sorted(packages, key=lambda package: (package["name"], package["version"])):
-        if package["source"] is None:
+        folder = Path(package["manifest_path"]).parent
+        if folder == ROOT:
             continue
         owner = f"{package['name']} {package['version']}"
         print(
             f"{'=' * 80}\n{owner} ({package['license'] or 'see below'}) {package['repository'] or ''}\n"
         )
-        folder = Path(package["manifest_path"]).parent
         # Workspace crates often keep licenses at the workspace root.
         files = texts(folder) or [path for parent in folder.parents[:2] for path in texts(parent)]
         files += [path for fonts in [folder / "fonts"] if fonts.is_dir() for path in texts(fonts)]
@@ -46,10 +47,15 @@ def main() -> None:
         if not files:
             print("The package has no license file.\n")
     assets = ROOT / "assets"
-    for path in sorted([*assets.glob("icons/*/LICENSE*"), *assets.glob("prices/LICENSE*")]):
+    folders = [folder for name in ("fonts", "icons/*", "prices") for folder in assets.glob(name)]
+    for path in sorted(path for folder in folders if folder.is_dir() for path in texts(folder)):
         owner = path.parent.relative_to(assets)
         print(f"{'=' * 80}\n{owner}\n")
         show(path, str(owner))
+    for path in map(Path, sys.argv[1:]):
+        owner = path.parent.name
+        print(f"{'=' * 80}\n{owner}\n")
+        show(path, owner)
 
 
 main()

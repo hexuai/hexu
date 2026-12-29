@@ -254,7 +254,7 @@ fn own_function(frame: &str) -> Option<&str> {
 pub fn install(state: &Path) {
     let dir = state.join(FOLDER);
     let template = CrashLog {
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: crate::releases::version().to_owned(),
         revision: REVISION.to_owned(),
         built: crate::update::built_at().unwrap_or(0),
         system: system(),
