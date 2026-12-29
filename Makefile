@@ -67,7 +67,7 @@ endif
 
 # Programs for Linux are static. Zig compiles them against musl, with libraries built from source.
 ifeq ($(UNAME_S),Linux)
-  STATIC_KEY := $(shell cat "$(ROOT)/native/static/sources.sha256" "$(ROOT)/scripts/static-libs.sh" | git hash-object --stdin | cut -c1-12)
+  STATIC_KEY := $(shell cat "$(ROOT)/native/static/sources.sha256" "$(ROOT)/scripts/static-libs.sh" "$(ROOT)"/native/static/*.patch | git hash-object --stdin | cut -c1-12)
   MUSL_TARGET := $(HOST_TARGET:-gnu=-musl)
   MUSL_LIBS := $(BUILD_DIR)/static/$(MUSL_TARGET)-$(STATIC_KEY)
   LINKED_LIB := $(MUSL_LIBS)/lib/libporf-linked.a
@@ -113,7 +113,7 @@ porffor-latest:
 porffor-smoke: porffor-regexp-check porffor-event-loop-delay-check porffor-signal-check \
   porffor-async-return-check porffor-sqlite-check porffor-web-stream-check porffor-stdio-check \
   porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check \
-  porffor-node-parity-check
+  porffor-gc-pause-check porffor-node-parity-check
 
 host: porffor-cli
 
@@ -459,7 +459,7 @@ PORFFOR_TEST_RUNTIME_PATH ?= $(if $(EXE),$(PATH),/usr/bin:/bin)
 PORFFOR_DAEMON_TEST_FLAGS ?= --terminal-restart
 PORFFOR_TEST_SPEECH_WORKER ?= $(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)
 
-.PHONY: porffor-parity-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check
+.PHONY: porffor-parity-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check porffor-gc-pause-check
 porffor-web-stream-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-web-stream-check.mjs" -o "$(BUILD_DIR)/porffor/web-stream-check$(EXE)"
@@ -494,6 +494,13 @@ porffor-generator-gc-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/generator-gc-smoke.mjs" -o "$(BUILD_DIR)/porffor/generator-gc-smoke$(EXE)"
 	"$(BUILD_DIR)/porffor/generator-gc-smoke$(EXE)"
+
+# The heap must stay whole while a forked child marks it, under light and heavy allocation.
+porffor-gc-pause-check: porffor-compiler
+	mkdir -p "$(BUILD_DIR)/porffor"
+	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/gc-pause-smoke.mjs" -o "$(BUILD_DIR)/porffor/gc-pause-smoke$(EXE)"
+	"$(BUILD_DIR)/porffor/gc-pause-smoke$(EXE)" 40 2000 200
+	"$(BUILD_DIR)/porffor/gc-pause-smoke$(EXE)" 60 1500 1000
 
 porffor-async-return-check: porffor-compiler
 	mkdir -p "$(BUILD_DIR)/porffor"
