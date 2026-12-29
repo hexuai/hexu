@@ -20,9 +20,9 @@ use crate::ui::processes::{
 use crate::ui::widgets::{
     ButtonKind, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley,
     confirm_removal, context_menu, empty_state, hairline, has_open_menu, lines_tooltip,
-    menu_row, menu_separator, muted, neutral_fill, paint_cached_text, paint_hover, paint_icon,
+    menu_row, menu_separator, muted, neutral_fill, paint_cached_text, paint_disclosure, paint_hover, paint_icon,
     paint_spinner, paint_status_indicator, paint_truncated_text, paint_vertical_rule, pointer_in,
-    row_galley_top, search_field, select, selected_fill, tooltip, truncated_galley,
+    search_field, select, selected_fill, tool_chip, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -1968,7 +1968,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                     tab_scroll(ui, &scroll_key, area, |ui, area| {
                         area.show(ui, |ui| {
                             ui.add_space(4.0);
-                            for row in &built.rows {
+                            for (i, row) in built.rows.iter().enumerate() {
                                 if confirming.as_ref().is_some_and(|c| row_matches_confirm(row, c)) {
                                     confirm_target_seen = true;
                                 }
@@ -1981,6 +1981,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
                                     state,
                                     &p,
                                     row,
+                                    &built.rows[i + 1..],
                                     inspected,
                                     confirming.as_ref(),
                                     can_end,
@@ -2148,20 +2149,14 @@ fn show_controls_toolbar(
     row_ui.spacing_mut().item_spacing.x = 4.0;
 
     // Quick filter chips: All / Active / Ports.
-    let chip_font = ui_font(Weight::Medium, 11.0);
     for filter in ProcessQuickFilter::ALL {
         let active = view.process_quick_filter == filter;
-        let accent = match filter {
-            ProcessQuickFilter::All => p.foreground,
-            ProcessQuickFilter::Active => p.status_warning,
-            ProcessQuickFilter::Ports => Tone::Info.color(p),
-        };
         let tip = match filter {
             ProcessQuickFilter::All => "Show all workspace processes",
-            ProcessQuickFilter::Active => "Show processes using >0% CPU",
+            ProcessQuickFilter::Active => "Show processes that use the processor",
             ProcessQuickFilter::Ports => "Show processes listening on TCP ports",
         };
-        if paint_filter_chip(&mut row_ui, p, filter.label(), &chip_font, accent, active, tip) {
+        if tool_chip(&mut row_ui, p, None, filter.label(), active, tip).clicked() {
             view.process_quick_filter = if active && filter != ProcessQuickFilter::All {
                 ProcessQuickFilter::All
             } else {
@@ -2199,14 +2194,7 @@ fn show_controls_toolbar(
             (Icon::GitFork, "Flat process tree (switch to group by agent)")
         };
         let toggled_group = if show_group_text {
-            paint_toggle_chip(
-                ui,
-                p,
-                group_icon,
-                view.process_group_mode.label(),
-                by_agent,
-                group_tip,
-            )
+            tool_chip(ui, p, Some(group_icon), view.process_group_mode.label(), by_agent, group_tip).clicked()
         } else {
             IconButton::new(group_icon, group_tip)
                 .small()
@@ -2272,107 +2260,6 @@ fn show_controls_toolbar(
     changed
 }
 
-fn paint_filter_chip(
-    ui: &mut Ui,
-    p: &Palette,
-    label: &str,
-    font: &egui::FontId,
-    accent: Color32,
-    active: bool,
-    tip: &str,
-) -> bool {
-    let text_color = if active { accent } else { p.foreground_muted };
-    let galley = cached_no_wrap_galley(ui.painter(), label, font.clone(), text_color);
-    let chip_size = Vec2::new((galley.size().x + 12.0).ceil(), 20.0);
-    let (rect, resp) = ui.allocate_exact_size(chip_size, Sense::click());
-    let fill = if active {
-        accent.gamma_multiply(if p.dark { 0.18 } else { 0.13 })
-    } else if resp.hovered() || resp.has_focus() {
-        neutral_fill(p)
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(5),
-            Stroke::new(1.5, p.accent),
-            egui::StrokeKind::Inside,
-        );
-    } else if active {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0, accent.gamma_multiply(0.35)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let text_pos = Pos2::new(
-        rect.center().x - galley.size().x * 0.5,
-        row_galley_top(ui.painter(), rect.center().y, &galley),
-    );
-    ui.painter().galley(text_pos, galley, text_color);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label));
-    let clicked = resp.clicked();
-    tooltip(resp, p, tip, None);
-    clicked
-}
-
-fn paint_toggle_chip(
-    ui: &mut Ui,
-    p: &Palette,
-    icon: Icon,
-    label: &str,
-    active: bool,
-    tip: &str,
-) -> bool {
-    let font = ui_font(Weight::Medium, 11.0);
-    let text_color = if active { p.foreground } else { p.foreground_muted };
-    let galley = cached_no_wrap_galley(ui.painter(), label, font, text_color);
-    let size = Vec2::new((galley.size().x + 26.0).ceil(), 20.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if resp.hovered() || resp.has_focus() {
-        neutral_fill(p)
-    } else if active {
-        p.foreground.gamma_multiply(if p.dark { 0.08 } else { 0.06 })
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
-    if resp.has_focus() {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(5),
-            Stroke::new(1.5, p.accent),
-            egui::StrokeKind::Inside,
-        );
-    } else if active {
-        ui.painter().rect_stroke(
-            rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0, p.border),
-            egui::StrokeKind::Inside,
-        );
-    }
-    paint_icon(
-        ui,
-        icon,
-        Pos2::new(rect.left() + 10.0, rect.center().y),
-        12.0,
-        text_color,
-    );
-    let text_pos = Pos2::new(
-        rect.left() + 19.0,
-        row_galley_top(ui.painter(), rect.center().y, &galley),
-    );
-    ui.painter().galley(text_pos, galley, text_color);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label));
-    let clicked = resp.clicked();
-    tooltip(resp, p, tip, None);
-    clicked
-}
-
 fn row_matches_confirm(row: &WorkspaceProcessRow, target: &ProcessConfirmTarget) -> bool {
     match (&row.kind, target) {
         (WorkspaceProcessRowKind::Process { info, .. }, ProcessConfirmTarget::Process { pid, started }) => {
@@ -2393,6 +2280,7 @@ fn show_workspace_row(
     state: &AppState,
     p: &Palette,
     row: &WorkspaceProcessRow,
+    below: &[WorkspaceProcessRow],
     inspected: bool,
     confirming: Option<&ProcessConfirmTarget>,
     can_end: bool,
@@ -2439,23 +2327,32 @@ fn show_workspace_row(
 
     let cy = rect.center().y;
     let vis_depth = row.depth.min(6);
-    for level in 0..vis_depth {
-        let x = rect.left() + PROCESS_FIRST_X + f32::from(level) * PROCESS_INDENT;
-        paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
+    let chevron_x = rect.left() + PROCESS_FIRST_X + f32::from(vis_depth) * PROCESS_INDENT;
+    if p.win2k {
+        // The lines start at the box of a row, and lead to the next box or to a name.
+        let mark = Rect::from_center_size(Pos2::new(chevron_x, cy), Vec2::splat(10.0));
+        let to = Some(if row.open.is_some() { mark.left() } else { chevron_x + 8.0 });
+        let lines = crate::win2k::lines_below(row.depth.into(), below.iter().map(|row| row.depth.into()));
+        crate::win2k::paint_tree_lines(
+            ui.painter(), mark, to, rect.y_range(), PROCESS_INDENT, vis_depth.into(), lines,
+        );
+    } else {
+        for level in 0..vis_depth {
+            let x = rect.left() + PROCESS_FIRST_X + f32::from(level) * PROCESS_INDENT;
+            paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
+        }
     }
 
     let mut action = None;
-    let chevron_x = rect.left() + PROCESS_FIRST_X + f32::from(vis_depth) * PROCESS_INDENT;
     if let Some(open) = row.open {
         let chevron_rect = Rect::from_center_size(Pos2::new(chevron_x, cy), Vec2::splat(20.0));
         let chev_resp = ui.interact(chevron_rect, id.with("chev"), Sense::click());
-        let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
         let tint = if hovered || chev_resp.hovered() {
             p.foreground
         } else {
             p.foreground_muted
         };
-        paint_icon(ui, chevron, Pos2::new(chevron_x, cy), 13.0, tint);
+        paint_disclosure(ui, p, Pos2::new(chevron_x, cy), open, tint);
         let chev_name = row_accessible_title(row);
         chev_resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, ui.is_enabled(), open, chev_name)

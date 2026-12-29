@@ -39,7 +39,6 @@ use egui::{
     Rangef, Rect, Response, Sense, Stroke, TextFormat, Ui, UiBuilder, Vec2, text::LayoutJob,
 };
 use fastframe_fonts::Weight;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -3805,7 +3804,7 @@ mod tests {
             ProcessSort::Cpu,
             ProcessGroupMode::Tree,
             ProcessFoldMode::Smart,
-            &BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
         );
         let order: Vec<(u32, u8)> = built
             .rows

@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::composer::composer_id;
-use egui::{Modifiers, MouseWheelUnit, PointerButton, RawInput, TouchPhase, ViewportId, vec2};
+use egui::{Modifiers, MouseWheelUnit, PointerButton, RawInput, Sense, TouchPhase, ViewportId, vec2};
 
 const VIEW: Rect = Rect { min: Pos2::ZERO, max: pos2(400.0, 300.0) };
 

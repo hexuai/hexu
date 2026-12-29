@@ -32,7 +32,7 @@ use egui::epaint::{ClippedShape, Primitive, RectShape, TextShape};
 use egui::layers::{PaintList, ShapeIdx};
 use egui::output::IMEOutput;
 use egui::{
-    Color32, CornerRadius, CursorIcon, Event, Id, IdMap, LayerId, Painter, PointerReads, Pos2, Rect, Sense, Shape,
+    Color32, CornerRadius, CursorIcon, Event, Id, IdMap, LayerId, Painter, PointerReads, Pos2, Rect, Shape,
     TextureHandle, TextureId, Ui, UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
 };
 pub use gpu::{render_state, texture_binding, use_gpu};
