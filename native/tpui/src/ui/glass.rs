@@ -224,7 +224,7 @@ pub fn aurora_sample(u: f32, v: f32, g: GlassMaterial) -> Color32 {
     let s1 = smoothstep(0.24, 0.345, d) * (1.0 - smoothstep(0.355, 0.52, d));
     let s2 = smoothstep(0.68, 0.725, d) * (1.0 - smoothstep(0.735, 0.83, d));
     let s3 = smoothstep(0.07, 0.115, d) * (1.0 - smoothstep(0.125, 0.21, d));
-    let streak = (0.11 * s1 + 0.085 * s2 + 0.075 * s3) * (0.62 + 0.38 * (1.0 - v));
+    let streak = (0.066 * s1 + 0.051 * s2 + 0.045 * s3) * (0.62 + 0.38 * (1.0 - v));
 
     let mix_white = [0.92, 0.98, 1.0];
     let mut out = [0u8; 3];
@@ -1056,6 +1056,24 @@ mod tests {
         let m3 = cached_backdrop_mesh(r2, g2);
         assert!(!Arc::ptr_eq(&m2, &m3));
         assert_eq!(*m3, build_backdrop_mesh(r2, g2, 20, 12));
+    }
+
+    #[test]
+    fn text_is_readable_on_the_brightest_part_of_the_backdrop() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::LiquidGlass);
+        let g = p.glass.expect("the material of the theme");
+        let steps = || (0..=40u8).map(|i| f32::from(i) / 40.0);
+        let text = [
+            p.foreground, p.foreground_muted, p.foreground_extra_muted, p.accent_bright,
+            p.status_success, p.status_warning, p.status_danger, p.status_merged,
+        ];
+        for (u, v) in steps().flat_map(|u| steps().map(move |v| (u, v))) {
+            let under = aurora_sample(u, v, g);
+            for color in text {
+                let ratio = crate::theme::contrast(color, under);
+                assert!(ratio >= 4.5, "{color:?} on {under:?} at {u}, {v}: {ratio}");
+            }
+        }
     }
 
     #[test]

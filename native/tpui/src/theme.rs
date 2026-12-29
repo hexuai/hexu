@@ -237,9 +237,9 @@ impl GlassMaterial {
     pub const fn vista_liquid() -> Self {
         Self {
             aurora_base: Color32::from_rgb(0x07, 0x13, 0x21),
-            aurora_teal: Color32::from_rgb(0x0F, 0x7C, 0x9E),
-            aurora_cyan: Color32::from_rgb(0x3C, 0xD6, 0xF6),
-            aurora_emerald: Color32::from_rgb(0x1F, 0xD1, 0xA5),
+            aurora_teal: Color32::from_rgb(0x09, 0x4A, 0x5F),
+            aurora_cyan: Color32::from_rgb(0x24, 0x80, 0x94),
+            aurora_emerald: Color32::from_rgb(0x13, 0x7D, 0x63),
             sheen_top: rgba_translucent(0xEE, 0xFA, 0xFF, 72),
             sheen_mid: rgba_translucent(0xBE, 0xEA, 0xFF, 18),
             rim_top: rgba_translucent(0xE8, 0xF8, 0xFF, 172),
@@ -752,17 +752,17 @@ impl Palette {
         p.border_focus = rgba_translucent(0x7C, 0xDC, 0xFF, 200);
         p.tree_guide = rgba_translucent(0xC8, 0xEC, 0xFF, 48);
         p.foreground = Color32::from_rgb(0xF2, 0xF9, 0xFF);
-        p.foreground_muted = Color32::from_rgb(0xB4, 0xD1, 0xE6);
-        p.foreground_extra_muted = Color32::from_rgb(0x8D, 0xB2, 0xCC);
+        p.foreground_muted = Color32::from_rgb(0xC6, 0xDD, 0xEC);
+        p.foreground_extra_muted = Color32::from_rgb(0xA5, 0xC5, 0xDB);
         p.accent = Color32::from_rgb(0x14, 0x6C, 0xB8);
         p.accent_hover = Color32::from_rgb(0x1A, 0x79, 0xCA);
         p.accent_bright = Color32::from_rgb(0x74, 0xDB, 0xFF);
         p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
         p.destructive = Color32::from_rgb(0xD4, 0x4E, 0x5C);
         p.status_success = Color32::from_rgb(0x5A, 0xE0, 0xA8);
-        p.status_danger = Color32::from_rgb(0xFF, 0x85, 0x92);
+        p.status_danger = Color32::from_rgb(0xFF, 0xA8, 0xB1);
         p.status_warning = Color32::from_rgb(0xFF, 0xD2, 0x6A);
-        p.status_merged = Color32::from_rgb(0xB8, 0xA0, 0xFF);
+        p.status_merged = Color32::from_rgb(0xCA, 0xB8, 0xFF);
         p.dot_running = Color32::from_rgb(0x66, 0xD8, 0xFF);
         p.dot_rate_limit = Color32::from_rgb(0xB8, 0x98, 0xFF);
         p.dot_warning = Color32::from_rgb(0xFF, 0xC8, 0x4A);

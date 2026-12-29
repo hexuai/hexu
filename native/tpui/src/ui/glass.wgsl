@@ -55,14 +55,14 @@ fn aurora_color(uv: vec2f, frag_px: vec2f) -> vec3f {
     let s2 = smoothstep(0.68, 0.725, d) * (1.0 - smoothstep(0.735, 0.83, d));
     let s3 = smoothstep(0.07, 0.115, d) * (1.0 - smoothstep(0.125, 0.21, d));
     let streak_fade = 0.62 + 0.38 * (1.0 - uv.y);
-    let streak = (0.11 * s1 + 0.085 * s2 + 0.075 * s3) * streak_fade;
+    let streak = (0.066 * s1 + 0.051 * s2 + 0.045 * s3) * streak_fade;
     col += mix(u.cyan.rgb, vec3f(0.92, 0.98, 1.0), 0.58) * streak;
 
     // Subtle liquid-glass pointer caustic (only when motion is enabled, never requests extra frames).
     if u.state.w > 0.5 && u.state.x >= 0.0 {
         let delta = (uv - u.state.xy) * vec2f(u.view.x / max(u.view.y, 1.0), 1.0);
         let glint = exp2(-dot(delta, delta) * 16.0);
-        col += mix(u.cyan.rgb, vec3f(0.90, 0.98, 1.0), 0.45) * (0.095 * glint);
+        col += mix(u.cyan.rgb, vec3f(0.90, 0.98, 1.0), 0.45) * (0.057 * glint);
     }
 
     // Fine 1-LSB dither prevents 8-bit banding on deep midnight sapphire gradients.
