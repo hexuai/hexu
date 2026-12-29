@@ -887,6 +887,7 @@ impl Spydr {
                     images: Vec::new(),
                     agent_id: Some(call.key.clone()),
                     title: Some(title),
+                    sandbox: None,
                 },
             });
             let call = &mut self.saved.calls[at];

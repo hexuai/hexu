@@ -50,6 +50,9 @@ pub struct ServerFeatures {
     pub speech_settings: bool,
     #[serde(default)]
     pub import_session_search: bool,
+    /// Options of a provider reach it as they are, and what would ask can be refused.
+    #[serde(default)]
+    pub tool_policy_evaluation: bool,
     #[serde(default)]
     pub turbopaseo: u8,
 }
@@ -2793,6 +2796,16 @@ pub struct CreateAgentParams {
     pub agent_id: Option<String>,
     /// The daemon derives a title from the prompt otherwise.
     pub title: Option<String>,
+    pub sandbox: Option<Sandbox>,
+}
+
+/// What an agent is started with so that it stays in a sandbox.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sandbox {
+    /// Fields for the config of the agent, over those that it has.
+    pub config: serde_json::Map<String, Value>,
+    pub env: BTreeMap<String, String>,
 }
 
 pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> String {
@@ -2811,6 +2824,9 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
     }
     if let Some(ref title) = params.title {
         config["title"] = json!(title);
+    }
+    for (name, value) in params.sandbox.iter().flat_map(|sandbox| &sandbox.config) {
+        config[name] = value.clone();
     }
     let mut msg = json!({
         "type": "agent.create.request",
@@ -2835,6 +2851,9 @@ pub fn build_create_agent(request_id: &str, params: &CreateAgentParams) -> Strin
         && !prompt.trim().is_empty()
     {
         msg["initialPrompt"] = json!(prompt);
+    }
+    if let Some(sandbox) = params.sandbox.as_ref().filter(|sandbox| !sandbox.env.is_empty()) {
+        msg["env"] = json!(sandbox.env);
     }
     add_images(&mut msg, &params.images);
     wrap_session(msg)
@@ -3750,12 +3769,18 @@ mod tests {
                 images: vec![("YWJj".into(), "image/png".into())],
                 agent_id: Some("id".into()),
                 title: Some("Greeting".into()),
+                sandbox: Some(Sandbox {
+                    config: json!({ "toolPolicy": { "unmatched": "deny" }, "title": "Kept in" }).as_object().unwrap().clone(),
+                    env: BTreeMap::from([("A".into(), "b".into())]),
+                }),
             },
         );
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         let msg = &parsed["message"];
         assert_eq!(msg["agentId"], "id");
-        assert_eq!(msg["config"]["title"], "Greeting");
+        assert_eq!(msg["config"]["title"], "Kept in", "the options of the sandbox count");
+        assert_eq!(msg["config"]["toolPolicy"], json!({ "unmatched": "deny" }));
+        assert_eq!(msg["env"], json!({ "A": "b" }));
         assert_eq!(msg["config"]["thinkingOptionId"], "high");
         assert_eq!(msg["metadata"]["subscriptions.account"], "work");
         assert_eq!(msg["images"], json!([{ "data": "YWJj", "mimeType": "image/png" }]));
@@ -3774,6 +3799,7 @@ mod tests {
                 images: Vec::new(),
                 agent_id: None,
                 title: None,
+                sandbox: None,
             },
         ))
         .unwrap();
@@ -3781,6 +3807,7 @@ mod tests {
         assert!(bare["message"]["config"].get("title").is_none());
         assert!(bare["message"]["config"].get("thinkingOptionId").is_none());
         assert!(bare["message"].get("metadata").is_none());
+        assert!(bare["message"].get("env").is_none());
         assert!(bare["message"].get("images").is_none());
     }
 

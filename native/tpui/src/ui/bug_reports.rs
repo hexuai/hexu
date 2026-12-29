@@ -68,7 +68,7 @@ fn standing(case: &Case) -> (&'static str, Tone) {
             (Some(LinkState::Open), _) if case.status.as_ref().is_some_and(|status| !status.failed.is_empty()) => ("Checks failed", Tone::Warning),
             (Some(LinkState::Open), _) => ("In review", Tone::Info),
             (Some(LinkState::Closed), _) => ("Closed", Tone::Neutral),
-            (None, Some(triage)) if triage.verdict != Verdict::Bug => (triage.verdict.label(), Tone::Neutral),
+            (None, Some(triage)) if triage.verdict != Verdict::Bug => (triage.verdict.label(case.of_daemon), Tone::Neutral),
             (None, _) if case.issue_link.is_some() => ("Issue filed", Tone::Success),
             (None, _) => ("Done", Tone::Success),
         },
@@ -87,6 +87,24 @@ fn agent_name(choice: &AgentChoice, providers: &[ProviderSnapshotEntry]) -> Stri
         name.push_str(&crate::protocol::thinking_label(thinking).to_lowercase());
     }
     name
+}
+
+/// The same with the sandbox, if the user wants one: "Claude, Opus 5.6, high, in a sandbox".
+fn agent_and_place(choice: &AgentChoice, state: &AppState) -> String {
+    let settings = &state.config.bug_reports;
+    let place = match state.bug_reports.loose(choice, settings, state.features()) {
+        None => ", in a sandbox",
+        Some(_) if settings.sandbox => ", without a sandbox",
+        Some(_) => "",
+    };
+    format!("{}{place}", agent_name(choice, &state.providers))
+}
+
+/// Says that TPUI asks although the settings do not call for it.
+fn show_asks_anyway(ui: &mut Ui, p: &Palette, reason: Option<&str>) {
+    let Some(reason) = reason else { return };
+    ui.add_space(6.0);
+    icon_line(ui, p, Icon::ShieldCheck, Tone::Warning.color(p), &format!("{reason}. So TPUI asks you before an agent begins."));
 }
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
@@ -361,13 +379,17 @@ fn show_flow(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Do>) {
         ui.add_space(12.0);
         hairline(ui, p);
         ui.add_space(10.0);
-        let agent = state.bug_reports.agent(settings, &state.providers);
+        let reports = &state.bug_reports;
+        let alone = reports.agent_alone(settings, &state.providers, state.features()).filter(|_| settings.cause == Consent::Automatic);
+        let usual = reports.agent(settings, &state.providers);
+        let is_usual = settings.agent.provider.is_empty() && (alone.is_none() || alone == usual);
+        let agent = alone.or(usual);
         let (text, is_problem) = match (&agent, obstacle(state)) {
             (_, Some(problem)) => (problem, true),
             (None, None) => ("Your statistics do not name an agent yet. Choose one in the settings".to_owned(), true),
             (Some(agent), None) => {
-                let why = if settings.agent.provider.is_empty() { ", which you use most" } else { "" };
-                (format!("{}{why}", agent_name(agent, &state.providers)), false)
+                let text = agent_and_place(agent, state);
+                (if is_usual { format!("{text}. You use this agent most") } else { text }, false)
             }
         };
         ui.horizontal(|ui| {
@@ -382,6 +404,7 @@ fn show_flow(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Do>) {
                 });
             });
         });
+        show_asks_anyway(ui, p, reports.asks_anyway(settings, &state.providers, state.features()));
     });
 }
 
@@ -731,7 +754,8 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
             if let Some(run) = &case.run {
                 let time = relative_time(run.begun, state.frame_now_secs);
                 let time = if time == "now" { "just started".to_owned() } else { format!("since {time}") };
-                ui.label(muted(p, format!("{}, {time}", agent_name(&run.choice, &state.providers))));
+                let place = if run.confined { ", in a sandbox" } else { "" };
+                ui.label(muted(p, format!("{}{place}, {time}", agent_name(&run.choice, &state.providers))));
             }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -1123,7 +1147,7 @@ fn show_diagnosis(ui: &mut Ui, p: &Palette, case: &Case) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let tone = if triage.verdict == Verdict::Bug { Tone::Danger } else { Tone::Neutral };
-            badge(ui, p, tone, triage.verdict.label());
+            badge(ui, p, tone, triage.verdict.label(case.of_daemon));
             let sure = match triage.confidence {
                 Confidence::High => Tone::Success,
                 Confidence::Medium => Tone::Info,
@@ -1133,7 +1157,7 @@ fn show_diagnosis(ui: &mut Ui, p: &Palette, case: &Case) {
             if triage.reproduced {
                 badge(ui, p, Tone::Success, "Reproduced");
             }
-            if triage.verdict == Verdict::Bug && !triage.fixable {
+            if triage.verdict == Verdict::Bug && !triage.fixable && !case.of_daemon {
                 badge(ui, p, Tone::Warning, "No simple fix");
             }
         });
@@ -1190,9 +1214,13 @@ fn show_evidence(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: 
     card(ui, p, |ui| {
         ui.add(egui::Label::new(RichText::new(single_line_summary(&log.message, 400)).font(ui_mono(12.5)).color(p.foreground)).wrap().selectable(true));
         ui.add_space(8.0);
-        let ended = if log.ended { "TPUI ended" } else { "TPUI went on" };
         let after = format_duration_secs(log.uptime.cast_signed());
-        ui.label(muted(p, format!("{ended}, {after} after the start, in version {}.", log.version)));
+        ui.label(muted(p, match (log.is_of_daemon(), log.ended) {
+            (true, _) if log.version.is_empty() => "The Paseo daemon ended.".to_owned(),
+            (true, _) => format!("The Paseo daemon ended, in version {}.", log.version),
+            (_, true) => format!("TPUI ended, {after} after the start, in version {}.", log.version),
+            (_, false) => format!("TPUI went on, {after} after the start, in version {}.", log.version),
+        }));
         ui.add_space(10.0);
         let key = egui::Id::unique(("bug_log_open", &case.id));
         let mut is_open = ui.data(|data| data.get_temp(key)).unwrap_or(false);
@@ -1352,7 +1380,11 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 4.0;
         let ended = log.is_some_and(|log| log.ended);
-        let title = if ended { "TPUI crashed" } else { "Something in TPUI crashed" };
+        let title = match (case.of_daemon, ended) {
+            (true, _) => "The Paseo daemon crashed",
+            (_, true) => "TPUI crashed",
+            (_, false) => "Something in TPUI crashed",
+        };
         ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 16.0)).color(p.foreground));
         ui.label(muted(&p, case_facts(state, case)));
         ui.add_space(8.0);
@@ -1372,7 +1404,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         }
         match (&problem, &agent) {
             (Some(problem), _) => icon_line(ui, &p, Icon::TriangleAlert, Tone::Warning.color(&p), problem),
-            (None, Some(agent)) => icon_line(ui, &p, Icon::Bot, p.foreground_muted, &agent_name(agent, &state.providers)),
+            (None, Some(agent)) => icon_line(ui, &p, Icon::Bot, p.foreground_muted, &agent_and_place(agent, state)),
             (None, None) => {}
         }
         ui.add_space(4.0);
@@ -1436,6 +1468,7 @@ pub struct SettingsView<'a> {
     pub reports: &'a BugReports,
     /// Why no agent can work here.
     pub obstacle: Option<&'a str>,
+    pub features: crate::protocol::ServerFeatures,
 }
 
 /// Returns whether something changed, and what is to be done.
@@ -1455,17 +1488,28 @@ pub fn show_settings(
         setting_row(ui, p, "Bug reports", "Keeps a log of each crash and can have an agent look for the cause.", |ui| {
             toggle_switch(ui, p, is_on, "Bug reports");
         });
+        if *is_on {
+            row_rule(ui, p);
+            setting_row(ui, p, "Crashes of the Paseo daemon", "Looks for them in its log when TPUI connects to the daemon of this computer. They end with an issue, not with a fix.", |ui| {
+                toggle_switch(ui, p, &mut settings.daemon, "Crashes of the Paseo daemon");
+            });
+        }
     });
     if !*is_on {
         return (before != (*is_on, settings.clone()), None);
     }
     section_gap(ui);
     section_heading(ui, p, "Steps", "How far it goes, and what it does without you.");
-    card(ui, p, |ui| show_steps(ui, p, settings));
+    card(ui, p, |ui| {
+        show_steps(ui, p, settings);
+        show_asks_anyway(ui, p, view.reports.asks_anyway(settings, providers, view.features));
+    });
     section_gap(ui);
     section_heading(ui, p, "Agent", "Who does the work.");
     card(ui, p, |ui| {
-        show_agent(ui, p, settings, providers, view.reports);
+        if show_agent(ui, p, settings, providers, view) {
+            todo.push(Do::Act(Action::Check));
+        }
         row_rule(ui, p);
         number_row(ui, p, "Time limit", "An agent that takes longer on one step is stopped.", &mut settings.minutes, &[30, 60, 120, 240, 480], |minutes| {
             if minutes < 60 { format!("{minutes} minutes") } else { plural(minutes as usize / 60, "hour") }
@@ -1606,13 +1650,18 @@ fn show_steps(ui: &mut Ui, p: &Palette, settings: &mut Settings) {
     let Some(step) = ui.data(|data| data.get_temp::<Option<Step>>(key)) else { return };
     let confirm = TextButton::new(ButtonKind::Primary, "Publish without asking");
     let repository = settings.repository.clone();
+    let agent = if settings.sandbox {
+        "The agent works in a sandbox, without the network and your other files. Where that is not possible, TPUI asks you before it begins."
+    } else {
+        "The agent works with your rights, as the sandbox is off. It reads crash logs and the source, which others can have written."
+    };
     let content = |ui: &mut Ui| {
         let width = ui.available_width();
         ui.set_max_width(width);
         for (icon, text) in [
             (Icon::Eye, format!("Issues and pull requests appear on {repository} under your GitHub account before you have read them.")),
             (Icon::ShieldCheck, "TPUI removes secrets and personal data, but it can miss something.".to_owned()),
-            (Icon::Bot, "The agent runs on this computer with your rights. It reads crash logs and the source, which others can have written.".to_owned()),
+            (Icon::Bot, agent.to_owned()),
             (Icon::CircleCheck, "TPUI still asks when the agent is not sure, a check failed, or the change touches build files.".to_owned()),
         ] {
             icon_line(ui, p, icon, p.foreground_muted, &text);
@@ -1652,8 +1701,10 @@ fn show_repository(ui: &mut Ui, p: &Palette, settings: &mut Settings) {
     });
 }
 
-fn show_agent(ui: &mut Ui, p: &Palette, settings: &mut Settings, providers: &[ProviderSnapshotEntry], reports: &BugReports) {
+/// Returns whether the requirements have to be looked at again.
+fn show_agent(ui: &mut Ui, p: &Palette, settings: &mut Settings, providers: &[ProviderSnapshotEntry], view: SettingsView<'_>) -> bool {
     use crate::ui::settings::{row_rule, setting_row};
+    let reports = view.reports;
     let used = reports.agent(&Settings { agent: AgentChoice::default(), ..settings.clone() }, providers);
     let is_usual = settings.agent.provider.is_empty();
     let detail = match (&used, is_usual) {
@@ -1688,7 +1739,30 @@ fn show_agent(ui: &mut Ui, p: &Palette, settings: &mut Settings, providers: &[Pr
             }
         });
     });
-    let Some(provider) = providers.iter().find(|provider| provider.provider == settings.agent.provider) else { return };
+    if let Some(provider) = providers.iter().find(|provider| provider.provider == settings.agent.provider) {
+        show_model(ui, p, settings, providers, provider);
+    }
+    row_rule(ui, p);
+    let agent = reports.agent(settings, providers);
+    let loose = agent.as_ref().and_then(|agent| reports.loose(agent, settings, view.features));
+    let had_sandbox = settings.sandbox;
+    let detail = match (had_sandbox, loose) {
+        (false, _) => "The agent works with your rights: it can read your files and use the network.".to_owned(),
+        (true, None) => "Commands of the agent have no network, change only the folder of the bug, and see nothing else of your home folder.".to_owned(),
+        (true, Some(reason)) => format!("{reason}. Without one, the agent works with your rights and never begins by itself."),
+    };
+    setting_row(ui, p, "Sandbox", &detail, |ui| {
+        toggle_switch(ui, p, &mut settings.sandbox, "Sandbox");
+    });
+    // In the sandbox the user is asked only about what is outside of it.
+    if let Some(provider) = providers.iter().find(|provider| provider.provider == settings.agent.provider).filter(|_| loose.is_some()) {
+        show_permissions(ui, p, settings, provider);
+    }
+    settings.sandbox && !had_sandbox
+}
+
+fn show_model(ui: &mut Ui, p: &Palette, settings: &mut Settings, providers: &[ProviderSnapshotEntry], provider: &ProviderSnapshotEntry) {
+    use crate::ui::settings::{row_rule, setting_row};
     let models = provider.models.as_deref().unwrap_or_default();
     row_rule(ui, p);
     setting_row(ui, p, "Model", "Finding a cause takes a strong model.", |ui| {
@@ -1724,12 +1798,15 @@ fn show_agent(ui: &mut Ui, p: &Palette, settings: &mut Settings, providers: &[Pr
             });
         });
     }
+}
+
+fn show_permissions(ui: &mut Ui, p: &Palette, settings: &mut Settings, provider: &ProviderSnapshotEntry) {
     let modes = provider.modes.as_deref().unwrap_or_default();
     if modes.is_empty() {
         return;
     }
-    row_rule(ui, p);
-    setting_row(ui, p, "Permissions", "TPUI prefers a mode in which a reviewer answers what the agent may do.", |ui| {
+    crate::ui::settings::row_rule(ui, p);
+    crate::ui::settings::setting_row(ui, p, "Permissions", "TPUI prefers a mode in which a reviewer answers what the agent may do.", |ui| {
         let name = modes.iter().find(|mode| Some(&mode.id) == settings.mode.as_ref()).map_or("Recommended", |mode| &mode.label);
         let style = SelectStyle { width: Some(190.0), menu_width: 220.0, ..SelectStyle::default() };
         select(ui, p, "bug_mode", name, style, |ui| {

@@ -22,6 +22,8 @@ pub enum Need {
     Repository,
     Rust,
     Compiler,
+    /// Only for work without the user, so no step waits for it.
+    Sandbox,
 }
 
 impl Need {
@@ -34,13 +36,14 @@ impl Need {
             Self::Repository => "Repository",
             Self::Rust => "Rust",
             Self::Compiler => "C compiler",
+            Self::Sandbox => "Sandbox",
         }
     }
 
     /// The first step that cannot do without it.
     pub const fn step(self) -> Step {
         match self {
-            Self::Git | Self::Folder => Step::Cause,
+            Self::Git | Self::Folder | Self::Sandbox => Step::Cause,
             Self::Gh | Self::Account | Self::Repository => Step::Issue,
             Self::Rust | Self::Compiler => Step::Fix,
         }
@@ -49,6 +52,7 @@ impl Need {
     /// Whether `step` can go on without it.
     pub fn is_needed_for(self, step: Step) -> bool {
         match self.step() {
+            _ if self == Self::Sandbox => false,
             Step::Cause => matches!(step, Step::Cause | Step::Fix),
             Step::Issue => matches!(step, Step::Issue | Step::Pull),
             own => own == step,
@@ -85,7 +89,18 @@ pub fn check_all(settings: &Settings) -> Vec<Check> {
         Some(name) => Check::met(Need::Compiler, name),
         None => Check::missing(Need::Compiler, "Not installed", install(Package::Compiler)),
     });
+    checks.extend(settings.sandbox.then(check_sandbox));
     checks
+}
+
+pub fn check_sandbox() -> Check {
+    match super::sandbox::try_out() {
+        Ok(how) => Check::met(Need::Sandbox, how),
+        Err(error) => {
+            let command = if error.ends_with("installed") { install(Package::Sandbox) } else { None };
+            Check::missing(Need::Sandbox, error, command)
+        }
+    }
 }
 
 fn check_git() -> Check {
@@ -171,6 +186,7 @@ enum Package {
     Gh,
     Rust,
     Compiler,
+    Sandbox,
 }
 
 /// The command that installs a package with what this system has for that.
@@ -205,6 +221,8 @@ fn install_with(manager: Option<&str>, package: Package) -> Option<String> {
         (Package::Gh, "pacman" | "apk") => "github-cli",
         (Package::Gh, "winget") => "GitHub.cli",
         (Package::Gh, _) => "gh",
+        (Package::Sandbox, "brew" | "winget") => return None,
+        (Package::Sandbox, _) => "bubblewrap socat",
         (_, "pacman") => "base-devel",
         (_, "apt-get") => "build-essential",
         (_, "apk") => "build-base",
@@ -351,6 +369,7 @@ mod tests {
     fn each_step_waits_only_for_what_it_uses() {
         assert!(!Need::Gh.is_needed_for(Step::Cause) && !Need::Rust.is_needed_for(Step::Issue));
         assert!(Need::Git.is_needed_for(Step::Fix) && Need::Account.is_needed_for(Step::Pull));
+        assert!(!Step::ALL.into_iter().any(|step| Need::Sandbox.is_needed_for(step)), "TPUI asks instead");
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -358,6 +377,7 @@ mod tests {
     fn there_is_a_command_for_what_is_missing() {
         assert_eq!(install_with(Some("pacman"), Package::Gh).as_deref(), Some("sudo pacman -S --needed github-cli"));
         assert_eq!(install_with(Some("apt-get"), Package::Compiler).as_deref(), Some("sudo apt-get install build-essential"));
+        assert_eq!(install_with(Some("dnf"), Package::Sandbox).as_deref(), Some("sudo dnf install bubblewrap socat"));
         assert_eq!(install_with(None, Package::Git), None);
         assert!(install_with(None, Package::Rust).is_some());
     }

@@ -21,8 +21,11 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    pub const fn label(self) -> &'static str {
+    /// In words, for a crash of the daemon or else for the app.
+    pub const fn label(self, of_daemon: bool) -> &'static str {
         match self {
+            Self::Bug if of_daemon => "A bug in Paseo",
+            Self::Outside if of_daemon => "Not caused by Paseo",
             Self::Bug => "A bug in TPUI",
             Self::AlreadyFixed => "Already fixed",
             Self::Duplicate => "Already known",
@@ -164,9 +167,15 @@ pub fn read_fix(folder: &Path) -> Result<(Fix, String), String> {
     Ok((fix, pull))
 }
 
+/// `text` on one line of at most `most` characters. A longer one ends after a whole word, with "…".
 pub fn one_line(text: &str, most: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    super::tools::clip(&line, most).trim_end().to_owned()
+    let clipped = super::tools::clip(&line, most.saturating_sub(1));
+    if line.chars().count() <= most {
+        return line;
+    }
+    let words = clipped.rfind(' ').filter(|end| *end > clipped.len() / 2 && !line[clipped.len()..].starts_with(' '));
+    format!("{}…", clipped[..words.unwrap_or(clipped.len())].trim_end_matches([' ', ',', '.', ':', ';']))
 }
 
 /// What the first message says about the case.
@@ -186,6 +195,13 @@ pub struct Facts {
     pub known: String,
     /// The number of the attempt, which names the folder for the results.
     pub attempt: u32,
+    /// The agent is in a sandbox.
+    pub confined: bool,
+    /// It is about a crash of the Paseo daemon, whose source is there if `has_daemon`.
+    pub of_daemon: bool,
+    pub has_daemon: bool,
+    /// The version that crashed. Empty if it is not known.
+    pub version: String,
 }
 
 pub fn out_folder(attempt: u32) -> String {
@@ -195,9 +211,13 @@ pub fn out_folder(attempt: u32) -> String {
 pub fn triage_prompt(facts: &Facts) -> String {
     let Facts { repository, branch, base, .. } = facts;
     let out = out_folder(facts.attempt);
-    let what = if facts.is_crash { "a crash" } else { "a bug that a user reported" };
+    let what = match (facts.is_crash, facts.of_daemon) {
+        (_, true) => "a crash of the Paseo daemon, which TPUI is a client of",
+        (true, _) => "a crash in TPUI",
+        (false, _) => "a bug that a user reported in TPUI",
+    };
     let mut text = format!(
-        "Find the cause of {what} in TPUI. Read `skills/tpui-bug-triage/SKILL.md` first and follow it.\n\n\
+        "Find the cause of {what}. Read `skills/tpui-bug-triage/SKILL.md` first and follow it.\n\n\
          - `report.md` has the evidence. Personal data and secrets were taken out of it.\n"
     );
     if facts.pictures > 0 {
@@ -208,7 +228,9 @@ pub fn triage_prompt(facts: &Facts) -> String {
     }
     text.push_str(&format!("- `source/` is a checkout of {repository} at the newest `{branch}`, commit {base}.\n"));
     let revision = facts.revision.trim_end_matches("-dirty");
-    text.push_str(&if super::github::is_commit(revision) {
+    text.push_str(&if facts.of_daemon {
+        about_daemon(facts)
+    } else if super::github::is_commit(revision) {
         let changed = if revision == facts.revision { "" } else { ", with changes that were not committed" };
         format!("- The build with the bug was made from commit {revision}{changed}.\n")
     } else {
@@ -223,10 +245,47 @@ pub fn triage_prompt(facts: &Facts) -> String {
     } else {
         "- The user is in this chat. Ask what you need to know, one question at a time.\n"
     });
+    add_sandbox(&mut text, facts.confined, facts.alone);
     text
 }
 
-pub fn fix_prompt(diagnosis: u32, attempt: u32, alone: bool, wish: &str) -> String {
+fn about_daemon(facts: &Facts) -> String {
+    let source = if facts.has_daemon {
+        "`source/paseo` has the source of the daemon, a fork of getpaseo/paseo."
+    } else {
+        "The source of the daemon could not be downloaded, so work with what you have and say so."
+    };
+    let version = if facts.version.is_empty() { "a version that is not known".to_owned() } else { format!("version {}", facts.version) };
+    format!(
+        "- {source} The daemon that crashed is {version}, and its build can be the stock one. The stack names compiled files: \
+         `packages/server/dist/server/a/b.js` is made from `packages/server/src/a/b.ts`.\n\
+         - A fault of the daemon, of its native parts in `source/native`, or of the runtime because of how they use it counts as `bug`. \
+         Say in the issue which of them has it, and whether stock Paseo has it too. Set `fixable` to false, as TPUI publishes no changes to the daemon.\n\
+         - The daemon of the user runs this chat. Do not stop it, send it signals or try the crash on it.\n"
+    )
+}
+
+/// Says what the agent can do, so that it does not look for ways around it.
+fn add_sandbox(text: &mut String, confined: bool, refused: bool) {
+    if !confined {
+        return;
+    }
+    text.push_str(
+        "- You work in a sandbox. Commands have no network, can write only in this folder, and do not see the rest of the home folder. \
+         TPUI has downloaded what `source/native/tpui` depends on, and cargo is set to work offline. Leave the sandbox as it is. \
+         Builds run on this computer, also where the repository asks for another one, so build and test only what you need.\n",
+    );
+    text.push_str(if refused {
+        "- What the sandbox refuses is final. Note in the results what you could not check because of it.\n"
+    } else {
+        "- No command can leave the sandbox. If a step needs a host on the network, a command that reaches for it asks the user. \
+         For anything else outside, say what you need and why. The user decides.\n"
+    });
+}
+
+/// Nobody reads the chat if the case is `alone`. An agent that began `refused` cannot get more than the
+/// sandbox allows, also if somebody is there now.
+pub fn fix_prompt(diagnosis: u32, attempt: u32, alone: bool, refused: bool, confined: bool, wish: &str) -> String {
     let (from, out) = (out_folder(diagnosis), out_folder(attempt));
     let mut text = format!(
         "Now fix it. Read `skills/tpui-bug-fix/SKILL.md` first and follow it.\n\n\
@@ -237,11 +296,12 @@ pub fn fix_prompt(diagnosis: u32, attempt: u32, alone: bool, wish: &str) -> Stri
     if alone {
         text.push_str("- Nobody reads this chat, so do not ask questions.\n");
     }
+    add_sandbox(&mut text, confined, refused);
     add_wish(&mut text, wish);
     text
 }
 
-pub fn follow_up_prompt(what: FollowUp, attempt: u32, wish: &str) -> String {
+pub fn follow_up_prompt(what: FollowUp, attempt: u32, refused: bool, confined: bool, wish: &str) -> String {
     let out = out_folder(attempt);
     let what = match what {
         FollowUp::Checks => "Checks of the pull request failed. `follow-up.md` has the ends of their logs.",
@@ -253,6 +313,7 @@ pub fn follow_up_prompt(what: FollowUp, attempt: u32, wish: &str) -> String {
          - `source/` still has the change. Add to it and leave it uncommitted.\n\
          - Write the results to `{out}/fix.json` and `{out}/pull-request.md`.\n"
     );
+    add_sandbox(&mut text, confined, refused);
     add_wish(&mut text, wish);
     text
 }
@@ -292,7 +353,7 @@ mod tests {
 
     /// The JSON example in the text of a skill.
     fn example(skill: &str) -> &str {
-        skill.split("```json\n").nth(1).and_then(|rest| rest.split("```").next()).expect("an example")
+        skill.split("```json").nth(1).and_then(|rest| rest.split("```").next()).expect("an example")
     }
 
     #[test]
@@ -360,11 +421,37 @@ mod tests {
         for part in ["`skills/tpui-bug-triage/SKILL.md`", "`out-2/triage.json`", "o/n at the newest `main`", "is not known"] {
             assert!(text.contains(part), "{part} in {text}");
         }
-        assert!(!text.contains("pictures/") && !text.contains("instructions.md"));
+        assert!(!text.contains("pictures/") && !text.contains("instructions.md") && !text.contains("sandbox"));
         let all = Facts { pictures: 1, has_wishes: true, alone: true, revision: "a".repeat(40), ..facts };
         let text = triage_prompt(&all);
         for part in ["`pictures/`", "`instructions.md`", "do not ask questions", &format!("commit {}", "a".repeat(40))] {
             assert!(text.contains(part), "{part} in {text}");
         }
+    }
+
+    #[test]
+    fn a_crash_of_the_daemon_is_looked_for_in_its_source() {
+        let facts = Facts { is_crash: true, of_daemon: true, has_daemon: true, version: "0.23.0".into(), ..Facts::default() };
+        let text = triage_prompt(&facts);
+        for part in ["a crash of the Paseo daemon", "`source/paseo` has the source", "version 0.23.0", "`fixable` to false", "Do not stop it"] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        let text = triage_prompt(&Facts { has_daemon: false, version: String::new(), ..facts });
+        assert!(text.contains("could not be downloaded") && text.contains("not known"), "{text}");
+        assert!(!triage_prompt(&Facts::default()).contains("daemon"));
+    }
+
+    #[test]
+    fn an_agent_in_a_sandbox_is_told_so() {
+        let facts = |alone| Facts { confined: true, alone, ..Facts::default() };
+        let all = |alone| {
+            [triage_prompt(&facts(alone)), fix_prompt(1, 2, alone, alone, true, ""), follow_up_prompt(FollowUp::Wish, 2, alone, true, "")]
+        };
+        for (alone, part) in [(true, "is final"), (false, "The user decides")] {
+            for text in all(alone) {
+                assert!(text.contains("You work in a sandbox") && text.contains(part), "{part} in {text}");
+            }
+        }
+        assert!(!fix_prompt(1, 2, true, true, false, "").contains("sandbox"));
     }
 }

@@ -623,12 +623,22 @@ text and change. In Full auto it still asks if the agent is not sure of the caus
 reproduced, a check failed, or the change touches build files. Pictures go only to the agent. TPUI cannot
 hide what is private in them.
 
+Claude Code works in a sandbox: its commands have no network, change only the folder of the bug, and see
+nothing else of your home folder except the programs for a build. No command can leave it. The agent
+asks you before it reaches a host or a file outside, also in YOLO mode, and in Full auto the answer is
+always no. This needs Paseo 0.21 or newer, and on Linux `bubblewrap` and `socat`. Rules in your own
+Claude settings that allow more still count. Codex and the other agents cannot be kept in a sandbox, so
+TPUI asks you before one of them begins, and then it has the permissions of its mode. **Sandbox** in the
+settings turns all of this off.
+
 Each crash has a Bug ID that stays the same when it happens again. TPUI does not ask about a crash that
 has an open pull request, or one that you ticked **Don’t ask again** for. The page lists what the steps
 need, such as Git, Rust and a signed-in [GitHub CLI](https://cli.github.com), with the commands to set
-them up. The daemon has to run on this computer. Crashes of the daemon are not covered, and a crash that
-ends the app is asked about at the next start. The agent has the permissions of its mode, and nothing else
-confines it. Turn Bug reports off in its settings or in **Settings → Plugins**.
+them up. The daemon has to run on this computer. A crash that ends the app is asked about at the next
+start. On Windows only panics are logged, not faults in native code. Crashes of the Paseo daemon are found
+in its log when TPUI connects again. They can go as far as an issue, and are not seen if the daemon keeps
+its log somewhere other than `daemon.log` in its folder. Turn Bug reports off in its settings or in
+**Settings → Plugins**.
 
 ![A fix that waits for approval, with its files and the text of the pull request](docs/tpui-bug-reports.png)
 

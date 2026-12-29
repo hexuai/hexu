@@ -5457,6 +5457,7 @@ impl AppState {
                 }
                 DaemonEvent::PermissionRequested { agent_id, request } => {
                     if self.yolo_mode
+                        && !self.bug_reports.is_kept_in(&agent_id)
                         && let Some(answer) = request.auto_approve_answer()
                     {
                         if self.yolo_approved.insert((agent_id.clone(), request.id.clone())) {
@@ -9899,6 +9900,7 @@ impl AppState {
                 .collect(),
             agent_id: None,
             title: None,
+            sandbox: None,
         };
 
         self.creating = true;
@@ -10178,11 +10180,9 @@ impl AppState {
 
     /// How many pending permission requests across all agents YOLO mode would approve right now.
     pub fn pending_approvable_permission_count(&self) -> usize {
-        self.agents
-            .values()
-            .flat_map(|a| a.snapshot.pending_permissions.iter().flatten())
-            .filter(|req| req.auto_approve_answer().is_some())
-            .count()
+        let approvable = |entry: &AgentEntry| entry.snapshot.pending_permissions.iter().flatten().filter(|req| req.auto_approve_answer().is_some()).count();
+        let counts = self.agents.iter().map(|(id, entry)| (id, approvable(entry)));
+        counts.filter(|(id, count)| *count > 0 && !self.bug_reports.is_kept_in(id)).map(|(_, count)| count).sum()
     }
 
     /// How many pending user questions across all agents are waiting for a human answer.
@@ -10278,7 +10278,8 @@ impl AppState {
     }
 
     fn auto_approve_agent_permissions(&mut self, agent_id: &str) -> usize {
-        if !self.yolo_mode {
+        // An agent in a sandbox asks for what is outside of it. That is for a person to decide.
+        if !self.yolo_mode || self.bug_reports.is_kept_in(agent_id) {
             return 0;
         }
         let before_agent = self.agent_status(agent_id);
@@ -13441,6 +13442,25 @@ mod tests {
             .map(|p| p.id.as_str())
             .collect();
         assert_eq!(kept, vec!["pending-q", "live-q"]);
+
+        // An agent in a sandbox asks for what is outside of it, which is not for YOLO mode to answer.
+        let mut case = crate::bug_reports::Case::default();
+        let run = case.run.insert(crate::bug_reports::Run::of("kept-in"));
+        run.confined = true;
+        state.bug_reports = crate::bug_reports::BugReports::with(vec![case], Vec::new(), Vec::new());
+        let snap = crate::protocol::AgentSnapshot {
+            id: "kept-in".into(),
+            pending_permissions: Some(vec![req("outside", "tool")]),
+            ..Default::default()
+        };
+        events.send(DaemonEvent::AgentUpsert(snap, None)).unwrap();
+        events
+            .send(DaemonEvent::PermissionRequested { agent_id: "kept-in".into(), request: req("outside-2", "tool") })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(take_responses(&mut sent).is_empty());
+        assert_eq!(state.agents["kept-in"].snapshot.pending_permissions.as_deref().unwrap().len(), 2);
+        assert_eq!(state.pending_approvable_permission_count(), 0);
 
         // Toggling off disables immediately without a dialog and stops auto-approval.
         state.request_toggle_yolo_mode();

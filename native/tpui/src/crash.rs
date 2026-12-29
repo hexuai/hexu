@@ -1,6 +1,6 @@
 //! Keeps a log of each crash of the app. A panic is written down where it happens. A signal such as
 //! a segmentation fault leaves a few raw lines in a file that is open already, and the next start
-//! makes a log of them.
+//! makes a log of them. Crashes of the Paseo daemon come from the log of the daemon.
 //!
 //! The logs are as private as the app's other files. `redact` cleans them before they go anywhere.
 
@@ -73,6 +73,8 @@ pub enum Kind {
     #[default]
     Panic,
     Signal,
+    /// Of the Paseo daemon on this computer.
+    Daemon,
 }
 
 /// One crash, or the same one several times. Times are in Unix seconds.
@@ -106,11 +108,18 @@ pub struct CrashLog {
 impl CrashLog {
     /// Names the crash, the same for each time and each computer it happens on.
     pub fn id(&self) -> String {
-        let mut hash = fnv_bytes(FNV_OFFSET, if self.kind == Kind::Panic { b"panic" } else { b"signal" });
+        let kind: &[u8] = match self.kind {
+            Kind::Panic => b"panic",
+            Kind::Signal => b"signal",
+            Kind::Daemon => b"daemon",
+        };
+        let mut hash = fnv_bytes(FNV_OFFSET, kind);
         let mut add = |text: &str| hash = fnv_bytes(fnv_bytes(hash, text.as_bytes()), &[0xff]);
         let (file, line) = split_location(&self.location);
-        add(file);
+        // Windows writes it another way.
+        add(&file.replace('\\', "/"));
         add(&essence(&self.message));
+        let own_function = if self.kind == Kind::Daemon { daemon::own_function } else { own_function };
         let own: Vec<&str> = self.frames.iter().filter_map(|frame| own_function(frame)).take(4).collect();
         if own.is_empty() {
             // Nothing else tells two crashes in one file apart. The line moves with each version, and
@@ -123,6 +132,10 @@ impl CrashLog {
         }
         own.into_iter().for_each(&mut add);
         format!("tpui-{hash:016x}")
+    }
+
+    pub fn is_of_daemon(&self) -> bool {
+        self.kind == Kind::Daemon
     }
 
     pub fn is_test(&self) -> bool {
@@ -150,8 +163,16 @@ impl CrashLog {
             ("Message", &self.message),
             ("Location", &self.location),
             ("Thread", &self.thread),
-            ("Kind", if self.kind == Kind::Panic { "panic" } else { "signal" }),
-            ("The app", if self.ended { "ended" } else { "went on" }),
+            ("Kind", match self.kind {
+                Kind::Panic => "panic",
+                Kind::Signal => "signal",
+                Kind::Daemon => "end of the Paseo daemon",
+            }),
+            ("The app", match (self.kind, self.ended) {
+                (Kind::Daemon, _) => "",
+                (_, true) => "ended",
+                (_, false) => "went on",
+            }),
             ("Open page", &self.page),
             ("Last seen", &time_text(self.last())),
             ("Times seen", &self.count.to_string()),
@@ -168,13 +189,15 @@ impl CrashLog {
     }
 
     fn environment(&self) -> String {
+        // The log of the daemon does not say how long it had run.
+        let uptime = if self.is_of_daemon() { String::new() } else { crate::state::format_duration_secs(self.uptime.cast_signed()) };
         lines(&[
             ("Version", &self.version),
             ("Commit", &self.revision),
             ("Built", &time_text(self.built)),
             ("System", &self.system),
             ("Graphics", &self.gpu),
-            ("Running for", &crate::state::format_duration_secs(self.uptime.cast_signed())),
+            ("Running for", &uptime),
         ])
     }
 }
@@ -428,6 +451,7 @@ fn read_backtrace(text: &str) -> Vec<String> {
     if frames.iter().all(|frame| frame.contains("<unknown>")) { Vec::new() } else { frames }
 }
 
+pub mod daemon;
 #[cfg(unix)]
 mod signals;
 

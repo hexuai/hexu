@@ -550,6 +550,7 @@ fn launch(round: &mut Round, index: usize, now: Instant) -> UiCommand {
             agent_id: None,
             // Three chats with the same first words are hard to tell apart.
             title: Some(format!("{}: {}", ROLES[index], single_line_summary(&round.prompt, 80))),
+            sandbox: None,
         },
     }
 }

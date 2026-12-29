@@ -774,6 +774,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ConnectionState::Connected(info) if info.features.speech_settings
     );
     let bug_obstacle = crate::bug_reports::obstacle(state);
+    let features = state.features();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -808,7 +809,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             aot_themes: &aot_themes,
         },
         paseo_skills_host,
-        bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref() },
+        bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
     );
     if let Some(action) = action.bug_report {
         state.bug_reports.act(action);
