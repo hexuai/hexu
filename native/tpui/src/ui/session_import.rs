@@ -63,9 +63,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             return show_unconnected(ui, state, &p);
         }
         show_filters(ui, state, &p, &mut import);
-        if show_failures(ui, state, &p, &import) {
-            action = Some(Action::Refresh);
-        }
+        show_failures(ui, state, &p, &import);
         // The filters may have changed.
         import.arrange();
         if import.rows().is_empty() {
@@ -327,11 +325,11 @@ fn paint_provider(ui: &Ui, p: &Palette, provider: &str, center: Pos2, size: f32)
     }
 }
 
-/// Names the providers that could not be read. Returns whether to try again.
-fn show_failures(ui: &mut Ui, state: &AppState, p: &Palette, import: &SessionImport) -> bool {
+/// Names the providers that could not be read.
+fn show_failures(ui: &mut Ui, state: &AppState, p: &Palette, import: &SessionImport) {
     let count = import.failures().count();
     if count == 0 {
-        return false;
+        return;
     }
     for (provider, reason) in import.failures().take(NAMED_FAILURES) {
         let name = provider_name(&state.providers, provider);
@@ -343,10 +341,7 @@ fn show_failures(ui: &mut Ui, state: &AppState, p: &Palette, import: &SessionImp
         icon_line(ui, p, Icon::CircleAlert, Tone::Warning.color(p), &more);
         ui.add_space(6.0);
     }
-    let retry = TextButton::new(ButtonKind::Secondary, "Try again").icon(Icon::RefreshCw);
-    let clicked = retry.show(ui, p).clicked();
-    ui.add_space(12.0);
-    clicked
+    ui.add_space(6.0);
 }
 
 fn in_paseo(import: &SessionImport) -> Option<String> {
@@ -677,6 +672,25 @@ mod tests {
         let texts = page.frame(Vec::new());
         let place = texts.iter().find(|(text, _)| *text == title).expect("the row is laid out").1;
         assert!((0.0..600.0).contains(&place.y), "{place:?}");
+    }
+
+    #[test]
+    fn a_row_shows_its_whole_text_only_if_it_was_cut() {
+        let mut page = Page::new(0);
+        page.ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
+        let mut long = entry("claude", "long", 9);
+        long["lastPromptPreview"] = "word ".repeat(40).trim().into();
+        answer(&mut page.state, "claude", &[long, entry("claude", "short", 8)]);
+        let mut texts_over = |title: &str| {
+            let at = page.frame(Vec::new()).into_iter().find(|(text, _)| text == title).unwrap().1;
+            page.frame(vec![egui::Event::PointerMoved(at)]);
+            for _ in 0..3 {
+                page.frame(Vec::new());
+            }
+            page.frame(Vec::new()).into_iter().filter(|(text, _)| text == title).count()
+        };
+        assert_eq!(texts_over("Session long"), 2);
+        assert_eq!(texts_over("Session short"), 1);
     }
 
     #[test]
