@@ -929,12 +929,7 @@ fn show_skills_section(
     paseo_skills_host: Option<&str>,
     action: &mut SettingsAction,
 ) {
-    ui.label(
-        RichText::new("Skills")
-            .font(heading_font())
-            .color(p.foreground),
-    );
-    ui.add_space(14.0);
+    section_heading(ui, p, "Skills", "Instructions that teach your agents to work with this app.");
 
     let (destination, status_color) = match connection {
         ConnectionTone::Offline => ("Daemon offline", p.foreground_muted),
