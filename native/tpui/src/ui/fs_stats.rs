@@ -223,6 +223,17 @@ fn bar_color(p: &Palette, pct: f32) -> Color32 {
     }
 }
 
+/// [`bar_color`] for a figure in text.
+fn figure_color(p: &Palette, pct: f32) -> Color32 {
+    if pct >= 90.0 {
+        Tone::Danger.color(p)
+    } else if pct >= 75.0 {
+        Tone::Warning.color(p)
+    } else {
+        Tone::Success.color(p)
+    }
+}
+
 fn meta_accent(p: &Palette) -> Color32 {
     if p.dark {
         Color32::from_rgb(0xC0, 0x7A, 0xE0)
@@ -2492,7 +2503,7 @@ fn paint_segmented_bar_section(
         Align2::RIGHT_CENTER,
         &pct_str,
         ui_mono(12.0),
-        bar_color(p, pct),
+        figure_color(p, pct),
     )
     .width();
     paint_cached_text(
