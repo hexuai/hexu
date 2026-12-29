@@ -583,7 +583,11 @@ fn show_card_details(
     let rows = &state.timelines.get(agent_id)?.rows;
     let calls: Vec<&TimelineRow> = rows.iter().filter(|row| row_ids.contains(&row.id)).collect();
 
-    let title = plural(calls.len(), "tool call");
+    let mut title = plural(calls.len(), "tool call");
+    let shown = calls.iter().filter(|row| filter.matches(row)).count();
+    if shown < calls.len() {
+        title = format!("{shown} of {title}");
+    }
     let header = DetailsHeader { icon: Some(Icon::Summary), title: &title, ..Default::default() };
     let mut event = details_header(ui, p, header, 0.0);
 
