@@ -2290,7 +2290,7 @@ fn fs_sort_rank(fs: &MountedFs) -> (u8, u8) {
     (primary, kind)
 }
 
-fn compute_overall_health(
+pub fn compute_overall_health(
     filesystems: &[MountedFs],
     psi_io: Option<&PsiIo>,
     psi_mem: Option<&PsiIo>,
