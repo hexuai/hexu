@@ -105,6 +105,7 @@ fn resolve_target(state: &AppState, schedule: &ScheduleSummary) -> TargetInfo {
                 agent_id: None,
             }
         }
+        ScheduleTarget::Other => TargetInfo { label: String::new(), provider: None, agent_id: None },
     }
 }
 
@@ -131,6 +132,7 @@ pub fn format_cadence(cadence: &ScheduleCadence) -> String {
                 zone.map_or_else(|| expression.clone(), |tz| format!("{expression} ({tz})"))
             })
         }
+        ScheduleCadence::Other => "Needs a newer app".to_owned(),
     }
 }
 
@@ -637,7 +639,7 @@ fn edit_draft(schedule: &ScheduleSummary) -> ScheduleDraft {
         ScheduleCadence::Cron { expression, timezone } => {
             (expression.clone(), timezone.clone().unwrap_or_else(|| "UTC".to_owned()))
         }
-        ScheduleCadence::Every { .. } => (String::new(), local_zone()),
+        ScheduleCadence::Every { .. } | ScheduleCadence::Other => (String::new(), local_zone()),
     };
     let picked = Picked::from_expression(&when);
     let when = if picked.is_none() && !when.is_empty() { cron::plain(&when) } else { when };
@@ -669,7 +671,7 @@ fn save_fields(draft: &ScheduleDraft, old: Option<&ScheduleSummary>) -> Result<V
     let name = draft.name.trim();
     let keeps_interval = draft.picked.repeat == Repeat::Custom
         && draft.when.trim().is_empty()
-        && old.is_some_and(|s| matches!(s.cadence, ScheduleCadence::Every { .. }));
+        && old.is_some_and(|s| !matches!(s.cadence, ScheduleCadence::Cron { .. }));
     let mut fields = json!({ "prompt": prompt });
     if !keeps_interval {
         let expression = chosen(draft)?;
@@ -769,8 +771,9 @@ const fn plain_field() -> FieldStyle {
     FieldStyle { mono: false, password: false, inset: 0.0 }
 }
 
-/// The buttons that pick when to run, and a sentence that says it back.
-fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, interval: Option<&str>) {
+/// The buttons that pick when to run, and a sentence that says it back. `kept` says what stays if
+/// nothing is picked.
+fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, kept: Option<&str>) {
     let repeats = [
         (Repeat::Minutes, "Minutes"),
         (Repeat::Hourly, "Hourly"),
@@ -849,9 +852,9 @@ fn show_when(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft, interval: Opti
 
     let zone = draft.timezone.trim();
     let untold = draft.picked.repeat == Repeat::Custom && draft.when.trim().is_empty();
-    let (said, color) = match (interval, chosen(draft)) {
-        (Some(interval), _) if untold => {
-            (format!("Runs {}. Pick how often to change that.", interval.to_lowercase()), p.foreground_muted)
+    let (said, color) = match (kept, chosen(draft)) {
+        (Some(kept), _) if untold => {
+            (format!("{kept}. Pick how often to change that."), p.foreground_muted)
         }
         (_, Ok(expression)) => {
             let said = cron::describe(&expression, &format!("({zone} time)")).unwrap_or_default();
@@ -905,8 +908,11 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
     };
     let old = draft.id.as_ref().and_then(|id| state.schedules.items.iter().find(|s| s.id == *id));
     let fields = save_fields(&draft, old);
-    let interval = old.filter(|s| matches!(s.cadence, ScheduleCadence::Every { .. }));
-    let interval = interval.map(|s| format_cadence(&s.cadence));
+    let kept = old.and_then(|s| match s.cadence {
+        ScheduleCadence::Cron { .. } => None,
+        ScheduleCadence::Every { .. } => Some(format!("Runs {}", format_cadence(&s.cadence).to_lowercase())),
+        ScheduleCadence::Other => Some("This app does not know when it runs".to_owned()),
+    });
     let (mut save, mut cancel) = (false, false);
     list_card(ui, p, |ui| {
         egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
@@ -929,7 +935,7 @@ fn show_editor(ui: &mut Ui, state: &mut AppState, p: &Palette, connected: bool) 
             if draft.id.is_none() {
                 form_row(ui, p, "Runs in", |ui| show_target(ui, state, p, &mut draft));
             }
-            show_when(ui, p, &mut draft, interval.as_deref());
+            show_when(ui, p, &mut draft, kept.as_deref());
             if let Some(problem) = &draft.error {
                 form_row(ui, p, "", |ui| {
                     ui.label(muted(p, problem).color(p.status_danger));
@@ -2090,6 +2096,20 @@ mod tests {
 
         draft.timezone = "Nowhere/City".into();
         assert!(save_fields(&draft, Some(&old)).is_err());
+    }
+
+    #[test]
+    fn editing_a_schedule_of_a_newer_daemon_keeps_when_it_runs() {
+        let old: ScheduleSummary = serde_json::from_value(json!({
+            "id": "s1",
+            "prompt": "sweep",
+            "cadence": { "type": "on-event", "event": "mail" },
+            "target": { "type": "workflow" },
+        }))
+        .expect("schedule");
+        let draft = edit_draft(&old);
+        let changed = save_fields(&draft, Some(&old)).expect("complete");
+        assert!(changed.get("cadence").is_none() && changed.get("target").is_none(), "{changed}");
     }
 
 }

@@ -1950,6 +1950,9 @@ pub enum ScheduleCadence {
         #[serde(default)]
         timezone: Option<String>,
     },
+    /// A kind that only newer daemons know.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -1983,6 +1986,9 @@ pub enum ScheduleTarget {
     NewAgent {
         config: ScheduleNewAgentConfig,
     },
+    /// A kind that only newer daemons know.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -3572,6 +3578,15 @@ mod tests {
         assert!(
             matches!(cron.target, ScheduleTarget::NewAgent { ref config } if config.cwd == "/repo/app")
         );
+
+        let newer: ScheduleSummary = serde_json::from_value(json!({
+            "id": "sched-newer",
+            "prompt": "Read the mail",
+            "cadence": { "type": "on-event", "event": "mail" },
+            "target": { "type": "workflow", "workflowId": "w1" },
+        }))
+        .unwrap();
+        assert_eq!((newer.cadence, newer.target), (ScheduleCadence::Other, ScheduleTarget::Other));
     }
 
     #[test]
