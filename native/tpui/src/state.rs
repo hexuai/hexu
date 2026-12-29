@@ -2793,6 +2793,8 @@ pub struct AppState {
     pub subscriptions: SubscriptionsStateView,
     pub subscriptions_refreshing: bool,
     pub subscriptions_revision: u64,
+    pub account_dialog: Option<crate::accounts::AccountDialog>,
+    pub account_changes: crate::accounts::AccountChanges,
     pub aliases: AliasesState,
     pub cleanup: CleanupState,
     cleanup_initial_scanned: bool,
@@ -3093,6 +3095,8 @@ impl AppState {
             subscriptions: SubscriptionsStateView::default(),
             subscriptions_refreshing: false,
             subscriptions_revision: 0,
+            account_dialog: None,
+            account_changes: Default::default(),
             aliases: AliasesState::default(),
             cleanup: CleanupState::default(),
             cleanup_initial_scanned: false,
@@ -5298,6 +5302,7 @@ impl AppState {
                         self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
                         self.show_toast("The connection dropped before usage finished refreshing");
                     }
+                    self.accounts_disconnected();
                     if self.add_project.busy.take().is_some() {
                         let error = "The connection dropped before the daemon answered";
                         self.add_project.error = Some(error.to_owned());
@@ -6511,6 +6516,8 @@ impl AppState {
                         {
                             self.show_toast(format!("Could not load accounts: {reason}"));
                         }
+                    } else if plugin_id == crate::accounts::PLUGIN && method != "subscriptions.agents.account" {
+                        self.account_answered(&method, Err(&reason));
                     } else if method == "settings.aliases.read" && self.active_view != ActiveView::Aliases {
                         // Every connection asks for them, also where the plugin is not installed.
                         log::info!("could not read the aliases: {reason}");
@@ -6881,6 +6888,7 @@ impl AppState {
             ("paseo-subscriptions", "subscriptions.state") => {
                 if let Ok(view) = serde_json::from_value::<SubscriptionsStateView>(output) {
                     self.subscriptions = view;
+                    self.accounts_read();
                     self.subscriptions_revision = self.subscriptions_revision.wrapping_add(1);
                 }
                 if refresh_usage && std::mem::take(&mut self.subscriptions_refreshing) {
@@ -6889,6 +6897,7 @@ impl AppState {
                 }
             }
             ("paseo-subscriptions", _) => {
+                self.account_answered(method, Ok(&output));
                 // After any mutation RPC, refresh subscriptions state so UI stays exact.
                 self.send_cmd(UiCommand::PluginRpc {
                     plugin_id: "paseo-subscriptions".into(),

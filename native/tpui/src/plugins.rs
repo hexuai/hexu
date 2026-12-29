@@ -163,6 +163,44 @@ pub struct AccountUsage {
     pub windows: Vec<UsageWindow>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub resets: Option<UsageResets>,
+}
+
+/// Resets of the limits that the provider gave the account to use when it likes.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UsageResets {
+    pub available: u32,
+    pub usable_now: bool,
+    pub blocked_reason: Option<String>,
+    pub expires_at: Option<String>,
+    /// The limits that a reset refills.
+    pub refills: Vec<String>,
+}
+
+/// A sign-in that the plugin runs.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LoginView {
+    pub id: String,
+    pub family: String,
+    /// "browser" or "code"
+    pub method: String,
+    /// "starting" | "waiting" | "verifying" | "done" | "failed" | "canceled"
+    pub step: String,
+    pub url: Option<String>,
+    /// The page that shows a code to paste.
+    pub code_url: Option<String>,
+    /// The code to enter on the page.
+    pub user_code: Option<String>,
+    pub message: Option<String>,
+}
+
+impl LoginView {
+    pub fn is_open(&self) -> bool {
+        matches!(self.step.as_str(), "starting" | "waiting" | "verifying")
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -198,9 +236,24 @@ pub struct SubscriptionAccount {
     pub auth: String,
     #[serde(default)]
     pub spent: Option<f64>,
+    /// Settings of an account that pays through Amazon or Google.
+    #[serde(default)]
+    pub bedrock: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    pub vertex: Option<serde::de::IgnoredAny>,
 }
 
 impl SubscriptionAccount {
+    pub fn can_sign_in(&self) -> bool {
+        crate::accounts::SIGN_IN_FAMILIES.contains(&self.family.as_str())
+            && !self.is_api() && self.bedrock.is_none() && self.vertex.is_none()
+    }
+
+    /// The banked resets, if one can be used now.
+    pub fn usable_reset(&self) -> Option<&UsageResets> {
+        self.usage.as_ref()?.resets.as_ref().filter(|resets| resets.usable_now && resets.available > 0)
+    }
+
     pub fn is_api(&self) -> bool {
         self.auth == "api" || self.plan.as_deref() == Some("API key")
     }
@@ -276,6 +329,11 @@ pub struct SubscriptionsStateView {
     pub auto_switch: bool,
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub logins: Vec<LoginView>,
+    /// The daemon's computer can open a browser.
+    #[serde(default)]
+    pub browser_sign_in: bool,
 }
 
 // ---------------------------------------------------------------------------

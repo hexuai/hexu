@@ -1,3 +1,4 @@
+mod accounts;
 pub mod add_project;
 pub mod agent_data;
 pub mod agent_graph;
@@ -470,7 +471,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
     show_loss_question(&ctx, state);
-    let is_covered = state.loss_question.is_some() || state.yolo_confirm_open || state.detach_confirm_agent.is_some() || state.command_center.open || browser::is_dialog_open(state);
+    accounts::show_account_dialog(&ctx, state);
+    let is_covered = state.loss_question.is_some() || state.account_dialog.is_some() || state.yolo_confirm_open || state.detach_confirm_agent.is_some() || state.command_center.open || browser::is_dialog_open(state);
     bug_reports::show_question(&ctx, state, is_covered);
     bug_reports::show_stop_question(&ctx, state, is_covered);
     show_remove_host_confirm_modal(&ctx, state);
@@ -1737,6 +1739,7 @@ fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<egui::Id> {
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
+        || state.account_dialog.is_some()
         || bug_reports::is_question_open(state)
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
@@ -1978,6 +1981,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
+        || state.account_dialog.is_some()
         || bug_reports::is_question_open(state)
         || browser::is_dialog_open(state)
         || (state.active_view == ActiveView::Settings && bug_reports::is_confirming(ctx))

@@ -1,5 +1,6 @@
 //! Built-in and compiled plugin screens.
 
+use crate::accounts::AccountTask;
 use crate::flow;
 use crate::motion;
 use crate::client::UiCommand;
@@ -16,6 +17,7 @@ use crate::state::{
     relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::accounts::{account_menu, add_button, resets_line, usage_note};
 use crate::ui::composer::{take_enter, usage_tone};
 use crate::ui::processes::{end_button, paint_cpu_use, paint_name};
 use crate::ui::widgets::{
@@ -600,6 +602,7 @@ enum AccountAction {
     SetEnabled(bool),
     SetNext(bool),
     ClearLimit,
+    Ask(AccountTask),
 }
 
 /// Accounts per provider with their usage, and which one new agents use.
@@ -608,6 +611,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
     let connected = matches!(state.connection, crate::state::ConnectionState::Connected(_));
     let refreshing = state.subscriptions_refreshing;
     let mut refresh = false;
+    let mut added = None;
     let mut action: Option<(String, AccountAction)> = None;
     let subs = &state.subscriptions;
 
@@ -643,6 +647,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
             } else {
                 button.icon(Icon::RefreshCw)
             };
+            ui.add_enabled_ui(connected, |ui| added = add_button(ui, &p));
             ui.add_enabled_ui(connected && !refreshing, |ui| {
                 refresh |= button.show(ui, &p).clicked();
             });
@@ -658,7 +663,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(8.0);
         }
         if subs.accounts.is_empty() {
-            let detail = "Add accounts in the paseo-subscriptions plugin, then refresh.";
+            let detail = "Choose Add account to sign in to a provider.";
             empty_state(ui, &p, Icon::Gauge, "No accounts", detail, None);
             return;
         }
@@ -699,6 +704,10 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
 
     if refresh {
         state.refresh_subscriptions_usage();
+        ui.ctx().request_repaint();
+    }
+    if let Some(family) = added {
+        state.open_account_dialog(AccountTask::SignIn, family.to_owned(), None);
         ui.ctx().request_repaint();
     }
     if let Some((account_id, action)) = action {
@@ -802,6 +811,9 @@ fn account_card(
                     if toggle_switch(ui, p, &mut enabled, &account.label) {
                         action = Some(AccountAction::SetEnabled(enabled));
                     }
+                    if let Some(task) = account_menu(ui, p, account) {
+                        action = Some(AccountAction::Ask(task));
+                    }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                         account_title(ui, p, account);
@@ -827,11 +839,13 @@ fn account_card(
                     usage_row(ui, p, window, account.disabled, label_w);
                 }
             }
-            if account.status == "signed_out" {
+            if let Some(note) = usage_note(account) {
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(muted(p,
-                    "Sign in again on the Subscriptions page of the Paseo app, under More actions.",
-                )).wrap());
+                ui.add(egui::Label::new(muted(p, note)).wrap());
+            }
+            if let Some(resets) = account.usage.as_ref().and_then(|usage| usage.resets.as_ref()).filter(|resets| resets.available > 0) {
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(muted(p, resets_line(resets))).wrap());
             }
             if !account.disabled
                 && let Some(picked) = account_buttons(ui, p, account)
@@ -1015,6 +1029,12 @@ fn account_actions(account: &SubscriptionAccount) -> Vec<(&'static str, AccountA
     let signed_out = account.status == "signed_out";
     let limited = account.status == "limited" || account.limited_until.is_some();
     let mut buttons = Vec::new();
+    if signed_out && account.can_sign_in() {
+        buttons.push(("Sign in", AccountAction::Ask(AccountTask::SignIn)));
+    }
+    if limited && account.usable_reset().is_some() {
+        buttons.push(("Use a banked reset", AccountAction::Ask(AccountTask::Redeem)));
+    }
     if account.limited_until.is_some() {
         buttons.push(("Clear limit", AccountAction::ClearLimit));
     }
@@ -1035,6 +1055,9 @@ fn signed_out_accounts_can_clear_but_cannot_be_selected() {
     let mut account: SubscriptionAccount = serde_json::from_value(serde_json::json!({
         "id": "work", "family": "claude", "status": "signed_out"
     })).unwrap();
+    let sign_in = ("Sign in", AccountAction::Ask(AccountTask::SignIn));
+    assert_eq!(account_actions(&account), [sign_in]);
+    account.auth = "api".into();
     assert!(account_actions(&account).is_empty());
     account.next_agent_until = Some("later".into());
     assert_eq!(account_actions(&account), [("Clear next agent", AccountAction::SetNext(false))]);
@@ -1078,11 +1101,25 @@ fn account_buttons(ui: &mut Ui, p: &Palette, account: &SubscriptionAccount) -> O
 
 /// Shows the change at once and asks the plugin to make it.
 fn apply_account_action(state: &mut AppState, account_id: String, action: &AccountAction) {
+    if let AccountAction::Ask(task) = action {
+        let account = state.subscriptions.accounts.iter().find(|account| account.id == account_id).cloned();
+        if let Some(account) = account {
+            state.open_account_dialog(*task, account.family.clone(), Some(&account));
+            state.changes.everything();
+        }
+        return;
+    }
+    if !matches!(state.connection, crate::state::ConnectionState::Connected(_)) {
+        state.show_toast("The daemon is not connected");
+        return;
+    }
+    state.keep_accounts();
     let accounts = &mut state.subscriptions.accounts;
     let Some(index) = accounts.iter().position(|a| a.id == account_id) else {
         return;
     };
     let (method, input) = match action {
+        AccountAction::Ask(_) => return,
         AccountAction::SetDefault => {
             let family = accounts[index].family.clone();
             for account in accounts.iter_mut().filter(|a| a.family == family) {
