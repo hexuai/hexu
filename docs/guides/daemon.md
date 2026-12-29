@@ -19,13 +19,14 @@ Windows: download `tp-windows-x64.exe` from the
 The script installs `tp`, which installs the latest
 [release](https://github.com/maci0/turbopaseo/releases). Both verify files against their
 `.sha256` assets. Under `~/.local` (or `TP_PREFIX`), the release goes to
-`opt/turbopaseo/paseo-<version>-porffor-<host>/`, linked as `bin/paseo-tp` (`bin/paseo-tp.cmd` on Windows) and `bin/paseo`. Linux x64 also gets
-[tpui](tpui.md) as `bin/tpui` with a desktop menu entry.
+`opt/turbopaseo/paseo-<version>-porffor-<host>/`, linked as `bin/paseo-tp` (`bin/paseo-tp.cmd` on Windows) and `bin/paseo`. Linux x64 and Windows x64 also get
+[tpui](tpui.md) (`bin/tpui` with a desktop menu entry on Linux x64, `bin/tpui.cmd` on Windows x64). Pass `--appimage` on Linux x64 to install or update the AppImage instead of the raw binary.
 
 On macOS 13 or newer, the script also installs TPUI. It replaces `TPUI.app` in `~/Applications` or
 `/Applications`, or adds it to `~/Applications` if neither has it. If the latest release has no macOS
 files, the script takes the newest older release that has them. Without any release with TPUI, it
-installs `tp` and the daemon and exits with an error. `tp remove` leaves `TPUI.app` in place.
+installs `tp` and the daemon and exits with an error. `tp update` updates an installed `TPUI.app`
+(and `tp update --only tpui` installs or updates it from `tpui-macos.dmg`); `tp remove` leaves `TPUI.app` in place.
 
 | File | Contents | Needs on Linux |
 |---|---|---|
@@ -89,7 +90,10 @@ To test side by side, use a separate home and a free port: `PASEO_LISTEN=127.0.0
 
 ```
 tp status        # installed release, link target, daemon and its limits
-tp update        # update tp and Paseo to the latest release; also tp upgrade
+tp update        # update tp, paseo-tp and tpui to the latest release; also tp upgrade
+tp update --check            # check for available updates without installing
+tp update --only tpui        # update one component: tp, paseo-tp, or tpui
+tp update --appimage         # Linux x64: use the AppImage for tpui
 tp start         # start the daemon within limits; also tp stop, tp restart
 tp config        # show the limits; change one with tp config set
 tp install dist/paseo-tp-linux-x64   # a local build

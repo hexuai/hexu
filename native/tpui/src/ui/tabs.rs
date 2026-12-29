@@ -1676,6 +1676,7 @@ fn latest_tab_snippet(state: &AppState, id: &str) -> Option<TabSnippet> {
             tone: SnippetTone::Warning,
         });
     }
+    let is_running = state.agents.get(id).is_some_and(|e| e.snapshot.is_running());
     let tl = state.timelines.get(id)?;
     let mut fallback_user: Option<TabSnippet> = None;
     for (offset, row) in tl.rows.iter().rev().take(16).enumerate() {
@@ -1685,7 +1686,7 @@ fn latest_tab_snippet(state: &AppState, id: &str) -> Option<TabSnippet> {
                 status,
                 summary,
                 ..
-            } if matches!(status.as_str(), "running" | "in_progress" | "pending") => {
+            } if is_running && matches!(status.as_str(), "running" | "in_progress" | "pending") => {
                 let body = if summary.trim().is_empty() {
                     name.clone()
                 } else {
@@ -1822,7 +1823,18 @@ fn paint_tab_preview_card(
     let in_broadcast = state.broadcast.is_targeted(tab_id);
 
     // Status pill or relative time on top-right
-    let status_badge = status_badge_text(status).map(|label| (label.to_owned(), dot_color(p, status)));
+    let quiet_secs = (status == AgentStatus::Running)
+        .then(|| state.agent_quiet_secs(tab_id, state.frame_now_secs))
+        .flatten()
+        .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS);
+    let status_badge = if let Some(secs) = quiet_secs {
+        Some((
+            format!("Quiet {}", crate::state::format_duration_secs((secs / 60) * 60)),
+            p.dot_warning,
+        ))
+    } else {
+        status_badge_text(status).map(|label| (label.to_owned(), dot_color(p, status)))
+    };
     let updated_rel = entry
         .updated_secs
         .map(|secs| relative_time(secs, state.frame_now_secs))
@@ -1875,6 +1887,15 @@ fn paint_tab_preview_card(
     }
     let meta_text = meta_parts.join(" · ");
     let mut extra_tags = Vec::new();
+    if let Some(secs) = quiet_secs {
+        extra_tags.push((
+            format!(
+                "No activity for {} · inspect or Stop",
+                crate::state::format_duration_secs((secs / 60) * 60)
+            ),
+            p.dot_warning,
+        ));
+    }
     let background = entry.snapshot.background_tasks();
     if background > 0 {
         let label = format!("{} running", plural(background, "background task"));
@@ -3572,5 +3593,44 @@ mod tests {
         );
         assert_eq!(clean_snippet("abcdefghij", 5), "abcde…");
         assert_eq!(clean_snippet("Fix #42\n#43 too", 120), "Fix #42 #43 too");
+    }
+
+    #[test]
+    fn idle_agent_with_stale_running_tool_does_not_show_running_snippet() {
+        let (_ctx, mut state) = state_with_workspaces(1);
+        let id = "ws-main-0";
+        let mut tl = AgentTimeline::new(id);
+        tl.push_item(
+            TimelineItem::AssistantMessage { text: "Finished reply".into(), message_id: None },
+            "2026-12-29T10:00:00Z",
+            Some(1),
+        );
+        tl.push_item(
+            TimelineItem::ToolCall {
+                call_id: "stale-call".into(),
+                name: "shell".into(),
+                mcp: None,
+                status: "running".into(),
+                error: None,
+                detail: None,
+                metadata: None,
+            },
+            "2026-12-29T10:00:01Z",
+            Some(2),
+        );
+        state.timelines.insert(id.into(), tl);
+
+        // Idle agent must NOT render a fake "Running shell" snippet from stale tool rows.
+        state.agents.get_mut(id).unwrap().snapshot.status = "idle".into();
+        let idle_snippet = latest_tab_snippet(&state, id).expect("assistant fallback");
+        assert_eq!(idle_snippet.tone, SnippetTone::Normal);
+        assert_eq!(idle_snippet.prefix, None);
+        assert_eq!(idle_snippet.body, vec![InlineSpan::Text("Finished reply".into())]);
+
+        // Running agent DOES render the active tool snippet.
+        state.agents.get_mut(id).unwrap().snapshot.status = "running".into();
+        let running_snippet = latest_tab_snippet(&state, id).expect("running tool snippet");
+        assert_eq!(running_snippet.tone, SnippetTone::Running);
+        assert_eq!(running_snippet.prefix.as_deref(), Some("Running Shell"));
     }
 }

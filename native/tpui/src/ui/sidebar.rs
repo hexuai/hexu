@@ -755,6 +755,25 @@ fn attention_row(
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
     let agent_progress = agent.progress();
     let running = status == AgentStatus::Running;
+    let quiet_secs = running
+        .then(|| state.agent_quiet_secs(id, state.frame_now_secs))
+        .flatten();
+    if let Some(secs) = quiet_secs {
+        let next_tick = if secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS {
+            60 - secs.rem_euclid(60)
+        } else {
+            crate::state::QUIET_WORKING_THRESHOLD_SECS - secs
+        };
+        crate::pane::changes_in(next_tick.max(1));
+    }
+    let quiet_label = quiet_secs
+        .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS)
+        .map(|secs| {
+            format!(
+                "Quiet {}",
+                crate::state::format_duration_secs((secs / 60) * 60)
+            )
+        });
     let (label, color, detail) = match status {
         AgentStatus::NeedsInput => (
             "Reply", p.dot_warning,
@@ -765,8 +784,8 @@ fn attention_row(
         AgentStatus::RateLimited => ("Limited", p.dot_rate_limit, agent.last_error.as_deref()),
         AgentStatus::Unread => ("Done", p.dot_success, None),
         AgentStatus::Running => (
-            "Working",
-            p.dot_running,
+            quiet_label.as_deref().unwrap_or("Working"),
+            if quiet_label.is_some() { p.dot_warning } else { p.dot_running },
             agent_progress
                 .as_ref()
                 .and_then(|progress| progress.status.as_deref())
@@ -798,8 +817,12 @@ fn attention_row(
     let on_selection = selected || !p.win2k;
     let fill = if on_selection { super::widgets::selected_fill(p) } else { egui::Color32::TRANSPARENT };
     let text_color = p.status_text(color, p.surface_sidebar.blend(fill));
+    let tag_text = quiet_label
+        .as_deref()
+        .or(count.as_deref())
+        .unwrap_or(label);
     let tag = paint_cached_text(painter, Pos2::new(right, bottom), Align2::RIGHT_CENTER,
-        count.as_deref().unwrap_or(label), ui_font(Weight::Medium, 11.0), text_color);
+        tag_text, ui_font(Weight::Medium, 11.0), text_color);
     let mut end = tag.left() - 8.0;
     if let Some(prog) = agent_progress.as_ref().filter(|_| running && end - x > 115.0) {
         let bar = Rect::from_center_size(Pos2::new(end - 18.0, bottom), Vec2::new(36.0, 4.0));
@@ -829,8 +852,20 @@ fn attention_row(
         }
     }
     if resp.hovered() {
-        let tip = if beside { format!("{title}\n{subtitle}\nShift-click to open beside conversation") }
-            else { format!("{title}\n{subtitle}") };
+        let quiet_hint = quiet_secs
+            .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS)
+            .map(|secs| {
+                format!(
+                    "\nNo activity for {} — click to inspect or Stop",
+                    crate::state::format_duration_secs((secs / 60) * 60)
+                )
+            })
+            .unwrap_or_default();
+        let tip = if beside {
+            format!("{title}\n{subtitle}{quiet_hint}\nShift-click to open beside conversation")
+        } else {
+            format!("{title}\n{subtitle}{quiet_hint}")
+        };
         super::widgets::side_tooltip(resp, p, &tip);
     }
 }

@@ -410,6 +410,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         let left = u64::try_from(until - state.frame_now_secs).unwrap_or_default();
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(left));
     }
+    if let Some(wait) = state.expire_timed_out_control_requests(std::time::Instant::now()) {
+        ui.ctx().request_repaint_after(wait);
+    }
     state.tick_animations(input_snap.now_time);
     motion::tick(input_snap.now_time, state.config.animates_interface() && !win2k);
 
@@ -1220,8 +1223,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             time: state.build_time.as_deref(),
             update_ready: state.update_ready,
             updates_itself: state.updates_itself,
+            managed_by_tp: crate::releases::is_managed_by_tp(),
+            package_label: crate::releases::package_label(),
+            status: &state.update_status,
             note: state.update_note.as_deref(),
         },
+        &mut state.tp_updates,
         daemon_settings::DaemonView {
             connected: tone == ConnectionTone::Connected,
             config: state.daemon_config.as_mut().filter(|_| tone == ConnectionTone::Connected),
@@ -1265,6 +1272,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ui.ctx().request_repaint();
     }
     state.restart_requested |= action.restart;
+    state.check_updates_requested |= action.check_updates;
+    state.install_update_requested |= action.install_tpui_update;
     dispatch_settings(state, action.daemon_patch, action.voice_action);
     if action.test_alert {
         state.test_alert();

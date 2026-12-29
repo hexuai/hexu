@@ -1,5 +1,6 @@
 pub mod daemon_control;
 mod doctor;
+pub mod updates;
 
 use crate::motion::Pill;
 use crate::alerts;
@@ -214,6 +215,8 @@ pub struct SettingsAction {
     pub lan_action: Option<LanSettingsAction>,
     pub config_changed: bool,
     pub restart: bool,
+    pub check_updates: bool,
+    pub install_tpui_update: bool,
     /// Settings of the daemon to change.
     pub daemon_patch: Option<Value>,
     pub voice_action: Option<VoiceAction>,
@@ -290,6 +293,9 @@ pub struct Build<'a> {
     pub time: Option<&'a str>,
     pub update_ready: bool,
     pub updates_itself: bool,
+    pub managed_by_tp: bool,
+    pub package_label: &'a str,
+    pub status: &'a crate::releases::ReleaseStatus,
     /// Which release is being installed, or why one was not.
     pub note: Option<&'a str>,
 }
@@ -304,6 +310,7 @@ pub fn show_settings_screen(
     url_draft: &mut String,
     password_draft: &mut String,
     build: Build<'_>,
+    tp_updates: &mut updates::TpUpdatesState,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
@@ -358,6 +365,7 @@ pub fn show_settings_screen(
                 url_draft,
                 password_draft,
                 build,
+                tp_updates,
                 daemon,
                 voice,
                 plugins_view,
@@ -404,6 +412,7 @@ pub fn show_settings_screen(
                 url_draft,
                 password_draft,
                 build,
+                tp_updates,
                 daemon,
                 voice,
                 plugins_view,
@@ -536,6 +545,7 @@ fn show_section_body(
     url_draft: &mut String,
     password_draft: &mut String,
     build: Build<'_>,
+    tp_updates: &mut updates::TpUpdatesState,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
@@ -605,7 +615,9 @@ fn show_section_body(
             daemon_control::show(ui, p, daemon_control_state, working_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p),
-        SettingsSection::Updates => show_updates_section(ui, config, p, build, action),
+        SettingsSection::Updates => {
+            updates::show(ui, config, p, build, tp_updates, working_agents, action)
+        }
     }
 }
 
@@ -2484,71 +2496,6 @@ fn show_worktree_settings(
     });
 }
 
-fn show_updates_section(
-    ui: &mut Ui,
-    config: &mut AppConfig,
-    p: &Palette,
-    build: Build<'_>,
-    action: &mut SettingsAction,
-) {
-    let subtitle = "Restarting restores your current view and drafts.";
-    section_heading(ui, p, "Updates", subtitle);
-    card(ui, p, |ui| {
-        if build.updates_itself {
-            let detail = "Looks for a new release on GitHub every 6 hours and installs it.";
-            let detail = build.note.unwrap_or(detail);
-            setting_row(ui, p, "Download updates", detail, |ui| {
-                let on = &mut config.download_updates;
-                action.config_changed |= toggle_switch(ui, p, on, "Download updates");
-            });
-            row_rule(ui, p);
-        }
-        setting_row(
-            ui,
-            p,
-            "Restart automatically",
-            "Restart after 3 seconds of inactivity when a new build is installed.",
-            |ui| {
-                let on = &mut config.restart_on_update;
-                action.config_changed |= toggle_switch(ui, p, on, "Restart automatically");
-            },
-        );
-        row_rule(ui, p);
-        let (kind, title, label) = if build.update_ready {
-            (ButtonKind::Primary, "A new build is installed", "Restart to update")
-        } else {
-            let title = if build.note.is_some() { "A new release is out" } else { "Up to date" };
-            (ButtonKind::Secondary, title, "Restart now")
-        };
-        let version = crate::releases::version();
-        let version = match build.time {
-            Some(time) => format!("This is version {version}, built {time}."),
-            None => format!("This is version {version}."),
-        };
-        setting_row(ui, p, title, &version, |ui| {
-            action.restart |= TextButton::new(kind, label).show(ui, p).clicked();
-        });
-    });
-
-    if config.settings_level < SettingsLevel::Expert {
-        return;
-    }
-    section_gap(ui);
-    section_heading(ui, p, "Diagnostics", "Monitor rendering performance.");
-    card(ui, p, |ui| {
-        setting_row(
-            ui,
-            p,
-            "Frame timing",
-            "CPU time per frame, in the bottom right corner. Hover it for graphs.",
-            |ui| {
-                let on = &mut config.show_fps_hud;
-                action.config_changed |= toggle_switch(ui, p, on, "Frame timing");
-            },
-        );
-    });
-}
-
 pub(super) fn field_label(ui: &mut Ui, p: &Palette, text: &str) {
     ui.label(
         RichText::new(text)
@@ -2673,12 +2620,22 @@ fn status_row(
     (title, detail, color): (&str, &str, Color32),
     control: impl FnOnce(&mut Ui),
 ) {
+    status_row_with(ui, p, (title, detail, p.foreground_muted, color), control);
+}
+
+/// A [`setting_row_with`] with a dot of `dot_color` before its title and `detail_color` for its subtitle.
+pub(super) fn status_row_with(
+    ui: &mut Ui,
+    p: &Palette,
+    (title, detail, detail_color, dot_color): (&str, &str, Color32, Color32),
+    control: impl FnOnce(&mut Ui),
+) {
     let area = ui.available_rect_before_wrap();
     let area = area.with_min_x(area.left() + 16.0);
-    let text = (title, detail, p.foreground_muted);
+    let text = (title, detail, detail_color);
     let row = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| setting_row_with(ui, p, text, control));
     let at = Pos2::new(area.left() - 12.0, row.inner.center().y - ui_row(9.0));
-    ui.painter().circle_filled(at, 4.0, color);
+    ui.painter().circle_filled(at, 4.0, dot_color);
 }
 
 #[cfg(test)]

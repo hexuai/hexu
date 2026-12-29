@@ -10,9 +10,9 @@ use crate::protocol::{
 };
 use crate::session::{forget, kept_scroll, recall, recall_turn_open, remember, remember_flag};
 use crate::state::{
-    ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, Reading, RemoteImageState,
-    TimelineRow, TimelineRowKind, UserImage, format_duration_secs, home_relative, model_name,
-    open_key, plural, reading_key,
+    ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, QUIET_WORKING_THRESHOLD_SECS,
+    Reading, RemoteImageState, TimelineRow, TimelineRowKind, UserImage, format_duration_secs,
+    home_relative, model_name, open_key, plural, reading_key,
 };
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::better_paseo::{
@@ -28,7 +28,7 @@ use crate::ui::settings;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
-    context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at,
+    confirm_removal, context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at,
     menu_row, muted, notice, paint_cached_text, paint_file_icon, paint_hairline, paint_hover, paint_icon,
     paint_spinner, paint_status_indicator, paint_text_fades, paint_truncated_text, painted_fill, pointer_in,
     row_galley_top, scroll_with_key, single_line_summary, tooltip, wrapped_galley, paint_pulsing_text,
@@ -87,6 +87,7 @@ enum TimelineAction {
     OpenAttachedFile(PathBuf),
     Quote(String),
     Toast(String),
+    StopAgent,
 }
 
 #[derive(Clone, Default)]
@@ -308,6 +309,8 @@ pub(super) struct RowContext<'a> {
     opts: TimelineOpts,
     /// Last turn still active (working or awaiting reply).
     live: bool,
+    /// Seconds since the last observed activity for a running agent, if known.
+    quiet_secs: Option<i64>,
     /// Set when a click opens or closes a row.
     toggled: &'a Cell<bool>,
     /// The row to scroll back to, and where its top is.
@@ -625,6 +628,9 @@ pub fn show_timeline_for(
         .unwrap_or_default();
     // An agent that waits for an answer is not working.
     let running = agent.is_some_and(|a| a.is_running()) && permissions.is_empty();
+    let quiet_secs = running
+        .then(|| state.agent_quiet_secs(&agent_id, state.frame_now_secs))
+        .flatten();
     let overview_shown =
         pane_id.is_none() && crate::ui::overview::is_shown(state, ui.available_width());
     let timeline = state.timelines.get_mut(&agent_id);
@@ -687,6 +693,7 @@ pub fn show_timeline_for(
         anim_time,
         opts,
         live: running || !permissions.is_empty(),
+        quiet_secs,
         toggled: &toggled,
         wanted: tl.restoring.as_ref().map(|r| r.reading.row),
         wanted_top: &wanted_top,
@@ -962,6 +969,9 @@ pub fn show_timeline_for(
         Some(TimelineAction::Toast(msg)) => {
             state.show_toast(msg);
         }
+        Some(TimelineAction::StopAgent) => {
+            state.stop_agent(agent_id);
+        }
         None => {}
     }
 }
@@ -1123,6 +1133,7 @@ fn show_provider_subagent_timeline(
         anim_time,
         opts,
         live: running,
+        quiet_secs: None,
         toggled: &toggled,
         wanted: None,
         wanted_top: &wanted_top,
@@ -1217,6 +1228,7 @@ fn show_provider_subagent_timeline(
         Some(TimelineAction::Toast(msg)) => {
             state.show_toast(msg);
         }
+        Some(TimelineAction::StopAgent) => {}
         None => {}
     }
 }
@@ -1684,7 +1696,10 @@ fn show_rows(
         let img_gen = if has_images { crate::media::inline_preview_generation() } else { 0 };
         let part = Part {
             live,
-            key: u64::from(turn.is_latest) | (u64::from(nested) << 1) | (img_gen << 2),
+            key: u64::from(turn.is_latest)
+                | (u64::from(nested) << 1)
+                | (u64::from(ctx.live) << 2)
+                | (img_gen << 3),
             // The first row of a turn also shows a summary of those below it.
             fresh_below: if turn_start == Some(i) { f32::NEG_INFINITY } else { changed.saturating_sub(i) as f32 },
             ..Part::new(Pane::Conversation, ui.scope_id().with(("row", rows[i].id)))
@@ -1759,10 +1774,13 @@ fn show_rows(
         if !rows.is_empty() {
             ui.add_space(ctx.opts.message_gap);
         }
-        let elapsed_secs = turn_start_secs.map(|start| {
-            jiff::Timestamp::now().as_second().saturating_sub(start).max(0)
+        let now_secs = jiff::Timestamp::now().as_second();
+        let elapsed_secs = turn_start_secs.map(|start| now_secs.saturating_sub(start).max(0));
+        let quiet_secs = ctx.quiet_secs.or_else(|| {
+            let last_ts = rows.last().and_then(|r| r.ts_secs).or(turn_start_secs)?;
+            Some(now_secs.saturating_sub(last_ts).max(0))
         });
-        show_working(ui, ctx, elapsed_secs);
+        show_working(ui, ctx, elapsed_secs, quiet_secs);
     }
     cold_skipped
 }
@@ -2040,12 +2058,13 @@ fn show_turn_header(
     let header = RowHeader {
         icon: Icon::Summary,
         label: &label,
-        note: &tool_counts(0, failed),
+        note: &tool_counts(0, failed, 0),
         summary: "",
         is_path: false,
         diff_stats: (0, 0),
         running: false,
         failed: false,
+        interrupted: false,
     };
     if row_header(ui, ctx, &header, open, false, false).clicked() {
         open = !open;
@@ -2055,34 +2074,115 @@ fn show_turn_header(
     open
 }
 
-/// Running/failed counts for a tool group (empty when all done).
-fn tool_counts(running: usize, failed: usize) -> String {
-    match (running, failed) {
-        (0, 0) => String::new(),
-        (0, failed) => format!("{failed} failed"),
-        (running, 0) => format!("{running} running"),
-        (running, failed) => format!("{running} running, {failed} failed"),
-    }
+fn is_tool_running_status(status: &str) -> bool {
+    matches!(status, "running" | "in_progress" | "pending")
 }
 
-fn show_working(ui: &mut Ui, ctx: &RowContext<'_>, elapsed_secs: Option<i64>) {
-    let p = ctx.p;
-    let size = Vec2::new(ui.available_width(), ui_row(20.0));
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let cy = rect.center().y;
-    let spinner = Pos2::new(rect.left() + ICON_X, cy);
-    paint_spinner(ui.painter(), spinner, 5.5, p.dot_running, ctx.anim_time);
-    if elapsed_secs.is_some() {
-        pane::changes_every_second();
+/// Running/unfinished/failed counts for a tool group (empty when all done).
+fn tool_counts(running: usize, failed: usize, unfinished: usize) -> String {
+    let mut parts = Vec::new();
+    if running > 0 {
+        parts.push(format!("{running} running"));
     }
-    let label = match elapsed_secs.filter(|&s| s > 0) {
+    if unfinished > 0 {
+        parts.push(format!("{unfinished} unfinished"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    parts.join(", ")
+}
+
+fn format_working_label(elapsed_secs: Option<i64>, quiet_secs: Option<i64>) -> (String, Option<String>) {
+    let base = match elapsed_secs.filter(|&s| s > 0) {
         Some(secs) => format!("Working · {}", format_duration_secs(secs)),
         None => "Working".to_owned(),
     };
+    let quiet = quiet_secs
+        .filter(|&s| s >= QUIET_WORKING_THRESHOLD_SECS)
+        .map(|s| format!("quiet {}", format_duration_secs(s)));
+    (base, quiet)
+}
+
+fn show_working(
+    ui: &mut Ui,
+    ctx: &RowContext<'_>,
+    elapsed_secs: Option<i64>,
+    quiet_secs: Option<i64>,
+) {
+    let p = ctx.p;
+    if elapsed_secs.is_some() || quiet_secs.is_some() {
+        pane::changes_every_second();
+    }
+    let (base_label, quiet_tag) = format_working_label(elapsed_secs, quiet_secs);
+    let is_quiet = quiet_tag.is_some();
+    let row_h = if is_quiet { ui_row(26.0) } else { ui_row(20.0) };
+    let size = Vec2::new(ui.available_width(), row_h);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let cy = rect.center().y;
+    let icon_pos = Pos2::new(rect.left() + ICON_X, cy);
+    if is_quiet {
+        paint_icon(ui, Icon::CircleAlert, icon_pos, 15.0, p.status_warning);
+    } else {
+        paint_spinner(ui.painter(), icon_pos, 5.5, p.dot_running, ctx.anim_time);
+    }
     let at = Pos2::new(rect.left() + LABEL_X, cy);
     let font = ui_font(Weight::Regular, 13.0);
-    let (base, bright) = (p.foreground_extra_muted, p.foreground);
-    paint_shimmer_text(ui.painter(), at, label, font, base, bright, ctx.anim_time);
+    if let Some(ref quiet_text) = quiet_tag {
+        let base_rect = paint_cached_text(
+            ui.painter(),
+            at,
+            Align2::LEFT_CENTER,
+            &base_label,
+            font.clone(),
+            p.foreground_muted,
+        );
+        let sep_x = base_rect.right() + 6.0;
+        let quiet_full = format!("· {quiet_text}");
+        let quiet_rect = paint_cached_text(
+            ui.painter(),
+            Pos2::new(sep_x, cy),
+            Align2::LEFT_CENTER,
+            &quiet_full,
+            ui_font(Weight::Medium, 13.0),
+            p.status_warning,
+        );
+        let confirm_id = ui.scope_id().with(("quiet_stop_confirm", ctx.agent_id));
+        let mut asking_stop = ui.data(|d| d.get_temp::<bool>(confirm_id)).unwrap_or(false);
+        let btn_left = quiet_rect.right() + 10.0;
+        if btn_left + 44.0 < rect.right() {
+            let btn_area = Rect::from_min_max(
+                Pos2::new(btn_left, rect.top()),
+                Pos2::new(rect.right(), rect.bottom()),
+            );
+            let mut btn_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(btn_area)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            if asking_stop {
+                if let Some(confirmed) = confirm_removal(&mut btn_ui, p, "Stop") {
+                    asking_stop = false;
+                    if confirmed {
+                        *ctx.action.borrow_mut() = Some(TimelineAction::StopAgent);
+                    }
+                }
+            } else if TextButton::new(ButtonKind::Secondary, "Stop").show(&mut btn_ui, p).clicked() {
+                asking_stop = true;
+            }
+            ui.data_mut(|d| d.insert_temp(confirm_id, asking_stop));
+        }
+        if let Some(secs) = quiet_secs {
+            let tip = format!(
+                "No activity for {}. The agent may be waiting on a slow command or stalled — inspect the timeline or Stop to cancel.",
+                format_duration_secs(secs)
+            );
+            tooltip(resp, p, &tip, None);
+        }
+    } else {
+        let (base, bright) = (p.foreground_extra_muted, p.foreground);
+        paint_shimmer_text(ui.painter(), at, base_label, font, base, bright, ctx.anim_time);
+    }
 }
 
 fn show_row(
@@ -2784,7 +2884,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
     let p = ctx.p;
     let id = group[0].id;
     let row_ids: Vec<u64> = group.iter().map(|row| row.id).collect();
-    let (mut running, mut failed) = (None, 0);
+    let (mut running, mut failed, mut unfinished) = (None, 0, 0);
     let mut files: BTreeMap<String, EditedFile> = BTreeMap::new();
     for row in &*group {
         let TimelineRowKind::ToolCall {
@@ -2799,9 +2899,13 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         else {
             continue;
         };
-        if status == "running" {
-            let (target, _) = tool_target(summary, detail.as_ref(), ctx.cwd);
-            running = Some(format!("{name}  {target}"));
+        if is_tool_running_status(status) {
+            if ctx.live {
+                let (target, _) = tool_target(summary, detail.as_ref(), ctx.cwd);
+                running = Some(format!("{name}  {target}"));
+            } else {
+                unfinished += 1;
+            }
         }
         failed += usize::from(status == "failed" || error.is_some());
         let edited = detail
@@ -2882,6 +2986,18 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         if !inline {
             tooltip(resp, p, "Show failed calls", None);
         }
+    }
+    if unfinished > 0 && running.is_none() {
+        let font = ui_font(Weight::Medium, 11.0);
+        let text = format!("{unfinished} unfinished");
+        let text = cached_no_wrap_galley(ui.painter(), &text, font, p.status_warning);
+        let size = Vec2::new((text.size().x + 12.0).ceil(), ui_row(18.0));
+        let badge = Rect::from_min_size(Pos2::new(right - size.x, cy - size.y * 0.5), size);
+        ui.painter()
+            .rect_filled(badge, CornerRadius::same(5), p.dot_warning.gamma_multiply(0.14));
+        let at = badge.center() - text.size() * 0.5;
+        ui.painter().galley(at, text, p.status_warning);
+        right = badge.left() - 10.0;
     }
     let left = row.left() + CARD_PAD + LABEL_X;
     let label = plural(group.len(), "tool call");
@@ -3136,6 +3252,7 @@ pub(super) struct RowHeader<'a> {
     pub(super) diff_stats: (usize, usize),
     pub(super) running: bool,
     pub(super) failed: bool,
+    pub(super) interrupted: bool,
 }
 
 /// A row that opens a bordered card under itself.
@@ -3346,6 +3463,18 @@ fn paint_row_header(
         )
             .width()
             + 12.0;
+    } else if header.interrupted {
+        let at = Pos2::new(right, cy);
+        right -= paint_cached_text(
+            ui.painter(),
+            at,
+            Align2::RIGHT_CENTER,
+            "Unfinished",
+            small,
+            p.status_warning,
+        )
+            .width()
+            + 12.0;
     } else {
         right -= paint_diff_stats(ui, p, right, cy, header.diff_stats);
     }
@@ -3401,10 +3530,16 @@ pub fn paint_diff_stats(ui: &Ui, p: &Palette, right: f32, cy: f32, stats: (usize
 fn show_tool_group(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) {
     let key = format!("group/{:016x}", group[0].id);
     let open = recall(&key).unwrap_or(false);
-    let (mut running, mut failed) = (0, 0);
+    let (mut running, mut failed, mut unfinished) = (0, 0, 0);
     for row in &*group {
         if let TimelineRowKind::ToolCall { status, error, .. } = &row.kind {
-            running += usize::from(status == "running");
+            if is_tool_running_status(status) {
+                if ctx.live {
+                    running += 1;
+                } else {
+                    unfinished += 1;
+                }
+            }
             failed += usize::from(status == "failed" || error.is_some());
         }
     }
@@ -3412,12 +3547,13 @@ fn show_tool_group(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>)
     let header = RowHeader {
         icon: Icon::Wrench,
         label: &label,
-        note: &tool_counts(running, failed),
+        note: &tool_counts(running, failed, unfinished),
         summary: "",
         is_path: false,
         diff_stats: (0, 0),
         running: running > 0,
         failed: false,
+        interrupted: false,
     };
     let clicked = expandable(ui, ctx, &header, open, |ui| {
         egui::Frame::new()
@@ -3452,6 +3588,7 @@ fn show_reasoning(
         diff_stats: (0, 0),
         running: false,
         failed: false,
+        interrupted: false,
     };
     let open = *expanded ^ ctx.opts.auto_expand_reasoning;
     let source_copy = md.source.clone();
@@ -3847,6 +3984,8 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
         _ => (tool_target(summary, detail.as_ref(), ctx.cwd).0, Cow::Borrowed("")),
     };
     let icon = tool_row_icon(effective_label, detail.as_ref(), ctx.opts.tool_icons);
+    let is_running = ctx.live && is_tool_running_status(status);
+    let interrupted = !ctx.live && is_tool_running_status(status);
     let header = RowHeader {
         icon,
         label: effective_label,
@@ -3854,8 +3993,9 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
         summary: &summary_text,
         is_path,
         diff_stats: *diff_stats,
-        running: status == "running",
+        running: is_running,
         failed,
+        interrupted,
     };
     if !can_open {
         static_row_header(ui, ctx, &header);
@@ -5206,6 +5346,7 @@ mod tests {
                     anim_time: 0.0,
                     opts,
                     live: false,
+                    quiet_secs: None,
                     toggled: &toggled,
                     wanted: None,
                     wanted_top: &wanted_top,
@@ -5460,6 +5601,7 @@ mod tests {
                     anim_time: 0.0,
                     opts,
                     live: false,
+                    quiet_secs: None,
                     toggled: &toggled,
                     wanted: None,
                     wanted_top: &wanted_top,
@@ -5566,5 +5708,147 @@ mod tests {
 
         forget(&alpha_key);
         forget(&beta_key);
+    }
+
+    #[test]
+    fn format_working_label_flags_quiet_working_agent_after_threshold() {
+        assert_eq!(
+            format_working_label(Some(120), Some(QUIET_WORKING_THRESHOLD_SECS - 1)),
+            ("Working · 2m".to_owned(), None),
+        );
+        assert_eq!(
+            format_working_label(Some(720), Some(QUIET_WORKING_THRESHOLD_SECS)),
+            ("Working · 12m".to_owned(), Some("quiet 3m".to_owned())),
+        );
+        assert_eq!(
+            format_working_label(None, Some(300)),
+            ("Working".to_owned(), Some("quiet 5m".to_owned())),
+        );
+    }
+
+    #[test]
+    fn tool_counts_distinguishes_live_running_from_unfinished_stale_tools() {
+        assert_eq!(tool_counts(0, 0, 0), "");
+        assert_eq!(tool_counts(2, 0, 0), "2 running");
+        assert_eq!(tool_counts(0, 0, 2), "2 unfinished");
+        assert_eq!(tool_counts(0, 1, 2), "2 unfinished, 1 failed");
+    }
+
+    #[test]
+    fn idle_work_card_shows_unfinished_badge_instead_of_running_spinner() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let agents: HashMap<String, AgentEntry> = HashMap::new();
+        let remote_images: HashMap<String, RemoteImageState> = HashMap::new();
+        let opts = TimelineOpts {
+            content_width: ContentWidthPreset::Default,
+            user_bubble_percent: 60,
+            content_font_size: 14.0,
+            code_font_size: 12.0,
+            auto_expand_reasoning: false,
+            display: ChatDisplay::default(),
+            message_gap: 12.0,
+            tool_gap: 4.0,
+            agent_steps: Some(AgentStepsLevel::Standard),
+            tool_icons: true,
+            open_failed_calls: true,
+            block_details_panel: false,
+            rich_turn_footer: false,
+            quote_actions: false,
+        };
+
+        let mut group = vec![TimelineRow {
+            id: 901,
+            time: "12:00".into(),
+            ts_secs: None,
+            last_height: 0.0,
+            kind: TimelineRowKind::ToolCall {
+                call_id: "stale-running-1".into(),
+                name: "shell".into(),
+                status: "running".into(),
+                summary: "cargo test".into(),
+                detail: None,
+                error: None,
+                timing: Default::default(),
+                diff_stats: (0, 0),
+                expanded: false,
+            },
+            turn_id: None,
+            turn_metrics: Vec::new(),
+        }];
+
+        let render_texts = |group: &mut [TimelineRow], live: bool| -> Vec<String> {
+            let toggled = Cell::new(false);
+            let wanted_top = Cell::new(None);
+            let first = Cell::new(None);
+            let action = RefCell::new(None);
+            let remote_image_requests = RefCell::new(Vec::new());
+            let exec_sel = Cell::new(None);
+            let exec_jump = Cell::new(None);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 240.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let anchor = Anchor::of(ui, egui::Id::unique(("stale_card_test", live)));
+                let row_ctx = RowContext {
+                    p: &p,
+                    agent_id: "agent-stale",
+                    agents: &agents,
+                    provider_subagents: &[],
+                    cwd: None,
+                    providers: &[],
+                    provider: None,
+                    model: None,
+                    thinking: None,
+                    usage: None,
+                    session_metrics: &[],
+                    anim_time: 0.0,
+                    opts,
+                    live,
+                    quiet_secs: None,
+                    toggled: &toggled,
+                    wanted: None,
+                    wanted_top: &wanted_top,
+                    first: &first,
+                    anchor: &anchor,
+                    action: &action,
+                    remote_images: &remote_images,
+                    remote_image_requests: &remote_image_requests,
+                    find_active: false,
+                    execution_selection: &exec_sel,
+                    execution_jump: &exec_jump,
+                };
+                show_work_card(ui, group, &row_ctx);
+            });
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let idle_texts = render_texts(&mut group, false);
+        assert!(
+            idle_texts.iter().any(|t| t.contains("1 unfinished")),
+            "idle work card must mark stale running tool unfinished, got: {idle_texts:?}"
+        );
+        assert!(
+            !idle_texts.iter().any(|t| t.contains("shell  cargo test")),
+            "idle work card must not render live running tool subtitle, got: {idle_texts:?}"
+        );
+
+        let live_texts = render_texts(&mut group, true);
+        assert!(
+            live_texts.iter().any(|t| t.contains("shell  cargo test")),
+            "live work card should render active running tool subtitle, got: {live_texts:?}"
+        );
+        assert!(
+            !live_texts.iter().any(|t| t.contains("unfinished")),
+            "live work card must not mark active tool unfinished, got: {live_texts:?}"
+        );
     }
 }

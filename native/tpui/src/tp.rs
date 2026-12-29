@@ -5,16 +5,19 @@ use crate::{cpu_limit, host, processes};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Command shown when `tp` is not installed locally.
 pub const INSTALL_COMMAND: &str =
     "curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh";
 
-/// How long `tp doctor` may take.
-const CHECK: Duration = Duration::from_secs(20);
+/// How long `tp doctor` or `tp update --check` may take.
+const CHECK: Duration = Duration::from_secs(30);
+/// How long `tp update` or `tp install` may take to download and unpack a release.
+const UPDATE: Duration = Duration::from_secs(10 * 60);
 /// How long a daemon may take to stop and start again. `tp` gives the old one two minutes to stop.
 const CHANGE: Duration = Duration::from_secs(180);
 /// How long the daemon of a service may take until it answers.
@@ -58,9 +61,42 @@ impl Report {
         !self.issues.iter().any(|issue| issue == "Paseo is not installed")
     }
 
+    /// Whether the running TurboPaseo daemon is still on an older release than `current`.
+    pub fn daemon_needs_restart(&self) -> bool {
+        self.runs_turbopaseo()
+            && self
+                .issues
+                .iter()
+                .any(|issue| issue.contains("run tp restart to switch releases"))
+    }
+
     fn is_ready(&self) -> bool {
         self.daemon.as_ref().is_some_and(|daemon| daemon.pid.is_some() && daemon.listen.is_some())
     }
+}
+
+/// Result of checking GitHub releases against the local `tp` / `paseo-tp` / `tpui` install.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UpdateCheck {
+    pub tag: String,
+    pub current_tag: Option<String>,
+    pub tp_version: Option<String>,
+    pub tp_update_available: bool,
+    pub paseo_update_available: bool,
+    pub tpui_update_available: bool,
+    pub update_available: bool,
+}
+
+/// Result of running `tp update --json` or `tp install --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UpdateOutcome {
+    pub tag: String,
+    pub tp_changed: bool,
+    pub paseo_changed: bool,
+    pub tpui_changed: bool,
+    pub changed: bool,
 }
 
 /// Older installers used this prefix to keep the existing Paseo command.
@@ -863,6 +899,197 @@ fn override_file(unit: &str) -> Option<PathBuf> {
     Some(config.join("systemd").join("user").join(format!("{unit}.d")).join(OVERRIDE))
 }
 
+/// Builds a `tp` command targeting the prefix of a known `Report`.
+fn command_in_prefix(prefix: &str) -> Command {
+    let name = if cfg!(windows) { "tp.exe" } else { "tp" };
+    let candidate = Path::new(prefix).join("bin").join(name);
+    let program = if candidate.is_file() { candidate } else { PathBuf::from(name) };
+    host::command(program, &[("TP_PREFIX", prefix)])
+}
+
+/// Checks whether newer releases of `tp`, `paseo-tp`, or `tpui` are available.
+/// Falls back to comparing `local.report.tag` against GitHub's latest release tag if the installed
+/// `tp` predates `tp update --check`.
+pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
+    let mut command = command_in_prefix(&local.report.prefix);
+    command.args(["update", "--check", "--json"]);
+    match cpu_limit::run_within(&mut command, CHECK) {
+        Ok(text) => parse_update_check(&text),
+        Err(error) => {
+            let text = crate::state::error_text(&error);
+            if text.contains("unknown option --check") || text.contains("takes no --check") {
+                let latest = crate::releases::latest_tag(&crate::releases::github_base())?;
+                Ok(fallback_update_check(local, &latest))
+            } else {
+                Err(message_of(&text))
+            }
+        }
+    }
+}
+
+fn parse_update_check(text: &str) -> Result<UpdateCheck, String> {
+    let line = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(text);
+    serde_json::from_str(line)
+        .map_err(|error| format!("Could not read tp update --check output: {error}"))
+}
+
+fn fallback_update_check(local: &Local, latest: &str) -> UpdateCheck {
+    let current = local.report.tag.clone();
+    let paseo_update = !local.report.has_release()
+        || current.as_deref().is_none_or(|tag| crate::releases::is_newer(latest, tag));
+    UpdateCheck {
+        tag: latest.to_owned(),
+        current_tag: current,
+        tp_version: None,
+        tp_update_available: paseo_update,
+        paseo_update_available: paseo_update,
+        tpui_update_available: paseo_update,
+        update_available: paseo_update,
+    }
+}
+
+/// Runs `tp update --json` (or `tp install --json` when `paseo-tp` is not installed yet),
+/// forwarding non-empty progress lines from stderr to `on_progress`.
+pub fn run_update(
+    prefix: &str,
+    install_missing: bool,
+    only: Option<&str>,
+    mut on_progress: impl FnMut(&str),
+) -> Result<UpdateOutcome, String> {
+    let run_once = |args: &[&str], on_progress: &mut dyn FnMut(&str)| -> Result<String, String> {
+        let mut command = command_in_prefix(prefix);
+        command.args(args);
+        run_streaming(&mut command, UPDATE, on_progress)
+    };
+    let stdout = if install_missing && only.is_none() {
+        run_once(&["install", "--json"], &mut on_progress)?
+    } else if let Some(target) = only {
+        match run_once(&["update", "--only", target, "--json"], &mut on_progress) {
+            Ok(out) => out,
+            Err(err) if err.contains("unknown option --only") || err.contains("takes no --only") => {
+                // Older `tp` binaries do not know `--only`; run a full update instead.
+                run_once(&["update", "--json"], &mut on_progress)?
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        run_once(&["update", "--json"], &mut on_progress)?
+    };
+    parse_update_outcome(&stdout, install_missing)
+}
+
+fn parse_update_outcome(text: &str, from_install: bool) -> Result<UpdateOutcome, String> {
+    let line = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(text);
+    let mut outcome: UpdateOutcome = serde_json::from_str(line)
+        .map_err(|error| format!("Could not read tp update output: {error}"))?;
+    if from_install && outcome.changed && !outcome.paseo_changed {
+        outcome.paseo_changed = true;
+    }
+    Ok(outcome)
+}
+
+/// Runs `command` with a deadline, streaming stderr lines to `on_progress` and returning stdout.
+fn run_streaming(
+    command: &mut Command,
+    timeout: Duration,
+    on_progress: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("Could not start tp: {error}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let (err_tx, err_rx) = crossbeam_channel::unbounded::<String>();
+    let stderr_thread = std::thread::spawn(move || {
+        let mut all = String::new();
+        if let Some(pipe) = stderr_pipe {
+            let reader = BufReader::new(pipe);
+            for line in reader.lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    if !all.is_empty() {
+                        all.push('\n');
+                    }
+                    all.push_str(trimmed);
+                    // Skip structured JSON error payloads from progress display.
+                    if !trimmed.starts_with('{') {
+                        let _ = err_tx.send(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        all
+    });
+    let stdout_thread = std::thread::spawn(move || {
+        let mut out = String::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = pipe.read_to_string(&mut out);
+        }
+        out
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        while let Ok(line) = err_rx.try_recv() {
+            on_progress(&line);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err("tp update timed out".to_owned());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+            Err(error) => {
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(format!("Could not wait for tp: {error}"));
+            }
+        }
+    };
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    while let Ok(line) = err_rx.try_recv() {
+        on_progress(&line);
+    }
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(message_of(if stderr.trim().is_empty() { &stdout } else { &stderr }))
+    }
+}
+
+/// Restarts the local TurboPaseo daemon to apply an installed update.
+/// Call ONLY after explicit user confirmation.
+pub fn restart_daemon(local: &Local) -> Result<(), String> {
+    if let Some(unit) = &local.service {
+        restart_service(unit)?;
+        return wait_until_ready(Report::runs_turbopaseo);
+    }
+    let folder = format!("TP_PREFIX={}", local.report.prefix);
+    let tp = Path::new(&local.report.prefix)
+        .join("bin")
+        .join(if cfg!(windows) { "tp.exe" } else { "tp" });
+    let words = ["restart", "--home", local.report.home.as_str(), "--json"];
+    let mut command = in_shell(tp.as_os_str(), &folder, &words);
+    cpu_limit::run_within(&mut command, CHANGE)
+        .map_err(|error| message_of(&crate::state::error_text(&error)))?;
+    wait_until_ready(Report::runs_turbopaseo)
+}
+
 /// Has the daemon of TurboPaseo take over from the one that runs, or start if none does. Returns once
 /// it answers. A service goes back to the daemon it had if that fails.
 pub fn switch(local: &Local) -> Result<(), String> {
@@ -1142,6 +1369,56 @@ mod tests {
     }
 
     #[test]
+    fn daemon_needs_restart_detects_older_running_release() {
+        let mut report = Report {
+            prefix: "/home/me/.local".into(),
+            daemon: Some(Daemon { pid: Some(42), listen: Some("127.0.0.1:6767".into()) }),
+            executable: Some("/home/me/.local/opt/turbopaseo/paseo-1/paseo-daemon".into()),
+            issues: vec!["daemon is running paseo-1; run tp restart to switch releases".into()],
+            ..Report::default()
+        };
+        assert!(report.daemon_needs_restart());
+        report.issues.clear();
+        assert!(!report.daemon_needs_restart());
+        report.executable = Some("/usr/bin/node".into());
+        report.issues.push("daemon is running paseo-1; run tp restart to switch releases".into());
+        assert!(!report.daemon_needs_restart(), "never restart a non-turbopaseo daemon");
+    }
+
+    #[test]
+    fn update_check_and_outcome_json_parse_cleanly() {
+        let check = parse_update_check(
+            r#"{"tag":"v0.23.0-tp-9","current_tag":"v0.23.0-tp-8","tp_version":"v0.23.0-tp-8","tp_update_available":true,"paseo_update_available":true,"tpui_update_available":true,"update_available":true}"#,
+        )
+        .unwrap();
+        assert!(check.update_available && check.paseo_update_available && check.tpui_update_available);
+        assert_eq!(check.tag, "v0.23.0-tp-9");
+
+        // Older `tp update --json` without `tpui_changed` defaults cleanly.
+        let old = parse_update_outcome(
+            r#"{"tag":"v0.23.0-tp-9","tp_changed":false,"paseo_changed":true,"changed":true}"#,
+            false,
+        )
+        .unwrap();
+        assert!(old.paseo_changed && !old.tpui_changed && old.changed);
+
+        // `tp install --json` maps `changed` to `paseo_changed`.
+        let installed = parse_update_outcome(
+            r#"{"tag":"v0.23.0-tp-9","path":"/opt/x","changed":true}"#,
+            true,
+        )
+        .unwrap();
+        assert!(installed.paseo_changed && installed.changed);
+
+        let local = Local {
+            report: Report { tag: Some("v0.23.0-tp-8".into()), ..Report::default() },
+            ..Local::default()
+        };
+        assert!(fallback_update_check(&local, "v0.23.0-tp-9").update_available);
+        assert!(!fallback_update_check(&local, "v0.23.0-tp-8").update_available);
+    }
+
+    #[test]
     fn parses_status_config_releases_and_migrate_json_with_missing_or_unknown_fields() {
         let status: StatusReport = parse_json(
             r#"{
@@ -1249,6 +1526,30 @@ mod tests {
     fn default_cli_refuses_host_tp_under_tests() {
         assert_eq!(status(), Err(Trouble::Missing));
         assert_eq!(config_list(), Err(Trouble::Missing));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_streaming_forwards_progress_and_extracts_errors() {
+        let mut ok_cmd = Command::new("/bin/sh");
+        ok_cmd.args([
+            "-c",
+            "echo 'downloading paseo-tp' >&2; echo 'unpacking paseo-tp' >&2; echo '{\"tag\":\"v9\",\"paseo_changed\":true,\"changed\":true}'",
+        ]);
+        let mut lines = Vec::new();
+        let out = run_streaming(&mut ok_cmd, CHECK, &mut |line| lines.push(line.to_owned())).unwrap();
+        assert_eq!(lines, ["downloading paseo-tp", "unpacking paseo-tp"]);
+        assert!(parse_update_outcome(&out, false).unwrap().paseo_changed);
+
+        let mut err_cmd = Command::new("/bin/sh");
+        err_cmd.args([
+            "-c",
+            "echo 'downloading paseo-tp' >&2; echo '{\"error\":{\"kind\":\"checksum\",\"message\":\"checksum mismatch\"}}' >&2; exit 6",
+        ]);
+        let mut err_lines = Vec::new();
+        let err = run_streaming(&mut err_cmd, CHECK, &mut |line| err_lines.push(line.to_owned())).unwrap_err();
+        assert_eq!(err_lines, ["downloading paseo-tp"]);
+        assert_eq!(err, "checksum mismatch");
     }
 
     #[cfg(unix)]

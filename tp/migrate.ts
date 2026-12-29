@@ -1244,7 +1244,8 @@ function backupAndReplaceLink(linkPath: string, targetBinary: string, ctx: Migra
 function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): string | null {
   const opt = optDir(ctx);
   const bin = binDir(ctx);
-  const uiTarget = join(opt, "current", "tpui");
+  const appImageTarget = join(opt, "current", "tpui.AppImage");
+  const uiTarget = existsSync(appImageTarget) ? appImageTarget : join(opt, "current", "tpui");
   const uiLink = join(bin, "tpui");
   const uiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
   if (!existsSync(uiTarget)) return null;
@@ -1741,8 +1742,9 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
   }
 
   // Check tpui launcher & desktop entry on Linux
-  if (!win && existsSync(join(opt, "current", "tpui"))) {
-    const expectedUi = join(opt, "current", "tpui");
+  const currentAppImage = join(opt, "current", "tpui.AppImage");
+  const expectedUi = existsSync(currentAppImage) ? currentAppImage : join(opt, "current", "tpui");
+  if (!win && existsSync(expectedUi)) {
     const uiTarget = safeReadlink(uiLink);
     const uiInfo = safeLstat(uiLink);
     const uiForeign = uiInfo !== undefined && (uiTarget === undefined || !uiTarget.startsWith(opt + "/"));
