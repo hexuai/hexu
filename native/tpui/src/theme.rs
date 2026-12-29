@@ -946,8 +946,20 @@ pub fn apply_palette(
         style.interaction.selectable_labels = false;
         // Menus, tooltips and dialogs are opaque in the frame that opens them.
         style.animation_time = 0.001;
-        style.scroll_animation =
-            egui::style::ScrollAnimation::new(2800.0, egui::Rangef::new(0.08, 0.18));
+    });
+    apply_calm(ctx);
+}
+
+/// Lets views jump to their place and the text cursor stand still in low dopamine mode.
+pub fn apply_calm(ctx: &egui::Context) {
+    let calm = crate::motion::is_calm();
+    ctx.all_styles_mut(|style| {
+        style.visuals.text_cursor.blink = !calm;
+        style.scroll_animation = if calm {
+            egui::style::ScrollAnimation::none()
+        } else {
+            egui::style::ScrollAnimation::new(2800.0, egui::Rangef::new(0.08, 0.18))
+        };
     });
 }
 

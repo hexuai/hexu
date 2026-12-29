@@ -2425,6 +2425,7 @@ fn card_accent_color(status: AgentStatus, p: &Palette, anim_time: f64) -> Option
     match status {
         AgentStatus::NeedsInput => Some(p.dot_warning),
         AgentStatus::Running => {
+            let anim_time = if crate::motion::is_calm() { 0.0 } else { anim_time };
             let pulse = 0.55 + 0.45 * ((anim_time * 2.6).sin() * 0.5 + 0.5) as f32;
             Some(p.dot_running.gamma_multiply(pulse))
         }

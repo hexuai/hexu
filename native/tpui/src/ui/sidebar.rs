@@ -2409,7 +2409,7 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
     );
     let graph_left = x + width + 12.0;
     let graph_width = (rect.right() - graph_left).min(112.0);
-    let traffic_right = if graph_width >= 52.0 {
+    let traffic_right = if graph_width >= 52.0 && !crate::motion::is_calm() {
         let graph = Rect::from_min_size(
             Pos2::new(graph_left, cy - 7.0),
             Vec2::new(graph_width, 14.0),

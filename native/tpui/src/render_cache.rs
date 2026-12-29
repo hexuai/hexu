@@ -223,6 +223,9 @@ pub fn record_composer_light(
 /// label), so that it is not baked while that shows.
 #[inline]
 pub fn mark_dynamic_animation() {
+    if crate::motion::is_calm() {
+        return;
+    }
     crate::pane::stays_live();
     mark_unbaked();
 }
@@ -230,6 +233,9 @@ pub fn mark_dynamic_animation() {
 /// Like [`mark_dynamic_animation`], for what [`crate::pane`] can paint anew by itself.
 #[inline]
 pub fn mark_unbaked() {
+    if crate::motion::is_calm() {
+        return;
+    }
     RECORDER.with(|r| {
         if let Some(rec) = r.borrow_mut().as_mut() {
             rec.has_unbaked_anim = true;

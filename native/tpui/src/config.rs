@@ -874,7 +874,10 @@ pub struct AppConfig {
     /// Shows the overview card beside a conversation when the window has room for it.
     #[serde(default = "default_true")]
     pub show_overview: bool,
-    /// Lets selections, pages, panels and menus move to their place.
+    /// Shows the app in shades of grey, without animations and effects.
+    #[serde(default)]
+    pub low_dopamine: bool,
+    /// Lets selections, pages, panels and menus move to their place. See [`AppConfig::animates_interface`].
     #[serde(default = "default_true")]
     pub animate_interface: bool,
     /// Moves the dust and the mark on the empty page of a new conversation.
@@ -957,6 +960,7 @@ impl Default for AppConfig {
             disabled_plugin_uis: BTreeSet::new(),
             show_fps_hud: true,
             show_overview: true,
+            low_dopamine: false,
             animate_interface: true,
             animate_home: true,
             restart_on_update: true,
@@ -976,6 +980,11 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Whether the interface moves: low dopamine mode overrides the setting without changing it.
+    pub const fn animates_interface(&self) -> bool {
+        self.animate_interface && !self.low_dopamine
+    }
+
     pub fn alert_mode(&self) -> AlertMode {
         if !self.desktop_alerts {
             AlertMode::Quiet

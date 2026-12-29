@@ -98,13 +98,18 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);
 
+    if motion::set_calm(state.config.low_dopamine) {
+        theme::apply_calm(&ctx);
+        state.changes.everything();
+    }
+
     // 1. Read input snapshot in one lock and apply smooth scroll physics on init, active motion, or wheel input.
     let input_snap = crate::render_cache::snapshot_input(&ctx);
     if !state.scrolling.initialized() || state.scrolling.is_active() || input_snap.has_wheel {
         state.scrolling.apply(&ctx);
     }
     state.frame_now_secs = jiff::Timestamp::now().as_second();
-    motion::tick(input_snap.now_time, state.config.animate_interface);
+    motion::tick(input_snap.now_time, state.config.animates_interface());
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
@@ -1815,7 +1820,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     }
 
     if stroll {
-        stroll::open(ctx);
+        if motion::is_calm() {
+            state.show_toast("No paseo in low dopamine mode");
+        } else {
+            stroll::open(ctx);
+        }
     }
     if toggle_vibe {
         state.toggle_vibe_mode(ctx);
@@ -2848,6 +2857,54 @@ mod tests {
         run_pass(&ctx, &mut state, Vec::new());
         frames_until_rest(&ctx, &mut state);
         (ctx, state)
+    }
+
+    #[test]
+    fn low_dopamine_mode_holds_a_busy_window_still_and_leaves_the_settings_alone() {
+        type Drawn = Vec<(Rect, Vec<(Pos2, Color32)>)>;
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.show_cpu_use = false;
+        state.frame_stats.show_hud = false;
+        assert!(state.has_any_running_agent());
+        let mut time = 100.0;
+        let mut frame = |state: &mut AppState| -> (Drawn, Duration) {
+            time += 0.1;
+            let input = egui::RawInput { time: Some(time), ..raw_input(Vec::new()) };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            let drawn = ctx.tessellate(out.shapes, out.pixels_per_point).into_iter().filter_map(|p| match p.primitive {
+                egui::epaint::Primitive::Mesh(m) => {
+                    Some((p.clip_rect, m.vertices.iter().map(|v| (v.pos, v.color)).collect()))
+                }
+                _ => None,
+            });
+            (drawn.collect(), delay)
+        };
+        // A second that passes on the wall clock changes how long the agent has been at it.
+        let mut is_still = |state: &mut AppState| {
+            for _ in 0..40 {
+                frame(state);
+            }
+            (0..3).any(|_| {
+                let ((before, _), (after, delay)) = (frame(state), frame(state));
+                before == after && delay > Duration::from_millis(33)
+            })
+        };
+        assert!(!is_still(&mut state), "a spinner turns");
+        state.config.low_dopamine = true;
+        assert!(is_still(&mut state));
+        assert!(!motion::is_on() && state.config.animate_interface);
+        assert!(state.vibe.is_potato());
+        assert!(!ctx.global_style().visuals.text_cursor.blink);
+        // A theme sets the style anew.
+        state.set_theme(&ctx, theme::ThemeKind::Midnight);
+        assert!(is_still(&mut state));
+        assert!(!ctx.global_style().visuals.text_cursor.blink);
+        state.config.low_dopamine = false;
+        assert!(!is_still(&mut state));
+        assert!(motion::is_on() && !state.vibe.is_potato());
+        assert!(ctx.global_style().visuals.text_cursor.blink);
     }
 
     fn card_left(out: &egui::FullOutput, state: &AppState) -> f32 {

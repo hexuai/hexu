@@ -495,8 +495,23 @@ fn show_appearance_section(
     }
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     section_gap(ui);
-    section_heading(ui, p, "Motion", "Clicks and keys act at once, with or without motion.");
+    section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
+        let title = "Low dopamine mode";
+        let detail = "Shades of grey, no animations and no effects. Your theme and motion settings return when you turn it off.";
+        setting_row(ui, p, title, detail, |ui| {
+            action.config_changed |= toggle_switch(ui, p, &mut config.low_dopamine, title);
+        });
+    });
+    section_gap(ui);
+    let calm = config.low_dopamine;
+    let detail =
+        if calm { "Off in low dopamine mode." } else { "Clicks and keys act at once, with or without motion." };
+    section_heading(ui, p, "Motion", detail);
+    card(ui, p, |ui| {
+        if calm {
+            ui.disable();
+        }
         let title = "Animate the interface";
         let detail = "Pages, rows and menus glide into place, and a light circles the message box of a busy agent.";
         setting_row(ui, p, title, detail, |ui| {

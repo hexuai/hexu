@@ -33,6 +33,7 @@ const SENT_TRAVEL: f32 = 64.0;
 
 thread_local! {
     static MOTION: RefCell<Motion> = RefCell::default();
+    static CALM: Cell<bool> = const { Cell::new(false) };
     /// Whether something painted in the last full frame still moves.
     static MOVING: Cell<bool> = const { Cell::new(false) };
 }
@@ -282,6 +283,20 @@ fn stretched(from: Rect, to: Rect, t: f32) -> Rect {
         )
     };
     Rect::from_x_y_ranges(axis(from.x_range(), to.x_range()), axis(from.y_range(), to.y_range()))
+}
+
+/// Turns the low dopamine mode on or off. Returns whether that changed anything.
+pub fn set_calm(calm: bool) -> bool {
+    #[cfg(not(target_os = "ios"))]
+    eframe::egui_glow::set_greyscale(calm);
+    eframe::egui_wgpu::set_greyscale(calm);
+    CALM.replace(calm) != calm
+}
+
+/// Whether the low dopamine mode is on. Then [`is_on`] is false, and what moves without it (spinners,
+/// pulses, scrolling, the text cursor) stands still too.
+pub fn is_calm() -> bool {
+    CALM.get()
 }
 
 /// Sets the clock of a frame, before anything reports to it.

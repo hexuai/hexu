@@ -170,6 +170,11 @@ impl VibeState {
         }
     }
 
+    /// Whether the plain panel is shown instead of the record. Low dopamine mode keeps to it.
+    pub fn is_potato(&self) -> bool {
+        self.potato || motion::is_calm()
+    }
+
     /// Opens the view with the choices of the last time. Returns whether the microphone stays open.
     pub fn enter(&mut self, ctx: &egui::Context) -> bool {
         let now = ctx.input(|i| i.time);
@@ -418,9 +423,12 @@ fn toggle_layout(state: &mut AppState) {
 }
 
 fn toggle_potato(state: &mut AppState) {
+    if motion::is_calm() {
+        return state.show_toast("Low dopamine mode keeps Potato mode on");
+    }
     state.vibe.potato = !state.vibe.potato;
     state.vibe.held_dump = None;
-    if state.vibe.potato {
+    if state.vibe.is_potato() {
         state.vibe.sky = sky::Sky::default();
     }
     keep_taste(state);
@@ -734,7 +742,7 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     let actions = state.dictation.poll(dt, connected);
     state.apply_dictation_actions(&ctx, actions);
     state.vibe.band.hush(state.dictation.is_recording());
-    if state.vibe.speech.hear(&state.dictation, now, state.vibe.potato)
+    if state.vibe.speech.hear(&state.dictation, now, state.vibe.is_potato())
         && let Some(echo) = &mut state.vibe.sent_echo
     {
         // It takes the place of the words once they have arrived.
@@ -765,7 +773,7 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     let hud = if on_hud || !is_still || state.vibe.typing { 1.0 } else { HUD_FADED };
     let step = if motion::is_on() { (dt * 6.5).min(1.0) } else { 1.0 };
     state.vibe.hud_alpha += (hud - state.vibe.hud_alpha) * step;
-    if !state.vibe.potato {
+    if !state.vibe.is_potato() {
         turn(&mut state.vibe);
     }
     if state.vibe.sent_echo.as_ref().is_some_and(|echo| now - echo.started > ECHO_STAYS) {
@@ -795,7 +803,7 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
         );
         match state.vibe.layout {
             VibeLayout::Record => {
-                if state.vibe.potato {
+                if state.vibe.is_potato() {
                     panel::show(ui, state, stage, &c, now);
                 } else {
                     let focus = pointer.filter(|pos| {
@@ -817,7 +825,7 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 }
                 let caption = Rect::from_min_max(Pos2::new(rect.left(), stage.bottom() + 10.0), rect.max);
                 show_caption(ui, state, caption, &c, now, connected);
-                if !state.vibe.potato {
+                if !state.vibe.is_potato() {
                     let radius = (stage.height().min(stage.width() - 48.0) * 0.5 - 14.0).clamp(60.0, 460.0);
                     let vibe = &state.vibe;
                     let record = (stage.center(), radius, label_radius(radius, true));
@@ -831,20 +839,20 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
             }
             VibeLayout::Stream => {
                 state.vibe.sky.lens = sky::Lens::default();
-                let radius = if state.vibe.potato { 32.0 } else { 74.0 };
+                let radius = if state.vibe.is_potato() { 32.0 } else { 74.0 };
                 let dock = 2.0 * radius + 28.0;
                 let caption_h = 64.0;
                 let above = Rect::from_min_max(stage.min, Pos2::new(rect.right(), rect.bottom() - dock - caption_h));
                 show_stream(ui, state, above, &c);
                 let center = Pos2::new(rect.center().x, rect.bottom() - radius - 14.0);
-                if state.vibe.potato {
+                if state.vibe.is_potato() {
                     panel::mic(ui, state, center, &c);
                 } else {
                     show_record(ui, state, center, radius, false, &c, now);
                 }
                 let caption = Rect::from_min_max(above.left_bottom(), Pos2::new(rect.right(), rect.bottom() - dock));
                 show_caption(ui, state, caption, &c, now, connected);
-                if !state.vibe.potato {
+                if !state.vibe.is_potato() {
                     let vibe = &state.vibe;
                     let record = (center, radius, label_radius(radius, false));
                     vibe.speech.paint(ui.painter(), &vibe.sky, record, &c, p.dark, now);
@@ -864,7 +872,7 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     if is_still && !on_hud && state.vibe.active && !pointer.is_some_and(|pos| counter.contains(pos)) {
         ctx.set_cursor_icon(CursorIcon::None);
     }
-    if state.vibe.potato {
+    if state.vibe.is_potato() {
         let ms = if state.dictation.is_active() {
             33
         } else if !is_still || (state.vibe.hud_alpha - hud).abs() > 0.01 || state.vibe.band.is_busy() {
@@ -1257,7 +1265,7 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
     };
     let fill = fill.lerp_to_gamma(Color32::WHITE, 0.8 * heat);
     let radius = radius * (1.0 + 0.09 * heat);
-    let keycap = state.vibe.potato && state.vibe.panel.is_some() && !is_recording;
+    let keycap = state.vibe.is_potato() && state.vibe.panel.is_some() && !is_recording;
     let pressed = resp.is_pointer_button_down_on();
     let depth = if motion::is_on() {
         ui.ctx().animate_bool_with_time(resp.id.with("press"), pressed, 0.10)
@@ -1278,7 +1286,7 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
         painter.circle_stroke(center, radius - 1.0, Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.38)));
     }
     painter.circle_stroke(center, radius - 5.0, Stroke::new(1.0, c.on_label.gamma_multiply(0.18)));
-    if motion::is_on() && !state.vibe.potato {
+    if motion::is_on() && !state.vibe.is_potato() {
         let turned = state.vibe.turned * TAU;
         painter.circle_filled(around(center, radius - 5.0, turned), if is_large { 2.4 } else { 1.4 }, c.on_label.gamma_multiply(0.7));
     }
@@ -1389,9 +1397,14 @@ fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: 
     if state.vibe.player.as_ref().is_some_and(Player::has_failed) {
         line(NO_PLAYER, Weight::Regular, 13.0, c.muted);
     }
-    if is_record && state.vibe.potato && now - state.vibe.entered < INTRO {
+    if is_record && state.vibe.is_potato() && now - state.vibe.entered < INTRO {
         line("Each column follows an agent. Flip its numbered switch to select it.", Weight::Medium, 15.0, c.text);
-        line("Hold Space to talk  ·  P to switch back to the record", Weight::Regular, 13.0, c.muted);
+        let hint = if motion::is_calm() {
+            "Hold Space to talk"
+        } else {
+            "Hold Space to talk  ·  P to switch back to the record"
+        };
+        line(hint, Weight::Regular, 13.0, c.muted);
         return;
     }
     if is_record && now - state.vibe.entered < INTRO {
@@ -1406,7 +1419,7 @@ fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: 
     }
     let agent = state.selected_agent_id.as_deref().and_then(|id| Some((id, state.agents.get(id)?)));
     let Some((id, agent)) = agent else {
-        let hint = if state.vibe.potato { "Choose an agent on the panel." } else { "Click a groove to choose an agent." };
+        let hint = if state.vibe.is_potato() { "Choose an agent on the panel." } else { "Click a groove to choose an agent." };
         line(hint, Weight::Regular, 14.0, c.muted);
         return;
     };
@@ -1426,7 +1439,7 @@ fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: 
     line(&head(&above, 110), Weight::Regular, 13.0, c.muted);
     if let Some(words) = last_words(state, id, doing.is_some()) {
         line(&words, Weight::Regular, 16.5, c.text);
-        if !state.vibe.potato && motion::is_on() {
+        if !state.vibe.is_potato() && motion::is_on() {
             state.vibe.sky.caption(words);
         }
     }
@@ -1804,7 +1817,7 @@ fn show_hud(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     let is_record = state.vibe.layout == VibeLayout::Record;
     let (icon, tip) = if is_record {
         (Icon::MessageSquare, "Show the conversation")
-    } else if state.vibe.potato {
+    } else if state.vibe.is_potato() {
         (Icon::Disc3, "Show the front panel")
     } else {
         (Icon::Disc3, "Show the record")

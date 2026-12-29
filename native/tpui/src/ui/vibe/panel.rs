@@ -51,7 +51,7 @@ fn rocker(p: &Painter, at: Pos2, height: f32, on: bool) {
 
 pub(super) fn toggle(ui: &mut Ui, state: &AppState, rect: Rect, colors: &Colors) -> bool {
     let resp = ui.interact(rect, Id::unique("vibe_potato"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let on = state.vibe.potato;
+    let on = state.vibe.is_potato();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, "Potato mode"));
     let color = if on || resp.hovered() { colors.text } else { colors.muted };
     ui.painter().text(rect.left_center(), Align2::LEFT_CENTER, "Potato", ui_font(Weight::Medium, 12.5), color);

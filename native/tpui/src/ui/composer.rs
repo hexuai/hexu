@@ -2940,8 +2940,11 @@ pub fn dictation_disc(
     let resp = ui.interact(rect, id.with("dictate"), Sense::click());
 
     if recording {
-        let pulse = 0.5 + 0.5 * (ui.input(|i| i.time) * 5.0).sin() as f32;
-        let energy = state.dictation.energy;
+        let (pulse, energy) = if motion::is_calm() {
+            (0.5, 0.0)
+        } else {
+            (0.5 + 0.5 * (ui.input(|i| i.time) * 5.0).sin() as f32, state.dictation.energy)
+        };
         let halo_r = DISC * 0.5 + 3.0 + energy * 4.5 + pulse * 1.5;
         ui.painter().circle_filled(
             center,
@@ -3019,7 +3022,8 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             if recording {
                 for i in 0..10usize {
                     let level = bands[(i * 2).min(bands.len() - 1)];
-                    let wave = 0.2 + 0.15 * ((now * 5.5 + i as f64 * 0.7).sin() as f32).abs();
+                    let sway = if motion::is_calm() { 0.0 } else { (now * 5.5 + i as f64 * 0.7).sin() as f32 };
+                    let wave = 0.2 + 0.15 * sway.abs();
                     let h = (3.0 + (level * 15.0).max(wave * 4.0)).min(row_h - 4.0);
                     let x = bars_left + i as f32 * 4.0;
                     let bar_rect =

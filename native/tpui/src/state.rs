@@ -10040,7 +10040,7 @@ impl AppState {
             self.show_toast(parts.join(". "));
         }
         let was_following = !self.vibe.following.is_empty();
-        self.vibe.exit(ctx, &self.palette, self.config.animate_interface);
+        self.vibe.exit(ctx, &self.palette, self.config.animates_interface());
         if was_following {
             self.subscribe_timelines();
         }

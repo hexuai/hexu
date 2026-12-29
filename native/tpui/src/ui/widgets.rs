@@ -288,7 +288,8 @@ pub fn paint_project_icon(
 }
 
 /// Paints an agent's status: a rotating arc while running, a ringed amber dot for a pending
-/// permission, and a plain dot for error, attention, and idle.
+/// permission, and a plain dot for error, attention, and idle. Without colours those are a cross, bars
+/// for a rate limit, a dot, and a small ring.
 pub fn paint_status_indicator(
     painter: &egui::Painter,
     center: Pos2,
@@ -306,6 +307,21 @@ pub fn paint_status_indicator(
             );
         }
         AgentStatus::Running => paint_spinner(painter, center, 5.0, p.dot_running, anim_time),
+        AgentStatus::Failed if motion::is_calm() => {
+            let stroke = Stroke::new(1.75, p.foreground);
+            for reach in [Vec2::splat(3.0), Vec2::new(3.0, -3.0)] {
+                painter.line_segment([center - reach, center + reach], stroke);
+            }
+        }
+        AgentStatus::RateLimited if motion::is_calm() => {
+            for x in [-2.0, 2.0] {
+                let bar = Rect::from_center_size(center + Vec2::new(x, 0.0), Vec2::new(2.0, 7.0));
+                painter.rect_filled(bar, CornerRadius::ZERO, p.foreground);
+            }
+        }
+        AgentStatus::Idle if motion::is_calm() => {
+            painter.circle_stroke(center, 2.5, Stroke::new(1.0, p.foreground_muted));
+        }
         AgentStatus::Failed => {
             painter.circle_filled(center, 3.5, p.dot_danger);
         }
@@ -351,7 +367,7 @@ pub fn until_next_second() -> std::time::Duration {
 
 /// Asks for frames at the pace of spinners.
 pub fn keep_animated() {
-    ANIMATED.set(true);
+    ANIMATED.set(!motion::is_calm());
 }
 
 /// Whether a spinner or a shimmer was in view since the last call.
@@ -373,7 +389,9 @@ pub fn paint_spinner(
         let mut arc = spinner_arc(painter.ctx(), radius, color, time);
         arc.translate(center.to_vec2());
         let idx = painter.add(arc);
-        crate::render_cache::record_spinner_arc(painter, idx, center, radius, color);
+        if !motion::is_calm() {
+            crate::render_cache::record_spinner_arc(painter, idx, center, radius, color);
+        }
     });
 }
 
@@ -2774,8 +2792,11 @@ pub fn empty_state(
     clicked
 }
 
-/// Smooth `0.0..=1.0` pulse phase for active warning indicators.
+/// Smooth `0.0..=1.0` pulse phase for active warning indicators. Halfway in low dopamine mode.
 pub fn pulse_phase(anim_time: f64) -> f32 {
+    if motion::is_calm() {
+        return 0.5;
+    }
     ((anim_time * 3.5).sin() * 0.5 + 0.5) as f32
 }
 
@@ -2822,7 +2843,9 @@ pub fn paint_shimmer_text(
     let area = Rect::from_min_size(pos, galley.size());
     pane::moving(painter, area, anim_time, move |painter, time| {
         let idx = painter.add(shimmer_shape(pos, &galley, base, bright, time));
-        crate::render_cache::record_shimmer_text(painter, idx, pos, &galley, base, bright);
+        if !motion::is_calm() {
+            crate::render_cache::record_shimmer_text(painter, idx, pos, &galley, base, bright);
+        }
     });
 }
 

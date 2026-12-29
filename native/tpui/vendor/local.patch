@@ -1,0 +1,169 @@
+--- a/egui_glow/src/lib.rs
++++ b/egui_glow/src/lib.rs
+@@ -12,7 +12,7 @@
+ 
+ pub mod painter;
+ pub use glow;
+-pub use painter::{CallbackFn, Painter, PainterError};
++pub use painter::{CallbackFn, Painter, PainterError, set_greyscale};
+ mod misc_util;
+ mod shader_version;
+ mod vao;
+--- a/egui_glow/src/painter.rs
++++ b/egui_glow/src/painter.rs
+@@ -70,6 +70,13 @@
+     }
+ }
+ 
++static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++
++/// Draws every mesh in shades of grey from the next frame on, in all windows.
++pub fn set_greyscale(on: bool) {
++    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
++}
++
+ /// An OpenGL painter using [`glow`].
+ ///
+ /// This is responsible for painting egui and managing egui textures.
+@@ -87,6 +94,7 @@
+     program: glow::Program,
+     u_screen_size: glow::UniformLocation,
+     u_sampler: glow::UniformLocation,
++    u_greyscale: glow::UniformLocation,
+     is_webgl_1: bool,
+     vao: crate::vao::VertexArrayObject,
+     srgb_textures: bool,
+@@ -212,6 +220,7 @@
+             gl.delete_shader(frag);
+             let u_screen_size = gl.get_uniform_location(program, "u_screen_size").unwrap();
+             let u_sampler = gl.get_uniform_location(program, "u_sampler").unwrap();
++            let u_greyscale = gl.get_uniform_location(program, "u_greyscale").unwrap();
+ 
+             let vbo = gl.create_buffer()?;
+ 
+@@ -258,6 +267,7 @@
+                 program,
+                 u_screen_size,
+                 u_sampler,
++                u_greyscale,
+                 is_webgl_1,
+                 vao,
+                 srgb_textures,
+@@ -338,6 +348,8 @@
+             self.gl
+                 .uniform_2_f32(Some(&self.u_screen_size), width_in_points, height_in_points);
+             self.gl.uniform_1_i32(Some(&self.u_sampler), 0);
++            let greyscale = GREYSCALE.load(core::sync::atomic::Ordering::Relaxed);
++            self.gl.uniform_1_f32(Some(&self.u_greyscale), f32::from(u8::from(greyscale)));
+             self.gl.active_texture(glow::TEXTURE0);
+ 
+             self.vao.bind(&self.gl);
+--- a/egui_glow/src/shader/fragment.glsl
++++ b/egui_glow/src/shader/fragment.glsl
+@@ -9,6 +9,8 @@
+ #endif
+ 
+ uniform sampler2D u_sampler;
++// 1.0 to draw in shades of grey, 0.0 otherwise.
++uniform float u_greyscale;
+ 
+ #if NEW_SHADER_INTERFACE
+     in vec4 v_rgba_in_gamma;
+@@ -49,6 +51,9 @@
+     // We multiply the colors in gamma space, because that's the only way to get text to look right.
+     vec4 frag_color_gamma = v_rgba_in_gamma * texture_in_gamma;
+ 
++    // The luma, see egui.wgsl of egui-wgpu.
++    frag_color_gamma.rgb = mix(frag_color_gamma.rgb, vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114))), u_greyscale);
++
+     // Dither the float color down to eight bits to reduce banding.
+     // This step is optional for egui backends.
+ #if DITHERING
+--- a/egui-wgpu/src/egui.wgsl
++++ b/egui-wgpu/src/egui.wgsl
+@@ -15,6 +15,9 @@
+     /// 1 to do manual filtering for more predictable kittest snapshot images.
+     /// See also https://github.com/emilk/egui/issues/5295
+     predictable_texture_filtering: u32,
++
++    /// 1 to draw in shades of grey, 0 otherwise
++    greyscale: u32,
+ };
+ @group(0) @binding(0) var<uniform> r_locals: Locals;
+ 
+@@ -170,11 +173,20 @@
+     }
+ }
+ 
++// The luma of a color with premultiplied alpha. It is linear, so what is blended out of shades of grey
++// is the shade of the blended colors.
++fn shown_color(color: vec4<f32>) -> vec4<f32> {
++    if r_locals.greyscale == 0 {
++        return color;
++    }
++    return vec4<f32>(vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114))), color.a);
++}
++
+ @fragment
+ fn fs_main_linear_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+     // We expect "normal" textures that are NOT sRGB-aware.
+     let tex_gamma = sample_texture(in);
+-    var out_color_gamma = in.color * tex_gamma;
++    var out_color_gamma = shown_color(in.color * tex_gamma);
+     // Dither the float color down to eight bits to reduce banding.
+     // This step is optional for egui backends.
+     // Note that dithering is performed on the gamma encoded values,
+@@ -191,7 +203,7 @@
+ fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
+     // We expect "normal" textures that are NOT sRGB-aware.
+     let tex_gamma = sample_texture(in);
+-    var out_color_gamma = in.color * tex_gamma;
++    var out_color_gamma = shown_color(in.color * tex_gamma);
+     // Dither the float color down to eight bits to reduce banding.
+     // This step is optional for egui backends.
+     if r_locals.dithering == 1 {
+--- a/egui-wgpu/src/renderer.rs
++++ b/egui-wgpu/src/renderer.rs
+@@ -140,6 +140,13 @@
+     }
+ }
+ 
++static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++
++/// Draws every mesh in shades of grey from the next frame on, in all windows.
++pub fn set_greyscale(on: bool) {
++    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
++}
++
+ /// Uniform buffer used when rendering.
+ #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+ #[repr(C)]
+@@ -151,6 +158,10 @@
+     ///
+     /// See also <https://github.com/emilk/egui/issues/5295>.
+     predictable_texture_filtering: u32,
++
++    /// 1 to draw in shades of grey.
++    greyscale: u32,
++    _padding: u32,
+ }
+ 
+ struct SlicedBuffer {
+@@ -297,6 +308,8 @@
+                 screen_size_in_points: [0.0, 0.0],
+                 dithering: u32::from(options.dithering),
+                 predictable_texture_filtering: u32::from(options.predictable_texture_filtering),
++                greyscale: 0,
++                _padding: 0,
+             }]),
+             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+         });
+@@ -1038,6 +1051,8 @@
+             screen_size_in_points,
+             dithering: u32::from(self.options.dithering),
+             predictable_texture_filtering: u32::from(self.options.predictable_texture_filtering),
++            greyscale: u32::from(GREYSCALE.load(core::sync::atomic::Ordering::Relaxed)),
++            _padding: 0,
+         };
+         if uniform_buffer_content != self.previous_uniform_buffer_content {
+             profiling::scope!("update uniforms");
