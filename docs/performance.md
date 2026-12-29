@@ -105,6 +105,30 @@ as in a measured history.
 The chat and Find scenes of `--bench-digest` scroll through unmeasured history, so they show other
 positions. With the history measured first, none of the 925 frames differs.
 
+### Clips in panels drawn as one mesh (after `3d0ae32`)
+
+A panel shown unchanged for more than four frames becomes one mesh if it takes more than six draws. That
+mesh lost the clip rectangles inside the panel, because the bounds compared with each clip were already
+cut off at it. A tab at the end of the strip then ran on below the arrow and the menu button. Draws now
+keep the bounds of all their triangles, and a clip that cuts something off stays.
+
+Both builds, `793bab3` with and without the change, ran at the same time with 320 working agents at
+1800×1200 and 60 frames/s, `bench-fast`
+profile, host load 150 to 200. Two runs, with 10 s of moving spinners and 8 s of the pointer over the
+conversation:
+
+| Part | Whole frame p50, before → after | p95 | p99 | Instructions at p50 | Cycles at p50 | Draws per frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Only spinners move, run 1 | 1.61 → 1.77 ms | 2.04 → 2.59 ms | 2.47 → 3.29 ms | 1.30 → 1.30 M | 11.03 → 11.42 M | 60.7 → 63.3 |
+| Only spinners move, run 2 | 1.28 → 1.30 ms | 1.66 → 1.71 ms | 2.12 → 2.06 ms | 1.30 → 1.31 M | 8.09 → 8.35 M | 60.5 → 63.3 |
+| Pointer over the conversation, run 1 | 2.03 → 1.87 ms | 3.26 → 2.84 ms | 4.47 → 3.20 ms | 1.39 → 1.39 M | 13.18 → 11.78 M | 67.1 → 69.8 |
+| Pointer over the conversation, run 2 | 1.48 → 1.46 ms | 2.23 → 2.11 ms | 2.52 → 2.50 ms | 1.39 → 1.39 M | 9.24 → 9.26 M | 67.0 → 69.5 |
+
+The kept clips cost about three draws per frame. The times differ in both directions between runs, and
+both builds are above the budget at this load. GPU time was not measured. None of the 925 frames of
+`--bench-digest` differs, but it does not draw kept meshes. Past the end of the strip, the picture from kept
+parts now equals the one painted anew.
+
 ### Tried and rejected
 
 - Replaying stored meshes through egui instead of GPU buffers: every frame still copied and uploaded them.
