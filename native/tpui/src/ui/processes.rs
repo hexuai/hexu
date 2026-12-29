@@ -2263,7 +2263,7 @@ fn show_summary_history(ui: &mut Ui, p: &Palette, tile: &Tile) {
         &painter,
         p,
         plot,
-        n,
+        PERF_HISTORY_LEN,
         graph.y_max,
         &graph.series(),
         &[],
@@ -4267,15 +4267,16 @@ mod tests {
             ctx.run_ui(input, |ui| show_summary_history(ui, &p, &tile))
         };
         draw(Vec::new()).drop_without_applying_deltas();
-        let output = draw(vec![egui::Event::PointerMoved(Pos2::new(200.0, 70.0))]);
+        let output = draw(vec![egui::Event::PointerMoved(Pos2::new(382.0, 70.0))]);
         let has_text = |needle: &str| {
             output.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().contains(needle))
             })
         };
-        assert!(has_text("Sample 2 of 3"));
-        assert!(has_text("−2 KB"));
+        let (sample, value) = (has_text("Sample 2 of 3"), has_text("−2 KB"));
         output.drop_without_applying_deltas();
+        assert!(sample);
+        assert!(value);
     }
 
     #[test]
