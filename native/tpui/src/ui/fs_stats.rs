@@ -1743,7 +1743,9 @@ fn show_worktrees_card(
             );
             if resp.clicked() && !pruning {
                 if page.prune_armed {
-                    *want_prune = true;
+                    // The question opens under the pointer, so the second half of a double click is
+                    // no answer.
+                    *want_prune = !resp.double_clicked();
                 } else {
                     page.prune_armed = true;
                     page.bump();
@@ -3179,5 +3181,43 @@ mod tests {
         drive.avg_read_rtt_ms = Some(2.44);
         drive.avg_commit_rtt_ms = Some(104.3);
         assert_eq!(nfs_latency(&drive), "R 2.4 · C 104 ms");
+    }
+
+    #[test]
+    fn a_double_click_on_prune_asks_but_does_not_prune() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let worktrees = WorktreeSummary { prunable: 3, ..Default::default() };
+        let (mut page, mut time) = (FsPage::default(), 0.0);
+        // Whether so many clicks on the button prune.
+        let mut click = |clicks: usize, page: &mut FsPage| {
+            let mut prune = false;
+            for pressed in [false, true, false].into_iter().cycle().take(clicks * 3) {
+                let pos = Pos2::new(517.0, 19.0);
+                let button = egui::PointerButton::Primary;
+                let modifiers = egui::Modifiers::NONE;
+                time += 0.03;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+                    time: Some(time),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton { pos, button, pressed, modifiers },
+                    ],
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    let (mut now, mut gc) = (false, None);
+                    show_worktrees_card(ui, &p, &worktrees, page, "", false, None, 0, &mut now, &mut gc);
+                    prune |= now;
+                });
+                output.drop_without_applying_deltas();
+            }
+            time += 2.0;
+            prune
+        };
+        assert!(!click(2, &mut page), "the second half of a double click pruned");
+        assert!(page.prune_armed);
+        assert!(click(1, &mut page));
     }
 }
