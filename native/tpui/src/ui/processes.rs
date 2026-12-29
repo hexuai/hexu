@@ -160,6 +160,9 @@ pub struct ProcessPage {
     confirming: Option<(u32, u64)>,
     #[serde(skip)]
     rows: Vec<Row>,
+    /// What each project uses without the projects inside it, whether its row is folded or not.
+    #[serde(skip)]
+    shares: Vec<ResourceShare>,
     #[serde(skip)]
     max_depth: u8,
     #[serde(skip)]
@@ -278,6 +281,21 @@ struct Row {
     open: Option<bool>,
 }
 
+/// The use of one project, of Paseo or of the leftover agents, for the share bar.
+#[derive(Clone, Debug)]
+struct ResourceShare {
+    kind: RowKind,
+    key: String,
+    /// Whether projects inside this one have shares of their own.
+    has_nested: bool,
+    cpu: f32,
+    memory: u64,
+    gpu: f32,
+    vram: u64,
+    disk: u64,
+    net: u64,
+}
+
 #[derive(Debug)]
 struct Node {
     kind: RowKind,
@@ -374,6 +392,35 @@ impl Node {
             .map(|child| child.sort(order).saturating_add(1))
             .max()
             .unwrap_or(0)
+    }
+
+    /// Adds this node and the projects inside it, each without what the others use.
+    fn push_shares(&self, shares: &mut Vec<ResourceShare>) {
+        let mut share = ResourceShare {
+            kind: self.kind.clone(),
+            key: self.key.clone(),
+            has_nested: false,
+            cpu: 0.0,
+            memory: 0,
+            gpu: 0.0,
+            vram: 0,
+            disk: 0,
+            net: 0,
+        };
+        for child in &self.children {
+            if matches!(child.kind, RowKind::Project { .. }) {
+                share.has_nested = true;
+                child.push_shares(shares);
+            } else {
+                share.cpu += child.cpu;
+                share.memory += child.memory;
+                share.gpu += child.gpu;
+                share.vram += child.vram;
+                share.disk += child.disk.total();
+                share.net += child.net.total();
+            }
+        }
+        shares.push(share);
     }
 
     fn push_rows(self, depth: u8, is_open: &impl Fn(&Self, u8) -> bool, rows: &mut Vec<Row>) {
@@ -629,7 +676,9 @@ impl ProcessPage {
             by_default ^ self.toggled.contains(&node.key)
         };
         let mut rows = Vec::new();
+        self.shares.clear();
         for root in roots {
+            root.push_shares(&mut self.shares);
             root.push_rows(0, &is_open, &mut rows);
         }
         self.rows = rows;
@@ -3134,6 +3183,7 @@ fn show_listening_ports_bar(
 }
 
 struct FootprintSlice {
+    key: String,
     label: String,
     filter_key: String,
     value: f64,
@@ -3142,7 +3192,8 @@ struct FootprintSlice {
     color: Color32,
 }
 
-/// Proportional strip of the projects that use the active resource.
+/// Proportional strip of the projects that use the active resource. A project inside another has
+/// its own slice.
 fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
     let metric = match view.column {
         SortColumn::Cpu => SortColumn::Cpu,
@@ -3162,22 +3213,19 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
     };
 
     let mut slices: Vec<FootprintSlice> = Vec::new();
-    for row in &view.rows {
-        if row.depth != 0 {
-            continue;
-        }
+    for share in &view.shares {
         let val = match metric {
-            SortColumn::Cpu => f64::from(row.cpu),
-            SortColumn::Gpu => f64::from(row.gpu),
-            SortColumn::Vram => row.vram as f64,
-            SortColumn::Disk => row.disk.total() as f64,
-            SortColumn::Network => row.net.total() as f64,
-            _ => row.memory as f64,
+            SortColumn::Cpu => f64::from(share.cpu),
+            SortColumn::Gpu => f64::from(share.gpu),
+            SortColumn::Vram => share.vram as f64,
+            SortColumn::Disk => share.disk as f64,
+            SortColumn::Network => share.net as f64,
+            _ => share.memory as f64,
         };
         if val <= 0.0 {
             continue;
         }
-        let (label, filter_key, color) = match &row.kind {
+        let (label, filter_key, color) = match &share.kind {
             RowKind::Project { label, .. } => (label.clone(), label.clone(), identity_color(label)),
             RowKind::Paseo => ("Paseo".to_owned(), "paseo".to_owned(), p.accent_bright),
             RowKind::Leftover => (
@@ -3187,12 +3235,18 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
             ),
             _ => continue,
         };
+        let nested = if share.has_nested { "\nWithout the projects inside it" } else { "" };
         slices.push(FootprintSlice {
+            key: share.key.clone(),
             label,
             filter_key,
             value: val,
             formatted: total_fmt(val),
-            detail: format!("{} CPU · {}", format_cpu(row.cpu), format_memory(row.memory)),
+            detail: format!(
+                "({} CPU · {}){nested}",
+                format_cpu(share.cpu),
+                format_memory(share.memory)
+            ),
             color,
         });
     }
@@ -3247,7 +3301,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
                 Vec2::new((raw_w - gap).max(2.0), bar_h),
             );
             let resp = ui
-                .interact(seg, slot.id.with(("fp", &slice.filter_key)), Sense::click())
+                .interact(seg, slot.id.with(("fp", &slice.key)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let active = view.filter.trim().eq_ignore_ascii_case(&slice.filter_key);
             let alpha = if active || resp.hovered() { 0.88 } else { 0.68 };
@@ -3289,7 +3343,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
             }
             let pct = frac * 100.0;
             let tip = format!(
-                "{} · {pct:.1}% of {metric_label}\n{} ({})\nClick to filter",
+                "{} · {pct:.1}% of {metric_label}\n{} {}\nClick to filter",
                 slice.label, slice.formatted, slice.detail
             );
             text_tooltip(resp, p, &tip, ui_font(Weight::Regular, 11.5));
@@ -4802,6 +4856,35 @@ mod tests {
         ];
         let expected: Vec<_> = expected.map(|(d, n, c)| (d, n.to_owned(), c)).into();
         assert_eq!(summary(&page)[..4], expected);
+    }
+
+    #[test]
+    fn a_project_inside_another_has_its_own_share() {
+        let mut state = state();
+        let agent = state.agents.get_mut("b").expect("listed");
+        agent.snapshot.cwd = "/w/app/lib".into();
+        let mut page = ProcessPage::default();
+        // Folded to the top, the rows no longer show the inner project.
+        for fold_depth in [None, Some(0)] {
+            page.fold_depth = fold_depth;
+            page.rebuild(&state);
+            let mut shares: Vec<_> = page
+                .shares
+                .iter()
+                .map(|s| {
+                    let name = match &s.kind {
+                        RowKind::Project { label, .. } => label.as_str(),
+                        _ => "leftover",
+                    };
+                    (name, s.cpu, s.has_nested)
+                })
+                .collect();
+            shares.sort_by_key(|share| share.0);
+            assert_eq!(shares, [("app", 95.0, true), ("leftover", 1.0, false), ("lib", 200.0, false)]);
+            let memory: u64 = page.shares.iter().map(|s| s.memory).sum();
+            let listed: u64 = state.processes.snapshot.processes.iter().map(|p| p.memory).sum();
+            assert_eq!(memory, listed);
+        }
     }
 
     #[test]
