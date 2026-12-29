@@ -3246,7 +3246,7 @@ impl AppState {
             .hosts
             .iter()
             .map(|h| {
-                let status = if h.ws_url == self.daemon_url {
+                let status = if h.is_at(&self.daemon_url) {
                     connection
                 } else if h.status.is_empty() {
                     "saved"
@@ -3261,7 +3261,7 @@ impl AppState {
                 })
             })
             .collect();
-        let saved_host = self.config.hosts.iter().position(|h| h.ws_url == self.daemon_url);
+        let saved_host = self.config.hosts.iter().position(|h| h.is_at(&self.daemon_url));
         let host = saved_host.map_or_else(
             || {
                 let label = self.last_connected_hostname.as_ref().unwrap_or(&self.daemon_url);
