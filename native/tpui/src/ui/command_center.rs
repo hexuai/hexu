@@ -72,6 +72,8 @@ enum Command {
     TerminalTabs,
     BrowserTabs,
     NextAttention,
+    StepWorkspace { back: bool },
+    NextFocusSet,
     NextTab,
     PrevTab,
     FocusComposer,
@@ -113,6 +115,8 @@ enum Page {
     Cleanup,
     Yolo,
     Statistics,
+    Map,
+    Sweep,
 }
 
 impl Page {
@@ -130,6 +134,8 @@ impl Page {
             Self::Cleanup => ActiveView::Cleanup,
             Self::Yolo => ActiveView::Yolo,
             Self::Statistics => ActiveView::Statistics,
+            Self::Map => ActiveView::Map,
+            Self::Sweep => ActiveView::Sweep,
         }
     }
 
@@ -144,6 +150,8 @@ impl Page {
             Self::Processes => {
                 state.config.builtin_plugin_uis.use_resources() && state.sees_processes()
             }
+            Self::Map => state.config.builtin_plugin_uis.use_map(),
+            Self::Sweep => state.config.builtin_plugin_uis.use_sweep(),
             Self::Subscriptions => {
                 state.use_builtin_subscriptions() && state.has_plugin("paseo-subscriptions")
             }
@@ -157,7 +165,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 66] = [
+    const ALL: [Self; 71] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -192,6 +200,11 @@ impl Command {
         Self::Open(Page::Cleanup),
         Self::Open(Page::Yolo),
         Self::Open(Page::Statistics),
+        Self::Open(Page::Map),
+        Self::Open(Page::Sweep),
+        Self::StepWorkspace { back: true },
+        Self::StepWorkspace { back: false },
+        Self::NextFocusSet,
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::ExplorerTab(ExplorerTab::Disk),
@@ -276,6 +289,7 @@ impl Command {
             Self::CloseOtherTabs | Self::NextTab | Self::PrevTab => {
                 state.selected_agent_id.is_some() && state.workspace_tabs().len() > 1
             }
+            Self::NextFocusSet => !state.config.focus_sets.is_empty(),
             Self::ReopenClosedTabs => {
                 state.selected_workspace_id.is_some() && !state.closed_tabs.is_empty()
             }
@@ -340,6 +354,11 @@ impl Command {
             Self::Open(Page::Cleanup) => "Cleanup",
             Self::Open(Page::Yolo) => "YOLO mode",
             Self::Open(Page::Statistics) => "Statistics",
+            Self::Open(Page::Map) => "Map of workspaces",
+            Self::Open(Page::Sweep) => "Sweep quiet workspaces",
+            Self::StepWorkspace { back: true } => "Back to previous workspace",
+            Self::StepWorkspace { back: false } => "Forward to next workspace",
+            Self::NextFocusSet => "Next focus set",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
@@ -419,6 +438,11 @@ impl Command {
             Self::Open(Page::Cleanup) => "stuck prune sweep",
             Self::Open(Page::Yolo) => "auto approve permissions",
             Self::Open(Page::Statistics) => "token usage cost price spend lines of code activity",
+            Self::Open(Page::Map) => "workspaces overview tiles grid projects all",
+            Self::Open(Page::Sweep) => "archive old quiet stale workspaces tidy triage",
+            Self::StepWorkspace { back: true } => "previous last history navigate return",
+            Self::StepWorkspace { back: false } => "next history navigate",
+            Self::NextFocusSet => "group limit switch projects sidebar",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
@@ -486,6 +510,11 @@ impl Command {
             Self::Open(Page::Cleanup) => Icon::BrushCleaning,
             Self::Open(Page::Yolo) => Icon::Zap,
             Self::Open(Page::Statistics) => Icon::ChartColumn,
+            Self::Open(Page::Map) => Icon::LayoutGrid,
+            Self::Open(Page::Sweep) => Icon::Hourglass,
+            Self::StepWorkspace { back: true } => Icon::ArrowLeft,
+            Self::StepWorkspace { back: false } => Icon::ArrowRight,
+            Self::NextFocusSet => Icon::Group,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
@@ -532,6 +561,8 @@ impl Command {
             Self::NewTabGroup => "Ctrl+Shift+G",
             Self::ToggleBroadcastAll => "Ctrl+Shift+M",
             Self::NextAttention => "Ctrl+Shift+I",
+            Self::StepWorkspace { back: true } if !cfg!(target_os = "macos") => "Alt+Left",
+            Self::StepWorkspace { back: false } if !cfg!(target_os = "macos") => "Alt+Right",
             Self::NextTab => "Ctrl+Tab",
             Self::PrevTab => "Ctrl+Shift+Tab",
             Self::FocusComposer => "Ctrl+L",
@@ -612,10 +643,22 @@ pub struct ConversationSearch {
     revision: u64,
     query: String,
     ready_at: Option<Instant>,
-    remaining: VecDeque<String>,
+    /// What to look for, the most telling first. Agents that said more of it are listed first.
+    terms: Vec<String>,
+    remaining: VecDeque<(String, String)>,
     pending: usize,
     failed: bool,
-    matches: Vec<(String, u64)>,
+    matches: Vec<ConversationMatch>,
+}
+
+#[derive(Clone, Debug)]
+struct ConversationMatch {
+    agent_id: String,
+    seq: u64,
+    /// What `seq` is a place of.
+    term: String,
+    /// How many of the terms the conversation has.
+    hits: usize,
 }
 
 impl ConversationSearch {
@@ -634,9 +677,15 @@ impl ConversationSearch {
         self.pending = 0;
     }
 
+    /// What was found in the conversation of an agent.
+    fn found_term(&self, agent_id: &str) -> Option<&str> {
+        self.matches.iter().find(|found| found.agent_id == agent_id).map(|found| found.term.as_str())
+    }
+
     pub fn answer(
         &mut self,
         agent_id: String,
+        term: String,
         generation: u64,
         output: Result<serde_json::Value, String>,
     ) {
@@ -647,7 +696,13 @@ impl ConversationSearch {
         match output {
             Ok(answer) => {
                 if let Some(seq) = answer["locations"][0]["seq"].as_u64() {
-                    self.matches.push((agent_id, seq));
+                    match self.matches.iter_mut().find(|found| found.agent_id == agent_id) {
+                        Some(found) => {
+                            found.hits += 1;
+                            self.matches.sort_by_key(|found| std::cmp::Reverse(found.hits));
+                        }
+                        None => self.matches.push(ConversationMatch { agent_id, seq, term, hits: 1 }),
+                    }
                     self.revision += 1;
                 }
             }
@@ -673,6 +728,7 @@ fn search_conversations(ctx: &egui::Context, state: &mut AppState, scope: Comman
         search.clear();
         if !query.is_empty() {
             search.query.push_str(query);
+            search.terms = crate::navigate::memory_terms(query);
             search.ready_at = Some(Instant::now() + Duration::from_millis(250));
         }
     }
@@ -684,17 +740,19 @@ fn search_conversations(ctx: &egui::Context, state: &mut AppState, scope: Comman
         return;
     }
     if search.ready_at.take().is_some() {
-        search.remaining.extend(state.sorted_agent_ids.iter().cloned());
+        for term in &search.terms {
+            search.remaining.extend(state.sorted_agent_ids.iter().map(|id| (id.clone(), term.clone())));
+        }
     }
     const PARALLEL_SEARCHES: usize = 4;
     while state.command_center.conversation_search.pending < PARALLEL_SEARCHES {
         let search = &mut state.command_center.conversation_search;
-        let Some(agent_id) = search.remaining.pop_front() else {
+        let Some((agent_id, query)) = search.remaining.pop_front() else {
             break;
         };
         search.pending += 1;
         let generation = search.generation;
-        state.ask(Ask::SearchConversation { agent_id, query: query.to_owned(), generation });
+        state.ask(Ask::SearchConversation { agent_id, query, generation });
     }
 }
 
@@ -1870,9 +1928,9 @@ fn matching_sections_with_hint(
     let search = &state.command_center.conversation_search;
     if matches!(scope, CommandScope::All | CommandScope::Conversations) && search.query == query.trim() {
         let items: Vec<_> = search.matches.iter()
-            .filter(|(id, _)| state.agents.contains_key(id))
-            .map(|(id, seq)| ScoredItem {
-                row: RowRef::Owned(Item::Conversation { agent_id: id.clone(), seq: *seq }),
+            .filter(|found| state.agents.contains_key(&found.agent_id))
+            .map(|found| ScoredItem {
+                row: RowRef::Owned(Item::Conversation { agent_id: found.agent_id.clone(), seq: found.seq }),
                 score: 0,
             })
             .collect();
@@ -2899,7 +2957,15 @@ fn paint_conversation(
         let y = row_galley_top(ui.painter(), title_y, &label);
         ui.painter().galley(Pos2::new(x, y), label, p.foreground_muted);
         title_right = x - 12.0;
+        let room = (right - left) * 0.35;
+        let project = &entry.project_label;
+        let label = truncated_galley(ui.painter(), project, secondary_font.clone(), p.foreground_extra_muted, room);
+        let x = title_right - label.size().x;
+        let y = row_galley_top(ui.painter(), title_y, &label);
+        ui.painter().galley(Pos2::new(x, y), label, p.foreground_extra_muted);
+        title_right = x - 12.0;
     }
+    let query = state.command_center.conversation_search.found_term(agent_id).unwrap_or(query);
     paint_truncated_text(
         ui.painter(), left, title_y, title_right - left, entry.snapshot.display_title(),
         ui_font(Weight::Medium, 14.0), p.foreground,
@@ -3238,7 +3304,8 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Item::Workspace(id) => return state.select_workspace(id),
         Item::Agent(id) => return state.select_agent(id),
         Item::Conversation { agent_id, seq } => {
-            let query = state.command_center.conversation_search.query.clone();
+            let search = &state.command_center.conversation_search;
+            let query = search.found_term(&agent_id).unwrap_or(&search.query).to_owned();
             state.select_agent(agent_id.clone());
             state.focus_composer = false;
             state.find.open_history_match(agent_id, query, seq);
@@ -3415,6 +3482,8 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
             state.sync_explorer_for_selected();
         }
         Command::NextAttention => super::sidebar::next_attention(state),
+        Command::StepWorkspace { back } => state.step_workspace(if back { -1 } else { 1 }),
+        Command::NextFocusSet => state.next_focus_set(),
         Command::NextTab => tabs::step_tab(state, 1),
         Command::PrevTab => tabs::step_tab(state, -1),
         Command::FocusComposer => state.focus_composer = true,
@@ -3580,9 +3649,9 @@ mod tests {
         search.clear();
         search.query = "login error".into();
         let reply = || Ok(serde_json::json!({ "locations": [{ "seq": 42 }] }));
-        search.answer("agent".into(), search.generation - 1, reply());
+        search.answer("agent".into(), "login error".into(), search.generation - 1, reply());
         assert!(search.matches.is_empty());
-        search.answer("agent".into(), search.generation, reply());
+        search.answer("agent".into(), "login error".into(), search.generation, reply());
 
         let expected = Item::Conversation { agent_id: "agent".into(), seq: 42 };
         let contains_match = |state, query| {
@@ -3603,6 +3672,18 @@ mod tests {
         assert_eq!(state.selected_agent_id.as_deref(), Some("agent"));
         assert!(state.find.open);
         assert_eq!(state.find.query, "login error");
+    }
+
+    #[test]
+    fn conversations_with_more_of_the_remembered_words_come_first() {
+        let mut search = ConversationSearch::default();
+        let reply = || Ok(serde_json::json!({ "locations": [{ "seq": 7 }] }));
+        for (agent, term) in [("a", "shoreline"), ("b", "shoreline"), ("b", "fixed")] {
+            search.answer(agent.into(), term.into(), 0, reply());
+        }
+        let order: Vec<_> = search.matches.iter().map(|found| (found.agent_id.as_str(), found.hits)).collect();
+        assert_eq!(order, [("b", 2), ("a", 1)]);
+        assert_eq!(search.found_term("b"), Some("shoreline"));
     }
 
     #[test]

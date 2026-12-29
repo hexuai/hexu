@@ -208,6 +208,22 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: true,
     },
     BuiltinUi {
+        id: "tpui-map",
+        name: "Map",
+        summary: "Sidebar page with a tile for every workspace, larger the more recently you were there.",
+        adds: &[(Place::Page, "Page with all workspaces as tiles")],
+        page: Some(ActiveView::Map),
+        standalone: true,
+    },
+    BuiltinUi {
+        id: "tpui-sweep",
+        name: "Sweep",
+        summary: "Goes through the workspaces that were quiet for a week, to keep or archive them.",
+        adds: &[(Place::Page, "Page with one quiet workspace at a time")],
+        page: Some(ActiveView::Sweep),
+        standalone: true,
+    },
+    BuiltinUi {
         id: "quick-terminal",
         name: "Quick terminal",
         summary: "Ctrl+` slides the workspace shell down and back up. Outside text fields, ` is enough.",
@@ -1283,6 +1299,8 @@ mod tests {
             "tpui-agent-graph",
             "tpui-agent-arena",
             "tpui-resources",
+            "tpui-map",
+            "tpui-sweep",
             "windows-2000-theme",
         ] {
             let builtin = BuiltinPluginUisConfig::has_builtin(id);
@@ -1482,6 +1500,8 @@ mod tests {
             ("tpui-agent-arena", "Agent arena"),
             ("spydr", "Spydr"),
             ("tpui-resources", "Resources"),
+            ("tpui-map", "Map"),
+            ("tpui-sweep", "Sweep"),
             ("paseo-statistics", "Statistics"),
         ] {
             section.changed = false;

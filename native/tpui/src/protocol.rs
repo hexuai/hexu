@@ -624,16 +624,14 @@ impl WorkspaceDescriptor {
         }
     }
 
-    /// Whether a filter in lower case finds this workspace by name, project or branch.
+    /// Whether each word of a filter in lower case is in the name, the project or the branch.
     pub fn matches(&self, query: &str) -> bool {
-        [
-            Some(self.display_name()),
-            Some(self.effective_project_name()),
-            self.branch.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|text| text.to_ascii_lowercase().contains(query))
+        let texts = [
+            self.display_name().to_ascii_lowercase(),
+            self.effective_project_name().to_ascii_lowercase(),
+            self.branch.as_deref().unwrap_or_default().to_ascii_lowercase(),
+        ];
+        query.split_whitespace().all(|word| texts.iter().any(|text| text.contains(word)))
     }
 
     /// The branch, when it adds something to the name.

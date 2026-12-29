@@ -71,6 +71,8 @@ pub enum SidebarGrouping {
     #[default]
     ByProject,
     ByStatus,
+    /// By how long ago the user was there. What was quiet for a week is folded.
+    ByActivity,
     Flat,
 }
 
@@ -79,6 +81,7 @@ impl SidebarGrouping {
         match self {
             Self::ByProject => "Project",
             Self::ByStatus => "Status",
+            Self::ByActivity => "Activity",
             Self::Flat => "Flat",
         }
     }
@@ -86,7 +89,8 @@ impl SidebarGrouping {
     pub const fn next(self) -> Self {
         match self {
             Self::ByProject => Self::ByStatus,
-            Self::ByStatus => Self::Flat,
+            Self::ByStatus => Self::ByActivity,
+            Self::ByActivity => Self::Flat,
             Self::Flat => Self::ByProject,
         }
     }
@@ -116,6 +120,8 @@ pub enum ActiveView {
     Terminal,
     Browser,
     Statistics,
+    Map,
+    Sweep,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,6 +226,11 @@ impl AgentEntry {
             crate::theme::identity_color(&self.project_label),
             crate::sidebar_tree::identity_initial(&self.project_label),
         )
+    }
+
+    /// Whether each word of `query`, which is in lower case, is in the title, project or provider.
+    pub fn matches(&self, query: &str) -> bool {
+        query.split_whitespace().all(|word| self.title_lower.contains(word))
     }
 
     pub fn from_snapshot(snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> Self {
@@ -2438,6 +2449,14 @@ pub struct AppState {
     pub collapsed_groups: HashSet<String>,
     pub sidebar_filter: String,
     pub filter_open_tabs: bool,
+    /// The name of the focus set that the sidebar is limited to.
+    pub focus_set: Option<String>,
+    pub visits: crate::navigate::Visits,
+    pub jump_hints: crate::navigate::JumpHints,
+    pub switcher: Option<crate::navigate::Switcher>,
+    pub sweep_later: crate::navigate::SweepLater,
+    pub workspace_map: crate::ui::workspace_map::WorkspaceMap,
+    pub sweep: crate::ui::sweep::Sweep,
     pub inbox_open: bool,
     pub working_open: bool,
     pub tools_open: bool,
@@ -2737,6 +2756,13 @@ impl AppState {
             collapsed_groups: HashSet::new(),
             sidebar_filter: String::new(),
             filter_open_tabs: false,
+            focus_set: None,
+            visits: crate::navigate::Visits::default(),
+            jump_hints: crate::navigate::JumpHints::default(),
+            switcher: None,
+            sweep_later: crate::navigate::SweepLater::default(),
+            workspace_map: crate::ui::workspace_map::WorkspaceMap::default(),
+            sweep: crate::ui::sweep::Sweep::default(),
             inbox_open: false,
             working_open: false,
             tools_open: false,
@@ -3072,6 +3098,8 @@ impl AppState {
             ActiveView::AgentGraph => !self.config.builtin_plugin_uis.use_agent_graph(),
             ActiveView::Arena => !self.config.builtin_plugin_uis.use_agent_arena(),
             ActiveView::Processes => !self.config.builtin_plugin_uis.use_resources(),
+            ActiveView::Map => !self.config.builtin_plugin_uis.use_map(),
+            ActiveView::Sweep => !self.config.builtin_plugin_uis.use_sweep(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins
@@ -6321,10 +6349,14 @@ impl AppState {
             .max_by_key(latest)
     }
 
-    /// The agents of a workspace whose title contains `query`, which is in lower case.
+    /// The agents of a workspace for which each word of `query`, which is in lower case, is in their
+    /// title or in what the workspace itself is found by.
     pub fn workspace_agents_matching(&self, workspace_id: &str, query: &str) -> Vec<String> {
+        let ws = self.workspaces.get(workspace_id);
+        let mut words: Vec<&str> = query.split_whitespace().collect();
+        words.retain(|word| ws.is_none_or(|ws| !ws.matches(word)));
         let mut ids = self.workspace_agents(workspace_id);
-        ids.retain(|id| self.agents[id].title_lower.contains(query));
+        ids.retain(|id| words.iter().all(|word| self.agents[id].title_lower.contains(word)));
         ids
     }
 
@@ -7761,7 +7793,7 @@ impl AppState {
     }
 
     fn tab_matches_query(&self, id: &str, query: &str) -> bool {
-        self.agents.get(id).is_some_and(|entry| entry.title_lower.contains(query))
+        self.agents.get(id).is_some_and(|entry| entry.matches(query))
     }
 
     pub fn workspace_tab_match_count(&self) -> (usize, usize) {
@@ -8477,7 +8509,7 @@ impl AppState {
         }
     }
 
-    fn warm_workspace_timelines(&mut self, workspace_id: &str) {
+    pub fn warm_workspace_timelines(&mut self, workspace_id: &str) {
         let agents: Vec<(String, u32)> = self
             .workspace_agents(workspace_id)
             .into_iter()

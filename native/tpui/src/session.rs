@@ -298,6 +298,10 @@ pub struct Session {
     #[serde(deserialize_with = "lenient")]
     workspace_panels: BTreeMap<String, crate::state::WorkspacePanel>,
     sidebar_sections: [bool; 3],
+    #[serde(deserialize_with = "lenient")]
+    visits: crate::navigate::Visits,
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
+    sweep_later: crate::navigate::SweepLater,
     tabs: Vec<String>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "BTreeMap::is_empty")]
     tab_order: BTreeMap<String, Vec<String>>,
@@ -385,6 +389,7 @@ struct SidebarView {
     collapsed: BTreeSet<String>,
     pinned: BTreeSet<String>,
     filter: String,
+    focus_set: Option<String>,
 }
 
 impl Default for SidebarView {
@@ -396,6 +401,7 @@ impl Default for SidebarView {
             collapsed: BTreeSet::new(),
             pinned: BTreeSet::new(),
             filter: String::new(),
+            focus_set: None,
         }
     }
 }
@@ -536,7 +542,10 @@ impl Session {
                 collapsed: state.collapsed_groups.iter().cloned().collect(),
                 pinned: state.pinned_ids.iter().cloned().collect(),
                 filter: state.sidebar_filter.clone(),
+                focus_set: state.focus_set.clone(),
             },
+            visits: state.visits.clone(),
+            sweep_later: state.sweep_later.clone(),
             workspace_panels: layout.workspace_panels,
             sidebar_sections: [state.inbox_open, state.working_open, state.tools_open],
             explorer: ExplorerPanel {
@@ -648,6 +657,9 @@ impl Session {
             return;
         }
 
+        state.focus_set = self.sidebar.focus_set;
+        state.visits = self.visits;
+        state.sweep_later = self.sweep_later;
         [state.inbox_open, state.working_open, state.tools_open] = self.sidebar_sections;
         state.yolo_mode = self.yolo_mode;
         state.arena.restore_pinned_workspaces(self.pinned_arena_workspaces);
@@ -1203,6 +1215,9 @@ mod tests {
         before.selected_aot_screen = Some(("paseo-alias".into(), "aliases".into()));
         before.sidebar_grouping = SidebarGrouping::ByStatus;
         before.sidebar_filter = "check".into();
+        before.focus_set = Some("Holiday".into());
+        before.visits.note("w", 7);
+        before.sweep_later.insert("w".into(), 9);
         before.pinned_ids.insert("b".into());
         before.left_sidebar_width = 333.0;
         before.open_tabs = vec!["a".into(), "b".into()];
@@ -1243,6 +1258,9 @@ mod tests {
         assert_eq!(after.selected_aot_screen, before.selected_aot_screen);
         assert_eq!(after.sidebar_grouping, SidebarGrouping::ByStatus);
         assert_eq!(after.sidebar_filter, "check");
+        assert_eq!(after.focus_set, before.focus_set);
+        assert_eq!(after.visits.latest().collect::<Vec<_>>(), ["w"]);
+        assert_eq!(after.sweep_later, before.sweep_later);
         assert_eq!(after.pinned_ids, before.pinned_ids);
         assert_eq!(after.left_sidebar_width, 333.0);
         assert_eq!(after.open_tabs, before.open_tabs);

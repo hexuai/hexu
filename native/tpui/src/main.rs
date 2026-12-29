@@ -40,6 +40,7 @@ mod markdown;
 mod media;
 mod mermaid;
 mod motion;
+mod navigate;
 mod pane;
 mod paseo_tables;
 mod perf;

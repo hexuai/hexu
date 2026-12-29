@@ -1,0 +1,252 @@
+//! Every workspace as a tile, project by project. A tile keeps its place while its size and mark
+//! change, so that it can be found by where it is.
+
+use crate::navigate::{DAY, WEEK};
+use crate::protocol::AgentStatus;
+use crate::state::{ActiveView, AppState, plural, relative_time};
+use crate::theme::{identity_color, ui_font, ui_row};
+use crate::ui::widgets::{
+    empty_state, lines_tooltip, page, page_header, paint_truncated_text, pulse_phase, search_field,
+};
+use crate::icons::Icon;
+use egui::{Color32, CornerRadius, Key, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use fastframe_fonts::Weight;
+use std::collections::BTreeMap;
+
+const CELL: f32 = 30.0;
+const COLUMNS: usize = 6;
+const BLOCK_GAP: Vec2 = Vec2::new(24.0, 18.0);
+const LABEL_HEIGHT: f32 = 22.0;
+/// Room for a project's name above a single tile.
+const NARROWEST: f32 = 4.0 * CELL;
+
+struct Tile {
+    id: String,
+    size: f32,
+}
+
+struct Block {
+    label: String,
+    color: Color32,
+    tiles: Vec<Tile>,
+}
+
+#[derive(Default)]
+pub struct WorkspaceMap {
+    query: String,
+    /// The versions of agents and workspaces and the minute that `blocks` were made for.
+    key: Option<(u64, u64, i64)>,
+    blocks: Vec<Block>,
+    was_shown: bool,
+}
+
+/// How large the tile of a workspace is after `age` seconds without a visit.
+const fn tile_size(age: Option<i64>) -> f32 {
+    match age {
+        Some(..DAY) => 26.0,
+        Some(..WEEK) => 20.0,
+        Some(..2_592_000) => 14.0,
+        _ => 10.0,
+    }
+}
+
+/// The projects by when their first workspace was made, so that a new one goes to the end.
+fn blocks(state: &AppState) -> Vec<Block> {
+    let mut projects: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for (id, ws) in &state.workspaces {
+        let project = ws.project_id.as_deref().filter(|id| !id.is_empty()).unwrap_or_else(|| ws.effective_project_name());
+        projects.entry(project).or_default().push((ws.created_at.as_deref().unwrap_or_default(), id));
+    }
+    let mut projects: Vec<_> = projects.into_iter().collect();
+    for (_, members) in &mut projects {
+        members.sort_unstable();
+    }
+    projects.sort_by(|(a, first), (b, second)| first[0].0.cmp(second[0].0).then_with(|| a.cmp(b)));
+    let tile = |id: &str| Tile {
+        id: id.to_owned(),
+        size: tile_size(state.workspace_touched_secs(id).map(|secs| state.frame_now_secs - secs)),
+    };
+    projects
+        .into_iter()
+        .map(|(_, members)| {
+            let label = state.workspaces[members[0].1].effective_project_name().to_owned();
+            Block { color: identity_color(&label), label, tiles: members.iter().map(|(_, id)| tile(id)).collect() }
+        })
+        .collect()
+}
+
+pub fn show(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    let mut map = std::mem::take(&mut state.workspace_map);
+    let key = (state.agents_version, state.workspaces_version, state.frame_now_secs / 60);
+    if map.key != Some(key) {
+        map.blocks = blocks(state);
+        map.key = Some(key);
+    }
+    // Typing goes to the search as soon as the page opens.
+    let opened = !std::mem::replace(&mut map.was_shown, true);
+    let mut open = None;
+    page(ui, "workspace_map", 1400.0, |ui| {
+        let subtitle = format!(
+            "{} in {}. The larger the tile, the more recently you were there.",
+            plural(state.workspaces.len(), "workspace"),
+            plural(map.blocks.len(), "project"),
+        );
+        let mut entered = false;
+        page_header(ui, &p, "Map", &subtitle, |ui| {
+            let width = ui.available_width().min(280.0);
+            let field = search_field(ui, &p, "map_search", &mut map.query, "Find a workspace", width);
+            if opened {
+                field.request_focus();
+            }
+            entered = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        });
+        if map.blocks.is_empty() {
+            empty_state(ui, &p, Icon::LayoutGrid, "No workspaces yet", "", None);
+            return;
+        }
+        let query = map.query.trim().to_ascii_lowercase();
+        let finds = |id: &str| {
+            query.is_empty()
+                || state.workspaces.get(id).is_some_and(|ws| ws.matches(&query))
+                || !state.workspace_agents_matching(id, &query).is_empty()
+        };
+        let mut first = None;
+        let (origin, width) = (ui.cursor().min, ui.available_width());
+        let label_height = ui_row(LABEL_HEIGHT);
+        let (mut at, mut shelf) = (Vec2::ZERO, 0.0_f32);
+        for block in &map.blocks {
+            let columns = block.tiles.len().min(COLUMNS);
+            let rows = block.tiles.len().div_ceil(COLUMNS);
+            let size = Vec2::new((columns as f32 * CELL).max(NARROWEST), label_height + rows as f32 * CELL);
+            if at.x > 0.0 && at.x + size.x > width {
+                at = Vec2::new(0.0, at.y + shelf + BLOCK_GAP.y);
+                shelf = 0.0;
+            }
+            let place = Rect::from_min_size(origin + at, size);
+            at.x += size.x + BLOCK_GAP.x;
+            shelf = shelf.max(size.y);
+            let is_visible = ui.is_rect_visible(place);
+            if !is_visible && (query.is_empty() || first.is_some()) {
+                continue;
+            }
+            let mut any = false;
+            for (n, tile) in block.tiles.iter().enumerate() {
+                let found = finds(&tile.id);
+                any |= found;
+                if found && first.is_none() {
+                    first = Some(tile.id.clone());
+                }
+                if is_visible {
+                    let cell = Vec2::new((n % COLUMNS) as f32, (n / COLUMNS) as f32) * CELL;
+                    let cell = Rect::from_min_size(place.min + Vec2::new(0.0, label_height) + cell, Vec2::splat(CELL));
+                    let is_first = !query.is_empty() && first.as_deref() == Some(tile.id.as_str());
+                    if show_tile(ui, state, tile, block.color, cell, found, is_first) {
+                        open = Some(tile.id.clone());
+                    }
+                }
+            }
+            if is_visible {
+                let tint = if any { p.foreground_muted } else { p.foreground_extra_muted.gamma_multiply(0.4) };
+                let y = place.top() + label_height * 0.5 - 2.0;
+                let font = ui_font(Weight::Medium, 12.0);
+                paint_truncated_text(ui.painter(), place.left() + 2.0, y, size.x - 4.0, &block.label, font, tint);
+            }
+        }
+        ui.allocate_space(Vec2::new(width, at.y + shelf));
+        if entered && !query.is_empty() {
+            open = open.take().or(first);
+        }
+    });
+    if let Some(id) = open {
+        map.query.clear();
+        state.select_workspace(id);
+    }
+    if state.active_view != ActiveView::Map {
+        map.was_shown = false;
+    }
+    state.workspace_map = map;
+}
+
+fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect, found: bool, is_first: bool) -> bool {
+    let p = &state.palette;
+    let response = ui.interact(cell, ui.scope_id().with(("map_tile", &tile.id)), Sense::click());
+    crate::render_cache::record_widget(&response);
+    let Some(ws) = state.workspaces.get(&tile.id) else {
+        return false;
+    };
+    let status = state.workspace_status(&tile.id);
+    let lit = response.hovered() || response.has_focus();
+    let size = if lit { (tile.size + 4.0).min(CELL - 2.0) } else { tile.size };
+    let square = Rect::from_center_size(cell.center(), Vec2::splat(size));
+    let radius = CornerRadius::same((size * 0.24) as u8);
+    let mut fill = if found { color } else { color.gamma_multiply(0.14) };
+    if status == AgentStatus::Running && found {
+        crate::ui::widgets::keep_animated();
+        fill = fill.gamma_multiply(0.45 + 0.55 * pulse_phase(state.anim_time()));
+    }
+    ui.painter().rect_filled(square, radius, fill);
+    let mark = match status {
+        AgentStatus::NeedsInput => Some(p.dot_warning),
+        AgentStatus::Failed => Some(p.dot_danger),
+        AgentStatus::RateLimited => Some(p.dot_rate_limit),
+        AgentStatus::Unread => Some(p.dot_success),
+        AgentStatus::Running => Some(p.dot_running),
+        AgentStatus::Idle => None,
+    };
+    if let Some(mark) = mark.filter(|_| found) {
+        let at = square.right_top() + Vec2::new(-1.0, 1.0);
+        ui.painter().circle_filled(at, 4.5, p.surface0);
+        ui.painter().circle_filled(at, 3.0, mark);
+    }
+    let is_open = state.selected_workspace_id.as_deref() == Some(tile.id.as_str());
+    if is_open || is_first || lit {
+        let edge = if is_first || lit { p.foreground } else { p.border_focus };
+        ui.painter().rect_stroke(square.expand(2.0), radius, Stroke::new(1.5, edge), StrokeKind::Outside);
+    }
+    let title = ws.title_across_projects();
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    let clicked = response.clicked();
+    if response.hovered() {
+        let mut lines = vec![(title.to_owned(), true), (ws.name_beside_title().to_owned(), false)];
+        if let Some(secs) = state.workspace_touched_secs(&tile.id) {
+            lines.push((format!("Last visit: {}", relative_time(secs, state.frame_now_secs)), false));
+        }
+        if let Some(last) = state.last_message(&tile.id, 120) {
+            lines.push((last.text, false));
+        }
+        lines_tooltip(response, p, &lines);
+    }
+    clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::WorkspaceDescriptor;
+
+    #[test]
+    fn a_new_workspace_goes_to_the_end_and_moves_no_other_project() {
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        let mut add = |project: &str, name: &str, day: u32| {
+            let ws = WorkspaceDescriptor {
+                id: format!("{project}/{name}"),
+                project_id: Some(project.into()),
+                project_display_name: Some(project.into()),
+                name: name.into(),
+                created_at: Some(format!("2026-01-{day:02}T00:00:00Z")),
+                ..Default::default()
+            };
+            state.workspaces.insert(ws.id.clone(), ws);
+            blocks(&state)
+                .iter()
+                .map(|block| (block.label.clone(), block.tiles.iter().map(|tile| tile.id.clone()).collect::<Vec<_>>().join(" ")))
+                .collect::<Vec<_>>()
+        };
+        add("zoo", "one", 1);
+        let before = add("api", "one", 2);
+        assert_eq!(before[0], ("zoo".into(), "zoo/one".into()), "the older project comes first");
+        assert_eq!(add("bee", "one", 3)[..2], before);
+        assert_eq!(add("zoo", "two", 4)[0].1, "zoo/one zoo/two");
+    }
+}

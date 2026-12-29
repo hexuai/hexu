@@ -569,6 +569,10 @@ pub struct BuiltinPluginUisConfig {
     pub agent_arena: bool,
     #[serde(default = "default_true")]
     pub resources: bool,
+    #[serde(default = "default_true")]
+    pub map: bool,
+    #[serde(default = "default_true")]
+    pub sweep: bool,
 }
 
 impl Default for BuiltinPluginUisConfig {
@@ -590,6 +594,8 @@ impl Default for BuiltinPluginUisConfig {
             agent_graph: true,
             agent_arena: true,
             resources: true,
+            map: true,
+            sweep: true,
         }
     }
 }
@@ -651,6 +657,14 @@ impl BuiltinPluginUisConfig {
         self.enabled && self.resources
     }
 
+    pub const fn use_map(&self) -> bool {
+        self.enabled && self.map
+    }
+
+    pub const fn use_sweep(&self) -> bool {
+        self.enabled && self.sweep
+    }
+
     pub fn has_builtin(plugin_id: &str) -> bool {
         matches!(
             plugin_id,
@@ -669,6 +683,8 @@ impl BuiltinPluginUisConfig {
                 | "tpui-agent-graph"
                 | "tpui-agent-arena"
                 | "tpui-resources"
+                | "tpui-map"
+                | "tpui-sweep"
         )
     }
 
@@ -689,6 +705,8 @@ impl BuiltinPluginUisConfig {
             "tpui-agent-graph" => self.use_agent_graph(),
             "tpui-agent-arena" => self.use_agent_arena(),
             "tpui-resources" => self.use_resources(),
+            "tpui-map" => self.use_map(),
+            "tpui-sweep" => self.use_sweep(),
             _ => false,
         }
     }
@@ -710,6 +728,8 @@ impl BuiltinPluginUisConfig {
             "tpui-agent-graph" => self.agent_graph = enabled,
             "tpui-agent-arena" => self.agent_arena = enabled,
             "tpui-resources" => self.resources = enabled,
+            "tpui-map" => self.map = enabled,
+            "tpui-sweep" => self.sweep = enabled,
             _ => return false,
         }
         true
@@ -793,6 +813,11 @@ pub struct AppConfig {
     /// Lists agents under each workspace in the sidebar.
     #[serde(default)]
     pub sidebar_show_agents: bool,
+    /// Shows workspaces with one kind of name, such as "Films: Shore", as one row.
+    #[serde(default = "default_true")]
+    pub bundle_workspaces: bool,
+    #[serde(default)]
+    pub focus_sets: Vec<crate::navigate::FocusSet>,
     #[serde(default)]
     pub tabs_on_left: bool,
     /// Lists subagents below the agents that started them.
@@ -895,6 +920,8 @@ impl Default for AppConfig {
             workspace_names: WorkspaceNames::Title,
             hide_whitespace: false,
             sidebar_show_agents: false,
+            bundle_workspaces: true,
+            focus_sets: Vec::new(),
             tabs_on_left: false,
             list_subagents: false,
             show_cpu_use: true,
@@ -1008,6 +1035,8 @@ impl AppConfig {
                         agent_graph: false,
                         agent_arena: false,
                         resources: false,
+                        map: false,
+                        sweep: false,
                     };
                 }
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, true);

@@ -328,6 +328,34 @@ excludes finished work. When only unread results remain, **Finished** shows thei
 **Working** lists running agents. Expand **Tools** for tasks, schedules, resources and statistics.
 Turn off pages you do not use in **Settings → Plugins**. Schedules still run while their page is off.
 
+#### Finding a workspace
+
+The sidebar is made for hundreds of workspaces:
+
+- A project with one workspace takes one row. Workspaces with one kind of name, such as
+  "Films: Shore" and "Films: Flora", share a row with a dot for the status of each. Three or more
+  make a bundle. Click it to open it, or turn off **Bundle related** in the menu of the list.
+- Each word of the filter can match the name, project, branch or an agent, so `holiday films` finds
+  "Films: Shore" in the project Holiday.
+- **Group by → Activity** sorts by when you last visited a workspace or wrote to it, and folds what
+  was quiet for a week.
+- Click **Workspaces** above the list to limit it to a focus set. Filter the list to make a set of
+  what it finds, or right-click a row. The filter and the inbox still cover all workspaces.
+- **Tools → Map** shows every workspace as a tile, project by project, oldest first. Type to find one.
+- **Tools → Sweep** goes through the workspaces that were quiet for a week: K keeps one for 90 days,
+  S puts it off for a week, A archives it, O opens it.
+
+| Keys | Action |
+|---|---|
+| Ctrl+1 to Ctrl+9 | Open one of the first nine workspaces in the list. Hold Ctrl to see the numbers. |
+| Alt+Left, Alt+Right, side buttons of the mouse | Back and forward through the visited workspaces (Ctrl+Command with an arrow on macOS) |
+| Alt+Q | Show the last eight workspaces. Q again goes on, letting go of Alt opens. |
+
+The **Conversations** search in the palette takes a half-remembered sentence. The daemon finds only
+exact phrases, so tpui drops words such as "the one where" and searches for the two longest others.
+
+#### Agents and changes
+
 - Ctrl+Shift+I opens the next agent needing attention without answering a request.
 - Ctrl+Alt+Enter sends a text reply and advances. Use Command instead of Ctrl on macOS.
 - Right-click an agent and choose **Open beside conversation** to compare two chats.

@@ -67,6 +67,10 @@ struct ListActions {
     toggle_pin_agent: Option<String>,
     toggle_group: Option<String>,
     copy_dir: Option<String>,
+    /// The name of a focus set, and the project or workspace to add or take out.
+    toggle_focus: Option<(String, String)>,
+    /// The name of a new focus set and its first member.
+    new_focus: Option<(String, String)>,
     hovered: Option<String>,
 }
 
@@ -604,6 +608,12 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     if state.config.builtin_plugin_uis.use_statistics() {
         row(ui, Icon::ChartColumn, "Statistics", count(0), ActiveView::Statistics);
     }
+    if state.config.builtin_plugin_uis.use_map() {
+        row(ui, Icon::LayoutGrid, "Map", count(0), ActiveView::Map);
+    }
+    if state.config.builtin_plugin_uis.use_sweep() {
+        row(ui, Icon::Hourglass, "Sweep", count(0), ActiveView::Sweep);
+    }
     // Plugins report after the connection opens. Until then every row stays, so none pops in.
     let loading = state.plugins.is_empty();
     if state.use_builtin_subscriptions() && (loading || state.has_plugin("paseo-subscriptions")) {
@@ -823,6 +833,12 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
         // Filtering opens every group, so the rows hold all matches.
         format!("{} of {total}", tree.workspace_count())
     };
+    let focus = state.active_focus_set();
+    let count = match focus.filter(|_| state.sidebar_filter.trim().is_empty()) {
+        Some(set) => format!("{} of {total}", state.workspaces.values().filter(|ws| set.holds(ws)).count()),
+        None => count,
+    };
+    let list_name = focus.map_or("Workspaces", |set| set.name.as_str()).to_owned();
     let (count, count_left) = if full_width {
         let noun = if total == 1 { "workspace" } else { "workspaces" };
         (format!("{count} {noun}"), left)
@@ -831,12 +847,17 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
             ui.painter(),
             left,
             cy,
-            rect.width() * 0.6,
-            "Workspaces",
+            rect.width() * 0.5,
+            &list_name,
             ui_font(Weight::Medium, 12.0),
-            p.foreground_muted,
+            if focus.is_some() { p.accent_bright } else { p.foreground_muted },
         );
-        (count, left + label_width + 6.0)
+        let label = Rect::from_min_max(
+            Pos2::new(rect.left() + ROW_INSET_X, rect.top()),
+            Pos2::new(left + label_width + 18.0, rect.bottom()),
+        );
+        show_focus_menu(ui, state, p, label, cy);
+        (count, left + label_width + 22.0)
     };
     paint_cached_text(
         ui.painter(),
@@ -869,6 +890,7 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
             for grouping in [
                 SidebarGrouping::ByProject,
                 SidebarGrouping::ByStatus,
+                SidebarGrouping::ByActivity,
                 SidebarGrouping::Flat,
             ] {
                 let row = MenuRow {
@@ -914,6 +936,16 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
                 state.config.save();
                 tree.mark_dirty();
             }
+            let bundle_row = MenuRow {
+                label: "Bundle related",
+                selected: state.config.bundle_workspaces,
+                ..Default::default()
+            };
+            if menu_row(ui, p, bundle_row).clicked() {
+                state.config.bundle_workspaces ^= true;
+                state.config.save();
+                tree.mark_dirty();
+            }
             let show_agents_row = MenuRow {
                 label: "Show agents",
                 selected: state.config.sidebar_show_agents,
@@ -940,6 +972,100 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
         });
 }
 
+/// The name of the list, which opens the choice of a focus set.
+fn show_focus_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, label: Rect, cy: f32) {
+    let id = ui.scope_id().with("focus_sets");
+    let button = ui.interact(label, id, Sense::click());
+    crate::render_cache::record_widget(&button);
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Focus sets"));
+    let tint = if button.hovered() || button.has_focus() { p.foreground } else { p.foreground_extra_muted };
+    paint_icon(ui, Icon::ChevronDown, Pos2::new(label.right() - 8.0, cy), 12.0, tint);
+    let rename_id = id.with("rename");
+    egui::Popup::menu(&button)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(4.0)
+        // The name of a set is edited in the menu.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(220.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let open = state.active_focus_set().map(|set| set.name.clone());
+            let all = MenuRow { label: "All workspaces", selected: open.is_none(), ..Default::default() };
+            if menu_row(ui, p, all).clicked() {
+                state.choose_focus_set(None);
+                ui.close();
+            }
+            let names: Vec<String> = state.config.focus_sets.iter().map(|set| set.name.clone()).collect();
+            if !names.is_empty() {
+                menu_caption(ui, p, "Focus sets");
+            }
+            for name in &names {
+                let row = MenuRow { label: name, selected: open.as_ref() == Some(name), ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    state.choose_focus_set(Some(name.clone()));
+                    ui.close();
+                }
+            }
+            menu_separator(ui, p);
+            let filter = state.sidebar_filter.trim();
+            if filter.is_empty() {
+                super::widgets::menu_note(
+                    ui, p, "Filter the list to make a set of what it finds, or right-click a row to add it to one.",
+                );
+            } else {
+                let label = format!("New set from “{filter}”");
+                let row = MenuRow { icon: Some(Icon::Plus), label: &label, ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    state.focus_on_filter();
+                    ui.close();
+                }
+            }
+            if let Some(open) = open {
+                let mut name = ui.data(|d| d.get_temp::<String>(rename_id)).unwrap_or_else(|| open.clone());
+                let width = ui.available_width();
+                let field = super::widgets::text_field(
+                    ui, p, "focus_set_name", &mut name, "Name of the set", width, super::widgets::FieldStyle::default(),
+                );
+                if field.lost_focus() {
+                    state.rename_focus_set(&open, &name);
+                    ui.data_mut(|d| d.remove::<String>(rename_id));
+                } else if field.has_focus() {
+                    ui.data_mut(|d| d.insert_temp(rename_id, name));
+                }
+                let row = MenuRow {
+                    icon: Some(Icon::Trash),
+                    label: "Delete this set",
+                    danger: true,
+                    ..Default::default()
+                };
+                if menu_row(ui, p, row).clicked() {
+                    state.delete_focus_set(&open);
+                    ui.close();
+                }
+            }
+        });
+}
+
+/// The rows of a context menu that put `member`, a project or a workspace, into focus sets.
+fn focus_set_rows(ui: &mut Ui, state: &AppState, p: &Palette, name: &str, member: &str, actions: &mut ListActions) {
+    super::widgets::submenu_row(ui, p, Icon::Group, "Focus sets", |ui| {
+        for set in &state.config.focus_sets {
+            let row = MenuRow { label: &set.name, selected: set.members.contains(member), ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                actions.toggle_focus = Some((set.name.clone(), member.to_owned()));
+            }
+        }
+        if !state.config.focus_sets.is_empty() {
+            menu_separator(ui, p);
+        }
+        let label = format!("New set with {name}");
+        let row = MenuRow { icon: Some(Icon::Plus), label: &label, ..Default::default() };
+        if menu_row(ui, p, row).clicked() {
+            actions.new_focus = Some((name.to_owned(), member.to_owned()));
+        }
+    });
+}
+
 fn show_empty_list(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     ui.add_space(28.0);
     let has_rows = !state.workspaces.is_empty() || !state.listed_agent_ids.is_empty();
@@ -947,6 +1073,14 @@ fn show_empty_list(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     ui.vertical_centered(|ui| {
         if filtered {
             ui.label(muted(p, "No matching workspaces"));
+            if state.features().agent_history_search {
+                ui.add_space(12.0);
+                let search = TextButton::new(ButtonKind::Secondary, "Search conversations").icon(Icon::Search);
+                if search.show(ui, p).clicked() {
+                    state.command_center.open_with_scope(CommandScope::Conversations);
+                    state.command_center.query = state.sidebar_filter.trim().to_owned();
+                }
+            }
             return;
         }
         match &state.connection {
@@ -982,6 +1116,9 @@ fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
         }
         SidebarRowKind::Agent { agent_id, .. } => {
             state.selected_agent_id.as_deref() == Some(agent_id)
+        }
+        SidebarRowKind::Bundle { members, collapsed, .. } => {
+            *collapsed && state.selected_workspace_id.as_ref().is_some_and(|id| members.contains(id))
         }
     }
 }
@@ -1061,6 +1198,11 @@ fn show_list(
 
     let group_busy = (!state.busy_workspaces.is_empty() || !state.busy_agents.is_empty())
         .then(|| tree.compute_group_busy(state));
+    let jumps: Vec<String> = if state.jump_hints.shown {
+        tree.jump_targets().map(ToOwned::to_owned).collect()
+    } else {
+        Vec::new()
+    };
     let (rows, layout) = tree.rows_and_layout(row_h, header_h, row_spacing, group_gap, tail_pad);
     let total = layout.total;
 
@@ -1096,9 +1238,16 @@ fn show_list(
                 let key = row_key(row);
                 // The selected row carries the pill, and what is under the pointer is loaded.
                 let live = is_shown(state, row) || ui.rect_contains_pointer(slot);
+                let jump = match &row.kind {
+                    SidebarRowKind::Workspace { workspace_id: id, .. } | SidebarRowKind::Agent { agent_id: id, .. } => {
+                        jumps.iter().position(|target| target == id).map(|at| at + 1)
+                    }
+                    _ => None,
+                };
                 let slip = glides.row(ui, key, y, slot.top(), || {
                     let mut look = FxHasher::default();
                     row.kind.hash(&mut look);
+                    jump.hash(&mut look);
                     let is_changed = match &row.kind {
                         SidebarRowKind::GroupHeader { collapse_key, .. } => {
                             let busy = group_busy.as_ref().and_then(|busy| busy.get(collapse_key));
@@ -1107,6 +1256,12 @@ fn show_list(
                         }
                         SidebarRowKind::Workspace { workspace_id: id, .. }
                         | SidebarRowKind::Agent { agent_id: id, .. } => pane::is_listed_changed(id),
+                        SidebarRowKind::Bundle { members, .. } => {
+                            for id in members {
+                                (state.workspace_status(id) as u8).hash(&mut look);
+                            }
+                            false
+                        }
                     };
                     let part = Part {
                         place: slot,
@@ -1116,7 +1271,7 @@ fn show_list(
                         ..Part::new(Pane::Sidebar, key)
                     };
                     pane::slot(ui, part, || {
-                        draw_row(ui, state, row, group_busy.as_ref(), slot, p, pill, actions);
+                        draw_row(ui, state, row, jump, group_busy.as_ref(), slot, p, pill, actions);
                     });
                 });
                 if pill.place() != before {
@@ -1132,11 +1287,23 @@ fn show_list(
     }
 }
 
+/// The number that opens the row with Ctrl, in the place of its age. Returns its width.
+fn paint_jump_number(ui: &Ui, p: &Palette, slot: Rect, cy: f32, number: usize) -> f32 {
+    let size = ui_row(18.0);
+    let center = Pos2::new(slot.right() - TRAILING_X - size * 0.5, cy);
+    let cap = Rect::from_center_size(center, Vec2::splat(size));
+    ui.painter().rect(cap, CornerRadius::same(5), p.surface1, Stroke::new(1.0, p.border_accent), egui::StrokeKind::Inside);
+    let font = ui_font(Weight::Medium, 11.0);
+    paint_cached_text(ui.painter(), center, Align2::CENTER_CENTER, number.to_string(), font, p.foreground);
+    size
+}
+
 fn row_key(row: &SidebarRow) -> egui::Id {
     let (kind, id) = match &row.kind {
         SidebarRowKind::GroupHeader { collapse_key, .. } => (0, collapse_key),
         SidebarRowKind::Workspace { workspace_id, .. } => (1, workspace_id),
         SidebarRowKind::Agent { agent_id, .. } => (2, agent_id),
+        SidebarRowKind::Bundle { collapse_key, .. } => (3, collapse_key),
     };
     egui::Id::unique(("sidebar_row", kind, id))
 }
@@ -1192,6 +1359,14 @@ fn apply_actions(
         }
         tree.mark_dirty();
     }
+    if let Some((set, member)) = actions.toggle_focus {
+        state.toggle_focus_member(&set, member);
+        tree.mark_dirty();
+    }
+    if let Some((name, member)) = actions.new_focus {
+        let name = state.add_focus_set(&name, [member].into());
+        state.show_toast(format!("Made the focus set {name}. Choose it above the list."));
+    }
     if let Some(dir) = actions.copy_dir {
         crate::clipboard::write_clipboard_text(ctx, &dir);
         state.show_toast("Copied directory");
@@ -1203,6 +1378,7 @@ fn draw_row(
     ui: &Ui,
     state: &AppState,
     row: &SidebarRow,
+    jump: Option<usize>,
     group_busy: Option<&std::collections::HashMap<String, f32>>,
     slot: Rect,
     p: &Palette,
@@ -1304,6 +1480,7 @@ fn draw_row(
                         actions.copy_dir = Some(dir.clone());
                     }
                     if let Some(id) = state.project_by_root.get(dir.trim_end_matches('/')) {
+                        focus_set_rows(ui, state, p, label, id, actions);
                         menu_separator(ui, p);
                         let remove_row = MenuRow {
                             icon: Some(Icon::Trash),
@@ -1325,9 +1502,61 @@ fn draw_row(
             }
         }
         SidebarRowKind::Workspace { .. } => {
-            draw_workspace_row(ui, state, row, slot, p, pill, actions);
+            draw_workspace_row(ui, state, row, jump, slot, p, pill, actions);
         }
-        SidebarRowKind::Agent { .. } => draw_agent_row(ui, state, row, slot, p, pill, actions),
+        SidebarRowKind::Agent { .. } => draw_agent_row(ui, state, row, jump, slot, p, pill, actions),
+        SidebarRowKind::Bundle { .. } => draw_bundle_row(ui, state, row, slot, p, pill, actions),
+    }
+}
+
+/// One row for related workspaces, with a dot for the status of each.
+fn draw_bundle_row(
+    ui: &Ui,
+    state: &AppState,
+    row: &SidebarRow,
+    slot: Rect,
+    p: &Palette,
+    pill: &Pill,
+    actions: &mut ListActions,
+) {
+    const DOT_STEP: f32 = 7.0;
+    const MOST_DOTS: usize = 12;
+    let SidebarRowKind::Bundle { collapse_key, label, members, collapsed, guide_depth } = &row.kind else {
+        return;
+    };
+    let density = state.config.density;
+    let id = ui.scope_id().with(("bundle", collapse_key));
+    let resp = ui.interact(slot, id, Sense::click());
+    crate::render_cache::record_widget(&resp);
+    let hot = resp.hovered() || resp.has_focus();
+    let selected = is_shown(state, row) && state.active_view == ActiveView::Conversation;
+    let p = &p.in_row(selected);
+    paint_row_fill(ui, p, pill, id, slot, selected, hot, density == DensityPreset::Compact);
+    paint_tree_guides(ui, slot, *guide_depth, density.sidebar_row_spacing(), p);
+
+    let cy = slot.center().y;
+    let indent = f32::from(*guide_depth) * INDENT_STEP;
+    let chevron = if *collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
+    paint_icon(ui, chevron, Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy), 12.0, p.foreground_muted);
+    let mut right = slot.right() - TRAILING_X;
+    right -= paint_trailing_text(ui, p, slot, cy, &members.len().to_string()) + 8.0;
+    // The ones that want something come first, so that they are never among those left out.
+    let mut statuses: Vec<AgentStatus> = members.iter().map(|id| state.workspace_status(id)).collect();
+    statuses.sort_unstable();
+    statuses.truncate(MOST_DOTS);
+    for status in statuses.into_iter().rev() {
+        ui.painter().circle_filled(Pos2::new(right - 2.5, cy), 2.5, super::tabs::dot_color(p, status));
+        right -= DOT_STEP;
+    }
+    let left = slot.left() + TEXT_COLUMN_X + indent - 2.0;
+    let tint = if hot || selected { p.foreground } else { p.foreground.lerp_to_gamma(p.foreground_muted, 0.4) };
+    paint_truncated_text(ui.painter(), left, cy, right - 6.0 - left, label, ui_font(Weight::Regular, 13.0), tint);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, ui.is_enabled(), format!("{label}, {} workspaces", members.len()))
+    });
+    flow::opens(&resp);
+    if resp.clicked() {
+        actions.toggle_group = Some(collapse_key.clone());
     }
 }
 
@@ -1344,6 +1573,7 @@ fn draw_workspace_row(
     ui: &Ui,
     state: &AppState,
     row: &SidebarRow,
+    jump: Option<usize>,
     slot: Rect,
     p: &Palette,
     pill: &Pill,
@@ -1362,6 +1592,8 @@ fn draw_workspace_row(
         collapse_key,
         collapsed,
         agent_count,
+        project_root,
+        ..
     } = &row.kind
     else {
         return;
@@ -1490,6 +1722,8 @@ fn draw_workspace_row(
         {
             actions.archive_workspace = Some(workspace_id.clone());
         }
+    } else if let Some(number) = jump {
+        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
     } else if let Some(cpu) = state.busy_workspaces.get(workspace_id) {
         let cores = state.processes.snapshot.cores;
         right -= paint_cpu_use(ui, p, right, title_y, *cpu, cores) + 8.0;
@@ -1600,6 +1834,18 @@ fn draw_workspace_row(
         if menu_row(ui, p, pin_row).clicked() {
             actions.toggle_pin_workspace = Some(workspace_id.clone());
         }
+        // Without a header, the project's own actions are here.
+        let project = project_root.as_ref().zip(ws.project_id.as_ref());
+        match project {
+            Some((dir, project_id)) => {
+                let row = MenuRow { icon: Some(Icon::FolderPlus), label: "New workspace in project", ..Default::default() };
+                if menu_row(ui, p, row).clicked() {
+                    actions.new_workspace_in_dir = Some(dir.clone());
+                }
+                focus_set_rows(ui, state, p, ws.effective_project_name(), project_id, actions);
+            }
+            None => focus_set_rows(ui, state, p, ws.display_name(), workspace_id, actions),
+        }
         if !ws_dir.is_empty() {
             let copy_row = MenuRow {
                 icon: Some(Icon::Copy),
@@ -1630,6 +1876,12 @@ fn draw_workspace_row(
         if menu_row(ui, p, archive_row).clicked() {
             actions.archive_workspace = Some(workspace_id.clone());
         }
+        if let Some((_, project_id)) = project {
+            let row = MenuRow { icon: Some(Icon::Trash), label: "Remove project", danger: true, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                actions.remove_project = Some((project_id.clone(), ws.effective_project_name().to_owned()));
+            }
+        }
     });
     if resp.clicked()
         && !toggled_expand
@@ -1645,6 +1897,7 @@ fn draw_agent_row(
     ui: &Ui,
     state: &AppState,
     row: &SidebarRow,
+    jump: Option<usize>,
     slot: Rect,
     p: &Palette,
     pill: &Pill,
@@ -1762,6 +2015,8 @@ fn draw_agent_row(
         {
             actions.archive_agent = Some(agent_id.clone());
         }
+    } else if let Some(number) = jump {
+        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
     } else if let Some(cpu) = state.busy_agents.get(agent_id) {
         let cores = state.processes.snapshot.cores;
         right -= paint_cpu_use(ui, p, right, title_y, *cpu, cores) + 8.0;

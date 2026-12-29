@@ -194,6 +194,23 @@ measured.
 Tried and rejected: inlining the projection of a point, and writing a sprite at once without sine and
 cosine when it is not turned. Instructions rose by 2–4 %, cycles stayed within the noise.
 
+## Sidebar with one-row projects and bundles
+
+2026-12-29, 4-core Xeon VM, `bench-fast`, `8ba5b39` and the change in turn, two runs each. CPU time from
+`--bench-scale sort.sidebar,frame.sidebar`, as the VM has no hardware counters.
+
+| Case | Workspaces | Before | After |
+| --- | ---: | ---: | ---: |
+| Frame, pointer over the sidebar | 100 | 203–208 µs | 206–211 µs |
+| Frame, pointer over the sidebar | 1,000 | 245–262 µs | 239–252 µs |
+| All rows built again | 100 | 179–200 µs | 197–281 µs |
+| All rows built again | 1,000 | 1.46–1.92 ms | 1.72–1.77 ms |
+
+- The frames differ by less than two runs of one build do. The new pass over the names adds 32 bytes per
+  workspace to a build of the rows.
+- Grouped by activity, each update of a workspace builds all rows again, as the group follows the time.
+- The names in the benchmark make no bundles. Upload and GPU time were not measured.
+
 ## TPUI frame time (after `64fff24`)
 
 2026-12-29, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X, Radeon RX 7900 series. A frame here is

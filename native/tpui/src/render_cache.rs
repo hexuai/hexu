@@ -997,6 +997,8 @@ pub fn compute_frame_key(
         ActiveView::Arena => 16,
         ActiveView::Spydr => 17,
         ActiveView::Statistics => 18,
+        ActiveView::Map => 19,
+        ActiveView::Sweep => 20,
     };
     h = hash_u64(
         h,
@@ -1065,7 +1067,9 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.schedules) << 7)
         | (u64::from(state.config.builtin_plugin_uis.agent_graph) << 8)
         | (u64::from(state.config.builtin_plugin_uis.agent_arena) << 9)
-        | (u64::from(state.config.builtin_plugin_uis.resources) << 10);
+        | (u64::from(state.config.builtin_plugin_uis.resources) << 10)
+        | (u64::from(state.config.builtin_plugin_uis.map) << 11)
+        | (u64::from(state.config.builtin_plugin_uis.sweep) << 12);
     h = hash_u64(h, sections);
     h = hash_u64(h, state.spydr.awaiting() as u64);
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
@@ -1149,6 +1153,8 @@ pub fn compute_frame_key(
         (state.subscriptions_revision << 1) | u64::from(state.subscriptions_refreshing),
     );
     h = hash_u64(h, state.aliases.aliases.len() as u64);
+    h = hash_opt_str(h, state.focus_set.as_deref());
+    h = hash_u64(h, u64::from(state.jump_hints.shown) | u64::from(state.config.bundle_workspaces) << 1);
     h = hash_opt_str(h, (!state.sidebar_filter.is_empty()).then_some(state.sidebar_filter.as_str()));
     h = hash_opt_str(h, (!state.composer_text.is_empty()).then_some(state.composer_text.as_str()));
     h = hash_opt_str(
@@ -1374,7 +1380,8 @@ pub fn check_cache_eligibility(
         || state.active_view == ActiveView::Arena
         || state.active_view == ActiveView::Spydr
         || state.active_view == ActiveView::Settings
-        || state.active_view == ActiveView::Statistics
+        || matches!(state.active_view, ActiveView::Statistics | ActiveView::Map | ActiveView::Sweep)
+        || state.switcher.is_some()
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer
     {
@@ -1960,7 +1967,8 @@ fn try_retained_frame_in_place(
         || state.active_view == ActiveView::Arena
         || state.active_view == ActiveView::Spydr
         || state.active_view == ActiveView::Settings
-        || state.active_view == ActiveView::Statistics
+        || matches!(state.active_view, ActiveView::Statistics | ActiveView::Map | ActiveView::Sweep)
+        || state.switcher.is_some()
         || state.active_view == ActiveView::AotPlugin
         || state.show_right_explorer
         || state.theme == crate::theme::ThemeKind::Auto
@@ -2361,7 +2369,7 @@ mod tests {
         assert_ne!(k0, k_resize);
         state.left_sidebar_width -= 10.0;
         // Pages of the sidebar that are turned off
-        for id in ["tpui-skills", "tpui-schedules", "tpui-agent-graph", "tpui-agent-arena", "tpui-resources"] {
+        for id in ["tpui-skills", "tpui-schedules", "tpui-agent-graph", "tpui-agent-arena", "tpui-resources", "tpui-map", "tpui-sweep"] {
             state.config.builtin_plugin_uis.set_builtin_for(id, false);
             assert_ne!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state), "{id}");
             state.config.builtin_plugin_uis.set_builtin_for(id, true);

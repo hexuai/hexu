@@ -40,11 +40,14 @@ pub mod statistics;
 mod storage;
 pub mod stroll;
 pub mod subagents;
+pub mod sweep;
+pub mod switcher;
 pub mod suggestions;
 pub mod tab_drag;
 pub mod tabs;
 mod terminal;
 pub(crate) mod quick_terminal;
+pub mod workspace_map;
 mod workspace_tab;
 pub mod timeline;
 pub mod turn_rail;
@@ -239,6 +242,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     quick_terminal::handle_shortcut(&ctx, state);
     handle_clipboard_events(&ctx, state);
     handle_shortcuts(&ctx, state);
+    navigate_frame(&ctx, state);
 
     let shown = (state.active_view, state.selected_agent_id.clone());
 
@@ -352,6 +356,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     stroll::show(&ctx, state);
     explorer::show_diff_popup(&ctx, state);
     command_center::show_command_center(&ctx, state);
+    switcher::show(&ctx, state);
     add_project::show_add_project(&ctx, state);
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
@@ -524,6 +529,9 @@ fn page_direction(state: &AppState, before: &PageAt) -> Vec2 {
             SidebarRowKind::Workspace { workspace_id, .. } => Some(workspace_id.as_str()) == workspace,
             SidebarRowKind::Agent { agent_id, .. } => Some(agent_id.as_str()) == agent,
             SidebarRowKind::GroupHeader { .. } => false,
+            SidebarRowKind::Bundle { members, collapsed, .. } => {
+                *collapsed && workspace.is_some_and(|id| members.iter().any(|member| member == id))
+            }
         })
     };
     let from = row(before.workspace.as_deref(), before.agent.as_deref());
@@ -576,6 +584,8 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         ActiveView::Cleanup => plugins::show_cleanup_screen(ui, state),
         ActiveView::Yolo => plugins::show_yolo_screen(ui, state),
         ActiveView::Statistics => statistics::show(ui, state),
+        ActiveView::Map => workspace_map::show(ui, state),
+        ActiveView::Sweep => sweep::show(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Settings => show_settings(ui, state, p),
         ActiveView::Conversation => {
@@ -1418,6 +1428,49 @@ fn palette_keys(state: &AppState) -> &'static str {
     if on_board(state) { "Ctrl+K" } else { "Ctrl+K or /" }
 }
 
+/// The part of moving between workspaces that is not one press of a key: what was visited, the side
+/// buttons of the mouse, and what shows while Ctrl or Alt is held.
+fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
+    state.note_visit();
+    let (ctrl, alt, has_keys, now) = ctx.input(|i| {
+        let has_keys = i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, key, .. } if !key.name().starts_with("Control")));
+        (i.focused && i.modifiers.command_only(), i.focused && i.modifiers.alt, has_keys, i.time)
+    });
+    if !state.command_center.open && ctx.memory(|m| m.top_modal_layer().is_none()) {
+        for (button, by) in [(egui::PointerButton::Extra1, -1), (egui::PointerButton::Extra2, 1)] {
+            if state.active_view != ActiveView::Browser && ctx.input(|i| i.pointer.button_pressed(button)) {
+                state.step_workspace(by);
+            }
+        }
+    }
+    let (changed, wait) = state.jump_hints.update(ctrl && !has_keys, now);
+    if changed {
+        state.changes.pane(pane::Pane::Sidebar);
+        ctx.request_repaint();
+    }
+    if let Some(wait) = wait {
+        ctx.request_repaint_after(Duration::from_secs_f64(wait));
+    }
+    // Letting go of Alt opens the chosen workspace. A window that lost the focus chooses nothing.
+    if !alt && let Some(switcher) = state.switcher.take()
+        && ctx.input(|i| i.focused)
+        && let Some(id) = switcher.ids.get(switcher.at)
+        && state.workspaces.contains_key(id)
+    {
+        state.select_workspace(id.clone());
+    }
+}
+
+/// Takes Alt+Q, and the letter that some systems send with it.
+fn take_switcher_key(input: &mut egui::InputState, modifiers: Modifiers) -> bool {
+    let pressed = input.consume_key(modifiers, Key::Q);
+    if pressed {
+        let is_letter = |event: &egui::Event| matches!(event, egui::Event::Text(text) if ["q", "Q", "œ", "Œ"].contains(&text.as_str()));
+        input.events.retain(|event| !is_letter(event));
+    }
+    pressed
+}
+
 fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     if state.terminal_has_focus(ctx) {
         return;
@@ -1484,6 +1537,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || egui::Popup::is_any_open(ctx);
     let on_board = on_board(state);
     let slash_searches = !on_board && !editing;
+    // Its form goes from one question to the next with the keys for Back and Forward.
+    let asks_questions = state.pending_permissions_for_selected().iter().any(|request| request.questions().is_some());
 
     ctx.input_mut(|i| {
         // Most specific modifiers first: Ctrl+Alt+T before Ctrl+T, Ctrl+Shift+Tab before Ctrl+Tab.
@@ -1508,6 +1563,29 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             return;
         }
         let events = i.events.len();
+        if take_switcher_key(i, Modifiers::ALT | Modifiers::SHIFT) {
+            state.step_switcher(-1);
+        } else if take_switcher_key(i, Modifiers::ALT) {
+            state.step_switcher(1);
+        }
+        if let Some(switcher) = &mut state.switcher {
+            for (key, by) in [(Key::ArrowRight, 1), (Key::ArrowLeft, -1), (Key::ArrowDown, 4), (Key::ArrowUp, -4)] {
+                if i.consume_key(Modifiers::ALT, key) {
+                    switcher.step(by);
+                }
+            }
+            if i.consume_key(Modifiers::ALT, Key::Escape) {
+                state.switcher = None;
+            }
+        } else if state.active_view != ActiveView::Browser && !state.command_center.open && (editing || !asks_questions) {
+            // On a Mac, Option and an arrow move by a word.
+            let modifiers = if cfg!(target_os = "macos") { Modifiers::MAC_CMD | Modifiers::CTRL } else { Modifiers::ALT };
+            if i.consume_key(modifiers, Key::ArrowLeft) {
+                state.step_workspace(-1);
+            } else if i.consume_key(modifiers, Key::ArrowRight) {
+                state.step_workspace(1);
+            }
+        }
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P) {
             stroll = true;
         } else if i.consume_key(Modifiers::COMMAND, Key::P) {
@@ -1674,7 +1752,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 }
             }
         }
-        // Ctrl+1..9 opens a workspace, Alt+1..9 a tab
+        // Ctrl+1..9 opens a workspace as the sidebar lists them, Alt+1..9 a tab
         let num_keys = [
             Key::Num1,
             Key::Num2,
@@ -1691,10 +1769,14 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 tabs::jump_to_tab(state, idx + 1);
             }
             if i.consume_key(Modifiers::COMMAND, key) {
-                if let Some(ws_id) = state.sorted_workspace_ids.get(idx).cloned() {
-                    state.select_workspace(ws_id);
-                } else if let Some(id) = state.listed_agent_ids.get(idx).cloned() {
-                    state.select_agent(id);
+                let mut tree = std::mem::take(&mut state.sidebar_tree);
+                tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
+                let id = tree.jump_targets().nth(idx).map(ToOwned::to_owned);
+                state.sidebar_tree = tree;
+                match id {
+                    Some(id) if state.workspaces.contains_key(&id) => state.select_workspace(id),
+                    Some(id) => state.select_agent(id),
+                    None => {}
                 }
             }
         }
@@ -2310,6 +2392,102 @@ mod tests {
 
     fn press_with(key: Key, modifiers: Modifiers) -> Vec<egui::Event> {
         vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+    }
+
+    /// Three projects with a workspace each, "w0" to "w2", in the order of their names.
+    fn state_with_workspaces() -> (egui::Context, AppState) {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        for n in 0..3 {
+            let ws = crate::protocol::WorkspaceDescriptor {
+                id: format!("w{n}"),
+                project_id: Some(format!("p{n}")),
+                project_display_name: Some(format!("Project {n}")),
+                name: "Main".into(),
+                // Sorted by age, the last project would come first.
+                updated_at: Some(format!("2026-01-0{}T00:00:00Z", n + 1)),
+                ..Default::default()
+            };
+            state.workspaces.insert(ws.id.clone(), ws);
+        }
+        state.rebuild_sorted_workspaces();
+        run_pass(&ctx, &mut state, Vec::new());
+        (ctx, state)
+    }
+
+    #[test]
+    fn keys_and_mouse_buttons_go_through_the_visited_workspaces() {
+        let (ctx, mut state) = state_with_workspaces();
+        for key in [Key::Num1, Key::Num2, Key::Num3] {
+            run_pass(&ctx, &mut state, press_with(key, Modifiers::COMMAND));
+        }
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("w2"), "Ctrl+3 opens the third row");
+        run_pass(&ctx, &mut state, press_with(Key::ArrowLeft, Modifiers::ALT));
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("w1"));
+        let press = |button| {
+            let pos = Pos2::new(600.0, 300.0);
+            vec![egui::Event::PointerButton { pos, button, pressed: true, modifiers: Modifiers::NONE }]
+        };
+        run_pass(&ctx, &mut state, press(egui::PointerButton::Extra1));
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("w0"));
+        run_pass(&ctx, &mut state, press(egui::PointerButton::Extra2));
+        run_pass(&ctx, &mut state, press_with(Key::ArrowRight, Modifiers::ALT));
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("w2"));
+    }
+
+    #[test]
+    fn letting_go_of_alt_opens_the_chosen_card() {
+        let (ctx, mut state) = state_with_workspaces();
+        for id in ["w0", "w1", "w2"] {
+            state.select_workspace(id.into());
+            run_pass(&ctx, &mut state, Vec::new());
+        }
+        let hold = |state: &mut AppState, mut events: Vec<egui::Event>, modifiers: Modifiers| {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let input = egui::RawInput { focused: true, ..raw_input(events) };
+            ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
+        };
+        let text = state.composer_text.clone();
+        let mut press = press_with(Key::Q, Modifiers::ALT);
+        press.push(egui::Event::Text("q".into()));
+        hold(&mut state, press.clone(), Modifiers::ALT);
+        assert_eq!(state.switcher.as_ref().map(|s| (s.ids.join(" "), s.at)), Some(("w2 w1 w0".into(), 1)));
+        hold(&mut state, press, Modifiers::ALT);
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("w2"), "it waits for Alt");
+        hold(&mut state, Vec::new(), Modifiers::NONE);
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("w0"));
+        assert!(state.switcher.is_none());
+        assert_eq!(state.composer_text, text);
+
+        hold(&mut state, press_with(Key::Q, Modifiers::ALT), Modifiers::ALT);
+        hold(&mut state, press_with(Key::Escape, Modifiers::ALT), Modifiers::ALT);
+        hold(&mut state, Vec::new(), Modifiers::NONE);
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("w0"), "Escape cancels");
+    }
+
+    #[test]
+    fn the_sweep_puts_off_what_is_kept() {
+        let (ctx, mut state) = state_with_workspaces();
+        state.open_view(ActiveView::Sweep);
+        run_pass(&ctx, &mut state, Vec::new());
+        ctx.memory_mut(|m| m.stop_text_input());
+        assert_eq!(state.quiet_workspaces().len(), 3);
+        run_pass(&ctx, &mut state, press_with(Key::K, Modifiers::NONE));
+        assert_eq!(state.quiet_workspaces().len(), 2);
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, press_with(Key::S, Modifiers::NONE));
+        assert_eq!((state.quiet_workspaces().len(), state.workspaces.len()), (1, 3));
+    }
+
+    #[test]
+    fn enter_on_the_map_opens_the_first_match() {
+        let (ctx, mut state) = state_with_workspaces();
+        state.open_view(ActiveView::Map);
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("project 1".into())]);
+        run_pass(&ctx, &mut state, press_with(Key::Enter, Modifiers::NONE));
+        assert_eq!(state.selected_workspace_id.as_deref(), Some("w1"));
+        assert_eq!(state.active_view, ActiveView::Conversation);
     }
 
     #[test]
@@ -3643,6 +3821,8 @@ mod tests {
             ("tpui-agent-graph", "Agent graph", ActiveView::AgentGraph),
             ("tpui-agent-arena", "Agent arena", ActiveView::Arena),
             ("tpui-resources", "Resources", ActiveView::Processes),
+            ("tpui-map", "Map", ActiveView::Map),
+            ("tpui-sweep", "Sweep", ActiveView::Sweep),
         ] {
             assert!(has_row(&mut state, label), "{label}");
             state.active_view = view;

@@ -1,4 +1,5 @@
 use crate::config::WorkspaceNames;
+use crate::navigate::{Recency, bundles};
 use crate::protocol::{AgentStatus, WorkspaceDescriptor, is_main_name};
 use crate::state::{AgentEntry, AppState, SidebarGrouping, model_name, provider_name_cow};
 use crate::subagents::parent_id;
@@ -65,6 +66,21 @@ pub enum SidebarRowKind {
         collapsed: bool,
         /// Number of top-level agents in this workspace.
         agent_count: usize,
+        /// The folder of the project if the row stands for the project too, as its only workspace.
+        project_root: Option<String>,
+        /// Whether a visual gap should appear above this row.
+        has_top_gap: bool,
+    },
+    /// One row for several related workspaces, folded until it is clicked.
+    Bundle {
+        /// Stable key stored in `AppState::collapsed_groups` while the bundle is open.
+        collapse_key: String,
+        label: String,
+        /// The IDs of its workspaces.
+        members: Vec<String>,
+        collapsed: bool,
+        /// Number of 1px vertical `tree_guide` lines to paint on the left.
+        guide_depth: u8,
     },
     /// Individual agent or subagent row (shown when `sidebar_show_agents` is on, or fallback).
     Agent {
@@ -86,6 +102,17 @@ pub enum SidebarRowKind {
         /// Whether this row is a subagent nested below its parent agent.
         is_subagent: bool,
     },
+}
+
+/// What tells the project of a workspace's row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Naming {
+    /// The header above it.
+    Header,
+    /// The row itself, beside the workspace's name.
+    Own,
+    /// The row itself, which stands for the project.
+    Project,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +138,7 @@ pub struct SidebarLayout {
 pub struct WorkspaceRowLoc {
     range: Range<usize>,
     row_idx: usize,
-    inside_project_group: bool,
+    naming: Naming,
 }
 
 /// Cached sidebar tree.
@@ -127,7 +154,7 @@ pub struct SidebarTree {
     project_parents: HashMap<String, String>,
     /// Contiguous workspace-row slices per group (populated when `!show_agents` and no filter)
     /// for O(log(W/P)) incremental workspace updates.
-    ws_group_ranges: HashMap<String, (Range<usize>, bool)>,
+    ws_group_ranges: HashMap<String, (Range<usize>, Naming)>,
     /// Cached vertical row layout for O(log R) viewport binary search.
     layout: Option<SidebarLayout>,
 }
@@ -179,7 +206,10 @@ impl SidebarTree {
                     SidebarRowKind::GroupHeader { has_top_gap, .. } => {
                         (if *has_top_gap { group_gap } else { 0.0 }, header_h)
                     }
-                    SidebarRowKind::Workspace { .. } | SidebarRowKind::Agent { .. } => (0.0, row_h),
+                    SidebarRowKind::Workspace { has_top_gap: true, .. } => (group_gap, row_h),
+                    SidebarRowKind::Workspace { .. }
+                    | SidebarRowKind::Agent { .. }
+                    | SidebarRowKind::Bundle { .. } => (0.0, row_h),
                 };
                 y += gap;
                 row_tops.push(y);
@@ -212,6 +242,8 @@ impl SidebarTree {
         let ws = state.workspaces.get(ws_id)?;
         let group_key: Cow<'_, str> = match state.sidebar_grouping {
             SidebarGrouping::Flat => Cow::Borrowed(""),
+            // Each update can move the row to another section.
+            SidebarGrouping::ByActivity => return None,
             SidebarGrouping::ByStatus => Cow::Borrowed(match status_bucket(state.workspace_status(ws_id)) {
                 0 => "Needs attention",
                 1 => "Running",
@@ -231,7 +263,7 @@ impl SidebarTree {
                 }
             }
         };
-        let &(ref range, inside_project_group) = self.ws_group_ranges.get(group_key.as_ref())?;
+        let &(ref range, naming) = self.ws_group_ranges.get(group_key.as_ref())?;
         let slice = self.rows.get(range.clone())?;
         let rel = slice
             .binary_search_by(|row| match &row.kind {
@@ -244,7 +276,7 @@ impl SidebarTree {
         Some(WorkspaceRowLoc {
             range: range.clone(),
             row_idx: range.start + rel,
-            inside_project_group,
+            naming,
         })
     }
 
@@ -270,8 +302,8 @@ impl SidebarTree {
             return false;
         }
         let agents = state.agents_in(ws_id);
-        let meta = build_workspace_meta(state, ws, agents, loc.inside_project_group);
-        let title_str = workspace_row_title(state, ws, loc.inside_project_group);
+        let meta = build_workspace_meta(state, ws, agents, loc.naming);
+        let title_str = workspace_row_title(state, ws, loc.naming);
         if let SidebarRowKind::Workspace {
             workspace_id,
             title,
@@ -336,7 +368,7 @@ impl SidebarTree {
                     continue;
                 }
                 let key: Cow<'_, str> = match state.sidebar_grouping {
-                    SidebarGrouping::Flat => continue,
+                    SidebarGrouping::Flat | SidebarGrouping::ByActivity => continue,
                     SidebarGrouping::ByStatus => Cow::Borrowed(match status_bucket(state.workspace_status(ws_id)) {
                         0 => "Needs attention",
                         1 => "Running",
@@ -371,11 +403,11 @@ impl SidebarTree {
                 let Some(entry) = state.agents.get(agent_id) else {
                     continue;
                 };
-                if has_filter && !entry.title_lower.contains(&filter_lower) {
+                if has_filter && !entry.matches(&filter_lower) {
                     continue;
                 }
                 let key: Cow<'_, str> = match state.sidebar_grouping {
-                    SidebarGrouping::Flat => continue,
+                    SidebarGrouping::Flat | SidebarGrouping::ByActivity => continue,
                     SidebarGrouping::ByStatus => Cow::Borrowed(match status_bucket(state.agent_status(agent_id)) {
                         0 => "Needs attention",
                         1 => "Running",
@@ -428,6 +460,24 @@ impl SidebarTree {
         }
     }
 
+    /// The workspaces, or agents where there are none, that Ctrl+1 to Ctrl+9 open: the first in the
+    /// list as it is shown.
+    pub fn jump_targets(&self) -> impl Iterator<Item = &str> {
+        const KEYS: usize = 9;
+        let of_workspaces = self.rows.iter().any(|row| matches!(row.kind, SidebarRowKind::Workspace { .. }));
+        let id = move |row: &'_ SidebarRow| match &row.kind {
+            SidebarRowKind::Workspace { .. } => of_workspaces,
+            SidebarRowKind::Agent { is_subagent, .. } => !of_workspaces && !is_subagent,
+            _ => false,
+        };
+        self.rows.iter().filter(move |row| id(row)).take(KEYS).filter_map(|row| match &row.kind {
+            SidebarRowKind::Workspace { workspace_id: id, .. } | SidebarRowKind::Agent { agent_id: id, .. } => {
+                Some(id.as_str())
+            }
+            _ => None,
+        })
+    }
+
     /// Rebuilds the cached flat row list only when dirty or when structural counts/options change.
     /// Steady-state frames do O(1) work and zero heap allocations.
     pub fn ensure_fresh(&mut self, state: &AppState, nested: bool) {
@@ -441,6 +491,12 @@ impl SidebarTree {
             ^ ((state.config.list_subagents as u64) << 2)
             ^ ((nested as u64) << 1)
             ^ (state.sidebar_filter.len() as u64);
+        // The sections go by age.
+        let fast_fp = if state.sidebar_grouping == SidebarGrouping::ByActivity {
+            fast_fp ^ (state.frame_now_secs / 600).cast_unsigned().wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        } else {
+            fast_fp
+        };
         if !self.dirty && self.fingerprint == Some(fast_fp) {
             return;
         }
@@ -477,9 +533,11 @@ impl SidebarTree {
             String::new()
         };
 
+        // A search looks beyond the focus set.
+        let focus = state.active_focus_set().filter(|_| !has_filter);
         let matches_ws = |ws_id: &str| -> bool {
             if !has_filter {
-                return true;
+                return focus.is_none_or(|set| state.workspaces.get(ws_id).is_some_and(|ws| set.holds(ws)));
             }
             let Some(ws) = state.workspaces.get(ws_id) else {
                 return false;
@@ -490,15 +548,32 @@ impl SidebarTree {
 
         match state.sidebar_grouping {
             SidebarGrouping::Flat => {
-                let start = self.rows.len();
                 let ids: Vec<&String> = state
                     .sorted_workspace_ids
                     .iter()
                     .filter(|id| matches_ws(id))
                     .collect();
-                self.push_workspace_rows(state, &ids, false, 0, None, None);
-                if !has_filter && !state.config.sidebar_show_agents {
-                    self.ws_group_ranges.insert(String::new(), (start..self.rows.len(), false));
+                self.push_group(state, "", &ids, Naming::Own, 0, None, None);
+            }
+            SidebarGrouping::ByActivity => {
+                let ids = state.sorted_workspace_ids.iter().filter(|id| matches_ws(id));
+                let (pinned, rest): (Vec<&String>, Vec<&String>) = ids.partition(|id| state.workspace_is_pinned(id));
+                self.push_section(state, "Pinned", &pinned, false, Some(true));
+                let mut sections = Recency::ALL.map(|recency| (recency, Vec::new()));
+                for id in rest {
+                    let recency = state.workspace_recency(id);
+                    if let Some((_, ids)) = sections.iter_mut().find(|(section, _)| *section == recency) {
+                        // By the user's own visits, since the agents' updates would keep moving the rows.
+                        ids.push((state.workspace_status(id), std::cmp::Reverse(state.workspace_touched_secs(id)), id));
+                    }
+                }
+                for (recency, mut ids) in sections {
+                    ids.sort_by_key(|&(status, touched, _)| (status, touched));
+                    let ids: Vec<&String> = ids.into_iter().map(|(_, _, id)| id).collect();
+                    // Its key is kept while it is open.
+                    let folded = recency == Recency::Quiet && !has_filter && !state.collapsed_groups.contains("Quiet")
+                        || recency != Recency::Quiet && is_folded(state, recency.label());
+                    self.push_section(state, recency.label(), &ids, folded, Some(false));
                 }
             }
             SidebarGrouping::ByStatus => {
@@ -529,11 +604,7 @@ impl SidebarTree {
                     });
                     first_section = false;
                     if !collapsed {
-                        let start = self.rows.len();
-                        self.push_workspace_rows(state, &bucket_ids, false, 0, None, None);
-                        if !has_filter && !state.config.sidebar_show_agents {
-                            self.ws_group_ranges.insert(label.to_owned(), (start..self.rows.len(), false));
-                        }
+                        self.push_group(state, label, &bucket_ids, Naming::Own, 0, None, None);
                     }
                 }
             }
@@ -563,11 +634,7 @@ impl SidebarTree {
                     });
                     first_section = false;
                     if !collapsed {
-                        let start = self.rows.len();
-                        self.push_workspace_rows(state, &pinned_ids, false, 1, Some(true), None);
-                        if !has_filter && !state.config.sidebar_show_agents {
-                            self.ws_group_ranges.insert("Pinned".to_owned(), (start..self.rows.len(), false));
-                        }
+                        self.push_group(state, "Pinned", &pinned_ids, Naming::Own, 1, Some(true), None);
                     }
                 }
 
@@ -639,7 +706,8 @@ impl SidebarTree {
 
         // Include empty projects when not filtering.
         if !has_filter {
-            for prj in &state.empty_projects {
+            let focus = state.active_focus_set();
+            for prj in state.empty_projects.iter().filter(|prj| focus.is_none_or(|set| set.members.contains(&prj.project_id))) {
                 let norm_dir = normalize_folder_path(&prj.project_root_path);
                 if group_map.contains_key(&prj.project_id)
                     || (!norm_dir.is_empty() && group_map.contains_key(&norm_dir))
@@ -706,7 +774,9 @@ impl SidebarTree {
         }
 
         let mut hidden_above_depth: Option<u8> = None;
-        for (proj_idx, depth) in ordered_nodes {
+        // Whether the rows above belong to a header, from which a row of its own is set apart.
+        let mut below_header = !first_section;
+        for (at, &(proj_idx, depth)) in ordered_nodes.iter().enumerate() {
             if let Some(fold_depth) = hidden_above_depth {
                 if depth > fold_depth {
                     continue;
@@ -714,6 +784,25 @@ impl SidebarTree {
                 hidden_above_depth = None;
             }
             let proj = &projects[proj_idx];
+            let has_children = ordered_nodes.get(at + 1).is_some_and(|&(_, next)| next > depth);
+            if let ([_], false) = (proj.item_ids.as_slice(), has_children) {
+                let start = self.rows.len();
+                let identity = (identity_color(&proj.label), identity_initial(&proj.label));
+                self.push_workspace_rows(state, &proj.item_ids, Naming::Project, depth, Some(false), Some(identity));
+                if let Some(SidebarRowKind::Workspace { project_root, has_top_gap, .. }) =
+                    self.rows.get_mut(start).map(|row| &mut row.kind)
+                {
+                    *project_root = (!proj.norm_dir.is_empty()).then(|| proj.norm_dir.clone());
+                    *has_top_gap = below_header && depth == 0;
+                }
+                self.keep_range(state, &proj.collapse_key, start, Naming::Project);
+                if depth == 0 {
+                    below_header = false;
+                }
+                first_section = false;
+                continue;
+            }
+            below_header = true;
             let collapsed = is_folded(state, &proj.collapse_key);
             let display_count = if collapsed {
                 subtree_counts[proj_idx]
@@ -739,19 +828,15 @@ impl SidebarTree {
                 hidden_above_depth = Some(depth);
                 continue;
             }
-            let start = self.rows.len();
-            self.push_workspace_rows(
+            self.push_group(
                 state,
+                &proj.collapse_key,
                 &proj.item_ids,
-                true,
+                Naming::Header,
                 depth.saturating_add(1),
                 Some(false),
                 Some((id_color, id_char)),
             );
-            if !has_filter && !state.config.sidebar_show_agents {
-                self.ws_group_ranges
-                    .insert(proj.collapse_key.clone(), (start..self.rows.len(), true));
-            }
         }
 
         if !unowned.is_empty() {
@@ -770,11 +855,118 @@ impl SidebarTree {
                 },
             });
             if !collapsed {
-                let start = self.rows.len();
-                self.push_workspace_rows(state, &unowned, false, 1, Some(false), None);
-                if !has_filter && !state.config.sidebar_show_agents {
-                    self.ws_group_ranges
-                        .insert(label.to_owned(), (start..self.rows.len(), false));
+                self.push_group(state, label, &unowned, Naming::Own, 1, Some(false), None);
+            }
+        }
+    }
+
+    /// A header without a project and the workspaces below it.
+    fn push_section(&mut self, state: &AppState, label: &str, ids: &[&String], collapsed: bool, pinned: Option<bool>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.rows.push(SidebarRow {
+            kind: SidebarRowKind::GroupHeader {
+                collapse_key: label.to_owned(),
+                label: label.to_owned(),
+                count_label: ids.len().to_string(),
+                collapsed,
+                identity: None,
+                project_root: None,
+                depth: 0,
+                has_top_gap: !self.rows.is_empty(),
+            },
+        });
+        if !collapsed {
+            self.push_group(state, label, ids, Naming::Own, 0, pinned, None);
+        }
+    }
+
+    /// Remembers where the rows of a group are, for updates of single workspaces.
+    fn keep_range(&mut self, state: &AppState, key: &str, start: usize, naming: Naming) {
+        if state.sidebar_filter.trim().is_empty() && !state.config.sidebar_show_agents {
+            self.ws_group_ranges.insert(key.to_owned(), (start..self.rows.len(), naming));
+        }
+    }
+
+    /// The workspaces of the group `key`, with related ones in bundles.
+    #[allow(clippy::too_many_arguments)]
+    fn push_group(
+        &mut self,
+        state: &AppState,
+        key: &str,
+        ids: &[&String],
+        naming: Naming,
+        guide_depth: u8,
+        known_pinned: Option<bool>,
+        group_identity: Option<(Color32, char)>,
+    ) {
+        let bundled = if state.config.bundle_workspaces && state.sidebar_filter.trim().is_empty() {
+            let names: Vec<(&str, &str)> = ids
+                .iter()
+                .map(|id| {
+                    state.workspaces.get(*id).map_or(("", ""), |ws| {
+                        (ws.effective_project_name(), ws.sidebar_name(state.config.workspace_names))
+                    })
+                })
+                .collect();
+            bundles(&names, naming == Naming::Own)
+        } else {
+            Vec::new()
+        };
+        if bundled.is_empty() {
+            let start = self.rows.len();
+            self.push_workspace_rows(state, ids, naming, guide_depth, known_pinned, group_identity);
+            return self.keep_range(state, key, start, naming);
+        }
+        let mut in_bundle = vec![false; ids.len()];
+        for &at in bundled.iter().flat_map(|bundle| &bundle.members) {
+            in_bundle[at] = true;
+        }
+        let mut next = bundled.iter().peekable();
+        for (at, id) in ids.iter().enumerate() {
+            if !in_bundle[at] {
+                self.push_workspace_rows(state, &[*id], naming, guide_depth, known_pinned, group_identity);
+                continue;
+            }
+            // A bundle stands where its first workspace would.
+            let Some(bundle) = next.next_if(|bundle| bundle.members[0] == at) else {
+                continue;
+            };
+            let members: Vec<&String> = bundle.members.iter().map(|&at| ids[at]).collect();
+            let collapse_key = format!("bundle:{key}:{}", bundle.label);
+            let collapsed = !state.collapsed_groups.contains(&collapse_key);
+            self.rows.push(SidebarRow {
+                kind: SidebarRowKind::Bundle {
+                    collapse_key,
+                    label: bundle.label.clone(),
+                    members: members.iter().map(|id| (*id).clone()).collect(),
+                    collapsed,
+                    guide_depth,
+                },
+            });
+            if collapsed {
+                continue;
+            }
+            let start = self.rows.len();
+            // Workspaces of one name differ by their project.
+            let naming = if bundle.told.is_some() { naming } else { Naming::Project };
+            self.push_workspace_rows(state, &members, naming, guide_depth + 1, known_pinned, group_identity);
+            for row in &mut self.rows[start..] {
+                let SidebarRowKind::Workspace { workspace_id, title, .. } = &mut row.kind else {
+                    continue;
+                };
+                let Some(ws) = state.workspaces.get(workspace_id) else {
+                    continue;
+                };
+                match bundle.told {
+                    Some(_) => {
+                        let name = ws.sidebar_name(state.config.workspace_names);
+                        if let Some((_, rest)) = name.split_once(": ") {
+                            *title = rest.trim().to_owned();
+                        }
+                    }
+                    None => *title = project_label(state, ws).to_owned(),
                 }
             }
         }
@@ -784,7 +976,7 @@ impl SidebarTree {
         &mut self,
         state: &AppState,
         ids: &[&String],
-        inside_project_group: bool,
+        naming: Naming,
         guide_depth: u8,
         known_pinned: Option<bool>,
         group_identity: Option<(Color32, char)>,
@@ -811,8 +1003,8 @@ impl SidebarTree {
             };
             let collapsed = expandable && is_folded(state, &collapse_key);
 
-            let meta = build_workspace_meta(state, ws, agents, inside_project_group);
-            let title = workspace_row_title(state, ws, inside_project_group);
+            let meta = build_workspace_meta(state, ws, agents, naming);
+            let title = workspace_row_title(state, ws, naming);
             let (id_color, id_initial) = match group_identity {
                 Some(pair) => pair,
                 None => {
@@ -830,12 +1022,14 @@ impl SidebarTree {
                     identity_color: id_color,
                     identity_initial: id_initial,
                     pinned,
-                    inside_project_group,
+                    inside_project_group: naming == Naming::Header,
                     guide_depth,
                     expandable,
                     collapse_key,
                     collapsed,
                     agent_count,
+                    project_root: None,
+                    has_top_gap: false,
                 },
             });
 
@@ -896,7 +1090,7 @@ impl SidebarTree {
         };
 
         let matches_filter = |entry: &AgentEntry| -> bool {
-            !has_filter || entry.title_lower.contains(&filter_lower)
+            !has_filter || entry.matches(&filter_lower)
         };
 
         match state.sidebar_grouping {
@@ -905,7 +1099,7 @@ impl SidebarTree {
                 let ids: Vec<_> = state.listed_agent_ids.iter().filter(matching).collect();
                 self.push_fallback_agents(state, &ids, false, 0);
             }
-            SidebarGrouping::ByStatus => {
+            SidebarGrouping::ByStatus | SidebarGrouping::ByActivity => {
                 let buckets = [
                     ("Needs attention", 0u8),
                     ("Running", 1u8),
@@ -1260,15 +1454,32 @@ fn push_meta_part(out: &mut String, part: &str) {
     out.push_str(part);
 }
 
-/// The title of a workspace's row. Outside its project's group a main workspace also names the
-/// project: beside its own name in one-line rows, instead of it where the second line has the name.
+fn project_label<'a>(state: &'a AppState, ws: &'a WorkspaceDescriptor) -> &'a str {
+    ws.project_id
+        .as_deref()
+        .and_then(|pid| state.projects.get(pid))
+        .map_or_else(|| ws.effective_project_name(), |project| project.effective_name())
+}
+
+/// The title of a workspace's row. One that stands for its project starts with the project's name.
+/// Outside its project's group a main workspace also names the project: beside its own name in
+/// one-line rows, instead of it where the second line has the name.
 fn workspace_row_title<'a>(
-    state: &AppState,
+    state: &'a AppState,
     ws: &'a WorkspaceDescriptor,
-    inside_project_group: bool,
+    naming: Naming,
 ) -> Cow<'a, str> {
     let name = ws.sidebar_name(state.config.workspace_names);
-    if inside_project_group || !is_main_name(name) {
+    if naming == Naming::Project {
+        let project = project_label(state, ws);
+        let tells_more = !is_main_name(name) && !name.eq_ignore_ascii_case(project);
+        return if tells_more && !state.config.density.is_two_line_sidebar() {
+            format!("{project} · {name}").into()
+        } else {
+            project.into()
+        };
+    }
+    if naming == Naming::Header || !is_main_name(name) {
         return name.into();
     }
     let project = ws.effective_project_name();
@@ -1283,19 +1494,16 @@ fn build_workspace_meta(
     state: &AppState,
     ws: &WorkspaceDescriptor,
     agents: &[String],
-    inside_project_group: bool,
+    naming: Naming,
 ) -> String {
     let mut out = String::new();
-    if !inside_project_group {
-        let name = ws.sidebar_name(state.config.workspace_names);
-        push_meta_part(
-            &mut out,
-            if is_main_name(name) {
-                name
-            } else {
-                ws.effective_project_name()
-            },
-        );
+    let name = ws.sidebar_name(state.config.workspace_names);
+    match naming {
+        Naming::Header => {}
+        Naming::Own if is_main_name(name) => push_meta_part(&mut out, name),
+        Naming::Own => push_meta_part(&mut out, ws.effective_project_name()),
+        Naming::Project if is_main_name(name) => {}
+        Naming::Project => push_meta_part(&mut out, name),
     }
     if state.config.workspace_names == WorkspaceNames::Title
         && let Some(branch) = ws.telling_branch()
@@ -1675,10 +1883,10 @@ mod tests {
         let ws = &state.workspaces["ws_wt"];
         assert_eq!(ws.sidebar_name(WorkspaceNames::Title), "Fix the login");
         assert_eq!(ws.sidebar_name(WorkspaceNames::Branch), "fix-login");
-        assert_eq!(build_workspace_meta(&state, ws, &[], true), "fix-login");
+        assert_eq!(build_workspace_meta(&state, ws, &[], Naming::Header), "fix-login");
         state.config.workspace_names = WorkspaceNames::Branch;
         let ws = &state.workspaces["ws_wt"];
-        assert_eq!(build_workspace_meta(&state, ws, &[], true), "", "the title says it already");
+        assert_eq!(build_workspace_meta(&state, ws, &[], Naming::Header), "", "the title says it already");
         let no_branch = WorkspaceDescriptor { name: "Notes".into(), ..Default::default() };
         assert_eq!(no_branch.sidebar_name(WorkspaceNames::Branch), "Notes");
     }
@@ -1694,6 +1902,7 @@ mod tests {
             .iter()
             .map(|r| match &r.kind {
                 SidebarRowKind::GroupHeader { label, depth, .. } => ("prj", label.as_str(), *depth),
+                SidebarRowKind::Bundle { label, .. } => panic!("unexpected bundle {label}"),
                 SidebarRowKind::Workspace {
                     workspace_id,
                     guide_depth,
@@ -1730,6 +1939,7 @@ mod tests {
             .iter()
             .map(|r| match &r.kind {
                 SidebarRowKind::GroupHeader { label, depth, .. } => ("prj", label.as_str(), *depth),
+                SidebarRowKind::Bundle { label, .. } => panic!("unexpected bundle {label}"),
                 SidebarRowKind::Workspace {
                     workspace_id,
                     guide_depth,
@@ -1762,6 +1972,169 @@ mod tests {
         );
     }
 
+    /// Workspaces as project and name, each with its own ID "project/name".
+    fn make_named_state(names: &[(&str, &str)]) -> AppState {
+        let mut state = make_state(Vec::new());
+        for (project, name) in names {
+            let id = format!("{project}/{name}");
+            let ws = WorkspaceDescriptor {
+                id: id.clone(),
+                project_id: Some(format!("id_{project}")),
+                project_display_name: Some((*project).into()),
+                project_root_path: Some(format!("/home/u/{project}")),
+                name: (*name).into(),
+                ..Default::default()
+            };
+            state.workspaces.insert(id, ws);
+        }
+        state.config.sidebar_sort = crate::config::SidebarSort::AlphabeticalAsc;
+        state.rebuild_sorted_workspaces();
+        state
+    }
+
+    /// Headers as "# label", bundles as "+ label" and workspaces by title, indented by depth.
+    fn outline(state: &AppState) -> Vec<String> {
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(state, true);
+        let line = |row: &SidebarRow| match &row.kind {
+            SidebarRowKind::GroupHeader { label, depth, count_label, .. } => {
+                format!("{}# {label} {count_label}", " ".repeat((*depth).into()))
+            }
+            SidebarRowKind::Workspace { title, guide_depth, .. } | SidebarRowKind::Agent { title, guide_depth, .. } => {
+                format!("{}{title}", " ".repeat((*guide_depth).into()))
+            }
+            SidebarRowKind::Bundle { label, members, guide_depth, .. } => {
+                format!("{}+ {label} {}", " ".repeat((*guide_depth).into()), members.len())
+            }
+        };
+        tree.rows().iter().map(line).collect()
+    }
+
+    #[test]
+    fn a_project_with_one_workspace_is_one_row() {
+        let mut state = make_named_state(&[("Api", "Main"), ("Bot", "Triage"), ("Cad", "Main"), ("Cad", "Docs"), ("Dsp", "dsp")]);
+        assert_eq!(outline(&state), ["Api", "Bot · Triage", "# Cad 2", " Docs", " Main", "Dsp"]);
+
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+        let gaps: Vec<bool> = tree.rows().iter().map(|row| match &row.kind {
+            SidebarRowKind::Workspace { has_top_gap, .. } | SidebarRowKind::GroupHeader { has_top_gap, .. } => *has_top_gap,
+            _ => false,
+        }).collect();
+        assert_eq!(gaps, [false, false, true, false, false, true]);
+        assert!(matches!(&tree.rows()[0].kind, SidebarRowKind::Workspace { project_root: Some(root), .. } if root == "/home/u/Api"));
+
+        // An update in place names it the same way.
+        let loc = tree.locate_workspace_for_update(&state, "Bot/Triage").unwrap();
+        state.workspaces.get_mut("Bot/Triage").unwrap().name = "Review".into();
+        let status = state.workspace_status("Bot/Triage");
+        assert!(tree.finish_workspace_update(&state, "Bot/Triage", status, status, loc));
+        assert!(matches!(&tree.rows()[1].kind, SidebarRowKind::Workspace { title, .. } if title == "Bot · Review"));
+
+        state.config.density = DensityPreset::Comfortable;
+        assert_eq!(outline(&state)[1], "Bot", "the second line has the name");
+    }
+
+    #[test]
+    fn a_single_workspace_with_projects_inside_keeps_its_header() {
+        let mut state = make_named_state(&[("app", "Main"), ("api", "Main")]);
+        state.workspaces.get_mut("api/Main").unwrap().project_root_path = Some("/home/u/app/api".into());
+        assert_eq!(outline(&state), ["# app 1", " Main", " api"]);
+    }
+
+    #[test]
+    fn each_word_of_the_filter_can_match_something_else() {
+        let mut state = make_named_state(&[("Holiday", "Films: Shore"), ("Holiday", "Music"), ("Guild", "Films")]);
+        state.sidebar_filter = "holiday films".into();
+        assert_eq!(outline(&state), ["Holiday · Films: Shore"]);
+        state.sidebar_filter = "guild music".into();
+        assert!(outline(&state).is_empty());
+    }
+
+    #[test]
+    fn related_workspaces_share_a_row_until_it_is_opened() {
+        let mut state = make_named_state(&[
+            ("Data", "Films: Flora"), ("Data", "Films: Look"), ("Data", "Films: Shore"), ("Data", "Music"),
+        ]);
+        assert_eq!(outline(&state), ["# Data 4", " + Films 3", " Music"]);
+        state.collapsed_groups.insert("bundle:prj:id_Data:Films".into());
+        assert_eq!(outline(&state), ["# Data 4", " + Films 3", "  Flora", "  Look", "  Shore", " Music"]);
+        state.sidebar_filter = "films".into();
+        assert_eq!(outline(&state), ["# Data 3", " Films: Flora", " Films: Look", " Films: Shore"]);
+        state.sidebar_filter.clear();
+        state.config.bundle_workspaces = false;
+        assert_eq!(outline(&state).len(), 5);
+
+        let mut state = make_named_state(&[("A", "Redesign"), ("B", "Redesign"), ("C", "Redesign"), ("C", "Main")]);
+        state.sidebar_grouping = SidebarGrouping::Flat;
+        state.collapsed_groups.insert("bundle::Redesign".into());
+        assert_eq!(outline(&state), ["Main · C", "+ Redesign 3", " A", " B", " C"]);
+    }
+
+    #[test]
+    fn by_activity_the_quiet_ones_are_folded() {
+        const NOW: i64 = 1_800_000_000;
+        let mut state = make_named_state(&[("A", "Main"), ("B", "Main"), ("C", "Main"), ("D", "Main")]);
+        state.sidebar_grouping = SidebarGrouping::ByActivity;
+        state.frame_now_secs = NOW;
+        let ago = |days: i64| Some(jiff::Timestamp::from_second(NOW - days * crate::navigate::DAY).unwrap().to_string());
+        for (id, days) in [("A/Main", 30), ("B/Main", 3), ("D/Main", 40)] {
+            let ws = state.workspaces.get_mut(id).unwrap();
+            ws.last_user_message_at = ago(days);
+            // A script touched them all.
+            ws.updated_at = ago(0);
+        }
+        state.visits.note("C/Main", NOW - 60);
+        assert_eq!(outline(&state), ["# Last 24 hours 1", "Main · C", "# Last 7 days 1", "Main · B", "# Quiet 2"]);
+        state.collapsed_groups.insert("Quiet".into());
+        assert_eq!(outline(&state)[4..], ["# Quiet 2", "Main · A", "Main · D"]);
+        assert_eq!(state.quiet_workspaces().iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["D/Main", "A/Main"]);
+        state.put_off_sweep("D/Main".into(), crate::navigate::WEEK);
+        assert_eq!(state.quiet_workspaces().len(), 1);
+
+        // Running, and the last update of A is newer than that of D.
+        for (id, days) in [("A/Main", 5), ("D/Main", 1)] {
+            let ws = state.workspaces.get_mut(id).unwrap();
+            ws.status = "running".into();
+            ws.last_user_message_at = ago(days);
+        }
+        assert_eq!(outline(&state)[..3], ["# Now 2", "Main · D", "Main · A"]);
+    }
+
+    #[test]
+    fn a_focus_set_limits_the_list_but_not_the_search() {
+        let mut state = make_named_state(&[("Api", "Main"), ("Bot", "Main"), ("Bot", "Triage"), ("Cad", "Main")]);
+        state.sidebar_filter = "bot".into();
+        state.focus_on_filter();
+        assert_eq!(state.focus_set.as_deref(), Some("Bot"));
+        assert_eq!(outline(&state), ["# Bot 2", " Main", " Triage"]);
+        state.toggle_focus_member("Bot", "Cad/Main".into());
+        assert_eq!(outline(&state).last().unwrap(), "Cad");
+        state.sidebar_filter = "api".into();
+        assert_eq!(outline(&state), ["Api"]);
+        state.sidebar_filter.clear();
+        state.rename_focus_set("Bot", "Tools");
+        assert_eq!(state.active_focus_set().unwrap().name, "Tools");
+        state.next_focus_set();
+        assert_eq!(outline(&state).len(), 5);
+        state.next_focus_set();
+        state.delete_focus_set("Tools");
+        assert_eq!((state.focus_set.as_deref(), outline(&state).len()), (None, 5));
+    }
+
+    #[test]
+    fn the_number_keys_follow_the_rows() {
+        let mut state = make_named_state(&[("B", "Main"), ("A", "Zoo"), ("C", "Main"), ("C", "Extra")]);
+        let targets = |state: &AppState| {
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(state, true);
+            tree.jump_targets().map(ToOwned::to_owned).collect::<Vec<_>>()
+        };
+        assert_eq!(targets(&state), ["A/Zoo", "B/Main", "C/Extra", "C/Main"]);
+        state.collapsed_groups.insert("prj:id_C".into());
+        assert_eq!(targets(&state), ["A/Zoo", "B/Main"], "a folded row has no number");
+    }
+
     #[test]
     fn pinned_workspace_keeps_its_agent_hierarchy() {
         let mut state = make_workspace_state();
@@ -1771,21 +2144,20 @@ mod tests {
         let mut tree = SidebarTree::default();
         tree.ensure_fresh(&state, true);
 
-        let pinned_rows: Vec<_> = tree
+        let rows: Vec<_> = tree
             .rows()
             .iter()
-            .skip(1)
-            .map_while(|row| match &row.kind {
-                SidebarRowKind::GroupHeader { .. } => None,
-                SidebarRowKind::Workspace { workspace_id, guide_depth, .. } => {
-                    Some((workspace_id.as_str(), *guide_depth))
+            .map(|row| match &row.kind {
+                SidebarRowKind::GroupHeader { label, depth, .. } | SidebarRowKind::Bundle { label, guide_depth: depth, .. } => {
+                    (label.as_str(), *depth)
                 }
-                SidebarRowKind::Agent { agent_id, guide_depth, .. } => {
-                    Some((agent_id.as_str(), *guide_depth))
-                }
+                SidebarRowKind::Workspace { workspace_id, guide_depth, .. } => (workspace_id.as_str(), *guide_depth),
+                SidebarRowKind::Agent { agent_id, guide_depth, .. } => (agent_id.as_str(), *guide_depth),
             })
             .collect();
-        assert_eq!(pinned_rows, [("ws_main", 1), ("a1", 2), ("sub1", 3), ("a2", 2)]);
+        let pinned = [("Pinned", 0), ("ws_main", 1), ("a1", 2), ("sub1", 3), ("a2", 2)];
+        // The other workspace is alone in its project now, which takes one row.
+        assert_eq!(rows, [&pinned[..], &[("ws_wt", 0), ("a3", 1)]].concat());
     }
 
     #[test]
@@ -1895,6 +2267,7 @@ mod tests {
             .iter()
             .map(|r| match &r.kind {
                 SidebarRowKind::GroupHeader { label, depth, .. } => (label.as_str(), *depth),
+                SidebarRowKind::Bundle { label, .. } => panic!("unexpected bundle {label}"),
                 SidebarRowKind::Agent {
                     agent_id,
                     guide_depth,
@@ -2022,6 +2395,7 @@ mod tests {
             .iter()
             .map(|r| match &r.kind {
                 SidebarRowKind::GroupHeader { label, .. } => label.as_str(),
+                SidebarRowKind::Bundle { label, .. } => panic!("unexpected bundle {label}"),
                 SidebarRowKind::Agent { agent_id, .. } => agent_id.as_str(),
                 SidebarRowKind::Workspace { workspace_id, .. } => workspace_id.as_str(),
             })
