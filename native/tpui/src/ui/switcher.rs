@@ -1,13 +1,13 @@
 //! The last workspaces as cards, while Alt is held after Alt+Q.
 
-use crate::markdown::{InlineSpan, preview_job};
+use crate::markdown::{InlineSpan, preview_job_with_markers};
 use crate::render_cache::record_widget;
 use crate::state::{AppState, relative_time};
 use crate::theme::{Palette, identity_color, ui_font, ui_px, ui_row};
 use crate::ui::widgets::{
     key_hints, paint_cached_text, paint_project_icon, paint_status_badge, paint_truncated_text,
 };
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
 
 const COLUMNS: usize = 4;
@@ -91,7 +91,7 @@ fn show_card(ui: &mut Ui, state: &AppState, p: &Palette, id: &str, size: Vec2, s
     paint_truncated_text(ui.painter(), text_left, second_y, room, ws.name_beside_title(), small, p.foreground_muted);
 
     let body = Rect::from_min_max(Pos2::new(left, second_y + ui_row(14.0)), rect.max - Vec2::splat(PAD - 2.0));
-    paint_last_message(ui, state, p, id, body, 160);
+    paint_last_message(ui, state, p, id, body, 160, false);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{}, {project}", ws.display_name()))
     });
@@ -99,8 +99,8 @@ fn show_card(ui: &mut Ui, state: &AppState, p: &Palette, id: &str, size: Vec2, s
 }
 
 /// The start of what was last said in a workspace, in as many lines as fit into `body`.
-pub fn paint_last_message(ui: &Ui, state: &AppState, p: &Palette, id: &str, body: Rect, max_chars: usize) {
-    let (spans, color) = match state.last_message(id, max_chars) {
+pub fn paint_last_message(ui: &Ui, state: &AppState, p: &Palette, id: &str, body: Rect, max_chars: usize, multiline: bool) {
+    let (spans, color) = match state.last_message_preview(id, max_chars, multiline) {
         Some(mut last) => {
             if last.from_user {
                 last.spans.insert(0, InlineSpan::Text("You: ".to_owned()));
@@ -109,10 +109,11 @@ pub fn paint_last_message(ui: &Ui, state: &AppState, p: &Palette, id: &str, body
         }
         None => (vec![InlineSpan::Text("No message loaded".to_owned())], p.foreground_extra_muted),
     };
-    let mut job = preview_job(&spans, ui_px(12.0), color);
+    let marker = multiline.then_some(p.foreground_extra_muted);
+    let mut job = preview_job_with_markers(&spans, ui_px(12.0), color, marker);
     let line = ui.ctx().fonts_mut(|fonts| fonts.row_height(&ui_font(Weight::Regular, 12.0)));
     job.wrap.max_width = body.width();
-    job.wrap.max_rows = (((body.height() + 0.5) / line) as usize).max(1);
+    job.wrap.max_rows = if multiline { ((body.height() / line) as usize).max(1) } else { 1 };
     ui.painter().galley(body.min, ui.painter().layout_job(job), color);
 }
 
@@ -132,7 +133,7 @@ mod tests {
         state.active_agent_by_workspace.insert("ws".into(), "agent-0".into());
         let body = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(200.0, 62.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            paint_last_message(ui, &state, &state.palette, "ws", body, 700);
+            paint_last_message(ui, &state, &state.palette, "ws", body, 700, true);
         });
         out.textures_delta.clear();
         let galley = out.shapes.iter().find_map(|shape| match &shape.shape {
@@ -140,7 +141,7 @@ mod tests {
             _ => None,
         });
         let galley = galley.expect("the message");
-        assert!(galley.text().starts_with("Done The cache holds"), "{}", galley.text());
+        assert!(galley.text().starts_with("Done\n[Code]\nThe cache holds"), "{}", galley.text());
         assert!(galley.elided && galley.rows.len() > 1 && galley.size().y <= body.height() + 0.5, "{:?}", galley.size());
     }
 }

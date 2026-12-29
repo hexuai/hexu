@@ -154,5 +154,5 @@ fn show_workspace(ui: &mut Ui, state: &AppState, p: &Palette, id: &str, touched:
     }
     ui.add_space(10.0);
     let (body, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(116.0)), Sense::hover());
-    paint_last_message(ui, state, p, id, Rect::from_min_max(body.min, body.max), 700);
+    paint_last_message(ui, state, p, id, Rect::from_min_max(body.min, body.max), 700, true);
 }

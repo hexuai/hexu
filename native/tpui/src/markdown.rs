@@ -830,6 +830,14 @@ impl CachedMarkdown {
     /// The prose at the start on one line with its inline styles, cut at `max_chars`. Reads at most
     /// [`PREVIEW_SOURCE`] bytes of a message that grew since it was parsed.
     pub fn preview_spans(&self, max_chars: usize) -> Vec<InlineSpan> {
+        self.preview(max_chars, false)
+    }
+
+    pub fn preview_lines(&self, max_chars: usize) -> Vec<InlineSpan> {
+        self.preview(max_chars, true)
+    }
+
+    fn preview(&self, max_chars: usize, multiline: bool) -> Vec<InlineSpan> {
         let parsed;
         let blocks = if self.parsed_len == self.source.len() {
             &self.blocks
@@ -840,7 +848,38 @@ impl CachedMarkdown {
         let mut out = Vec::new();
         let mut left = max_chars;
         let mut after_space = true;
-        for (mark, spans) in blocks.iter().filter_map(MdBlock::prose) {
+        let marker = |block: &MdBlock| match &block.kind {
+            BlockKind::CodeBlock { lang, .. } if is_drawn(lang) => "[Diagram]",
+            BlockKind::CodeBlock { .. } => "[Code]",
+            BlockKind::Table { .. } => "[Table]",
+            BlockKind::Image { .. } => "[Image]",
+            _ => "",
+        };
+        let introduces_block = |i: usize, block: &MdBlock| {
+            matches!(&block.kind, BlockKind::Paragraph { spans }
+                if spans.iter().rev().map(InlineSpan::text).find(|text| !text.trim().is_empty())
+                    .is_some_and(|text| text.trim_end().ends_with(':')))
+                && blocks.get(i + 1).is_some_and(|next| !marker(next).is_empty())
+        };
+        let has_other_prose = !multiline && blocks.iter().enumerate()
+            .any(|(i, block)| block.prose().is_some() && !introduces_block(i, block));
+        for (i, block) in blocks.iter().enumerate() {
+            let placeholder;
+            let (mark, spans) = if let Some(prose) = block.prose() {
+                if !multiline && (has_other_prose || !out.is_empty()) && introduces_block(i, block) {
+                    continue;
+                }
+                prose
+            } else if multiline && !marker(block).is_empty() {
+                placeholder = [InlineSpan::Text(marker(block).to_owned())];
+                ("", placeholder.as_slice())
+            } else {
+                continue;
+            };
+            if multiline && !out.is_empty() {
+                out.push(InlineSpan::Text("\n".into()));
+                after_space = true;
+            }
             let mark = InlineSpan::Text(format!(" {mark}"));
             for span in std::iter::once(&mark).chain(spans) {
                 let mut text = String::new();
@@ -1903,6 +1942,10 @@ fn build_inline_job(
 
 /// `spans` for a small preview that cannot be clicked: in one color, with no fill behind code.
 pub fn preview_job(spans: &[InlineSpan], size: f32, color: Color32) -> LayoutJob {
+    preview_job_with_markers(spans, size, color, None)
+}
+
+pub fn preview_job_with_markers(spans: &[InlineSpan], size: f32, color: Color32, marker: Option<Color32>) -> LayoutJob {
     let mut job = LayoutJob::default();
     for span in spans {
         let mut format = TextFormat::simple(Weight::Regular.font_id(size), color);
@@ -1919,6 +1962,11 @@ pub fn preview_job(spans: &[InlineSpan], size: f32, color: Color32) -> LayoutJob
                 format.font_id = inline_code_font(size);
                 format.valign = Align::Center;
             }
+        }
+        if let Some(marker) = marker
+            && matches!(span.text(), "[Diagram]" | "[Code]" | "[Table]" | "[Image]")
+        {
+            format.color = marker;
         }
         job.append(span.text(), 0.0, format);
     }
@@ -2604,7 +2652,7 @@ mod tests {
 
     #[test]
     fn a_preview_keeps_inline_styles_on_one_line() {
-        let text = "## Done\n\n**Meet  Afterburner.** 🔥 A [theme](https://example.com) in `theme.rs`\nwith ~~no~~ *blue*:\n\n```rust\nfn main() {}\n```\n\n- 2 * 3 # 4\n";
+        let text = "## Done\n\n**Meet  Afterburner.** 🔥 A [theme](https://example.com) in `theme.rs`\nwith ~~no~~ *blue*.\n\n```rust\nfn main() {}\n```\n\n- 2 * 3 # 4\n";
         let spans = [
             InlineSpan::Text("Done".into()),
             InlineSpan::Text(" ".into()),
@@ -2617,7 +2665,7 @@ mod tests {
             InlineSpan::Strikethrough("no".into()),
             InlineSpan::Text(" ".into()),
             InlineSpan::Italic("blue".into()),
-            InlineSpan::Text(":".into()),
+            InlineSpan::Text(".".into()),
             InlineSpan::Text(" • ".into()),
             InlineSpan::Text("2 * 3 # 4".into()),
         ];
@@ -2642,6 +2690,16 @@ mod tests {
         let mut md = CachedMarkdown::default();
         md.append(&"word **bold** ".repeat(1000));
         assert_eq!(md.preview_spans(170), CachedMarkdown::from_text(md.source.clone()).preview_spans(170));
+    }
+
+    #[test]
+    fn previews_keep_block_context_only_when_the_block_is_shown() {
+        let md = CachedMarkdown::from_text("First.\n\nFlow:\n\n```mermaid\nA-->B\n```\n\nLast.".into());
+        let text = |spans: Vec<InlineSpan>| spans.iter().map(InlineSpan::text).collect::<String>();
+        assert_eq!(text(md.preview_spans(200)), "First. Last.");
+        assert_eq!(text(md.preview_lines(200)), "First.\nFlow:\n[Diagram]\nLast.");
+        let intro = CachedMarkdown::from_text("Example:\n\n```sh\nls\n```".into());
+        assert_eq!(text(intro.preview_spans(200)), "Example:");
     }
 
     #[test]
