@@ -2953,6 +2953,10 @@ pub struct AppState {
     pub browser: BrowserUiState,
     /// Last workspace id pushed to the WebSocket client for browser automation fallback.
     last_reported_browser_workspace: Option<String>,
+    /// Last OS window title emitted via `ViewportCommand::Title`, for change-only updates.
+    pub(crate) last_window_title: String,
+    /// Reusable scratch buffer for formatting the window title without per-frame allocations.
+    pub(crate) window_title_buf: String,
 }
 
 /// What `paseo-yolo` answers about itself.
@@ -3236,6 +3240,8 @@ impl AppState {
             wayland_dnd_hovering: false,
             browser: BrowserUiState::default(),
             last_reported_browser_workspace: None,
+            last_window_title: crate::ui::APP_TITLE.to_owned(),
+            window_title_buf: String::new(),
         }
     }
 
@@ -4739,6 +4745,7 @@ impl AppState {
     pub fn open_view(&mut self, view: ActiveView) {
         self.active_view = view;
         self.enforce_active_view_enabled();
+        self.changes.pane(crate::pane::Pane::Sidebar);
         let (plugin_id, method, input) = match self.active_view {
             ActiveView::Spydr => {
                 self.spydr.view.pending_workspace.clone_from(&self.selected_workspace_id);
@@ -7973,6 +7980,7 @@ impl AppState {
     pub fn select_workspace(&mut self, workspace_id: String) {
         self.selected_workspace_id = Some(workspace_id.clone());
         self.active_view = ActiveView::Conversation;
+        self.changes.pane(crate::pane::Pane::Sidebar);
         self.warm_workspace_timelines(&workspace_id);
         let target = self.agent_for_workspace(&workspace_id);
         if let Some(agent_id) = target {
@@ -10251,6 +10259,7 @@ impl AppState {
         self.active_view = ActiveView::Conversation;
         self.viewing_provider_subagent = None;
         self.selected_agent_id = Some(agent_id.clone());
+        self.changes.pane(crate::pane::Pane::Sidebar);
         self.ensure_provider_subagents_listed(&agent_id);
         self.follow_queue();
         self.dismiss_alert(&agent_id);

@@ -67,6 +67,7 @@ build() {
   unpack "$1" "/$1[/-]"
   case $1 in
     libuv)
+      patch -p1 < "$root/native/static/libuv-spawn-chdir.patch"
       with_cmake -DLIBUV_BUILD_SHARED=OFF -DLIBUV_BUILD_TESTS=OFF
       # Its own file is libuv-static.pc and names the archive as -l:libuv.a, which makes Zig link
       # the whole program dynamically.

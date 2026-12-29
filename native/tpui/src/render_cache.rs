@@ -1147,6 +1147,9 @@ pub fn compute_frame_key(
     // Collection & tree counts + draft/filter strings
     h = hash_u64(h, state.agents.len() as u64);
     h = hash_u64(h, state.workspaces.len() as u64);
+    h = hash_u64(h, state.agents_version);
+    h = hash_u64(h, state.workspaces_version);
+    h = hash_u64(h, state.project_icons.len() as u64);
     h = hash_u64(h, state.listed_agent_ids.len() as u64);
     h = hash_u64(h, state.sorted_workspace_ids.len() as u64);
     h = hash_u64(h, state.sidebar_tree.rows().len() as u64);

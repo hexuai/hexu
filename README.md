@@ -21,7 +21,7 @@ Leave [Paseo](https://github.com/getpaseo/paseo) v0.23.0 or [Paseo Bun](https://
 
 ### Try the experimental native daemon
 
-The Porffor build runs its CLI, daemon, terminal and speech workers without Node.js. On Linux x64 and macOS, this installs `tp` and `paseo-tp` alongside any existing `paseo` command. On Linux x64 it also installs TPUI when the release includes it.
+The Porffor build runs its CLI, daemon, terminal and speech workers without Node.js. On Linux x64 and macOS, this installs `tp` and `paseo-tp` alongside any existing `paseo` command. It also installs TPUI: as `tpui` on Linux x64, and as `TPUI.app` on macOS 13 or newer.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
@@ -32,7 +32,7 @@ On Windows x64, [download `tp-windows-x64.exe`](https://github.com/maci0/turbopa
 > [!IMPORTANT]
 > If you already use port 6767 or `~/.paseo`, run `tp migrate` and follow the [migration guide](docs/guides/daemon.md#migrate-from-paseo-or-paseo-bun) before starting the daemon.
 
-Run `tp start`, then open TPUI (`tpui` on Linux x64).
+Run `tp start`, then open TPUI (`tpui` on Linux x64, `open -a TPUI` on macOS).
 
 ## TPUI
 

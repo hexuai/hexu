@@ -1459,7 +1459,7 @@ fn show_chat_section(
         );
         row_rule(ui, p);
         let title = "Overview card";
-        let detail = "Show changes, context, tasks and subagents beside the chat in wide windows.";
+        let detail = "Show changes, context, tasks and subagents beside or over the chat.";
         setting_row(ui, p, title, detail, |ui| {
             changed |= toggle_switch(ui, p, &mut config.show_overview, title);
         });
