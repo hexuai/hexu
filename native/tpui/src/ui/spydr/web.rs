@@ -49,11 +49,13 @@ pub const NODE: Vec2 = Vec2::new(208.0, 74.0);
 const AIR: Vec2 = Vec2::new(16.0, 22.0);
 /// The distance of the rings, before the web grows to make room.
 const RING: f32 = 120.0;
-const GAP: Vec2 = Vec2::new(20.0, 56.0);
+const GAP: Vec2 = Vec2::new(COLUMN_GAP, 56.0);
 /// More subtasks than this that are not split stand in a column below their parent.
 const ROW_OF_LEAVES: usize = 2;
 const COLUMN_INDENT: f32 = 26.0;
-const COLUMN_GAP: f32 = 14.0;
+/// Wide enough for a spider on the edge of one task of a tree to stay off the next, down to
+/// zoom 0.6.
+const COLUMN_GAP: f32 = 26.0;
 const ZOOM: RangeInclusive<f32> = 0.12..=2.0;
 /// Below this size a task shows its title and an icon only, in letters that can still be read.
 const READABLE: f32 = 0.82;
@@ -1151,6 +1153,8 @@ mod tests {
             let rects: Vec<_> = places.values().map(|at| Rect::from_center_size(*at, NODE)).collect();
             for (at, rect) in rects.iter().enumerate() {
                 assert!(rects[at + 1..].iter().all(|other| !rect.intersects(other.shrink(0.1))), "{mode:?} {rects:?}");
+                let room = rect.expand(if mode == Mode::Tree { COLUMN_GAP - 0.1 } else { 0.0 });
+                assert!(rects[at + 1..].iter().all(|other| !room.intersects(other.shrink(0.1))), "{mode:?} {rects:?}");
             }
             let folded = layout(spydr.tasks(), root, &HashSet::from([first[1], first[3]]), mode, 1.6);
             assert_eq!(folded.keys().copied().collect::<Vec<_>>(), [vec![root], first.clone()].concat());
