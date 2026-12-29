@@ -428,7 +428,7 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
         let subtitle = model_env
             .map(|v| format!("Locked by {v}. sherpa-onnx runs on the CPU, transcribe.cpp on a GPU or CPU."))
             .unwrap_or_else(|| {
-                "sherpa-onnx: ONNX on CPU. transcribe.cpp: GGUF on CPU or a Vulkan/Metal/CUDA GPU."
+                "sherpa-onnx: ONNX on CPU. transcribe.cpp: GGUF on CPU or a Vulkan or Metal GPU."
                     .to_owned()
             });
         section_heading(ui, p, "Local transcription model", &subtitle);
