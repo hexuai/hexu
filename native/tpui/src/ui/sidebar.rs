@@ -50,6 +50,8 @@ pub const ICON_COLUMN_X: f32 = 24.0;
 /// Left edge of the text beside that column.
 const TEXT_COLUMN_X: f32 = 40.0;
 const TRAILING_X: f32 = 16.0;
+/// How far the pages below "Tools" stand in.
+const TOOL_INDENT: f32 = 10.0;
 const INDENT_STEP: f32 = 16.0;
 
 /// What a click in the workspace list asks for, applied after the list is drawn.
@@ -469,7 +471,7 @@ fn attention_row(
     if resp.hovered() {
         let tip = if beside { format!("{title}\n{subtitle}\nShift-click to open beside conversation") }
             else { format!("{title}\n{subtitle}") };
-        super::widgets::tooltip(resp, p, &tip, None);
+        super::widgets::side_tooltip(resp, p, &tip);
     }
 }
 
@@ -513,20 +515,9 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
         if items.is_empty() {
             continue;
         }
-        let arrow = if *expanded { Icon::ChevronDown } else { Icon::ChevronRight };
         let finished = items.iter().all(|(_, status)| *status == AgentStatus::Unread);
         let title = if finished { "Finished" } else { label };
-        if nav_row(
-            ui,
-            p,
-            pill,
-            density,
-            arrow,
-            title,
-            NavFigure::Count(items.len()),
-            false,
-            "",
-        ) {
+        if NavRow::fold(title, *expanded, items.len()).show(ui, p, pill, density) {
             *expanded = !*expanded;
         }
         if *expanded {
@@ -561,31 +552,34 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
     }
     state.inbox_open = inbox;
     state.working_open = working;
-    if !state.tools_open
-        && state.config.builtin_plugin_uis.use_skills()
-        && nav_row(
-            ui,
-            p,
-            pill,
-            density,
-            Icon::Blocks,
-            "Skills",
-            NavFigure::Count(state.skills.inventory.update_count()),
-            state.active_view == ActiveView::Skills,
-            "Manage installed skills",
-        )
-    {
-        state.open_view(ActiveView::Skills);
+    if !state.tools_open && state.config.builtin_plugin_uis.use_skills() {
+        let row = NavRow {
+            icon: Icon::Blocks,
+            label: "Skills",
+            figure: NavFigure::Count(state.skills.inventory.update_count()),
+            active: state.active_view == ActiveView::Skills,
+            hint: "Manage installed skills · Updates available",
+            indent: 0.0,
+        };
+        if row.show(ui, p, pill, density) {
+            state.open_view(ActiveView::Skills);
+        }
     }
-    let arrow = if state.tools_open { Icon::ChevronDown } else { Icon::ChevronRight };
-    if nav_row(ui, p, pill, density, arrow, "Tools", NavFigure::Count(0), false, "") {
+    if NavRow::fold("Tools", state.tools_open, 0).show(ui, p, pill, density) {
         state.tools_open = !state.tools_open;
     }
     if state.tools_open {
         show_nav(ui, state, p, pill);
     } else if state.config.builtin_plugin_uis.use_bug_reports() && state.bug_reports.waiting() > 0 {
-        let waiting = NavFigure::Count(state.bug_reports.waiting());
-        if nav_row(ui, p, pill, density, Icon::Bug, "Bug reports", waiting, state.active_view == ActiveView::BugReports, "Review pending bug reports") {
+        let row = NavRow {
+            icon: Icon::Bug,
+            label: "Bug reports",
+            figure: NavFigure::Count(state.bug_reports.waiting()),
+            active: state.active_view == ActiveView::BugReports,
+            hint: "Review bug reports · Pending reports",
+            indent: 0.0,
+        };
+        if row.show(ui, p, pill, density) {
             state.open_view(ActiveView::BugReports);
         }
     }
@@ -612,9 +606,7 @@ impl ToolGroups {
             return self.open;
         }
         if self.last.replace(group).is_some() {
-            ui.add_space(2.0);
-            inset(ui, |ui| hairline(ui, p));
-            ui.add_space(2.0);
+            ui.add_space(6.0);
         }
         let (key, title) = match group {
             ToolGroup::Work => ("tools/work/closed", "Tasks & runs"),
@@ -623,7 +615,8 @@ impl ToolGroups {
             ToolGroup::Maintenance => ("tools/maintenance/closed", "Agent controls"),
             ToolGroup::Plugins => ("tools/plugins/closed", "Plugins"),
         };
-        self.open = super::widgets::nav_category(ui, p, key, title);
+        let icon_left = TOOL_INDENT + ICON_COLUMN_X - 7.0;
+        self.open = super::widgets::nav_category(ui, p, key, title, (ROW_INSET_X, icon_left, TRAILING_X));
         self.open
     }
 }
@@ -711,7 +704,8 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
             Page::Sweep => "Sweep",
             _ => page.label(),
         };
-        if nav_row(ui, p, pill, density, page.icon(), label, figure, active, hint) {
+        let row = NavRow { icon: page.icon(), label, figure, active, hint, indent: TOOL_INDENT };
+        if row.show(ui, p, pill, density) {
             if let Some((id, _, screen)) = compiled {
                 open_aot = Some((id.to_owned(), screen.id.clone()));
             } else {
@@ -755,7 +749,8 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
             if !groups.show(ui, p, ToolGroup::Plugins) {
                 break;
             }
-            if nav_row(ui, p, pill, density, icon, &label, count(trailing), active, "") {
+            let row = NavRow { icon, label: &label, figure: count(trailing), active, hint: "", indent: TOOL_INDENT };
+            if row.show(ui, p, pill, density) {
                 open_aot = Some((plugin_id, screen_id));
             }
         }
@@ -774,85 +769,71 @@ enum NavFigure {
     Cpu { cpu: f32, cores: usize },
 }
 
-#[allow(clippy::too_many_arguments)]
-fn nav_row(
-    ui: &mut Ui,
-    p: &Palette,
-    pill: &Pill,
-    density: DensityPreset,
+/// A row above the list of workspaces.
+#[derive(Clone, Copy)]
+struct NavRow<'a> {
     icon: Icon,
-    label: &str,
+    label: &'a str,
     figure: NavFigure,
     active: bool,
-    hint: &str,
-) -> bool {
-    // The active row carries the pill.
-    let part = Part { live: active, ..Part::new(Pane::Sidebar, ui.scope_id().with(("nav", label))) };
-    let paint = |ui: &mut Ui| paint_nav_row(ui, p, pill, density, icon, label, figure, active, hint);
-    pane::row(ui, part, |ui| f32::from(paint(ui))) != 0.0
+    /// Says what the page is for and, after a " · ", what the figure counts.
+    hint: &'a str,
+    indent: f32,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_nav_row(
-    ui: &mut Ui,
-    p: &Palette,
-    pill: &Pill,
-    density: DensityPreset,
-    icon: Icon,
-    label: &str,
-    figure: NavFigure,
-    active: bool,
-    hint: &str,
-) -> bool {
-    let compact = density == DensityPreset::Compact;
-    let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
-    let (slot, resp) = ui.allocate_exact_size(size, Sense::click());
-    crate::render_cache::record_widget(&resp);
-    let spacing = density.sidebar_row_spacing();
-    if spacing > 0.0 {
-        ui.add_space(spacing);
+impl<'a> NavRow<'a> {
+    /// The title of the rows below it.
+    fn fold(label: &'a str, open: bool, count: usize) -> Self {
+        let icon = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+        Self { icon, label, figure: NavFigure::Count(count), active: false, hint: "", indent: 0.0 }
     }
-    let hot = resp.hovered() || resp.has_focus();
-    let p = &p.in_row(active);
-    paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
-    let tint = if active || hot {
-        p.foreground
-    } else {
-        p.foreground_muted
-    };
-    let cy = slot.center().y;
-    let icon_size = if compact { 14.0 } else { 16.0 };
-    let indent = if matches!(icon, Icon::ChevronDown | Icon::ChevronRight) { 0.0 } else { 10.0 };
-    paint_icon(ui, icon, Pos2::new(slot.left() + indent + ICON_COLUMN_X, cy), icon_size, tint);
-    let mut right = slot.right() - TRAILING_X;
-    match figure {
-        NavFigure::Count(count) if count > 0 => {
-            right -= paint_trailing_text(ui, p, slot, cy, &count.to_string()) + 8.0;
-        }
-        NavFigure::Cpu { cpu, cores } if cpu > 0.0 => {
-            right -= paint_cpu_use(ui, p, right, cy, cpu, cores) + 8.0;
-        }
-        _ => {}
+
+    fn show(self, ui: &mut Ui, p: &Palette, pill: &Pill, density: DensityPreset) -> bool {
+        // The active row carries the pill.
+        let id = ui.scope_id().with(("nav", self.label));
+        let part = Part { live: self.active, ..Part::new(Pane::Sidebar, id) };
+        pane::row(ui, part, |ui| f32::from(self.paint(ui, p, pill, density))) != 0.0
     }
-    let left = slot.left() + indent + TEXT_COLUMN_X;
-    fit::paint_text(
-        ui.painter(),
-        left,
-        cy,
-        right - left,
-        label,
-        ui_font(Weight::Regular, 13.0),
-        tint,
-    );
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
-    });
-    let hint = if matches!(figure, NavFigure::Count(0)) {
-        hint.split_once(" · ").map_or(hint, |(description, _)| description)
-    } else {
-        hint
-    };
-    super::widgets::tooltip(resp, p, hint, None).clicked()
+
+    fn paint(self, ui: &mut Ui, p: &Palette, pill: &Pill, density: DensityPreset) -> bool {
+        let Self { icon, label, figure, active, hint, indent } = self;
+        let compact = density == DensityPreset::Compact;
+        let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
+        let (slot, resp) = ui.allocate_exact_size(size, Sense::click());
+        crate::render_cache::record_widget(&resp);
+        let spacing = density.sidebar_row_spacing();
+        if spacing > 0.0 {
+            ui.add_space(spacing);
+        }
+        let hot = resp.hovered() || resp.has_focus();
+        let p = &p.in_row(active);
+        paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
+        let tint = if active || hot { p.foreground } else { p.foreground_muted };
+        let cy = slot.center().y;
+        let icon_size = if compact { 14.0 } else { 16.0 };
+        paint_icon(ui, icon, Pos2::new(slot.left() + indent + ICON_COLUMN_X, cy), icon_size, tint);
+        let mut right = slot.right() - TRAILING_X;
+        match figure {
+            NavFigure::Count(count) if count > 0 => {
+                right -= paint_trailing_text(ui, p, slot, cy, &count.to_string()) + 8.0;
+            }
+            NavFigure::Cpu { cpu, cores } if cpu > 0.0 => {
+                right -= paint_cpu_use(ui, p, right, cy, cpu, cores) + 8.0;
+            }
+            _ => {}
+        }
+        let left = slot.left() + indent + TEXT_COLUMN_X;
+        fit::paint_text(ui.painter(), left, cy, right - left, label, ui_font(Weight::Regular, 13.0), tint);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
+        });
+        let hint = if matches!(figure, NavFigure::Count(0)) {
+            hint.split_once(" · ").map_or(hint, |(description, _)| description)
+        } else {
+            hint
+        };
+        super::widgets::side_tooltip(resp, p, hint).clicked()
+    }
 }
 
 /// Paints the hover fill of the row `id`. The fill of the selected one is the `pill`.

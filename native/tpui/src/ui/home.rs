@@ -240,7 +240,8 @@ pub(super) fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate:
     }
 
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
-    paint_halo(&painter, p, center);
+    let reach = (center.y - area.top()).min(area.bottom() - center.y).clamp(0.0, 190.0);
+    paint_halo(&painter, p, center, reach);
     paint_stars(&painter, p, center);
     let grains: [_; DUST] = std::array::from_fn(|i| dust(i, &motion, center));
     let paint = |behind, tint| {
@@ -258,9 +259,8 @@ pub(super) fn show_hero(ui: &Ui, p: &Palette, area: Rect, center: Pos2, animate:
     paint(false, Color32::from_rgb(255, 139, 44));
 }
 
-/// A soft glow in the accent colour behind the mark.
-fn paint_halo(painter: &egui::Painter, p: &Palette, center: Pos2) {
-    const RADIUS: f32 = 190.0;
+/// A soft glow in the accent colour behind the mark, `reach` wide to each side.
+fn paint_halo(painter: &egui::Painter, p: &Palette, center: Pos2, reach: f32) {
     const STEPS: u32 = 48;
     let opacity = if p.dark { 0.17 } else { 0.10 };
     let rings = [(0.0, opacity), (0.35, opacity * 0.55), (0.65, opacity * 0.16), (1.0, 0.0)];
@@ -269,7 +269,7 @@ fn paint_halo(painter: &egui::Painter, p: &Palette, center: Pos2) {
         let color = p.accent_bright.gamma_multiply(opacity);
         for step in 0..STEPS {
             let angle = step as f32 / STEPS as f32 * TAU;
-            mesh.colored_vertex(center + Vec2::angled(angle) * RADIUS * radius, color);
+            mesh.colored_vertex(center + Vec2::angled(angle) * reach * radius, color);
         }
     }
     for ring in 0..rings.len() as u32 - 1 {

@@ -1,7 +1,12 @@
 use super::{
     ButtonKind, Palette, RichText, TextButton, Ui, card, muted, row_rule, section_gap,
-    section_heading, setting_row_with,
+    section_heading, status_row,
 };
+use crate::state::plural;
+use crate::theme::{ui_font, ui_row};
+use crate::ui::widgets::paint_cached_text;
+use egui::{Align, Align2, Layout, Sense, UiBuilder, Vec2};
+use fastframe_fonts::Weight;
 use serde::Deserialize;
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
@@ -65,7 +70,7 @@ fn run() -> Result<Snapshot, String> {
         report,
         checked: jiff::Timestamp::now()
             .to_zoned_datetime(jiff::tz::TimeZone::system())
-            .strftime("Checked %F at %T")
+            .strftime("Checked %b %-d, %H:%M")
             .to_string(),
         json: String::from_utf8_lossy(&output.stdout).into_owned(),
     })
@@ -106,7 +111,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
         return;
     };
     let (title, detail, color) = match result {
-        Err(error) => ("Check failed", error.clone(), p.dot_danger),
+        Err(error) => ("Check failed".to_owned(), error.clone(), p.dot_danger),
         Ok(Snapshot { report, .. }) => {
             let detail = match &report.daemon {
                 Some(Daemon {
@@ -117,18 +122,13 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
                 None => "Daemon status unavailable".into(),
             };
             match report.issues.len() {
-                0 => ("No issues reported", detail, p.dot_success),
-                1 => ("1 issue", detail, p.dot_warning),
-                n => (
-                    "Issues found",
-                    format!("{n} issues · {detail}"),
-                    p.dot_warning,
-                ),
+                0 => ("No issues found".to_owned(), detail, p.dot_success),
+                n => (format!("{} found", plural(n, "issue")), detail, p.dot_warning),
             }
         }
     };
     card(ui, p, |ui| {
-        setting_row_with(ui, p, (title, &detail, color), |ui| {
+        status_row(ui, p, (&title, &detail, color), |ui| {
             if TextButton::new(ButtonKind::Secondary, "Run again")
                 .show(ui, p)
                 .clicked()
@@ -153,52 +153,46 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
     else {
         return;
     };
-    ui.horizontal_wrapped(|ui| {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
         ui.label(muted(p, checked.as_str()));
-        crate::ui::widgets::copy_button(ui, p, "Copy doctor report as JSON", json);
+        crate::ui::widgets::copy_button(ui, p, "Copy the report as JSON", json);
     });
-    section_gap(ui);
     let listener = match report.listener.as_str() {
-        "daemon" => "Owned by daemon",
+        "daemon" => "Owned by the daemon",
         "no_listener" => "No listener",
         "occupied" => "Port occupied",
         "unverified" => "Ownership unverified",
         "unknown" => "Unknown",
         other => other,
     };
-    for (heading, rows) in [
-        (
-            "Daemon",
-            &[
-                ("Target endpoint", report.endpoint.as_str()),
-                ("Configured endpoint", &report.configured_endpoint),
-                ("Listener", listener),
-                (
-                    "Executable",
-                    report.executable.as_deref().unwrap_or("Unknown"),
-                ),
-            ][..],
-        ),
-        (
-            "Installation",
-            &[
-                ("Release", report.tag.as_deref().unwrap_or("Unknown")),
-                ("Prefix", &report.prefix),
-                ("Paseo home", &report.home),
-            ][..],
-        ),
-    ] {
-        ui.label(RichText::new(heading).strong());
-        ui.add_space(8.0);
-        card(ui, p, |ui| {
-            for (index, (key, value)) in rows.iter().copied().enumerate() {
-                if index > 0 {
-                    row_rule(ui, p);
-                }
-                ui.label(muted(p, key));
-                ui.label(value);
-            }
-        });
-        section_gap(ui);
-    }
+    let executable = report.executable.as_deref().unwrap_or("Unknown");
+    let release = report.tag.as_deref().unwrap_or("Unknown");
+    section_gap(ui);
+    section_heading(ui, p, "Daemon", "Where the local daemon is expected and what answers there.");
+    card(ui, p, |ui| {
+        fact(ui, p, "Target endpoint", &report.endpoint);
+        fact(ui, p, "Configured endpoint", &report.configured_endpoint);
+        fact(ui, p, "Listener", listener);
+        fact(ui, p, "Executable", executable);
+    });
+    section_gap(ui);
+    section_heading(ui, p, "Installation", "The release and the folders it uses.");
+    card(ui, p, |ui| {
+        fact(ui, p, "Release", release);
+        fact(ui, p, "Prefix", &report.prefix);
+        fact(ui, p, "Paseo home", &report.home);
+    });
+}
+
+/// A name with its value, which shows whole on hover where it is cut.
+fn fact(ui: &mut Ui, p: &Palette, name: &str, value: &str) {
+    let size = Vec2::new(ui.available_width(), ui_row(24.0));
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let font = ui_font(Weight::Regular, 13.0);
+    paint_cached_text(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, name, font.clone(), p.foreground_muted);
+    let area = rect.with_min_x(rect.left() + ui_row(160.0));
+    let columns = Layout::left_to_right(Align::Center);
+    let mut cell = ui.new_child(UiBuilder::new().max_rect(area).layout(columns));
+    cell.add(egui::Label::new(RichText::new(value).font(font).color(p.foreground)).truncate());
 }

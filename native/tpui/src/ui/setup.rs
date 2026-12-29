@@ -126,10 +126,10 @@ impl Wizard {
             let (bar, _) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
             for i in 0..STEPS.len() {
-                let w = (bar.width() + 5.0) / STEPS.len() as f32;
+                let left = |i: usize| (i as f32 * (bar.width() + 5.0) / STEPS.len() as f32).round();
                 let r = egui::Rect::from_min_size(
-                    bar.min + egui::vec2(w * i as f32, 0.0),
-                    egui::vec2(w - 5.0, 4.0),
+                    bar.min + egui::vec2(left(i), 0.0),
+                    egui::vec2(left(i + 1) - left(i) - 5.0, 4.0),
                 );
                 ui.painter()
                     .rect_filled(r, 2, if i <= self.step { p.accent } else { p.surface3 });
@@ -503,7 +503,7 @@ fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig) {
     });
     ui.add_space(14.0);
     card(ui, p, |ui| {
-        setting_row(ui, p, "Spacing", "Space between rows", |ui| {
+        setting_row(ui, p, "Spacing", "Space between rows.", |ui| {
             if let Some(v) = segmented_control(
                 ui,
                 p,

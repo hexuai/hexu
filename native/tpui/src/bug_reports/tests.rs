@@ -756,9 +756,16 @@ fn the_state_survives_a_restart() {
     assert_eq!(written.recv(), Ok(Ok(())));
     let read = |lock: bool| {
         let desk = Desk { state: dir.clone(), settings: Settings::default(), rules: Rules::default(), saved: None, cancelled: Arc::default() };
-        let Outcome::Opened(opened) = desk.open(false) else { panic!("it was not opened") };
-        assert_eq!(opened.lock.is_some(), lock);
-        opened.saved.cases
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let Outcome::Opened(opened) = desk.open(false) else { panic!("it was not opened") };
+            if opened.lock.is_some() == lock {
+                break opened.saved.cases;
+            }
+            // A program that another test starts holds a copy of the lock until it runs.
+            assert!(lock && std::time::Instant::now() < end, "the lock is held: {}", !lock);
+            std::thread::sleep(Duration::from_millis(10));
+        }
     };
     assert!(read(false).iter().any(|case| case.id == ID && case.muted));
     app.reports.lock = None;

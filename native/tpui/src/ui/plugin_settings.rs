@@ -17,7 +17,7 @@ use crate::ui::settings::{
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, IconButton, TextButton, Tone, card, confirm_removal, copy_button, hairline, muted,
     paint_cached_text, paint_hover, paint_icon, paint_truncated_text, pointer_in, search_field,
-    elided_galley, segmented_control, single_line_summary, titled_block, toggle_switch, tooltip, wrapped_galley,
+    elided_galley, notice, segmented_control, single_line_summary, titled_block, toggle_switch, tooltip, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, Id, Layout, Pos2, Rect, Role, Sense, Stroke, StrokeKind,
@@ -465,69 +465,85 @@ fn show_directory(
     });
     ui.add_space(12.0);
     if let Some(error) = &gallery.error {
-        ui.label(error);
-    }
-    if gallery.loading {
-        ui.label(muted(p, "Loading plugin directory…"));
+        notice(ui, p, Icon::CircleAlert, Tone::Danger, error);
+        ui.add_space(12.0);
     }
     let Some(listings) = &gallery.listings else {
         if !busy && gallery.error.is_none() {
             action.plugin_action = Some(PluginAction::Browse);
         }
+        if gallery.loading {
+            ui.label(muted(p, "Loading the plugin directory"));
+        }
         return;
     };
     if !view.features.plugin_source_installation {
-        ui.label(muted(p, "This daemon does not support installing plugins from the directory."));
+        notice(ui, p, Icon::Info, Tone::Info, "This daemon cannot install plugins from the directory.");
+        ui.add_space(12.0);
     }
     const PAGE: usize = 10;
     let query = browse.query.trim().to_lowercase();
     let results: Vec<_> = listings.iter().filter(|item| item.matches(&query)).collect();
     let last = results.len().saturating_sub(1) / PAGE;
     browse.page = browse.page.min(last);
-    ui.horizontal_wrapped(|ui| {
+    if results.is_empty() {
+        let text = if query.is_empty() { "The directory is empty." } else { "No matching plugins." };
+        card(ui, p, |ui| ui.label(muted(p, text)));
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.set_min_height(ui_row(CONTROL_HEIGHT));
         ui.label(muted(p, plural(results.len(), "plugin")));
-        if last > 0 {
-            if browse.page > 0 && TextButton::new(ButtonKind::Ghost, "Previous").show(ui, p).clicked() {
-                browse.page -= 1;
-            }
-            ui.label(muted(p, format!("{} / {}", browse.page + 1, last + 1)));
-            if browse.page < last && TextButton::new(ButtonKind::Ghost, "Next").show(ui, p).clicked() {
+        if last == 0 {
+            return;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let step = |ui: &mut Ui, icon, name, enabled| {
+                ui.add_enabled_ui(enabled, |ui| IconButton::new(icon, name).small().show(ui, p).clicked()).inner
+            };
+            if step(ui, Icon::ChevronRight, "Next page", browse.page < last) {
                 browse.page += 1;
             }
-        }
+            ui.label(muted(p, format!("{} / {}", browse.page + 1, last + 1)));
+            if step(ui, Icon::ChevronLeft, "Previous page", browse.page > 0) {
+                browse.page -= 1;
+            }
+        });
     });
+    ui.add_space(8.0);
     let installed: std::collections::HashSet<_> = view.plugins.iter()
         .filter_map(|plugin| plugin.installation.as_ref()?.identity.registry.as_ref())
         .map(|registry| registry.id.as_str()).collect();
-    for item in results.into_iter().skip(browse.page * PAGE).take(PAGE) {
-        row_rule(ui, p);
-        let mut summary = item.id.clone();
-        if let Some(name) = item.author.as_ref().and_then(|author| author.name.as_deref()) {
-            summary.push_str("  ·  ");
-            summary.push_str(name);
-        }
-        for category in &item.categories {
-            summary.push_str("  ·  ");
-            summary.push_str(category);
-        }
-        summary.push('\n');
-        summary.push_str(&item.description);
-        ui.push_id(&item.id, |ui| {
-            setting_row(ui, p, &item.name, &summary, |ui| {
-                if installed.contains(item.id.as_str()) {
-                    ui.label(muted(p, "Installed"));
-                } else if gallery.installing.as_ref() == Some(&item.id) {
-                    TextButton::new(ButtonKind::Secondary, "Installing").busy().show(ui, p);
-                } else if view.features.plugin_source_installation {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        if TextButton::new(ButtonKind::Secondary, "Install").show(ui, p).clicked() {
-                            browse.confirm = Some(item.id.clone());
-                        }
-                    });
-                }
+    card(ui, p, |ui| {
+        for (i, item) in results.into_iter().skip(browse.page * PAGE).take(PAGE).enumerate() {
+            if i > 0 {
+                row_rule(ui, p);
+            }
+            let author = item.author.as_ref().and_then(|author| author.name.as_deref());
+            let source: Vec<&str> = std::iter::once(item.id.as_str())
+                .chain(author)
+                .chain(item.categories.iter().map(String::as_str))
+                .collect();
+            let source = source.join(" · ");
+            let summary = if item.description.is_empty() { source } else { format!("{}\n{source}", item.description) };
+            ui.push_id(&item.id, |ui| {
+                setting_row(ui, p, &item.name, &summary, |ui| {
+                    if installed.contains(item.id.as_str()) {
+                        ui.label(muted(p, "Installed"));
+                    } else if gallery.installing.as_ref() == Some(&item.id) {
+                        TextButton::new(ButtonKind::Secondary, "Installing").busy().show(ui, p);
+                    } else if view.features.plugin_source_installation {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if TextButton::new(ButtonKind::Secondary, "Install").show(ui, p).clicked() {
+                                browse.confirm = Some(item.id.clone());
+                            }
+                        });
+                    }
+                });
             });
-        });
-    }
+        }
+    });
     if let Some(id) = &browse.confirm
         && let Some(item) = listings.iter().find(|item| &item.id == id)
         && let Some(confirmed) = super::widgets::confirm_dialog(

@@ -24,7 +24,15 @@ pub(super) fn category_open(key: &str) -> bool {
     !crate::session::recall::<bool>(key).unwrap_or(false)
 }
 
-pub(super) fn nav_category(ui: &mut Ui, p: &Palette, key: &str, title: &str) -> bool {
+/// The title over a group of rows, which folds them. `inset` is the space beside the fill of the rows,
+/// `left` where their icons start and `right` where their figures end. Returns whether the group is open.
+pub(super) fn nav_category(
+    ui: &mut Ui,
+    p: &Palette,
+    key: &str,
+    title: &str,
+    (inset, left, right): (f32, f32, f32),
+) -> bool {
     let mut open = category_open(key);
     let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), category_height()));
     let resp = ui.interact(rect, ui.make_persistent_id(key), Sense::click());
@@ -39,15 +47,15 @@ pub(super) fn nav_category(ui: &mut Ui, p: &Palette, key: &str, title: &str) -> 
         WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{title}, {state}"))
     });
     let hot = resp.hovered() || resp.has_focus();
-    paint_hover(ui, p, resp.id, rect.shrink2(Vec2::new(4.0, 0.0)), CONTROL_RADIUS, hot);
+    paint_hover(ui, p, resp.id, rect.shrink2(Vec2::new(inset, 0.0)), CONTROL_RADIUS, hot);
     let tint = if hot { p.foreground } else { p.foreground_muted };
     let cy = rect.center().y;
     let arrow = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-    paint_icon(ui, arrow, Pos2::new(rect.right() - 18.0, cy), 14.0, tint);
-    paint_truncated_text(
-        ui.painter(), rect.left() + 12.0, cy, rect.width() - 44.0, title,
-        ui_font(Weight::SemiBold, 12.0), tint,
-    );
+    // The arrow fills the middle half of its square.
+    let arrow_at = Pos2::new(rect.right() - right - 4.0, cy);
+    paint_icon(ui, arrow, arrow_at, 14.0, tint);
+    let room = arrow_at.x - 12.0 - rect.left() - left;
+    paint_truncated_text(ui.painter(), rect.left() + left, cy, room, title, ui_font(Weight::Medium, 12.0), tint);
     open
 }
 
@@ -789,6 +797,20 @@ pub fn tooltip(resp: Response, p: &Palette, text: &str, shortcut: Option<&str>) 
         return resp;
     }
     resp.on_hover_ui(|ui| tooltip_text(ui, p, text, shortcut))
+}
+
+/// Like [`tooltip`], beside a row of a list instead of over the next one.
+pub fn side_tooltip(resp: Response, p: &Palette, text: &str) -> Response {
+    if !text.is_empty() {
+        crate::render_cache::record_tooltip_rect(resp.interact_rect);
+    }
+    if text.is_empty() || !resp.contains_pointer() {
+        return resp;
+    }
+    let mut tip = egui::Tooltip::for_enabled(&resp);
+    tip.popup = tip.popup.align(egui::RectAlign::RIGHT);
+    tip.show(|ui| tooltip_text(ui, p, text, None));
+    resp
 }
 
 /// The content of a tooltip: one line of text, with each of its keyboard shortcuts in a key cap.

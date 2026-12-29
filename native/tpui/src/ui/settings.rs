@@ -39,6 +39,8 @@ use std::ops::RangeInclusive;
 const NAV_WIDTH: f32 = 184.0;
 const NAV_ROW_HEIGHT: f32 = 32.0;
 const NAV_ROW_GAP: f32 = 2.0;
+/// Above the title of a group of names, but the first.
+const NAV_GROUP_GAP: f32 = 8.0;
 /// Least space above and below the names on the left while the page scrolls.
 const NAV_MARGIN: f32 = 24.0;
 const NAV_GAP: f32 = 32.0;
@@ -342,12 +344,12 @@ pub fn show_settings_screen(
 fn nav_height() -> f32 {
     let mut height = 0.0;
     for items in SettingsSection::ALL.chunk_by(|a, b| a.category() == b.category()) {
-        height += super::widgets::category_height() + NAV_ROW_GAP;
+        height += NAV_GROUP_GAP + super::widgets::category_height() + NAV_ROW_GAP;
         if super::widgets::category_open(items[0].category().0) {
             height += items.len() as f32 * (ui_row(NAV_ROW_HEIGHT) + NAV_ROW_GAP);
         }
     }
-    height - NAV_ROW_GAP
+    height - NAV_GROUP_GAP - NAV_ROW_GAP
 }
 
 /// Where the names on the left start: at their place in the page, or at the top of the window once
@@ -364,8 +366,11 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
     let mut open = false;
     for item in SettingsSection::ALL {
         let (key, title) = item.category();
-        if last.replace(key) != Some(key) {
-            open = super::widgets::nav_category(ui, p, key, title);
+        if last != Some(key) {
+            if last.replace(key).is_some() {
+                ui.add_space(NAV_GROUP_GAP);
+            }
+            open = super::widgets::nav_category(ui, p, key, title, (0.0, 10.0, 11.0));
         }
         if !open {
             continue;
@@ -1614,31 +1619,7 @@ fn show_connection_section(
             ConnectionTone::Connecting => ("Connecting", p.dot_warning),
             ConnectionTone::Offline => ("Offline", p.dot_danger),
         };
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), ui_row(40.0)),
-            Sense::hover(),
-        );
-        let title_y = rect.center().y - ui_row(9.0);
-        ui.painter()
-            .circle_filled(Pos2::new(rect.left() + 4.0, title_y), 4.0, color);
-        let left = rect.left() + 16.0;
-        paint_cached_text(
-            ui.painter(),
-            Pos2::new(left, title_y),
-            Align2::LEFT_CENTER,
-            title,
-            ui_font(Weight::Medium, 13.0),
-            p.foreground,
-        );
-        paint_truncated_text(
-            ui.painter(),
-            left,
-            rect.center().y + ui_row(9.0),
-            rect.right() - left,
-            status,
-            ui_font(Weight::Regular, 12.0),
-            p.foreground_muted,
-        );
+        status_row(ui, p, (title, status, color), |_| {});
         row_rule(ui, p);
 
         let width = ui.available_width();
@@ -1938,6 +1919,21 @@ pub(super) fn setting_row_with(
         paint_truncated_text(ui.painter(), rect.left(), line, max_width, subtitle, font, color);
     }
     rect.with_max_x(text_right)
+}
+
+/// A [`setting_row`] with a dot of `color` before its title.
+fn status_row(
+    ui: &mut Ui,
+    p: &Palette,
+    (title, detail, color): (&str, &str, Color32),
+    control: impl FnOnce(&mut Ui),
+) {
+    let area = ui.available_rect_before_wrap();
+    let area = area.with_min_x(area.left() + 16.0);
+    let text = (title, detail, p.foreground_muted);
+    let row = ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| setting_row_with(ui, p, text, control));
+    let at = Pos2::new(area.left() - 12.0, row.inner.center().y - ui_row(9.0));
+    ui.painter().circle_filled(at, 4.0, color);
 }
 
 #[cfg(test)]
