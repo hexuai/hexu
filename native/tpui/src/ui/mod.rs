@@ -715,7 +715,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         (tone, &status),
         &mut state.settings_url_draft,
         &mut state.settings_password_draft,
-        (state.update_ready, state.build_time.as_deref()),
+        settings::Build {
+            time: state.build_time.as_deref(),
+            update_ready: state.update_ready,
+            updates_itself: state.updates_itself,
+            note: state.update_note.as_deref(),
+        },
         daemon_settings::DaemonView {
             connected: tone == ConnectionTone::Connected,
             config: state.daemon_config.as_mut().filter(|_| tone == ConnectionTone::Connected),

@@ -10,8 +10,8 @@ They need Rust 1.98 and Zig 0.17 or newer, the first also `mksquashfs` and the s
 
 ## AppImage
 
-It needs FUSE. Without it, set `APPIMAGE_EXTRACT_AND_RUN=1`. TPUI restarts into a new version when you
-replace the file, like any other build.
+It needs FUSE. Without it, set `APPIMAGE_EXTRACT_AND_RUN=1`. An update replaces the file, so TPUI has to
+be allowed to write to its folder. TPUI also restarts when you replace the file yourself.
 
 ## Flatpak
 
@@ -27,7 +27,8 @@ What differs from other builds:
 - The priority of a process cannot be changed.
 - If the daemon has a `/tmp`, `/var/tmp` or `~/.cache` of its own, **Scratch files** lists the
   computer's folder instead.
-- After `flatpak update`, the running window stays on the old version until you restart it.
+- An update runs `flatpak install --user` on the computer. If TPUI is installed for all users, it only
+  says that there is a new release. Install that with `sudo flatpak install --system <file>`.
 
 ## The `tpui` command
 

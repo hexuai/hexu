@@ -1,0 +1,495 @@
+//! Fetches new releases for a tpui that nothing else updates: an AppImage, a Flatpak, the app of
+//! macOS, or the program file alone. `update.rs` notices the new build and restarts into it.
+
+use crate::session::{state_dir, write_private};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// The tag that this build was released with. Only the release workflow sets it, so that a build of
+/// one's own is never replaced.
+const TAG: Option<&str> = option_env!("TPUI_RELEASE");
+/// Names a server that stands in for GitHub, for tests. Any build is older than its releases.
+const STAND_IN: &str = "TPUI_GITHUB";
+const REPO: &str = "maci0/turbopaseo";
+const FIRST_CHECK: Duration = Duration::from_secs(10);
+const INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// After a check that failed, for example without a network.
+const RETRY: Duration = Duration::from_secs(30 * 60);
+/// A server that says nothing for this long ends a download.
+const STALL: Duration = Duration::from_secs(30);
+/// How long `flatpak`, which may have to download a runtime, or a tool of macOS may take.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const MAX_DOWNLOAD: u64 = 1 << 30;
+/// Keeps two windows from updating at once.
+const LOCK: &str = "update.lock";
+/// The last release installed for each package.
+const INSTALLED: &str = "updates.json";
+
+type Result<T> = std::result::Result<T, String>;
+
+/// The version to show. Releases of the same Paseo version differ only in their tag.
+pub fn version() -> &'static str {
+    TAG.and_then(|tag| tag.strip_prefix('v')).unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+/// Adds what was tried to an error.
+fn failed<E: Display>(what: impl Display) -> impl FnOnce(E) -> String {
+    move |error| format!("{what}: {error}")
+}
+
+/// What of this tpui a release replaces.
+#[derive(Clone, Debug)]
+enum Package {
+    /// One executable file, and its name in a release.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    File { path: PathBuf, asset: &'static str },
+    #[cfg(target_os = "linux")]
+    Flatpak,
+    #[cfg(target_os = "macos")]
+    App(PathBuf),
+}
+
+impl Package {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn of_this_process() -> Option<Self> {
+        if crate::host::is_flatpak() {
+            return Some(Self::Flatpak);
+        }
+        if let Some(path) = crate::host::appimage() {
+            return Some(Self::File { path, asset: "tpui-linux-x64.AppImage" });
+        }
+        let path = std::env::current_exe().ok()?;
+        // `tp update` replaces what `tp` installed.
+        let by_tp = path.ancestors().any(|folder| folder.ends_with("opt/turbopaseo"));
+        (!by_tp).then_some(Self::File { path, asset: "tpui-linux-x64" })
+    }
+
+    #[cfg(target_os = "macos")]
+    fn of_this_process() -> Option<Self> {
+        let exe = std::env::current_exe().ok()?;
+        let bundle = exe.ancestors().nth(3)?;
+        bundle.extension().is_some_and(|name| name == "app").then(|| Self::App(bundle.to_owned()))
+    }
+
+    #[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")))]
+    const fn of_this_process() -> Option<Self> {
+        None
+    }
+
+    /// Tells packages apart in [`INSTALLED`].
+    fn key(&self) -> String {
+        match self {
+            Self::File { path, .. } => path.to_string_lossy().into_owned(),
+            #[cfg(target_os = "linux")]
+            Self::Flatpak => "flatpak".into(),
+            #[cfg(target_os = "macos")]
+            Self::App(bundle) => bundle.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Downloads this package of the release `tag` and puts it in place of the present one.
+    fn install(&self, base: &str, tag: &str) -> Result<()> {
+        match self {
+            Self::File { path, asset } => {
+                let new = beside(path)?;
+                let done = download(base, tag, asset, &new).and_then(|()| replace(path, &new));
+                let _ = std::fs::remove_file(&new);
+                done
+            }
+            #[cfg(target_os = "linux")]
+            Self::Flatpak => {
+                if !crate::host::is_flatpak_of_user() {
+                    return Err("it is installed for all users of this computer".into());
+                }
+                let folder = std::env::var_os("XDG_CACHE_HOME").ok_or("the Flatpak has no cache folder")?;
+                let file = Path::new(&folder).join("tpui-linux-x64.flatpak");
+                let done = download(base, tag, "tpui-linux-x64.flatpak", &file).and_then(|()| {
+                    let mut flatpak = crate::host::command("flatpak", &[]);
+                    flatpak.args(["install", "--user", "--noninteractive", "-y", "--or-update"]);
+                    run(flatpak.arg(&file))
+                });
+                let _ = std::fs::remove_file(&file);
+                done
+            }
+            #[cfg(target_os = "macos")]
+            Self::App(bundle) => {
+                // On the same disk as the app, for the swap. Made first, as it shows whether this
+                // user may replace the app at all.
+                let stage = beside(bundle)?;
+                let _ = std::fs::remove_dir_all(&stage);
+                std::fs::create_dir(&stage).map_err(failed(stage.display()))?;
+                let done = install_app(base, tag, bundle, &stage);
+                let _ = std::fs::remove_dir_all(&stage);
+                done
+            }
+        }
+    }
+}
+
+/// Where the replacement of `path` is made ready.
+fn beside(path: &Path) -> Result<PathBuf> {
+    let name = path.file_name().ok_or("this program has no file name")?;
+    Ok(path.with_file_name(format!(".{}.update", name.to_string_lossy())))
+}
+
+/// Puts the program `new` in place of `old`, if it starts. A process that runs from `old` keeps it.
+fn replace(old: &Path, new: &Path) -> Result<()> {
+    let mode = std::fs::metadata(old).map_err(failed(old.display()))?.permissions();
+    std::fs::set_permissions(new, mode).map_err(failed(new.display()))?;
+    crate::update::probe(new).map_err(failed("the download does not start"))?;
+    std::fs::rename(new, old).map_err(failed(old.display()))
+}
+
+/// Takes the app out of the disk image of the release `tag` and swaps it with `bundle`.
+#[cfg(target_os = "macos")]
+fn install_app(base: &str, tag: &str, bundle: &Path, stage: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let work = std::env::temp_dir().join("tpui-update");
+    let (image, disk, app) = (work.join("tpui.dmg"), work.join("disk"), stage.join("TPUI.app"));
+    let eject = || run(Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&disk));
+    if disk.exists() {
+        let _ = eject(); // left by a tpui that was ended meanwhile
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&disk).map_err(failed(disk.display()))?;
+    let done = download(base, tag, "tpui-macos.dmg", &image).and_then(|()| {
+        let mut attach = Command::new("hdiutil");
+        attach.args(["attach", "-quiet", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]);
+        run(attach.arg(&disk).arg(&image))?;
+        let copied = run(Command::new("ditto").arg(disk.join("TPUI.app")).arg(&app));
+        copied.and(eject())
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    done?;
+    crate::update::probe(&app.join("Contents/MacOS/TPUI")).map_err(failed("the download does not start"))?;
+    let path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(failed(path.display()));
+    let (from, to) = (path(&app)?, path(bundle)?);
+    // SAFETY: both are paths that end with a zero byte.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_SWAP) } != 0 {
+        return Err(failed(bundle.display())(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Runs a tool to its end. Its last line of errors tells why it failed.
+fn run(command: &mut Command) -> Result<()> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(failed(&name))?;
+    let deadline = Instant::now() + TOOL_TIMEOUT;
+    let status = loop {
+        match child.try_wait().map_err(failed(&name))? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{name} took too long"));
+            }
+            None => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let mut text = String::new();
+    let _ = child.stderr.take().map(|err| err.take(1 << 16).read_to_string(&mut text));
+    let line = text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default();
+    Err(format!("{name}: {status} {}", line.chars().take(200).collect::<String>()))
+}
+
+fn agent(base: &str, redirects: u32) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .https_only(base.starts_with("https://"))
+        .max_redirects(redirects)
+        .user_agent("tpui")
+        .timeout_connect(Some(STALL))
+        .timeout_recv_response(Some(STALL))
+        .timeout_per_read(Some(STALL))
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+/// The tag of the newest release. Its page redirects there, without the request limit of the API.
+fn latest_tag(base: &str) -> Result<String> {
+    let url = format!("{base}/{REPO}/releases/latest");
+    let response = agent(base, 0).get(&url).call().map_err(failed(&url))?;
+    let target = response.headers().get("location").and_then(|value| value.to_str().ok());
+    let tag = target.and_then(|url| url.rsplit_once("/releases/tag/")).map_or("", |(_, tag)| tag);
+    let is_tag = !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    is_tag.then(|| tag.to_owned()).ok_or_else(|| format!("{url}: no release"))
+}
+
+/// Compares the numbers of two tags such as `v0.23.0-tp-6`.
+fn is_newer(tag: &str, than: &str) -> bool {
+    let numbers = |tag: &str| -> Vec<u64> {
+        tag.split(|c: char| !c.is_ascii_digit()).filter_map(|number| number.parse().ok()).collect()
+    };
+    numbers(tag) > numbers(than)
+}
+
+/// Writes a file of the release `tag` to the new file `to`, and compares it with its published sum.
+fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<()> {
+    let _ = std::fs::remove_file(to);
+    let mut out = File::create_new(to).map_err(failed(to.display()))?;
+    let agent = agent(base, 10);
+    let url = format!("{base}/{REPO}/releases/download/{tag}/{asset}");
+    let get = |url: &str, limit| {
+        let response = agent.get(url).call().map_err(failed(url))?;
+        Ok::<_, String>(response.into_body().into_with_config().limit(limit).reader())
+    };
+    let mut sum = String::new();
+    get(&format!("{url}.sha256"), 1024)?.read_to_string(&mut sum).map_err(failed(&url))?;
+    let mut body = get(&url, MAX_DOWNLOAD)?;
+    let (mut hash, mut buffer) = (Sha256::new(), vec![0; 1 << 16]);
+    loop {
+        let read = body.read(&mut buffer).map_err(failed(&url))?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+        out.write_all(&buffer[..read]).map_err(failed(to.display()))?;
+    }
+    let found: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    if sum.split_whitespace().next() != Some(found.as_str()) {
+        return Err(format!("{asset} does not match its SHA-256 sum"));
+    }
+    out.sync_all().map_err(failed(to.display()))
+}
+
+/// Installs the newest release if it is newer than `own`. `tell` takes what the settings show.
+fn check(package: &Package, base: &str, own: &str, state: &Path, tell: impl Fn(Option<String>)) -> Result<()> {
+    let tag = latest_tag(base)?;
+    if !is_newer(&tag, own) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(state).map_err(failed(state.display()))?;
+    let lock = File::options().create(true).truncate(false).write(true).open(state.join(LOCK));
+    let lock = lock.map_err(failed(LOCK))?;
+    if lock.try_lock().is_err() {
+        return Ok(()); // another window is at it, and this one will see the new build
+    }
+    let text = std::fs::read(state.join(INSTALLED)).unwrap_or_default();
+    let mut installed: BTreeMap<String, String> = serde_json::from_slice(&text).unwrap_or_default();
+    // A build that calls itself older than its release would otherwise be installed at each start.
+    if installed.get(&package.key()) == Some(&tag) {
+        return Ok(());
+    }
+    tell(Some(format!("Downloading {tag}")));
+    let done = package.install(base, &tag);
+    tell(done.as_ref().err().map(|error| format!("{tag} is available, but was not installed. {error}")));
+    done?;
+    log::info!("installed {tag}");
+    installed.insert(package.key(), tag);
+    let text = serde_json::to_vec(&installed).map_err(failed(INSTALLED))?;
+    write_private(state, INSTALLED, &text).map_err(failed(INSTALLED))
+}
+
+/// Looks for new releases in the background.
+pub struct Releases {
+    is_on: Arc<AtomicBool>,
+    wake: Sender<()>,
+    notes: Receiver<Option<String>>,
+    /// What is being installed, or why a release was not.
+    pub note: Option<String>,
+}
+
+impl Releases {
+    /// Returns `None` for a build that does not update itself.
+    pub fn watch(is_on: bool, ctx: &egui::Context) -> Option<Self> {
+        let stand_in = std::env::var(STAND_IN).ok();
+        let own = TAG.filter(|tag| !tag.is_empty() && stand_in.is_none());
+        let own = own.or_else(|| stand_in.is_some().then_some("v0"))?;
+        let base = stand_in.unwrap_or_else(|| "https://github.com".into());
+        let (package, state) = (Package::of_this_process()?, state_dir()?);
+        let is_on = Arc::new(AtomicBool::new(is_on));
+        let (wake, woken) = crossbeam_channel::bounded(1);
+        let (tx, notes) = crossbeam_channel::unbounded();
+        let (on, ctx) = (is_on.clone(), ctx.clone());
+        let work = move || {
+            crate::perf::make_thread_idle();
+            let mut wait = FIRST_CHECK;
+            while woken.recv_timeout(wait) != Err(RecvTimeoutError::Disconnected) {
+                wait = INTERVAL;
+                if !on.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let tell = |note| {
+                    let _ = tx.send(note);
+                    ctx.request_repaint();
+                };
+                if let Err(error) = check(&package, &base, own, &state, tell) {
+                    log::warn!("no update: {error}");
+                    wait = RETRY;
+                }
+            }
+        };
+        std::thread::Builder::new().name("tpui-releases".into()).spawn(work).ok()?;
+        Some(Self { is_on, wake, notes, note: None })
+    }
+
+    /// Takes the setting, which looks for a release at once when it was turned on, and new notes.
+    pub fn poll(&mut self, is_on: bool) {
+        if !self.is_on.swap(is_on, Ordering::Relaxed) && is_on {
+            let _ = self.wake.try_send(());
+        }
+        while let Ok(note) = self.notes.try_recv() {
+            self.note = note;
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Mutex;
+
+    /// Serves one release with `files`, and lists the requests.
+    fn serve(tag: &str, files: Vec<(String, Vec<u8>)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let base = format!("http://{}", listener.local_addr().expect("an address"));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (tag, asked) = (tag.to_owned(), seen.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("a connection");
+                let mut lines = BufReader::new(stream.try_clone().expect("a copy")).lines();
+                let line = lines.next().expect("a request").expect("text");
+                let path = line.split(' ').nth(1).expect("a path").to_owned();
+                while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
+                let found = files.iter().find(|(name, _)| path == format!("/{REPO}/releases/download/{tag}/{name}"));
+                let (head, body) = match found {
+                    _ if path == format!("/{REPO}/releases/latest") => {
+                        (format!("302 Found\r\nLocation: http://x/{REPO}/releases/tag/{tag}"), &[][..])
+                    }
+                    Some((_, body)) => ("200 OK".to_owned(), &body[..]),
+                    None => ("404 Not Found".to_owned(), &[][..]),
+                };
+                asked.lock().expect("the list").push(path);
+                let length = body.len();
+                let _ = write!(stream, "HTTP/1.1 {head}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(body);
+            }
+        });
+        (base, seen)
+    }
+
+    fn sum(bytes: &[u8]) -> Vec<u8> {
+        let hex: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("{hex}  tpui\n").into_bytes()
+    }
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        /// A folder with the old program in it.
+        fn new(name: &str) -> (Self, Package) {
+            let folder = std::env::temp_dir().join(format!("tpui-releases-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir(&folder).expect("a folder");
+            let path = folder.join("app");
+            std::fs::write(&path, "old").expect("the program");
+            std::fs::set_permissions(&path, Permissions::from_mode(0o750)).expect("its mode");
+            (Self(folder), Package::File { path, asset: "tpui" })
+        }
+
+        fn program(&self) -> String {
+            std::fs::read_to_string(self.0.join("app")).expect("the program")
+        }
+
+        /// Everything in the folder but the state.
+        fn names(&self) -> Vec<String> {
+            let names = std::fs::read_dir(&self.0).expect("the folder");
+            let names = names.map(|entry| entry.expect("an entry").file_name().into_string().expect("text"));
+            names.filter(|name| name != "state").collect()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const NEW: &[u8] = b"#!/bin/sh\n[ \"$1\" = --version ]\n";
+
+    #[test]
+    fn a_new_release_replaces_the_program_once() {
+        let (folder, package) = Folder::new("once");
+        let (base, seen) = serve("v0.23.0-tp-7", vec![("tpui".into(), NEW.into()), ("tpui.sha256".into(), sum(NEW))]);
+        let state = folder.0.join("state");
+        let notes = Mutex::new(Vec::new());
+        let check = |own| check(&package, &base, own, &state, |note| notes.lock().expect("notes").push(note));
+        assert_eq!(check("v0.23.0-tp-7"), Ok(()));
+        assert_eq!(folder.program(), "old", "the same release");
+        assert_eq!(check("v0.23.0-tp-6"), Ok(()));
+        assert_eq!(folder.program().as_bytes(), NEW);
+        let mode = std::fs::metadata(folder.0.join("app")).expect("the program").permissions().mode();
+        assert_eq!(mode & 0o777, 0o750);
+        assert_eq!(folder.names(), ["app"]);
+        assert_eq!(*notes.lock().expect("notes"), [Some("Downloading v0.23.0-tp-7".to_owned()), None]);
+        assert_eq!(check("v0.23.0-tp-6"), Ok(()));
+        let downloads = seen.lock().expect("the list").iter().filter(|path| path.ends_with("/tpui")).count();
+        assert_eq!(downloads, 1);
+    }
+
+    #[test]
+    fn a_bad_download_changes_nothing() {
+        let broken = b"#!/bin/sh\nexit 1\n";
+        for (name, files, why) in [
+            ("sum", vec![("tpui".into(), NEW.into()), ("tpui.sha256".into(), sum(b"other"))], "SHA-256"),
+            ("start", vec![("tpui".into(), broken.into()), ("tpui.sha256".into(), sum(broken))], "does not start"),
+            ("missing", vec![("tpui".into(), NEW.into())], "404"),
+        ] {
+            let (folder, package) = Folder::new(name);
+            let (base, _) = serve("v9", files);
+            let notes = Mutex::new(Vec::new());
+            let state = folder.0.join("state");
+            let done = check(&package, &base, "v1", &state, |note| notes.lock().expect("notes").push(note));
+            assert!(done.as_ref().is_err_and(|error| error.contains(why)), "{name}: {done:?}");
+            assert_eq!(folder.program(), "old", "{name}");
+            assert_eq!(folder.names(), ["app"], "{name}");
+            let notes = notes.into_inner().expect("notes");
+            let last = notes.last().cloned().flatten().expect("a note");
+            assert!(last.starts_with("v9 is available") && last.contains(why), "{last}");
+        }
+    }
+
+    #[test]
+    fn another_window_that_updates_is_left_alone() {
+        let (folder, package) = Folder::new("lock");
+        let (base, seen) = serve("v9", Vec::new());
+        let state = folder.0.join("state");
+        std::fs::create_dir(&state).expect("the state");
+        let lock = File::create(state.join(LOCK)).expect("the lock");
+        lock.lock().expect("locked");
+        assert_eq!(check(&package, &base, "v1", &state, |_| panic!("no note")), Ok(()));
+        assert_eq!(seen.lock().expect("the list").len(), 1);
+    }
+
+    #[test]
+    fn tags_are_compared_by_their_numbers() {
+        for (new, old) in [
+            ("v0.23.0-tp-10", "v0.23.0-tp-6"),
+            ("v0.23.0-tp-2", "v0.23.0"),
+            ("v0.23.1", "v0.23.0-tp-6"),
+            ("v0.23.0", "v0.22.4-14"),
+            ("v0.0.1", "v0"),
+        ] {
+            assert!(is_newer(new, old) && !is_newer(old, new), "{new} {old}");
+        }
+        assert!(!is_newer("v0.23.0-tp-6", "v0.23.0-tp-6"));
+    }
+}

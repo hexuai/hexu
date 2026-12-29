@@ -301,11 +301,16 @@ Rust 1.98 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and
 
 [Releases](https://github.com/maci0/turbopaseo/releases) also have the client alone, without a daemon:
 
-- `tpui-<version>-linux-x64.AppImage` needs glibc 2.28 or newer. Make it executable and start it.
-- `tpui-<version>-linux-x64.flatpak` installs with `flatpak install --user <file>` and starts with
+- `tpui-linux-x64.AppImage` needs glibc 2.28 or newer. Make it executable and start it.
+- `tpui-linux-x64.flatpak` installs with `flatpak install --user <file>` and starts with
   `flatpak run io.github.maci0.tpui`. [What differs](native/tpui/linux/README.md#flatpak) in it.
-- `tpui-<version>-macos.dmg` is for Apple silicon and Intel with macOS 13 or newer. The app is not
+- `tpui-macos.dmg` is for Apple silicon and Intel with macOS 13 or newer. The app is not
   notarized: after the first start fails, allow it in **System Settings → Privacy & Security**.
+
+These three, and a `tpui-linux-x64` that you downloaded yourself, update themselves. They ask GitHub
+for a newer release 10 seconds after they start and then every 6 hours, compare the download with its
+SHA-256 sum, install it and restart once you pause. **Settings → Updates** turns off each step. What
+`tp` installed waits for `tp update`, and a build of your own never replaces itself.
 
 Unless your daemon is already running, start one of these:
 

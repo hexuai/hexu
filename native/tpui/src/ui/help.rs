@@ -68,7 +68,7 @@ fn facts(state: &AppState) -> Vec<Fact> {
             facts.push(fact("Paseo daemon", info.version.clone()));
         }
     }
-    facts.push(fact("tpui", env!("CARGO_PKG_VERSION").to_owned()));
+    facts.push(fact("tpui", crate::releases::version().to_owned()));
     facts.push(fact("Workspaces", state.workspaces.len().to_string()));
     facts
 }

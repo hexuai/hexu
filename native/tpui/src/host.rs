@@ -122,6 +122,13 @@ pub fn command(program: impl AsRef<OsStr>, envs: &[(&str, &str)]) -> Command {
     command
 }
 
+/// Whether this Flatpak is installed for this user alone, who can then update it.
+pub fn is_flatpak_of_user() -> bool {
+    let files = FLATPAK.as_deref().and_then(|info| instance_value(info, "app-path"));
+    let data = folder("XDG_DATA_HOME").or_else(|| Some(std::env::home_dir()?.join(".local/share")));
+    files.zip(data).is_some_and(|(files, data)| Path::new(&files).starts_with(data.join("flatpak")))
+}
+
 /// Runs another tpui on the computer itself, from a Flatpak.
 pub fn tpui() -> Option<Command> {
     let files = instance_value(FLATPAK.as_deref()?, "app-path")?;

@@ -570,8 +570,8 @@ tpui-tree: tpui
 	    -t "$(TPUI_TREE)/share/icons/hicolor/$${size}x$$size/apps"; \
 	done
 
-TPUI_VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' "$(ROOT)/native/tpui/Cargo.toml" | head -1)
-TPUI_PACKAGE = $(DIST_DIR)/tpui-$(TPUI_VERSION)-$(HOST_NAME)
+# An installed package asks for the next release by these names (src/releases.rs).
+TPUI_PACKAGE = $(DIST_DIR)/tpui-$(HOST_NAME)
 define sha256_beside
 	cd "$(DIST_DIR)" && $(SHA256SUM) "$(notdir $(1))" > "$(notdir $(1)).sha256"
 endef
@@ -601,7 +601,7 @@ tpui-flatpak: tpui-tree
 	$(call sha256_beside,$(TPUI_PACKAGE).flatpak)
 
 # One app for both kinds of Mac.
-tpui-dmg: TPUI_PACKAGE = $(DIST_DIR)/tpui-$(TPUI_VERSION)-macos
+tpui-dmg: TPUI_PACKAGE = $(DIST_DIR)/tpui-macos
 tpui-dmg:
 	@mkdir -p "$(DIST_DIR)"
 	TPUI_PROFILE=release TPUI_ARCHS="arm64 x86_64" CARGO_TARGET_DIR="$(TPUI_TARGET)" "$(ROOT)/native/tpui/macos/build.sh"

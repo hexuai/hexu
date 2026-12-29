@@ -10,6 +10,11 @@ The app uses the existing TPUI config, session and daemon settings.
 notarized, so macOS blocks the first start of a downloaded one. Allow it in **System Settings → Privacy
 & Security → Open Anyway**.
 
+A released app updates itself, for which it has to be in a folder that you can write to, such as
+**Applications**. If macOS refuses the change, allow TPUI in **System Settings → Privacy & Security →
+App Management**. Without a developer certificate, macOS takes each version for another app and asks
+again for access, for example to the microphone.
+
 Run the desktop UI suite with `cargo test --locked --profile bench-fast --bin tpui ui::`. To test menus with an isolated profile, start the mobile fixture and run from `native/tpui`.
 
 ```sh

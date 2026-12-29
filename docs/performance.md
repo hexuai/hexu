@@ -19,6 +19,28 @@
 
 ---
 
+## Static Linux programs
+
+2026-12-29. Paseo 0.23.0 built twice from the same sources on a virtual machine with 4 cores and
+Ubuntu 24.04: linked with musl and its own libraries by Zig 0.17.1, and linked with the system's
+libraries by clang 18.1.3 as in earlier releases. The compiler and the versions of the libraries differ
+too, so the numbers compare the two ways to build, not musl with glibc. Three rounds in turns of
+`scripts/porffor-bench.py --runs 3 --requests 200 --idle-seconds 4`; the table has the median, and the
+lowest and highest round.
+
+| Metric | Shared libraries | Static |
+| --- | ---: | ---: |
+| `paseo --version` | 6.6 ms (6.4–6.8) | 5.2 ms (5.2–5.5) |
+| `paseo status`, daemon running | 33.1 ms (31.1–39.8) | 30.1 ms (29.3–31.1) |
+| Daemon start | 524 ms (423–525) | 423 ms (423–424) |
+| Daemon start, CPU | 600 ms (560–620) | 380 ms (370–380) |
+| Daemon memory (RSS) | 201 MB (200–201) | 181 MB (181–181) |
+| 200 requests for the 2.7 MB Brotli asset, CPU | 90 ms (90–100) | 110 ms (110–110) |
+| 200 requests for the HTML page, CPU | 50 ms (50–60) | 10 ms (10–20) |
+| Size of the CLI, daemon and both workers | 142 MB | 174 MB |
+
+CPU is counted in steps of 10 ms. Serving Brotli is the only measured load that got more expensive.
+
 ## Favorites in the statistics
 
 2026-12-29, Ryzen 9 9950X, shared host at load 44–92. The favorite prompt comes from Paseo's database,

@@ -2625,6 +2625,9 @@ pub struct AppState {
     pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
     pub update_ready: bool,
+    /// Whether this build looks for new releases, and what came of it.
+    pub updates_itself: bool,
+    pub update_note: Option<String>,
     pub restart_requested: bool,
     /// When this build was made.
     pub build_time: Option<String>,
@@ -2870,6 +2873,8 @@ impl AppState {
             dictation: crate::dictation::DictationController::new(),
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
+            updates_itself: false,
+            update_note: None,
             restart_requested: false,
             build_time: None,
             wayland_dnd_rx: None,

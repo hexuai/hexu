@@ -22,6 +22,8 @@ mod dictation;
 mod diff_cache;
 mod diff_stream;
 mod file_dialog;
+#[cfg(target_os = "linux")]
+mod flatpak_portal;
 mod flow;
 mod folder_sizes;
 mod frame_stats;
@@ -53,6 +55,7 @@ mod protocol;
 mod queue;
 #[path = "../mobile/src/relay.rs"]
 mod relay;
+mod releases;
 mod render_cache;
 mod scratch;
 mod search;
@@ -327,7 +330,7 @@ impl PaseoApp {
             if !self.updater_started {
                 self.updater_started = true;
                 icon_atlas::clear_preloaded_icons();
-                self.updater = Updater::spawn(&self.ctx);
+                self.updater = Updater::spawn(self.state.config.download_updates, &self.ctx);
                 perf::keep_in_memory();
             }
         }
@@ -347,6 +350,13 @@ impl PaseoApp {
         };
         let paused = updater.poll(&self.ctx);
         self.state.update_ready = updater.available;
+        if let Some(releases) = &mut updater.releases {
+            releases.poll(self.state.config.download_updates);
+            self.state.updates_itself = true;
+            if self.state.update_note != releases.note {
+                self.state.update_note.clone_from(&releases.note);
+            }
+        }
         let requested = std::mem::take(&mut self.state.restart_requested);
         if !(requested || paused && self.state.config.restart_on_update) {
             return;

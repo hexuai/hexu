@@ -189,8 +189,17 @@ pub fn open_budgets_section() {
     remember(SECTION_KEY, SettingsSection::Budgets);
 }
 
-/// Full-view structured Settings screen with left section navigation. `build` says whether a new
-/// build waits, and when this one was made.
+/// This build, and whether a new one waits.
+#[derive(Clone, Copy)]
+pub struct Build<'a> {
+    pub time: Option<&'a str>,
+    pub update_ready: bool,
+    pub updates_itself: bool,
+    /// Which release is being installed, or why one was not.
+    pub note: Option<&'a str>,
+}
+
+/// Full-view structured Settings screen with left section navigation.
 #[allow(clippy::too_many_arguments)]
 pub fn show_settings_screen(
     ui: &mut Ui,
@@ -199,7 +208,7 @@ pub fn show_settings_screen(
     connection: (ConnectionTone, &str),
     url_draft: &mut String,
     password_draft: &mut String,
-    build: (bool, Option<&str>),
+    build: Build<'_>,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
@@ -369,7 +378,7 @@ fn show_section_body(
     connection: (ConnectionTone, &str),
     url_draft: &mut String,
     password_draft: &mut String,
-    build: (bool, Option<&str>),
+    build: Build<'_>,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
@@ -1595,13 +1604,21 @@ fn show_updates_section(
     ui: &mut Ui,
     config: &mut AppConfig,
     p: &Palette,
-    build: (bool, Option<&str>),
+    build: Build<'_>,
     action: &mut SettingsAction,
 ) {
-    let (update_ready, built) = build;
     let subtitle = "A restart comes back to the same view, with your drafts.";
     section_heading(ui, p, "Updates", subtitle);
     card(ui, p, |ui| {
+        if build.updates_itself {
+            let detail = "Looks for a new release on GitHub every 6 hours and installs it.";
+            let detail = build.note.unwrap_or(detail);
+            setting_row(ui, p, "Download updates", detail, |ui| {
+                let on = &mut config.download_updates;
+                action.config_changed |= toggle_switch(ui, p, on, "Download updates");
+            });
+            row_rule(ui, p);
+        }
         setting_row(
             ui,
             p,
@@ -1613,13 +1630,14 @@ fn show_updates_section(
             },
         );
         row_rule(ui, p);
-        let (kind, title, label) = if update_ready {
+        let (kind, title, label) = if build.update_ready {
             (ButtonKind::Primary, "A new build is installed", "Restart to update")
         } else {
-            (ButtonKind::Secondary, "Up to date", "Restart now")
+            let title = if build.note.is_some() { "A new release is out" } else { "Up to date" };
+            (ButtonKind::Secondary, title, "Restart now")
         };
-        let version = env!("CARGO_PKG_VERSION");
-        let version = match built {
+        let version = crate::releases::version();
+        let version = match build.time {
             Some(time) => format!("This is version {version}, built {time}."),
             None => format!("This is version {version}."),
         };

@@ -1,5 +1,6 @@
-//! Notices that the executable was replaced and restarts into the new one.
+//! Notices that the executable was replaced and restarts into the new one. `releases.rs` replaces it.
 
+use crate::releases::Releases;
 use crossbeam_channel::{Receiver, Sender};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -96,12 +97,14 @@ pub struct Updater {
     exe: PathBuf,
     ready: Receiver<()>,
     pub available: bool,
+    pub releases: Option<Releases>,
     last_input: Instant,
 }
 
 impl Updater {
-    /// Returns `None` where the running executable cannot be found or replaced in place.
-    pub fn spawn(ctx: &egui::Context) -> Option<Self> {
+    /// Returns `None` where the running executable cannot be found or replaced in place. `download`
+    /// looks for new releases.
+    pub fn spawn(download: bool, ctx: &egui::Context) -> Option<Self> {
         if !cfg!(unix) {
             return None;
         }
@@ -111,15 +114,29 @@ impl Updater {
             None => (std::env::current_exe().ok()?, Stamp::of(&running_file())?),
         };
         let (tx, ready) = crossbeam_channel::bounded(1);
+        let releases = Releases::watch(download, ctx);
         let (path, ctx) = (exe.clone(), ctx.clone());
-        std::thread::Builder::new()
-            .name("tpui-update".into())
-            .spawn(move || watch(&path, running, &tx, &ctx))
-            .ok()?;
+        let work = move || {
+            // The sandbox of a Flatpak keeps its files when the app is updated.
+            #[cfg(target_os = "linux")]
+            if crate::host::is_flatpak() {
+                match crate::flatpak_portal::wait_for_update() {
+                    Ok(()) => {
+                        let _ = tx.try_send(());
+                        ctx.request_repaint();
+                    }
+                    Err(err) => log::warn!("updates of the Flatpak go unnoticed: {err}"),
+                }
+                return;
+            }
+            watch(&path, running, &tx, &ctx);
+        };
+        std::thread::Builder::new().name("tpui-update".into()).spawn(work).ok()?;
         Some(Self {
             exe,
             ready,
             available: false,
+            releases,
             last_input: Instant::now(),
         })
     }
@@ -145,8 +162,17 @@ impl Updater {
 
     /// Replaces this process with the executable on disk. Returns only when that failed.
     pub fn restart(&mut self, url: &str, password: Option<&str>, theme: &str) -> io::Error {
-        let reason = if self.available { "update" } else { "restart" };
-        self.available = false;
+        let is_update = std::mem::take(&mut self.available);
+        let reason = if is_update { "update" } else { "restart" };
+        #[cfg(target_os = "linux")]
+        if is_update && crate::host::is_flatpak() {
+            let mut envs = std::collections::HashMap::from([("PASEO_DAEMON_URL", url), (TAKEOVER_ENV, reason)]);
+            envs.extend(password.map(|password| ("PASEO_DAEMON_PASSWORD", password)));
+            match crate::flatpak_portal::start_latest(&["tpui", "--theme", theme], &envs) {
+                Ok(()) => std::process::exit(0),
+                Err(err) => return io::Error::other(err),
+            }
+        }
         let mut command = Command::new(&self.exe);
         command
             .args(["--theme", theme])
@@ -185,7 +211,7 @@ fn watch(exe: &Path, running: Stamp, ready: &Sender<()>, ctx: &egui::Context) {
 
 /// Runs `exe --version`. Without a display, a build that does not know the option cannot open a
 /// window.
-fn probe(exe: &Path) -> io::Result<()> {
+pub fn probe(exe: &Path) -> io::Result<()> {
     let mut child = Command::new(exe)
         .arg("--version")
         .env_remove("DISPLAY")
