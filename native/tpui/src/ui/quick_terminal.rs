@@ -1,6 +1,22 @@
+//! A console over the page, which slides down from its upper edge and back up like the one of Quake.
+
+use crate::motion;
 use crate::protocol::{QuickTerminalTarget, TerminalInfo};
-use crate::state::{AppState, ConnectionState};
+use crate::state::{AppState, ConnectionState, TerminalDock};
+use crate::theme::{Palette, ThemeKind};
 use std::collections::{HashMap, HashSet};
+
+/// How long it takes all the way down or up, in seconds. It moves at one speed, as in Quake.
+const SLIDE_TIME: f64 = 0.2;
+/// How much of the page it covers.
+#[cfg(tpui_ghostty)]
+const HEIGHT: f32 = 0.55;
+/// How much it hides of the page behind it.
+#[cfg(tpui_ghostty)]
+const OPACITY: f32 = 0.9;
+const ID_PREFIX: &str = "tpui-quick-";
+/// The name that the daemon gets for one.
+pub const NAME: &str = "Quick Terminal";
 
 impl QuickTerminalTarget {
     pub fn new(workspace: &str) -> Self {
@@ -12,18 +28,33 @@ impl QuickTerminalTarget {
             });
         Self {
             workspace: workspace.to_owned(),
-            id: format!("tpui-quick-{hash:016x}"),
+            id: format!("{ID_PREFIX}{hash:016x}"),
         }
     }
 
     pub fn allows_tab(&self, id: &str) -> bool {
-        !id.starts_with("tpui-quick-") || id == self.id
+        !id.starts_with(ID_PREFIX) || id == self.id
     }
+}
+
+/// The palette of the console. It is dark on a light page too, to stand out from it.
+fn palette(page: &Palette) -> Palette {
+    if page.dark { *page } else { Palette::for_theme(ThemeKind::PaseoDark) }
+}
+
+pub fn layer_id() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("quick_terminal"))
 }
 
 #[derive(Default)]
 pub struct QuickTerminal {
+    pub dock: TerminalDock,
     open: Option<QuickTerminalTarget>,
+    /// The share of it that was in view when it last turned, and when that was in the time of motion.
+    turned: (f32, f64),
+    /// The page that it was last over.
+    #[cfg(tpui_ghostty)]
+    page: Option<egui::Rect>,
     pending: HashSet<String>,
     /// Daemon-assigned Quick Terminal IDs per workspace/folder for daemons without `terminalCreateWithId`.
     known_ids: HashMap<String, String>,
@@ -36,20 +67,63 @@ impl QuickTerminal {
         self.open.as_ref().map(|target| target.id.as_str())
     }
 
+    /// The share of it that is in view.
+    fn part(&self) -> f32 {
+        let goal = if self.open.is_some() { 1.0 } else { 0.0 };
+        if !motion::is_on() {
+            return goal;
+        }
+        let (from, since) = self.turned;
+        let way = ((motion::now() - since + motion::LEAD) / SLIDE_TIME) as f32;
+        (from + way * (goal * 2.0 - 1.0)).clamp(0.0, 1.0)
+    }
+
+    /// Whether some of it is in view. It still is for a while after it was closed.
+    pub fn is_visible(&self) -> bool {
+        self.open.is_some() || self.part() > 0.0
+    }
+
+    /// Whether this terminal shows here and not in a tab.
+    pub fn owns(&self, terminal: &TerminalInfo) -> bool {
+        terminal.id.starts_with(ID_PREFIX)
+            || terminal.name == NAME
+            || self.known_ids.values().any(|id| *id == terminal.id)
+    }
+
+    fn show(&mut self, target: QuickTerminalTarget) {
+        self.turned = (self.part(), motion::now());
+        self.open = Some(target);
+        // It takes the focus again even if it has not gone away yet.
+        self.dock.focus = None;
+    }
+
     pub fn hide(&mut self) {
+        if self.open.is_some() {
+            self.turned = (self.part(), motion::now());
+        }
         self.open = None;
         self.error = None;
         self.previous_focus = None;
     }
 
-    pub fn disconnect(&mut self) {
+    /// Hides it at once, since the page that it was over is gone.
+    pub fn leave(&mut self) {
         self.hide();
+        self.turned = (0.0, 0.0);
+    }
+
+    pub fn disconnect(&mut self) {
+        self.leave();
+        self.dock.observing = None;
+        self.dock.ready = false;
         self.pending.clear();
         self.known_ids.clear();
     }
 
     pub fn closed(&mut self, id: &str) {
         self.known_ids.retain(|_, known| known != id);
+        // The next one may have the same ID.
+        self.dock.shown.take_if(|shown| shown == id);
         if self.open_id() == Some(id) {
             self.hide();
         }
@@ -178,7 +252,7 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         let focus = state.quick_terminal.previous_focus;
         state.quick_terminal.hide();
         ctx.memory_mut(|memory| {
-            if let Some(id) = state.terminal_dock.focus {
+            if let Some(id) = state.quick_terminal.dock.focus {
                 memory.surrender_focus(id);
             }
             if let Some(id) = focus {
@@ -202,7 +276,7 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
                     .terminal_tabs
                     .entries
                     .iter()
-                    .find(|t| t.name == "Quick Terminal")
+                    .find(|t| t.name == NAME)
                     .map(|t| t.id.clone())
             })
             .unwrap_or_default();
@@ -212,7 +286,7 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         }
     };
     state.quick_terminal.previous_focus = ctx.memory(|memory| memory.focused());
-    state.quick_terminal.open = Some(target.clone());
+    state.quick_terminal.show(target.clone());
     let exists = !target.id.is_empty()
         && state
             .terminal_tabs
@@ -220,7 +294,9 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
             .iter()
             .any(|terminal| terminal.id == target.id);
     if !exists && state.quick_terminal.pending.insert(target.workspace.clone()) {
-        let colors = crate::protocol::TerminalColors::from(&state.palette);
+        let colors = crate::protocol::TerminalColors::from(&palette(&state.palette));
+        // The shell starts in its final size: one that is resized under its first prompt draws it twice.
+        let (rows, cols) = first_size(ctx, state).unwrap_or((24, 80));
         let workspace = state
             .selected_workspace_id
             .clone()
@@ -228,72 +304,298 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         state.send_cmd(crate::client::UiCommand::CreateTerminal {
             cwd,
             workspace,
-            rows: 24,
-            cols: 80,
+            rows,
+            cols,
             colors,
             quick: Some(target),
         });
     }
 }
 
+/// Where it is on `page` once it is all the way down. Its lower edge is on a pixel, like the text.
 #[cfg(tpui_ghostty)]
-pub fn show(ctx: &egui::Context, state: &mut AppState, card: egui::Rect) {
-    let Some(target) = state.quick_terminal.open.clone() else {
+fn place(ctx: &egui::Context, page: egui::Rect) -> egui::Rect {
+    use egui::emath::GuiRounding as _;
+    let bottom = (page.top() + page.height() * HEIGHT).round_to_pixels(ctx.pixels_per_point());
+    egui::Rect::from_x_y_ranges(page.x_range(), page.top()..=bottom)
+}
+
+#[cfg(tpui_ghostty)]
+fn first_size(ctx: &egui::Context, state: &AppState) -> Option<(u16, u16)> {
+    let metrics = super::terminal::CodeMetrics::new(ctx, state.config.code_font_size);
+    Some(metrics.size_in(super::terminal::cell_area(ctx, place(ctx, state.quick_terminal.page?))))
+}
+
+#[cfg(not(tpui_ghostty))]
+fn first_size(_: &egui::Context, _: &AppState) -> Option<(u16, u16)> {
+    None
+}
+
+/// Paints it over `page`, as far as that is `shown` while the panels beside it move.
+#[cfg(tpui_ghostty)]
+pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: egui::Rect) {
+    use super::terminal::{self, CodeMetrics, Look};
+
+    state.quick_terminal.page = Some(page);
+    let part = state.quick_terminal.part();
+    let down = place(ctx, page);
+    if part == 0.0 || down.width() < 20.0 || down.height() < 20.0 {
         return;
+    }
+    let target = state.quick_terminal.open.clone();
+    if part < 1.0 {
+        motion::keep_moving();
+    }
+    // By whole pixels, else each glyph is rounded on its own and the text shakes.
+    let scale = ctx.pixels_per_point();
+    let up = ((1.0 - part) * down.height() * scale).round() / scale;
+    let pane = down.translate(egui::vec2(0.0, -up));
+    let view = pane.intersect(shown);
+    let radius = super::CARD_RADIUS as u8;
+    let look = Look {
+        palette: palette(&state.palette),
+        opacity: OPACITY,
+        corners: egui::CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 },
     };
-    if current_scope(state).as_ref().map(|(s, _)| s) != Some(&target.workspace) {
-        state.quick_terminal.hide();
-        return;
-    }
-    let size = egui::vec2(card.width(), card.height() * 0.55);
-    if size.x < 20.0 || size.y < 20.0 {
-        return;
-    }
-    let palette = state.palette;
-    egui::Area::new(egui::Id::unique("quick_terminal"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(card.min)
+    let layer = layer_id();
+    egui::Area::new(layer.id)
+        .order(layer.order)
+        .fixed_pos(view.min)
+        .constrain(false)
+        .fade_in(false)
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(palette.surface0)
-                .stroke(egui::Stroke::new(1.0, palette.border))
-                .corner_radius(6)
-                .show(ui, |ui| {
-                    ui.set_min_size(size - egui::Vec2::splat(2.0));
-                    ui.set_max_size(size - egui::Vec2::splat(2.0));
-                    ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                    if !target.id.is_empty()
-                        && state
-                            .terminal_tabs
-                            .entries
-                            .iter()
-                            .any(|terminal| terminal.id == target.id)
-                    {
-                        super::terminal::show_session(ui, state, target.id);
-                    } else {
-                        ui.centered_and_justified(|ui| {
-                            ui.label(
-                                state
-                                    .quick_terminal
-                                    .error
-                                    .as_deref()
-                                    .unwrap_or("Opening the Quick Terminal"),
-                            );
-                        });
-                    }
-                });
+            ui.allocate_rect(view, egui::Sense::hover());
+            let below = egui::Rect::from_x_y_ranges(view.x_range(), view.bottom()..=shown.bottom());
+            let shadow = egui::Shadow { offset: [0, 4], blur: 20, spread: 0, color: egui::Color32::from_black_alpha(90) };
+            ui.painter().with_clip_rect(below).add(shadow.as_shape(view, 0.0));
+
+            let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("console").max_rect(pane));
+            ui.set_clip_rect(view);
+            let exists = |id: &str| state.terminal_tabs.entries.iter().any(|terminal| terminal.id == id);
+            match target {
+                Some(target) if exists(&target.id) => {
+                    terminal::show_session(&mut ui, state, true, target.id, look);
+                }
+                Some(_) => {
+                    look.fill(ui.painter(), pane, look.palette.surface0);
+                    // At the place of the prompt, which slides in last.
+                    let (text, color) = match &state.quick_terminal.error {
+                        Some(error) => (error.as_str(), look.palette.status_danger),
+                        None => ("Starting a shell", look.palette.foreground_muted),
+                    };
+                    let area = terminal::cell_area(ctx, pane);
+                    let font = CodeMetrics::new(ctx, state.config.code_font_size).font;
+                    let galley = ui.painter().layout(text.to_owned(), font, color, area.width());
+                    ui.painter().galley(area.min, galley, color);
+                }
+                None => terminal::show_leaving(&ui, state, pane, look),
+            }
+            let edge = egui::Stroke::new(1.0, look.palette.border_focus);
+            ui.painter().hline(view.x_range(), view.bottom() - 0.5, edge);
         });
 }
 
 #[cfg(not(tpui_ghostty))]
-pub fn show(_: &egui::Context, _: &mut AppState, _: egui::Rect) {}
+pub fn show(_: &egui::Context, _: &mut AppState, _: egui::Rect, _: egui::Rect) {}
 
 #[cfg(all(test, tpui_ghostty))]
 mod tests {
     use super::*;
     use crate::client::{DaemonClientHandle, DaemonEvent, UiCommand};
-    use crate::protocol::{ServerFeatures, ServerInfo};
-    use crate::state::{ConnectionState, TerminalTabs};
+    use crate::protocol::{ServerFeatures, ServerInfo, TerminalFrame};
+    use crate::state::{ActiveView, ConnectionState, TerminalTabs};
+
+    /// A window on a daemon that runs the shell of the console and one with a tab.
+    struct Window {
+        ctx: egui::Context,
+        state: AppState,
+        commands: tokio::sync::mpsc::UnboundedReceiver<UiCommand>,
+        now: f64,
+    }
+
+    impl Window {
+        fn new() -> Self {
+            let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+            let (cmd_tx, commands) = tokio::sync::mpsc::unbounded_channel();
+            let (_, event_rx) = crossbeam_channel::unbounded();
+            state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+            let features = ServerFeatures { terminal_create_with_id: true, ..Default::default() };
+            state.connection = ConnectionState::Connected(ServerInfo { features, ..Default::default() });
+            let mut window = Self { ctx, state, commands, now: 1.0 };
+            window.frame(Vec::new());
+            let scope = current_scope(&window.state).expect("a folder").0;
+            let quick = QuickTerminalTarget::new(&scope).id;
+            window.state.terminal_tabs.entries = [quick, "tab".into()]
+                .map(|id| TerminalInfo { name: id.clone(), id, ..Default::default() })
+                .into();
+            window.state.terminal_tabs.selected = Some("tab".into());
+            window
+        }
+
+        /// Paints a frame. Returns the part of the console in view and its fill.
+        fn frame(&mut self, events: Vec<egui::Event>) -> Option<(egui::Rect, egui::Color32)> {
+            self.now += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 820.0))),
+                time: Some(self.now),
+                events,
+                ..Default::default()
+            };
+            let mut out = self.ctx.run_ui(input, |ui| super::super::render_app(ui, &mut self.state));
+            out.textures_delta.clear();
+            let radius = super::super::CARD_RADIUS as u8;
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(r) if (r.corner_radius.nw, r.corner_radius.sw) == (radius, 0) => {
+                    assert_eq!(shape.transform_after_tessellation, egui::emath::TSTransform::IDENTITY);
+                    Some((r.rect, r.fill))
+                }
+                _ => None,
+            })
+        }
+
+        fn toggle(&mut self) -> Option<(egui::Rect, egui::Color32)> {
+            let key = |pressed| egui::Event::Key {
+                key: egui::Key::Backtick,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            };
+            // A key that is still down only repeats.
+            self.frame(vec![key(false), key(true)])
+        }
+
+        fn rest(&mut self) {
+            for _ in 0..20 {
+                self.frame(Vec::new());
+            }
+        }
+
+        fn text(&mut self) -> String {
+            let grid = self.state.quick_terminal.dock.grid.as_mut().expect("a screen");
+            grid.render().cells.into_iter().map(|cell| cell.text).collect()
+        }
+
+        fn receive(&mut self, frames: impl IntoIterator<Item = TerminalFrame>) {
+            let (events, event_rx) = crossbeam_channel::unbounded();
+            let generation = self.state.quick_terminal.dock.generation;
+            for frame in frames {
+                events.send(DaemonEvent::TerminalFrame { generation, frame }).unwrap();
+            }
+            self.state.client.as_mut().expect("a client").event_rx = event_rx;
+            self.state.drain_daemon_events(&self.ctx);
+        }
+    }
+
+    #[test]
+    fn it_slides_down_and_up_at_one_speed() {
+        let mut window = Window::new();
+        window.state.palette = Palette::for_theme(ThemeKind::Light);
+        let first = window.toggle();
+        let down: Vec<_> = first.into_iter().chain((0..20).filter_map(|_| window.frame(Vec::new()))).collect();
+        let (all, fill) = *down.last().expect("it is open");
+        assert!(fill.a() < 255 && fill.r() < 60, "{fill:?} stands out from a white page, which shows through");
+        let heights: Vec<f32> = down.iter().map(|(rect, _)| rect.height()).collect();
+        let moving = heights.iter().filter(|height| **height < all.height()).count();
+        assert!((10..=13).contains(&moving), "{heights:?}");
+        let step = all.height() / (SLIDE_TIME * 60.0) as f32;
+        for pair in heights[..moving].windows(2) {
+            assert!((pair[1] - pair[0] - step).abs() <= 1.0, "{heights:?}");
+            assert_eq!(pair[1], pair[1].round());
+        }
+
+        let first = window.toggle().expect("it is on its way up").0;
+        assert!((all.height() - first.height() - step).abs() <= 1.0);
+        let next = window.frame(Vec::new()).expect("it is on its way up").0;
+        assert!((first.height() - next.height() - step).abs() <= 1.0);
+        // Turned on its way, it goes on from where it is.
+        let back = window.toggle().expect("it is on its way down").0;
+        assert!((back.height() - next.height()).abs() <= 2.0 * step + 1.0);
+        window.toggle();
+        window.rest();
+        assert_eq!(window.frame(Vec::new()), None);
+        assert!(!window.state.quick_terminal.is_visible());
+
+        window.state.config.animate_interface = false;
+        assert_eq!(window.toggle().map(|(rect, _)| rect), Some(all));
+        assert_eq!(window.toggle(), None);
+    }
+
+    #[test]
+    fn the_tabs_and_the_terminal_page_stay_as_they_are_under_it() {
+        let mut window = Window::new();
+        window.state.active_view = ActiveView::Terminal;
+        window.rest();
+        let tabs = |state: &AppState| state.tab_terminals().map(|t| t.id.clone()).collect::<Vec<_>>();
+        let page = window.state.terminal_dock.generation;
+        assert_eq!(window.state.terminal_dock.observing.as_deref(), Some("tab"));
+        assert_eq!(tabs(&window.state), ["tab"]);
+        for _ in 0..2 {
+            window.toggle();
+            window.rest();
+            assert_eq!(tabs(&window.state), ["tab"]);
+            assert_eq!(window.state.terminal_tabs.selected.as_deref(), Some("tab"));
+            assert_eq!(window.state.terminal_dock.generation, page);
+        }
+        // Without the console its shell can still be reached.
+        window.state.config.builtin_plugin_uis.quick_terminal = false;
+        assert_eq!(tabs(&window.state).len(), 2);
+    }
+
+    #[test]
+    fn it_comes_back_with_what_it_showed() {
+        let mut window = Window::new();
+        window.toggle();
+        window.receive([
+            TerminalFrame::ReplayBegin { rows: 5, cols: 20 },
+            TerminalFrame::ReplayData(b"hello".to_vec()),
+            TerminalFrame::ReplayEnd,
+        ]);
+        assert_eq!(window.text(), "hello");
+        window.rest();
+        window.toggle();
+        window.rest();
+        assert_eq!(window.state.quick_terminal.dock.observing, None, "a hidden shell sends nothing");
+
+        window.toggle();
+        assert!(window.state.quick_terminal.dock.observing.is_some());
+        assert!(window.state.terminal_has_focus(&window.ctx));
+        assert_eq!(window.text(), "hello");
+        window.receive([TerminalFrame::ReplayBegin { rows: 5, cols: 20 }]);
+        assert_eq!(window.text(), "hello", "until all of the new screen is here");
+        window.receive([TerminalFrame::ReplayData(b"hello you".to_vec()), TerminalFrame::ReplayEnd]);
+        assert_eq!(window.text(), "hello you");
+
+        // A new shell has the ID of the one that ended.
+        let id = window.state.quick_terminal.open_id().expect("it is open").to_owned();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        window.state.client.as_mut().expect("a client").event_rx = event_rx;
+        events.send(DaemonEvent::TerminalClosed { terminal_id: id.clone(), success: true }).unwrap();
+        window.state.drain_daemon_events(&window.ctx);
+        window.rest();
+        window.state.observe_terminal(true, Some(id), 5, 20);
+        assert_eq!(window.text(), "");
+    }
+
+    #[test]
+    fn its_shell_starts_in_the_size_of_the_console() {
+        let mut window = Window::new();
+        window.state.terminal_tabs.entries.clear();
+        window.toggle();
+        let mut created = None;
+        while let Ok(command) = window.commands.try_recv() {
+            if let UiCommand::CreateTerminal { rows, cols, .. } = command {
+                created = Some((rows, cols));
+            }
+        }
+        window.state.terminal_tabs.entries = vec![TerminalInfo {
+            id: window.state.quick_terminal.open_id().expect("it is open").into(),
+            ..Default::default()
+        }];
+        window.frame(Vec::new());
+        assert!(created.is_some_and(|(_, cols)| cols > 100));
+        assert_eq!(window.state.quick_terminal.dock.size, created);
+    }
 
     #[test]
     fn quick_terminal_docks_and_reopens_the_same_workspace_shell() {

@@ -215,6 +215,11 @@ def main() -> None:
         assert data("config", "set", "tmp-mount", "tmpfs")["value"] == "tmpfs"
         assert data("config", "set", "tmp-mount", "/mnt/paseo tmp")["value"] == "/mnt/paseo tmp"
         assert data("config", "unset", "tmp-mount")["value"] == "none"
+        for name in ("cache-mount", "var-tmp-mount"):
+            assert data("config", "get", name)["value"] == "none"
+            fails("usage", "config", "set", name, "relative/path")
+            assert data("config", "set", name, "/mnt/paseo tmp")["value"] == "/mnt/paseo tmp"
+            assert data("config", "unset", name)["value"] == "none"
         assert data("config", "get", "ugit")["value"] == "auto"
         fails("usage", "config", "set", "ugit", "maybe")
         (home / "config.json").write_text(

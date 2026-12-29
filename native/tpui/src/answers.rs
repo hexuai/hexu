@@ -516,9 +516,12 @@ impl AppState {
     pub fn report_presence(&mut self, focused: bool, has_input: bool) {
         let watches = self.active_view == ActiveView::Conversation && self.viewing_provider_subagent.is_none();
         let agent_id = self.selected_agent_id.as_ref().filter(|_| watches);
-        let shows_terminal =
-            self.active_view == ActiveView::Terminal || self.quick_terminal.open_id().is_some();
-        let terminal_id = self.terminal_dock.observing.as_ref().filter(|_| shows_terminal);
+        let dock = if self.quick_terminal.open_id().is_some() {
+            Some(&self.quick_terminal.dock)
+        } else {
+            (self.active_view == ActiveView::Terminal).then_some(&self.terminal_dock)
+        };
+        let terminal_id = dock.and_then(|dock| dock.observing.as_ref());
         let known = self.presence.sent.as_ref().is_some_and(|(sent, at)| {
             sent.focused == focused
                 && sent.agent_id.as_ref() == agent_id

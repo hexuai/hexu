@@ -343,7 +343,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 motion::shift_range(ui, tabs_from, rail_to, left, window);
             }
             paint_card_edge(&painter, shown, p.surface_sidebar, p.border);
-            quick_terminal::show(ui.ctx(), state, shown);
+            quick_terminal::show(ui.ctx(), state, card, shown);
             toast_anchor
         });
     let toast_anchor = center.inner;
@@ -402,8 +402,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         );
     }
     frame_stats::show_frame_counter(&ctx, state);
-    motion::pop_in(&ctx, crate::render_cache::hud_layer_id());
-    flow::end_pass(&ctx, crate::render_cache::hud_layer_id());
+    let own_motion = [crate::render_cache::hud_layer_id(), quick_terminal::layer_id()];
+    motion::pop_in(&ctx, &own_motion);
+    flow::end_pass(&ctx, &own_motion);
     if state.apply_next_look(&ctx) {
         curtain::hang(&ctx);
         ctx.request_discard("the theme changed");
@@ -567,8 +568,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         ActiveView::AgentGraph => agent_graph::show_agent_graph(ui, state),
         ActiveView::Arena => arena::show(ui, state),
         ActiveView::Spydr => spydr::show(ui, state),
-        ActiveView::Terminal if state.quick_terminal.open_id().is_none() => terminal::show(ui, state),
-        ActiveView::Terminal => {}
+        ActiveView::Terminal => terminal::show(ui, state),
         ActiveView::Processes => processes::show_processes_screen(ui, state),
         ActiveView::Skills => skills::show(ui, state),
         ActiveView::Subscriptions => plugins::show_subscriptions_screen(ui, state),

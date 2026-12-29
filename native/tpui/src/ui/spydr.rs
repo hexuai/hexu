@@ -1676,7 +1676,8 @@ mod tests {
                     ..Default::default()
                 };
                 let state = &mut app.state;
-                let out = app.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+                let mut out = app.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+                out.textures_delta.clear();
                 let page = out.shapes.iter().filter_map(|shape| match &shape.shape {
                     // The sidebar is left of it. Lines and bars carry no text.
                     Shape::Rect(rect) if rect.rect.left() > 270.0 && rect.rect.width() > 100.0 && rect.rect.height() > 16.0 => Some(rect),

@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::f32::consts::TAU;
 
 /// Motion starts this far in, so that the frame that starts it already moves.
-const LEAD: f64 = 1.0 / 60.0;
+pub const LEAD: f64 = 1.0 / 60.0;
 /// The most that motion goes on in one frame.
 const LONGEST_STEP: f64 = 1.0 / 40.0;
 /// How long a hover takes to fade once the pointer has left.
@@ -517,7 +517,7 @@ pub fn has_sent(agent: &str) -> bool {
 
 /// Lets menus, dialogs, tooltips and toasts that opened grow out of the pointer beside them, or
 /// out of their upper edge. Runs after everything is drawn.
-pub fn pop_in(ctx: &egui::Context, skip: LayerId) {
+pub fn pop_in(ctx: &egui::Context, skip: &[LayerId]) {
     const FREQUENCY: f32 = 50.0;
     const DAMPING: f32 = 0.62;
     if !is_on() {
@@ -526,7 +526,7 @@ pub fn pop_in(ctx: &egui::Context, skip: LayerId) {
     let screen = ctx.viewport_rect();
     let opened: Vec<(LayerId, Rect)> = ctx.memory(|m| {
         m.layer_ids()
-            .filter(|l| matches!(l.order, Order::Middle | Order::Foreground | Order::Tooltip) && *l != skip)
+            .filter(|l| matches!(l.order, Order::Middle | Order::Foreground | Order::Tooltip) && !skip.contains(l))
             .filter(|l| m.areas().is_visible(l))
             .filter_map(|l| Some((l, m.area_rect(l.id)?)))
             // One that covers the window is a backdrop or a picture.

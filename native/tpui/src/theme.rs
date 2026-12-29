@@ -1,8 +1,9 @@
 use crate::config::DEFAULT_UI_FONT_SIZE;
-use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
+use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Visuals};
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 /// `AppConfig::ui_font_size` as `f32` bits, published once per frame by the shell.
 static UI_FONT_SIZE: AtomicU32 = AtomicU32::new(DEFAULT_UI_FONT_SIZE.to_bits());
@@ -47,6 +48,25 @@ pub fn ui_font(weight: Weight, size: f32) -> FontId {
 
 pub fn ui_mono(size: f32) -> FontId {
     FontId::monospace(ui_px(size))
+}
+
+const MONO_BOLD: &str = "Hack-Bold";
+
+/// The bold face of [`FontId::monospace`], with letters of the same width. Only terminals use it.
+#[cfg(tpui_ghostty)]
+pub fn mono_bold(size: f32) -> FontId {
+    use std::sync::LazyLock;
+    static FAMILY: LazyLock<FontFamily> = LazyLock::new(|| FontFamily::Name(MONO_BOLD.into()));
+    FontId::new(size, FAMILY.clone())
+}
+
+/// Adds the face of [`mono_bold`]. egui brings only the regular one of Hack.
+pub fn add_mono_bold(fonts: &mut FontDefinitions) {
+    let face = FontData::from_static(include_bytes!("../assets/fonts/Hack-Bold.ttf"));
+    fonts.font_data.insert(MONO_BOLD.into(), Arc::new(face));
+    let regular = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    let faces = std::iter::once(MONO_BOLD.to_owned()).chain(regular).collect();
+    fonts.families.insert(FontFamily::Name(MONO_BOLD.into()), faces);
 }
 
 /// Built-in themes, starting with Paseo's `THEME_OPTIONS`.

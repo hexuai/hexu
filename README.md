@@ -160,9 +160,16 @@ while `paseo daemon restart` keeps those of `tp start`. Without
 
 ### Temporary filesystem
 
-On Linux, Paseo and its subprocesses can use a separate `/tmp` to avoid Btrfs metadata churn: a
-RAM-backed tmpfs, or a writable directory on a mounted filesystem, such as a loopback-mounted ext4
-volume. Keep `PASEO_HOME` and projects outside `/tmp`.
+On Linux, Paseo and its subprocesses can use a separate `/tmp`, `/var/tmp` and `~/.cache` to avoid
+Btrfs metadata churn: a RAM-backed tmpfs, or a writable directory on a mounted filesystem, such as a
+loopback-mounted ext4 volume. Keep `PASEO_HOME` and projects outside the replaced folders.
+
+Agents keep clones, build output and notes in `~/.cache`, often more than in `/tmp`. Use a directory
+for it: a tmpfs starts empty with each start of the daemon, and holds the caches of `uv`, Playwright
+and compilers in memory. The replacement hides the host's `~/.cache` from agents, so first copy the
+folders they still need. Programs outside the daemon keep using the host's.
+
+On the same computer, **Resources → Scratch files** in TPUI lists these folders as the daemon sees them.
 
 #### Existing systemd user service
 
@@ -189,18 +196,24 @@ The mount must be writable by your user. `AssertPathIsMountPoint=` prevents star
 
 Restart with `systemctl --user restart paseo.service`, which closes the unit's running terminals. Then run `findmnt -T /tmp` from an agent shell to verify the backing filesystem.
 
+For `~/.cache`, add `BindPaths=/mnt/paseo-cache:%h/.cache` and `Environment=XDG_CACHE_HOME=%h/.cache`.
+For `/var/tmp`, add `BindPaths=/mnt/paseo-var-tmp:/var/tmp`.
+
 #### Daemon started by tp
 
 ```sh
 tp config set tmp-mount tmpfs
 # Or use an existing mount:
 tp config set tmp-mount /mnt/paseo-tmp
+# Also, if wanted:
+tp config set cache-mount /mnt/paseo-cache     # ~/.cache
+tp config set var-tmp-mount /mnt/paseo-var-tmp # /var/tmp
 tp stop
 tp start
 ```
 
-The override requires Bubblewrap, support for user namespaces, and a short, writable `XDG_RUNTIME_DIR` outside `/tmp` for local IPC.
-Tmpfs uses memory from the daemon's cgroup budget. After changing the setting, use a full stop and start so that terminal workers also get the new mount. This closes running terminals. `tp config unset tmp-mount` restores the host `/tmp` on the next full start.
+Each override requires Bubblewrap, support for user namespaces, and a short, writable `XDG_RUNTIME_DIR` outside the replaced folder for local IPC.
+Tmpfs uses memory from the daemon's cgroup budget. After changing a setting, use a full stop and start so that terminal workers also get the new mount. This closes running terminals. `tp config unset tmp-mount` restores the host `/tmp` on the next full start; the other two work the same way.
 
 ### Git executable
 
@@ -226,7 +239,7 @@ stay at their original paths. An agent that runs `git worktree add` supplies its
 
 For a Btrfs host with heavy worktree churn, mount a fixed-size XFS volume or loopback image at
 `/mnt/paseo-xfs`. Keep the mount outside the worktree and temporary directories. Provision the
-filesystem and persistent host mount separately, then create writable `worktrees` and `tmp`
+filesystem and persistent host mount separately, then create writable `worktrees`, `tmp` and `cache`
 directories for the service account. The fixed image size limits the volume's disk use. Leave free
 space on the host filesystem and monitor the XFS volume with `df -h /mnt/paseo-xfs`.
 
@@ -246,16 +259,17 @@ Pass `--home` if the service uses a separate Paseo home. The CLI also supports `
 `config unset` for `worktrees-root`. Relative paths resolve from the Paseo home. A blank field in
 TPUI or an unset setting restores `<PASEO_HOME>/worktrees`.
 
-To send hard-coded `/tmp` writes to disk as well, add this drop-in to the existing systemd user
-service:
+To send hard-coded `/tmp` and `~/.cache` writes to that volume as well, add this drop-in to the
+existing systemd user service. See [Temporary filesystem](#temporary-filesystem) for what to copy to
+`cache` first:
 
 ```ini
 [Unit]
 AssertPathIsMountPoint=/mnt/paseo-xfs
 
 [Service]
-BindPaths=/mnt/paseo-xfs/tmp:/tmp
-Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_RUNTIME_DIR=%t
+BindPaths=/mnt/paseo-xfs/tmp:/tmp /mnt/paseo-xfs/cache:%h/.cache
+Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_CACHE_HOME=%h/.cache XDG_RUNTIME_DIR=%t
 ```
 
 Keep the mount assertion even if you only redirect worktrees: it stops Paseo from starting against
@@ -312,9 +326,10 @@ Terminals are shared with other Paseo clients on the same daemon, such as the mo
 shows the same tabs and shells, and a shell takes the size and colours of the client that was used
 last. This works with a stock Paseo 0.23.0 daemon as well.
 
-Press **Ctrl+`** to open the workspace's Quick Terminal and again to dock the same running shell in the
-tab bar. The backtick key alone does the same while neither a text field nor a terminal
-has the focus. Each workspace can have one Quick Terminal. **Settings → Plugins** turns off the shortcut.
+Press **Ctrl+`** to slide the workspace's Quick Terminal down over the page and again to slide it back up.
+The backtick key alone does the same while neither a text field nor a terminal has the focus. Its shell keeps
+running until `exit`. It is dark and slightly see-through in every theme. Each workspace can have one
+Quick Terminal. If **Settings → Plugins** turns it off, its shell shows as a tab.
 The screenshots show demo data.
 
 In **Settings → Skills**, use **Install TPUI skills** to install these skills on your computer, or
@@ -610,5 +625,6 @@ checks Linux x64 (Ubuntu 24.04), macOS arm64 and x64, and Windows x64.
 ## Docs
 
 - [Performance](docs/performance.md): index of the [benchmark reports](#performance-document-set)
+- [Dictation research](docs/dictation-research.md): settings, delays, hints and word prediction, with the [roadmap](docs/dictation-roadmap.md)
 - [Ideas](docs/ideas.md) for model comparison, verified changes and configuration recovery
 - [Upstream candidates](docs/upstream.md): fixes worth sending to other projects

@@ -2348,8 +2348,13 @@ pub struct TerminalDock {
     pub held_keys: Vec<egui::Key>,
     /// What was typed before the daemon sent the terminal. The shell gets it afterwards.
     pub typed_ahead: Vec<egui::Event>,
+    /// The terminal that `grid` shows. It stays there until the daemon has sent it again.
+    pub shown: Option<String>,
     #[cfg(tpui_ghostty)]
     pub grid: Option<crate::terminal::Terminal>,
+    /// What the daemon has sent so far of a screen that takes the place of `grid`.
+    #[cfg(tpui_ghostty)]
+    pub incoming: Option<crate::terminal::Terminal>,
     #[cfg(tpui_ghostty)]
     pub kitty_textures: HashMap<(u32, u64), (egui::TextureHandle, [u32; 2])>,
     #[cfg(tpui_ghostty)]
@@ -5416,10 +5421,10 @@ impl AppState {
                             terminals.retain(|terminal| quick.allows_tab(&terminal.id));
                         }
                         self.terminal_tabs.entries = terminals;
-                        if self.terminal_tabs.selected.as_ref().is_none_or(|id| {
-                            !self.terminal_tabs.entries.iter().any(|terminal| &terminal.id == id)
-                        }) {
-                            self.terminal_tabs.selected = self.terminal_tabs.entries.first().map(|t| t.id.clone());
+                        let selected = self.terminal_tabs.selected.as_ref();
+                        if selected.is_none_or(|id| !self.tab_terminals().any(|terminal| &terminal.id == id)) {
+                            let first = self.tab_terminals().next().map(|t| t.id.clone());
+                            self.terminal_tabs.selected = first;
                         }
                     }
                 }
@@ -5446,7 +5451,7 @@ impl AppState {
                         }
                         match result {
                             Ok(terminal) => {
-                                if quick.is_none() || self.terminal_tabs.selected.is_none() {
+                                if quick.is_none() {
                                     self.terminal_tabs.selected = Some(terminal.id.clone());
                                 }
                                 if !self.terminal_tabs.entries.iter().any(|t| t.id == terminal.id) {
@@ -5468,30 +5473,25 @@ impl AppState {
                         self.show_toast("Could not close the terminal");
                     }
                 }
-                DaemonEvent::TerminalFrame { generation, frame } => {
-                    if generation == self.terminal_dock.generation {
-                        self.apply_terminal_frame(frame);
-                    }
-                }
+                DaemonEvent::TerminalFrame { generation, frame } => self.apply_terminal_frame(generation, frame),
                 DaemonEvent::TerminalEnded { generation, error } => {
-                    if generation == self.terminal_dock.generation {
+                    let quick = generation == self.quick_terminal.dock.generation;
+                    let dock = self.dock_mut(quick);
+                    if generation == dock.generation {
                         #[cfg(tpui_ghostty)]
-                        if !self.terminal_dock.ready {
+                        if !dock.ready {
                             // Nothing arrived, so the error takes the place of the empty screen.
-                            self.terminal_dock.grid = None;
+                            dock.grid = None;
                         }
-                        self.terminal_dock.ready = false;
-                        if let Some(error) = error {
-                            if error == "Terminal not found"
-                                && let Some(id) = self.terminal_dock.observing.clone()
-                                && self.quick_terminal.open_id() == Some(id.as_str())
-                            {
-                                self.remove_terminal_tab(&id);
-                            } else {
-                                self.terminal_dock.error = Some(error);
+                        dock.ready = false;
+                        let id = dock.observing.clone();
+                        match error {
+                            Some(error) if !quick || error != "Terminal not found" => dock.error = Some(error),
+                            _ => {
+                                if let Some(id) = id {
+                                    self.remove_terminal_tab(&id);
+                                }
                             }
-                        } else if let Some(id) = self.terminal_dock.observing.clone() {
-                            self.remove_terminal_tab(&id);
                         }
                     }
                 }
@@ -8819,8 +8819,8 @@ impl AppState {
         let cwd = self.selected_directory().map(str::to_owned);
         let workspace = self.selected_workspace_id.clone();
         if self.terminal_tabs.cwd != cwd || self.terminal_tabs.workspace != workspace {
-            self.observe_terminal(None, 24, 80);
-            self.quick_terminal.hide();
+            self.observe_terminal(false, None, 24, 80);
+            self.quick_terminal.leave();
             if cwd.is_none() && self.terminal_tabs.listed {
                 self.send_cmd(UiCommand::WatchTerminals(None));
             }
@@ -8836,12 +8836,18 @@ impl AppState {
             let workspace = self.terminal_tabs.workspace.clone();
             self.send_cmd(UiCommand::WatchTerminals(Some((cwd, workspace))));
         }
-        if self.active_view != ActiveView::Terminal
-            && self.quick_terminal.open_id().is_none()
-            && self.terminal_dock.observing.is_some()
-        {
-            self.observe_terminal(None, 24, 80);
+        if self.active_view != ActiveView::Terminal && self.terminal_dock.observing.is_some() {
+            self.observe_terminal(false, None, 24, 80);
         }
+        if !self.quick_terminal.is_visible() && self.quick_terminal.dock.observing.is_some() {
+            self.observe_terminal(true, None, 24, 80);
+        }
+    }
+
+    /// The terminals with a tab. The Quick Terminal has a place of its own, unless it is turned off.
+    pub fn tab_terminals(&self) -> impl Iterator<Item = &crate::protocol::TerminalInfo> {
+        let apart = self.config.builtin_plugin_uis.uses_builtin_for("quick-terminal");
+        self.terminal_tabs.entries.iter().filter(move |terminal| !apart || !self.quick_terminal.owns(terminal))
     }
 
     pub fn open_terminal_tabs(&mut self) {
@@ -8853,14 +8859,17 @@ impl AppState {
         let Some(index) = self.terminal_tabs.entries.iter().position(|terminal| terminal.id == id) else {
             return;
         };
+        let tab = self.tab_terminals().position(|terminal| terminal.id == id);
         self.terminal_tabs.entries.remove(index);
         self.quick_terminal.closed(id);
         if self.terminal_tabs.selected.as_deref() == Some(id) {
-            self.terminal_tabs.selected = self.terminal_tabs.entries.get(index)
-                .or_else(|| self.terminal_tabs.entries.last()).map(|tab| tab.id.clone());
+            let next = tab.and_then(|at| self.tab_terminals().nth(at)).or_else(|| self.tab_terminals().last());
+            self.terminal_tabs.selected = next.map(|tab| tab.id.clone());
         }
-        if self.terminal_dock.observing.as_deref() == Some(id) {
-            self.observe_terminal(None, 24, 80);
+        for quick in [false, true] {
+            if self.dock_mut(quick).observing.as_deref() == Some(id) {
+                self.observe_terminal(quick, None, 24, 80);
+            }
         }
     }
 
@@ -8881,43 +8890,58 @@ impl AppState {
     }
 
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
-        (self.active_view == ActiveView::Terminal || self.quick_terminal.open_id().is_some())
-            && self.terminal_dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)))
+        let has_focus = |dock: &TerminalDock| dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
+        (self.active_view == ActiveView::Terminal && has_focus(&self.terminal_dock)
+            || self.quick_terminal.open_id().is_some() && has_focus(&self.quick_terminal.dock))
             && !egui::Popup::is_any_open(ctx)
     }
 
-    pub fn observe_terminal(&mut self, terminal_id: Option<String>, rows: u16, cols: u16) {
-        let generation = self.terminal_dock.generation.wrapping_add(1);
-        self.terminal_dock = TerminalDock {
+    /// The dock of the Quick Terminal, or of the terminal tabs.
+    pub fn dock_mut(&mut self, quick: bool) -> &mut TerminalDock {
+        if quick { &mut self.quick_terminal.dock } else { &mut self.terminal_dock }
+    }
+
+    pub fn observe_terminal(&mut self, quick: bool, terminal_id: Option<String>, rows: u16, cols: u16) {
+        // No two docks have the same one, so it also tells whose output comes in.
+        let generation = self.terminal_dock.generation.max(self.quick_terminal.dock.generation).wrapping_add(1);
+        let dock = self.dock_mut(quick);
+        let old = std::mem::take(dock);
+        // The Quick Terminal comes down again with what it showed.
+        let hides = quick && terminal_id.is_none();
+        #[cfg(tpui_ghostty)]
+        let known = old.grid.filter(|_| hides || old.shown == terminal_id);
+        *dock = TerminalDock {
             generation,
             observing: terminal_id.clone(),
             size: terminal_id.as_ref().map(|_| (rows, cols)),
             // An empty screen until the daemon answers, so that typing already goes here.
             #[cfg(tpui_ghostty)]
-            grid: terminal_id.as_ref().and_then(|_| crate::terminal::Terminal::new(rows, cols)),
+            grid: known.or_else(|| terminal_id.as_ref().and_then(|_| crate::terminal::Terminal::new(rows, cols))),
+            shown: if hides { old.shown } else { terminal_id.clone() },
             ..TerminalDock::default()
         };
-        self.send_cmd(UiCommand::ObserveTerminal { terminal_id, generation, rows, cols });
+        self.send_cmd(UiCommand::ObserveTerminal { quick, terminal_id, generation, rows, cols });
     }
 
-    fn apply_terminal_frame(&mut self, frame: crate::protocol::TerminalFrame) {
+    fn apply_terminal_frame(&mut self, generation: u64, frame: crate::protocol::TerminalFrame) {
         #[cfg(not(tpui_ghostty))]
-        let _ = frame;
+        let _ = (generation, frame);
 
         #[cfg(tpui_ghostty)]
         {
             use crate::protocol::TerminalFrame::*;
-            let dock = &mut self.terminal_dock;
+            let quick = generation == self.quick_terminal.dock.generation;
+            let dock = self.dock_mut(quick);
+            if generation != dock.generation {
+                return;
+            }
             match frame {
                 ReplayBegin { rows, cols } => {
                     dock.ready = false;
-                    dock.anchor = None;
                     dock.error = None;
-                    dock.held_keys.clear();
-                    dock.kitty_textures.clear();
-                    dock.kitty_storage_gen = 0;
-                    dock.grid = crate::terminal::Terminal::new(rows, cols);
-                    if dock.grid.is_none() {
+                    dock.incoming = crate::terminal::Terminal::new(rows, cols);
+                    if dock.incoming.is_none() {
+                        dock.grid = None;
                         dock.error = Some("Could not initialize Ghostty".into());
                     }
                 }
@@ -8936,12 +8960,12 @@ impl AppState {
                     }
                 }
                 ReplayData(data) => {
-                    if let Some(grid) = &mut dock.grid {
+                    if let Some(grid) = &mut dock.incoming {
                         grid.write(&data);
                     }
                 }
                 Output(data) => {
-                    let reply = if let Some(grid) = &mut dock.grid {
+                    let reply = if let Some(grid) = dock.incoming.as_mut().or(dock.grid.as_mut()) {
                         if dock.ready {
                             grid.write_live(&data)
                         } else {
@@ -8960,7 +8984,16 @@ impl AppState {
                         });
                     }
                 }
-                ReplayEnd => dock.ready = dock.grid.is_some(),
+                ReplayEnd => {
+                    if let Some(grid) = dock.incoming.take() {
+                        dock.anchor = None;
+                        dock.held_keys.clear();
+                        dock.kitty_textures.clear();
+                        dock.kitty_storage_gen = 0;
+                        dock.grid = Some(grid);
+                    }
+                    dock.ready = dock.grid.is_some();
+                }
             }
         }
     }
