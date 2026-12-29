@@ -3509,7 +3509,8 @@ fn show_workspace_process_row(
     }
 
     let left = chevron_x + 12.0;
-    let mut right = rect.right() - 8.0;
+    // The place of the button stays free, so that nothing moves under the pointer.
+    let mut right = rect.right() - if can_end { 32.0 } else { 8.0 };
 
     // Two-step kill button on hover for local processes.
     let proc_id = (row.info.pid, row.info.started);
@@ -3523,11 +3524,9 @@ fn show_workspace_process_row(
                 ProcessRowAction::Confirm(proc_id.0, proc_id.1)
             });
         }
-        right = if asked {
-            (rect.right() - 78.0).max(left)
-        } else {
-            (rect.right() - 36.0).max(left)
-        };
+        if asked {
+            right = (rect.right() - 78.0).max(left);
+        }
     }
 
     // Metrics: subtree totals when collapsed, own metrics when expanded or leaf.
@@ -3541,34 +3540,24 @@ fn show_workspace_process_row(
     };
 
     if !asked {
-        let mem_text = format_memory(shown_mem);
-        let mem_galley = ui
-            .painter()
-            .layout_no_wrap(mem_text, ui_mono(11.0), p.foreground_muted);
-        let mem_w = mem_galley.size().x;
-        if right - mem_w - 6.0 > left + 60.0 {
-            let at = Pos2::new(right - mem_w, row_galley_top(ui.painter(), cy, &mem_galley));
-            ui.painter().galley(at, mem_galley, p.foreground_muted);
-            right -= mem_w + 8.0;
-        }
-        if shown_cpu >= 0.5 || rect.width() >= 340.0 {
-            let cpu_text = format_cpu(shown_cpu);
-            let cpu_color = cpu_tone(shown_cpu, cores)
-                .map_or_else(|| {
-                    if shown_cpu >= 0.5 {
-                        p.foreground
-                    } else {
-                        p.foreground_extra_muted
-                    }
-                }, |t| t.color(p));
-            let cpu_galley = ui.painter().layout_no_wrap(cpu_text, ui_mono(11.0), cpu_color);
-            let cpu_w = cpu_galley.size().x;
-            if right - cpu_w - 6.0 > left + 60.0 {
-                let at = Pos2::new(right - cpu_w, row_galley_top(ui.painter(), cy, &cpu_galley));
-                ui.painter().galley(at, cpu_galley, cpu_color);
-                right -= cpu_w + 8.0;
+        let font = ui_font(Weight::Regular, 12.0);
+        // Paints a figure in a column as wide as `widest`, unless the name needs the room.
+        let mut figure = |widest: &str, text: String, color: Color32| {
+            let column = cached_no_wrap_galley(ui.painter(), widest, font.clone(), color).size().x;
+            if right - column - 6.0 > left + 60.0 {
+                let at = Pos2::new(right, cy);
+                paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, text, font.clone(), color);
+                right -= column.ceil() + 8.0;
             }
-        }
+        };
+        figure("888 MB", format_memory(shown_mem), p.foreground_muted);
+        let idle = shown_cpu < 0.5;
+        let color = match cpu_tone(shown_cpu, cores) {
+            Some(tone) => tone.color(p),
+            None if idle => p.foreground_extra_muted,
+            None => p.foreground,
+        };
+        figure("888%", format_cpu(shown_cpu), color);
     }
 
     if right - left >= 110.0 {
