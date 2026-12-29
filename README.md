@@ -278,7 +278,8 @@ text errors, not JSON ones. `make tp-check` tests a build.
 `tpui` is a native desktop client for Paseo, in development. It is in the Linux x64 release and
 needs OpenGL and Wayland or X11. To build the client standalone, run `make tpui` with Rust 1.98
 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and the binary is at
-`builds/tpui/tpui`.
+`builds/tpui/tpui`. `make tpui TPUI_PGO=1` takes two builds and makes a
+[faster one](docs/performance.md#profile-guided-build).
 
 Unless your daemon is already running, start one of these:
 

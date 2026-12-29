@@ -100,7 +100,7 @@ help:
 	@echo "make host             link the Porffor CLI"
 	@echo "make daemon           link the Porffor supervisor, daemon and terminal worker"
 	@echo "make tp               Porffor install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
-	@echo "make tpui             desktop client (Rust 1.98 or newer)"
+	@echo "make tpui             desktop client (Rust 1.98 or newer), TPUI_PGO=1 for a faster one in two builds"
 	@echo "make tpui-check       its tests"
 	@echo "make tpui-wire-check  its wire format against the paseo submodule"
 	@echo "make tp-check         build tp and check its options, output and errors"
@@ -470,8 +470,13 @@ $(TPUI_GHOSTTY_PREFIX)/lib/libghostty-vt.a: $(TPUI_GHOSTTY_SOURCE)/.ready
 	cd "$(TPUI_GHOSTTY_SOURCE)" && $(ZIG) build -Demit-lib-vt=true -Doptimize=ReleaseFast --prefix "$(TPUI_GHOSTTY_PREFIX)"
 endif
 
+# TPUI_PGO=1 optimizes for a recorded session, in two builds.
 tpui: tpui-ghostty
+ifdef TPUI_PGO
+	TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO="$(CARGO)" bun scripts/tpui-pgo.ts "$(TPUI_TARGET)"
+else
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) build --release --locked
+endif
 	mkdir -p "$(BUILD_DIR)/tpui"
 	cp "$(TPUI_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
 	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"

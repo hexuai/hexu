@@ -297,12 +297,54 @@ both builds are above the budget at this load. GPU time was not measured. None o
 `--bench-digest` differs, but it does not draw kept meshes. Past the end of the strip, the picture from kept
 parts now equals the one painted anew.
 
+### With the shipped settings (`4576ccc`)
+
+The tables above come from `bench-fast` builds. These use the `release` profile, on the same scene, with two
+runs side by side of 10 s per part, host load 18 to 23:
+
+| Part | p50, `64fff24` → `4576ccc` | p95 | Instructions at p50 |
+| --- | ---: | ---: | ---: |
+| Only spinners move | 1.44–1.68 → 0.63–0.70 ms | 2.60–2.98 → 1.17–1.33 ms | 5.81 M → 1.46 M |
+| Pointer over the conversation | 1.50–1.82 → 0.66–0.96 ms | 2.62–3.00 → 1.34–1.77 ms | 5.89 M → 2.18 M |
+| Scrolling | 1.56–1.66 → 0.88–1.06 ms | 2.09–2.39 → 1.25–1.53 ms | 6.14 M → 2.78 M |
+| Pointer over the sidebar | 1.57–1.84 → 0.79–1.10 ms | 2.43–3.30 → 1.30–1.94 ms | 6.15 M → 2.56 M |
+| Typing | 1.67–1.68 → 0.84–0.85 ms | 2.30–2.66 → 1.17–1.48 ms | 6.13 M → 1.91 M |
+
+p50 is within the budget except for scrolling and the pointer over the sidebar in one of the two runs. p95 is
+above it in every part and depends on the load: at a load of 13, it was 0.86 ms with only spinners moving. The
+other parts were not measured at that load. When it rose in the same run, scrolling took 10.8 M cycles for the
+2.78 M instructions that took 5.2 to 6.1 M in the runs above.
+
+### Profile-guided build
+
+`make tpui TPUI_PGO=1` builds twice: once to record a session, once optimized for it. The session is
+`scripts/tpui-session.ts`, which drives a window on its own Xvfb against a stand-in daemon, followed by
+`--bench-digest`. It needs Bun, Xvfb, a Vulkan driver (Mesa's software one is enough) and `llvm-profdata` of
+rustc's LLVM version (`rustup component add llvm-tools`). On a VM with 4 cores it took 23 minutes instead
+of 14. The result runs on any x86-64 CPU. `scripts/build-tpui-pgo.ts` targets the CPU of the host and records
+`--bench`, which has no window.
+
+`4576ccc` without and with the profile, two runs side by side, host load 18 to 37:
+
+| Part | p50, without → with | p95 | Instructions at p50 |
+| --- | ---: | ---: | ---: |
+| Only spinners move | 0.65–1.05 → 0.51–0.88 ms | 1.16–1.66 → 0.89–1.47 ms | 1.46 M → 1.33 M |
+| Pointer over the conversation | 0.93–1.02 → 0.79–0.84 ms | 1.41–1.59 → 1.17–1.35 ms | 2.17 M → 1.97 M |
+| Scrolling | 0.93–1.39 → 0.80–1.23 ms | 1.44–2.39 → 1.23–2.10 ms | 2.78 M → 2.53 M |
+| Pointer over the sidebar | 1.27–1.43 → 1.12–1.25 ms | 1.98–2.50 → 1.78–2.14 ms | 2.56 M → 2.34 M |
+| Typing | 0.84–1.19 → 0.69–0.94 ms | 1.46–2.01 → 1.18–1.59 ms | 1.91 M → 1.69 M |
+
+At a load of 13, p95 with only spinners moving went from 0.86 to 0.68 ms. In the first 16 s, p99 went from
+4.36–4.44 to 3.69–3.79 ms. A profile recorded on the VM with Mesa's software Vulkan saves as many
+instructions as one from the GPU of the host. The binary shrank from 107 to 92 MB. The release
+workflow does not use the profile.
+
 ### Tried and rejected
 
 - Replaying stored meshes through egui instead of GPU buffers: every frame still copied and uploaded them.
 - Other glibc `malloc` thresholds, large pages for code, and pinning the UI thread: no gain above the noise.
-- Profile-guided optimization saves about 12% of the instructions and 10 to 25% of the time. It is not used:
-  the profile only fits one compiler and source path, so each build would need a training run.
+- A profile recorded from `--bench-digest` alone: 0 to 3% fewer instructions with the `release` settings and no
+  measurable time. It has no window, so upload, submit and the kept panels never run.
 
 ### Checks
 
