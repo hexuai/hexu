@@ -489,7 +489,7 @@ fn show_row_details(
             let icon = tool_row_icon(name, detail, by_program);
             let mut copy = tool_copy_text(detail, error.as_deref());
             if copy.is_empty() {
-                let linked = linked_subagents(provider_subagents, call_id, detail);
+                let linked = linked_subagents(provider_subagents, call_id, name, detail);
                 if let Some(desc) = linked_subagent_description(&linked, detail) {
                     copy = desc.to_owned();
                 }
@@ -519,7 +519,7 @@ fn show_row_details(
         TimelineRowKind::ToolCall { call_id, name, detail, error, .. } => {
             let cwd = cwd.as_deref();
             let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap };
-            let linked = linked_subagents(provider_subagents, call_id, detail.as_ref());
+            let linked = linked_subagents(provider_subagents, call_id, name, detail.as_ref());
             let extra = linked_subagent_description(&linked, detail.as_ref());
             let has_body = has_known_detail(detail.as_ref(), error.as_deref()) || extra.is_some();
             if !linked.is_empty() {
@@ -563,8 +563,8 @@ fn call_state(status: &str, error: Option<&str>) -> (bool, bool) {
 /// Whether a row can be opened in the details panel.
 fn has_details(row: &TimelineRow, provider_subagents: &[ProviderSubagentDescriptor]) -> bool {
     match &row.kind {
-        TimelineRowKind::ToolCall { call_id, detail, error, .. } => {
-            let linked = linked_subagents(provider_subagents, call_id, detail.as_ref());
+        TimelineRowKind::ToolCall { call_id, name, detail, error, .. } => {
+            let linked = linked_subagents(provider_subagents, call_id, name, detail.as_ref());
             !linked.is_empty() || has_known_detail(detail.as_ref(), error.as_deref())
         }
         TimelineRowKind::Reasoning { .. } | TimelineRowKind::Todo { .. } => true,

@@ -700,7 +700,6 @@ impl<'a> IconButton<'a> {
             resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
             return tooltip(resp, p, self.tooltip, self.shortcut);
         }
-        let glow = motion::hover(resp.id, hot);
         let radius = if self.size < 20.0 { 4 } else { 6 };
         let pulses = self.pulse && self.warning;
         let time = ui.input(|i| i.time);
@@ -714,36 +713,31 @@ impl<'a> IconButton<'a> {
                 let ring = Stroke::new(1.0, color.gamma_multiply(0.15 + 0.45 * phase));
                 painter.rect_stroke(rect, corners, ring, StrokeKind::Inside);
             });
-        } else if self.active || self.accent || self.warning || glow > 0.0 {
+        } else if self.active || self.accent || self.warning {
             let fill = if self.warning {
                 p.dot_warning.gamma_multiply(if hot { 0.3 } else { 0.18 })
             } else if self.accent {
-                p.accent_bright.gamma_multiply(0.18 + 0.12 * glow)
-            } else if self.active {
-                selected_fill(p)
+                p.accent_bright.gamma_multiply(0.18 + 0.12 * motion::hover(resp.id, hot))
             } else {
-                hover_fill(p).gamma_multiply(glow)
+                selected_fill(p)
             };
             if let Some(g) = p.glass {
-                let style = if self.active || self.accent || self.warning {
-                    super::glass::GlassStyle::Pill
-                } else {
-                    super::glass::GlassStyle::Hover
-                };
                 super::glass::paint_glass_control(
                     ui.painter(),
                     rect,
                     f32::from(radius),
                     p,
                     g,
-                    style,
+                    super::glass::GlassStyle::Pill,
                     fill,
-                    if self.active || self.accent || self.warning { 1.0 } else { glow },
+                    1.0,
                 );
             } else {
                 ui.painter()
                     .rect_filled(rect, CornerRadius::same(radius), fill);
             }
+        } else {
+            paint_hover(ui, p, resp.id, rect, CornerRadius::same(radius), hot);
         }
         paint_focus_ring(ui, p, rect, &resp);
         let tint = if self.danger && hot {
@@ -1341,11 +1335,23 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
         // A bevel would lose its white half on a white page.
         let frame = Stroke::new(1.0, win2k::SHADOW);
         ui.painter().rect(rect, CornerRadius::ZERO, fill, frame, StrokeKind::Inside);
+    } else if let Some(g) = p.glass
+        && g.kind == crate::theme::GlassKind::LiquidGlass
+    {
+        let r = (rect.height() * 0.5).round() as u8;
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(r),
+            fill,
+            Stroke::new(1.0, g.bevel_outer),
+            StrokeKind::Inside,
+        );
+        super::glass::paint_top_specular_rim(ui.painter(), rect, f32::from(r), g.rim_top.gamma_multiply(0.70));
     } else {
         ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
-    }
-    if let Some(g) = p.glass {
-        super::glass::paint_top_specular_rim(ui.painter(), rect, 5.0, g.rim_top.gamma_multiply(0.55));
+        if let Some(g) = p.glass {
+            super::glass::paint_top_specular_rim(ui.painter(), rect, 5.0, g.rim_top.gamma_multiply(0.55));
+        }
     }
     let pos = rect.center() - galley.size() * 0.5;
     ui.painter().galley(pos, galley, color);
@@ -1621,7 +1627,13 @@ fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
         return;
     }
     // Paint fill before stroke so translucent border blends over field, not background.
-    if let Some(g) = p.glass {
+    let radius = if let Some(g) = p.glass {
+        let r = super::glass::effective_radius(
+            rect,
+            f32::from(CONTROL_RADIUS.nw),
+            g,
+            super::glass::GlassStyle::Field,
+        );
         super::glass::paint_glass_control(
             ui.painter(),
             rect,
@@ -1632,12 +1644,14 @@ fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
             field_fill(p),
             0.0,
         );
+        CornerRadius::same(r.round() as u8)
     } else {
     // One after the other, or the translucent border would mix with what is behind the field.
         ui.painter().rect_filled(rect, CONTROL_RADIUS, field_fill(p));
-    }
+        CONTROL_RADIUS
+    };
     let stroke = field_stroke(ui, p, rect, id);
-    ui.painter().rect_stroke(rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
 }
 
 fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
@@ -2179,6 +2193,12 @@ pub fn select(
     let hot = resp.hovered() || resp.has_focus() || open;
     if framed {
         if let Some(g) = p.glass {
+            let r = super::glass::effective_radius(
+                rect,
+                f32::from(CONTROL_RADIUS.nw),
+                g,
+                super::glass::GlassStyle::Field,
+            );
             super::glass::paint_glass_control(
                 ui.painter(),
                 rect,
@@ -2191,7 +2211,7 @@ pub fn select(
             );
             ui.painter().rect_stroke(
                 rect,
-                CONTROL_RADIUS,
+                CornerRadius::same(r.round() as u8),
                 Stroke::new(1.0, if hot { p.border_accent } else { p.border }),
                 StrokeKind::Inside,
             );

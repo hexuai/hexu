@@ -19,7 +19,7 @@ use crate::{
     Align2, CursorIcon, DeferredViewportUiCallback, FontDefinitions, FontProvider, GlyphRasterizer,
     Grid, Id, ImmediateViewport, ImmediateViewportRendererCallback, Key, KeyboardShortcut, Label,
     LayerId, Memory, MissingGlyphPolicy, ModifierNames, Modifiers, NumExt as _, Order, Painter,
-    RawInput, Response, RichText, SafeAreaInsets, ScrollArea, Sense, Style, TextStyle,
+    PointerReads, RawInput, Response, RichText, SafeAreaInsets, ScrollArea, Sense, Style, TextStyle,
     TextureHandle, TextureOptions, Ui, UiBuilder, ViewportBuilder, ViewportCommand, ViewportId,
     ViewportIdMap, ViewportIdPair, ViewportIdSet, ViewportOutput, Visuals, Widget as _, WidgetRect,
     WidgetText,
@@ -452,6 +452,9 @@ struct ContextImpl {
 
     viewport_parents: ViewportIdMap<ViewportId>,
     viewports: ViewportIdMap<ViewportState>,
+
+    /// See [`Context::set_painted_before`].
+    painted_before: Option<u64>,
 
     embed_viewports: bool,
 
@@ -1624,7 +1627,7 @@ impl Context {
         let res = self.get_response(w);
 
         #[cfg(debug_assertions)]
-        if res.contains_pointer() {
+        if res.has_pointer() {
             let plugins = self.read(|ctx| ctx.plugins.ordered_plugins());
             plugins.on_widget_under_pointer(self, &w);
         }
@@ -1918,7 +1921,7 @@ impl Context {
                 SurrenderFocusOn::Never => false,
             };
 
-            let pointer_clicked_elsewhere = should_surrender_focus && !res.hovered();
+            let pointer_clicked_elsewhere = should_surrender_focus && !res.is_hovered();
             if pointer_clicked_elsewhere && memory.has_focus(id) {
                 memory.surrender_focus(id);
             }
@@ -2025,6 +2028,7 @@ impl Context {
     /// ```
     pub fn set_cursor_icon(&self, cursor_icon: CursorIcon) {
         self.output_mut(|o| o.cursor_icon = cursor_icon);
+        PointerReads::note(|reads| reads.cursors.push((None, cursor_icon)));
     }
 
     /// Request that the integration display this RGBA bitmap as the OS
@@ -2119,6 +2123,17 @@ impl Context {
         } else {
             shortcut.format(&ModifierNames::NAMES, is_mac)
         }
+    }
+
+    /// Tells that what is painted from now on was painted in this frame ([`Self::cumulative_frame_nr`])
+    /// for the last time, and that its picture was shown in all frames since.
+    pub fn set_painted_before(&self, frame_nr: Option<u64>) {
+        self.write(|ctx| ctx.painted_before = frame_nr);
+    }
+
+    /// See [`Self::set_painted_before`].
+    pub fn painted_before(&self) -> Option<u64> {
+        self.read(|ctx| ctx.painted_before)
     }
 
     /// The total number of completed frames.
@@ -3763,6 +3778,7 @@ impl Context {
         if !rect.is_positive() {
             return false;
         }
+        PointerReads::note(|reads| reads.rects.push(rect));
 
         let pointer_pos = self.input(|i| i.pointer.interact_pos());
         let Some(pointer_pos) = pointer_pos else {

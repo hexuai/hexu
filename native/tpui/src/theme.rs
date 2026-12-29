@@ -70,7 +70,9 @@ pub enum ThemeKind {
     Antigravity,
     AntigravityLight,
     Afterburner,
-    #[serde(alias = "liquid-glass", alias = "vista", alias = "aero", alias = "glass", alias = "vista-aero")]
+    #[serde(alias = "vista", alias = "aero", alias = "vista-aero", alias = "frutiger-aero")]
+    VistaAero,
+    #[serde(alias = "liquid-glass", alias = "glass", alias = "macos-liquid-glass")]
     LiquidGlass,
     #[serde(alias = "win2k")]
     Windows2000,
@@ -78,7 +80,7 @@ pub enum ThemeKind {
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -91,6 +93,7 @@ impl ThemeKind {
         Self::Antigravity,
         Self::AntigravityLight,
         Self::Afterburner,
+        Self::VistaAero,
         Self::LiquidGlass,
         Self::Windows2000,
     ];
@@ -109,7 +112,8 @@ impl ThemeKind {
             Self::Antigravity => "Antigravity",
             Self::AntigravityLight => "Antigravity Light",
             Self::Afterburner => "Afterburner",
-            Self::LiquidGlass => "Liquid Glass",
+            Self::VistaAero => "Windows Vista Aero",
+            Self::LiquidGlass => "macOS Liquid Glass",
             Self::Windows2000 => "Windows 2000",
         }
     }
@@ -127,7 +131,8 @@ impl ThemeKind {
             Self::PureBlack => Self::Antigravity,
             Self::Antigravity => Self::AntigravityLight,
             Self::AntigravityLight => Self::Afterburner,
-            Self::Afterburner => Self::LiquidGlass,
+            Self::Afterburner => Self::VistaAero,
+            Self::VistaAero => Self::LiquidGlass,
             Self::LiquidGlass => Self::Windows2000,
             Self::Windows2000 => Self::Light,
         }
@@ -147,9 +152,21 @@ impl ThemeKind {
             "antigravity" => Some(Self::Antigravity),
             "antigravity-light" | "antigravitylight" => Some(Self::AntigravityLight),
             "afterburner" => Some(Self::Afterburner),
-            "liquid-glass" | "liquidglass" | "liquid glass" | "vista" | "aero" | "vista-aero" | "glass" | "frutiger-aero" => {
-                Some(Self::LiquidGlass)
-            }
+            "vista"
+            | "aero"
+            | "vista-aero"
+            | "vistaaero"
+            | "vista aero"
+            | "windows-vista-aero"
+            | "windows vista aero"
+            | "frutiger-aero" => Some(Self::VistaAero),
+            "liquid-glass"
+            | "liquidglass"
+            | "liquid glass"
+            | "glass"
+            | "macos-liquid-glass"
+            | "macos liquid glass"
+            | "tahoe" => Some(Self::LiquidGlass),
             "win2k" | "windows-2000" | "windows2000" | "windows 2000" => Some(Self::Windows2000),
             _ => None,
         }
@@ -170,7 +187,8 @@ impl ThemeKind {
             Self::Antigravity => Color32::from_rgb(0x2F, 0x71, 0xE3),
             Self::AntigravityLight => Color32::from_rgb(0xD5, 0xE3, 0xF5),
             Self::Afterburner => Color32::from_rgb(0xFF, 0xAE, 0x42),
-            Self::LiquidGlass => Color32::from_rgb(0x4C, 0xC8, 0xF0),
+            Self::VistaAero => Color32::from_rgb(0x1E, 0xC2, 0xB0),
+            Self::LiquidGlass => Color32::from_rgb(0x78, 0xB6, 0xFF),
             Self::Windows2000 => win2k::DESKTOP,
         }
     }
@@ -190,7 +208,10 @@ impl ThemeKind {
     }
 
     pub const fn is_dark(self) -> bool {
-        !matches!(self, Self::Light | Self::AntigravityLight | Self::Windows2000)
+        !matches!(
+            self,
+            Self::Light | Self::AntigravityLight | Self::LiquidGlass | Self::Windows2000
+        )
     }
 }
 
@@ -202,26 +223,39 @@ const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(premul(r, a), premul(g, a), premul(b, a), a)
 }
 
-/// Translucent frosted/glossy glass material tokens (Vista Aero / Liquid Glass).
+/// Visual rendering style of a translucent glass theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GlassKind {
+    /// Windows Vista Aero: dark sapphire & emerald-cyan Aurora ribbons, diagonal glass streaks,
+    /// and a glossy top-half gel cap.
+    VistaAero,
+    /// macOS Liquid Glass: luminous crystal-mist optical backdrop, continuous curved lens depth,
+    /// iridescent edge refraction, and capsule glass controls.
+    LiquidGlass,
+}
+
+/// Translucent glass material tokens shared by Windows Vista Aero and macOS Liquid Glass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GlassMaterial {
-    /// Deep base color of the shell aurora backdrop.
+    /// Determines backdrop shader mode, lens shading profile, and capsule geometry.
+    pub kind: GlassKind,
+    /// Base tone of the shell glass backdrop.
     pub aurora_base: Color32,
-    /// Primary mid-tone aurora curtain hue.
+    /// Primary mid-tone backdrop curtain / atmospheric azure hue.
     pub aurora_teal: Color32,
-    /// Luminous glacier-cyan specular accent hue.
+    /// Luminous upper specular highlight / glacier bloom hue.
     pub aurora_cyan: Color32,
-    /// Vista-inspired emerald-aqua secondary aurora ribbon.
+    /// Secondary backdrop hue (Vista emerald ribbon or Liquid Glass iridescent lilac dispersion).
     pub aurora_emerald: Color32,
     /// Upper specular gloss cap peak (top of gel/glass controls).
     pub sheen_top: Color32,
-    /// Midline gloss dropoff before the lower liquid-glass depth.
+    /// Midline gloss dropoff before the lower glass depth.
     pub sheen_mid: Color32,
     /// Crisp Fresnel top specular edge catch-light.
     pub rim_top: Color32,
-    /// Soft refractive aqua caustic bounce along bottom edges.
+    /// Soft refractive caustic bounce along bottom edges.
     pub rim_bottom: Color32,
-    /// Outer bevel shadow ring separating glass from bright aurora.
+    /// Outer bevel shadow ring separating glass from the backdrop.
     pub bevel_outer: Color32,
     /// Cool top translucent frost wash for cards/overlays.
     pub tint_top: Color32,
@@ -229,13 +263,14 @@ pub struct GlassMaterial {
     pub tint_bottom: Color32,
     /// Luminous accent glow for active/primary glass controls.
     pub glow_accent: Color32,
-    /// Opacity (`0..=255`) of the frosted content card over the aurora backdrop.
+    /// Opacity (`0..=255`) of the frosted content card over the shell backdrop.
     pub card_alpha: u8,
 }
 
 impl GlassMaterial {
-    pub const fn vista_liquid() -> Self {
+    pub const fn vista_aero() -> Self {
         Self {
+            kind: GlassKind::VistaAero,
             aurora_base: Color32::from_rgb(0x07, 0x13, 0x21),
             aurora_teal: Color32::from_rgb(0x09, 0x4A, 0x5F),
             aurora_cyan: Color32::from_rgb(0x24, 0x80, 0x94),
@@ -249,6 +284,25 @@ impl GlassMaterial {
             tint_bottom: rgba_translucent(0x06, 0x14, 0x24, 52),
             glow_accent: Color32::from_rgb(0x4C, 0xD2, 0xFF),
             card_alpha: 224,
+        }
+    }
+
+    pub const fn liquid_glass() -> Self {
+        Self {
+            kind: GlassKind::LiquidGlass,
+            aurora_base: Color32::from_rgb(0xD2, 0xE0, 0xF2),
+            aurora_teal: Color32::from_rgb(0x96, 0xC4, 0xFA),
+            aurora_cyan: Color32::from_rgb(0xF8, 0xFB, 0xFF),
+            aurora_emerald: Color32::from_rgb(0xCC, 0xBF, 0xFA),
+            sheen_top: rgba_translucent(0xFF, 0xFF, 0xFF, 158),
+            sheen_mid: rgba_translucent(0xF2, 0xF7, 0xFF, 60),
+            rim_top: rgba_translucent(0xFF, 0xFF, 0xFF, 232),
+            rim_bottom: rgba_translucent(0x8C, 0xC4, 0xFF, 96),
+            bevel_outer: rgba_translucent(0x14, 0x28, 0x4A, 58),
+            tint_top: rgba_translucent(0xFF, 0xFF, 0xFF, 84),
+            tint_bottom: rgba_translucent(0xB4, 0xCA, 0xE8, 44),
+            glow_accent: Color32::from_rgb(0x52, 0xA8, 0xFF),
+            card_alpha: 204,
         }
     }
 }
@@ -360,6 +414,7 @@ impl Palette {
             ThemeKind::Antigravity => Self::antigravity(),
             ThemeKind::AntigravityLight => Self::antigravity_light(),
             ThemeKind::Afterburner => Self::afterburner(),
+            ThemeKind::VistaAero => Self::vista_aero(),
             ThemeKind::LiquidGlass => Self::liquid_glass(),
             ThemeKind::Windows2000 => Self::windows_2000(),
         }
@@ -484,7 +539,11 @@ impl Palette {
             p.surface3 = toward_text(p.surface1, 0.12);
         }
         if theme.glass {
-            let mut g = GlassMaterial::vista_liquid();
+            let mut g = if dark {
+                GlassMaterial::vista_aero()
+            } else {
+                GlassMaterial::liquid_glass()
+            };
             if let Some(c) = pick(&["auroraBase"]) {
                 g.aurora_base = c;
             }
@@ -720,11 +779,11 @@ impl Palette {
         p
     }
 
-    /// Liquid Glass: frosted sapphire & aurora glass inspired by Vista Aero and Liquid Glass.
-    const fn liquid_glass() -> Self {
+    /// Windows Vista Aero: deep sapphire ocean, emerald-cyan Aurora ribbons, and glossy glass chrome.
+    const fn vista_aero() -> Self {
         let mut p = Self::dark_base();
-        p.swatch = ThemeKind::LiquidGlass.swatch();
-        p.glass = Some(GlassMaterial::vista_liquid());
+        p.swatch = ThemeKind::VistaAero.swatch();
+        p.glass = Some(GlassMaterial::vista_aero());
         p.surface_sidebar = Color32::from_rgb(0x09, 0x15, 0x24);
         p.surface0 = Color32::from_rgb(0x0C, 0x19, 0x29);
         p.surface1 = Color32::from_rgb(0x12, 0x23, 0x37);
@@ -761,6 +820,50 @@ impl Palette {
         p.diff_del_text = Color32::from_rgb(0xFF, 0x88, 0x94);
         p.diff_add_bg = rgba_translucent(0x28, 0xD8, 0x90, 34);
         p.diff_del_bg = rgba_translucent(0xFF, 0x68, 0x78, 30);
+        p
+    }
+
+    /// macOS Liquid Glass: luminous frosted crystal surfaces, iridescent specular edges, and capsule controls.
+    const fn liquid_glass() -> Self {
+        let mut p = Self::light();
+        p.swatch = ThemeKind::LiquidGlass.swatch();
+        p.glass = Some(GlassMaterial::liquid_glass());
+        p.surface_sidebar = Color32::from_rgb(0xDC, 0xE6, 0xF3);
+        p.surface0 = Color32::from_rgb(0xF7, 0xFA, 0xFF);
+        p.surface1 = Color32::from_rgb(0xF3, 0xF7, 0xFD);
+        p.surface2 = Color32::from_rgb(0xE4, 0xEC, 0xF7);
+        p.surface3 = Color32::from_rgb(0xCC, 0xD8, 0xEA);
+        p.surface4 = Color32::from_rgb(0xB4, 0xC3, 0xDA);
+        p.surface_hover = Color32::from_rgb(0xE9, 0xF1, 0xFB);
+        p.surface_selected = Color32::from_rgb(0xDA, 0xE8, 0xFA);
+        p.surface_sidebar_hover = Color32::from_rgb(0xE6, 0xEF, 0xFA);
+        p.surface_sidebar_selected = Color32::from_rgb(0xF3, 0xF8, 0xFF);
+        p.border = rgba_translucent(0x10, 0x24, 0x44, 30);
+        p.border_accent = rgba_translucent(0x10, 0x24, 0x44, 52);
+        p.border_focus = rgba_translucent(0x09, 0x5A, 0xC8, 224);
+        p.tree_guide = rgba_translucent(0x1D, 0x35, 0x58, 48);
+        p.foreground = Color32::from_rgb(0x0F, 0x17, 0x2A);
+        p.foreground_muted = Color32::from_rgb(0x3B, 0x47, 0x5E);
+        p.foreground_extra_muted = Color32::from_rgb(0x4B, 0x57, 0x6E);
+        p.accent = Color32::from_rgb(0x09, 0x5A, 0xC8);
+        p.accent_hover = Color32::from_rgb(0x07, 0x4D, 0xAE);
+        p.accent_bright = Color32::from_rgb(0x09, 0x56, 0xC0);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0xC2, 0x2A, 0x36);
+        p.status_success = Color32::from_rgb(0x16, 0x76, 0x44);
+        p.status_danger = Color32::from_rgb(0xB4, 0x26, 0x32);
+        p.status_warning = Color32::from_rgb(0x88, 0x54, 0x0A);
+        p.status_merged = Color32::from_rgb(0x68, 0x3C, 0xBF);
+        p.dot_running = Color32::from_rgb(0x0E, 0x78, 0xE6);
+        p.dot_rate_limit = Color32::from_rgb(0x78, 0x4A, 0xDE);
+        p.dot_warning = Color32::from_rgb(0xC4, 0x7B, 0x10);
+        p.dot_danger = Color32::from_rgb(0xDF, 0x32, 0x3E);
+        p.dot_success = Color32::from_rgb(0x1F, 0x9C, 0x56);
+        p.dot_idle = Color32::from_rgb(0x62, 0x70, 0x88);
+        p.diff_add_text = Color32::from_rgb(0x12, 0x73, 0x3A);
+        p.diff_del_text = Color32::from_rgb(0xB2, 0x1E, 0x2A);
+        p.diff_add_bg = rgba_translucent(0x1A, 0xA4, 0x54, 28);
+        p.diff_del_bg = rgba_translucent(0xDE, 0x2B, 0x37, 24);
         p
     }
 
@@ -1107,27 +1210,33 @@ pub fn apply_palette(
         v.override_text_color = Some(p.foreground);
 
         // Opaque so content behind menu edges doesn't bleed through.
-        let glass = p.glass.is_some();
+        let glass_kind = p.glass.map(|g| g.kind);
         v.window_stroke = Stroke::new(
             1.0,
-            if let Some(g) = p.glass {
-                p.surface1.blend(g.rim_top.gamma_multiply(0.75))
-            } else {
-                p.surface1.blend(p.border)
+            match p.glass {
+                Some(g) if g.kind == GlassKind::VistaAero => {
+                    p.surface1.blend(g.rim_top.gamma_multiply(0.75))
+                }
+                Some(_) => p.surface1.blend(p.border_accent),
+                None => p.surface1.blend(p.border),
             },
         );
-        v.window_corner_radius = CornerRadius::same(if glass { 10 } else { 8 });
-        v.menu_corner_radius = CornerRadius::same(if glass { 10 } else { 8 });
+        let corner = match glass_kind {
+            Some(GlassKind::LiquidGlass) => 14,
+            Some(GlassKind::VistaAero) => 10,
+            None => 8,
+        };
+        v.window_corner_radius = CornerRadius::same(corner);
+        v.menu_corner_radius = CornerRadius::same(corner);
         let shadow = egui::Shadow {
-            offset: [0, if glass { 10 } else { 6 }],
-            blur: if glass { 28 } else { 20 },
-            spread: if glass { 1 } else { 0 },
-            color: Color32::from_black_alpha(if glass {
-                150
-            } else if p.dark {
-                110
-            } else {
-                36
+            offset: [0, if glass_kind.is_some() { 10 } else { 6 }],
+            blur: if glass_kind.is_some() { 28 } else { 20 },
+            spread: if glass_kind == Some(GlassKind::VistaAero) { 1 } else { 0 },
+            color: Color32::from_black_alpha(match glass_kind {
+                Some(GlassKind::VistaAero) => 150,
+                Some(GlassKind::LiquidGlass) => 44,
+                None if p.dark => 110,
+                None => 36,
             }),
         };
         v.window_shadow = shadow;
@@ -1367,28 +1476,67 @@ mod tests {
     }
 
     #[test]
-    fn liquid_glass_actions_links_and_material_are_valid() {
-        let p = Palette::for_theme(ThemeKind::LiquidGlass);
-        assert!(p.glass.is_some());
-        for fill in [p.accent, p.accent_hover] {
-            assert!(contrast(p.accent_foreground, fill) >= 4.5);
+    fn vista_aero_and_liquid_glass_actions_links_aliases_and_materials_are_valid() {
+        for (kind, expected_glass, expected_dark) in [
+            (ThemeKind::VistaAero, GlassKind::VistaAero, true),
+            (ThemeKind::LiquidGlass, GlassKind::LiquidGlass, false),
+        ] {
+            let p = Palette::for_theme(kind);
+            assert_eq!(p.dark, expected_dark, "{kind:?}");
+            assert_eq!(kind.is_dark(), expected_dark, "{kind:?}");
+            assert_eq!(p.glass.map(|g| g.kind), Some(expected_glass), "{kind:?}");
+            for fill in [p.accent, p.accent_hover] {
+                assert!(contrast(p.accent_foreground, fill) >= 4.5, "{kind:?}");
+            }
+            for surface in [p.surface0, p.surface1, p.surface_selected, p.surface_sidebar] {
+                assert!(contrast(p.accent_bright, surface) >= 4.5, "{kind:?} {surface:?}");
+                assert!(contrast(surface.blend(p.border_focus), surface) >= 3.0, "{kind:?} {surface:?}");
+            }
         }
-        for surface in [p.surface0, p.surface1, p.surface_selected, p.surface_sidebar] {
-            assert!(contrast(p.accent_bright, surface) >= 4.5);
-            assert!(contrast(surface.blend(p.border_focus), surface) >= 3.0);
+        for alias in ["vista", "aero", "vista-aero", "VistaAero", "windows-vista-aero"] {
+            assert_eq!(ThemeKind::from_name(alias), Some(ThemeKind::VistaAero), "{alias}");
         }
-        for alias in ["liquid-glass", "LiquidGlass", "vista", "aero", "glass"] {
+        for alias in ["liquid-glass", "LiquidGlass", "glass", "macos-liquid-glass", "tahoe"] {
             assert_eq!(ThemeKind::from_name(alias), Some(ThemeKind::LiquidGlass), "{alias}");
         }
-        for kind in ThemeKind::ALL {
-            assert_eq!(Palette::for_theme(kind).glass.is_some(), kind == ThemeKind::LiquidGlass);
+        for (raw, expected) in [
+            ("\"vista\"", ThemeKind::VistaAero),
+            ("\"aero\"", ThemeKind::VistaAero),
+            ("\"vista-aero\"", ThemeKind::VistaAero),
+            ("\"vistaAero\"", ThemeKind::VistaAero),
+            ("\"liquid-glass\"", ThemeKind::LiquidGlass),
+            ("\"glass\"", ThemeKind::LiquidGlass),
+            ("\"macos-liquid-glass\"", ThemeKind::LiquidGlass),
+            ("\"liquidGlass\"", ThemeKind::LiquidGlass),
+        ] {
+            let parsed: ThemeKind = serde_json::from_str(raw).expect(raw);
+            assert_eq!(parsed, expected, "{raw}");
         }
-        let plugin = crate::plugin_aot::AotPluginTheme {
+        for kind in ThemeKind::ALL {
+            assert_eq!(
+                Palette::for_theme(kind).glass.is_some(),
+                matches!(kind, ThemeKind::VistaAero | ThemeKind::LiquidGlass),
+                "{kind:?}"
+            );
+        }
+        let dark_plugin = crate::plugin_aot::AotPluginTheme {
             appearance: "dark".into(),
             glass: true,
             ..Default::default()
         };
-        assert!(Palette::from_plugin_theme(&plugin).glass.is_some());
+        assert_eq!(
+            Palette::from_plugin_theme(&dark_plugin).glass.map(|g| g.kind),
+            Some(GlassKind::VistaAero)
+        );
+        let light_plugin = crate::plugin_aot::AotPluginTheme {
+            appearance: "light".into(),
+            glass: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            Palette::from_plugin_theme(&light_plugin).glass.map(|g| g.kind),
+            Some(GlassKind::LiquidGlass)
+        );
     }
 
     #[test]

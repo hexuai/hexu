@@ -540,7 +540,11 @@ pub(crate) fn homes() -> Homes {
     let data = crate::host::folder("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
     let mut homes = homes_in(&home);
     homes.extend(["opencode", "amp", "goose"].map(|provider| (provider, data.join(provider))));
-    let moved = [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")];
+    let moved = [
+        ("claude", "CLAUDE_CONFIG_DIR"),
+        ("codex", "CODEX_HOME"),
+        ("microagent", "MICROAGENT_SESSION_DIR"),
+    ];
     homes.extend(moved.iter().filter_map(|(provider, name)| Some((*provider, set(name)?))));
     if let Some(paseo) = places::paseo_home() {
         // A provider with another account has a folder of its own.
@@ -637,6 +641,36 @@ struct Part {
     is_text: bool,
 }
 
+/// Reads `cwd` (expanding a leading `~`) and `model` from the first line of a Microagent session log.
+fn read_microagent_session_head(
+    path: &Path,
+    home_root: Option<&Path>,
+) -> (Option<String>, Option<String>) {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Head {
+        cwd: String,
+        model: String,
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return (None, None);
+    };
+    let mut buf = Vec::with_capacity(512);
+    use std::io::{BufRead as _, Read as _};
+    let mut reader = std::io::BufReader::new(file.take(8 * 1024));
+    if reader.read_until(b'\n', &mut buf).is_err() || buf.is_empty() {
+        return (None, None);
+    }
+    let Ok(head) = serde_json::from_slice::<Head>(&buf) else {
+        return (None, None);
+    };
+    let folder = (!head.cwd.is_empty()).then(|| {
+        crate::statistics::readers::expand_tilde(&head.cwd, home_root).into_owned()
+    });
+    let model = (!head.model.is_empty()).then_some(head.model);
+    (folder, model)
+}
+
 /// Goes through the folders of providers.
 struct Collector<'a> {
     homes: &'a [(&'static str, PathBuf)],
@@ -701,6 +735,12 @@ impl<'a> Collector<'a> {
             "opencode" => {
                 self.opencode(home);
                 &[]
+            }
+            "microagent" => {
+                if self.microagent(home) {
+                    return;
+                }
+                &["sessions", "memory"]
             }
             _ => &[],
         };
@@ -808,6 +848,15 @@ impl<'a> Collector<'a> {
                 });
                 item.modified = item.modified.max(modified(&meta));
                 if meta.is_dir() {
+                    let subagents_dir = path.join("subagents");
+                    if subagents_dir.is_dir() {
+                        item.subagents += entries_of(&subagents_dir)
+                            .into_iter()
+                            .filter(|(sub_name, _, sub_meta, _)| {
+                                sub_meta.is_file() && sub_name.ends_with(".jsonl")
+                            })
+                            .count();
+                    }
                     item.dirs.push(path.to_string_lossy().into_owned());
                 } else {
                     item.path = path.to_string_lossy().into_owned();
@@ -872,13 +921,40 @@ impl<'a> Collector<'a> {
                 .max_by_key(|(version, _)| *version);
             let queries = [
                 "SELECT id, substr(coalesce(nullif(name, ''), nullif(title, ''), first_user_message), 1, 400),
+                        cwd,
+                        coalesce(
+                            nullif(parent_thread_id, ''),
+                            nullif(attached_thread_parent_id, ''),
+                            CASE WHEN source LIKE '{\"subagent\":%'
+                                THEN nullif(json_extract(source, '$.subagent.thread_spawn.parent_thread_id'), '')
+                            END
+                        )
+                 FROM threads LEFT JOIN thread_spawn_edges ON child_thread_id = id",
+                "SELECT id, substr(coalesce(nullif(name, ''), nullif(title, ''), first_user_message), 1, 400),
                         cwd, parent_thread_id
                  FROM threads LEFT JOIN thread_spawn_edges ON child_thread_id = id",
+                "SELECT id, substr(title, 1, 400), cwd,
+                        CASE WHEN source LIKE '{\"subagent\":%'
+                            THEN nullif(json_extract(source, '$.subagent.thread_spawn.parent_thread_id'), '')
+                        END
+                 FROM threads",
                 "SELECT id, substr(title, 1, 400), cwd, NULL FROM threads",
             ];
-            let rows = newest.map_or_else(Rows::new, |(_, name)| {
+            let mut rows = newest.map_or_else(Rows::new, |(_, name)| {
                 self.session_rows("codex", &home.join(name), &queries, Some)
             });
+            // Subagents without a thread_spawn_edges row (such as Codex guardian/review subagents)
+            // still record their parent session_id in the first session_meta line of the rollout.
+            for part in &parts {
+                if !part.is_text
+                    || rows.get(&part.id).and_then(|row| row.parent.as_deref()).is_some()
+                {
+                    continue;
+                }
+                if let Some(parent) = codex_rollout_subagent_parent(&part.path, &part.id) {
+                    rows.entry(part.id.clone()).or_default().parent = Some(parent);
+                }
+            }
             self.add_sessions("codex", &rows, parts);
         }
         self.memories("codex", &home.join("memories"), None);
@@ -915,8 +991,21 @@ impl<'a> Collector<'a> {
             let uris: Vec<String> = serde_json::from_str(&uris).ok()?;
             uris.first().map(|uri| unescape(uri))
         };
-        let queries = ["SELECT conversation_id, coalesce(nullif(title, ''), preview), workspace_uris,
-                               parent_conversation_id FROM conversation_summaries"];
+        let queries = [
+            "SELECT cs.conversation_id, coalesce(nullif(cs.title, ''), cs.preview), cs.workspace_uris,
+                    coalesce(
+                        nullif(cs.parent_conversation_id, ''),
+                        nullif(cs.spawner_conversation_id, ''),
+                        nullif(cp.parent_id, '')
+                    )
+             FROM conversation_summaries cs
+             LEFT JOIN conversation_parents cp ON cp.conversation_id = cs.conversation_id",
+            "SELECT conversation_id, coalesce(nullif(title, ''), preview), workspace_uris,
+                    coalesce(nullif(parent_conversation_id, ''), nullif(spawner_conversation_id, ''))
+             FROM conversation_summaries",
+            "SELECT conversation_id, coalesce(nullif(title, ''), preview), workspace_uris,
+                    parent_conversation_id FROM conversation_summaries",
+        ];
         let rows =
             self.session_rows("antigravity", &home.join("conversation_summaries.db"), &queries, folder);
         self.add_sessions("antigravity", &rows, parts.into_values().collect());
@@ -968,6 +1057,40 @@ impl<'a> Collector<'a> {
         }
     }
 
+    /// `sessions/<id>.jsonl` and `memory/<key>.md`. Returns true when `home` is a standalone
+    /// `MICROAGENT_SESSION_DIR` rather than `.microagent`, so callers skip `rest()`.
+    fn microagent(&mut self, home: &Path) -> bool {
+        let is_default_home = home.file_name().and_then(|name| name.to_str()) == Some(".microagent");
+        let sessions_dir = if is_default_home { home.join("sessions") } else { home.to_path_buf() };
+        let home_root = if is_default_home {
+            home.parent().map(Path::to_path_buf)
+        } else {
+            std::env::home_dir()
+        };
+        if let Some(sessions) = self.enter(&sessions_dir) {
+            for (name, path, meta, bytes) in entries_of(&sessions) {
+                if meta.is_dir() {
+                    continue;
+                }
+                let Some(stem) = name.strip_suffix(".jsonl") else {
+                    continue;
+                };
+                let (folder, model) = read_microagent_session_head(&path, home_root.as_deref());
+                let mut item = Item::new(Kind::Session, "microagent", stem, &path);
+                item.folder = folder;
+                item.title = model.unwrap_or_default();
+                item.files = Some(bytes);
+                item.modified = modified(&meta);
+                item.is_text = true;
+                self.items.push(item);
+            }
+        }
+        if is_default_home {
+            self.memories("microagent", &home.join("memory"), None);
+        }
+        !is_default_home
+    }
+
     /// Every session is in one database, so what each takes is not known.
     fn opencode(&mut self, home: &Path) {
         let file = home.join("opencode.db");
@@ -993,6 +1116,37 @@ impl<'a> Collector<'a> {
         };
         self.add_sessions("opencode", &rows, rows.keys().map(part).collect());
     }
+}
+
+/// Reads the parent session ID from a Codex subagent rollout's opening `session_meta` line.
+/// Returns `None` for non-subagent sessions or when no distinct parent ID is recorded.
+fn codex_rollout_subagent_parent(path: &Path, own_id: &str) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let mut buf = [0u8; 8192];
+    let n = file.read(&mut buf).ok()?;
+    let first_line = buf[..n].split(|&b| b == b'\n').next()?;
+    let line_str = std::str::from_utf8(first_line).ok()?;
+    if !line_str.contains("\"subagent\"") {
+        return None;
+    }
+    let record: Value = serde_json::from_str(line_str).ok()?;
+    if record.get("type").and_then(Value::as_str) != Some("session_meta") {
+        return None;
+    }
+    let payload = record.get("payload")?;
+    let subagent = payload.get("source")?.get("subagent")?;
+    let parent = payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && *id != own_id)
+        .or_else(|| {
+            subagent
+                .get("thread_spawn")
+                .and_then(|ts| ts.get("parent_thread_id"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && *id != own_id)
+        })?;
+    Some(parent.to_owned())
 }
 
 /// Value of the first `"cwd"` key, including escaped quotes in strings.
@@ -1591,6 +1745,32 @@ mod tests {
     }
 
     #[test]
+    fn microagent_sessions_and_memories_are_classified_with_tilde_expanded_folders() {
+        let temp = Temp::new("microagent");
+        let line = r#"{"ts":1796119200123,"turn":1,"cwd":"~/Projects/demo","model":"deepseek-v4-flash","usage":{"prompt_tokens":10,"completion_tokens":5}}"#;
+        temp.write(".microagent/sessions/1796990372.jsonl", format!("{line}\n"));
+        temp.write(".microagent/memory/notes.md", "remember this");
+        temp.write(".microagent/config.toml", "model = \"deepseek-v4-flash\"\n");
+        let listing = temp.list(&[("microagent", ".microagent")], Places::new(), &mut Index::default());
+        let expected_folder = temp.0.join("Projects/demo").to_string_lossy().into_owned();
+        let session = listing
+            .items
+            .iter()
+            .find(|item| item.kind == Kind::Session && item.provider == "microagent")
+            .expect("microagent session");
+        assert_eq!(session.title, "deepseek-v4-flash");
+        assert_eq!(session.folder.as_deref(), Some(expected_folder.as_str()));
+        assert!(listing
+            .items
+            .iter()
+            .any(|item| item.kind == Kind::Memory && item.provider == "microagent" && item.title == "notes.md"));
+        assert!(listing
+            .items
+            .iter()
+            .any(|item| item.kind == Kind::Other && item.provider == "microagent" && item.title == "Other files"));
+    }
+
+    #[test]
     fn folders_go_to_the_project_they_are_or_were_a_worktree_of() {
         let folders = [("/w/app", "/w/app"), ("/p/worktrees/k1/fix", "/w/app")];
         let mut known = Known {
@@ -1827,5 +2007,88 @@ mod tests {
             );
             assert_eq!(projects, ["/w/app /w/app-main", "/w/app-tree /w/app-main"], "{layout:?}");
         }
+    }
+
+    #[test]
+    fn internal_subagents_are_counted_for_claude_codex_guardian_and_antigravity_spawner() {
+        let temp = Temp::new("internal-subagents");
+
+        // Claude: <session>/subagents/agent-*.jsonl counted in item.subagents
+        let encoded = encode_claude_cwd("/w/app");
+        temp.write(
+            &format!("claude/projects/{encoded}/{ONE}.jsonl"),
+            r#"{"type":"user","cwd":"/w/app","message":{"content":"Audit subagents"}}"#,
+        );
+        temp.write(&format!("claude/projects/{encoded}/{ONE}/subagents/agent-a1.jsonl"), "{}\n");
+        temp.write(&format!("claude/projects/{encoded}/{ONE}/subagents/agent-a2.jsonl"), "{}\n");
+        temp.write(&format!("claude/projects/{encoded}/{ONE}/subagents/agent-a1.meta.json"), "{}");
+
+        // Codex: guardian subagent without thread_spawn_edges rolls up via rollout session_meta.session_id
+        temp.write(
+            &format!("codex/sessions/2026/12/29/rollout-1-{ONE}.jsonl"),
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{ONE}\",\"cwd\":\"/w/app\",\"source\":\"cli\"}}}}\n"),
+        );
+        temp.write(
+            &format!("codex/sessions/2026/12/29/rollout-2-{TWO}.jsonl"),
+            format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{TWO}\",\"session_id\":\"{ONE}\",\"cwd\":\"/w/app\",\"source\":{{\"subagent\":{{\"other\":\"guardian\"}}}}}}}}\n"
+            ),
+        );
+        let codex_db = Connection::open(temp.0.join("codex/state_5.sqlite")).unwrap();
+        codex_db
+            .execute_batch(&format!(
+                "CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT, first_user_message TEXT, cwd TEXT, source TEXT, attached_thread_parent_id TEXT);
+                 CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT PRIMARY KEY);
+                 INSERT INTO threads VALUES ('{ONE}', '', 'Main codex', '', '/w/app', 'cli', NULL);
+                 INSERT INTO threads VALUES ('{TWO}', '', 'Guardian check', '', '/w/app', '{{\"subagent\":{{\"other\":\"guardian\"}}}}', NULL);"
+            ))
+            .unwrap();
+
+        // Antigravity: child linked via spawner_conversation_id rolls up into parent
+        temp.write(&format!("agy/conversations/{ONE}.db"), vec![b'x'; 2000]);
+        temp.write(&format!("agy/conversations/{THREE}.db"), vec![b'x'; 3000]);
+        let agy_db = Connection::open(temp.0.join("agy/conversation_summaries.db")).unwrap();
+        agy_db
+            .execute_batch(&format!(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT,
+                    workspace_uris TEXT, parent_conversation_id TEXT, spawner_conversation_id TEXT
+                );
+                CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT);
+                INSERT INTO conversation_summaries VALUES ('{ONE}', 'Main agy', '', '[\"file:///w/app\"]', '', '');
+                INSERT INTO conversation_summaries VALUES ('{THREE}', 'Worker', '', '[\"file:///w/app\"]', '', '{ONE}');"
+            ))
+            .unwrap();
+
+        let homes = [("claude", "claude"), ("codex", "codex"), ("antigravity", "agy")];
+        let listing = temp.list(&homes, Places::new(), &mut Index::default());
+        let claude = listing
+            .items
+            .iter()
+            .find(|item| item.provider == "claude" && item.id == ONE)
+            .expect("claude session");
+        assert_eq!(claude.subagents, 2);
+
+        let codex = listing
+            .items
+            .iter()
+            .find(|item| item.provider == "codex" && item.id == ONE)
+            .expect("codex session");
+        assert_eq!(codex.subagents, 1);
+        assert!(
+            !listing.items.iter().any(|item| item.provider == "codex" && item.id == TWO),
+            "guardian subagent should roll up into its parent session"
+        );
+
+        let agy = listing
+            .items
+            .iter()
+            .find(|item| item.provider == "antigravity" && item.id == ONE)
+            .expect("agy session");
+        assert_eq!(agy.subagents, 1);
+        assert!(
+            !listing.items.iter().any(|item| item.provider == "antigravity" && item.id == THREE),
+            "spawner child should roll up into its parent conversation"
+        );
     }
 }

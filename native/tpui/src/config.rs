@@ -2106,4 +2106,22 @@ mod tests {
         config.zen_mode = false;
         assert!(config.show_arena_visualizations());
     }
+
+    #[test]
+    fn glass_theme_aliases_deserialize_backwards_compatibly() {
+        for (raw, expected) in [
+            ("vista", ThemeKind::VistaAero),
+            ("aero", ThemeKind::VistaAero),
+            ("vista-aero", ThemeKind::VistaAero),
+            ("vistaAero", ThemeKind::VistaAero),
+            ("liquid-glass", ThemeKind::LiquidGlass),
+            ("glass", ThemeKind::LiquidGlass),
+            ("macos-liquid-glass", ThemeKind::LiquidGlass),
+            ("liquidGlass", ThemeKind::LiquidGlass),
+        ] {
+            let cfg: AppConfig =
+                serde_json::from_str(&format!("{{\"theme\":\"{raw}\"}}")).expect(raw);
+            assert_eq!(cfg.theme, expected, "{raw}");
+        }
+    }
 }

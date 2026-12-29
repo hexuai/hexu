@@ -20,7 +20,55 @@ fn project(i: usize, t: f32) -> Vec2 {
     vec2(x, y * 0.68) * scale * 3.8 / (3.8 - z * scale)
 }
 
+pub(super) const LAYERS: usize = 5;
+pub(super) const ROCKS: u32 = 460;
+
+/// The edges of a frame: two of its 16 corners, and the bit in which they differ.
+pub(super) fn rails() -> impl Iterator<Item = (usize, usize, usize)> {
+    (0..16).flat_map(|i| [1, 2, 4, 8].map(|bit| (i, i | bit, bit))).filter(|(i, _, bit)| i & bit == 0)
+}
+
+pub(super) fn is_gold(bit: usize) -> bool {
+    bit == 8 || bit == 4
+}
+
+/// A piece of the debris.
+pub(super) struct Rock {
+    pub radius: f32,
+    pub angle: f32,
+    pub height: f32,
+    pub weight: f32,
+    pub white: f32,
+}
+
+impl Rock {
+    pub fn new(i: u32) -> Self {
+        let seed = i * 5;
+        Self {
+            radius: 1.42 + chance(seed) * 1.66,
+            angle: chance(seed + 1) * TAU,
+            height: (chance(seed + 2) - 0.5) * 0.17,
+            weight: chance(seed + 3).powi(4),
+            white: chance(seed + 4),
+        }
+    }
+}
+
 impl Scene {
+    pub(super) fn debris_tilt(&self) -> f32 {
+        -0.29 + 0.18 * (self.time * 0.23).sin()
+    }
+
+    /// How bright a layer of the chamber is, and where its corners are.
+    pub(super) fn frame(&self, layer: usize) -> (f32, [Pos2; 16]) {
+        let time = self.time * 0.078 + self.travel * 0.14;
+        let travel = 0.17 * self.travel + 0.021 * self.time;
+        let u = (travel + layer as f32 / LAYERS as f32).fract();
+        let (r, depth) = (self.record.radius, 0.64 * 4.7f32.powf(u));
+        let nodes = std::array::from_fn(|i| self.record.center + project(i, time + 0.19 * u) * r * depth);
+        ((u * PI).sin().powi(2), nodes)
+    }
+
     fn rail(&mut self, a: Pos2, b: Pos2, tint: Color32, power: f32, width: f32) {
         let side = (b - a).normalized().rot90();
         for (size, strength) in [(width * 6.0, 0.18), (width, 1.0)] {
@@ -31,50 +79,35 @@ impl Scene {
     }
 
     pub(super) fn chamber(&mut self) {
-        let r = self.record.radius;
-        let center = self.record.center;
-        let time = self.time * 0.078 + self.travel * 0.14;
         let gold = Color32::from_rgb(255, 179, 94);
         let arc = self.near.lerp_to_gamma(Color32::WHITE, 0.4);
-        let travel = 0.17 * self.travel + 0.021 * self.time;
-        for layer in 0..5 {
-            let u = (travel + layer as f32 / 5.0).fract();
-            let fade = (u * PI).sin().powi(2);
-            let depth = 0.64 * 4.7f32.powf(u);
-            let nodes: [_; 16] = std::array::from_fn(|i| center + project(i, time + 0.19 * u) * r * depth);
-            for (i, &a) in nodes.iter().enumerate() {
-                for bit in [1, 2, 4, 8] {
-                    if i & bit != 0 {
-                        continue;
-                    }
-                    let b = nodes[i | bit];
-                    let seed = (i * 16 + bit) as u32;
-                    let bright = chance(seed);
-                    let tint = if bit == 8 || bit == 4 { gold } else { arc };
-                    let power = fade * (0.15 + 0.49 * bright + 0.22 * self.energy);
-                    self.rail(a, b, tint, power, 1.45 + bright * 1.65);
-                    // A pulse runs along the rail and dies away at its joints.
-                    let k = (0.12 * self.time + 0.34 * self.travel + chance(seed + 8192)).fract();
-                    let pos = a.lerp(b, k);
-                    let power = power * (PI * k).sin();
-                    self.glow(pos, Vec2::splat(9.0 + 14.0 * self.energy), self.ink(tint, power));
-                    self.glow(pos, Vec2::splat(4.0), self.ink(Color32::WHITE, power));
-                }
+        for layer in 0..LAYERS {
+            let (fade, nodes) = self.frame(layer);
+            for (from, to, bit) in rails() {
+                let (a, b) = (nodes[from], nodes[to]);
+                let seed = (from * 16 + bit) as u32;
+                let bright = chance(seed);
+                let tint = if is_gold(bit) { gold } else { arc };
+                let power = fade * (0.15 + 0.49 * bright + 0.22 * self.energy);
+                self.rail(a, b, tint, power, 1.45 + bright * 1.65);
+                // A pulse runs along the rail and dies away at its joints.
+                let k = (0.12 * self.time + 0.34 * self.travel + chance(seed + 8192)).fract();
+                let pos = a.lerp(b, k);
+                let power = power * (PI * k).sin();
+                self.glow(pos, Vec2::splat(9.0 + 14.0 * self.energy), self.ink(tint, power));
+                self.glow(pos, Vec2::splat(4.0), self.ink(Color32::WHITE, power));
             }
         }
     }
 
     pub(super) fn debris(&mut self) {
         let r = self.record.radius;
-        let tilt = -0.29 + 0.18 * (self.time * 0.23).sin();
-        let axis = Vec2::angled(tilt);
+        let axis = Vec2::angled(self.debris_tilt());
         let gold = Color32::from_rgb(255, 177, 86);
-        for i in 0..460 {
-            let seed = i * 5;
-            let radius = 1.42 + chance(seed) * 1.66;
-            let speed = (0.36 * self.time + self.travel * 1.6) / radius.powf(1.5);
-            let angle = chance(seed + 1) * TAU + speed;
-            let height = 0.21 * angle.sin() + (chance(seed + 2) - 0.5) * 0.17;
+        for i in 0..ROCKS {
+            let Rock { radius, angle, height, weight, white } = Rock::new(i);
+            let angle = angle + (0.36 * self.time + self.travel * 1.6) / radius.powf(1.5);
+            let height = 0.21 * angle.sin() + height;
             let near = 3.8 / (3.8 - radius * 0.74 * angle.sin());
             let offset = (axis * angle.cos() + axis.rot90() * height) * radius * near;
             if !(0.95..3.6).contains(&offset.length()) {
@@ -82,8 +115,7 @@ impl Scene {
             }
             let at = self.record.center + offset * r;
             let velocity = axis * (-angle.sin()) + axis.rot90() * (angle.cos() * 0.21);
-            let weight = chance(seed + 3).powi(4);
-            let tint = gold.lerp_to_gamma(Color32::WHITE, chance(seed + 4));
+            let tint = gold.lerp_to_gamma(Color32::WHITE, white);
             let power = (0.45 + 0.55 * weight) * near * 0.75;
             let width = (1.1 + weight * 2.5) * near;
             let tail = velocity * (0.016 + self.warp * 0.22 + 0.04 * self.energy) * near * r;

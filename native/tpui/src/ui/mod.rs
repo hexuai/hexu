@@ -40,6 +40,7 @@ pub mod schedules;
 pub mod scratch;
 pub mod session_import;
 pub mod settings;
+mod shader;
 pub(crate) mod setup;
 pub mod sidebar;
 pub mod split;

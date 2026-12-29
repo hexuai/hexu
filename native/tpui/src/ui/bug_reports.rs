@@ -1653,7 +1653,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
         return;
     }
     ctx.data_mut(|data| data.remove::<(String, f64, bool)>(panel));
-    if details {
+    if details || start {
         state.open_view(crate::state::ActiveView::BugReports);
         state.bug_reports.open_case = Some(id.clone());
     }
@@ -1665,7 +1665,6 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
             state.bug_reports.act(Action::Mute { id: id.clone(), mute });
         }
         state.bug_reports.act(Action::Begin { id, step: Step::Cause, wish: String::new() });
-        state.show_toast("The agent looks for the cause. Bug reports shows how it goes.");
     } else {
         state.bug_reports.act(Action::NotNow { id, mute });
     }

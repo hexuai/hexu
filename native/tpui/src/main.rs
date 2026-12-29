@@ -62,6 +62,7 @@ mod plugin_facts;
 mod plugins;
 mod processes;
 mod protocol;
+mod prompt_image;
 mod queue;
 mod redact;
 #[path = "../mobile/src/relay.rs"]

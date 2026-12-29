@@ -400,10 +400,11 @@ fn an_antigravity_database_without_tables_is_not_read_again() {
 fn microagent_requests_are_read_from_its_sessions() {
     let temp = Temp::new();
     let line = r#"{"ts":1796119200123,"turn":1,"cwd":"/w/app","model":"glm-5.3","usage":{"prompt_tokens":100,"cached_tokens":60,"completion_tokens":9,"reasoning_tokens":2}}"#;
-    let mock = r#"{"ts":1796119200124,"turn":2,"cwd":"/w/app","model":"mock","usage":{"prompt_tokens":0}}"#;
-    temp.write(".microagent/sessions/abc.jsonl", format!("{line}\n{mock}\n"));
+    let tilde = r#"{"ts":1796119200125,"turn":2,"cwd":"~/Projects/demo","model":"glm-5.3","usage":{"prompt_tokens":50,"cached_tokens":10,"completion_tokens":5,"reasoning_tokens":0}}"#;
+    let mock = r#"{"ts":1796119200124,"turn":3,"cwd":"/w/app","model":"mock","usage":{"prompt_tokens":0}}"#;
+    temp.write(".microagent/sessions/abc.jsonl", format!("{line}\n{tilde}\n{mock}\n"));
     let data = temp.count();
-    let expected = Amount {
+    let expected_abs = Amount {
         input: 40,
         cache_read: 60,
         output: 9,
@@ -411,7 +412,21 @@ fn microagent_requests_are_read_from_its_sessions() {
         requests: 1,
         ..Amount::default()
     };
-    assert_eq!(by_context(&data), [("microagent||glm-5.3||abc||/w/app".to_owned(), expected)]);
+    let expected_tilde = Amount {
+        input: 40,
+        cache_read: 10,
+        output: 5,
+        reasoning: 0,
+        requests: 1,
+        ..Amount::default()
+    };
+    let expanded = temp.0.join("Projects/demo").to_string_lossy().into_owned();
+    let mut expected = vec![
+        ("microagent||glm-5.3||abc||/w/app".to_owned(), expected_abs),
+        (format!("microagent||glm-5.3||abc||{expanded}"), expected_tilde),
+    ];
+    expected.sort_by(|(a, _), (b, _)| a.cmp(b));
+    assert_eq!(by_context(&data), expected);
 }
 
 #[test]
@@ -888,4 +903,109 @@ fn only_a_download_that_the_user_asked_for_shows_its_failure() {
         assert_eq!(statistics.price_issue, shown_issue);
         assert_eq!(statistics.prices().date, prices::BUNDLED_DATE);
     }
+}
+
+#[test]
+fn statistics_recognizes_subagent_names_for_antigravity_codex_claude_opencode_and_microagent() {
+    let temp = Temp::new();
+
+    // 1. Antigravity: agent_name + spawner_conversation_id
+    let child_path = temp.write(".gemini/antigravity-cli/conversations/c-child.db", "");
+    let usage = [
+        proto_number(2, 10),
+        proto_number(3, 5),
+        proto_number(5, 2),
+        proto(7, b"ans-ag-1"),
+    ]
+    .concat();
+    let model = [proto(19, b"claude-opus-5-5-high"), proto(21, b"Claude Opus (High)")].concat();
+    let request = proto(1, &[proto(4, &usage), model].concat());
+    let step =
+        [proto(1, &proto_number(1, 1_796_119_200)), proto(9, &proto(7, b"ans-ag-1"))].concat();
+    let child_db = Connection::open(&child_path).expect("child db");
+    child_db
+        .execute_batch(
+            "CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);
+             CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);",
+        )
+        .expect("tables");
+    child_db.execute("INSERT INTO steps VALUES (0, ?1)", [&step]).expect("step");
+    child_db.execute("INSERT INTO gen_metadata VALUES (0, ?1)", [&request]).expect("request");
+
+    let summaries = temp.write(".gemini/antigravity-cli/conversation_summaries.db", "");
+    Connection::open(summaries)
+        .expect("summaries db")
+        .execute_batch(
+            "CREATE TABLE conversation_summaries (
+                conversation_id TEXT PRIMARY KEY, workspace_uris TEXT,
+                parent_conversation_id TEXT, spawner_conversation_id TEXT, agent_name TEXT
+            );
+            CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT);
+            INSERT INTO conversation_summaries VALUES ('c-root', '[\"file:///w/app\"]', '', '', '');
+            INSERT INTO conversation_summaries VALUES ('c-child', '', '', 'c-root', 'research');",
+        )
+        .expect("summaries");
+
+    // 2. Codex: thread_spawn without payload.session_id uses parent_thread_id & agent_nickname
+    temp.write(
+        ".codex/sessions/2026/12/29/child.jsonl",
+        [
+            r#"{"timestamp":"2026-12-01T10:00:00.000Z","type":"session_meta","payload":{"id":"t-child","cwd":"/w/app","model_provider":"openai","source":{"subagent":{"thread_spawn":{"parent_thread_id":"t-parent","agent_nickname":"scout","depth":1}}}}}"#,
+            r#"{"timestamp":"2026-12-01T10:00:01.000Z","type":"turn_context","payload":{"model":"gpt-6.2-sol","effort":"high"}}"#,
+            r#"{"timestamp":"2026-12-01T10:00:02.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":50,"cached_input_tokens":10,"output_tokens":20,"total_tokens":70},"last_token_usage":{"input_tokens":50,"cached_input_tokens":10,"output_tokens":20,"total_tokens":70}}}}"#,
+        ]
+        .join("\n")
+            + "\n",
+    );
+
+    // 3. Claude: transcript inside subagents/ with agentId even without agent- prefix
+    temp.write(
+        ".claude/projects/-w-app/s-claude/subagents/worker-1.jsonl",
+        format!("{}\n", claude_request("msg-sub-1", "s-claude", r#","agentId":"a-worker-1""#)),
+    );
+
+    // 4. OpenCode: legacy `session` table fallback (when `session_v2` is absent)
+    let oc_path = temp.write("opencode/opencode.db", "");
+    Connection::open(oc_path)
+        .expect("opencode db")
+        .execute_batch(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL);
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+             CREATE TABLE session_part (message_id TEXT, ordinal INTEGER, type TEXT, data TEXT);
+             INSERT INTO session VALUES ('oc-root', NULL, '/w/app');
+             INSERT INTO session VALUES ('oc-child', 'oc-root', '/w/app');
+             INSERT INTO session_message VALUES ('m-oc-1', 'oc-child', 'assistant', 1796119200000,
+                '{\"time\":{\"completed\":1796119201000},\"agent\":\"explore\",\"model\":{\"id\":\"claude-sonnet-5\",\"providerID\":\"anthropic\"},\"tokens\":{\"input\":12,\"output\":8,\"reasoning\":0,\"cache\":{\"read\":0,\"write\":0}}}');",
+        )
+        .expect("opencode");
+
+    // 5. Microagent: optional subagent/parent_session metadata
+    temp.write(
+        ".microagent/sessions/m-child.jsonl",
+        "{\"ts\":1796119200000,\"turn\":1,\"cwd\":\"/w/app\",\"model\":\"gpt-6.2-sol\",\"subagent\":\"helper\",\"parent_session\":\"m-parent\",\"usage\":{\"prompt_tokens\":30,\"cached_tokens\":5,\"completion_tokens\":10,\"reasoning_tokens\":0}}\n",
+    );
+
+    let data = temp.count();
+    let contexts = by_context(&data);
+    let keys: Vec<&str> = contexts.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(
+        keys.contains(&"antigravity||claude-opus-5-5|high|c-root|research|/w/app"),
+        "keys={keys:?}"
+    );
+    assert!(
+        keys.contains(&"codex|openai|gpt-6.2-sol|high|t-parent|scout|/w/app"),
+        "keys={keys:?}"
+    );
+    assert!(
+        keys.contains(&"claude|anthropic|claude-opus-5-5|high|s-claude|subagent|/w/app"),
+        "keys={keys:?}"
+    );
+    assert!(
+        keys.contains(&"opencode|anthropic|claude-sonnet-5||oc-root|explore|/w/app"),
+        "keys={keys:?}"
+    );
+    assert!(
+        keys.contains(&"microagent||gpt-6.2-sol||m-parent|helper|/w/app"),
+        "keys={keys:?}"
+    );
 }

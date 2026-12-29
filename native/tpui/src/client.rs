@@ -1857,7 +1857,24 @@ async fn run_client_loop(
                             }
                             let mut send_failed = false;
                             pending_ops.clear();
-                            for cmd in cmd_burst.drain(..) {
+                            for mut cmd in cmd_burst.drain(..) {
+                            let images = match &mut cmd {
+                                UiCommand::SendMessage { images, .. } => Some(images),
+                                UiCommand::SwitchProvider(params) => Some(&mut params.images),
+                                UiCommand::CreateAgent(params) => Some(&mut params.images),
+                                UiCommand::CreateWorkspace(params) => {
+                                    params.agent.as_mut().map(|agent| &mut agent.images)
+                                }
+                                _ => None,
+                            };
+                            if let Some(images) = images
+                                && let Err(error) = crate::prompt_image::prepare(images)
+                            {
+                                if let Some(answer) = command_error(cmd, error) {
+                                    emit(&event_tx, &egui_ctx, answer);
+                                }
+                                continue;
+                            }
                             match cmd {
                                 UiCommand::Reconnect { url: new_url, password: new_pw } => {
                                     url = new_url;
@@ -2713,7 +2730,11 @@ const CONNECTION_DROPPED: &str = "Connection dropped before the daemon answered"
 /// The answer to a command that cannot be sent, because the daemon is not connected. The match has
 /// every command, so that a new one is not dropped by accident.
 fn refuse(cmd: UiCommand) -> Option<DaemonEvent> {
-    let error = || NOT_CONNECTED.to_owned();
+    command_error(cmd, NOT_CONNECTED)
+}
+
+fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
+    let error = || reason.to_owned();
     Some(match cmd {
         UiCommand::WatchBoard(Some((watch, _))) => DaemonEvent::BoardFeed { watch, result: Err(error()) },
         UiCommand::WatchBoard(None) => return None,

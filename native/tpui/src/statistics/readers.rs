@@ -10,6 +10,7 @@ use memchr::{memchr_iter, memrchr};
 use rusqlite::{Connection, OpenFlags};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Read, Seek as _, SeekFrom};
@@ -87,8 +88,8 @@ impl Shared {
     }
 }
 
-/// Where conversations of Antigravity ran, and which of them started them.
-pub type Conversations = HashMap<String, (String, String)>;
+/// Where conversations of Antigravity ran, which of them started them, and their subagent name.
+pub type Conversations = HashMap<String, (String, String, String)>;
 
 fn time_of(meta: &std::fs::Metadata) -> i64 {
     let since = meta.modified().ok().and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
@@ -173,7 +174,12 @@ pub fn sources(homes: &Homes) -> Vec<Source> {
                 let format = |name: &str| name.ends_with(".db").then_some(Format::Antigravity);
                 lister.walk(&home.join("conversations"), 0, &format);
             }
-            "microagent" => lister.walk(&home.join("sessions"), 2, &lines(Format::Microagent)),
+            "microagent" => {
+                lister.walk(&home.join("sessions"), 2, &lines(Format::Microagent));
+                if home.file_name().and_then(|name| name.to_str()) != Some(".microagent") {
+                    lister.walk(home, 2, &lines(Format::Microagent));
+                }
+            }
             "paseo" => {
                 if let Some(home) = lister.enter(home) {
                     lister.add(Format::Paseo, home.join("paseo.db"));
@@ -390,6 +396,8 @@ struct Lines {
     needles: Vec<Finder<'static>>,
     /// The tools of Claude Code that change files, in the call of one.
     tools: [Finder<'static>; 2],
+    /// Home directory used to expand `~/` in Microagent session logs.
+    microagent_home: Option<PathBuf>,
 }
 
 impl Lines {
@@ -417,6 +425,8 @@ impl Lines {
                 &["\"usage\""]
             }
         };
+        let microagent_home =
+            (source.format == Format::Microagent).then(|| microagent_home(&source.path)).flatten();
         Self {
             format: source.format,
             events: Events::new(state.context),
@@ -424,6 +434,7 @@ impl Lines {
             edits: state.edits,
             tools: ["\"name\":\"Edit\"", "\"name\":\"Write\""].map(Finder::new),
             needles: needles.iter().map(|needle| Finder::new(*needle)).collect(),
+            microagent_home,
         }
     }
 
@@ -454,14 +465,26 @@ impl Lines {
 
 // Claude Code
 
-/// Subagent transcripts sit beside a type metadata file.
+/// Subagent transcripts sit in a `subagents/` folder or start with `agent-`, beside a type
+/// metadata file.
 fn claude_subagent(path: &Path) -> Option<String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Meta {
         agent_type: String,
     }
-    path.file_name()?.to_str()?.strip_prefix("agent-")?;
+    let in_subagents_dir = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some("subagents");
+    let has_agent_prefix = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("agent-"));
+    if !in_subagents_dir && !has_agent_prefix {
+        return None;
+    }
     let meta = std::fs::read(path.with_extension("meta.json")).ok();
     let meta = meta.and_then(|text| serde_json::from_slice::<Meta>(&text).ok());
     Some(meta.map(|meta| meta.agent_type).filter(|name| !name.is_empty()).unwrap_or_else(unnamed))
@@ -489,6 +512,8 @@ struct ClaudeLine<M> {
     effort: Option<String>,
     #[serde(default)]
     is_sidechain: bool,
+    #[serde(default)]
+    agent_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -629,7 +654,9 @@ impl Lines {
         if let Some(folder) = &line.cwd {
             self.events.set(|context| &mut context.folder, folder);
         }
-        if line.is_sidechain && self.events.context.subagent.is_empty() {
+        if (line.is_sidechain || line.agent_id.as_deref().is_some_and(|id| !id.is_empty()))
+            && self.events.context.subagent.is_empty()
+        {
             self.events.set(|context| &mut context.subagent, &unnamed());
         }
     }
@@ -758,6 +785,8 @@ struct CodexPayload {
     cwd: Option<String>,
     model_provider: Option<String>,
     source: Option<CodexSource>,
+    agent_role: Option<String>,
+    agent_nickname: Option<String>,
     // Of a turn.
     model: Option<String>,
     effort: Option<String>,
@@ -819,12 +848,27 @@ struct CodexChange {
     content: Option<String>,
 }
 
-fn codex_subagent(source: &serde_json::Value) -> String {
-    let named = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+fn codex_subagent(
+    source: &serde_json::Value,
+    payload_role: Option<&str>,
+    payload_nickname: Option<&str>,
+) -> String {
+    let named = |value: &serde_json::Value| {
+        value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+    };
+    let clean = |value: Option<&str>| {
+        value.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+    };
+    let path_tail = source["thread_spawn"]["agent_path"].as_str().and_then(|path| {
+        path.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty() && *s != "root")
+    });
     named(source)
         .or_else(|| named(&source["other"]))
         .or_else(|| named(&source["thread_spawn"]["agent_role"]))
-        .filter(|name| !name.is_empty())
+        .or_else(|| clean(payload_role))
+        .or_else(|| named(&source["thread_spawn"]["agent_nickname"]))
+        .or_else(|| clean(payload_nickname))
+        .or_else(|| clean(path_tail))
         .unwrap_or_else(unnamed)
 }
 
@@ -835,13 +879,30 @@ impl Lines {
             // Subsequent records belong to subagent's parent session.
             ("session_meta", _) if self.thread.is_empty() => {
                 self.thread = payload.id?;
-                let session = payload.session_id.unwrap_or_else(|| self.thread.clone());
+                let spawn_parent = match &payload.source {
+                    Some(CodexSource::Subagent { subagent }) => subagent["thread_spawn"]
+                        ["parent_thread_id"]
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                    _ => None,
+                };
+                let session = payload
+                    .session_id
+                    .filter(|id| !id.is_empty())
+                    .or(spawn_parent)
+                    .unwrap_or_else(|| self.thread.clone());
                 self.events.set(|context| &mut context.session, &session);
                 self.events.set(|context| &mut context.folder, &payload.cwd.unwrap_or_default());
                 let vendor = payload.model_provider.unwrap_or_default();
                 self.events.set(|context| &mut context.vendor, &vendor);
                 if let Some(CodexSource::Subagent { subagent }) = &payload.source {
-                    self.events.set(|context| &mut context.subagent, &codex_subagent(subagent));
+                    let role = codex_subagent(
+                        subagent,
+                        payload.agent_role.as_deref(),
+                        payload.agent_nickname.as_deref(),
+                    );
+                    self.events.set(|context| &mut context.subagent, &role);
                 }
             }
             ("turn_context", _) => {
@@ -923,6 +984,12 @@ struct MicroagentLine {
     cwd: String,
     model: String,
     usage: MicroagentUsage,
+    #[serde(default)]
+    subagent: Option<String>,
+    #[serde(default)]
+    subagent_depth: Option<u32>,
+    #[serde(default)]
+    parent_session: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -934,6 +1001,30 @@ struct MicroagentUsage {
     reasoning_tokens: u64,
 }
 
+/// Expands a leading `~` or `~/` (or `~\`) against `home`.
+pub(crate) fn expand_tilde<'a>(path: &'a str, home: Option<&Path>) -> Cow<'a, str> {
+    let Some(home) = home.filter(|home| !home.as_os_str().is_empty()) else {
+        return Cow::Borrowed(path);
+    };
+    if path == "~" {
+        return Cow::Owned(home.to_string_lossy().into_owned());
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        return Cow::Owned(home.join(rest).to_string_lossy().into_owned());
+    }
+    Cow::Borrowed(path)
+}
+
+/// Home directory owning `<home>/.microagent/sessions/...`, falling back to `$HOME`.
+fn microagent_home(path: &Path) -> Option<PathBuf> {
+    for ancestor in path.ancestors() {
+        if ancestor.file_name().and_then(|name| name.to_str()) == Some(".microagent") {
+            return ancestor.parent().map(Path::to_path_buf);
+        }
+    }
+    std::env::home_dir()
+}
+
 impl Lines {
     fn microagent(&mut self, line: &[u8]) -> Option<()> {
         let line: MicroagentLine = serde_json::from_slice(line).ok()?;
@@ -942,7 +1033,19 @@ impl Lines {
             return None;
         }
         self.events.set(|context| &mut context.model, &line.model);
-        self.events.set(|context| &mut context.folder, &line.cwd);
+        let folder = expand_tilde(&line.cwd, self.microagent_home.as_deref());
+        self.events.set(|context| &mut context.folder, &folder);
+        if let Some(parent) = line.parent_session.as_deref().filter(|s| !s.is_empty()) {
+            self.events.set(|context| &mut context.session, parent);
+        }
+        if let Some(name) = line.subagent.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.events.set(|context| &mut context.subagent, name);
+        } else if (line.subagent_depth.is_some_and(|depth| depth > 0)
+            || line.parent_session.as_deref().is_some_and(|s| !s.is_empty()))
+            && self.events.context.subagent.is_empty()
+        {
+            self.events.set(|context| &mut context.subagent, &unnamed());
+        }
         let read = usage.cached_tokens.min(usage.prompt_tokens);
         let amount = Amount {
             input: usage.prompt_tokens - read,
@@ -1066,11 +1169,14 @@ fn open_code(
     let tx = db.unchecked_transaction()?;
     let mut sessions: HashMap<String, (String, String)> = HashMap::new();
     {
-        let mut query =
-            tx.prepare("SELECT id, coalesce(parent_id, ''), directory FROM session_v2")?;
-        let mut rows = query.query([])?;
-        while let Some(row) = rows.next()? {
-            sessions.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
+        let session_table = if tx.table_exists(None, "session_v2")? { "session_v2" } else { "session" };
+        if tx.table_exists(None, session_table)? {
+            let sql = format!("SELECT id, coalesce(parent_id, ''), directory FROM {session_table}");
+            let mut query = tx.prepare(&sql)?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                sessions.insert(row.get(0)?, (row.get(1)?, row.get(2)?));
+            }
         }
     }
     let mut events =
@@ -1245,9 +1351,32 @@ fn text(bytes: &[u8], number: u64) -> Option<&str> {
     std::str::from_utf8(message(bytes, number)?).ok()
 }
 
-/// Reads where conversations ran from the databases beside their folders.
+/// Reads where conversations ran, their parent, and their subagent name from the databases beside
+/// their folders.
 pub fn conversations(homes: &Homes) -> Conversations {
     let mut found = Conversations::new();
+    let queries = [
+        "SELECT cs.conversation_id, coalesce(cs.workspace_uris, ''),
+                coalesce(
+                    nullif(cs.parent_conversation_id, ''),
+                    nullif(cs.spawner_conversation_id, ''),
+                    nullif(cp.parent_id, ''),
+                    ''
+                ),
+                coalesce(cs.agent_name, '')
+         FROM conversation_summaries cs
+         LEFT JOIN conversation_parents cp ON cp.conversation_id = cs.conversation_id",
+        "SELECT conversation_id, coalesce(workspace_uris, ''),
+                coalesce(nullif(parent_conversation_id, ''), nullif(spawner_conversation_id, ''), ''),
+                coalesce(agent_name, '')
+         FROM conversation_summaries",
+        "SELECT conversation_id, coalesce(workspace_uris, ''),
+                coalesce(parent_conversation_id, ''), coalesce(agent_name, '')
+         FROM conversation_summaries",
+        "SELECT conversation_id, coalesce(workspace_uris, ''),
+                coalesce(parent_conversation_id, ''), ''
+         FROM conversation_summaries",
+    ];
     for (_, home) in homes.iter().filter(|(provider, _)| *provider == "antigravity") {
         let file = home.join("conversation_summaries.db");
         if !file.is_file() {
@@ -1255,16 +1384,19 @@ pub fn conversations(homes: &Homes) -> Conversations {
         }
         let mut read = || -> rusqlite::Result<()> {
             let db = open_database(&file)?;
-            let mut query = db.prepare(
-                "SELECT conversation_id, coalesce(workspace_uris, ''),
-                        coalesce(parent_conversation_id, '') FROM conversation_summaries",
-            )?;
-            let mut rows = query.query([])?;
-            while let Some(row) = rows.next()? {
-                let uris: Vec<String> =
-                    serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
-                let folder = uris.first().map(|uri| crate::agent_data::unescape(uri));
-                found.insert(row.get(0)?, (folder.unwrap_or_default(), row.get(2)?));
+            for sql in queries {
+                let Ok(mut query) = db.prepare(sql) else { continue };
+                let mut rows = query.query([])?;
+                while let Some(row) = rows.next()? {
+                    let uris: Vec<String> =
+                        serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
+                    let folder = uris.first().map(|uri| crate::agent_data::unescape(uri));
+                    found.insert(
+                        row.get(0)?,
+                        (folder.unwrap_or_default(), row.get(2)?, row.get(3)?),
+                    );
+                }
+                return Ok(());
             }
             Ok(())
         };
@@ -1297,17 +1429,29 @@ fn antigravity(path: &Path, conversations: &Conversations) -> rusqlite::Result<V
     let mut root = conversation;
     for _ in 0..conversations.len() {
         match conversations.get(root) {
-            Some((_, parent)) if !parent.is_empty() => root = parent,
+            Some((_, parent, _)) if !parent.is_empty() => root = parent,
             _ => break,
         }
     }
     let folder = [conversation, root].into_iter().find_map(|id| {
-        conversations.get(id).map(|(folder, _)| folder.clone()).filter(|folder| !folder.is_empty())
+        conversations
+            .get(id)
+            .map(|(folder, _, _)| folder.clone())
+            .filter(|folder| !folder.is_empty())
     });
+    let agent_name = conversations
+        .get(conversation)
+        .map(|(_, _, name)| name.trim())
+        .filter(|name| !name.is_empty());
+    let subagent = if root == conversation {
+        agent_name.map(str::to_owned).unwrap_or_default()
+    } else {
+        agent_name.map(str::to_owned).unwrap_or_else(unnamed)
+    };
     let mut events = Events::new(Context {
         provider: Format::Antigravity.provider().into(),
         session: root.to_owned(),
-        subagent: if root == conversation { String::new() } else { unnamed() },
+        subagent,
         folder: folder.unwrap_or_default(),
         ..Context::default()
     });

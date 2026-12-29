@@ -2020,8 +2020,10 @@ fn matching_sections_with_hint(
     let mut themes: Vec<ScoredItem> = Vec::new();
     if include_themes {
         for kind in ThemeKind::ALL {
-            let tone = if kind == ThemeKind::LiquidGlass {
-                "dark theme vista aero liquid glass"
+            let tone = if kind == ThemeKind::VistaAero {
+                "dark theme windows vista aero glass aurora"
+            } else if kind == ThemeKind::LiquidGlass {
+                "light theme macos liquid glass tahoe frosted"
             } else if kind.is_dark() {
                 "dark theme"
             } else {

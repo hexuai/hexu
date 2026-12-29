@@ -2098,7 +2098,8 @@ mod tests {
     use crate::config::AppConfig;
     use crate::protocol::AgentSnapshot;
     use crate::state::{ActiveView, AgentEntry};
-    use eframe::egui_wgpu::{self, RenderState};
+    use crate::ui::shader::offscreen;
+    use eframe::egui_wgpu::RenderState;
     use eframe::wgpu;
     use std::time::Instant;
 
@@ -2817,20 +2818,6 @@ mod tests {
         }
     }
 
-    /// A GPU of this computer, or its software driver, with the renderer that windows have.
-    fn render_state() -> Option<RenderState> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::PRIMARY;
-        let instance = wgpu::Instance::new(descriptor);
-        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-        let adapter = runtime.block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
-        let (device, queue) = runtime.block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
-        let target_format = wgpu::TextureFormat::Rgba8Unorm;
-        let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions::default());
-        let renderer = Arc::new(egui::mutex::RwLock::new(renderer));
-        Some(RenderState { adapter, available_adapters: Vec::new(), instance, device, queue, target_format, renderer })
-    }
-
     impl App {
         /// The pixels of a frame, which moves nothing but the time by `step`.
         fn picture(&mut self, render: &RenderState, step: f64) -> Vec<u8> {
@@ -2841,70 +2828,14 @@ mod tests {
                 ..Default::default()
             };
             let state = &mut self.state;
-            let mut out = self.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
-            let RenderState { device, queue, renderer, .. } = render;
-            let mut renderer = renderer.write();
-            for (id, deltas) in out.textures_delta.set.drain() {
-                for delta in deltas {
-                    renderer.update_texture(device, queue, id, &delta);
-                }
-            }
-            let jobs = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
-            let [width, height] = [self.size.x as u32, self.size.y as u32];
-            let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [width, height], pixels_per_point: out.pixels_per_point };
-            let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-            let target = device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: extent,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: render.target_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
-            let mut encoder = device.create_command_encoder(&Default::default());
-            let extra = renderer.update_buffers(device, queue, &mut encoder, &jobs, &screen);
-            let view = target.create_view(&Default::default());
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                    })],
-                    ..Default::default()
-                })
-                .forget_lifetime();
-            renderer.render(&mut pass, &jobs, &screen);
-            drop(pass);
-            let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-            let pixels = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: u64::from(row * height),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
-            encoder.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &pixels, layout }, extent);
-            queue.submit(extra.into_iter().chain([encoder.finish()]));
-            for id in out.textures_delta.free.drain() {
-                renderer.free_texture(&id);
-            }
-            pixels.slice(..).map_async(wgpu::MapMode::Read, |done| done.expect("the picture"));
-            device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU");
-            let bytes = pixels.slice(..).get_mapped_range().expect("the picture");
-            bytes.chunks_exact(row as usize).flat_map(|line| &line[..width as usize * 4]).copied().collect()
+            let out = self.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            offscreen::pixels(&self.ctx, render, out, self.size, wgpu::Color::BLACK)
         }
     }
 
     #[test]
     fn the_shader_draws_what_egui_would_draw() {
-        let Some(render) = render_state() else {
-            // CI installs a software driver for Vulkan.
-            assert!(std::env::var_os("CI").is_none(), "no driver for Vulkan");
-            eprintln!("did not run: no driver for Vulkan");
+        let Some(render) = offscreen::render_state() else {
             return;
         };
         crate::pane::use_gpu(Some(render.clone()));
@@ -2965,18 +2896,7 @@ mod tests {
             assert!(!app.state.graph.view.pictures[1].is_empty(), "{name} was drawn by the shader");
             app.state.graph.view.press = None;
             let theirs = app.picture(&render, 0.0);
-            let far = ours.iter().zip(&theirs).map(|(a, b)| a.abs_diff(*b));
-            let (most, sum) = far.clone().fold((0, 0_u64), |(most, sum), n| (most.max(n), sum + u64::from(n)));
-            let off = far.filter(|n| *n > 3).count();
-            let mean = sum as f64 / ours.len() as f64;
-            eprintln!("{name}: mean {mean:.4}, most {most}, {off} of {} values are off by more than 3", ours.len());
-            if let Some(folder) = std::env::var_os("TPUI_SHOTS") {
-                for (kind, pixels) in [("ours", &ours), ("theirs", &theirs)] {
-                    let path = std::path::Path::new(&folder).join(format!("{name}-{kind}.png"));
-                    let [width, height] = [app.size.x as u32, app.size.y as u32];
-                    image::save_buffer(path, pixels, width, height, image::ColorType::Rgba8).unwrap();
-                }
-            }
+            let (mean, off) = offscreen::compare(name, &ours, &theirs, app.size);
             assert!(ours.iter().any(|value| *value > 200), "{name} is dark");
             assert!(mean < 0.02 && off < ours.len() / 10_000, "{name} differs");
         }
