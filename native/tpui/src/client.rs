@@ -557,9 +557,16 @@ struct Requests {
     pending_shm_fd_pass: bool,
     resume_epoch: Option<String>,
     resume_seq: u64,
-    had_bootstrap: bool,
+    had_agents_snapshot: bool,
+    had_workspaces_snapshot: bool,
+    /// Non-journaled bootstrap replies already received on this host connection.
+    aux_bootstrap_done: u8,
     cached_agents: Vec<CachedAgentRow>,
     cached_workspaces: Vec<CachedWorkspaceRow>,
+    /// Project icon revisions already loaded into the UI (`project_id` -> revision key).
+    project_icon_revisions: HashMap<String, String>,
+    /// In-flight project icon fetches (`project_id` -> expected revision key).
+    pending_project_icon_revisions: HashMap<String, String>,
 
     /// Desktop notifications are off. Outlives the connection, like the next three.
     no_alerts: bool,
@@ -718,11 +725,30 @@ impl Requests {
             active_workspace_id: self.active_workspace_id.clone(),
             resume_epoch: self.resume_epoch.clone(),
             resume_seq: self.resume_seq,
-            had_bootstrap: self.had_bootstrap,
+            had_agents_snapshot: self.had_agents_snapshot,
+            had_workspaces_snapshot: self.had_workspaces_snapshot,
+            aux_bootstrap_done: self.aux_bootstrap_done,
             cached_agents: std::mem::take(&mut self.cached_agents),
             cached_workspaces: std::mem::take(&mut self.cached_workspaces),
+            project_icon_revisions: std::mem::take(&mut self.project_icon_revisions),
             ..Self::default()
         };
+    }
+
+    fn has_directory_bootstrap(&self) -> bool {
+        self.had_agents_snapshot && self.had_workspaces_snapshot
+    }
+
+    fn reset_for_host_switch(&mut self) {
+        self.resume_epoch = None;
+        self.resume_seq = 0;
+        self.had_agents_snapshot = false;
+        self.had_workspaces_snapshot = false;
+        self.aux_bootstrap_done = 0;
+        self.cached_agents.clear();
+        self.cached_workspaces.clear();
+        self.project_icon_revisions.clear();
+        self.pending_project_icon_revisions.clear();
     }
 
     fn archive(&mut self, target: ArchiveTarget) -> String {
@@ -923,6 +949,128 @@ fn handle_inbound_frame(
             }
         }
     }
+}
+
+const AUX_PROVIDERS: u8 = 1 << 0;
+const AUX_DAEMON_STATUS: u8 = 1 << 1;
+const AUX_DAEMON_CONFIG: u8 = 1 << 2;
+const AUX_PLUGINS: u8 = 1 << 3;
+const AUX_SCHEDULES: u8 = 1 << 4;
+const AUX_SUBSCRIPTIONS: u8 = 1 << 5;
+const AUX_ALIASES: u8 = 1 << 6;
+
+fn mark_aux_plugin_rpc_done(requests: &mut Requests, plugin_id: &str, method: &str) {
+    match (plugin_id, method) {
+        ("paseo-subscriptions", "subscriptions.state") => {
+            requests.aux_bootstrap_done |= AUX_SUBSCRIPTIONS;
+        }
+        ("paseo-alias", "settings.aliases.read") => {
+            requests.aux_bootstrap_done |= AUX_ALIASES;
+        }
+        _ => {}
+    }
+}
+
+fn append_missing_aux_bootstrap(requests: &mut Requests, out: &mut Vec<String>, force_all: bool) {
+    let need = |bit: u8| force_all || (requests.aux_bootstrap_done & bit) == 0;
+    if need(AUX_PROVIDERS) {
+        out.push(build_get_providers_snapshot(&next_req_id("prov")));
+    }
+    if need(AUX_DAEMON_STATUS) {
+        out.push(build_daemon_get_status(&next_req_id("status")));
+    }
+    if need(AUX_DAEMON_CONFIG) {
+        out.push(build_get_daemon_config(&next_req_id("dcfg")));
+    }
+    if need(AUX_PLUGINS) {
+        out.push(build_plugin_list(&next_req_id("plist")));
+    }
+    if need(AUX_SCHEDULES) {
+        let sched_req = next_req_id("sched_list");
+        requests
+            .schedules
+            .insert(sched_req.clone(), ScheduleRequest::List);
+        out.push(build_schedule_list(&sched_req));
+    }
+    if need(AUX_SUBSCRIPTIONS) {
+        let sub_req = next_req_id("prpc");
+        requests.plugin_rpcs.insert(
+            sub_req.clone(),
+            PluginRpcRequest {
+                plugin_id: "paseo-subscriptions".into(),
+                method: "subscriptions.state".into(),
+                refresh_usage: false,
+            },
+        );
+        out.push(build_plugin_rpc_invoke(
+            &sub_req,
+            "paseo-subscriptions",
+            "subscriptions.state",
+            json!({ "refreshUsage": false }),
+        ));
+    }
+    if need(AUX_ALIASES) {
+        let alias_req = next_req_id("prpc");
+        requests.plugin_rpcs.insert(
+            alias_req.clone(),
+            PluginRpcRequest {
+                plugin_id: "paseo-alias".into(),
+                method: "settings.aliases.read".into(),
+                refresh_usage: false,
+            },
+        );
+        out.push(build_plugin_rpc_invoke(
+            &alias_req,
+            "paseo-alias",
+            "settings.aliases.read",
+            json!({}),
+        ));
+    }
+}
+
+/// Computes `project.icon.get.request` follow-ups for projects whose icons are missing or changed,
+/// plus project IDs whose previously cached icons were removed.
+fn plan_project_icon_fetches(
+    projects: &[ProjectDescriptor],
+    requests: &mut Requests,
+) -> (Vec<String>, Vec<String>) {
+    let active_ids: HashSet<&str> = projects
+        .iter()
+        .filter(|prj| !prj.project_id.is_empty())
+        .map(|prj| prj.project_id.as_str())
+        .collect();
+    let mut cleared = Vec::new();
+    requests.project_icon_revisions.retain(|pid, _| {
+        let keep = active_ids.contains(pid.as_str());
+        if !keep {
+            cleared.push(pid.clone());
+        }
+        keep
+    });
+    requests
+        .pending_project_icon_revisions
+        .retain(|pid, _| active_ids.contains(pid.as_str()));
+
+    let mut follow_ups = Vec::new();
+    for prj in projects {
+        if prj.project_id.is_empty() {
+            continue;
+        }
+        if let Some(rev) = prj.icon_revision_key() {
+            if requests.project_icon_revisions.get(&prj.project_id) != Some(&rev) {
+                requests
+                    .pending_project_icon_revisions
+                    .insert(prj.project_id.clone(), rev);
+                follow_ups.push(build_project_icon_get(&next_req_id("picon"), &prj.project_id));
+            }
+        } else {
+            requests.pending_project_icon_revisions.remove(&prj.project_id);
+            if requests.project_icon_revisions.remove(&prj.project_id).is_some() {
+                cleared.push(prj.project_id.clone());
+            }
+        }
+    }
+    (follow_ups, cleared)
 }
 
 /// Notes the subscription a response opened. Returns the message that ends the one before it.
@@ -1231,12 +1379,15 @@ pub enum DaemonEvent {
         entries: Vec<PluginLogEntry>,
     },
     ProjectsListed(Vec<ProjectDescriptor>),
+    ProjectUpsert(ProjectDescriptor),
+    ProjectRemoved(String),
     ProjectIconLoaded {
         project_id: String,
         mime_type: String,
         bytes: Arc<[u8]>,
         color: Option<egui::Color32>,
     },
+    ProjectIconCleared(String),
     PluginRpcResponse {
         plugin_id: String,
         method: String,
@@ -1758,7 +1909,8 @@ async fn run_client_loop(
         if !agents.is_empty() || !workspaces.is_empty() {
             requests.cached_agents = agents.clone();
             requests.cached_workspaces = workspaces.clone();
-            requests.had_bootstrap = true;
+            requests.had_agents_snapshot = true;
+            requests.had_workspaces_snapshot = true;
             let hydrated_ws: Vec<WorkspaceDescriptor> =
                 workspaces.into_iter().map(CachedWorkspaceRow::into_descriptor).collect();
             let hydrated_ag: Vec<(AgentSnapshot, Option<ProjectPlacement>)> = agents
@@ -1804,7 +1956,7 @@ async fn run_client_loop(
                     .as_ref()
                     .map(|h| (h.identity.label.as_str(), h.identity.instance_id.as_str()));
                 let resume = requests
-                    .had_bootstrap
+                    .has_directory_bootstrap()
                     .then(|| {
                         requests
                             .resume_epoch
@@ -1931,9 +2083,7 @@ async fn run_client_loop(
                                 UiCommand::Reconnect { url: new_url, password: new_pw } => {
                                     url = new_url;
                                     password = new_pw;
-                                    requests.resume_epoch = None;
-                                    requests.resume_seq = 0;
-                                    requests.had_bootstrap = false;
+                                    requests.reset_for_host_switch();
                                     reconnect_requested = true;
                                     let _ = socket.close().await;
                                     send_failed = true;
@@ -2757,6 +2907,7 @@ async fn run_client_loop(
                     UiCommand::Reconnect { url: new_url, password: new_pw } => {
                         url = new_url;
                         password = new_pw;
+                        requests.reset_for_host_switch();
                         backoff = Duration::from_millis(250);
                     }
                     UiCommand::AddRelayToRemote {
@@ -3557,6 +3708,7 @@ fn handle_inbound_tp_message(
             }
             // Mixed responses depend on records already in the UI.
             if deltas.is_empty() && fast_deltas.is_empty() {
+                requests.had_agents_snapshot = true;
                 requests.cached_agents = list.iter().map(|(a, _)| CachedAgentRow::from_snapshot(a)).collect();
                 emit(tx, ctx, DaemonEvent::AgentsSnapshot(list));
             } else {
@@ -3589,6 +3741,7 @@ fn handle_inbound_tp_message(
                 }
             }
             if deltas.is_empty() && fast_deltas.is_empty() {
+                requests.had_workspaces_snapshot = true;
                 requests.cached_workspaces = full.iter().map(CachedWorkspaceRow::from_descriptor).collect();
                 emit(
                     tx,
@@ -3681,13 +3834,11 @@ fn handle_inbound_tp_message(
             None
         }
         TpInboundMessage::ProjectsList { projects, .. } => {
-            let mut follow_ups = Vec::new();
-            for prj in &projects {
-                if prj.has_icon() && !prj.project_id.is_empty() {
-                    follow_ups.push(build_project_icon_get(&next_req_id("picon"), &prj.project_id));
-                }
-            }
+            let (follow_ups, cleared) = plan_project_icon_fetches(&projects, requests);
             emit(tx, ctx, DaemonEvent::ProjectsListed(projects));
+            for project_id in cleared {
+                emit(tx, ctx, DaemonEvent::ProjectIconCleared(project_id));
+            }
             (!follow_ups.is_empty()).then_some(follow_ups)
         }
         TpInboundMessage::SendMessageResponse {
@@ -3925,7 +4076,7 @@ fn handle_inbound_session_value(
                         requests.resume_seq = seq;
                     }
                     if resume.get("resumed").and_then(Value::as_bool) == Some(true)
-                        && requests.had_bootstrap
+                        && requests.has_directory_bootstrap()
                     {
                         delta_resumed = true;
                     }
@@ -3933,70 +4084,33 @@ fn handle_inbound_session_value(
                 let lan_pairing = info.features.lan_pairing;
                 emit(tx, ctx, DaemonEvent::Connected(info));
                 if delta_resumed {
-                    // Daemon already replayed missed deltas into the TP3 stream; only refresh subscriptions.
-                    let mut minimal = vec![build_set_event_subscriptions(
-                        &next_req_id("subev"),
-                        !requests.no_alerts,
-                    )];
+                    // The TP3 resume journal replays agent and workspace updates, not project
+                    // metadata, custom project icons, or non-journaled initial snapshots.
+                    let mut resume_reqs = vec![
+                        build_set_event_subscriptions(&next_req_id("subev"), !requests.no_alerts),
+                        build_project_list(&next_req_id("projlist")),
+                    ];
+                    append_missing_aux_bootstrap(requests, &mut resume_reqs, false);
                     if lan_pairing {
-                        minimal.push(build_lan_discovery_list(&next_req_id("landisc"), true, false));
-                        minimal.push(build_lan_pairing_pending_list(&next_req_id("lanpend"), true));
+                        resume_reqs.push(build_lan_discovery_list(&next_req_id("landisc"), true, false));
+                        resume_reqs.push(build_lan_pairing_pending_list(&next_req_id("lanpend"), true));
                     }
                     if let Some(ref host) = requests.browser_host {
-                        minimal.push(build_browser_host_register(
+                        resume_reqs.push(build_browser_host_register(
                             &next_req_id("bhost"),
                             &host.identity.label,
                             &host.identity.instance_id,
                         ));
                     }
-                    return Some(minimal);
+                    return Some(resume_reqs);
                 }
-                requests.had_bootstrap = true;
-                let sub_req = next_req_id("prpc");
-                requests.plugin_rpcs.insert(
-                    sub_req.clone(),
-                    PluginRpcRequest {
-                        plugin_id: "paseo-subscriptions".into(),
-                        method: "subscriptions.state".into(),
-                        refresh_usage: false,
-                    },
-                );
-                let alias_req = next_req_id("prpc");
-                requests.plugin_rpcs.insert(
-                    alias_req.clone(),
-                    PluginRpcRequest {
-                        plugin_id: "paseo-alias".into(),
-                        method: "settings.aliases.read".into(),
-                        refresh_usage: false,
-                    },
-                );
-                let sched_req = next_req_id("sched_list");
-                requests
-                    .schedules
-                    .insert(sched_req.clone(), ScheduleRequest::List);
                 let mut initial = vec![
                     build_set_event_subscriptions(&next_req_id("subev"), !requests.no_alerts),
                     build_fetch_workspaces(&next_req_id("workspaces")),
                     build_fetch_agents(&next_req_id("agents")),
                     build_project_list(&next_req_id("projlist")),
-                    build_get_providers_snapshot(&next_req_id("prov")),
-                    build_daemon_get_status(&next_req_id("status")),
-                    build_get_daemon_config(&next_req_id("dcfg")),
-                    build_plugin_list(&next_req_id("plist")),
-                    build_schedule_list(&sched_req),
-                    build_plugin_rpc_invoke(
-                        &sub_req,
-                        "paseo-subscriptions",
-                        "subscriptions.state",
-                        json!({ "refreshUsage": false }),
-                    ),
-                    build_plugin_rpc_invoke(
-                        &alias_req,
-                        "paseo-alias",
-                        "settings.aliases.read",
-                        json!({}),
-                    ),
                 ];
+                append_missing_aux_bootstrap(requests, &mut initial, true);
                 if lan_pairing {
                     initial.push(build_lan_discovery_list(&next_req_id("landisc"), true, true));
                     initial.push(build_lan_pairing_pending_list(&next_req_id("lanpend"), true));
@@ -4048,6 +4162,7 @@ fn handle_inbound_session_value(
             }
         }
         "get_daemon_config_response" | "set_daemon_config_response" => {
+            requests.aux_bootstrap_done |= AUX_DAEMON_CONFIG;
             emit_daemon_config(payload, tx, ctx);
         }
         "speech.local_models.list.response" => {
@@ -4085,50 +4200,94 @@ fn handle_inbound_session_value(
             if let Some(proj_val) = payload.get("projects")
                 && let Some(projects) = readable::<ProjectDescriptor>(proj_val)
             {
-                let mut follow_ups = Vec::new();
-                for prj in &projects {
-                    if prj.has_icon() && !prj.project_id.is_empty() {
-                        follow_ups.push(build_project_icon_get(
-                            &next_req_id("picon"),
-                            &prj.project_id,
-                        ));
-                    }
-                }
+                let (follow_ups, cleared) = plan_project_icon_fetches(&projects, requests);
                 emit(tx, ctx, DaemonEvent::ProjectsListed(projects));
+                for project_id in cleared {
+                    emit(tx, ctx, DaemonEvent::ProjectIconCleared(project_id));
+                }
                 if !follow_ups.is_empty() {
                     return Some(follow_ups);
                 }
             }
         }
-        "project.icon.get.response" => {
-            if let Some(project_id) = payload.get("projectId").and_then(Value::as_str)
-                && let Some(icon_obj) = payload.get("icon")
-                && !icon_obj.is_null()
-                && let Some(b64) = icon_obj.get("data").and_then(Value::as_str)
-                && let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64)
+        "project.update" => {
+            let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
+            if kind == "upsert" {
+                if let Some(prj_val) = payload.get("project")
+                    && let Ok(project) = ProjectDescriptor::deserialize(prj_val)
+                {
+                    let project_id = project.project_id.clone();
+                    let next_rev = project.icon_revision_key();
+                    emit(tx, ctx, DaemonEvent::ProjectUpsert(project));
+                    if !project_id.is_empty() {
+                        if let Some(rev) = next_rev {
+                            if requests.project_icon_revisions.get(&project_id) != Some(&rev) {
+                                requests
+                                    .pending_project_icon_revisions
+                                    .insert(project_id.clone(), rev);
+                                return Some(vec![build_project_icon_get(
+                                    &next_req_id("picon"),
+                                    &project_id,
+                                )]);
+                            }
+                        } else {
+                            requests.pending_project_icon_revisions.remove(&project_id);
+                            if requests.project_icon_revisions.remove(&project_id).is_some() {
+                                emit(tx, ctx, DaemonEvent::ProjectIconCleared(project_id));
+                            }
+                        }
+                    }
+                }
+            } else if kind == "remove"
+                && let Some(project_id) = payload.get("projectId").and_then(Value::as_str)
             {
-                let mime_type = icon_obj
-                    .get("mimeType")
+                requests.pending_project_icon_revisions.remove(project_id);
+                requests.project_icon_revisions.remove(project_id);
+                emit(tx, ctx, DaemonEvent::ProjectRemoved(project_id.to_owned()));
+            }
+        }
+        "project.icon.get.response" => {
+            if let Some(project_id) = payload.get("projectId").and_then(Value::as_str) {
+                let pending_rev = requests.pending_project_icon_revisions.remove(project_id);
+                if let Some(icon_obj) = payload.get("icon")
+                    && !icon_obj.is_null()
+                    && let Some(b64) = icon_obj.get("data").and_then(Value::as_str)
+                    && let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64)
+                {
+                    let mime_type = icon_obj
+                        .get("mimeType")
+                        .and_then(Value::as_str)
+                        .unwrap_or("image/png")
+                        .to_owned();
+                    let color = project_icon_color(&raw, mime_type.contains("svg"));
+                    if let Some(rev) = pending_rev {
+                        requests.project_icon_revisions.insert(project_id.to_owned(), rev);
+                    }
+                    emit(
+                        tx,
+                        ctx,
+                        DaemonEvent::ProjectIconLoaded {
+                            project_id: project_id.to_owned(),
+                            mime_type,
+                            bytes: Arc::from(raw),
+                            color,
+                        },
+                    );
+                } else if payload
+                    .get("error")
                     .and_then(Value::as_str)
-                    .unwrap_or("image/png")
-                    .to_owned();
-                let color = project_icon_color(&raw, mime_type.contains("svg"));
-                emit(
-                    tx,
-                    ctx,
-                    DaemonEvent::ProjectIconLoaded {
-                        project_id: project_id.to_owned(),
-                        mime_type,
-                        bytes: Arc::from(raw),
-                        color,
-                    },
-                );
+                    .is_none_or(|e| e.trim().is_empty())
+                    && requests.project_icon_revisions.remove(project_id).is_some()
+                {
+                    emit(tx, ctx, DaemonEvent::ProjectIconCleared(project_id.to_owned()));
+                }
             }
         }
         "plugin.list.response" => {
             if let Some(list_val) = payload.get("plugins")
                 && let Some(list) = readable::<PluginListItem>(list_val)
             {
+                requests.aux_bootstrap_done |= AUX_PLUGINS;
                 emit(tx, ctx, DaemonEvent::PluginsListed(list));
             }
         }
@@ -4180,6 +4339,7 @@ fn handle_inbound_session_value(
                     },
                 );
             } else if let Some(req) = requests.plugin_rpcs.remove(req_id) {
+                mark_aux_plugin_rpc_done(requests, &req.plugin_id, &req.method);
                 let output = payload.get("output").cloned().unwrap_or(Value::Null);
                 emit(
                     tx,
@@ -4275,6 +4435,7 @@ fn handle_inbound_session_value(
         }
         "daemon.get_status.response" => {
             if let Ok(status) = serde_json::from_value::<DaemonStatus>(payload.clone()) {
+                requests.aux_bootstrap_done |= AUX_DAEMON_STATUS;
                 emit(tx, ctx, DaemonEvent::DaemonStatus(status));
             }
         }
@@ -4374,10 +4535,12 @@ fn handle_inbound_session_value(
             if let Some(entries_val) = payload.get("entries")
                 && let Some(entries) = readable::<ProviderSnapshotEntry>(entries_val)
             {
+                requests.aux_bootstrap_done |= AUX_PROVIDERS;
                 emit(tx, ctx, DaemonEvent::ProvidersSnapshot(entries));
             }
         }
         "fetch_workspaces_response" => {
+            requests.had_workspaces_snapshot = true;
             let workspaces = payload
                 .get("entries")
                 .and_then(readable::<WorkspaceDescriptor>)
@@ -4427,6 +4590,7 @@ fn handle_inbound_session_value(
         }
         "fetch_agents_response" => {
             if let Some(list) = directory_entries(payload) {
+                requests.had_agents_snapshot = true;
                 if let Some(band) = &requests.band {
                     for (agent, _) in &list {
                         band.set_status(&agent.id, agent.agent_status());
@@ -5077,6 +5241,7 @@ fn handle_inbound_session_value(
             if let Some(req_id) = payload.get("requestId").and_then(Value::as_str) {
                 requests.schedules.remove(req_id);
             }
+            requests.aux_bootstrap_done |= AUX_SCHEDULES;
             if let Some(err) = payload.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 emit(tx, ctx, DaemonEvent::SchedulesFailed(err.to_owned()));
                 return None;
@@ -5348,6 +5513,7 @@ fn handle_inbound_session_value(
                     },
                 );
             } else if let Some(req) = req_id.and_then(|id| requests.plugin_rpcs.remove(id)) {
+                mark_aux_plugin_rpc_done(requests, &req.plugin_id, &req.method);
                 emit(
                     tx,
                     ctx,
@@ -5832,6 +5998,259 @@ mod tests {
         let text = json!({ "type": "session", "message": message }).to_string();
         let replies = handle_inbound_text(&text, &tx, &egui::Context::default(), requests);
         (rx.try_iter().collect(), replies.unwrap_or_default())
+    }
+
+    #[test]
+    fn reconnect_after_incomplete_bootstrap_re_requests_projects_and_icons() {
+        let mut requests = Requests::default();
+        let server_info = |resumed: bool| {
+            json!({
+                "type": "status",
+                "payload": {
+                    "status": "server_info",
+                    "serverId": "srv-1",
+                    "hostname": "host-1",
+                    "version": "0.23.0",
+                    "resume": {
+                        "epoch": "tp3-epoch-1",
+                        "seq": 12,
+                        "resumed": resumed
+                    }
+                }
+            })
+        };
+
+        // First connection receives status and starts initial bootstrap, then drops before
+        // workspaces, agents, or projects finish arriving.
+        let (_events, first_replies) = receive(&mut requests, &server_info(false));
+        assert!(first_replies.iter().any(|m| m.contains("\"project.list.request\"")));
+        assert!(first_replies.iter().any(|m| m.contains("\"fetch_workspaces_request\"")));
+        assert!(first_replies.iter().any(|m| m.contains("\"fetch_agents_request\"")));
+        assert!(
+            !requests.has_directory_bootstrap(),
+            "directory bootstrap must not be marked complete before snapshots arrive"
+        );
+
+        // Simulate transient disconnect and reconnect where the daemon offers resume=true.
+        requests.forget_requests();
+        let (_events, retry_replies) = receive(&mut requests, &server_info(true));
+        assert!(
+            retry_replies.iter().any(|m| m.contains("\"project.list.request\"")),
+            "reconnect after dropped bootstrap must re-request project.list"
+        );
+        assert!(
+            retry_replies.iter().any(|m| m.contains("\"fetch_workspaces_request\"")),
+            "reconnect after dropped bootstrap must re-request workspaces"
+        );
+        assert!(
+            retry_replies.iter().any(|m| m.contains("\"fetch_agents_request\"")),
+            "reconnect after dropped bootstrap must re-request agents"
+        );
+
+        // Once project.list arrives, TPUI must request custom icons for projects with icons.
+        let (tx, rx) = unbounded();
+        let icon_reqs = handle_inbound_tp_message(
+            TpInboundMessage::ProjectsList {
+                request_id: "projlist-1".into(),
+                projects: vec![
+                    ProjectDescriptor {
+                        project_id: "prj-custom".into(),
+                        project_display_name: "TurboPaseo".into(),
+                        project_icon_revision: Some("custom:abc123".into()),
+                        project_custom_icon_revision: Some("rev-1".into()),
+                        project_root_path: "/work/turbopaseo".into(),
+                        ..Default::default()
+                    },
+                    ProjectDescriptor {
+                        project_id: "prj-none".into(),
+                        project_display_name: "Plain".into(),
+                        project_icon_revision: Some("automatic:none:v1".into()),
+                        project_root_path: "/work/plain".into(),
+                        ..Default::default()
+                    },
+                ],
+            },
+            &tx,
+            &egui::Context::default(),
+            &mut requests,
+        )
+        .unwrap_or_default();
+        assert_eq!(icon_reqs.len(), 1);
+        assert!(icon_reqs[0].contains("\"project.icon.get.request\""));
+        assert!(icon_reqs[0].contains("\"prj-custom\""));
+        assert!(matches!(
+            rx.try_iter().collect::<Vec<_>>().as_slice(),
+            [DaemonEvent::ProjectsListed(list)] if list.len() == 2
+        ));
+    }
+
+    #[test]
+    fn delta_resume_fetches_project_list_and_only_missing_or_changed_icons() {
+        // Warm startup hydrated agents and workspaces from the local SQLite snapshot cache,
+        // so directory bootstrap is present, while project icons have not been fetched yet.
+        let mut requests = Requests {
+            had_agents_snapshot: true,
+            had_workspaces_snapshot: true,
+            resume_epoch: Some("tp3-epoch-1".into()),
+            resume_seq: 42,
+            ..Requests::default()
+        };
+        let status = json!({
+            "type": "status",
+            "payload": {
+                "status": "server_info",
+                "serverId": "srv-1",
+                "hostname": "host-1",
+                "version": "0.23.0",
+                "resume": {
+                    "epoch": "tp3-epoch-1",
+                    "seq": 42,
+                    "resumed": true
+                }
+            }
+        });
+        let (_events, resume_replies) = receive(&mut requests, &status);
+        assert!(
+            !resume_replies.iter().any(|m| m.contains("\"fetch_workspaces_request\"")),
+            "delta resume keeps hydrated workspaces"
+        );
+        assert!(
+            !resume_replies.iter().any(|m| m.contains("\"fetch_agents_request\"")),
+            "delta resume keeps hydrated agents"
+        );
+        assert!(
+            resume_replies.iter().any(|m| m.contains("\"project.list.request\"")),
+            "delta resume must fetch project.list because project icons are not journaled"
+        );
+        assert!(
+            resume_replies.iter().any(|m| m.contains("\"get_providers_snapshot_request\"")),
+            "delta resume must fetch missing non-journaled auxiliary snapshots"
+        );
+
+        let projects_msg = |rev_a: &str, rev_b: &str| {
+            json!({
+                "type": "project.list.response",
+                "payload": {
+                    "requestId": "projlist-1",
+                    "projects": [
+                        {
+                            "projectId": "prj-a",
+                            "projectDisplayName": "Alpha",
+                            "projectIconRevision": rev_a,
+                            "projectRootPath": "/work/alpha"
+                        },
+                        {
+                            "projectId": "prj-b",
+                            "projectDisplayName": "Beta",
+                            "projectIconRevision": rev_b,
+                            "projectRootPath": "/work/beta"
+                        }
+                    ]
+                }
+            })
+        };
+
+        // First project list requests both icons.
+        let (_events, reqs1) = receive(&mut requests, &projects_msg("custom:aaa", "custom:bbb"));
+        assert_eq!(reqs1.len(), 2);
+
+        // Only prj-a's icon arrives before a transient disconnect.
+        let svg_b64 = base64::engine::general_purpose::STANDARD.encode(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#2080e0"/></svg>"##,
+        );
+        let (icon_events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "project.icon.get.response",
+                "payload": {
+                    "requestId": "picon-1",
+                    "projectId": "prj-a",
+                    "icon": { "mimeType": "image/svg+xml", "data": svg_b64 },
+                    "error": null
+                }
+            }),
+        );
+        assert!(matches!(
+            icon_events.as_slice(),
+            [DaemonEvent::ProjectIconLoaded { project_id, .. }] if project_id == "prj-a"
+        ));
+
+        // After disconnect + delta resume, project.list re-requests only prj-b (missing)
+        // and does not re-fetch prj-a (already loaded at revision custom:aaa).
+        requests.forget_requests();
+        let (_events, reqs2) = receive(&mut requests, &projects_msg("custom:aaa", "custom:bbb"));
+        assert_eq!(reqs2.len(), 1);
+        assert!(reqs2[0].contains("\"prj-b\""));
+
+        // If prj-a's custom icon changes and prj-b's icon is removed, prj-a is re-fetched.
+        let (_events, reqs3) =
+            receive(&mut requests, &projects_msg("custom:aaa-v2", "automatic:none:v1"));
+        assert_eq!(reqs3.len(), 1);
+        assert!(reqs3[0].contains("\"prj-a\""));
+    }
+
+    #[test]
+    fn project_update_fetches_changed_icon_and_clears_removed_icon() {
+        let mut requests = Requests::default();
+        let (events, replies) = receive(
+            &mut requests,
+            &json!({
+                "type": "project.update",
+                "payload": {
+                    "kind": "upsert",
+                    "project": {
+                        "projectId": "prj-live",
+                        "projectDisplayName": "Live",
+                        "projectIconRevision": "custom:v1",
+                        "projectRootPath": "/work/live"
+                    }
+                }
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::ProjectUpsert(p)] if p.project_id == "prj-live"
+        ));
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].contains("\"project.icon.get.request\""));
+
+        // Mark v1 loaded.
+        let svg_b64 = base64::engine::general_purpose::STANDARD.encode(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#10b981"/></svg>"##,
+        );
+        let _ = receive(
+            &mut requests,
+            &json!({
+                "type": "project.icon.get.response",
+                "payload": {
+                    "projectId": "prj-live",
+                    "icon": { "mimeType": "image/svg+xml", "data": svg_b64 },
+                    "error": null
+                }
+            }),
+        );
+
+        // Removing the custom icon clears it without fetching.
+        let (events, replies) = receive(
+            &mut requests,
+            &json!({
+                "type": "project.update",
+                "payload": {
+                    "kind": "upsert",
+                    "project": {
+                        "projectId": "prj-live",
+                        "projectDisplayName": "Live",
+                        "projectIconRevision": "automatic:none:v1",
+                        "projectRootPath": "/work/live"
+                    }
+                }
+            }),
+        );
+        assert!(replies.is_empty());
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::ProjectUpsert(_), DaemonEvent::ProjectIconCleared(id)] if id == "prj-live"
+        ));
     }
 
     #[test]

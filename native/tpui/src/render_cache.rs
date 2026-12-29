@@ -1151,6 +1151,7 @@ pub fn compute_frame_key(
     h = hash_u64(h, state.agents_version);
     h = hash_u64(h, state.workspaces_version);
     h = hash_u64(h, state.project_icons.len() as u64);
+    h = hash_u64(h, state.project_icons_version);
     h = hash_u64(h, state.listed_agent_ids.len() as u64);
     h = hash_u64(h, state.sorted_workspace_ids.len() as u64);
     h = hash_u64(h, state.sidebar_tree.rows().len() as u64);
