@@ -47,11 +47,20 @@ struct Survey {
     local: OnceLock<Result<Local, Trouble>>,
 }
 
+impl Survey {
+    fn is_complete(&self) -> bool {
+        matches!(self.home.get(), Some(None)) || self.local.get().is_some()
+    }
+}
+
 type Change = Arc<OnceLock<Result<(), String>>>;
 
 #[derive(Default)]
 pub(super) struct Daemon {
     survey: Option<Arc<Survey>>,
+    /// Takes the place of `survey` once it is complete.
+    next: Option<Arc<Survey>>,
+    was_connected: bool,
     /// Whether this window shows a daemon of this computer that is surely not TurboPaseo.
     shows_paseo: bool,
     choice: Option<Choice>,
@@ -109,13 +118,23 @@ impl Daemon {
     pub(super) fn poll(&mut self, ctx: &egui::Context, state: &AppState) {
         self.shows_paseo = crate::local_diff::is_local_daemon(&state.daemon_url)
             && matches!(&state.connection, ConnectionState::Connected(info) if info.features.turbopaseo == 0);
+        let is_connected = matches!(state.connection, ConnectionState::Connected(_));
+        let is_new = is_connected && !self.was_connected;
+        self.was_connected = is_connected;
         if self.survey.is_none() {
             self.survey = Some(survey(ctx.clone()));
         }
-        let Some(result) = self.change.as_ref().and_then(|(_, change)| change.get()).cloned() else { return };
-        self.change = None;
-        self.error = result.err();
-        self.survey = Some(survey(ctx.clone()));
+        let result = self.change.as_ref().and_then(|(_, change)| change.get()).cloned();
+        // A daemon that connects now may not have run when this looked.
+        if self.next.is_none() && (result.is_some() || is_new && !self.is_changing()) {
+            self.next = Some(survey(ctx.clone()));
+        }
+        let Some(next) = self.next.take_if(|next| next.is_complete()) else { return };
+        self.survey = Some(next);
+        if let Some(result) = result {
+            self.change = None;
+            self.error = result.err();
+        }
     }
 
     /// Whether there is something to decide: an earlier Paseo left data, and this window shows the
@@ -314,6 +333,7 @@ impl Daemon {
 
     fn look_again(&mut self, ui: &mut Ui, p: &Palette) {
         if TextButton::new(ButtonKind::Secondary, "Check again").show(ui, p).clicked() {
+            self.next = None;
             let before = self.survey.take();
             let next = survey(ui.ctx().clone());
             // The step stays while its answer is on the way.
@@ -351,6 +371,7 @@ impl Daemon {
     fn start(&mut self, ctx: &egui::Context, choice: Choice) {
         let Some(Ok(local)) = self.local() else { return };
         let (local, change, ctx) = (local.clone(), Change::default(), ctx.clone());
+        self.next = None;
         self.change = Some((choice, change.clone()));
         if cfg!(test) {
             return;
@@ -510,5 +531,24 @@ mod tests {
         daemon.was_open = true;
         assert!(daemon.matters(&state), "the step went away after a change");
         assert!(with_turbopaseo(true).matters(&state), "there is no way back to Paseo");
+    }
+
+    #[test]
+    fn a_change_ends_when_the_daemon_after_it_is_known() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.daemon_url = "ws://127.0.0.1:6767/ws".into();
+        let mut daemon = with_turbopaseo(true);
+        let change = Change::default();
+        daemon.change = Some((Choice::Paseo, change.clone()));
+        daemon.poll(&ctx, &state);
+        assert!(daemon.is_changing() && daemon.next.is_none());
+        change.set(Err("The port is in use".into())).unwrap();
+        daemon.poll(&ctx, &state);
+        assert!(daemon.is_changing(), "the page would name the daemon that ran before");
+        daemon.next = with_turbopaseo(false).survey;
+        daemon.poll(&ctx, &state);
+        assert!(!daemon.is_changing() && daemon.next.is_none());
+        assert_eq!(daemon.error.as_deref(), Some("The port is in use"));
+        assert!(!daemon.local().unwrap().as_ref().unwrap().is_switched);
     }
 }

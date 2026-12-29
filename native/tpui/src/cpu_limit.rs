@@ -28,9 +28,14 @@ pub struct Group {
 impl Group {
     /// The service of this user that the group belongs to.
     pub fn service(&self) -> Option<&str> {
-        let name = unit_name(&self.path);
-        (name.ends_with(".service") && self.path.contains("/user@")).then_some(name)
+        service_in(&self.path)
     }
+}
+
+/// The service of this user whose cgroup is at `path`.
+pub fn service_in(path: &str) -> Option<&str> {
+    let name = unit_name(path);
+    (name.ends_with(".service") && path.contains("/user@")).then_some(name)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -54,7 +54,7 @@ impl Report {
     }
 
     fn is_ready(&self) -> bool {
-        self.daemon.as_ref().is_some_and(|daemon| daemon.listen.is_some())
+        self.daemon.as_ref().is_some_and(|daemon| daemon.pid.is_some() && daemon.listen.is_some())
     }
 }
 
@@ -139,8 +139,17 @@ fn service_of(proc: &Path, pid: u32) -> Option<String> {
     }
     let (path, _) = cpu_limit::read(proc, pid)?;
     // The service can run a supervisor, of which the daemon is a child.
-    let group = cpu_limit::find_group(&path, |main| main == pid || processes::is_daemon(proc, main)).ok()??;
-    group.service().map(str::to_owned)
+    let group = cpu_limit::find_group(&path, |main| main == pid || processes::is_daemon(proc, main));
+    service_from(&path, group)
+}
+
+fn service_from(path: &str, group: std::io::Result<Option<cpu_limit::Group>>) -> Option<String> {
+    match group {
+        Ok(group) => group?.service().map(str::to_owned),
+        // systemd does not answer. The change then fails there, while a daemon that is taken for one
+        // without a service would be stopped, and its service with it.
+        Err(_) => cpu_limit::service_in(path).map(str::to_owned),
+    }
 }
 
 /// The file with which `unit` runs TurboPaseo.
@@ -160,7 +169,7 @@ pub fn switch(local: &Local) -> Result<(), String> {
         let tp = Path::new(&local.report.prefix).join("bin").join(if cfg!(windows) { "tp.exe" } else { "tp" });
         let mut command = in_shell(tp.as_os_str(), &folder, words);
         cpu_limit::run_within(&mut command, CHANGE).map_err(|error| message_of(&crate::state::error_text(&error)))?;
-        return wait_until_ready();
+        return wait_until_ready(Report::runs_turbopaseo);
     };
     let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
     let paseo = Path::new(&local.report.prefix).join("bin").join("paseo");
@@ -169,14 +178,14 @@ pub fn switch(local: &Local) -> Result<(), String> {
     std::fs::create_dir_all(folder)
         .and_then(|()| std::fs::write(&file, text))
         .map_err(|error| format!("Could not change {unit}: {error}"))?;
-    let changed = restart_service(unit).and_then(|()| wait_until_ready());
+    let changed = restart_service(unit).and_then(|()| wait_until_ready(Report::runs_turbopaseo));
     changed.map_err(|error| match go_back(unit) {
         Ok(()) => format!("{error}. The service runs its earlier daemon again"),
         Err(back) => format!("{error}. Going back failed too: {back}"),
     })
 }
 
-/// Has the service `unit` run the daemon that it had before [`switch`].
+/// Has the service `unit` run the daemon that it had before [`switch`]. Returns once it answers.
 pub fn go_back(unit: &str) -> Result<(), String> {
     let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
     match std::fs::remove_file(&file) {
@@ -185,7 +194,8 @@ pub fn go_back(unit: &str) -> Result<(), String> {
         }
         _ => {}
     }
-    restart_service(unit)
+    restart_service(unit)?;
+    wait_until_ready(|_| true)
 }
 
 fn restart_service(unit: &str) -> Result<(), String> {
@@ -198,11 +208,11 @@ fn restart_service(unit: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn wait_until_ready() -> Result<(), String> {
+fn wait_until_ready(is_wanted: impl Fn(&Report) -> bool) -> Result<(), String> {
     let until = Instant::now() + READY;
     loop {
         match doctor() {
-            Ok((report, _)) if report.runs_turbopaseo() && report.is_ready() => return Ok(()),
+            Ok((report, _)) if report.is_ready() && is_wanted(&report) => return Ok(()),
             Err(Trouble::Failed(error)) if Instant::now() >= until => return Err(error),
             _ if Instant::now() >= until => return Err("The daemon did not answer in time".to_owned()),
             _ => std::thread::sleep(Duration::from_millis(500)),
@@ -301,6 +311,15 @@ mod tests {
         );
         // Without an empty one before it, systemd would add the command to the earlier one.
         assert!(text.contains("\nExecStart=\nExecStart="), "{text}");
+    }
+
+    #[test]
+    fn a_service_counts_even_if_systemd_does_not_answer() {
+        let path = "/user.slice/user-1000.slice/user@1000.service/app.slice/paseo.service";
+        let silent = || Err(std::io::ErrorKind::TimedOut.into());
+        assert_eq!(service_from(path, silent()).as_deref(), Some("paseo.service"));
+        assert_eq!(service_from("/user.slice/user-1000.slice/session-2.scope", silent()), None);
+        assert_eq!(service_from(path, Ok(None)), None, "the unit is that of a terminal");
     }
 
     #[cfg(not(windows))]
