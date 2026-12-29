@@ -22,8 +22,8 @@ use crate::ui::widgets::{
 };
 use atlas::{BALL, CIRCLE, Canvas, NEBULAE, Planet, RAYS, Wrap, light, surface_of};
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, Galley, Key, Mesh, Modifiers, Painter, PointerButton, Pos2, Rect,
-    Sense, Shape, Stroke, TextureHandle, TextureId, Ui, Vec2, WidgetInfo,
+    Align2, Color32, CornerRadius, Galley, Key, Mesh, Modifiers, Painter, PointerButton, Pos2, Rect,
+    Sense, Shape, Stroke, TextureId, Ui, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
 use gpu::{LinkLook, Picture, Press};
@@ -288,6 +288,9 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// What the thread that prepares the graph hands over: its atlas, the sky, and what draws them.
+type Drawn = (skybox::Loaded, Option<skybox::Loaded>, Option<Press>);
+
 /// How the user looks at the graph.
 pub struct View {
     now: Camera,
@@ -316,9 +319,9 @@ pub struct View {
     rect: Rect,
     /// Where the card was, so that the picture below it does not react.
     card: Rect,
-    texture: Option<TextureHandle>,
+    texture: Option<skybox::Texture>,
     skybox: Option<skybox::Texture>,
-    drawing: Option<JoinHandle<(ColorImage, Option<skybox::Loaded>, Option<Press>)>>,
+    drawing: Option<JoinHandle<Drawn>>,
     /// Draws the picture on the GPU, if it can.
     press: Option<Arc<Press>>,
     /// The last two. The next one takes the memory of the older, as the newer may still be drawn.
@@ -386,9 +389,10 @@ impl View {
                     let limit = ctx.input(|input| input.max_texture_side) as u32;
                     let render = crate::pane::render_state();
                     let draw = move || {
-                        let sky = skybox::image(limit).map(|map| skybox::Loaded::new(map, render.as_ref()));
-                        let press = render.as_ref().and_then(|render| Press::new(render, &DUST));
-                        (atlas::draw(), sky, press)
+                        let render = render.as_ref();
+                        let sky = skybox::image(limit).map(|map| skybox::Loaded::new(map, true, render));
+                        let press = render.and_then(|render| Press::new(render, &DUST));
+                        (skybox::Loaded::new(atlas::draw(), false, render), sky, press)
                     };
                     self.drawing = thread.spawn(draw.clone()).ok();
                     self.drawing.is_none().then(draw)
@@ -396,11 +400,11 @@ impl View {
             };
             if let Some((atlas, sky, press)) = images {
                 self.press = press.map(Arc::new);
-                self.texture = Some(ctx.load_texture("agent-graph", atlas, egui::TextureOptions::LINEAR));
-                self.skybox = sky.map(|map| map.texture(ctx));
+                self.texture = Some(atlas.texture(ctx, "agent-graph"));
+                self.skybox = sky.map(|map| map.texture(ctx, "agent-graph-skybox"));
             }
         }
-        self.texture.as_ref().map(TextureHandle::id)
+        self.texture.as_ref().map(skybox::Texture::id)
     }
 
     /// Whether the pictures it draws with are there.
@@ -2932,7 +2936,8 @@ mod tests {
         let press = app.state.graph.view.press.clone();
         let statuses = [AgentStatus::NeedsInput, AgentStatus::Failed, AgentStatus::Unread, AgentStatus::Idle];
         // Each changes what the frame before it showed.
-        let scenes: [(&str, fn(&mut View)); 6] = [
+        type Change = fn(&mut View);
+        let scenes: [(&str, Change); 6] = [
             ("around", |_| {}),
             ("near", |view| (view.now.dist, view.now.yaw) = (170.0, 2.1)),
             ("inside", |view| (view.now.dist, view.now.target) = (60.0, Vec3::new(140.0, 0.0, 30.0))),
