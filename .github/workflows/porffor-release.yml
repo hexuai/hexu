@@ -154,6 +154,7 @@ jobs:
         shell: bash
         env:
           NODE_OPTIONS: --max-old-space-size=6144
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           make porffor-smoke
           make porffor-pty-check

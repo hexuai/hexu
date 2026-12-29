@@ -108,6 +108,8 @@ tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases
 
 `tp doctor`, `tp logs` and the lifecycle commands accept `--home`. They default to `PASEO_HOME` or `~/.paseo`. `tp stop` and `tp restart` require `--force` when they detect a daemon from another installation.
 
+`tp install` also downloads the precompiled `transcribe.cpp` library for the machine (Vulkan and CPU on Linux and Windows, Metal on Apple Silicon, CPU on Intel Macs) and checks its SHA-256. Each TurboPaseo build records the latest upstream release in `transcribe.json`.
+
 `tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
 
 ### Memory and CPU limits

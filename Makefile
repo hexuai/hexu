@@ -323,7 +323,9 @@ else
   PORFFOR_SPEECH_LINK_LIBS := -L"$(SHERPA_PLATFORM_PKG)" -lsherpa-onnx-c-api
   PORFFOR_SPEECH_GLOBS := libsherpa-onnx-c-api.so libonnxruntime.so
 endif
-PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB)
+PORFFOR_TRANSCRIBE_LIB := $(subst sherpa,transcribe,$(PORFFOR_SPEECH_LIB))
+PORFFOR_TRANSCRIBE_DIR := $(BUILD_DIR)/porffor/transcribe-release
+PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB) $(PORFFOR_TRANSCRIBE_LIB) transcribe.json
 
 $(SHERPA_HEADER):
 	mkdir -p "$(@D)"
@@ -337,8 +339,13 @@ porffor-speech-worker: porffor-build $(SHERPA_HEADER)
 	$(CXX) -std=c++17 -O2 $(PORFFOR_SPEECH_LINK) -I"$(SHERPA_INCLUDE)" "$(ROOT)/native/sherpa/sherpa_shim.cc" \
 	  $(PORFFOR_SPEECH_LINK_LIBS) -o "$(BUILD_DIR)/porffor/$(PORFFOR_SPEECH_LIB)"
 	cp -P $(addprefix "$(SHERPA_PLATFORM_PKG)"/,$(PORFFOR_SPEECH_GLOBS)) "$(BUILD_DIR)/porffor/"
+	$(NODE) "$(ROOT)/scripts/transcribe-release.ts" $(HOST_NAME) "$(PORFFOR_TRANSCRIBE_DIR)"
+	cp "$(PORFFOR_TRANSCRIBE_DIR)/transcribe.json" "$(BUILD_DIR)/porffor/"
+	$(CXX) -std=c++17 -O2 $(PORFFOR_SPEECH_LINK) -I"$(PORFFOR_TRANSCRIBE_DIR)/include" \
+	  "$(ROOT)/native/transcribe/shim.cc" $(if $(filter Linux,$(UNAME_S)),-ldl) -o "$(BUILD_DIR)/porffor/$(PORFFOR_TRANSCRIBE_LIB)"
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) \
 	  "--alias:./sherpa-onnx-node-loader.js=$(ROOT_NATIVE)/native/sherpa/porffor.ts" \
+	  "--alias:transcribe-cpp=$(ROOT_NATIVE)/native/transcribe/porffor.ts" \
 	  packages/server/src/server/speech/providers/local/worker-process.ts -o "$(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)"
 	mkdir -p "$(BUILD_DIR)/porffor/assets"
 	cp "$(PASEO)/packages/server/src/server/speech/providers/local/sherpa/assets/silero_vad.onnx" "$(BUILD_DIR)/porffor/assets/"

@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
 """Checks that a built tp keeps to clig.dev and clispec.dev, with a home and prefix of its own."""
 
+import functools
 import hashlib
+import http.server
 import json
 import os
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 from pathlib import Path
 
 
-def release(folder: Path, name: str) -> str:
+def release(folder: Path, name: str, extra: dict[str, str] | None = None) -> str:
     """Packs a release whose paseo, tpui and menu entry only have their names."""
     files = folder / name
     files.mkdir(parents=True)
     for file in ("paseo", "tpui", "tpui.png"):
         (files / file).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         (files / file).chmod(0o755)
+    for file, text in (extra or {}).items():
+        (files / file).write_text(text, encoding="utf-8")
     (files / "tpui.desktop").write_text("[Desktop Entry]\nExec=tpui\nIcon=tpui\n", encoding="utf-8")
     tarball = folder / f"{name}.tar.gz"
     with tarfile.open(tarball, "w:gz") as archive:
@@ -25,6 +30,33 @@ def release(folder: Path, name: str) -> str:
     digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
     Path(f"{tarball}.sha256").write_text(f"{digest}  {tarball.name}\n", encoding="utf-8")
     return str(tarball)
+
+
+def check_transcribe(folder: Path, run, fails) -> None:
+    """A release's transcribe.json makes tp fetch that library, and only with its checksum."""
+    library = folder / "upstream" / "libtranscribe.so"
+    library.parent.mkdir(parents=True)
+    library.write_text("library", encoding="utf-8")
+    served = folder / "served"
+    served.mkdir()
+    with tarfile.open(served / "library.tar.gz", "w:gz") as archive:
+        archive.add(library.parent, arcname="build")
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(served))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/library.tar.gz"
+        digest = hashlib.sha256((served / "library.tar.gz").read_bytes()).hexdigest()
+
+        def manifest(sha256: str) -> dict:
+            return {"transcribe.json": json.dumps({"version": "1", "url": url, "sha256": sha256})}
+
+        fails("checksum", "install", release(folder, "bad-library", manifest("0" * 64)))
+        done = run("install", release(folder, "good-library", manifest(digest)))
+        assert done.returncode == 0, done
+        installed = folder.parent / "opt" / "turbopaseo" / "current" / "transcribe"
+        assert (installed / "libtranscribe.so").read_text(encoding="utf-8") == "library"
+        assert run("remove").returncode == 0
+        server.shutdown()
 
 
 def main() -> None:
@@ -153,6 +185,7 @@ def main() -> None:
         fails("parse", "config")
 
         if os.name == "posix":
+            check_transcribe(Path(root) / "transcribe", run, fails)
             (Path(root) / "turbopaseo" / "config.json").unlink()
             opt, links = Path(root) / "opt" / "turbopaseo", Path(root) / "bin"
             for name in ("paseo-1", "paseo-2"):

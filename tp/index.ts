@@ -82,8 +82,11 @@ async function fetchSha256(tag: string, name: string): Promise<string> {
 }
 
 async function download(tag: string, name: string, prechecked?: string): Promise<Uint8Array> {
-  const url = `${RELEASES}/download/${tag}/${name}`;
   const expected = prechecked ?? (await fetchSha256(tag, name));
+  return fetchChecked(`${RELEASES}/download/${tag}/${name}`, `${name} from ${tag}`, expected);
+}
+
+async function fetchChecked(url: string, what: string, expected: string): Promise<Uint8Array> {
   const stall = new AbortController();
   let timer = setTimeout(() => stall.abort(), STALL_MS);
   const chunks: Uint8Array[] = [];
@@ -91,7 +94,7 @@ async function download(tag: string, name: string, prechecked?: string): Promise
   try {
     const response = await get(url, "follow", stall.signal);
     const total = Number(response.headers.get("content-length"));
-    const label = `downloading ${name} from ${tag}${total > 0 ? ` (${(total / 1024 ** 2).toFixed(1)} MB)` : ""}`;
+    const label = `downloading ${what}${total > 0 ? ` (${(total / 1024 ** 2).toFixed(1)} MB)` : ""}`;
     const show = progress(label, total);
     if (show === undefined) note(label);
     const reader = response.body!.getReader();
@@ -111,7 +114,7 @@ async function download(tag: string, name: string, prechecked?: string): Promise
   }
   const buf = Buffer.concat(chunks);
   const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-  if (sha256(bytes) !== expected) fail("checksum", `checksum mismatch for ${name}`, "try again");
+  if (sha256(bytes) !== expected) fail("checksum", `checksum mismatch for ${what}`, "try again");
   return bytes;
 }
 
@@ -201,7 +204,7 @@ function removeUi(): boolean {
 }
 
 /** Unpacks a Paseo tarball into OPT and makes it current. */
-function unpack(tarball: string, tag: string): void {
+async function unpack(tarball: string, tag: string): Promise<void> {
   checkPaseoLink();
   const name = basename(tarball).replace(/\.tar\.gz$/, "");
   const stage = join(OPT, ".stage");
@@ -210,17 +213,33 @@ function unpack(tarball: string, tag: string): void {
   // tar(1): the runtime has no tar or gzip reader. On Windows prefer System32 bsdtar over MSYS GNU tar.
   const winTar = IS_WIN ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "";
   const tarBin = IS_WIN && existsSync(winTar) ? winTar : "tar";
-  const tar = spawnSync(tarBin, ["-xzf", tarball, "-C", stage], { stdio: ["ignore", "ignore", "inherit"] });
-  if (tar.status !== 0) fail("io", `tar failed on ${tarball}`);
+  const extract = (file: string, into: string, ...flags: string[]) => {
+    const tar = spawnSync(tarBin, ["-xzf", file, "-C", into, ...flags], { stdio: ["ignore", "ignore", "inherit"] });
+    if (tar.status !== 0) fail("io", `tar failed on ${file}`);
+  };
+  extract(tarball, stage);
   if (!existsSync(join(stage, name, `paseo${EXE}`))) fail("not_found", `${tarball} holds no ${name}/paseo${EXE}`);
   // Running daemons can still load files from their original release directory.
   let release = name;
   for (let revision = 2; existsSync(join(OPT, release)); revision++) release = `${name}-${revision}`;
+  await fetchTranscribe(join(stage, name), extract);
   writeFileSync(join(stage, name, ".tp-tag"), `${tag}\n`);
   flushTree(join(stage, name));
   renameSync(join(stage, name), join(OPT, release));
   rmSync(stage, { recursive: true, force: true });
   activateRelease(release);
+}
+
+/** The precompiled transcribe.cpp library that the release names for this platform. */
+async function fetchTranscribe(release: string, extract: (file: string, into: string, ...flags: string[]) => void): Promise<void> {
+  const manifest = join(release, "transcribe.json");
+  if (!existsSync(manifest)) return;
+  const { version, url, sha256: expected } = JSON.parse(readFileSync(manifest, "utf8"));
+  const archive = join(release, "transcribe.tar.gz");
+  writeFileSync(archive, await fetchChecked(url, `transcribe.cpp ${version}`, expected));
+  mkdirSync(join(release, "transcribe"));
+  extract(archive, join(release, "transcribe"), "--strip-components=1");
+  rmSync(archive);
 }
 
 function activateRelease(release: string): void {
@@ -292,18 +311,18 @@ async function install(tag: string): Promise<boolean> {
   const path = join(OPT, name);
   writeFileSync(path, bytes);
   note(`unpacking ${name}`);
-  unpack(path, tag);
+  await unpack(path, tag);
   rmSync(path, { force: true });
   return true;
 }
 
 /** Installs a tarball of `make dist`. Returns its tag. */
-function installLocal(tarball: string): string {
+async function installLocal(tarball: string): Promise<string> {
   for (const file of [tarball, `${tarball}.sha256`]) if (!existsSync(file)) fail("not_found", `${file} does not exist`);
   const sum = readFileSync(`${tarball}.sha256`, "utf8").split(/\s/)[0];
   if (sha256(readFileSync(tarball)) !== sum) fail("checksum", `checksum mismatch for ${tarball}`, "build it again: make dist");
   const tag = `local:${basename(tarball)}`;
-  unpack(tarball, tag);
+  await unpack(tarball, tag);
   return tag;
 }
 
@@ -533,7 +552,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
     case "install": {
       const { tarball } = args;
       const tag = tarball === undefined ? await latestTag() : `local:${basename(tarball)}`;
-      const changed = await locked(async () => (tarball === undefined ? install(tag) : installLocal(tarball) === tag));
+      const changed = await locked(async () => (tarball === undefined ? install(tag) : (await installLocal(tarball)) === tag));
       const path = join(OPT, currentRelease() ?? "current");
       result({ tag, path, changed }, changed ? `installed Paseo ${tag} in ${path}` : `Paseo ${tag} is installed already`);
       if (changed && existsSync(join(OPT, "current", "tpui"))) note("open the desktop client: tpui");
