@@ -11,7 +11,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
     DISC, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
-    composer_column, composer_frame, dictation_disc, fit_pills, quota_gauge, send_disc,
+    composer_column, composer_frame, dictation_disc, fit_pills, model_usage_row_height, quota_gauge, send_disc,
     set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
     show_model_usage_submenu, show_subscription_usage_card, space_below_composer, take_send_key,
     usage_tone,
@@ -885,7 +885,8 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         picked_provider = provider_menu(ui, p, providers, &draft.provider);
     });
     select(ui, p, "new_ws_model", text(1), model_style, |ui| {
-        picked_model = model_menu(ui, p, models, draft.model.as_deref(), true);
+        let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
+        picked_model = model_menu(ui, p, models, draft.model.as_deref(), true, below);
         if let Some(active) = active_sub {
             refresh_usage |=
                 show_model_usage_submenu(ui, p, "new_ws_model_usage", active, refreshing_usage);

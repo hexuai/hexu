@@ -1510,7 +1510,7 @@ fn model_selects(
             };
             let mut model = None;
             select(ui, p, "model", text, style, |ui| {
-                model = model_menu(ui, p, models, choice.model.as_deref(), true);
+                model = model_menu(ui, p, models, choice.model.as_deref(), true, 0.0);
             });
             if let Some(model) = model {
                 choice.model = model;

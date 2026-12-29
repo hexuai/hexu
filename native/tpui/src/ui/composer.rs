@@ -19,7 +19,7 @@ use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -1756,7 +1756,8 @@ fn show_agent_settings(
         model_style.menu_width = model_menu_width(ui, models, agent.staged);
     }
     select(ui, p, "composer_model", text(model_at), model_style, |ui| {
-        *new_model = model_menu(ui, p, models, agent.model, agent.staged);
+        let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
+        *new_model = model_menu(ui, p, models, agent.model, agent.staged, below);
         if let Some(active) = active_sub {
             *refresh_usage |=
                 show_model_usage_submenu(ui, p, "composer_model_usage", active, agent.refreshing_usage);
@@ -2326,6 +2327,11 @@ pub(crate) fn show_subscription_usage_card(
             refresh = show_usage_panel(ui, p, account, refreshing, true);
         });
     refresh
+}
+
+/// The height that [`show_model_usage_submenu`] takes in the menu.
+pub(crate) fn model_usage_row_height() -> f32 {
+    MENU_SEPARATOR_HEIGHT + ui_row(MENU_ROW_HEIGHT)
 }
 
 /// Footer row (`View usage >`) inside a model menu that opens a side popover with quota rings.

@@ -499,7 +499,7 @@ fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], ch
             provider = provider_menu(ui, p, providers, &choice.provider);
         });
         select(ui, p, "model", text(1), style(1, model_menu_width(ui, models, true)), |ui| {
-            model = model_menu(ui, p, models, choice.model.as_deref(), true);
+            model = model_menu(ui, p, models, choice.model.as_deref(), true, 0.0);
         });
         let picked = provider.is_some() || model.is_some();
         if let Some(model) = model {

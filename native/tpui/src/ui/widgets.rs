@@ -1742,13 +1742,16 @@ fn default_model_row(models: &[AgentModelDefinition], selected: bool) -> MenuRow
     }
 }
 
-/// Returns a picked model ID, or `Some(None)` to follow the provider default.
+/// Returns a picked model ID, or `Some(None)` to follow the provider default. `below` is the height
+/// of what the menu shows under the models. A long list leaves it free, or the menu would scroll
+/// too, with a second bar over that of the list.
 pub fn model_menu(
     ui: &mut Ui,
     p: &Palette,
     models: &[AgentModelDefinition],
     selected: Option<&str>,
     allow_default: bool,
+    below: f32,
 ) -> Option<Option<String>> {
     const LIST_HEIGHT: f32 = 308.0;
     let mut picked_default = false;
@@ -1802,14 +1805,15 @@ pub fn model_menu(
         menu_message(ui, p, "No model matches");
     }
     let row_h = ui_row(MENU_ROW_HEIGHT);
+    let height = LIST_HEIGHT.min(ui.available_height() - below).max(row_h * 2.0);
     let mut area = egui::ScrollArea::vertical()
         .id_salt("model_list")
-        .max_height(LIST_HEIGHT)
+        .max_height(height)
         .auto_shrink([false, true]);
     if filter.opened || filter.changed {
         let at = found.iter().position(|i| selected == Some(models[*i].id.as_str()));
         let above = at.filter(|_| filter.opened).unwrap_or(0) as f32 * row_h;
-        area = area.vertical_scroll_offset((above - (LIST_HEIGHT - row_h) * 0.5).max(0.0));
+        area = area.vertical_scroll_offset((above - (height - row_h) * 0.5).max(0.0));
     }
     area.show_rows(ui, row_h, found.len(), |ui, shown| {
         for i in &found[shown] {
@@ -3112,6 +3116,68 @@ mod tests {
         assert!(asks && !removed, "asks {asks}, removed {removed}");
         click(1, &mut asks, &mut removed);
         assert!(!asks && removed, "asks {asks}, removed {removed}");
+    }
+
+    #[test]
+    fn a_long_model_menu_scrolls_only_its_models() {
+        // The height of the window, where in it the control is, and whether a row follows the models.
+        for (window, top, has_row_below) in
+            [(900.0, 40.0, true), (900.0, 840.0, true), (900.0, 840.0, false), (300.0, 40.0, true)]
+        {
+            let case = format!("control at {top} of {window}, row below: {has_row_below}");
+            let ctx = egui::Context::default();
+            crate::theme::apply_theme(&ctx, ThemeKind::PaseoDark, &fastframe_text::detect());
+            let p = Palette::for_theme(ThemeKind::PaseoDark);
+            let models: Vec<_> = (0..30)
+                .map(|i| AgentModelDefinition { id: format!("model-{i}"), ..Default::default() })
+                .collect();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, window));
+            let mut shapes = Vec::new();
+            for pass in 0..6 {
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut output = ctx.run_ui(input, |ui| {
+                    ui.add_space(top);
+                    if pass == 0 {
+                        egui::Popup::open_id(ui.ctx(), ui.make_persistent_id("model"));
+                    }
+                    let style = SelectStyle { max_text_width: 100.0, ..Default::default() };
+                    select(ui, &p, "model", "Model", style, |ui| {
+                        let row = MENU_SEPARATOR_HEIGHT + ui_row(MENU_ROW_HEIGHT);
+                        model_menu(ui, &p, &models, None, true, if has_row_below { row } else { 0.0 });
+                        if has_row_below {
+                            menu_separator(ui, &p);
+                            menu_row(ui, &p, MenuRow { label: "Below", ..Default::default() });
+                        }
+                    });
+                });
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+            let text = |wanted: &str| {
+                let shown = shapes.iter().find_map(|item| match &item.shape {
+                    egui::Shape::Text(text) if text.galley.text() == wanted => {
+                        Some((text.visual_bounding_rect(), item.clip_rect))
+                    }
+                    _ => None,
+                });
+                let (rect, clip) = shown.unwrap_or_else(|| panic!("{case}: no {wanted}"));
+                assert!(screen.intersect(clip).contains_rect(rect), "{case}: {wanted} is cut off");
+                rect
+            };
+            let bars: Vec<_> = shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Rect(bar) if bar.fill.a() > 0 && bar.rect.width() < 9.0 => Some(bar.rect),
+                    _ => None,
+                })
+                .filter(|bar| bar.height() > 9.0)
+                .collect();
+            assert_eq!(bars.len(), 1, "{case}: {bars:?}");
+            assert!(bars[0].top() > text("Filter models").bottom(), "{case}: {bars:?}");
+            if has_row_below {
+                assert!(bars[0].bottom() < text("Below").top(), "{case}: {bars:?}");
+            }
+        }
     }
 
     #[test]
