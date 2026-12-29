@@ -1,12 +1,13 @@
 //! Built-in and compiled plugin screens.
 
+use crate::accounts::AccountTask;
 use crate::flow;
 use crate::motion;
 use crate::client::UiCommand;
 use crate::icons::Icon;
 use crate::plugin_aot::{AotLoadStatus, PluginUiEvent, render_plugin_ui_tree};
 use crate::plugins::{
-    ScanAgent, StuckAgent, StuckSubagent, SubscriptionAccount, UsageWindow, validate_alias_name,
+    AliasChange, ScanAgent, StuckAgent, StuckSubagent, SubscriptionAccount, UsageWindow, validate_alias_name,
 };
 use crate::processes::LongRunning;
 use crate::protocol::AgentStatus;
@@ -16,10 +17,11 @@ use crate::state::{
     relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::accounts::{account_menu, add_button, resets_line, usage_note};
 use crate::ui::composer::{take_enter, usage_tone};
 use crate::ui::processes::{end_button, paint_cpu_use, paint_name};
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, elided_galley,
+    CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, TextButton, Tone, badge, confirm_removal, copy_button_at, elided_galley,
     empty_state, growing_field, hairline, hover_fill, muted, notice, page, page_column, page_header,
     paint_cached_text, paint_hover, paint_icon, paint_meter, paint_path, paint_status_indicator, paint_truncated_text,
     pointer_in, row_galley_top, search_field, text_field, text_tooltip, toggle_switch, tooltip,
@@ -600,6 +602,7 @@ enum AccountAction {
     SetEnabled(bool),
     SetNext(bool),
     ClearLimit,
+    Ask(AccountTask),
 }
 
 /// Accounts per provider with their usage, and which one new agents use.
@@ -608,6 +611,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
     let connected = matches!(state.connection, crate::state::ConnectionState::Connected(_));
     let refreshing = state.subscriptions_refreshing;
     let mut refresh = false;
+    let mut added = None;
     let mut action: Option<(String, AccountAction)> = None;
     let subs = &state.subscriptions;
 
@@ -643,6 +647,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
             } else {
                 button.icon(Icon::RefreshCw)
             };
+            ui.add_enabled_ui(connected, |ui| added = add_button(ui, &p));
             ui.add_enabled_ui(connected && !refreshing, |ui| {
                 refresh |= button.show(ui, &p).clicked();
             });
@@ -658,7 +663,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(8.0);
         }
         if subs.accounts.is_empty() {
-            let detail = "Add accounts in the paseo-subscriptions plugin, then refresh.";
+            let detail = "Choose Add account to sign in to a provider.";
             empty_state(ui, &p, Icon::Gauge, "No accounts", detail, None);
             return;
         }
@@ -699,6 +704,10 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
 
     if refresh {
         state.refresh_subscriptions_usage();
+        ui.ctx().request_repaint();
+    }
+    if let Some(family) = added {
+        state.open_account_dialog(AccountTask::SignIn, family.to_owned(), None);
         ui.ctx().request_repaint();
     }
     if let Some((account_id, action)) = action {
@@ -802,6 +811,9 @@ fn account_card(
                     if toggle_switch(ui, p, &mut enabled, &account.label) {
                         action = Some(AccountAction::SetEnabled(enabled));
                     }
+                    if let Some(task) = account_menu(ui, p, account) {
+                        action = Some(AccountAction::Ask(task));
+                    }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                         account_title(ui, p, account);
@@ -827,11 +839,13 @@ fn account_card(
                     usage_row(ui, p, window, account.disabled, label_w);
                 }
             }
-            if account.status == "signed_out" {
+            if let Some(note) = usage_note(account) {
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(muted(p,
-                    "Sign in again on the Subscriptions page of the Paseo app, under More actions.",
-                )).wrap());
+                ui.add(egui::Label::new(muted(p, note)).wrap());
+            }
+            if let Some(resets) = account.usage.as_ref().and_then(|usage| usage.resets.as_ref()).filter(|resets| resets.available > 0) {
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(muted(p, resets_line(resets))).wrap());
             }
             if !account.disabled
                 && let Some(picked) = account_buttons(ui, p, account)
@@ -1015,6 +1029,12 @@ fn account_actions(account: &SubscriptionAccount) -> Vec<(&'static str, AccountA
     let signed_out = account.status == "signed_out";
     let limited = account.status == "limited" || account.limited_until.is_some();
     let mut buttons = Vec::new();
+    if signed_out && account.can_sign_in() {
+        buttons.push(("Sign in", AccountAction::Ask(AccountTask::SignIn)));
+    }
+    if limited && account.usable_reset().is_some() {
+        buttons.push(("Use a banked reset", AccountAction::Ask(AccountTask::Redeem)));
+    }
     if account.limited_until.is_some() {
         buttons.push(("Clear limit", AccountAction::ClearLimit));
     }
@@ -1035,6 +1055,9 @@ fn signed_out_accounts_can_clear_but_cannot_be_selected() {
     let mut account: SubscriptionAccount = serde_json::from_value(serde_json::json!({
         "id": "work", "family": "claude", "status": "signed_out"
     })).unwrap();
+    let sign_in = ("Sign in", AccountAction::Ask(AccountTask::SignIn));
+    assert_eq!(account_actions(&account), [sign_in]);
+    account.auth = "api".into();
     assert!(account_actions(&account).is_empty());
     account.next_agent_until = Some("later".into());
     assert_eq!(account_actions(&account), [("Clear next agent", AccountAction::SetNext(false))]);
@@ -1078,11 +1101,25 @@ fn account_buttons(ui: &mut Ui, p: &Palette, account: &SubscriptionAccount) -> O
 
 /// Shows the change at once and asks the plugin to make it.
 fn apply_account_action(state: &mut AppState, account_id: String, action: &AccountAction) {
+    if let AccountAction::Ask(task) = action {
+        let account = state.subscriptions.accounts.iter().find(|account| account.id == account_id).cloned();
+        if let Some(account) = account {
+            state.open_account_dialog(*task, account.family.clone(), Some(&account));
+            state.changes.everything();
+        }
+        return;
+    }
+    if !matches!(state.connection, crate::state::ConnectionState::Connected(_)) {
+        state.show_toast("The daemon is not connected");
+        return;
+    }
+    state.keep_accounts();
     let accounts = &mut state.subscriptions.accounts;
     let Some(index) = accounts.iter().position(|a| a.id == account_id) else {
         return;
     };
     let (method, input) = match action {
+        AccountAction::Ask(_) => return,
         AccountAction::SetDefault => {
             let family = accounts[index].family.clone();
             for account in accounts.iter_mut().filter(|a| a.family == family) {
@@ -1124,33 +1161,60 @@ fn apply_account_action(state: &mut AppState, account_id: String, action: &Accou
 /// Slash commands that expand to longer prompts.
 pub fn show_aliases_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let mut save = false;
+    let mut change = None;
     let mut action = None;
+    let mut reload = false;
 
     page(ui, "paseo_aliases_screen", PAGE_WIDTH, |ui| {
         let subtitle = "Turn slash commands into prompts. Use {args} to insert the text after the command.";
         page_header(ui, &p, "Aliases", subtitle, |_| {});
-        crate::ui::widgets::card(ui, &p, |ui| save = alias_form(ui, &p, state));
+        crate::ui::widgets::card(ui, &p, |ui| change = alias_form(ui, &p, state));
         ui.add_space(20.0);
 
+        if let Some(error) = &state.aliases.load_error {
+            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, &format!("Could not load the aliases: {error}"));
+            ui.add_space(8.0);
+            reload = TextButton::new(ButtonKind::Secondary, "Try again").show(ui, &p).clicked();
+            ui.add_space(16.0);
+        }
+
+        if state.aliases.aliases.is_empty() && state.aliases.revision.is_empty() {
+            if state.aliases.load_error.is_none() {
+                empty_state(ui, &p, Icon::SquareSlash, "Loading aliases", "Reading them from the daemon.", None);
+            }
+            return;
+        }
         if state.aliases.aliases.is_empty() {
             let detail = "Add one above, then type it in a message.";
             empty_state(ui, &p, Icon::SquareSlash, "No aliases yet", detail, None);
             return;
         }
         section_title(ui, &p, "Your aliases", Some(state.aliases.aliases.len()));
+        if state.aliases.aliases.len() > UNSEARCHED_ALIASES || !state.aliases.filter.is_empty() {
+            let width = ui.available_width();
+            search_field(ui, &p, "alias_search", &mut state.aliases.filter, "Search aliases", width);
+            ui.add_space(8.0);
+        }
+        let found = state.aliases.found();
+        if found.is_empty() {
+            let detail = "No command or text contains this.";
+            empty_state(ui, &p, Icon::Search, "No matching aliases", detail, None);
+            return;
+        }
+        // Of all aliases, so that a search does not move the texts.
         let names: Vec<_> = state.aliases.aliases.keys().map(|name| format!("/{name}")).collect();
         let font = alias_font();
         let names = names.iter().map(String::as_str);
         let name_w = column_width(ui, names, &font, ui_row(132.0), ui.available_width() * 0.3);
         list_card(ui, &p, |ui| {
-            for (i, (name, expansion)) in state.aliases.aliases.iter().enumerate() {
+            for (i, name) in found.into_iter().enumerate() {
+                let expansion = &state.aliases.aliases[name];
                 if i > 0 {
                     hairline(ui, &p);
                 }
-                let asks = state.aliases.removing.as_ref() == Some(name);
+                let asks = state.aliases.removing.as_deref() == Some(name);
                 if let Some(chosen) = alias_row(ui, &p, name, expansion, name_w, asks) {
-                    action = Some((chosen, name.clone()));
+                    action = Some((chosen, name.to_owned()));
                 }
             }
         });
@@ -1164,19 +1228,26 @@ pub fn show_aliases_screen(ui: &mut Ui, state: &mut AppState) {
                 aliases.new_expansion = aliases.aliases.get(&name).cloned().unwrap_or_default();
                 aliases.new_name = format!("/{name}");
                 aliases.error = None;
+                aliases.focus_text = true;
             }
             AliasAction::Ask => aliases.removing = Some(name),
             AliasAction::Keep => {}
-            AliasAction::Remove => save |= aliases.aliases.remove(&name).is_some(),
+            AliasAction::Remove => change = Some(AliasChange { name, text: None }),
         }
     }
-    if save {
-        state.save_aliases_to_daemon();
+    if let Some(change) = change {
+        state.save_alias(change);
+    }
+    if reload {
+        state.read_aliases();
     }
 }
 
-/// Draws the fields for adding or replacing an alias. Returns whether one was added.
-fn alias_form(ui: &mut Ui, p: &Palette, state: &mut AppState) -> bool {
+/// Aliases that a page shows without a search field.
+const UNSEARCHED_ALIASES: usize = 5;
+
+/// Draws the fields for adding or replacing an alias. Returns the one to store.
+fn alias_form(ui: &mut Ui, p: &Palette, state: &mut AppState) -> Option<AliasChange> {
     const NAME_W: f32 = 184.0;
     let aliases = &mut state.aliases;
     let mut submit = false;
@@ -1188,9 +1259,19 @@ fn alias_form(ui: &mut Ui, p: &Palette, state: &mut AppState) -> bool {
         );
     };
     let stacked = ui.available_width() < 480.0;
-    let ready = !aliases.new_name.trim().is_empty() && !aliases.new_expansion.trim().is_empty();
+    let typed = aliases.new_name.trim().trim_start_matches('/');
+    let replaced = aliases.aliases.get(typed).filter(|text| *text != aliases.new_expansion.trim());
+    let replaced = replaced.map(|_| typed.to_owned());
+    let is_saving = aliases.saving.is_some();
+    let ready = !is_saving && !aliases.new_name.trim().is_empty() && !aliases.new_expansion.trim().is_empty();
+    let focus_text = std::mem::take(&mut aliases.focus_text);
     let save_button = |ui: &mut Ui| {
-        let button = TextButton::new(ButtonKind::Primary, "Save alias");
+        let label = match (is_saving, &replaced) {
+            (true, _) => "Saving",
+            (false, Some(_)) => "Replace",
+            (false, None) => "Save alias",
+        };
+        let button = TextButton::new(ButtonKind::Primary, label);
         ui.add_enabled_ui(ready, |ui| button.show(ui, p).clicked())
             .inner
     };
@@ -1207,7 +1288,11 @@ fn alias_form(ui: &mut Ui, p: &Palette, state: &mut AppState) -> bool {
         let id = ui.make_persistent_id("alias_text");
         let enter = ui.memory(|m| m.has_focus(id))
             && ui.input_mut(|i| take_enter(&mut i.events, |m| !m.shift));
-        growing_field(ui, p, "alias_text", text, hint, width);
+        let field = growing_field(ui, p, "alias_text", text, hint, width);
+        if focus_text {
+            ui.memory_mut(|m| m.request_focus(id));
+            field.scroll_to_me(Some(Align::Center));
+        }
         enter
     };
     if stacked {
@@ -1250,30 +1335,32 @@ fn alias_form(ui: &mut Ui, p: &Palette, state: &mut AppState) -> bool {
             });
         });
     }
-    let mut added = false;
-    if submit {
+    let mut change = None;
+    if submit && !is_saving {
         let name = aliases.new_name.trim().trim_start_matches('/').to_owned();
         let expansion = aliases.new_expansion.trim().to_owned();
         aliases.error = match validate_alias_name(&name) {
             Err(error) => Some(error),
             Ok(()) if expansion.is_empty() => Some("Enter the text it expands to.".to_owned()),
             Ok(()) => {
-                aliases.aliases.insert(name, expansion);
-                aliases.new_name.clear();
-                aliases.new_expansion.clear();
-                added = true;
+                change = Some(AliasChange { name, text: Some(expansion) });
                 None
             }
         };
     }
-    if let Some(error) = &aliases.error {
+    let line = match (&aliases.error, replaced) {
+        (Some(error), _) => Some((error.clone(), p.status_danger)),
+        (None, Some(name)) if !is_saving => {
+            Some((format!("/{name} exists. Saving replaces its text."), p.foreground_muted))
+        }
+        _ => None,
+    };
+    if let Some((text, color)) = line {
         ui.add_space(8.0);
-        let text = RichText::new(error)
-            .font(ui_font(Weight::Regular, 12.0))
-            .color(p.status_danger);
-        ui.add(egui::Label::new(text).selectable(true));
+        let text = RichText::new(text).font(ui_font(Weight::Regular, 12.0)).color(color);
+        ui.add(egui::Label::new(text).selectable(true).wrap());
     }
-    added
+    change
 }
 
 enum AliasAction {
@@ -1297,7 +1384,7 @@ fn alias_row(
 ) -> Option<AliasAction> {
     /// The narrowest text column that still fits beside the name.
     const MIN_TEXT_W: f32 = 200.0;
-    const BUTTONS_W: f32 = 106.0;
+    const BUTTONS_W: f32 = 132.0;
     /// The same with the question in place of the buttons.
     const QUESTION_W: f32 = 160.0;
     /// Lines of a long expansion that a folded row shows.
@@ -1387,12 +1474,14 @@ fn alias_row(
         } else {
             (Icon::ListChevronsUpDown, "Show all")
         };
-        let at = remove_at - Vec2::new(52.0, 0.0);
+        let at = remove_at - Vec2::new(78.0, 0.0);
         let fold = IconButton::new(icon, label).small();
         if fold.show_at(ui, p, at, slot.id.with("fold")).clicked() {
             remember_flag(&key, !open);
         }
     }
+    let copy = Rect::from_center_size(remove_at - Vec2::new(52.0, 0.0), Vec2::splat(24.0));
+    copy_button_at(ui, p, copy, slot.id.with("copy"), &format!("Copy the text of /{name}"), expansion);
     if edit
         .show_at(ui, p, remove_at - Vec2::new(26.0, 0.0), slot.id.with("edit"))
         .clicked()
@@ -1424,10 +1513,15 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut scan = false;
     let mut action = None;
+    let mut clean = None;
     let now = state.frame_now_secs;
     let sample = (state.processes.revision, now.div_euclid(60));
     if state.cleanup.long_running.0 != sample {
         state.cleanup.long_running = (sample, state.processes.snapshot.long_running(now));
+    }
+    let versions = (state.agents_version, state.workspaces_version, now.div_euclid(60));
+    if state.cleanup.stale.0 != versions {
+        state.cleanup.stale = (versions, state.find_stale());
     }
     let cleanup = &mut state.cleanup;
     if let Some(deadline) = cleanup.scan_deadline
@@ -1470,7 +1564,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     };
 
     page(ui, "paseo_cleanup_screen", PAGE_WIDTH, |ui| {
-        let subtitle = "Scan for stuck agents and review stalled work.";
+        let subtitle = "End stuck subagents, and archive what was quiet for a week.";
         page_header(ui, &p, "Cleanup", subtitle, |ui| {
             let label = if scanning { "Scanning" } else { "Rescan" };
             ui.add_enabled_ui(!scanning, |ui| {
@@ -1480,6 +1574,10 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
                     .clicked();
             });
         });
+        if let Some(error) = &cleanup.error {
+            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, error);
+            ui.add_space(16.0);
+        }
         if let Some(message) = &cleanup.last_message {
             notice(ui, &p, Icon::CircleCheck, Tone::Success, message);
             ui.add_space(16.0);
@@ -1525,12 +1623,14 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         }
         ui.add_space(20.0);
         let long_running = &cleanup.long_running.1;
-        if cleanup.stuck_agents.is_empty() && provider_candidates.is_empty() && long_running.is_empty() {
+        let stale = &cleanup.stale.1;
+        let is_stuck = !cleanup.stuck_agents.is_empty() || !provider_candidates.is_empty() || !long_running.is_empty();
+        if !is_stuck && stale.is_empty() {
             let sampling = state.sees_processes() && state.processes.snapshot.cores == 0;
             let (title, detail) = if scanning || sampling {
                 ("Scanning", "Checking transcripts, provider subagent status and subprocesses.")
             } else {
-                ("Nothing is stuck", "Silent subagents and subprocesses older than an hour show up here.")
+                ("Nothing to clean up", "Stuck subagents, subprocesses older than an hour and what was quiet for a week show up here.")
             };
             empty_state(ui, &p, Icon::BrushCleaning, title, detail, None);
             return;
@@ -1538,7 +1638,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
         if !provider_candidates.is_empty() {
             section_title(ui, &p, "Still reported running after an hour", None);
             for agent in cleanup_oldest_first(&provider_candidates) {
-                action = stuck_agent_card(ui, &p, agent, true, None).or(action.take());
+                action = stuck_agent_card(ui, &p, agent, true, true, None).or(action.take());
                 ui.add_space(8.0);
             }
         }
@@ -1548,7 +1648,8 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             }
             section_title(ui, &p, "Stuck Claude subagents", None);
             for agent in cleanup_oldest_first(&cleanup.stuck_agents) {
-                action = stuck_agent_card(ui, &p, agent, false, cleanup.scan_deadline).or(action.take());
+                let can_end = cleanup.purging.is_none();
+                action = stuck_agent_card(ui, &p, agent, false, can_end, cleanup.scan_deadline).or(action.take());
                 ui.add_space(8.0);
             }
         }
@@ -1569,8 +1670,12 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
                 ui.add_space(8.0);
             }
         }
+        clean = super::stale::show(ui, &p, stale);
     });
 
+    if let Some(clean) = clean {
+        super::stale::apply(state, clean);
+    }
     if scan {
         state.trigger_cleanup_scan();
     }
@@ -1657,10 +1762,10 @@ fn cleanup_oldest_first(agents: &[StuckAgent]) -> Vec<&StuckAgent> {
 }
 
 /// Room for the chevron at the end of a row that opens a chat.
-const OPENS_W: f32 = 30.0;
+pub(super) const OPENS_W: f32 = 30.0;
 
 /// Makes `row` a button that opens a chat, with a chevron at its end.
-fn opening_row(ui: &Ui, p: &Palette, row: Rect, id: egui::Id, label: &str, radius: CornerRadius) -> egui::Response {
+pub(super) fn opening_row(ui: &Ui, p: &Palette, row: Rect, id: egui::Id, label: &str, radius: CornerRadius) -> egui::Response {
     let resp = ui.interact(row, id, Sense::click());
     crate::render_cache::record_widget(&resp);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
@@ -1782,6 +1887,7 @@ fn stuck_agent_card(
     p: &Palette,
     agent: &StuckAgent,
     review: bool,
+    can_end: bool,
     scan: Option<std::time::Instant>,
 ) -> Option<CleanupAction> {
     let mut action = None;
@@ -1794,7 +1900,7 @@ fn stuck_agent_card(
             count => format!("End {count} subagents"),
         };
         let names = (title, agent.cwd.as_deref());
-        let (open, ended) = cleanup_card_head(ui, p, names, true, (!review).then_some(end.as_str()));
+        let (open, ended) = cleanup_card_head(ui, p, names, true, (!review && can_end).then_some(end.as_str()));
         confirming |= ended;
         if open {
             action = Some(CleanupAction::Open(agent.agent_id.clone(), None));
@@ -1864,11 +1970,16 @@ fn stuck_agent_card(
 
 /// Drops the agent from the list at once and asks the plugin to end its subagents.
 fn purge_agent(state: &mut AppState, agent_id: &str) {
+    // One at a time, as an answer does not say which agent it is about.
+    if state.cleanup.purging.is_some() {
+        return;
+    }
     let stuck = &mut state.cleanup.stuck_agents;
     let Some(index) = stuck.iter().position(|a| a.agent_id == agent_id) else {
         return;
     };
     let agent = stuck.remove(index);
+    state.cleanup.purging = Some(agent.clone());
     let task_ids: Vec<String> = agent.subagents.into_iter().map(|s| s.task_id).collect();
     let scan = ScanAgent {
         agent_id: agent.agent_id,
@@ -2288,5 +2399,173 @@ mod tests {
         });
         out.drop_without_applying_deltas();
         assert!(take_animated(), "refreshing subscriptions screen should spin");
+    }
+
+    mod aliases {
+        use super::*;
+        use crate::client::{DaemonClientHandle, DaemonEvent};
+        use crate::state::ConnectionState;
+        use tokio::sync::mpsc::UnboundedReceiver;
+
+        struct Page {
+            ctx: egui::Context,
+            state: AppState,
+            sent: UnboundedReceiver<UiCommand>,
+            events: crossbeam_channel::Sender<DaemonEvent>,
+        }
+
+        impl Page {
+            fn new() -> Self {
+                let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+                let (cmd_tx, sent) = tokio::sync::mpsc::unbounded_channel();
+                let (events, event_rx) = crossbeam_channel::unbounded();
+                state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+                state.connection = ConnectionState::Connected(Default::default());
+                let plugin = json!({ "id": "paseo-alias", "name": "Aliases", "path": "/p", "enabled": true, "status": "running" });
+                state.plugins = vec![serde_json::from_value(plugin).unwrap()];
+                state.active_view = ActiveView::Aliases;
+                let mut page = Self { ctx, state, sent, events };
+                page.answer("read", json!({ "status": "ready", "revision": "1", "values": { "aliases": { "fix": "Fix {args}", "rev": "Review it" } } }));
+                page
+            }
+
+            fn answer(&mut self, call: &str, output: serde_json::Value) {
+                let method = format!("settings.aliases.{call}");
+                let event = DaemonEvent::PluginRpcResponse { plugin_id: "paseo-alias".into(), method, refresh_usage: false, output };
+                self.events.send(event).unwrap();
+                self.state.drain_daemon_events(&self.ctx);
+            }
+
+            /// The aliases of each write that was sent, and whether a read was.
+            fn sent(&mut self) -> (Vec<serde_json::Value>, bool) {
+                let (mut writes, mut reads) = (Vec::new(), false);
+                while let Ok(command) = self.sent.try_recv() {
+                    if let UiCommand::PluginRpc { method, input, .. } = command {
+                        match method.as_str() {
+                            "settings.aliases.write" => writes.push(input["values"]["aliases"].clone()),
+                            "settings.aliases.read" => reads = true,
+                            _ => {}
+                        }
+                    }
+                }
+                (writes, reads)
+            }
+
+            fn draw(&mut self) -> Vec<(String, Pos2)> {
+                let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 900.0)));
+                let state = &mut self.state;
+                let output = self.ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| show_aliases_screen(ui, state));
+                let texts = output.shapes.iter().filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos + text.galley.size() * 0.5)),
+                    _ => None,
+                });
+                let texts = texts.collect();
+                output.drop_without_applying_deltas();
+                texts
+            }
+
+            fn shows(&mut self, part: &str) -> bool {
+                self.draw();
+                self.draw().iter().any(|(text, _)| text.contains(part))
+            }
+
+            fn save(&mut self, name: &str, text: &str) {
+                self.state.aliases.new_name = format!("/{name}");
+                self.state.aliases.new_expansion = text.into();
+                self.state.save_alias(AliasChange { name: name.into(), text: Some(text.into()) });
+            }
+        }
+
+        #[test]
+        fn a_refused_alias_stays_in_the_form_and_out_of_the_list() {
+            let conflict = json!({ "status": "conflict", "error": "Settings changed" });
+            let invalid = json!({ "status": "invalid", "error": "too long" });
+            for (output, reason, reads) in [(conflict, "changed in the meantime", true), (invalid, "too long", false)] {
+                let mut page = Page::new();
+                page.sent();
+                page.save("new", "Do it");
+                assert_eq!(page.sent().0, [json!({ "fix": "Fix {args}", "new": "Do it", "rev": "Review it" })]);
+                assert!(!page.state.aliases.aliases.contains_key("new"));
+                page.answer("write", output);
+                assert!(!page.state.aliases.aliases.contains_key("new"));
+                assert_eq!(page.state.aliases.new_expansion, "Do it");
+                assert!(page.shows(reason));
+                assert_eq!(page.sent().1, reads);
+            }
+        }
+
+        #[test]
+        fn a_failed_call_or_a_lost_connection_keeps_the_text_too() {
+            let mut page = Page::new();
+            page.save("new", "Do it");
+            let method = "settings.aliases.write".to_owned();
+            let failed = DaemonEvent::PluginRpcFailed { plugin_id: "paseo-alias".into(), method, refresh_usage: false, reason: "disk full".into() };
+            page.events.send(failed).unwrap();
+            page.state.drain_daemon_events(&page.ctx);
+            assert!(page.shows("/new was not saved: disk full"));
+            assert_eq!(page.state.aliases.new_expansion, "Do it");
+
+            page.state.connection = ConnectionState::Disconnected("gone".into());
+            page.sent();
+            page.save("new", "Do it");
+            assert!(page.sent().0.is_empty());
+            assert!(page.shows("the daemon is not connected"));
+        }
+
+        #[test]
+        fn a_saved_alias_clears_the_form_unless_it_was_edited_meanwhile() {
+            for (typed, left) in [("Do it", ""), ("Do it now", "Do it now")] {
+                let mut page = Page::new();
+                page.save("new", "Do it");
+                page.state.aliases.new_expansion = typed.into();
+                page.answer("write", json!({ "status": "saved", "revision": "2", "values": { "aliases": { "new": "Do it" } } }));
+                assert_eq!(page.state.aliases.new_expansion, left);
+                assert_eq!(page.state.aliases.revision, "2");
+                assert!(page.state.aliases.aliases.contains_key("new"));
+            }
+        }
+
+        #[test]
+        fn a_name_that_exists_is_announced_before_its_text_is_replaced() {
+            let mut page = Page::new();
+            page.state.aliases.new_name = "/fix".into();
+            page.state.aliases.new_expansion = "Other".into();
+            assert!(page.shows("/fix exists. Saving replaces its text.") && page.shows("Replace"));
+            page.state.aliases.new_name = "/fix2".into();
+            assert!(!page.shows("exists") && page.shows("Save alias"));
+        }
+
+        #[test]
+        fn search_looks_in_names_and_texts() {
+            let mut page = Page::new();
+            for (filter, found) in [("", vec!["fix", "rev"]), ("/RE", vec!["rev"]), ("args", vec!["fix"]), ("zz", vec![])] {
+                page.state.aliases.filter = filter.into();
+                assert_eq!(page.state.aliases.found(), found, "{filter:?}");
+            }
+            assert!(page.shows("No matching aliases"));
+        }
+
+        #[test]
+        fn the_alias_command_saves_and_gives_the_text_back_when_it_fails() {
+            let mut page = Page::new();
+            page.sent();
+            let run = |page: &mut Page, text: &str| {
+                page.state.composer_text = text.into();
+                page.state.send_composer_message();
+                page.state.composer_text.clone()
+            };
+            assert_eq!(run(&mut page, "/alias add /ship Ship {args} today"), "");
+            assert_eq!(page.sent().0[0]["ship"], "Ship {args} today");
+            page.answer("write", json!({ "status": "invalid", "error": "too long" }));
+            assert_eq!(page.state.composer_text, "/alias add /ship Ship {args} today");
+            assert_eq!(run(&mut page, "/alias remove nope"), "/alias remove nope");
+            assert_eq!(run(&mut page, "/alias add Bad text"), "/alias add Bad text");
+            assert!(page.sent().0.is_empty());
+            assert_eq!(run(&mut page, "/alias remove fix"), "");
+            assert!(page.sent().0[0].get("fix").is_none());
+            page.answer("write", json!({ "status": "saved", "revision": "2", "values": { "aliases": {} } }));
+            assert_eq!(run(&mut page, "/alias"), "");
+            assert_eq!(page.state.active_view, ActiveView::Aliases);
+        }
     }
 }

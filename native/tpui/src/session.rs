@@ -290,6 +290,7 @@ pub struct Session {
     compiled_screen: Option<(String, String)>,
     focus_mode: bool,
     yolo_mode: bool,
+    yolo_until: Option<i64>,
     #[serde(deserialize_with = "lenient")]
     focus: Option<Focus>,
     #[serde(deserialize_with = "lenient")]
@@ -534,6 +535,7 @@ impl Session {
             compiled_screen: state.selected_aot_screen.clone(),
             focus_mode: state.focus_mode,
             yolo_mode: state.yolo_mode,
+            yolo_until: state.yolo_until,
             focus: current_focus(ctx),
             sidebar: SidebarView {
                 shown: state.show_left_sidebar,
@@ -662,6 +664,8 @@ impl Session {
         state.sweep_later = self.sweep_later;
         [state.inbox_open, state.working_open, state.tools_open] = self.sidebar_sections;
         state.yolo_mode = self.yolo_mode;
+        state.yolo_until = self.yolo_until;
+        state.expire_yolo_mode(jiff::Timestamp::now().as_second());
         state.arena.restore_pinned_workspaces(self.pinned_arena_workspaces);
         if self.view == ActiveView::Arena {
             state
@@ -1174,6 +1178,25 @@ mod tests {
         let mut after = state();
         Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
         assert!(after.yolo_mode && !after.vibe.active);
+    }
+
+    #[test]
+    fn the_time_limit_of_yolo_mode_survives_a_restart_and_ends_it() {
+        let dir = TempDir::new("yolo-limit");
+        let ctx = egui::Context::default();
+        let mut before = state();
+        before.enable_yolo_mode_for(Some(15));
+        let until = before.yolo_until;
+        let restart = |before: &AppState| {
+            SessionKeeper::new(dir.0.clone(), WindowView::default()).save(&ctx, before);
+            let mut after = state();
+            Session::load(&dir.0).restore(&ctx, &mut after, &dir.0);
+            after
+        };
+        let after = restart(&before);
+        assert!(after.yolo_mode && after.yolo_until == until && until.is_some());
+        before.yolo_until = Some(1);
+        assert!(!restart(&before).yolo_mode, "it ended while the app was closed");
     }
 
     #[test]
