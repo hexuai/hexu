@@ -588,6 +588,7 @@ impl TimelineRow {
 const TIMELINE_PAGE: u32 = 100;
 /// How many round trips are kept.
 pub const RTT_HISTORY: usize = 24;
+const SUBSCRIPTIONS_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Where someone stopped reading a conversation.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -2580,9 +2581,10 @@ pub struct AppState {
     /// Last hostname reported by the active daemon URL, kept across transient reconnects
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
-    pub rtt_ms: Option<u32>,
-    /// Recent RTT samples (ms), oldest first.
-    pub rtt_history: VecDeque<u32>,
+    pub rtt: Option<Duration>,
+    subscriptions_asked: Option<Instant>,
+    /// Recent round trips, oldest first.
+    pub rtt_history: VecDeque<Duration>,
     pub daemon_status: Option<DaemonStatus>,
     /// LAN discovery, PIN pairing, and remote relay management state.
     pub lan: LanPairingState,
@@ -2934,7 +2936,8 @@ impl AppState {
             last_connected_hostname: None,
             daemon_url,
             daemon_password,
-            rtt_ms: None,
+            rtt: None,
+            subscriptions_asked: None,
             rtt_history: VecDeque::new(),
             daemon_status: None,
             lan: LanPairingState::default(),
@@ -5126,7 +5129,7 @@ impl AppState {
             let updated = match &ev {
                 DaemonEvent::AgentDelta(delta) => Some(delta.id.clone()),
                 DaemonEvent::AgentUpsert(snap, _) => Some(snap.id.clone()),
-                DaemonEvent::TimelineStreamItem { .. } | DaemonEvent::RttMs(_) => None,
+                DaemonEvent::TimelineStreamItem { .. } | DaemonEvent::Rtt(_) => None,
                 _ => {
                     self.changes.everything();
                     None
@@ -5326,14 +5329,17 @@ impl AppState {
                 DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
                     self.hear_for_plugin(plugin_id, sub, news);
                 }
-                DaemonEvent::RttMs(ms) => {
-                    self.rtt_ms = Some(ms);
+                DaemonEvent::Rtt(rtt) => {
+                    self.rtt = Some(rtt);
+                    self.changes.pane(crate::pane::Pane::Sidebar);
                     if self.rtt_history.len() >= RTT_HISTORY {
                         self.rtt_history.pop_front();
                     }
-                    self.rtt_history.push_back(ms);
-                    // The plugin announces no account changes, so ask at each ping.
-                    self.refresh_subscriptions();
+                    self.rtt_history.push_back(rtt);
+                    // The plugin announces no account changes, so ask now and then.
+                    if self.subscriptions_asked.is_none_or(|at| at.elapsed() >= SUBSCRIPTIONS_INTERVAL) {
+                        self.refresh_subscriptions();
+                    }
                 }
                 DaemonEvent::DaemonStatus(st) => {
                     self.daemon_status = Some(st);
@@ -6814,6 +6820,7 @@ impl AppState {
 
     fn refresh_subscriptions(&mut self) {
         if self.use_builtin_subscriptions() && self.has_plugin("paseo-subscriptions") {
+            self.subscriptions_asked = Some(Instant::now());
             self.send_cmd(UiCommand::PluginRpc {
                 plugin_id: "paseo-subscriptions".into(),
                 method: "subscriptions.state".into(),
@@ -8531,7 +8538,7 @@ impl AppState {
     pub fn clear_host_state(&mut self) {
         self.arena.disconnected();
         self.spydr.disconnected();
-        self.rtt_ms = None;
+        self.rtt = None;
         self.rtt_history.clear();
         self.agent_data.reset_host();
         self.graph.reset_host();
@@ -11322,6 +11329,15 @@ impl AppState {
 }
 
 /// Formats a duration in seconds compactly, e.g. "42s", "1m 24s", "1h 5m".
+/// The time a message takes to the daemon and back, in the largest unit that does not show zero.
+pub fn format_latency(rtt: Duration) -> String {
+    match rtt.as_nanos() {
+        ns @ 0..1_000 => format!("{ns} ns"),
+        ns @ 1_000..1_000_000 => format!("{} µs", ns / 1_000),
+        ns => format!("{} ms", ns / 1_000_000),
+    }
+}
+
 pub fn format_duration_secs(secs: i64) -> String {
     let secs = secs.max(0);
     if secs < 60 {
@@ -12854,12 +12870,20 @@ mod tests {
                 None,
             ),
         };
-        assert_eq!(requests(&mut state, DaemonEvent::RttMs(1)), 0, "the plugin is not running");
+        assert_eq!(requests(&mut state, DaemonEvent::Rtt(Duration::from_millis(1))), 0, "the plugin is not running");
         state.plugins = vec![
             serde_json::from_value(json!({ "id": "paseo-subscriptions", "enabled": true, "status": "running" }))
                 .expect("plugin"),
         ];
-        assert_eq!(requests(&mut state, DaemonEvent::RttMs(1)), 1);
+        assert_eq!(requests(&mut state, DaemonEvent::Rtt(Duration::from_millis(1))), 1);
+        assert_eq!(requests(&mut state, DaemonEvent::Rtt(Duration::from_millis(1))), 0, "asked a moment ago");
+        state.subscriptions_asked = Instant::now().checked_sub(SUBSCRIPTIONS_INTERVAL);
+        assert_eq!(requests(&mut state, DaemonEvent::Rtt(Duration::from_millis(1))), 1);
+        state.changes = Default::default();
+        requests(&mut state, DaemonEvent::Rtt(Duration::from_micros(80)));
+        let mut sidebar = crate::pane::Changes::default();
+        sidebar.pane(crate::pane::Pane::Sidebar);
+        assert_eq!(state.changes, sidebar, "a new latency is painted");
         assert_eq!(requests(&mut state, switched()), 1);
     }
 

@@ -2516,11 +2516,6 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     });
 }
 
-/// Daemon round-trip latency.
-fn latency_text(ms: u32) -> String {
-    if ms == 0 { "<1 ms".to_owned() } else { format!("{ms} ms") }
-}
-
 fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
     let (color, label) = match &state.connection {
         ConnectionState::Connected(_) => (p.dot_success, "Online"),
@@ -2552,12 +2547,12 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
 
     let mut x = badge.right() + 7.0;
     let font = ui_font(Weight::Regular, 12.0);
-    if let Some(rtt) = state.rtt_ms {
+    if let Some(rtt) = state.rtt {
         let latency = paint_cached_text(
             ui.painter(),
             Pos2::new(x, cy),
             Align2::LEFT_CENTER,
-            latency_text(rtt),
+            crate::state::format_latency(rtt),
             font.clone(),
             p.foreground_muted,
         );
@@ -2677,8 +2672,8 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
                 info.hostname.as_str()
             };
             let mut tip = format!("Connected to {host}");
-            if let Some(rtt) = state.rtt_ms {
-                tip.push_str(&format!(", {}", latency_text(rtt)));
+            if let Some(rtt) = state.rtt {
+                tip.push_str(&format!(", {}", crate::state::format_latency(rtt)));
             }
             (host.to_owned(), tip)
         }
