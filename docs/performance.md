@@ -19,6 +19,24 @@
 
 ---
 
+## Favorites in the statistics
+
+2026-12-29, Ryzen 9 9950X, shared host at load 44–92. The favorite prompt comes from Paseo's database,
+here 7.8 GB with 2.0 million timeline rows. About 14,000 of them are messages. The first count reads the
+messages of each agent through the index on scope and type. Later counts read new rows only.
+
+| First count, release builds, one run each | Time from opening the page | Prompts |
+| --- | ---: | ---: |
+| Scan of all rows, run second with the file partly cached | 27.4 s | 8,815 |
+| By index | 3.3 s | 8,814 |
+
+One message arrived between the runs. Both builds dropped about 90 messages with an id that another
+message had. Ids are now compared together with the time.
+
+A report over 97,630 rows of usage gives the same numbers as before, now with favorites. Its maps use the
+fast hasher of the app. Over four alternating runs, at a load above 100, instructions went from 9.36 to
+8.05 G and cycles from 9.07 to 9.33 G, so there is no gain in time to claim.
+
 ## Closing a browser tab
 
 2026-12-29, Ryzen 9 9950X, shared host at load 140–240. The browser engine handles one command at a

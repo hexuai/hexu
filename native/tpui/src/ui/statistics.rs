@@ -8,7 +8,7 @@ use crate::state::{
 use crate::statistics::Data;
 use crate::statistics::prices::Prices;
 use crate::statistics::report::{
-    Bar, Filter, Line, Metric, PROVIDERS, Part, Range, Report, Step, Sum, WEEKS,
+    Bar, Favorite, Favorites, Filter, Line, Metric, PROVIDERS, Part, Range, Report, Step, Sum, WEEKS,
 };
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card};
@@ -24,7 +24,7 @@ use egui::{
 };
 use fastframe_fonts::Weight;
 use jiff::ToSpan as _;
-use jiff::civil::Date;
+use jiff::civil::{Date, Weekday};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -61,6 +61,18 @@ struct Label {
     detail: String,
 }
 
+/// One of the favorites, as it is shown.
+#[derive(Clone, Debug, Default)]
+struct FavoriteCell {
+    title: &'static str,
+    value: String,
+    detail: String,
+    /// The lines of its tooltip.
+    more: Vec<String>,
+    /// What a click leaves on the page.
+    only: Option<(Part, Favorite)>,
+}
+
 #[derive(Default)]
 pub struct StatisticsPage {
     pub filter: Filter,
@@ -75,6 +87,7 @@ struct Shown {
     report: Report,
     levels: Vec<u8>,
     labels: Vec<Label>,
+    favorites: [FavoriteCell; 6],
     /// The names of [`Report::providers`].
     providers: Vec<String>,
 }
@@ -264,6 +277,77 @@ fn label(state: &AppState, data: &Data, part: Part, line: &Line, now: i64) -> La
     Label { title: name_of(state, data, part, &line.key, &line.provider), detail }
 }
 
+/// How much of a prompt a tooltip shows, in characters.
+const PROMPT_CHARS: usize = 110;
+
+fn favorite_cells(state: &AppState, data: &Data, report: &Report) -> [FavoriteCell; 6] {
+    let favorites = &report.favorites;
+    let total = report.total.amount.requests.max(1) as f64;
+    let used = |title, value: String, requests: u64| {
+        let detail = match requests as f64 / total * 100.0 {
+            small if small < 1.0 => "under 1% of requests".to_owned(),
+            share => format!("{share:.0}% of requests"),
+        };
+        // A long name is cut in the cell.
+        let more = vec![value.clone(), plural(requests, "request")];
+        FavoriteCell { title, value, detail, more, only: None }
+    };
+    let unknown =
+        |title| FavoriteCell { title, value: "Not known".into(), ..FavoriteCell::default() };
+    let part = |title, part, favorite: Option<&Favorite>| {
+        favorite.map_or_else(
+            || unknown(title),
+            |found| {
+                let name = name_of(state, data, part, &found.key, &found.provider);
+                let only = Some((part, found.clone()));
+                FavoriteCell { only, ..used(title, name, found.requests) }
+            },
+        )
+    };
+    let day = favorites.weekday.map(|(day, requests)| used("Day", weekday_name(day).into(), requests));
+    let hour = favorites.hour.map(|(hour, requests)| {
+        used("Hour", format!("{hour:02}:00 to {:02}:00", (hour + 1) % 24), requests)
+    });
+    [
+        part("Agent", Part::Provider, favorites.provider.as_ref()),
+        part("Model", Part::Model, favorites.model.as_ref()),
+        part("Project", Part::Project, favorites.project.as_ref()),
+        prompt_cell(favorites),
+        day.unwrap_or_else(|| unknown("Day")),
+        hour.unwrap_or_else(|| unknown("Hour")),
+    ]
+}
+
+fn prompt_cell(favorites: &Favorites) -> FavoriteCell {
+    let (value, detail) = match favorites.prompts.first() {
+        Some((text, count)) => (format!("“{text}”"), format!("sent {} times", grouped(*count))),
+        None if favorites.prompts_unknown => {
+            ("Not known".into(), "for one model or thinking level".into())
+        }
+        // Also true before the history of Paseo is read, and when it cannot be.
+        None => ("None yet".into(), "no repeated prompt found".into()),
+    };
+    let line = |(text, count): &(String, u64)| {
+        let end = text.char_indices().nth(PROMPT_CHARS).map_or(text.len(), |(at, _)| at);
+        let cut = if end < text.len() { "…" } else { "" };
+        format!("{}: “{}{cut}”", grouped(*count), &text[..end])
+    };
+    let more = favorites.prompts.iter().map(line).collect();
+    FavoriteCell { title: "Prompt", value, detail, more, only: None }
+}
+
+const fn weekday_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+        Weekday::Sunday => "Sunday",
+    }
+}
+
 impl StatisticsPage {
     fn key(&self, state: &AppState, now: &jiff::ZonedDateTime) -> Key {
         let hour = now.datetime();
@@ -287,6 +371,7 @@ impl StatisticsPage {
         let now = now.timestamp().as_second();
         self.shown = Some(Shown {
             levels: report.levels(self.metric),
+            favorites: favorite_cells(state, data, &report),
             labels: report.lines.iter().map(|line| label(state, data, self.part, line, now)).collect(),
             providers: report
                 .providers
@@ -383,6 +468,8 @@ fn page_content(
         show_tiles(ui, &p, own, report);
         ui.add_space(GAP);
         card(ui, &p, |ui| show_chart(ui, &p, own, shown, &mut action));
+        ui.add_space(GAP);
+        card(ui, &p, |ui| show_favorites(ui, state, own, shown, &mut action));
         ui.add_space(GAP);
         card(ui, &p, |ui| show_calendar(ui, &p, own, shown, &mut action));
         ui.add_space(GAP);
@@ -843,6 +930,82 @@ fn show_calendar(
     });
 }
 
+/// What the user goes back to the most. Those that the page can be narrowed to are buttons.
+fn show_favorites(
+    ui: &mut Ui,
+    state: &AppState,
+    own: &StatisticsPage,
+    shown: &Shown,
+    action: &mut Option<Action>,
+) {
+    /// How far the highlight of a cell goes beyond its text.
+    const PAD: f32 = 8.0;
+    let p = &state.palette;
+    heading(ui, p, "Your favorites");
+    ui.add_space(4.0);
+    let width = ui.available_width();
+    let columns = if width < ui_row(560.0) { 2 } else { 3 };
+    let cell = (width - GAP * (columns - 1) as f32) / columns as f32;
+    for (row, cells) in shown.favorites.chunks(columns).enumerate() {
+        let (rect, slot) = ui.allocate_exact_size(Vec2::new(width, ui_row(62.0)), Sense::hover());
+        for (at, favorite) in cells.iter().enumerate() {
+            let left = rect.left() + (cell + GAP) * at as f32;
+            let area = Rect::from_x_y_ranges(left..=left + cell, rect.y_range());
+            let is_only = |(part, found): &(Part, Favorite)| {
+                own.filter.only.iter().any(|(known, key)| known == part && *key == found.key)
+            };
+            let target = favorite.only.as_ref().filter(|only| !is_only(only));
+            let sense = if target.is_some() { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(area, slot.id.with((row, at)), sense);
+            let hot = target.is_some() && (resp.hovered() || resp.has_focus());
+            let glow = area.expand2(Vec2::new(PAD, 0.0));
+            paint_hover(ui, p, resp.id, glow, CornerRadius::same(6), hot);
+            paint_favorite(ui, state, area, favorite);
+            if let Some((part, found)) = target {
+                resp.widget_info(|| {
+                    let name = format!("Show only {}", favorite.value);
+                    WidgetInfo::labeled(egui::accesskit::Role::Button, true, name)
+                });
+                if resp.clicked() {
+                    *action = Some(Action::Only(*part, found.key.clone()));
+                }
+            }
+            if resp.hovered() && !favorite.more.is_empty() {
+                let lines: Vec<_> = favorite.more.iter().map(|line| (line.clone(), false)).collect();
+                lines_tooltip(resp, p, &lines);
+            }
+        }
+    }
+}
+
+fn paint_favorite(ui: &Ui, state: &AppState, area: Rect, favorite: &FavoriteCell) {
+    let p = &state.palette;
+    let y = |share: f32| area.top() + area.height() * share;
+    let line = |left: f32, y: f32, text: &str, weight: Weight, size: f32, color: Color32| {
+        let room = area.right() - left;
+        paint_truncated_text(ui.painter(), left, y, room, text, ui_font(weight, size), color);
+    };
+    line(area.left(), y(0.18), favorite.title, Weight::Regular, 12.0, p.foreground_muted);
+    let mut left = area.left();
+    match &favorite.only {
+        Some((Part::Project, found)) => {
+            let fallback = (identity_color(&found.key), identity_initial(&favorite.value));
+            let icon = state.project_icon_for_cwd(&found.key);
+            paint_project_icon(ui, Pos2::new(left + 8.0, y(0.50)), 16.0, icon, fallback);
+            left += 22.0;
+        }
+        Some((_, found)) => {
+            let dot = Rect::from_center_size(Pos2::new(left + 4.0, y(0.50)), Vec2::splat(8.0));
+            let color = provider_color(p, &found.provider);
+            ui.painter().rect_filled(dot, CornerRadius::same(2), color);
+            left += 14.0;
+        }
+        None => {}
+    }
+    line(left, y(0.50), &favorite.value, Weight::SemiBold, 15.0, p.foreground);
+    line(area.left(), y(0.82), &favorite.detail, Weight::Regular, 11.5, p.foreground_muted);
+}
+
 /// What the tokens were, and what each kind cost.
 fn show_kinds(ui: &mut Ui, p: &Palette, report: &Report) {
     let (amount, cost) = (&report.total.amount, &report.total.dollars);
@@ -1079,6 +1242,11 @@ fn show_notes(
     notes.push(
         "Lines are those that Claude Code, Codex and OpenCode wrote with their edit tools. What a \
          shell command wrote is not in them. Antigravity and microagent do not record theirs."
+            .to_owned(),
+    );
+    notes.push(
+        "Favorites are what had the most requests. The favorite prompt is from what you sent through \
+         Paseo on this computer. Messages from other agents, schedules and restarts are not in it."
             .to_owned(),
     );
     notes.push(

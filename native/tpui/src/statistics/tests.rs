@@ -1,6 +1,6 @@
 use super::prices::Prices;
 use super::readers::{Conversations, Format, Source};
-use super::report::{Filter, Metric, Part, Range, Report, Step};
+use super::report::{Favorite, Favorites, Filter, Metric, Part, Range, Report, Step};
 use super::*;
 use jiff::ZonedDateTime;
 use jiff::civil::date;
@@ -33,6 +33,7 @@ impl Temp {
             ("opencode", "opencode"),
             ("antigravity", ".gemini/antigravity-cli"),
             ("microagent", ".microagent"),
+            ("paseo", ".paseo"),
         ];
         homes.map(|(provider, folder)| (provider, self.0.join(folder))).into()
     }
@@ -425,6 +426,7 @@ fn another_window_that_read_a_file_first_is_not_counted_twice() {
         size_class: 0,
         context: Arc::default(),
         amount: Amount { requests: 1, ..Amount::default() },
+        prompt: None,
     };
     let name = path.to_str().expect("path");
     let (start, end) = (Mark::default(), Mark { offset: 10, ..Mark::default() });
@@ -434,6 +436,179 @@ fn another_window_that_read_a_file_first_is_not_counted_twice() {
     assert!(two.add(name, &end, &[event(1), event(3)], &further).expect("add"));
     let rows = one.load().expect("rows").1;
     assert_eq!(rows.iter().map(|row| row.amount.requests).sum::<u64>(), 2);
+}
+
+/// The history of Paseo with agents of the user (1 and 2), one of another agent, one of a schedule
+/// and a subagent of the first.
+fn paseo_history(temp: &Temp) -> Connection {
+    let db = Connection::open(temp.write(".paseo/paseo.db", "")).expect("database");
+    db.execute_batch(
+        r#"CREATE TABLE schema_versions (module TEXT, version INTEGER, min_reader_version INTEGER);
+        INSERT INTO schema_versions VALUES
+            ('timeline', 1, 1), ('agent_catalog', 1, 1), ('workspace_registry', 1, 1);
+        CREATE TABLE timeline_scopes
+            (id INTEGER PRIMARY KEY, agent_id TEXT, subagent_id TEXT, descriptor TEXT);
+        CREATE TABLE timeline_rows
+            (scope_id INTEGER, item_type TEXT, row TEXT, retired_by INTEGER);
+        CREATE TABLE agent_catalog_records
+            (position INTEGER PRIMARY KEY, id TEXT, record TEXT, workspace_id TEXT DEFAULT '');
+        CREATE TABLE agent_catalog_provider_handles
+            (provider TEXT, handle TEXT, position INTEGER, previous INTEGER);
+        INSERT INTO timeline_scopes VALUES
+            (1, 'a', NULL, NULL), (2, 'b', NULL, NULL), (3, 'child', NULL, NULL),
+            (4, 'timed', NULL, NULL), (5, 'a', 'sub', NULL);
+        INSERT INTO agent_catalog_records (position, id, record) VALUES
+            (1, 'a', '{"cwd":"/w/app","labels":{}}'), (2, 'b', '{"cwd":"/w/lib"}'),
+            (3, 'child', '{"cwd":"/w/app","labels":{"paseo.parent-agent-id":"a"}}'),
+            (4, 'timed', '{"cwd":"/w/app","labels":{"paseo.schedule-id":"s"}}');
+        INSERT INTO agent_catalog_provider_handles VALUES ('claude', 's1', 1, 0);"#,
+    )
+    .expect("tables");
+    db
+}
+
+/// Moves the agents to the tables of Paseo 0.23.0.
+fn upgrade(db: &Connection) {
+    db.execute_batch(
+        "CREATE TABLE agents (id TEXT PRIMARY KEY, workspace_id TEXT, record_json TEXT NOT NULL);
+        INSERT INTO agents SELECT id, workspace_id, record FROM agent_catalog_records;
+        CREATE TABLE agent_provider_sessions
+            (agent_id TEXT, provider TEXT, session_id TEXT, is_current INTEGER);
+        INSERT INTO agent_provider_sessions SELECT a.id, h.provider, h.handle, 1 - h.previous
+            FROM agent_catalog_provider_handles h JOIN agent_catalog_records a USING (position);
+        CREATE TABLE agent_storage_meta (key TEXT PRIMARY KEY, value TEXT);
+        DROP TABLE agent_catalog_provider_handles;
+        DROP TABLE agent_catalog_records;",
+    )
+    .expect("new tables");
+}
+
+fn send(db: &Connection, scope: i64, provider: &str, id: &str, text: &str) {
+    send_at(db, scope, provider, id, text, "2026-12-01T10:00:00.000Z");
+}
+
+fn send_at(db: &Connection, scope: i64, provider: &str, id: &str, text: &str, time: &str) {
+    let row = serde_json::json!({
+        "item": { "type": "user_message", "text": text, "messageId": id },
+        "timestamp": time,
+        "provider": provider,
+    });
+    let insert = "INSERT INTO timeline_rows VALUES (?1, 'user_message', ?2, NULL)";
+    db.execute(insert, rusqlite::params![scope, row.to_string()]).expect("row");
+}
+
+/// Each prompt that was sent more than once, with its provider, session, folder and count.
+fn sent(data: &Data) -> Vec<String> {
+    let line = |sent: &Sent| {
+        let c = &data.contexts[sent.context as usize];
+        let text = &data.prompts.texts[sent.text as usize];
+        format!("{text}|{}|{}|{}|{}", c.provider, c.session, c.folder, sent.count)
+    };
+    let mut lines: Vec<String> = data.prompts.sent.iter().map(line).collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn only_prompts_that_the_user_sent_more_than_once_are_kept() {
+    keeps_repeated_prompts(|_| ());
+}
+
+#[test]
+fn prompts_are_counted_with_the_tables_of_paseo_0_23() {
+    keeps_repeated_prompts(upgrade);
+}
+
+fn keeps_repeated_prompts(prepare: fn(&Connection)) {
+    let temp = Temp::new();
+    temp.write(".paseo/config.json", r#"{"agents":{"resumePrompt":"Go on."}}"#);
+    let db = paseo_history(&temp);
+    prepare(&db);
+    send(&db, 1, "claude", "m1", "Continue");
+    send(&db, 1, "claude", "m1", "Continue");
+    send(&db, 2, "grok", "m2", " continue. \n");
+    send(&db, 2, "grok", "m3", "My secret plan");
+    for (at, scope) in [3, 4, 5].into_iter().enumerate() {
+        send(&db, scope, "claude", &format!("other-{at}"), "continue");
+    }
+    let automatic = [
+        "<paseo-system>x",
+        "Resume working.",
+        "go on",
+        "Continue exactly where you left off.",
+        "/loop 5m x",
+        "...",
+        "continue\n\n<paseo-message kind=\"agent\"/>",
+    ];
+    for (at, text) in automatic.iter().chain(&automatic).enumerate() {
+        send(&db, 1, "claude", &format!("auto-{at}"), text);
+    }
+    let first = ["continue.|claude|s1|/w/app|1", "continue.|grok||/w/lib|1"];
+    assert_eq!(sent(&temp.count()), first);
+    // What was sent once is not in the database.
+    let store = Connection::open(temp.0.join("statistics.db")).expect("database");
+    let texts: i64 =
+        store.query_row("SELECT count(*) FROM prompt_texts", [], |row| row.get(0)).expect("texts");
+    assert_eq!(texts, 1);
+    // Later looks add what is new, also when the rows are numbered anew.
+    send(&db, 1, "claude", "m4", "CONTINUE!");
+    assert_eq!(sent(&temp.count()), ["continue.|claude|s1|/w/app|2", first[1]]);
+    db.execute_batch("DELETE FROM timeline_rows").expect("delete");
+    send(&db, 1, "claude", "m4", "continue");
+    send(&db, 1, "claude", "m5", "continue");
+    let data = temp.count();
+    assert_eq!(sent(&data), ["continue.|claude|s1|/w/app|3", first[1]]);
+    // They are no usage.
+    assert!(data.rows.is_empty());
+}
+
+#[test]
+fn messages_with_one_id_are_told_apart_by_their_time() {
+    let temp = Temp::new();
+    let db = paseo_history(&temp);
+    send_at(&db, 2, "grok", "ui-msg-1", "next", "2026-12-01T10:00:00.000Z");
+    send_at(&db, 2, "grok", "ui-msg-1", "next", "2026-12-01T10:00:01.000Z");
+    // The same message in a copy of the chat.
+    send_at(&db, 1, "grok", "ui-msg-1", "next", "2026-12-01T10:00:01.000Z");
+    let count = |data: &Data| data.prompts.sent.iter().map(|sent| sent.count).sum::<u64>();
+    assert_eq!(count(&temp.count()), 2);
+    // Also when it is read later.
+    send_at(&db, 1, "grok", "ui-msg-1", "next", "2026-12-01T10:00:02.000Z");
+    assert_eq!(count(&temp.count()), 3);
+}
+
+#[test]
+fn the_first_look_at_the_history_of_paseo_waits_for_the_page() {
+    let temp = Temp::new();
+    let db = paseo_history(&temp);
+    let path = temp.0.join(".paseo/paseo.db");
+    let offset = || {
+        let store = Store::open(&temp.0.join("statistics.db")).expect("store");
+        store.marks().expect("marks").get(path.to_str().expect("path")).map(|mark| mark.offset)
+    };
+    send(&db, 1, "claude", "m1", "status");
+    temp.run(&Known::default(), false);
+    assert_eq!(offset(), None);
+    temp.count();
+    assert_eq!(offset(), Some(1));
+    send(&db, 1, "claude", "m2", "status");
+    temp.run(&Known::default(), false);
+    assert_eq!(offset(), Some(2));
+}
+
+#[test]
+fn a_long_prompt_keeps_its_start() {
+    let temp = Temp::new();
+    let db = paseo_history(&temp);
+    let long = |end: &str| format!("{} {end}", "é ".repeat(400));
+    for (id, end) in [("m1", "a"), ("m2", "a"), ("m3", "b")] {
+        send(&db, 1, "claude", id, &long(end));
+    }
+    let data = temp.count();
+    // The third differs only where it is cut.
+    assert_eq!((data.prompts.texts.len(), data.prompts.sent.len()), (1, 1));
+    assert_eq!(data.prompts.sent[0].count, 2);
+    assert_eq!(data.prompts.texts[0].chars().count(), 301);
 }
 
 #[cfg(unix)]
@@ -534,6 +709,12 @@ fn sample() -> (Data, ZonedDateTime) {
             row(at(29, 9), 0, 2_000_000, 7),
             row(at(29, 11), 1, 10, 0),
         ],
+        prompts: Prompts {
+            texts: vec!["continue".into(), "status".into()],
+            sent: [(1, 0, 0, 1), (28, 1, 0, 2), (29, 0, 1, 2)]
+                .map(|(day, context, text, count)| Sent { slot: at(day, 9), context, text, count })
+                .into(),
+        },
         agents: HashMap::new(),
     };
     (data, now)
@@ -598,6 +779,59 @@ fn a_day_and_a_model_leave_the_rest_out() {
 }
 
 #[test]
+fn favorites_are_what_had_the_most_requests_and_was_sent_the_most() {
+    let (mut data, now) = sample();
+    // Someone who was only sent prompts has no usage to show.
+    data.contexts.push(context("grok", "", "c"));
+    data.projects.push("/w/app".into());
+    data.prompts.sent.push(Sent { context: 2, ..data.prompts.sent[0] });
+    let prices = Prices::bundled();
+    let report = |range, only: &[(Part, &str)]| {
+        let only = only.iter().map(|(part, key)| (*part, (*key).to_owned())).collect();
+        let filter = Filter { range, only, ..Filter::default() };
+        Report::new(&data, &prices, &filter, Metric::Cost, Part::Model, &now)
+    };
+    let all = report(Range::All, &[]);
+    let claude = |key: &str| Some(Favorite { key: key.into(), provider: "claude".into(), requests: 4 });
+    let favorites = &all.favorites;
+    assert_eq!(favorites.provider, claude("claude"));
+    assert_eq!(favorites.model, claude("claude-opus-5-5"));
+    assert_eq!(favorites.project, claude("/w/app"));
+    assert_eq!(favorites.weekday, Some((jiff::civil::Weekday::Tuesday, 3)));
+    assert_eq!(favorites.hour, Some((9, 5)));
+    assert_eq!(favorites.prompts, [("continue".to_owned(), 4), ("status".to_owned(), 2)]);
+    assert_eq!(all.providers, ["codex", "claude"]);
+    // One that was sent once in this time is none.
+    let status = [("status".to_owned(), 2)];
+    assert_eq!(report(Range::Today, &[]).favorites.prompts, status);
+    let codex = report(Range::All, &[(Part::Provider, "codex")]).favorites;
+    assert_eq!(codex.model.map(|model| model.key).as_deref(), Some("codex-auto-review"));
+    assert_eq!(codex.prompts, [("continue".to_owned(), 2)]);
+    // Prompts do not say which model they went to.
+    let model = report(Range::All, &[(Part::Model, "claude-opus-5-5")]).favorites;
+    assert!(model.prompts_unknown && model.prompts.is_empty());
+}
+
+#[test]
+fn the_favorite_hour_is_that_of_the_clock_when_it_changes() {
+    // The clock goes back an hour at two.
+    let time = |hour| date(2026, 11, 1).at(hour, 0, 0, 0).in_tz("America/New_York").expect("time");
+    let amount = Amount { requests: 1, ..Amount::default() };
+    let slot = time(10).timestamp().as_second() / SLOT_SECS;
+    let data = Data {
+        contexts: vec![context("claude", "claude-opus-5-5", "a")],
+        projects: vec!["/w/app".into()],
+        rows: vec![Row { slot, context: 0, size_class: 0, amount }],
+        ..Data::default()
+    };
+    let filter = Filter { range: Range::Today, ..Filter::default() };
+    let report =
+        Report::new(&data, &Prices::bundled(), &filter, Metric::Cost, Part::Model, &time(15));
+    assert_eq!(report.favorites.hour, Some((10, 1)));
+    assert_eq!(report.favorites.weekday, Some((jiff::civil::Weekday::Sunday, 1)));
+}
+
+#[test]
 fn a_report_of_nothing_is_empty() {
     let now = date(2026, 12, 29).at(15, 0, 0, 0).in_tz("UTC").expect("now");
     for (range, _) in Range::ALL {
@@ -606,6 +840,7 @@ fn a_report_of_nothing_is_empty() {
         let report =
             Report::new(&data, &Prices::bundled(), &filter, Metric::Cost, Part::Model, &now);
         assert!(report.total.is_empty() && report.lines.is_empty());
+        assert_eq!(report.favorites, Favorites::default());
         assert!(report.levels(Metric::Cost).iter().all(|level| *level == 0));
     }
 }

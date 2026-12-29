@@ -1237,7 +1237,7 @@ impl<'a> Reader<'a> {
 pub(crate) struct History {
     pub(crate) db: Connection,
     file: PathBuf,
-    has_subagent_cols: bool,
+    pub(crate) has_subagent_cols: bool,
 }
 
 impl History {
@@ -1293,7 +1293,7 @@ impl History {
         Ok(db)
     }
 
-    fn newest_row(&self) -> rusqlite::Result<i64> {
+    pub(crate) fn newest_row(&self) -> rusqlite::Result<i64> {
         self.db.query_row("SELECT coalesce(max(rowid), 0) FROM timeline_rows", [], |row| row.get(0))
     }
 

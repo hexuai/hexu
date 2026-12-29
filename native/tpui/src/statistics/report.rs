@@ -2,17 +2,23 @@
 
 use crate::statistics::prices::{Dollars, Price, Prices};
 use crate::statistics::{Amount, Context, Data, SLOT_SECS};
-use jiff::civil::Date;
+use crate::ui::widgets::FxBuildHasher;
+use jiff::civil::{Date, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{ToSpan as _, ZonedDateTime};
 use std::cmp::Reverse;
-use std::collections::HashMap;
 use std::ops::AddAssign;
+
+/// Thousands of contexts are looked up by name for each report.
+type HashMap<K, V> = std::collections::HashMap<K, V, FxBuildHasher>;
+type HashSet<K> = std::collections::HashSet<K, FxBuildHasher>;
 
 /// How many weeks the calendar shows, of which the last one is this week.
 pub const WEEKS: usize = 53;
 /// What is known about by its own column in the chart, the first at the bottom. Others follow.
 pub const PROVIDERS: [&str; 5] = ["codex", "claude", "opencode", "antigravity", "microagent"];
+/// How many of the prompts that were sent the most are listed.
+const TOP_PROMPTS: usize = 5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Range {
@@ -184,6 +190,31 @@ pub struct Streaks {
     pub active_days: usize,
 }
 
+/// The model, project or whatever else that has had the most requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Favorite {
+    pub key: String,
+    /// The provider that used it the most.
+    pub provider: String,
+    pub requests: u64,
+}
+
+/// What the user goes back to the most. Each is `None` when nothing is known about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Favorites {
+    pub provider: Option<Favorite>,
+    pub model: Option<Favorite>,
+    pub project: Option<Favorite>,
+    /// With its requests.
+    pub weekday: Option<(Weekday, u64)>,
+    /// The hour of the day at which it starts, with its requests.
+    pub hour: Option<(usize, u64)>,
+    /// Those that were sent more than once and how often, the most first.
+    pub prompts: Vec<(String, u64)>,
+    /// Whether the filter is by something that is not known about prompts.
+    pub prompts_unknown: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Report {
     pub total: Sum,
@@ -197,6 +228,7 @@ pub struct Report {
     pub calendar_start: Option<Date>,
     pub calendar: Vec<Sum>,
     pub streaks: Streaks,
+    pub favorites: Favorites,
     /// For the part that was asked for, the largest first.
     pub lines: Vec<Line>,
     /// Models that have no price, with their requests.
@@ -241,6 +273,17 @@ impl Days {
         self.first.saturating_add((at as i64).days())
     }
 
+    /// The hour of the day at a time, which is not the hours since midnight when the clock changes.
+    fn hour(&self, day: usize, at: i64, zone: &TimeZone) -> usize {
+        let start = self.starts[day];
+        if self.starts[day + 1] - start == 24 * 3600 {
+            // The clock of an agent can be ahead of the last day.
+            return usize::try_from((at - start) / 3600).unwrap_or(0).min(23);
+        }
+        let time = jiff::Timestamp::from_second(at).unwrap_or_default();
+        usize::try_from(zone.to_datetime(time).hour()).unwrap_or(0)
+    }
+
     /// The position of a day, or the nearest one that there is.
     fn position(&self, day: Date) -> usize {
         let days = self.first.until(day).map_or(0, |span| span.get_days());
@@ -277,7 +320,7 @@ impl Report {
         part: Part,
         now: &ZonedDateTime,
     ) -> Self {
-        let mut found: HashMap<(&str, &str, bool), Option<Price>> = HashMap::new();
+        let mut found: HashMap<(&str, &str, bool), Option<Price>> = HashMap::default();
         let contexts: Vec<(bool, Option<Price>)> = data
             .contexts
             .iter()
@@ -317,6 +360,7 @@ impl Report {
         let bar_starts: Vec<i64> =
             report.bars.iter().map(|bar| bar.start.timestamp().as_second()).collect();
         let (mut day, mut bar) = (0, 0);
+        let mut by_hour = [0; 24];
         for row in &data.rows {
             let (fits, price) = &contexts[row.context as usize];
             if !fits {
@@ -338,6 +382,7 @@ impl Report {
                 let (total, last) = &mut by_context[row.context as usize];
                 *total += sum;
                 *last = at;
+                by_hour[days.hour(day, at, now.time_zone())] += row.amount.requests;
             } else if has_before && day < from && day + span >= from {
                 before += sum;
             }
@@ -346,6 +391,27 @@ impl Report {
         report.streaks = streaks(by_day.iter().map(|sum| !sum.is_empty()));
         report.fill_calendar(&days, &by_day);
         report.add_up(data, &by_context, metric, part);
+        let mut by_weekday = [0; 7];
+        for (at, sum) in by_day.iter().enumerate().take(to).skip(from) {
+            let weekday = days.date(at).weekday().to_monday_zero_offset();
+            by_weekday[usize::from(weekday.unsigned_abs())] += sum.amount.requests;
+        }
+        let weekday = most(&by_weekday).and_then(|(at, requests)| {
+            Some((Weekday::from_monday_zero_offset(i8::try_from(at).ok()?).ok()?, requests))
+        });
+        let prompts_unknown =
+            filter.only.iter().any(|(part, _)| matches!(part, Part::Model | Part::Effort));
+        let span = days.starts[from]..days.starts[to];
+        let favorite = |part| favorite(data, &by_context, part);
+        report.favorites = Favorites {
+            provider: favorite(Part::Provider),
+            model: favorite(Part::Model),
+            project: favorite(Part::Project),
+            weekday,
+            hour: most(&by_hour),
+            prompts: if prompts_unknown { Vec::new() } else { prompts(data, &contexts, &span) },
+            prompts_unknown,
+        };
         report
     }
 
@@ -406,11 +472,11 @@ impl Report {
             last: i64,
             providers: HashMap<&'a str, f64>,
             projects: HashMap<&'a str, f64>,
-            sessions: std::collections::HashSet<(&'a str, &'a str)>,
+            sessions: HashSet<(&'a str, &'a str)>,
         }
-        let mut groups: HashMap<&str, Group<'_>> = HashMap::new();
-        let mut unpriced: HashMap<&str, u64> = HashMap::new();
-        let mut sessions = std::collections::HashSet::new();
+        let mut groups: HashMap<&str, Group<'_>> = HashMap::default();
+        let mut unpriced: HashMap<&str, u64> = HashMap::default();
+        let mut sessions = HashSet::default();
         for ((context, project), (sum, last)) in
             data.contexts.iter().zip(&data.projects).zip(by_context)
         {
@@ -484,11 +550,60 @@ impl Sum {
     }
 }
 
+/// The position and the count of the largest, the first of those that are equal.
+fn most(counts: &[u64]) -> Option<(usize, u64)> {
+    let counts = counts.iter().copied().enumerate().filter(|(_, count)| *count > 0);
+    counts.max_by_key(|(at, count)| (*count, Reverse(*at)))
+}
+
+/// What had the most requests of the sums of contexts. What is not known cannot be a favorite.
+fn favorite(data: &Data, by_context: &[(Sum, i64)], part: Part) -> Option<Favorite> {
+    // With the provider of the context that had the most of them.
+    let mut found: HashMap<&str, (u64, u64, &str)> = HashMap::default();
+    for ((context, project), (sum, _)) in data.contexts.iter().zip(&data.projects).zip(by_context) {
+        let (key, requests) = (part.of(context, project), sum.amount.requests);
+        if requests == 0 || key.is_empty() {
+            continue;
+        }
+        let (total, largest, provider) = found.entry(key).or_default();
+        *total += requests;
+        if requests > *largest {
+            (*largest, *provider) = (requests, &context.provider);
+        }
+    }
+    let (key, (requests, _, provider)) =
+        found.into_iter().max_by_key(|(key, (requests, ..))| (*requests, Reverse(*key)))?;
+    Some(Favorite { key: key.to_owned(), provider: provider.to_owned(), requests })
+}
+
+/// The prompts that were sent the most in a span of Unix seconds.
+fn prompts(
+    data: &Data,
+    contexts: &[(bool, Option<Price>)],
+    span: &std::ops::Range<i64>,
+) -> Vec<(String, u64)> {
+    let mut counts = vec![0; data.prompts.texts.len()];
+    for sent in &data.prompts.sent {
+        if contexts[sent.context as usize].0 && span.contains(&(sent.slot * SLOT_SECS)) {
+            counts[sent.text as usize] += sent.count;
+        }
+    }
+    let mut found: Vec<(&String, u64)> =
+        data.prompts.texts.iter().zip(counts).filter(|(_, count)| *count > 1).collect();
+    found.sort_by_key(|(text, count)| (Reverse(*count), *text));
+    found.into_iter().take(TOP_PROMPTS).map(|(text, count)| (text.clone(), count)).collect()
+}
+
 /// The providers with usage that is not left out: those with a colour of their own, then others.
+/// Some contexts have prompts alone.
 fn providers(data: &Data, contexts: &[(bool, Option<Price>)]) -> Vec<String> {
-    let used = data.contexts.iter().zip(contexts).filter(|(_, (fits, _))| *fits);
-    let used: std::collections::BTreeSet<&str> =
-        used.map(|(context, _)| context.provider.as_str()).collect();
+    let mut is_used = vec![false; data.contexts.len()];
+    data.rows.iter().for_each(|row| is_used[row.context as usize] = true);
+    let used = data.contexts.iter().zip(contexts).zip(is_used);
+    let used: std::collections::BTreeSet<&str> = used
+        .filter(|((_, (fits, _)), is_used)| *fits && *is_used)
+        .map(|((context, _), _)| context.provider.as_str())
+        .collect();
     let mut names: Vec<&str> = used.into_iter().collect();
     names.sort_by_key(|name| PROVIDERS.iter().position(|known| known == name).unwrap_or(usize::MAX));
     names.into_iter().map(str::to_owned).collect()

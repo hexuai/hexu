@@ -397,17 +397,21 @@ subagent or an agent to open its chat.
 **Statistics** counts the tokens that Claude Code, Codex, OpenCode, Antigravity and microagent
 used on this computer, what those tokens would cost at API list prices, and the lines that agents
 wrote with their edit tools. Break the numbers down by model, thinking level, provider, project,
-agent or subagent. A calendar shows the activity of the last year. Click a day or a row to see
-only that. The first look reads all transcripts, which can take several minutes. After that they are read every
+agent or subagent. A calendar shows the activity of the last year. **Your favorites** are the agent,
+model, project, weekday and hour with the most requests, and the prompt that you sent most often
+through Paseo. Prompts from other agents, schedules and restarts are left out. Click a day, a row or
+a favorite agent, model or project to see only that. The first look reads all transcripts and the
+history of Paseo, which can take several minutes. After that they are read every
 five minutes while TPUI is open. The counts are kept in `~/.local/state/tpui/statistics.db`, so they
 stay when you delete `~/.claude`, `~/.codex`, or the folder of a subscription account or another
-agent. Open the page before you do, to count the last minutes too. **Settings → Plugins** turns the page off.
+agent. Open the page before you do, to count the last minutes too. The text of a prompt
+is kept there from the second time that you send it. **Settings → Plugins** turns the page off.
 
 The app has a list of prices from models.dev. When that list is a week old or older and the page is
 open, the app downloads the current one by itself. No usage data is sent. A model that has left the
 list keeps its last price. **Update prices** on the page downloads the list at once.
 
-![Cost per day, a calendar of activity and totals for 30 days](docs/tpui-statistics.png)
+![Cost per day, favorites, a calendar of activity and totals for 30 days](docs/tpui-statistics.png)
 
 **Stroll** (Ctrl+Shift+P) takes your agents to the promenade. Running ones walk, idle ones doze on
 a bench, and one that finished waits for you with a balloon. Click an agent to open it.
