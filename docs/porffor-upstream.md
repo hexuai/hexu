@@ -9,7 +9,7 @@ facts to write from, not text to paste. The code and reproductions were written 
 Claude Code, which has to be disclosed.
 
 Each fix is a single commit on its own branch under `.scratch/porf-up/`. `fs-watch` stacks on `process-signals`. Each reproduction in `.scratch/porf-up/repro/` was compiled and run on untouched `728a70c` and its branch.
-Reproductions and patches here target alpha 28. On alpha 30 only patches `01`, `04`, `05`,
+On alpha 30 only patches `01`, `04`, `05`,
 `06`, `08`, `10`, `11`, `13`, `26`, `27`, `28` and `29` remain in `patches/porffor/`
 ([verdicts](porffor-port.md#porffor-alpha-30)); the others are in git history.
 
@@ -116,8 +116,7 @@ console.log((await forward(Promise.resolve(['ok'])))[0]);
   the old socket's event closes the new connection (`1006`/`EPIPE`/`EOF_HANDSHAKE`).
 - Fix: on `__linux__`, call `epoll_ctl(uv_backend_fd(loop), EPOLL_CTL_DEL, orig_fd, nullptr)`
   before `us_socket_close`, and push `conn` to `free_conns` after `us_socket_close`.
-- Verified: 30×10 concurrent WS Upgrade+Ping+Close bursts across 6 TCP/Unix modes went
-  from up to 41/300 failures (`tcp/rst`) to 1800/1800 passing.
+- Verified (table above) with concurrent WS Upgrade+Ping+Close bursts over TCP and Unix sockets.
 - Not tested: macOS (`kqueue`).
 
 ## `lazy-tls-root-certificates`
@@ -127,8 +126,7 @@ console.log((await forward(Promise.resolve(['ok'])))[0]);
 - Fix: back `rootCertificates` with a `Proxy` over a lazily populated frozen array
   (`loadRootCertificates`), preserving `tls.rootCertificates === namedRootCertificates`,
   `Array.isArray`, `Object.isFrozen`, immutability, and `getCACertificates(...)` parity.
-- Measured: `node:tls` import startup `42.96 → 6.41 ms` (median of 10, 6.7× faster; 0 cert
-  files opened on import).
+- Measured: `node:tls` import startup 6.7× faster; 0 cert files opened on import.
 
 ## `uv-posix-spawn`
 
@@ -140,8 +138,8 @@ console.log((await forward(Promise.resolve(['ok'])))[0]);
   `POSIX_SPAWN_SETSID`, `posix_spawn_file_actions_addchdir_np`, custom `env.PATH`,
   `socketpair` pipes) with `pidfd_open` + `uv_poll_t` reaping, falling back to `uv_spawn`
   for `uid`/`gid`, inherited stream handles, or `ENOEXEC`.
-- Measured at 210 MB RSS (50× PATH / 50× abs): PATH spawn `8.52 → 2.72 ms` (3.1× faster),
-  abs `8.79 → 2.70 ms`, parent `clone`/`clone3` `4,689 → 37 µs/spawn` (126× faster).
+- Measured at 210 MB RSS (50× PATH / 50× abs): PATH spawn 3.1× faster, abs `8.79 → 2.70 ms`,
+  parent `clone`/`clone3` 126× faster per spawn.
 - Not tested: macOS, musl.
 
 ## `gc-idle-nursery`
@@ -153,7 +151,6 @@ console.log((await forward(Promise.resolve(['ok'])))[0]);
   `min_nursery >= 8 MB` when `porf_gc_last_live_bytes > 16 MB` in `porf_gc_cycle` and
   `porf_gc_idle`, and raise `porf_gc_discard_free_runs` `min_run` to `128u` (`>16 MB` live)
   or `32u` otherwise.
-- Measured (30 MB live, 1.5 s pause): `madvise` calls `5 → 2`.
 
 ## `http-fs-readfile-fastpath`
 
@@ -184,8 +181,7 @@ console.log((await forward(Promise.resolve(['ok'])))[0]);
 - Parity fixes vs Node 24: single `toJSON` invocation on `>4 KB` outputs, wide Unicode
   `space` strings, and boxed `new String(...)` `space` (100% byte-for-byte identical across
   60+ differential cases).
-- Measured (89.2 KB diff payload): `2,533 → 373 µs` (6.8× faster; 1.19× faster than Node 24
-  at `444 µs`).
+- Measured (89.2 KB diff payload): 6.8× faster; 1.19× faster than Node 24.
 
 ## `uws-chunked-sendmsg`
 

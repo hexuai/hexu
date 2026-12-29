@@ -1,7 +1,7 @@
 use crate::motion::Pill;
 use crate::alerts;
 use crate::config::{
-    AgentStepsLevel, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
+    AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
     DEFAULT_DAEMON_URL, DEFAULT_UI_FONT_SIZE, DensityPreset, SendBehavior,
     SendShortcut, SidebarSort, SidebarTrailing, UI_FONT_RANGE, WorkspaceNames,
@@ -963,7 +963,7 @@ fn show_skills_section(
                 skill_card_heading(ui, p, "tpui skills", Icon::Monitor, p.accent_bright);
                 ui.label(muted(
                     p,
-                    "Let agents create, color, and organize groups of open tabs.",
+                    "Let agents group open tabs, and tidy names and project icons.",
                 ));
                 skill_card_footer(ui, p, "This computer", p.accent_bright);
                 action.install_tpui_skills |=
@@ -1105,17 +1105,25 @@ fn show_notifications_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Notifications", "How agents reach you while you look at another window.");
+    section_heading(ui, p, "Notifications", "Choose when to get desktop alerts while you're in another window.");
     let mut changed = false;
     ui.add_enabled_ui(alerts::SUPPORTED, |ui| {
         card(ui, p, |ui| {
             let hint = if alerts::SUPPORTED {
-                "Off leaves them to your phone, if it is paired."
+                match config.alert_mode() {
+                    AlertMode::Standard => "Notify me about the events selected below.",
+                    AlertMode::NeedsInput => "Only when an agent asks a question or needs permission.",
+                    AlertMode::Quiet => "No desktop alerts. A paired phone can still notify you.",
+                }
             } else {
                 "This system is not supported yet."
             };
             setting_row(ui, p, "Desktop notifications", hint, |ui| {
-                changed |= toggle_switch(ui, p, &mut config.desktop_alerts, "Desktop notifications");
+                let choices = AlertMode::ALL.map(|mode| (mode, mode.label()));
+                if let Some(next) = segmented_control(ui, p, &choices, config.alert_mode()) {
+                    config.set_alert_mode(next);
+                    changed = true;
+                }
             });
             row_rule(ui, p);
             ui.add_enabled_ui(config.desktop_alerts, |ui| {
@@ -1132,8 +1140,8 @@ fn show_notifications_section(
         });
 
         section_gap(ui);
-        section_heading(ui, p, "Reasons", "What you are told about.");
-        ui.add_enabled_ui(config.desktop_alerts, |ui| {
+        section_heading(ui, p, "Events", "These choices apply only in Standard mode.");
+        ui.add_enabled_ui(config.alert_mode() == AlertMode::Standard, |ui| {
             card(ui, p, |ui| {
                 let reasons = &mut config.alerts;
                 for (n, (on, title, hint)) in [

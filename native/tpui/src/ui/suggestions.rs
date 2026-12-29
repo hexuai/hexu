@@ -1287,6 +1287,7 @@ mod tests {
             pid,
             parent: 1,
             started: 100,
+            started_at: 0,
             name: format!("worker-{pid}"),
             args: format!("worker-{pid} --run"),
             owner,

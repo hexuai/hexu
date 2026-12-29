@@ -1,24 +1,26 @@
 # Repository editing rules
 
-Before task completion, review every documentation and comment addition or edit,
-including to this file. Limit review to affected content and relevant dependencies.
+Before completing a task, review every documentation and comment addition or edit, including to
+this file. Limit the review to affected content and relevant dependencies, not the whole repository.
+Leave generated files, third-party files and submodules alone.
 
-- Make targeted cuts to filler, redundancy, and unnecessary qualifiers. Combine
-  statements only when meaning, scope, applicability, and precedence match.
-- Preserve technical meaning, intent, constraints, invariants, requirements,
-  prohibitions, exceptions, conditions, meaningful qualifiers, ordering, dependencies,
-  normative terms (MUST, SHOULD, MAY), verification steps, paths, commands, references,
-  statuses, and decisions.
-- Keep functional code, machine-readable directives, annotations, and tooling-sensitive
-  comments unchanged.
-- Prioritize accuracy, completeness, and clarity over brevity. Keep text when
-  equivalence is uncertain or the gain is negligible.
-- Verify the diff for omissions, new assumptions, weakened requirements, and behavior changes.
+- Cut filler, redundancy and unnecessary qualifiers. Prefer targeted edits to rewrites. Merge
+  overlapping statements, also across files, only when meaning, scope, applicability and precedence
+  match.
+- Preserve technical meaning, intent, constraints, invariants, requirements, prohibitions,
+  exceptions, conditions, meaningful qualifiers, ordering, dependencies, normative terms (MUST,
+  SHOULD, MAY), verification steps, paths, commands, references, statuses and decisions.
+- Keep functional code, machine-readable directives, annotations and tooling-sensitive comments
+  unchanged.
+- Accuracy, completeness and clarity outrank brevity. Keep text when equivalence is uncertain or the
+  gain is negligible.
+- Check the diff once for omissions, new assumptions, weakened requirements and behavior changes.
+  Repeat only for corrections.
 
 # Tooling
 
-- Always use `bun` instead of `npm` wherever possible.
-- Write scripts in TypeScript (run with `bun`) instead of Python.
+- Use `bun` instead of `npm` wherever possible.
+- Write scripts in TypeScript (run with `bun`), not Python.
 
 # Frame, hot path and cache rules (`native/tpui`)
 

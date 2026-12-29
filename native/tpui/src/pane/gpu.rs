@@ -155,6 +155,8 @@ struct Batch<B> {
     texture: TextureId,
     bind_group: B,
     indices: Vec<u32>,
+    /// The triangles are in here, with what `clip` cuts off.
+    bounds: Pixels,
     /// Where it draws.
     areas: Vec<Pixels>,
 }
@@ -189,11 +191,12 @@ impl<B: Clone + PartialEq> Batches<B> {
         }
         let i = found.unwrap_or_else(|| {
             let (bind_group, indices, areas) = (bind_group.clone(), Vec::new(), Vec::new());
-            self.all.push(Batch { clip, texture, bind_group, indices, areas });
+            self.all.push(Batch { clip, texture, bind_group, indices, bounds: area, areas });
             self.all.len() - 1
         });
         let batch = &mut self.all[i];
         batch.indices.extend(indices);
+        batch.bounds = around(batch.bounds, area);
         batch.areas.push(seen);
     }
 }
@@ -202,11 +205,10 @@ impl Batches {
     fn upload(self, gpu: &mut Gpu) -> Arc<Baked> {
         let mut indices = Vec::with_capacity(self.all.iter().map(|batch| batch.indices.len()).sum());
         let mut draws = Vec::with_capacity(self.all.len());
-        for Batch { clip, texture, bind_group, indices: own, areas } in self.all {
+        for Batch { clip, texture, bind_group, indices: own, bounds, .. } in self.all {
             let from = indices.len() as u32;
             indices.extend(own);
-            let area = areas.into_iter().reduce(around).unwrap_or_default();
-            draws.push(Draw { clip, area, texture, bind_group, indices: from..indices.len() as u32 });
+            draws.push(Draw { clip, area: bounds, texture, bind_group, indices: from..indices.len() as u32 });
         }
         let classes = [self.vertices.len(), indices.len()].map(|n| Room::class(n as u32));
         let has_room = |chunk: &&mut Arc<Chunk>| {
@@ -264,7 +266,7 @@ pub fn fold(groups: &[Group], clip: Rect, scale: f32) -> Option<Group> {
                         first
                     }
                 };
-                let cut = if overlap(area, cut) == area { page } else { cut };
+                let cut = widest_cut(area, cut, page);
                 let indices = &baked.indices[draw.indices.start as usize..draw.indices.end as usize];
                 batches.add(0, cut, area, (draw.texture, &draw.bind_group), indices.iter().map(|i| i + first));
             }
@@ -330,8 +332,7 @@ pub fn upload(runs: &[Vec<ClippedPrimitive>], clip: Rect, down: f32, scale: f32)
                 let area = mesh.calc_bounds().translate(down) * scale;
                 let area = [area.min.x.floor(), area.min.y.floor(), area.max.x.ceil(), area.max.y.ceil()];
                 let (area, cut) = (area.map(|v| v as i32), pixels(primitive.clip_rect.translate(down), scale));
-                // One that nothing is cut off from can be drawn with others.
-                let cut = if overlap(area, cut) == area { page } else { cut };
+                let cut = widest_cut(area, cut, page);
                 let first = batches.vertices.len() as u32;
                 batches.vertices.extend(mesh.vertices.iter().map(|v| Vertex { pos: v.pos + down, ..*v }));
                 let indices = mesh.indices.iter().map(|i| i + first);
@@ -423,6 +424,12 @@ impl egui_wgpu::CallbackTrait for Paint {
     }
 }
 
+/// Where to cut off triangles in `area` that belong in `cut`. When `cut` takes nothing from them, all
+/// of `page` will do, so that they can be drawn with others.
+fn widest_cut(area: Pixels, cut: Pixels, page: Pixels) -> Pixels {
+    if overlap(area, cut) == area { page } else { cut }
+}
+
 /// Rounds like `egui_wgpu` does for its scissor rectangles.
 fn pixels(rect: Rect, scale: f32) -> Pixels {
     [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(|v| (v * scale).round() as i32)
@@ -479,6 +486,21 @@ mod tests {
             assert!((down * scale).fract().abs() < 0.001, "{area} moves by {down}");
         }
         assert_eq!(fit(span(50.0, 90.0), [view, wide], 320.0, 1.0).1, 0.0);
+    }
+
+    #[test]
+    fn what_a_list_cuts_off_stays_cut_off_when_a_panel_becomes_one_mesh() {
+        let (page, strip) = ([0, 0, 100, 40], [0, 0, 60, 40]);
+        let cut_of = |areas: &[Pixels]| {
+            let mut batches = Batches::default();
+            for area in areas {
+                batches.add(0, strip, *area, (TextureId::default(), &0), [0].into_iter());
+            }
+            let [batch] = &batches.all[..] else { panic!("one clip and texture take one draw") };
+            widest_cut(batch.bounds, batch.clip, page)
+        };
+        assert_eq!(cut_of(&[[5, 5, 30, 35], [30, 5, 60, 35]]), page);
+        assert_eq!(cut_of(&[[5, 5, 30, 35], [40, 5, 90, 35]]), strip, "the last tab runs on past the strip");
     }
 
     #[test]

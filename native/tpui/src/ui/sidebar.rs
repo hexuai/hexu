@@ -1,6 +1,6 @@
 mod themes;
 
-use crate::config::{DensityPreset, SidebarSort, SidebarTrailing};
+use crate::config::{AlertMode, DensityPreset, SidebarSort, SidebarTrailing};
 use crate::diff_cache::format_file_size;
 use crate::flow;
 use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
@@ -2016,21 +2016,27 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
 
     let alert_x = bar.right() - ROW_INSET_X - 14.0;
     if crate::alerts::SUPPORTED {
-        let enabled = state.config.desktop_alerts;
-        let (icon, tooltip) = if enabled {
-            (Icon::Bell, "Mute desktop notifications")
-        } else {
-            (Icon::BellOff, "Unmute desktop notifications")
+        let mode = state.config.alert_mode();
+        let icon = match mode {
+            AlertMode::Standard => Icon::Bell,
+            AlertMode::NeedsInput => Icon::BellDot,
+            AlertMode::Quiet => Icon::BellOff,
         };
-        if IconButton::new(icon, tooltip)
+        let next = mode.next();
+        let tooltip = format!("Notifications · {}. Click for {}.", mode.label(), next.label());
+        if IconButton::new(icon, &tooltip)
             .small()
-            .active(!enabled)
+            .accent(mode == AlertMode::NeedsInput)
+            .active(mode == AlertMode::Quiet)
             .show_at(ui, p, Pos2::new(alert_x, host_y), id.with("notifications"))
             .clicked()
         {
-            state.config.desktop_alerts = !enabled;
+            state.config.set_alert_mode(next);
             state.config.save();
             crate::config::AppConfig::flush_saves();
+            if state.toast_undo.is_none() {
+                state.show_toast(format!("Notifications · {}", next.label()));
+            }
         }
     }
 

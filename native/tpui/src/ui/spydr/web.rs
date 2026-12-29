@@ -6,9 +6,10 @@ use crate::agent_graph::chance;
 use crate::flow;
 use crate::icons::Icon;
 use crate::motion;
+use super::{Group, look::Look};
 use crate::spydr::{Role, Status, Task, TaskId};
 use crate::theme::{Palette, ui_font, ui_mono};
-use crate::ui::agent_graph::atlas::{Canvas, GLOW, NEBULAE, RAYS, light};
+use crate::ui::agent_graph::atlas::{Canvas, GLOW, NEBULAE, RAYS};
 use crate::ui::widgets::{elided_galley, lines_tooltip, paint_icon, paint_truncated_text};
 use egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
@@ -19,29 +20,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::ops::RangeInclusive;
-
-const NIGHT: Color32 = Color32::from_rgb(7, 7, 13);
-pub const INK: Color32 = Color32::from_rgb(232, 235, 244);
-pub const SOFT_INK: Color32 = Color32::from_rgb(158, 164, 186);
-pub const PLATE: Color32 = Color32::from_rgba_premultiplied(13, 14, 23, 236);
-const PLATE_LIT: Color32 = Color32::from_rgba_premultiplied(27, 29, 46, 244);
-const SILK: Color32 = Color32::from_rgb(150, 160, 205);
-
-pub const DONE: Color32 = Color32::from_rgb(84, 224, 140);
-pub const FAILED: Color32 = Color32::from_rgb(255, 107, 107);
-pub const ASKS: Color32 = Color32::from_rgb(255, 196, 64);
-pub const WAITING: Color32 = Color32::from_rgb(128, 136, 164);
-
-/// The colour of a role: of its spiders, and of the task they are at.
-pub const fn tint_of(role: Role) -> Color32 {
-    match role {
-        Role::Decomposer => Color32::from_rgb(172, 142, 255),
-        Role::Worker => Color32::from_rgb(92, 182, 255),
-        Role::Synthesizer => Color32::from_rgb(247, 124, 200),
-        Role::Reviewer => Color32::from_rgb(58, 219, 200),
-        Role::Aggregator => Color32::from_rgb(190, 226, 84),
-    }
-}
 
 /// The size of a task at full size, in points.
 pub const NODE: Vec2 = Vec2::new(208.0, 74.0);
@@ -107,6 +85,7 @@ impl Camera {
 pub struct Card {
     pub title: String,
     pub icon: Icon,
+    pub group: Group,
     pub tint: Color32,
     pub text: String,
     /// How long it has taken, such as "2m 4s".
@@ -169,8 +148,7 @@ pub struct Scene<'a> {
     pub mode: Mode,
     /// How much wider than tall a web is.
     pub stretch: f32,
-    /// The colours of tooltips.
-    pub menu: &'a Palette,
+    pub look: &'a Look,
     pub texture: Option<TextureId>,
     /// The whole picture, and the part of it that nothing covers.
     pub view: Rect,
@@ -249,7 +227,7 @@ impl Stage {
             }
             let node = if camera.zoom < READABLE && !resp.dragged() {
                 let more = [&card.text, &card.time].map(String::as_str).join("  ");
-                lines_tooltip(node, scene.menu, &[(card.title.clone(), true), (more.trim_end().to_owned(), false)])
+                lines_tooltip(node, &scene.look.p, &[(card.title.clone(), true), (more.trim_end().to_owned(), false)])
             } else {
                 node
             };
@@ -264,7 +242,7 @@ impl Stage {
 
         let is_alive = self.watch(scene, time);
         let painter = ui.painter().clone();
-        painter.rect_filled(scene.view, crate::ui::CARD_RADIUS, NIGHT);
+        painter.rect_filled(scene.view, crate::ui::CARD_RADIUS, scene.look.p.surface0);
         let sight = Sight {
             scene,
             rects: &rects,
@@ -277,7 +255,7 @@ impl Stage {
         };
         if let Some(texture) = scene.texture {
             let mut canvas = Canvas::new(texture);
-            sight.draw_night(&mut canvas, camera, self.places.bounds);
+            sight.draw_backdrop(&mut canvas, camera, self.places.bounds);
             sight.draw_silk(&mut canvas);
             sight.draw_threads(&mut canvas, &self.seen);
             sight.draw_glows(&mut canvas, &self.seen);
@@ -408,11 +386,11 @@ impl Stage {
         let inner = map.shrink(8.0);
         let scale = (inner.size() / bounds.size()).min_elem();
         let on_map = |at: Pos2| inner.center() + (at - bounds.center()) * scale;
-        let painter = ui.painter();
-        plate(painter, map, INK.gamma_multiply(0.12));
+        let (painter, look) = (ui.painter(), scene.look);
+        plate(painter, &look.p, map, look.p.border_accent);
         for (id, at) in &self.places.at {
             if let Some(parent) = scene.tasks[id].parent.and_then(|parent| self.places.at.get(&parent)) {
-                painter.line_segment([on_map(*parent), on_map(*at)], Stroke::new(1.0, SILK.gamma_multiply(0.25)));
+                painter.line_segment([on_map(*parent), on_map(*at)], Stroke::new(1.0, look.silk.gamma_multiply(0.25)));
             }
         }
         for (id, at) in &self.places.at {
@@ -420,7 +398,7 @@ impl Stage {
             painter.rect_filled(dot, 1.0, scene.cards[id].tint);
         }
         let frame = Rect::from_min_max(on_map(seen.min), on_map(seen.max)).intersect(map.shrink(2.0));
-        painter.rect_stroke(frame, 3.0, Stroke::new(1.0, INK.gamma_multiply(0.7)), StrokeKind::Inside);
+        painter.rect_stroke(frame, 3.0, Stroke::new(1.0, look.p.foreground.gamma_multiply(0.7)), StrokeKind::Inside);
         let resp = ui.interact(map, ui.scope_id().with("map"), Sense::click_and_drag());
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, "Map of the tasks"));
         if let Some(at) = resp.interact_pointer_pos() {
@@ -627,21 +605,21 @@ impl Sight<'_> {
         below(&id).count() > ROW_OF_LEAVES && below(&id).all(|child| below(child).next().is_none())
     }
 
-    /// The dark behind everything, with a web that hangs in it.
-    fn draw_night(&self, canvas: &mut Canvas, camera: Camera, bounds: Option<Rect>) {
-        let view = self.scene.view;
+    /// The mist and dust behind everything, with a web that hangs in it.
+    fn draw_backdrop(&self, canvas: &mut Canvas, camera: Camera, bounds: Option<Rect>) {
+        let (view, look) = (self.scene.view, self.scene.look);
         let wide = view.size().max_elem();
         let middle = self.rects.get(&self.scene.root).map_or(view.center(), Rect::center);
-        canvas.sprite(NEBULAE[0], middle, Vec2::splat(wide * 0.62), 0.4, light(Color32::from_rgb(74, 58, 168), 0.34));
-        canvas.sprite(NEBULAE[1], view.right_bottom(), Vec2::splat(wide * 0.5), 1.9, light(Color32::from_rgb(20, 104, 128), 0.32));
-        canvas.glow(middle, wide * 0.5, light(Color32::from_rgb(58, 60, 150), 0.5));
+        canvas.sprite(NEBULAE[0], middle, Vec2::splat(wide * 0.62), 0.4, look.mist(look.p.accent_bright, 0.34));
+        canvas.sprite(NEBULAE[1], view.right_bottom(), Vec2::splat(wide * 0.5), 1.9, look.mist(look.p.dot_running, 0.32));
+        canvas.glow(middle, wide * 0.5, look.mist(look.p.accent_bright, 0.3));
         for i in 0..150_u32 {
             // Dust far behind moves less than the web.
             let drift = camera.target.to_vec2() * camera.zoom * (0.05 + 0.1 * chance(i + 900));
             let x = (chance(i * 3 + 1) * view.width() - drift.x).rem_euclid(view.width());
             let y = (chance(i * 3 + 2) * view.height() - drift.y).rem_euclid(view.height());
             let size = 1.2 + 1.8 * chance(i * 3 + 3).powi(3);
-            canvas.glow(view.min + Vec2::new(x, y), size, light(SILK, 0.2 + 0.5 * chance(i + 500)));
+            canvas.glow(view.min + Vec2::new(x, y), size, look.light(look.silk, 0.2 + 0.5 * chance(i + 500)));
         }
         match self.scene.mode {
             Mode::Web => {
@@ -649,7 +627,7 @@ impl Sight<'_> {
                 let ring = RING * 0.5 * self.zoom;
                 let rings = ((reach / (RING * 0.5)).ceil() as u16 + 3).min(14);
                 let shape = Cobweb { middle, ring, stretch: self.scene.stretch, rings, spokes: 22, from: 0.0, wide: TAU };
-                shape.draw(canvas, view, 0.13);
+                shape.draw(canvas, look, view, 0.13);
             }
             // The web of a tree hangs in the corner.
             Mode::Tree => {
@@ -663,7 +641,7 @@ impl Sight<'_> {
                     from: FRAC_PI_2,
                     wide: FRAC_PI_2,
                 };
-                shape.draw(canvas, view, 0.2);
+                shape.draw(canvas, look, view, 0.2);
             }
         }
     }
@@ -673,6 +651,7 @@ impl Sight<'_> {
         if self.scene.mode != Mode::Web {
             return;
         }
+        let look = self.scene.look;
         for (parent, rect) in self.rects {
             let below: Vec<_> =
                 self.scene.tasks[parent].children.iter().filter(|id| self.rects.contains_key(id)).collect();
@@ -682,7 +661,7 @@ impl Sight<'_> {
             for (a, b) in pairs.chain(last) {
                 let (Some(left), Some(right)) = (self.thread(*a), self.thread(*b)) else { continue };
                 let is_done = [a, b].iter().all(|id| self.scene.cards[id].status == Status::Closed);
-                let (tint, strength) = if is_done { (DONE, 0.42) } else { (SILK, 0.22) };
+                let (tint, strength) = if is_done { (look.done, 0.42) } else { (look.silk, 0.22) };
                 let strength = strength * self.clear[a].min(self.clear[b]);
                 for part in [0.5, 0.72, 0.96] {
                     let (from, to) = (left.at(part), right.at(part));
@@ -693,11 +672,11 @@ impl Sight<'_> {
                         .map(|step| {
                             let way = f32::from(step) / 10.0;
                             let at = from.lerp(pull, way).lerp(pull.lerp(to, way), way);
-                            (at, 1.0, light(tint, strength))
+                            (at, 1.0, look.light(tint, strength))
                         })
                         .collect();
                     canvas.beam(&line);
-                    canvas.glow(from, 3.2, light(tint, strength * 1.8));
+                    canvas.glow(from, 3.2, look.light(tint, strength * 1.8));
                 }
             }
         }
@@ -715,6 +694,7 @@ impl Sight<'_> {
     }
 
     fn draw_threads(&self, canvas: &mut Canvas, seen: &HashMap<TaskId, (Status, f64)>) {
+        let look = self.scene.look;
         for id in self.rects.keys() {
             let Some(thread) = self.thread(*id) else { continue };
             let card = &self.scene.cards[id];
@@ -723,11 +703,11 @@ impl Sight<'_> {
             let clear = self.clear[id];
             let strength = clear * if is_lit { 1.0 } else if is_busy || card.status.is_terminal() { 0.75 } else { 0.42 };
             let width = if is_lit { 3.0 } else { 2.0 } * self.zoom.clamp(0.6, 1.3);
-            let tint = if is_lit && !is_busy && !card.status.is_terminal() { INK } else { card.tint };
+            let tint = if is_lit && !is_busy && !card.status.is_terminal() { look.p.foreground } else { card.tint };
             let line: Vec<_> = (0..=22_u16)
                 .map(|step| {
                     let way = f32::from(step) / 22.0;
-                    (thread.at(way), width, light(SILK.lerp_to_gamma(tint, 0.35 + 0.65 * way), strength))
+                    (thread.at(way), width, look.light(look.silk.lerp_to_gamma(tint, 0.35 + 0.65 * way), strength))
                 })
                 .collect();
             canvas.beam(&line);
@@ -740,8 +720,8 @@ impl Sight<'_> {
                 for i in 0..3_u16 {
                     let way = ((self.time * 0.42) as f32 + f32::from(i) / 3.0 + chance(*id)).fract();
                     let fade = (PI * way).sin().max(0.0).sqrt() * clear;
-                    canvas.glow(thread.at(way), 9.0 * size, light(card.tint, fade * 0.9));
-                    canvas.glow(thread.at(way), 3.6 * size, light(Color32::WHITE, fade * 0.8));
+                    canvas.glow(thread.at(way), 9.0 * size, look.light(card.tint, fade * 0.9));
+                    canvas.glow(thread.at(way), 3.6 * size, look.light(look.core, fade * 0.8));
                 }
             }
             // The result goes back up.
@@ -752,18 +732,19 @@ impl Sight<'_> {
                     .map(|i| {
                         let part = f32::from(i) / 14.0;
                         let way = (head + 0.34 * (1.0 - part)).min(1.0);
-                        (thread.at(way), (1.0 + 5.0 * part) * size, light(DONE, part * part))
+                        (thread.at(way), (1.0 + 5.0 * part) * size, look.light(look.done, part * part))
                     })
                     .collect();
                 canvas.beam(&tail);
-                canvas.glow(thread.at(head), 30.0 * size, light(DONE, 0.9));
-                canvas.glow(thread.at(head), 10.0 * size, light(Color32::WHITE, 1.0));
+                canvas.glow(thread.at(head), 30.0 * size, look.light(look.done, 0.9));
+                canvas.glow(thread.at(head), 10.0 * size, look.light(look.core, 1.0));
             }
         }
     }
 
     /// The light around tasks at which something happens.
     fn draw_glows(&self, canvas: &mut Canvas, seen: &HashMap<TaskId, (Status, f64)>) {
+        let look = self.scene.look;
         for (id, rect) in self.rects {
             let card = &self.scene.cards[id];
             let clear = self.clear[id];
@@ -781,10 +762,10 @@ impl Sight<'_> {
                 0.0
             };
             let half = Vec2::new(rect.width() * 0.86, rect.height() * 1.45);
-            canvas.sprite(GLOW, rect.center(), half, 0.0, light(card.tint, strength * clear));
+            canvas.sprite(GLOW, rect.center(), half, 0.0, look.light(card.tint, strength * clear));
             if *id == self.scene.root && matches!(card.status, Status::AwaitingApproval | Status::Closed) {
                 let half = Vec2::new(rect.width() * 1.25, rect.width() * 0.8);
-                canvas.sprite(RAYS, rect.center(), half, 0.0, light(card.tint, 0.85 * clear));
+                canvas.sprite(RAYS, rect.center(), half, 0.0, look.light(card.tint, 0.85 * clear));
             }
             if !self.moves {
                 continue;
@@ -797,7 +778,7 @@ impl Sight<'_> {
             for child in &self.scene.tasks[id].children {
                 if let Some((Status::Closed, since)) = seen.get(child) {
                     let part = (self.time - since - COMET + 0.1) / (FLASH * 0.7);
-                    self.draw_flash(canvas, *child, *rect, DONE, part);
+                    self.draw_flash(canvas, *child, *rect, look.done, part);
                 }
             }
         }
@@ -808,6 +789,7 @@ impl Sight<'_> {
         if !(0.0..1.0).contains(&part) {
             return;
         }
+        let look = self.scene.look;
         let part = part as f32;
         let out = 1.0 - (1.0 - part).powi(3);
         let fade = (1.0 - part).powi(2);
@@ -815,16 +797,16 @@ impl Sight<'_> {
         let ring: Vec<_> = (0..=56_u16)
             .map(|step| {
                 let way = Vec2::angled(TAU * f32::from(step) / 56.0);
-                (rect.center() + way * half, 1.0 + 3.0 * fade, light(tint, fade))
+                (rect.center() + way * half, 1.0 + 3.0 * fade, look.light(tint, fade))
             })
             .collect();
         canvas.beam(&ring);
-        canvas.glow(rect.center(), rect.width() * 0.9, light(tint, fade * 0.8));
+        canvas.glow(rect.center(), rect.width() * 0.9, look.light(tint, fade * 0.8));
         for i in 0..18_u32 {
             let turn = TAU * (i as f32 + chance(seed * 31 + i)) / 18.0;
             let far = 0.5 + (0.3 + 0.7 * chance(seed * 17 + i)) * out;
             let at = rect.center() + Vec2::new(turn.cos() * rect.width() * far, turn.sin() * rect.height() * 1.6 * far);
-            canvas.glow(at, 6.0 * self.zoom.max(0.6), light(tint.lerp_to_gamma(Color32::WHITE, 0.5), fade));
+            canvas.glow(at, 6.0 * self.zoom.max(0.6), look.light(tint.lerp_to_gamma(look.core, 0.5), fade));
         }
     }
 
@@ -841,12 +823,15 @@ impl Sight<'_> {
 
     fn draw_card(&self, ui: &Ui, painter: &Painter, id: TaskId, rect: Rect, resp: &Response) {
         let card = &self.scene.cards[&id];
+        let look = self.scene.look;
+        let (bright, soft, label) = (look.p.foreground, look.p.foreground_muted, look.text(card.tint));
         let zoom = self.zoom;
         let mut painter = painter.clone();
         painter.set_opacity(self.clear[&id]);
         let radius = CornerRadius::same((11.0 * zoom).round().clamp(2.0, 20.0) as u8);
-        let is_quiet = card.spiders.is_empty() && card.tint == WAITING;
-        let fill = if resp.hovered() { PLATE_LIT } else { PLATE };
+        let is_quiet = card.spiders.is_empty() && card.group == Group::Waiting;
+        // The threads below shine through a little.
+        let fill = if resp.hovered() { look.p.surface2 } else { look.p.surface1 }.gamma_multiply(0.94);
         let edge = card.tint.gamma_multiply(if is_quiet { 0.45 } else { 0.85 });
         painter.rect(rect, radius, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
         if !is_quiet {
@@ -854,15 +839,15 @@ impl Sight<'_> {
         }
         if self.scene.selected == Some(id) || resp.has_focus() {
             let ring = CornerRadius::same((14.0 * zoom).round().clamp(3.0, 24.0) as u8);
-            painter.rect_stroke(rect.expand(3.5), ring, Stroke::new(1.5, INK), StrokeKind::Inside);
+            painter.rect_stroke(rect.expand(3.5), ring, Stroke::new(1.5, bright), StrokeKind::Inside);
         }
-        let ink = if card.status == Status::Closed || card.is_paused { SOFT_INK } else { INK };
+        let ink = if card.status == Status::Closed || card.is_paused { soft } else { bright };
         if zoom < READABLE {
             // A title needs room for a few letters.
             let has_title = rect.width() > 84.0;
             let icon = if has_title { Pos2::new(rect.left() + 13.0, rect.center().y) } else { rect.center() };
             if rect.height() > 9.0 {
-                paint_icon(ui, card.icon, icon, 13.0, card.tint.gamma_multiply(self.clear[&id]));
+                paint_icon(ui, card.icon, icon, 13.0, label.gamma_multiply(self.clear[&id]));
             }
             if has_title {
                 let font = ui_font(Weight::Medium, (13.5 * zoom).max(SMALLEST));
@@ -885,20 +870,20 @@ impl Sight<'_> {
 
         let y = rect.bottom() - 17.0 * zoom;
         let mark = Pos2::new(rect.left() + pad + 6.0 * zoom, y);
-        paint_icon(ui, card.icon, mark, 13.0 * zoom, card.tint.gamma_multiply(self.clear[&id]));
+        paint_icon(ui, card.icon, mark, 13.0 * zoom, label.gamma_multiply(self.clear[&id]));
         let left = mark.x + 12.0 * zoom;
         let mut right = rect.right() - pad;
         let hidden = if card.hidden > 0 { format!("+{}", card.hidden) } else { String::new() };
         for text in [&hidden, &card.time] {
             if !text.is_empty() {
-                let galley = painter.layout_no_wrap(text.clone(), ui_mono(size(10.5)), SOFT_INK);
+                let galley = painter.layout_no_wrap(text.clone(), ui_mono(size(10.5)), soft);
                 right -= galley.size().x;
-                painter.galley(Pos2::new(right, y - galley.size().y * 0.5), galley, SOFT_INK);
+                painter.galley(Pos2::new(right, y - galley.size().y * 0.5), galley, soft);
                 right -= 8.0 * zoom;
             }
         }
         let font = ui_font(Weight::Regular, size(12.0));
-        let tint = if is_quiet { SOFT_INK } else { card.tint };
+        let tint = if is_quiet { soft } else { label };
         paint_truncated_text(&painter, left, y, right - left, &card.text, font, tint);
         self.draw_done(ui, &painter, id, rect);
     }
@@ -906,12 +891,13 @@ impl Sight<'_> {
     /// The share of the subtasks that are done, along the lower edge.
     fn draw_done(&self, ui: &Ui, painter: &Painter, id: TaskId, rect: Rect) {
         let Some(done) = self.scene.cards[&id].done else { return };
+        let look = self.scene.look;
         let pad = 11.0 * self.zoom;
         let y = rect.bottom() - 4.0..=rect.bottom() - 2.0;
         let track = Rect::from_x_y_ranges(rect.left() + pad..=rect.right() - pad, y);
-        painter.rect_filled(track, 1.0, INK.gamma_multiply(0.12));
+        painter.rect_filled(track, 1.0, look.p.foreground.gamma_multiply(0.12));
         let done = flow::toward(ui.scope_id().with(("done", id)), done, 0.002);
-        painter.rect_filled(track.with_max_x(egui::lerp(track.x_range(), done)), 1.0, DONE);
+        painter.rect_filled(track.with_max_x(egui::lerp(track.x_range(), done)), 1.0, look.done);
     }
 
     /// A spider on its way down the thread, and then around the task.
@@ -924,8 +910,9 @@ impl Sight<'_> {
         spider: &Spider,
         age: f32,
     ) {
+        let look = self.scene.look;
         let size = 1.25 * self.zoom.clamp(0.8, 1.3);
-        let tint = if spider.asks { ASKS } else { tint_of(spider.role) };
+        let tint = if spider.asks { look.asks } else { look.role(spider.role) };
         let edge = rect.expand(2.0 * size);
         let mut painter = painter.clone();
         painter.set_opacity(self.clear[&id].max(0.5));
@@ -954,7 +941,7 @@ impl Sight<'_> {
             let at = way_in.at(part);
             let ahead = way_in.at((part + 0.02).min(1.0)) - way_in.at((part - 0.02).max(0.0));
             if self.scene.tasks[&id].parent.is_none() {
-                painter.line_segment([way_in.at(0.0), at], Stroke::new(1.0, SILK.gamma_multiply(0.7)));
+                painter.line_segment([way_in.at(0.0), at], Stroke::new(1.0, look.silk.gamma_multiply(0.7)));
             }
             (at, ahead.angle(), part * long * 0.22)
         } else {
@@ -967,9 +954,9 @@ impl Sight<'_> {
             (at, if turn < 0.0 { heading + PI } else { heading }, walk * 9.0)
         };
         if let Some(lights) = lights {
-            lights.glow(at, 24.0 * size, light(tint, 0.5));
+            lights.glow(at, 24.0 * size, look.light(tint, 0.5));
         }
-        paint_spider(&painter, at, heading, size, gait, tint);
+        paint_spider(&painter, look, at, heading, size, gait, tint);
     }
 }
 
@@ -990,11 +977,11 @@ impl Cobweb {
         self.middle + Vec2::new(turn.cos() * self.stretch, turn.sin()) * (ring * self.ring)
     }
 
-    fn draw(&self, canvas: &mut Canvas, view: Rect, strength: f32) {
+    fn draw(&self, canvas: &mut Canvas, look: &Look, view: Rect, strength: f32) {
         let most = f32::from(self.rings);
         for spoke in 0..=self.spokes {
             let line = [(0.0, strength), (most * 0.6, strength * 0.8), (most, 0.0)];
-            canvas.beam(&line.map(|(ring, strength)| (self.at(spoke, ring), 1.0, light(SILK, strength))));
+            canvas.beam(&line.map(|(ring, strength)| (self.at(spoke, ring), 1.0, look.light(look.silk, strength))));
         }
         for ring in 1..self.rings {
             // No web is even.
@@ -1014,7 +1001,7 @@ impl Cobweb {
                 let line: Vec<_> = (0..=5_u16)
                     .map(|step| {
                         let way = f32::from(step) / 5.0;
-                        (from.lerp(pull, way).lerp(pull.lerp(to, way), way), 0.9, light(SILK, strength))
+                        (from.lerp(pull, way).lerp(pull.lerp(to, way), way), 0.9, look.light(look.silk, strength))
                     })
                     .collect();
                 canvas.beam(&line);
@@ -1061,7 +1048,7 @@ fn where_on(rect: Rect, at: Pos2) -> f32 {
 }
 
 /// A spider that looks towards `heading`. Its legs move with `gait`.
-pub fn paint_spider(painter: &Painter, at: Pos2, heading: f32, size: f32, gait: f32, tint: Color32) {
+pub fn paint_spider(painter: &Painter, look: &Look, at: Pos2, heading: f32, size: f32, gait: f32, tint: Color32) {
     let ahead = Vec2::angled(heading);
     let leg = Stroke::new((1.25 * size).max(0.8), tint);
     for side in [-1.0_f32, 1.0] {
@@ -1077,54 +1064,53 @@ pub fn paint_spider(painter: &Painter, at: Pos2, heading: f32, size: f32, gait: 
             painter.add(Shape::line(vec![hip, knee, foot], leg));
         }
     }
-    let body = Color32::from_rgb(16, 16, 27);
     let line = Stroke::new((1.4 * size).max(0.9), tint);
-    painter.circle(at - ahead * 5.0 * size, 5.4 * size, body, line);
-    painter.circle(at + ahead * 2.0 * size, 3.4 * size, body, line);
+    painter.circle(at - ahead * 5.0 * size, 5.4 * size, look.p.surface0, line);
+    painter.circle(at + ahead * 2.0 * size, 3.4 * size, look.p.surface0, line);
     painter.circle_filled(at - ahead * 5.0 * size, 2.1 * size, tint);
     for side in [-1.0, 1.0] {
         let eye = at + ahead * 3.6 * size + ahead.rot90() * side * 1.3 * size;
-        painter.circle_filled(eye, 0.8 * size, Color32::WHITE);
+        painter.circle_filled(eye, 0.8 * size, look.p.foreground);
     }
 }
 
-/// The backdrop of the form: a web in the corner of the night, and a spider that waits on its
+/// The backdrop of the form: a web in the corner, and a spider that waits on its
 /// thread. It climbs up as `ready` goes to 1.
-pub fn paint_empty(ui: &Ui, view: Rect, texture: Option<TextureId>, spider: Pos2, ready: f32) {
+pub fn paint_empty(ui: &Ui, look: &Look, view: Rect, texture: Option<TextureId>, spider: Pos2, ready: f32) {
     let painter = ui.painter();
-    painter.rect_filled(view, crate::ui::CARD_RADIUS, NIGHT);
+    painter.rect_filled(view, crate::ui::CARD_RADIUS, look.p.surface0);
     let time = if motion::is_on() { ui.input(|i| i.time) } else { 0.0 };
     let sway = Vec2::new((time * 0.9).sin() as f32 * 7.0, (time * 1.7).sin() as f32 * 3.0 - 26.0 * ready);
     let at = spider + sway;
-    let tint = SILK.lerp_to_gamma(DONE, ready);
+    let tint = look.silk.lerp_to_gamma(look.done, ready);
     if let Some(texture) = texture {
         let mut canvas = Canvas::new(texture);
         let wide = view.size().max_elem();
-        canvas.sprite(NEBULAE[0], view.center_top(), Vec2::splat(wide * 0.6), 0.7, light(Color32::from_rgb(84, 62, 190), 0.42));
-        canvas.sprite(NEBULAE[1], view.left_bottom(), Vec2::splat(wide * 0.5), 1.2, light(Color32::from_rgb(20, 110, 134), 0.36));
+        canvas.sprite(NEBULAE[0], view.center_top(), Vec2::splat(wide * 0.6), 0.7, look.mist(look.p.accent_bright, 0.42));
+        canvas.sprite(NEBULAE[1], view.left_bottom(), Vec2::splat(wide * 0.5), 1.2, look.mist(look.p.dot_running, 0.36));
         for i in 0..130_u32 {
             let place = Vec2::new(chance(i * 3 + 1) * view.width(), chance(i * 3 + 2) * view.height());
             let size = 1.2 + 1.8 * chance(i * 3 + 3).powi(3);
-            canvas.glow(view.min + place, size, light(SILK, 0.2 + 0.5 * chance(i + 500)));
+            canvas.glow(view.min + place, size, look.light(look.silk, 0.2 + 0.5 * chance(i + 500)));
         }
         let ring = view.size().min_elem() * 0.085;
         for (middle, from) in [(view.right_top(), FRAC_PI_2), (view.left_top(), 0.0)] {
             let shape = Cobweb { middle, ring, stretch: 1.0, rings: 8, spokes: 7, from, wide: FRAC_PI_2 };
-            shape.draw(&mut canvas, view, 0.3);
+            shape.draw(&mut canvas, look, view, 0.3);
         }
-        canvas.glow(at, 90.0, light(tint, 0.35));
+        canvas.glow(at, 90.0, look.light(tint, 0.35));
         painter.add(Shape::mesh(canvas.mesh));
     }
-    painter.line_segment([Pos2::new(spider.x, view.top()), at], Stroke::new(1.0, SILK.gamma_multiply(0.6)));
-    paint_spider(painter, at, FRAC_PI_2 + (time * 0.7).sin() as f32 * 0.12, 1.9, (time * 1.3) as f32, tint);
+    painter.line_segment([Pos2::new(spider.x, view.top()), at], Stroke::new(1.0, look.silk.gamma_multiply(0.6)));
+    paint_spider(painter, look, at, FRAC_PI_2 + (time * 0.7).sin() as f32 * 0.12, 1.9, (time * 1.3) as f32, tint);
     if motion::is_on() {
         let pause = if ui.input(|i| i.focused) { 33 } else { 100 };
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(pause));
     }
 }
 
-pub fn plate(painter: &Painter, rect: Rect, border: Color32) {
-    painter.rect(rect, CornerRadius::same(12), PLATE.to_opaque(), Stroke::new(1.0, border), StrokeKind::Inside);
+pub fn plate(painter: &Painter, p: &Palette, rect: Rect, border: Color32) {
+    painter.rect(rect, CornerRadius::same(12), p.surface1, Stroke::new(1.0, border), StrokeKind::Inside);
 }
 
 #[cfg(test)]

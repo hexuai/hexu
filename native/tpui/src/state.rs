@@ -3795,6 +3795,21 @@ impl AppState {
         }
     }
 
+    /// The daemon's id of a stuck subagent. A Claude transcript goes by another id there, so its task
+    /// has to tell it apart. `None` when several running ones have the same task.
+    pub fn stuck_subagent_id(&self, agent_id: &str, stuck: &crate::plugins::StuckSubagent) -> Option<String> {
+        let listed = self.provider_subagents_of(agent_id);
+        if listed.iter().any(|child| child.id == stuck.task_id) {
+            return Some(stuck.task_id.clone());
+        }
+        let mut same = listed.iter().filter(|child| {
+            let task = child.description.as_deref().or(child.title.as_deref());
+            child.status == "running" && task.map(str::trim) == Some(stuck.title.trim())
+        });
+        let found = same.next()?;
+        same.next().is_none().then(|| found.id.clone())
+    }
+
     pub fn cleanup_provider_candidates(&self) -> Vec<StuckAgent> {
         const STALE_SECONDS: i64 = 60 * 60;
         let now = jiff::Timestamp::now().as_second();
@@ -4166,7 +4181,9 @@ impl AppState {
 
     /// Runs the process sampler while a view uses its data and takes its latest sample.
     pub fn poll_processes(&mut self, ctx: &egui::Context) -> bool {
-        let shown = self.active_view == ActiveView::Processes || self.config.show_cpu_use || self.vibe.tracks_resources();
+        let shown = matches!(self.active_view, ActiveView::Processes | ActiveView::Cleanup)
+            || self.config.show_cpu_use
+            || self.vibe.tracks_resources();
         let active = shown && self.sees_processes();
         self.processes.set_active(active, active && self.active_view == ActiveView::Processes, ctx);
 
@@ -5843,6 +5860,9 @@ impl AppState {
                 if let Some(arr) = output.get("agents").cloned()
                     && let Ok(agents) = serde_json::from_value::<Vec<StuckAgent>>(arr)
                 {
+                    for agent in &agents {
+                        self.ensure_provider_subagents_listed(&agent.agent_id);
+                    }
                     self.cleanup.stuck_agents = agents;
                 }
                 self.cleanup.unresolved = output
@@ -10061,6 +10081,7 @@ fn parse_remote_resources_payload(
                 pid,
                 parent,
                 started,
+                started_at: 0,
                 name,
                 args,
                 owner,
@@ -10977,6 +10998,7 @@ mod tests {
                 pid: 10,
                 parent: 1,
                 started: 1,
+                started_at: 0,
                 name: "vite".into(),
                 args: String::new(),
                 owner: Owner::Agent { id: "archived".into(), cwd: None },

@@ -170,7 +170,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // Defer background process/plugin polling on frames with fresh typing/wheel/click input
     // so keystrokes, navigation, and scrolling render immediately without background contention.
     let defer_bg = input_snap.has_user_input || state.scrolling.is_active();
-    if state.active_view == ActiveView::Processes
+    if matches!(state.active_view, ActiveView::Processes | ActiveView::Cleanup)
         || state.fs_stats.is_active()
         || (!defer_bg
             && (state.config.show_cpu_use || state.processes.is_active())
@@ -687,7 +687,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         .filter(|(pid, _)| state.lists_compiled(pid))
         .collect();
     let previous_budgets = state.config.budgets;
-    let previous_desktop_alerts = state.config.desktop_alerts;
+    let previous_alert_mode = state.config.alert_mode();
     let paseo_skills_host = match &state.connection {
         ConnectionState::Connected(info) if info.features.skill_management => {
             Some(if info.hostname.is_empty() {
@@ -818,7 +818,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.rebuild_sorted_workspaces();
         state.sidebar_tree.mark_dirty();
         state.config.save();
-        if previous_desktop_alerts != state.config.desktop_alerts {
+        if previous_alert_mode != state.config.alert_mode() {
             crate::config::AppConfig::flush_saves();
         }
     }
@@ -2449,6 +2449,52 @@ mod tests {
         assert!(!state.yolo_mode);
     }
 
+    fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
+        run_pass(ctx, state, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            run_pass(ctx, state, vec![egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notification_settings_select_each_mode() {
+        use crate::config::AlertMode;
+
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        state.active_view = ActiveView::Settings;
+        state.show_right_explorer = false;
+        let choose = |label: &str, state: &mut AppState| {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            let pos = shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label}"));
+            click_at(&ctx, state, pos);
+        };
+        choose("Notifications", &mut state);
+        for mode in [AlertMode::Quiet, AlertMode::NeedsInput, AlertMode::Standard] {
+            choose(mode.label(), &mut state);
+            assert_eq!(state.config.alert_mode(), mode);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sidebar_bell_cycles_notification_modes() {
+        use crate::config::AlertMode;
+
+        let (ctx, mut state) = test_ctx_and_state();
+        run_pass(&ctx, &mut state, Vec::new());
+        let bell = Pos2::new(state.left_sidebar_width - 23.0, 820.0 - 78.0);
+        for mode in [AlertMode::NeedsInput, AlertMode::Quiet, AlertMode::Standard] {
+            click_at(&ctx, &mut state, bell);
+            assert_eq!(state.config.alert_mode(), mode);
+        }
+    }
+
     #[test]
     fn sidebar_yolo_button_opens_warning_and_disables_directly_when_on() {
         let (ctx, mut state) = test_ctx_and_state();
@@ -2457,23 +2503,8 @@ mod tests {
         // Bottom-left footer button next to restart/self-update (fifth from right edge of sidebar).
         let sidebar_w = state.left_sidebar_width - 1.0;
         let yolo_center = Pos2::new(sidebar_w - 8.0 - 12.0 - 4.0 * 25.0, 820.0 - 20.0);
-        let click = |pos: Pos2, state: &mut AppState| {
-            run_pass(&ctx, state, vec![egui::Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                run_pass(
-                    &ctx,
-                    state,
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: Modifiers::NONE,
-                    }],
-                );
-            }
-        };
 
-        click(yolo_center, &mut state);
+        click_at(&ctx, &mut state, yolo_center);
         assert!(state.yolo_confirm_open, "clicking the bottom-left YOLO button should show the warning");
         assert!(!state.yolo_mode);
 
@@ -2482,7 +2513,7 @@ mod tests {
         run_pass(&ctx, &mut state, Vec::new());
         assert!(state.yolo_mode);
 
-        click(yolo_center, &mut state);
+        click_at(&ctx, &mut state, yolo_center);
         assert!(!state.yolo_mode);
         assert!(!state.yolo_confirm_open);
     }
@@ -3076,6 +3107,107 @@ mod tests {
             }).expect("the latest message is visible");
             let expected = *first_top.get_or_insert(top);
             assert!((top - expected).abs() <= 2.0, "latest message moved from {expected} to {top}");
+        }
+    }
+
+    #[test]
+    fn measuring_history_takes_one_pass_a_frame_and_keeps_the_text_in_place() {
+        for pages_up in [0, 3] {
+            let (ctx, mut state) = test_ctx_and_state();
+            state.config.animate_interface = false;
+            state.select_agent("agent-0".into());
+            let tl = state.timelines.get_mut("agent-0").expect("the timeline");
+            for i in 0..600 {
+                let list = "- an entry\n".repeat(i as usize % 7);
+                let text = format!("Entry {i}\n\n### Heading\n\n{list}\n```rust\nlet a = 1;\n```");
+                tl.push_item(message(&text), "2026-12-27T10:00:00Z", Some(i));
+            }
+            run_pass(&ctx, &mut state, Vec::new());
+            for _ in 0..pages_up {
+                run_pass(&ctx, &mut state, key_press(Key::PageUp));
+            }
+            // Until the keys have scrolled the list.
+            for _ in 0..20 {
+                run_pass(&ctx, &mut state, Vec::new());
+            }
+            let unmeasured = |state: &AppState| {
+                state.timelines["agent-0"].rows.iter().filter(|row| row.last_height == 0.0).count()
+            };
+            assert!(unmeasured(&state) > 200);
+            let mut seen: Option<(String, f32)> = None;
+            let mut frames = 0;
+            while unmeasured(&state) > 0 {
+                let pass = ctx.cumulative_pass_nr();
+                let (shapes, page) = shapes_and_page(&mut state, &ctx);
+                assert_eq!(ctx.cumulative_pass_nr(), pass + 1, "frame {frames}, {pages_up} pages up");
+                let tops: Vec<_> = shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Entry ") => {
+                        let pos = shape.transform_after_tessellation * t.pos;
+                        page.shrink(60.0).contains(pos).then(|| (t.galley.text().to_owned(), pos.y))
+                    }
+                    _ => None,
+                }).collect();
+                let (text, top) = seen.get_or_insert_with(|| tops.first().expect("a message in view").clone());
+                assert_eq!(tops.iter().any(|(text, _)| text == "Entry 599"), pages_up == 0);
+                let now = tops.iter().find(|(other, _)| other == text).expect("it stays in view").1;
+                assert!((now - *top).abs() <= 1.0, "{text} went from {top} to {now}, {pages_up} pages up");
+                frames += 1;
+                assert!(frames < 200);
+            }
+        }
+    }
+
+    #[test]
+    fn the_wheel_moves_the_text_as_far_while_history_is_measured() {
+        let mut runs = Vec::new();
+        for measured in [true, false] {
+            let (ctx, mut state) = test_ctx_and_state();
+            state.config.animate_interface = false;
+            state.select_agent("agent-0".into());
+            let tl = state.timelines.get_mut("agent-0").expect("the timeline");
+            for i in 0..600 {
+                let list = "- an entry\n".repeat(i as usize % 7);
+                let text = format!("Entry {i}\n\n### Heading\n\n{list}\n```rust\nlet a = 1;\n```");
+                tl.push_item(message(&text), "2026-12-27T10:00:00Z", Some(i));
+            }
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(Pos2::new(700.0, 400.0))]);
+            while measured && state.timelines["agent-0"].rows.iter().any(|row| row.last_height == 0.0) {
+                run_pass(&ctx, &mut state, Vec::new());
+            }
+            let mut before: Vec<(String, f32)> = Vec::new();
+            let mut moves = Vec::new();
+            for frame in 0..60 {
+                let pass = ctx.cumulative_pass_nr();
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, 160.0),
+                    source: egui::MouseWheelSource::Wheel,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                };
+                let events = if frame < 30 { vec![wheel] } else { Vec::new() };
+                state.render_cache.invalidate();
+                let mut out = ctx.run_ui(raw_input(events), |ui| render_app(ui, &mut state));
+                out.textures_delta.clear();
+                assert_eq!(ctx.cumulative_pass_nr(), pass + 1, "frame {frame}, measured: {measured}");
+                let tops: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Entry ") => {
+                        Some((t.galley.text().to_owned(), (shape.transform_after_tessellation * t.pos).y))
+                    }
+                    _ => None,
+                }).collect();
+                let by = tops.iter().rev().find_map(|(text, top)| {
+                    before.iter().find(|(other, _)| other == text).map(|(_, old)| top - old)
+                });
+                moves.push(by);
+                before = tops;
+            }
+            runs.push(moves);
+        }
+        // The end settles in the first frame.
+        for (frame, (measured, not)) in runs[0].iter().zip(&runs[1]).enumerate().skip(2) {
+            let alike = measured.unwrap_or(0.0) - not.unwrap_or(0.0);
+            assert!(measured.is_some() == not.is_some() && alike.abs() <= 1.0, "frame {frame}: {measured:?}, {not:?}");
         }
     }
 

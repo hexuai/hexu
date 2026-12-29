@@ -4003,6 +4003,7 @@ mod tests {
             pid,
             parent,
             started: 1,
+            started_at: 0,
             name: name.into(),
             args: String::new(),
             owner: Owner::Agent {

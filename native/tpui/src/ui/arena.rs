@@ -405,14 +405,15 @@ fn show_actions(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if let Some(theme) = picked {
         state.arena.set_theme(theme);
     }
-    let enabled = &mut state.arena.session_mut(workspace).sound_enabled;
-    let (icon, tip) = if *enabled {
+    let session = state.arena.session_mut(workspace);
+    let (icon, tip) = if session.sound_enabled {
         (Icon::Volume2, "Mute arena sounds")
     } else {
         (Icon::VolumeX, "Unmute arena sounds")
     };
-    if IconButton::new(icon, tip).active(*enabled).show(ui, p).clicked() {
-        *enabled = !*enabled;
+    if IconButton::new(icon, tip).active(session.sound_enabled).show(ui, p).clicked() {
+        session.sound_enabled = !session.sound_enabled;
+        session.remember_setup();
     }
     let Some(round) = &state.arena.session(workspace).round else { return };
     if round.active() {
@@ -464,8 +465,8 @@ fn show_sides(ui: &mut Ui, p: &Palette, mut content: impl FnMut(&mut Ui, usize))
     }
 }
 
-/// Who takes a role: its title, its provider and its model.
-fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice, index: usize) {
+/// Who takes a role: its title, its provider and its model. Returns whether the user picked one.
+fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice, index: usize) -> bool {
     let mut usable = providers.iter().filter(|p| arena::available(p));
     if choice.provider.is_empty()
         && let Some(first) = usable.clone().nth(index).or_else(|| usable.next())
@@ -500,20 +501,23 @@ fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], ch
         select(ui, p, "model", text(1), style(1, model_menu_width(ui, models, true)), |ui| {
             model = model_menu(ui, p, models, choice.model.as_deref(), true);
         });
+        let picked = provider.is_some() || model.is_some();
         if let Some(model) = model {
             choice.model = model;
         }
         if let Some(provider) = provider {
             *choice = ModelChoice { provider, model: None };
         }
-    });
+        picked
+    })
+    .inner
 }
 
-/// The row of a role on a line as tall as a control.
-fn picker_row(ui: &mut Ui, row: Rect, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice, index: usize) {
+/// The row of a role on a line as tall as a control. Returns whether the user picked something.
+fn picker_row(ui: &mut Ui, row: Rect, p: &Palette, providers: &[ProviderSnapshotEntry], choice: &mut ModelChoice, index: usize) -> bool {
     let layout = Layout::left_to_right(Align::Center);
     let mut line = ui.new_child(UiBuilder::new().max_rect(row).layout(layout));
-    show_picker(&mut line, p, providers, choice, index);
+    show_picker(&mut line, p, providers, choice, index)
 }
 
 fn show_setup(ui: &mut Ui, state: &mut AppState) {
@@ -537,6 +541,7 @@ fn show_setup(ui: &mut Ui, state: &mut AppState) {
     };
     let AppState { arena, providers, config, .. } = state;
     let session = arena.session_mut(selected);
+    let mut picked = false;
     composer_frame(&p, focused, config.density.composer_pad_v()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui| {
@@ -552,14 +557,17 @@ fn show_setup(ui: &mut Ui, state: &mut AppState) {
         let keys = config.send_shortcut.label();
         start |= send_disc(ui, &p, disc, id, lack.unwrap_or("Start round"), keys, lack.is_none());
         let row = bar.with_min_x(bar.left() + 8.).with_max_x(bar.right() - DISC - 10.);
-        picker_row(ui, row, &p, providers, &mut session.choices[2], 2);
+        picked |= picker_row(ui, row, &p, providers, &mut session.choices[2], 2);
     });
     ui.add_space(GAP);
     show_sides(ui, &p, |ui, side| {
         let size = vec2(ui.available_width(), ui_row(CONTROL_HEIGHT));
         let (row, _) = ui.allocate_exact_size(size, Sense::hover());
-        picker_row(ui, row, &p, providers, &mut session.choices[side], side);
+        picked |= picker_row(ui, row, &p, providers, &mut session.choices[side], side);
     });
+    if picked {
+        session.remember_setup();
+    }
     ui.add_space(GAP);
     // An empty question explains itself.
     match lack.filter(|_| asked) {
@@ -897,6 +905,48 @@ mod tests {
         state.arena.open_in_workspace(Some("ws"));
         state.arena.session_mut(Some("ws")).prompt = "Which queue?".into();
         (ctx, state)
+    }
+
+    #[test]
+    fn a_picked_provider_is_there_in_the_next_arena() {
+        let (ctx, mut state) = arena_with_a_question();
+        state.providers.push(ProviderSnapshotEntry { provider: "codex".into(), ..Default::default() });
+        let frame = |state: &mut AppState, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(980., 1100.))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(ui, state));
+            output.textures_delta.clear();
+            output.shapes
+        };
+        // The last text of a name is the one in the menu, which is painted above the page.
+        let click = |state: &mut AppState, name: &str| {
+            frame(state, vec![]);
+            let shapes = frame(state, vec![]);
+            let pos = shapes.iter().rev().find_map(|item| match &item.shape {
+                egui::Shape::Text(text) if text.galley.text() == name => Some(text.pos + text.galley.size() * 0.5),
+                _ => None,
+            });
+            let pos = pos.unwrap_or_else(|| panic!("missing {name}"));
+            frame(state, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let button = egui::PointerButton::Primary;
+                frame(state, vec![egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() }]);
+            }
+        };
+        frame(&mut state, vec![]);
+        let providers = |state: &AppState, id| state.arena.session(Some(id)).choices.clone().map(|choice| choice.provider);
+        assert_eq!(providers(&state, "ws"), ["claude", "codex", "claude"]);
+        // Defaults that nobody picked are not kept.
+        assert!(crate::session::recall::<serde_json::Value>(arena::SETUP_KEY).is_none());
+
+        click(&mut state, "Codex");
+        click(&mut state, "Claude");
+        assert_eq!(providers(&state, "ws"), ["claude", "claude", "claude"]);
+        state.arena.open_in_workspace(Some("next"));
+        assert_eq!(providers(&state, "next"), ["claude", "claude", "claude"]);
     }
 
     fn answer(state: &mut AppState, answers: [&str; 3]) {

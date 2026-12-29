@@ -534,9 +534,14 @@ pub fn prepare(state: &mut AppState, agent_id: &str) {
     }
 }
 
+/// Whether [`make_room`] scrolls the conversation in this pass.
+pub fn moves(find: &Find) -> bool {
+    find.has_room != find.open
+}
+
 /// Leaves room for the bar above the conversation. What is in view stays where it is.
 pub fn make_room(ui: &Ui, find: &mut Find) -> f32 {
-    if find.has_room != find.open {
+    if moves(find) {
         find.has_room = find.open;
         let by = if find.open { -BAR_ROOM } else { BAR_ROOM };
         ui.scroll_with_delta_animation(Vec2::new(0.0, by), egui::style::ScrollAnimation::none());

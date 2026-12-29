@@ -1,6 +1,23 @@
 # Performance
 
-See [desktop picker and web turn benchmarks](picker-performance.md) for the optimization pass starting at `4d7c17e`, including the [25-workload desktop check](tpui-desktop-check.html).
+## Performance Document Set
+
+| Document | Scope | Interactive / Raw Artifacts |
+| --- | --- | --- |
+| [TPUI Frame Budgets, Scaling & Flamegraphs](performance-tpui.md) | Retained GPU panels (`pane.rs`), 12-decade scaling (`N = 1` to `100K`), Find, Markdown, skills scanning, differential CPU flamegraphs | [tpui-perf.html](tpui-perf.html) ([JSON](tpui-perf.json)), [7 HTML flamegraphs](performance-tpui.md#interactive-flamegraph-and-regression-index) |
+| [Native Porffor Runtime & Subsystems](performance-runtime.md) | Quiet-host 3-way Porffor vs Node comparison, Porffor patches 24-26, PTY pipe & coalescing, `node:sqlite` cache, `native/xterm`, 3-hour soak | [porffor-flamegraph.html](porffor-flamegraph.html), [porffor-primitive-sweep.html](porffor-primitive-sweep.html), [porffor-pty-bench.json](porffor-pty-bench.json) |
+| [Desktop Pickers & Web Turn Timing](picker-performance.md) | Empty split picker (381x), `@` / `@task` mentions (7.8x / 5.5x), `deriveStreamTurnTiming` (13.7x), 25-workload desktop regression sweep | [tpui-pickers.html](tpui-pickers.html), [tpui-desktop-check.html](tpui-desktop-check.html), [picker-profiles/](picker-profiles/) |
+| [SQLite 3.55.0 vs libSQL vs Turso 0.8.4](turso-vs-sqlite.md) | 1 -> 100B row scaling, 52-query Paseo SQL audit, 14 `vitest` suites, 16-reader WAL contention | [turso-vs-sqlite.html](turso-vs-sqlite.html) ([JSON](turso-vs-sqlite.json)) |
+| [Transcription Benchmark Lab](transcription-benchmark.md) | `sherpa-onnx` v2.0.4 vs `transcribe.cpp` v0.6.0 (CPU & Vulkan GPU): latency, xRT, WER across speed/noise/torture, peak RSS | [scripts/stt-benchmark-lab.ts](../scripts/stt-benchmark-lab.ts) |
+
+Static SVG figures for GitHub rendering are regenerated directly from saved JSON data via
+`bun scripts/perf-charts.ts`: [frame time](perf-tpui-frametime.svg),
+[TPUI scaling](perf-tpui-scaling.svg), [TPUI speedups](perf-tpui-speedups.svg),
+[runtime comparison](perf-runtime-comparison.svg), [TPUI flamegraphs](perf-flamegraph-tpui.svg),
+[Porffor flamegraph](perf-flamegraph-porffor.svg), and
+[speech & storage](perf-speech-and-storage.svg).
+
+---
 
 ## Agent graph label placement
 
@@ -71,6 +88,46 @@ stayed at 267.6 MB.
   313 to about 70 draw calls.
 - Spinners that look the same share one tessellated arc per frame.
 - Rows have an id of their own, so the hover state stays with its row when the list scrolls.
+
+### Measuring the history (after `9878405`)
+
+A row that was never shown has an estimated height until it is laid out once. Up to eight rows were laid
+out per frame, from the oldest on. That moved the text in view, so each of these frames took a second
+layout. Now they are laid out beside the view, the nearest first, for up to 0.5 ms per frame. Their heights
+apply in the next frame, together with the matching scroll offset. Nothing is measured while a key or a
+click moves the list, because the goal of that motion is fixed when it starts.
+
+In the first 16 s, p99 went from 23.8–24.1 M to 15.6–15.9 M instructions and from 8.7–9.9 to 6.8–7.4 ms (two
+runs side by side, host load 40 to 55). p50 and p95 stayed as they were. With the wheel at 400 px per frame,
+the text moved by 379 to 423 px where the view reached unmeasured rows, and coasted less far. It now moves
+as in a measured history.
+
+The chat and Find scenes of `--bench-digest` scroll through unmeasured history, so they show other
+positions. With the history measured first, none of the 925 frames differs.
+
+### Clips in panels drawn as one mesh (after `3d0ae32`)
+
+A panel shown unchanged for more than four frames becomes one mesh if it takes more than six draws. That
+mesh lost the clip rectangles inside the panel, because the bounds compared with each clip were already
+cut off at it. A tab at the end of the strip then ran on below the arrow and the menu button. Draws now
+keep the bounds of all their triangles, and a clip that cuts something off stays.
+
+Both builds, `793bab3` with and without the change, ran at the same time with 320 working agents at
+1800×1200 and 60 frames/s, `bench-fast`
+profile, host load 150 to 200. Two runs, with 10 s of moving spinners and 8 s of the pointer over the
+conversation:
+
+| Part | Whole frame p50, before → after | p95 | p99 | Instructions at p50 | Cycles at p50 | Draws per frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Only spinners move, run 1 | 1.61 → 1.77 ms | 2.04 → 2.59 ms | 2.47 → 3.29 ms | 1.30 → 1.30 M | 11.03 → 11.42 M | 60.7 → 63.3 |
+| Only spinners move, run 2 | 1.28 → 1.30 ms | 1.66 → 1.71 ms | 2.12 → 2.06 ms | 1.30 → 1.31 M | 8.09 → 8.35 M | 60.5 → 63.3 |
+| Pointer over the conversation, run 1 | 2.03 → 1.87 ms | 3.26 → 2.84 ms | 4.47 → 3.20 ms | 1.39 → 1.39 M | 13.18 → 11.78 M | 67.1 → 69.8 |
+| Pointer over the conversation, run 2 | 1.48 → 1.46 ms | 2.23 → 2.11 ms | 2.52 → 2.50 ms | 1.39 → 1.39 M | 9.24 → 9.26 M | 67.0 → 69.5 |
+
+The kept clips cost about three draws per frame. The times differ in both directions between runs, and
+both builds are above the budget at this load. GPU time was not measured. None of the 925 frames of
+`--bench-digest` differs, but it does not draw kept meshes. Past the end of the strip, the picture from kept
+parts now equals the one painted anew.
 
 ### Tried and rejected
 

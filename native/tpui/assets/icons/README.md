@@ -2,18 +2,18 @@
 
 ## App icon
 
-`TurboPaseo.blend` contains four Blender 5.3 scenes. Export the PNGs at these sizes.
+Edit `TurboPaseo.svg` for the logo and `rotor.svg` for the animated turbine.
+Run `bun native/tpui/assets/icons/export.ts` from the repo root with
+`rsvg-convert` and ImageMagick 7 installed to regenerate the PNGs.
+`TurboPaseo.blend` retains the previous 3D design.
 
-| Scene | Output |
+| Use | Output |
 | --- | --- |
-| TurboPaseo | 64, 128, 256, 512 and 1024 px desktop icons. Copy the 1024 px PNG to `docs/logo.png` at the repo root. |
-| Compact | 16, 32 and 48 px desktop icons with fewer light trails |
+| Desktop | 48, 64, 128, 256, 512 and 1024 px icons, with a 1024 px copy at `docs/logo.png` |
+| Compact | 16 and 32 px desktop icons with pixel-aligned speed marks |
 | iOS | 1024 px RGB `TPUI.png` in `AppIcon.appiconset` |
 | Android | 432 px RGBA `drawable-xxxhdpi/tpui_foreground.png` |
-
-For the new conversation page, set the Android camera's orthographic scale to 9.6.
-Render the rotor and the bolt separately at 256 px with transparent backgrounds.
-Place the rotor on the left and the bolt with its glints on the right in `turbine.png`.
+| New conversation | `turbine.png` with two transparent 256 px tiles, rotor on the left and bolt on the right |
 
 ## Interface icons
 

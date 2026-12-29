@@ -16,6 +16,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_TEXT_BYTES: usize = 32 * 1024;
 const HISTORY_LIMIT: u32 = 200;
 const THEME_KEY: &str = "arena/theme";
+pub const SETUP_KEY: &str = "arena/setup";
 
 /// Who fights, and what eats the loser.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -158,7 +159,22 @@ impl Stage {
     }
 }
 
+/// The roles and the sound that the last arena was left with.
+fn last_setup() -> ([ModelChoice; 3], bool) {
+    crate::session::recall(SETUP_KEY).unwrap_or_default()
+}
+
 impl ArenaSession {
+    fn pinned_to(workspace_id: &str) -> Self {
+        let (choices, sound_enabled) = last_setup();
+        Self { workspace: Some(workspace_id.to_owned()), choices, sound_enabled, ..Self::default() }
+    }
+
+    /// Keeps the roles and the sound for the next arena, across restarts too.
+    pub fn remember_setup(&self) {
+        crate::session::remember(SETUP_KEY, (&self.choices, self.sound_enabled));
+    }
+
     pub fn start_error(&self, state: &AppState) -> Option<&'static str> {
         if !matches!(state.connection, ConnectionState::Connected(_)) {
             return Some("Connect to a daemon to start a round.");
@@ -225,8 +241,9 @@ impl Arena {
 
     pub fn open_in_workspace(&mut self, workspace_id: Option<&str>) {
         if let Some(id) = workspace_id {
-            let entry = self.sessions.entry(id.to_owned()).or_default();
-            entry.workspace = Some(id.to_owned());
+            self.sessions.entry(id.to_owned()).or_insert_with(|| ArenaSession::pinned_to(id));
+        } else if self.unpinned.round.is_none() {
+            (self.unpinned.choices, self.unpinned.sound_enabled) = last_setup();
         }
     }
 
@@ -245,8 +262,7 @@ impl Arena {
     pub fn restore_pinned_workspaces(&mut self, workspaces: Vec<String>) {
         for id in workspaces {
             if !id.is_empty() {
-                let entry = self.sessions.entry(id.clone()).or_default();
-                entry.workspace = Some(id);
+                self.open_in_workspace(Some(&id));
             }
         }
     }
@@ -431,6 +447,7 @@ pub fn start(state: &mut AppState) {
     let session = state.arena.session_mut(ws_id.as_deref());
     session.fight = Some(Fight::new(seed));
     session.round = Some(round);
+    session.remember_setup();
     for command in commands {
         state.send_cmd(command);
     }
@@ -914,6 +931,44 @@ mod tests {
         assert!(!arena.is_pinned_to("ws-1"));
         assert!(arena.is_pinned_to("ws-2"));
         assert_eq!(arena.session(Some("ws-2")).prompt, "second");
+    }
+
+    #[test]
+    fn a_new_arena_starts_with_the_last_setup() {
+        let choices = |names: [&str; 3]| {
+            names.map(|name| ModelChoice { provider: name.into(), model: Some(format!("{name}-model")) })
+        };
+        let first = choices(["codex", "claude", "gemini"]);
+        let mut arena = Arena::default();
+        arena.open_in_workspace(Some("ws-1"));
+        arena.open_in_workspace(Some("ws-2"));
+        let session = arena.session_mut(Some("ws-1"));
+        assert_eq!((&session.choices, session.sound_enabled), (&Default::default(), false));
+        session.prompt = "question".into();
+        session.choices = first.clone();
+        session.sound_enabled = true;
+        session.remember_setup();
+
+        // An open arena keeps its own setup.
+        arena.open_in_workspace(Some("ws-2"));
+        assert_eq!(arena.session(Some("ws-2")).choices, <[ModelChoice; 3]>::default());
+
+        arena.close_workspace("ws-1");
+        for id in [Some("ws-1"), Some("ws-3"), None] {
+            arena.open_in_workspace(id);
+            let session = arena.session(id);
+            assert_eq!((&session.choices, session.sound_enabled), (&first, true), "{id:?}");
+            assert_eq!(session.workspace.as_deref(), id);
+            assert!(session.prompt.is_empty());
+        }
+    }
+
+    #[test]
+    fn starting_a_round_makes_its_setup_the_last_one() {
+        let (mut state, _sent) = started();
+        let used = state.arena.session(Some("ws")).choices.clone();
+        state.arena.open_in_workspace(Some("other"));
+        assert_eq!(state.arena.session(Some("other")).choices, used);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The page of spydr: a run as a web of tasks with what happens in it, the details of one task, the
 //! form for a new run, and the settings.
 
+mod look;
 mod web;
 
 use crate::arena::{ModelChoice, available};
@@ -12,7 +13,7 @@ use crate::spydr::{
     AGENTS, Call, Depth, Draft, Event, Merge, Place, Role, Settings, Spydr, Status, TASKS, Task, TaskId, WORKERS, What,
 };
 use crate::state::{AppState, ConnectionState, format_duration_secs, model_name, plural, provider_name};
-use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::settings::{row_rule, section_gap, section_heading, setting_row};
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, card,
@@ -27,7 +28,8 @@ use egui::{
 use fastframe_fonts::Weight;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::RangeInclusive;
-use web::{ASKS, Card, DONE, FAILED, INK, Mode, SOFT_INK, Scene, Spider, Stage, WAITING, plate, tint_of};
+use look::{Look, PILL};
+use web::{Card, Mode, Scene, Spider, Stage, plate};
 
 const PAGE_WIDTH: f32 = 740.0;
 const DRAFT_KEY: &str = "spydr/draft";
@@ -57,9 +59,9 @@ enum Asking {
     Delete,
 }
 
-/// What a chip above the web counts.
+/// How a task stands, as the chips above the web count it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Group {
+pub enum Group {
     NeedsYou,
     AtWork,
     Failed,
@@ -80,13 +82,13 @@ impl Group {
         }
     }
 
-    const fn tint(self) -> Color32 {
+    const fn tint(self, look: &Look) -> Color32 {
         match self {
-            Self::NeedsYou => ASKS,
-            Self::AtWork => tint_of(Role::Worker),
-            Self::Failed => FAILED,
-            Self::Waiting => WAITING,
-            Self::Done => DONE,
+            Self::NeedsYou => look.asks,
+            Self::AtWork => look.role(Role::Worker),
+            Self::Failed => look.failed,
+            Self::Waiting => look.waiting,
+            Self::Done => look.done,
         }
     }
 }
@@ -154,10 +156,8 @@ enum Action {
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let texture = state.graph.view.texture(ui.ctx());
     let mut view = std::mem::take(&mut state.spydr.view);
-    let menu = state.palette;
-    // The night behind the web stays dark, so what lies on it needs the dark palette on any theme.
-    let p = if menu.dark { menu } else { Palette::for_theme(ThemeKind::PaseoDark) };
-    let action = Page { state, p, menu, texture, view: &mut view }.show(ui);
+    let p = state.palette;
+    let action = Page { state, p, look: Look::new(p), texture, view: &mut view }.show(ui);
     let spydr = &mut state.spydr;
     match action {
         None => {}
@@ -179,9 +179,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
 struct Page<'a> {
     state: &'a AppState,
-    /// The colours on the night, and those of the theme for menus and the settings.
     p: Palette,
-    menu: Palette,
+    look: Look,
     texture: Option<TextureId>,
     view: &'a mut View,
 }
@@ -195,7 +194,7 @@ impl Page<'_> {
         let spydr = &self.state.spydr;
         if spydr.is_elsewhere() {
             let detail = "It shows here once that window is closed.";
-            empty_state(ui, &self.menu, Icon::Lock, "Another window runs Spydr for this daemon", detail, None);
+            empty_state(ui, &self.p, Icon::Lock, "Another window runs Spydr for this daemon", detail, None);
             return None;
         }
         let tasks = spydr.tasks();
@@ -205,18 +204,10 @@ impl Page<'_> {
             return self.show_settings(ui);
         }
         let run = self.view.run.filter(|_| self.view.screen == Screen::Run);
-        ui.scope(|ui| {
-            if !self.menu.dark {
-                let visuals = ui.visuals_mut();
-                visuals.override_text_color = Some(INK);
-                visuals.text_cursor.stroke.color = INK;
-            }
-            match run {
-                Some(run) => self.show_run(ui, run),
-                None => self.show_form(ui),
-            }
-        })
-        .inner
+        match run {
+            Some(run) => self.show_run(ui, run),
+            None => self.show_form(ui),
+        }
     }
 
     fn show_save_error(&self, ui: &mut Ui, p: &Palette) {
@@ -225,10 +216,6 @@ impl Page<'_> {
             notice(ui, p, Icon::TriangleAlert, Tone::Danger, &text);
             ui.add_space(12.0);
         }
-    }
-
-    fn icon_button<'b>(&'b self, icon: Icon, tooltip: &'b str) -> IconButton<'b> {
-        IconButton::new(icon, tooltip).tooltip_palette(&self.menu)
     }
 
     // -- The run ---------------------------------------------------------------------------------
@@ -262,7 +249,7 @@ impl Page<'_> {
         let stretch = ((free.aspect_ratio() * 1.15 * 5.0).round() / 5.0).clamp(1.0, 2.2);
         let mode = recall::<Mode>(MODE_KEY).unwrap_or_default();
         let mut stage = std::mem::take(&mut self.view.stage);
-        let menu = self.menu;
+        let look = self.look;
         let scene = Scene {
             tasks: spydr.tasks(),
             root: run,
@@ -270,7 +257,7 @@ impl Page<'_> {
             selected: self.view.selected,
             mode,
             stretch,
-            menu: &menu,
+            look: &look,
             texture: self.texture,
             view,
             free,
@@ -302,7 +289,7 @@ impl Page<'_> {
         }
         // Clicks on the panel do not reach the web.
         ui.interact(panel, ui.scope_id().with("panel"), Sense::click_and_drag());
-        plate(ui.painter(), panel, INK.gamma_multiply(0.14));
+        plate(ui.painter(), &self.p, panel, self.p.border_accent);
         let inner = UiBuilder::new().max_rect(panel.shrink(1.0));
         ui.scope_builder(inner, |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(panel.shrink(1.0)));
@@ -324,17 +311,17 @@ impl Page<'_> {
         let asks = spydr.subtree(run).into_iter().find_map(|id| {
             let call = spydr.calls(id).find(|call| self.asks(call))?;
             let text = format!("An agent asks you about \"{}\"", spydr.tasks()[&id].title);
-            Some(Banner { tint: ASKS, text, button: "Answer it", goal: Goal::Chat(call.agent_id().to_owned()) })
+            Some(Banner { tint: self.look.asks, text, button: "Answer it", goal: Goal::Chat(call.agent_id().to_owned()) })
         });
         let selected = self.view.selected == Some(run);
         asks.or_else(|| match cards[&run].status {
             Status::AwaitingApproval if !selected => {
                 let text = "The result is ready for your approval".to_owned();
-                Some(Banner { tint: DONE, text, button: "Read it", goal: Goal::Task(run) })
+                Some(Banner { tint: self.look.done, text, button: "Read it", goal: Goal::Task(run) })
             }
             Status::Failed => {
                 let text = "The run failed. What is done is kept.".to_owned();
-                Some(Banner { tint: FAILED, text, button: "Retry", goal: Goal::Retry(run) })
+                Some(Banner { tint: self.look.failed, text, button: "Retry", goal: Goal::Retry(run) })
             }
             _ => None,
         })
@@ -347,7 +334,7 @@ impl Page<'_> {
         let size = Vec2::new((last + 32.0).min(free.width() + 32.0), BANNER_HEIGHT - 8.0);
         let rect = Rect::from_center_size(Pos2::new(free.center().x, free.bottom() + BANNER_HEIGHT * 0.5 + 6.0), size);
         ui.interact(rect, id.with("plate"), Sense::click_and_drag());
-        plate(ui.painter(), rect, banner.tint.gamma_multiply(0.8));
+        plate(ui.painter(), &p, rect, banner.tint.gamma_multiply(0.8));
         ui.painter().rect_filled(rect.shrink(1.0), CornerRadius::same(11), banner.tint.gamma_multiply(0.09));
         let builder = UiBuilder::new()
             .max_rect(rect.shrink2(Vec2::new(16.0, 6.0)))
@@ -356,9 +343,9 @@ impl Page<'_> {
             ui.spacing_mut().item_spacing.x = 14.0;
             let font = ui_font(Weight::Medium, 13.0);
             let room = (free.width() - 130.0).max(60.0);
-            let galley = truncated_galley(ui.painter(), &banner.text, font, INK, room);
+            let galley = truncated_galley(ui.painter(), &banner.text, font, p.foreground, room);
             let (at, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-            ui.painter().galley(at.min, galley, INK);
+            ui.painter().galley(at.min, galley, p.foreground);
             TextButton::new(ButtonKind::Primary, banner.button).show(ui, &p).clicked()
         });
         ui.data_mut(|d| d.insert_temp(id, shown.response.rect.width()));
@@ -399,6 +386,7 @@ impl Page<'_> {
             Card {
                 title: task.title.clone(),
                 icon: progress.icon,
+                group: progress.group,
                 tint: progress.tint,
                 text: progress.text,
                 time: self.time_of(id, task),
@@ -431,11 +419,11 @@ impl Page<'_> {
             if TextButton::new(ButtonKind::Primary, new).icon(Icon::Plus).show(ui, &p).clicked() {
                 self.view.screen = Screen::New;
             }
-            if self.icon_button(Icon::Settings, "Spydr settings").show(ui, &p).clicked() {
+            if IconButton::new(Icon::Settings, "Spydr settings").show(ui, &p).clicked() {
                 self.view.screen = Screen::Settings;
             }
             let is_open = activity && self.view.selected.is_none();
-            if self.icon_button(Icon::ListOrdered, "Activity").active(is_open).show(ui, &p).clicked() {
+            if IconButton::new(Icon::ListOrdered, "Activity").active(is_open).show(ui, &p).clicked() {
                 remember(ACTIVITY_KEY, !is_open);
                 self.view.select(None);
             }
@@ -446,7 +434,7 @@ impl Page<'_> {
                     tooltip: "Runs",
                     max_text_width: (ui.available_width() - 60.0).max(40.0),
                     menu_width: 340.0,
-                    tint: Some(INK),
+                    tint: Some(p.foreground),
                     ..Default::default()
                 };
                 let mut picked = None;
@@ -462,7 +450,7 @@ impl Page<'_> {
                             selected: id == run,
                             ..Default::default()
                         };
-                        if menu_row(ui, &self.menu, row).clicked() {
+                        if menu_row(ui, &p, row).clicked() {
                             picked = Some(id);
                         }
                     }
@@ -476,11 +464,12 @@ impl Page<'_> {
 
     /// Counts of the tasks of the run. A click on one goes to the next task it counts.
     fn show_chips(&mut self, ui: &mut Ui, bar: Rect, run: TaskId, cards: &BTreeMap<TaskId, Card>, right: f32) {
+        let (p, look) = (self.p, self.look);
         let spydr = &self.state.spydr;
         let all = spydr.subtree(run);
         let group_of = |id: &TaskId| match cards.get(id) {
-            Some(card) => group_of(card.tint),
-            None => group_of(self.progress(*id, &spydr.tasks()[id]).tint),
+            Some(card) => card.group,
+            None => self.progress(*id, &spydr.tasks()[id]).group,
         };
         let mut members = Group::ALL.map(|_| Vec::new());
         for id in &all {
@@ -493,7 +482,7 @@ impl Page<'_> {
         for (group, ids) in Group::ALL.into_iter().zip(&members).filter(|(_, ids)| !ids.is_empty()) {
             let text = if is_tight { ids.len().to_string() } else { format!("{} {}", ids.len(), group.label()) };
             let font = ui_font(Weight::Medium, 12.0);
-            let galley = cached_no_wrap_galley(ui.painter(), &text, font, INK);
+            let galley = cached_no_wrap_galley(ui.painter(), &text, font, p.foreground);
             let size = Vec2::new(galley.size().x + 31.0, ui_row(24.0));
             let rect = Rect::from_min_size(at, size);
             if rect.right() > right - MARGIN {
@@ -502,12 +491,13 @@ impl Page<'_> {
             let resp = ui.interact(rect, ui.scope_id().with(("chip", group as usize)), Sense::click());
             let is_hot = resp.hovered() || resp.has_focus();
             let round = CornerRadius::same((size.y * 0.5) as u8);
-            let fill = group.tint().gamma_multiply(if is_hot { 0.30 } else { 0.14 });
-            let edge = Stroke::new(1.0, group.tint().gamma_multiply(if is_hot { 0.9 } else { 0.4 }));
-            ui.painter().rect_filled(rect, round, web::PLATE);
+            let tint = group.tint(&look);
+            let fill = tint.gamma_multiply(if is_hot { 0.30 } else { 0.14 });
+            let edge = Stroke::new(1.0, tint.gamma_multiply(if is_hot { 0.9 } else { 0.4 }));
+            ui.painter().rect_filled(rect, round, p.surface1);
             ui.painter().rect(rect, round, fill, edge, StrokeKind::Inside);
-            ui.painter().circle_filled(Pos2::new(rect.left() + 13.0, rect.center().y), 3.5, group.tint());
-            ui.painter().galley(Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y * 0.5), galley, INK);
+            ui.painter().circle_filled(Pos2::new(rect.left() + 13.0, rect.center().y), 3.5, tint);
+            ui.painter().galley(Pos2::new(rect.left() + 22.0, rect.center().y - galley.size().y * 0.5), galley, p.foreground);
             resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &text));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 let next = ids.iter().find(|id| self.view.selected.is_some_and(|selected| **id > selected));
@@ -519,21 +509,21 @@ impl Page<'_> {
         let task = &spydr.tasks()[&run];
         if let Some(began) = task.began {
             let time = format_duration_secs(task.ended.unwrap_or(self.state.frame_now_secs) - began);
-            let galley = cached_no_wrap_galley(ui.painter(), &time, ui_mono(12.0), SOFT_INK);
+            let galley = cached_no_wrap_galley(ui.painter(), &time, ui_mono(12.0), p.foreground_muted);
             if at.x + 6.0 + galley.size().x < right - MARGIN {
                 let y = at.y + (ui_row(24.0) - galley.size().y) * 0.5;
-                ui.painter().galley(Pos2::new(at.x + 6.0, y), galley, SOFT_INK);
+                ui.painter().galley(Pos2::new(at.x + 6.0, y), galley, p.foreground_muted);
             }
         }
         // All of the run in one line, in the colours of the chips.
         let line = Rect::from_min_size(Pos2::new(start, at.y + ui_row(24.0) + 8.0), Vec2::new(width, 3.0));
-        ui.painter().rect_filled(line, 1.5, INK.gamma_multiply(0.1));
+        ui.painter().rect_filled(line, 1.5, p.foreground.gamma_multiply(0.1));
         let mut from = line.left();
         for (group, ids) in Group::ALL.into_iter().zip(&members) {
             let share = ids.len() as f32 / all.len() as f32;
             let share = flow::toward(ui.scope_id().with(("share", group as usize)), share, 0.002);
             let to = from + width * share;
-            ui.painter().rect_filled(Rect::from_x_y_ranges(from..=to, line.y_range()), 1.5, group.tint());
+            ui.painter().rect_filled(Rect::from_x_y_ranges(from..=to, line.y_range()), 1.5, group.tint(&look));
             from = to;
         }
         if let Some(id) = picked {
@@ -550,7 +540,7 @@ impl Page<'_> {
         let size = Vec2::new(last + 12.0, ui_row(28.0) + 12.0);
         let rect = Rect::from_min_size(Pos2::new(view.left() + MARGIN, view.bottom() - MARGIN - size.y), size);
         ui.interact(rect, id.with("plate"), Sense::click_and_drag());
-        plate(ui.painter(), rect, INK.gamma_multiply(0.12));
+        plate(ui.painter(), &p, rect, p.border_accent);
         let builder = UiBuilder::new().max_rect(rect.shrink(6.0)).layout(Layout::left_to_right(Align::Center));
         let used = ui.scope_builder(builder, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -559,26 +549,26 @@ impl Page<'_> {
                 self.view.stage.reset();
             }
             ui.add_space(4.0);
-            if self.icon_button(Icon::Minus, "Zoom out").shortcut("-").small_icon().show(ui, &p).clicked() {
+            if IconButton::new(Icon::Minus, "Zoom out").shortcut("-").small_icon().show(ui, &p).clicked() {
                 self.view.stage.zoom_by(free, 0.8);
             }
-            if self.icon_button(Icon::Plus, "Zoom in").shortcut("+").small_icon().show(ui, &p).clicked() {
+            if IconButton::new(Icon::Plus, "Zoom in").shortcut("+").small_icon().show(ui, &p).clicked() {
                 self.view.stage.zoom_by(free, 1.25);
             }
-            if self.icon_button(Icon::Maximize2, "Show all of it").shortcut("F").small_icon().show(ui, &p).clicked() {
+            if IconButton::new(Icon::Maximize2, "Show all of it").shortcut("F").small_icon().show(ui, &p).clicked() {
                 (self.view.stage.camera, self.view.stage.follows) = (None, false);
             }
             let follows = self.view.stage.follows;
-            let follow = self.icon_button(Icon::Route, "Follow the agents").shortcut("A").active(follows);
+            let follow = IconButton::new(Icon::Route, "Follow the agents").shortcut("A").active(follows);
             if follow.small_icon().show(ui, &p).clicked() {
                 self.view.stage.follows = !follows;
             }
             if view.width() >= 440.0 {
                 ui.add_space(6.0);
                 let (icon, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                paint_icon(ui, Icon::Bot, icon.center(), 15.0, SOFT_INK);
-                lines_tooltip(resp, &self.menu, &[("Agents at once, in all runs together".to_owned(), true)]);
-                stepper(ui, &p, &self.menu, "Agents at once", &mut settings.concurrency, AGENTS, 1);
+                paint_icon(ui, Icon::Bot, icon.center(), 15.0, p.foreground_muted);
+                lines_tooltip(resp, &p, &[("Agents at once, in all runs together".to_owned(), true)]);
+                stepper(ui, &p, "Agents at once", &mut settings.concurrency, AGENTS, 1);
             }
         });
         ui.data_mut(|d| d.insert_temp(id, used.response.rect.width()));
@@ -649,15 +639,15 @@ impl Page<'_> {
 
     fn progress(&self, id: TaskId, task: &Task) -> Progress {
         let spydr = self.spydr();
-        let say = |icon, tint, text: &str| Progress { icon, tint, text: text.to_owned() };
+        let say = |icon, group: Group, text: &str| Progress { icon, group, tint: group.tint(&self.look), text: text.to_owned() };
         if spydr.calls(id).any(|call| self.asks(call)) {
-            return say(Icon::MessageCircleQuestionMark, ASKS, "An agent asks you");
+            return say(Icon::MessageCircleQuestionMark, Group::NeedsYou, "An agent asks you");
         }
         let at_work = spydr.calls(id).find(|call| !call.is_queued());
         match (task.status, at_work) {
-            (Status::AwaitingApproval, _) => say(Icon::Star, ASKS, "Needs your approval"),
-            (Status::Closed, _) => say(Icon::CircleCheck, DONE, "Done"),
-            (Status::Failed, _) => say(Icon::TriangleAlert, FAILED, "Failed"),
+            (Status::AwaitingApproval, _) => say(Icon::Star, Group::NeedsYou, "Needs your approval"),
+            (Status::Closed, _) => say(Icon::CircleCheck, Group::Done, "Done"),
+            (Status::Failed, _) => say(Icon::TriangleAlert, Group::Failed, "Failed"),
             (_, Some(call)) => {
                 let (icon, text) = match call.role {
                     Role::Decomposer => (Icon::GitFork, "Deciding on a split"),
@@ -666,15 +656,15 @@ impl Page<'_> {
                     Role::Reviewer => (Icon::Eye, "In review"),
                     Role::Aggregator => (Icon::ListFilter, "Choosing a result"),
                 };
-                say(icon, tint_of(call.role), text)
+                Progress { tint: self.look.role(call.role), ..say(icon, Group::AtWork, text) }
             }
-            _ if spydr.is_held(id) => say(Icon::Pause, WAITING, "Paused"),
+            _ if spydr.is_held(id) => say(Icon::Pause, Group::Waiting, "Paused"),
             (Status::Blocked, _) => {
                 let is_done = |id: &&TaskId| spydr.tasks()[id].status == Status::Closed;
                 let done = task.children.iter().filter(is_done).count();
-                say(Icon::Hourglass, WAITING, &format!("{done} of {} done", plural(task.children.len(), "subtask")))
+                say(Icon::Hourglass, Group::Waiting, &format!("{done} of {} done", plural(task.children.len(), "subtask")))
             }
-            _ => say(Icon::Clock, WAITING, "Waiting for its turn"),
+            _ => say(Icon::Clock, Group::Waiting, "Waiting for its turn"),
         }
     }
 
@@ -710,24 +700,25 @@ impl Page<'_> {
     }
 
     fn show_event(&self, ui: &mut Ui, event: &Event, height: f32) -> bool {
+        let p = &self.p;
         let title = &self.spydr().tasks()[&event.task].title;
-        let (icon, tint, text) = tell(event);
+        let (icon, tint, text) = tell(&self.look, event);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 8.0, height), Sense::click());
         if resp.hovered() || resp.has_focus() {
-            ui.painter().rect_filled(rect.expand2(Vec2::new(8.0, 0.0)), 6.0, INK.gamma_multiply(0.07));
+            ui.painter().rect_filled(rect.expand2(Vec2::new(8.0, 0.0)), 6.0, p.foreground.gamma_multiply(0.07));
         }
         let mark = Pos2::new(rect.left() + 8.0, rect.center().y - ui_row(8.5));
-        paint_icon(ui, icon, mark, 14.0, tint);
+        paint_icon(ui, icon, mark, 14.0, self.look.text(tint));
         let time = clock(event.at);
-        let galley = cached_no_wrap_galley(ui.painter(), &time, ui_mono(10.5), SOFT_INK);
+        let galley = cached_no_wrap_galley(ui.painter(), &time, ui_mono(10.5), p.foreground_muted);
         let right = rect.right() - galley.size().x;
-        ui.painter().galley(Pos2::new(right, mark.y - galley.size().y * 0.5), galley, SOFT_INK);
+        ui.painter().galley(Pos2::new(right, mark.y - galley.size().y * 0.5), galley, p.foreground_muted);
         let left = rect.left() + 24.0;
         let font = ui_font(Weight::Regular, 13.0);
-        paint_truncated_text(ui.painter(), left, mark.y, right - left - 8.0, &text, font, INK);
+        paint_truncated_text(ui.painter(), left, mark.y, right - left - 8.0, &text, font, p.foreground);
         let font = ui_font(Weight::Regular, 12.0);
         let y = rect.center().y + ui_row(9.0);
-        paint_truncated_text(ui.painter(), left, y, rect.right() - left, title, font, SOFT_INK);
+        paint_truncated_text(ui.painter(), left, y, rect.right() - left, title, font, p.foreground_muted);
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("{title}: {text}, {time}")));
         resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
@@ -758,16 +749,16 @@ impl Page<'_> {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, title.size().y.max(24.0)), Sense::hover());
         label_at(ui, rect.min, title);
         let corner = Pos2::new(rect.right() - 12.0, rect.top() + 12.0);
-        let close = self.icon_button(Icon::X, "Close").small();
+        let close = IconButton::new(Icon::X, "Close").small();
         if close.show_at(ui, &p, corner, ui.scope_id().with("close")).clicked() {
             self.view.select(None);
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            pill(ui, progress.tint, &progress.text);
+            pill(ui, &self.look, progress.tint, &progress.text);
             let time = self.time_of(id, task);
             if !time.is_empty() {
-                ui.label(egui::RichText::new(time).font(ui_mono(11.0)).color(SOFT_INK));
+                ui.label(egui::RichText::new(time).font(ui_mono(11.0)).color(p.foreground_muted));
             }
             if let Some(parent) = task.parent {
                 let label = format!("Part of {}", spydr.tasks()[&parent].title);
@@ -970,7 +961,7 @@ impl Page<'_> {
         let hook = Pos2::new(view.center().x + column * 0.5 - 54.0, view.top() + 96.0);
         let is_ready = self.start_error(&draft, self.place_of(&draft).as_ref(), &settings).is_none();
         let ready = flow::toward(ui.scope_id().with("ready"), f32::from(u8::from(is_ready)), 0.01);
-        web::paint_empty(ui, view, self.texture, hook, ready);
+        web::paint_empty(ui, &self.look, view, self.texture, hook, ready);
 
         let mut action = None;
         page(ui, "spydr_new", PAGE_WIDTH, |ui| {
@@ -986,20 +977,20 @@ impl Page<'_> {
                 }
             });
             ui.add_space(34.0);
-            let headline = egui::RichText::new("What should be done?").font(ui_font(Weight::SemiBold, 28.0)).color(INK);
+            let headline = egui::RichText::new("What should be done?").font(ui_font(Weight::SemiBold, 28.0)).color(p.foreground);
             ui.label(headline);
             ui.add_space(2.0);
             let text = "Spydr splits it into a web of smaller tasks, and agents bring the results back together.";
             let right = ui.available_width() - 110.0;
             ui.scope(|ui| {
                 ui.set_max_width(right.max(180.0));
-                ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 14.0)).color(SOFT_INK));
+                ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 14.0)).color(p.foreground_muted));
             });
             ui.add_space(22.0);
             self.show_save_error(ui, &p);
             let frame = egui::Frame::new()
-                .fill(web::PLATE)
-                .stroke(Stroke::new(1.0, INK.gamma_multiply(0.14)))
+                .fill(p.surface1)
+                .stroke(Stroke::new(1.0, p.border_accent))
                 .corner_radius(12)
                 .inner_margin(egui::Margin::same(20));
             frame.show(ui, |ui| {
@@ -1048,7 +1039,7 @@ impl Page<'_> {
         let levels = |ui: &mut Ui, draft: &mut Draft| {
             label(ui, "Depth of the web");
             let text = depth.map_or(default.clone(), depth_label);
-            let picked = depth_select(ui, &p, &self.menu, "spydr_draft_depth", half, &text, Some(&default), depth);
+            let picked = depth_select(ui, &p, "spydr_draft_depth", half, &text, Some(&default), depth);
             if let Some(picked) = picked {
                 draft.depth = picked.map(|levels| levels.map_or(Depth::Unlimited, Depth::Levels));
             }
@@ -1066,7 +1057,7 @@ impl Page<'_> {
         }
         ui.add_space(12.0);
         label(ui, "Model");
-        model_selects(ui, &p, &self.menu, &state.providers, "spydr_model", &mut settings.model);
+        model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model);
         ui.add_space(12.0);
         self.show_numbers(ui, width, settings);
         if depth.unwrap_or(settings.max_depth) != Some(0) {
@@ -1094,7 +1085,7 @@ impl Page<'_> {
         start |= reason.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         ui.add_space(12.0);
         let text = "Agents work in the folder of the workspace with your normal permissions, and use your plan or credits.";
-        ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 12.0)).color(SOFT_INK));
+        ui.label(egui::RichText::new(text).font(ui_font(Weight::Regular, 12.0)).color(p.foreground_muted));
         let place = place.filter(|_| start)?;
         // The next run is likely in the same workspace and of the same kind.
         let next = Draft { title: String::new(), description: String::new(), ..draft.clone() };
@@ -1103,7 +1094,7 @@ impl Page<'_> {
 
     /// How many agents a run gets.
     fn show_numbers(&self, ui: &mut Ui, width: f32, settings: &mut Settings) {
-        let (p, menu) = (self.p, self.menu);
+        let p = self.p;
         let mut numbers = vec![
             ("Agents at once", &mut settings.concurrency, AGENTS, 1),
             ("Workers on a task", &mut settings.workers, WORKERS, 1),
@@ -1116,7 +1107,7 @@ impl Page<'_> {
                 ui.horizontal(|ui| {
                     ui.label(muted(&p, name));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        stepper(ui, &p, &menu, name, value, range, step);
+                        stepper(ui, &p, name, value, range, step);
                     });
                 });
             }
@@ -1128,7 +1119,7 @@ impl Page<'_> {
                 ui.vertical(|ui| {
                     ui.label(muted(&p, name));
                     ui.add_space(2.0);
-                    stepper(ui, &p, &menu, name, value, range, step);
+                    stepper(ui, &p, name, value, range, step);
                 });
             }
         });
@@ -1150,7 +1141,7 @@ impl Page<'_> {
     }
 
     fn workspace_select(&self, ui: &mut Ui, draft: &mut Draft, width: f32) {
-        let (state, p, menu) = (self.state, &self.p, &self.menu);
+        let (state, p) = (self.state, &self.p);
         let chosen = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id));
         let text = chosen.map_or("Choose a workspace", |workspace| workspace.display_name());
         let style = SelectStyle { width: Some(width), ..Default::default() };
@@ -1166,12 +1157,12 @@ impl Page<'_> {
                     selected: draft.workspace.as_ref() == Some(id),
                     ..Default::default()
                 };
-                if menu_row(ui, menu, row).clicked() {
+                if menu_row(ui, p, row).clicked() {
                     picked = Some(id.clone());
                 }
             }
             if is_empty {
-                menu_message(ui, menu, "No workspaces");
+                menu_message(ui, p, "No workspaces");
             }
         });
         if picked.is_some() {
@@ -1182,7 +1173,7 @@ impl Page<'_> {
     // -- Settings --------------------------------------------------------------------------------
 
     fn show_settings(&mut self, ui: &mut Ui) -> Option<Action> {
-        let p = self.menu;
+        let p = self.p;
         let state = self.state;
         let mut settings = state.spydr.settings().clone();
         choose_provider(&mut settings.model, &state.providers);
@@ -1198,16 +1189,16 @@ impl Page<'_> {
             section_heading(ui, &p, "Splitting", "How a task becomes smaller ones.");
             card(ui, &p, |ui| {
                 setting_row(ui, &p, "Subtasks at most", "For each task that is split.", |ui| {
-                    stepper(ui, &p, &p, "Subtasks at most", &mut set.max_subtasks, 2..=32, 1);
+                    stepper(ui, &p, "Subtasks at most", &mut set.max_subtasks, 2..=32, 1);
                 });
                 row_rule(ui, &p);
                 setting_row(ui, &p, "Subtasks at least", "With fewer a task is not split.", |ui| {
-                    stepper(ui, &p, &p, "Subtasks at least", &mut set.min_subtasks, 2..=set.max_subtasks, 1);
+                    stepper(ui, &p, "Subtasks at least", &mut set.min_subtasks, 2..=set.max_subtasks, 1);
                 });
                 row_rule(ui, &p);
                 setting_row(ui, &p, "Depth", "How often a task may be split again.", |ui| {
                     let text = depth_label(set.max_depth);
-                    let picked = depth_select(ui, &p, &p, "spydr_depth", 210.0, &text, None, Some(set.max_depth));
+                    let picked = depth_select(ui, &p, "spydr_depth", 210.0, &text, None, Some(set.max_depth));
                     if let Some(Some(levels)) = picked {
                         set.max_depth = levels;
                     }
@@ -1220,7 +1211,7 @@ impl Page<'_> {
                         set.max_tasks = if is_limited { Settings::default().max_tasks } else { None };
                     }
                     if let Some(limit) = &mut set.max_tasks {
-                        stepper(ui, &p, &p, "Tasks in a run", limit, TASKS, 5);
+                        stepper(ui, &p, "Tasks in a run", limit, TASKS, 5);
                     }
                 });
             });
@@ -1229,12 +1220,12 @@ impl Page<'_> {
             section_heading(ui, &p, "Work", "How the agents share it.");
             card(ui, &p, |ui| {
                 setting_row(ui, &p, "Agents at once", "In all runs together.", |ui| {
-                    stepper(ui, &p, &p, "Agents at once", &mut set.concurrency, AGENTS, 1);
+                    stepper(ui, &p, "Agents at once", &mut set.concurrency, AGENTS, 1);
                 });
                 row_rule(ui, &p);
                 let subtitle = "With several, they only reply and do not change files.";
                 setting_row(ui, &p, "Workers on a task", subtitle, |ui| {
-                    stepper(ui, &p, &p, "Workers on a task", &mut set.workers, WORKERS, 1);
+                    stepper(ui, &p, "Workers on a task", &mut set.workers, WORKERS, 1);
                 });
                 if set.workers > 1 {
                     row_rule(ui, &p);
@@ -1248,14 +1239,14 @@ impl Page<'_> {
                 row_rule(ui, &p);
                 setting_row(ui, &p, "Time limit", "Minutes an agent may take for its answer.", |ui| {
                     let mut minutes = set.timeout_minutes as usize;
-                    stepper(ui, &p, &p, "Time limit", &mut minutes, 5..=24 * 60, 5);
+                    stepper(ui, &p, "Time limit", &mut minutes, 5..=24 * 60, 5);
                     set.timeout_minutes = minutes as u32;
                 });
                 row_rule(ui, &p);
                 let subtitle = "After an agent failed or its answer could not be read.";
                 setting_row(ui, &p, "New attempts", subtitle, |ui| {
                     let mut retries = set.agent_retries as usize;
-                    stepper(ui, &p, &p, "New attempts", &mut retries, 0..=20, 1);
+                    stepper(ui, &p, "New attempts", &mut retries, 0..=20, 1);
                     set.agent_retries = retries as u32;
                 });
                 row_rule(ui, &p);
@@ -1271,7 +1262,7 @@ impl Page<'_> {
                 let subtitle = "After that many rejections in a row a task fails.";
                 setting_row(ui, &p, "Rejections to work off", subtitle, |ui| {
                     let mut retries = set.review_retries as usize;
-                    stepper(ui, &p, &p, "Rejections to work off", &mut retries, 0..=20, 1);
+                    stepper(ui, &p, "Rejections to work off", &mut retries, 0..=20, 1);
                     set.review_retries = retries as u32;
                 });
                 row_rule(ui, &p);
@@ -1285,7 +1276,7 @@ impl Page<'_> {
             section_heading(ui, &p, "Models", "A role without its own uses the first one.");
             card(ui, &p, |ui| {
                 setting_row(ui, &p, "All roles", "Used unless a role has its own.", |_| {});
-                model_selects(ui, &p, &p, &state.providers, "spydr_model", &mut set.model);
+                model_selects(ui, &p, &state.providers, "spydr_model", &mut set.model);
                 for role in Role::ALL {
                     row_rule(ui, &p);
                     let choice = &mut set.role_models[role as usize];
@@ -1297,7 +1288,7 @@ impl Page<'_> {
                     });
                     if let Some(choice) = choice {
                         ui.add_space(6.0);
-                        model_selects(ui, &p, &p, &state.providers, role.label(), choice);
+                        model_selects(ui, &p, &state.providers, role.label(), choice);
                     }
                 }
             });
@@ -1324,34 +1315,25 @@ enum Goal {
 /// What a task is at, in a few words.
 struct Progress {
     icon: Icon,
+    group: Group,
     tint: Color32,
     text: String,
 }
 
-fn group_of(tint: Color32) -> Group {
-    match tint {
-        ASKS => Group::NeedsYou,
-        FAILED => Group::Failed,
-        WAITING => Group::Waiting,
-        DONE => Group::Done,
-        _ => Group::AtWork,
-    }
-}
-
 /// What happened, for the activity.
-fn tell(event: &Event) -> (Icon, Color32, String) {
+fn tell(look: &Look, event: &Event) -> (Icon, Color32, String) {
     let text = &event.text;
     match event.what {
-        What::Submitted => (Icon::Plus, SOFT_INK, "New task".to_owned()),
-        What::Split => (Icon::GitFork, tint_of(Role::Decomposer), format!("Split into {text}")),
-        What::Answered => (Icon::Zap, tint_of(Role::Worker), "Finished, up for review".to_owned()),
-        What::Accepted => (Icon::CircleCheck, DONE, "Accepted".to_owned()),
-        What::Rejected => (Icon::RotateCcw, ASKS, format!("Sent back. {text}")),
-        What::Again => (Icon::RotateCcw, ASKS, format!("New attempt. {text}")),
-        What::Offered => (Icon::Star, ASKS, "Needs your approval".to_owned()),
-        What::Closed => (Icon::CircleCheck, DONE, "Done".to_owned()),
-        What::Failed => (Icon::TriangleAlert, FAILED, text.clone()),
-        What::Retried => (Icon::RotateCcw, SOFT_INK, "Tried again".to_owned()),
+        What::Submitted => (Icon::Plus, look.p.foreground_muted, "New task".to_owned()),
+        What::Split => (Icon::GitFork, look.role(Role::Decomposer), format!("Split into {text}")),
+        What::Answered => (Icon::Zap, look.role(Role::Worker), "Finished, up for review".to_owned()),
+        What::Accepted => (Icon::CircleCheck, look.done, "Accepted".to_owned()),
+        What::Rejected => (Icon::RotateCcw, look.asks, format!("Sent back. {text}")),
+        What::Again => (Icon::RotateCcw, look.asks, format!("New attempt. {text}")),
+        What::Offered => (Icon::Star, look.asks, "Needs your approval".to_owned()),
+        What::Closed => (Icon::CircleCheck, look.done, "Done".to_owned()),
+        What::Failed => (Icon::TriangleAlert, look.failed, text.clone()),
+        What::Retried => (Icon::RotateCcw, look.p.foreground_muted, "Tried again".to_owned()),
     }
 }
 
@@ -1365,11 +1347,12 @@ fn heading_text(p: &Palette, text: &str) -> egui::RichText {
 }
 
 /// A small label in the colour of a status.
-fn pill(ui: &mut Ui, tint: Color32, text: &str) {
-    let galley = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Medium, 11.0), tint);
+fn pill(ui: &mut Ui, look: &Look, tint: Color32, text: &str) {
+    let ink = look.text(tint);
+    let galley = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Medium, 11.0), ink);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 14.0, ui_row(20.0)), Sense::hover());
-    ui.painter().rect_filled(rect, 6.0, tint.gamma_multiply(0.16));
-    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, tint);
+    ui.painter().rect_filled(rect, 6.0, tint.gamma_multiply(PILL));
+    ui.painter().galley(rect.center() - galley.size() * 0.5, galley, ink);
 }
 
 const fn levels_of(depth: Depth) -> Option<u32> {
@@ -1387,13 +1370,11 @@ fn depth_label(levels: Option<u32>) -> String {
     }
 }
 
-/// A menu of depths, in the colours of `menu`. `Some(None)` is the choice to follow the settings,
+/// A menu of depths. `Some(None)` is the choice to follow the settings,
 /// which `default` names.
-#[allow(clippy::too_many_arguments)]
 fn depth_select(
     ui: &mut Ui,
     p: &Palette,
-    menu: &Palette,
     id: &str,
     width: f32,
     text: &str,
@@ -1404,14 +1385,14 @@ fn depth_select(
     let mut picked = None;
     select(ui, p, id, text, style, |ui| {
         if let Some(label) = default
-            && menu_row(ui, menu, MenuRow { label, selected: current.is_none(), ..Default::default() }).clicked()
+            && menu_row(ui, p, MenuRow { label, selected: current.is_none(), ..Default::default() }).clicked()
         {
             picked = Some(None);
         }
         for levels in (0..=6).map(Some).chain([None]) {
             let label = depth_label(levels);
             let row = MenuRow { label: &label, selected: current == Some(levels), ..Default::default() };
-            if menu_row(ui, menu, row).clicked() {
+            if menu_row(ui, p, row).clicked() {
                 picked = Some(Some(levels));
             }
         }
@@ -1419,11 +1400,10 @@ fn depth_select(
     picked
 }
 
-/// A number that can be typed or dragged, between two buttons. Tooltips are in the colours of `menu`.
+/// A number that can be typed or dragged, between two buttons.
 fn stepper(
     ui: &mut Ui,
     p: &Palette,
-    menu: &Palette,
     name: &str,
     value: &mut usize,
     range: RangeInclusive<usize>,
@@ -1431,7 +1411,7 @@ fn stepper(
 ) {
     let (least, most, now) = (*range.start(), *range.end(), *value);
     let button = |ui: &mut Ui, icon, tooltip: String, is_on: bool| {
-        let button = IconButton::new(icon, &tooltip).tooltip_palette(menu).small();
+        let button = IconButton::new(icon, &tooltip).small();
         ui.add_enabled_ui(is_on, |ui| button.show(ui, p)).inner.clicked()
     };
     ui.allocate_ui_with_layout(STEPPER, Layout::left_to_right(Align::Center), |ui| {
@@ -1471,7 +1451,6 @@ fn choose_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]
 fn model_selects(
     ui: &mut Ui,
     p: &Palette,
-    menu: &Palette,
     providers: &[ProviderSnapshotEntry],
     id: &str,
     choice: &mut ModelChoice,
@@ -1501,12 +1480,12 @@ fn model_selects(
                         selected: provider.provider == choice.provider,
                         ..Default::default()
                     };
-                    if menu_row(ui, menu, row).clicked() {
+                    if menu_row(ui, p, row).clicked() {
                         picked = Some(provider.provider.clone());
                     }
                 }
                 if !providers.iter().any(available) {
-                    menu_message(ui, menu, "No enabled providers");
+                    menu_message(ui, p, "No enabled providers");
                 }
             });
             let entry = providers.iter().find(|entry| entry.provider == choice.provider);
@@ -1531,7 +1510,7 @@ fn model_selects(
             };
             let mut model = None;
             select(ui, p, "model", text, style, |ui| {
-                model = model_menu(ui, menu, models, choice.model.as_deref(), true);
+                model = model_menu(ui, p, models, choice.model.as_deref(), true);
             });
             if let Some(model) = model {
                 choice.model = model;
@@ -1674,6 +1653,42 @@ mod tests {
         let texts = app.settle();
         assert_ne!(app.state.active_view, ActiveView::Spydr, "its page closes with it");
         assert!(find(&texts, "Agent arena").is_some() && find(&texts, "Spydr").is_none(), "{texts:?}");
+    }
+
+    #[test]
+    fn the_page_is_drawn_in_the_colours_of_every_theme() {
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        app.state.spydr.on_listed();
+        for kind in crate::theme::ThemeKind::ALL {
+            app.state.theme = kind;
+            app.state.sync_theme(&app.ctx);
+            app.state.apply_next_look(&app.ctx);
+            let p = app.state.palette;
+            for (screen, selected) in [(Screen::Run, None), (Screen::Run, Some(root)), (Screen::New, None)] {
+                (app.state.spydr.view.screen, app.state.spydr.view.selected) = (screen, selected);
+                app.settle();
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, app.size)),
+                    time: Some(app.time + 0.1),
+                    ..Default::default()
+                };
+                let state = &mut app.state;
+                let out = app.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+                let page = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    // The sidebar is left of it. Lines and bars carry no text.
+                    Shape::Rect(rect) if rect.rect.left() > 270.0 && rect.rect.width() > 100.0 && rect.rect.height() > 16.0 => Some(rect),
+                    _ => None,
+                });
+                let page: Vec<_> = page.collect();
+                let is_backdrop = |rect: &&egui::epaint::RectShape| rect.fill == p.surface0 && rect.rect.height() > 600.0;
+                assert!(page.iter().copied().any(|rect| is_backdrop(&rect)), "{kind:?} {screen:?}");
+                for rect in page.iter().filter(|rect| rect.fill.a() > 200) {
+                    let ratio = crate::theme::contrast(p.foreground, p.surface0.blend(rect.fill));
+                    let is_button = rect.fill == p.accent || rect.fill == p.accent_hover;
+                    assert!(is_button || ratio >= 4.5, "{kind:?} {screen:?} {:?} {:?}: {ratio}", rect.rect, rect.fill);
+                }
+            }
+        }
     }
 
     #[test]
