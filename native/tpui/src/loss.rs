@@ -61,6 +61,11 @@ impl Loss {
         let count = |at: &str| warning.pointer(at).and_then(Value::as_u64).map(|n| n as usize);
         let message = text("/message").unwrap_or("The daemon has a warning without a text");
         if let Some(plugin) = text("/plugin/name") {
+            if text("/plugin/id") == Some("previews")
+                && let Some((host, _)) = message.strip_prefix("The preview at ").and_then(|s| s.split_once(" is still up"))
+            {
+                return Self::other(format!("The preview at {host} will go offline."));
+            }
             return Self::other(format!("{plugin}: {message}"));
         }
         match text("/code") {
@@ -71,7 +76,7 @@ impl Loss {
             Some("worktree.uncommitted_changes") => {
                 let lines = |at| count(at).unwrap_or(0);
                 let changed = line_changes(lines("/params/additions"), lines("/params/deletions"));
-                let files = count("/params/files").map(|n| format!("{} will be deleted{changed}", plural(n, "uncommitted file")));
+                let files = count("/params/files").map(|n| format!("Deletes {}{changed}", plural(n, "uncommitted file")));
                 Self::files(files.unwrap_or_else(|| message.to_owned()))
             }
             Some("directory.not_empty") => {
@@ -106,6 +111,7 @@ fn read_losses(answer: &Value, workspace_id: &str) -> Vec<Loss> {
     };
     let warnings = result.get("warnings").and_then(Value::as_array);
     let mut losses: Vec<_> = warnings.into_iter().flatten().map(Loss::read).collect();
+    losses.sort_by_key(|loss| loss.icon != Icon::Trash);
     losses.extend(result.get("error").and_then(Value::as_str).map(Loss::unchecked));
     losses
 }
@@ -119,6 +125,19 @@ pub struct LossQuestion {
     pub kept: Option<&'static str>,
     /// When the daemon was asked what would be lost, until it answers.
     pub checking: Option<Instant>,
+}
+
+impl LossQuestion {
+    pub fn confirm_label(&self) -> &'static str {
+        match self.removal {
+            Removal::Agent(_) | Removal::Workspace(_)
+                if self.losses.iter().any(|loss| loss.icon == Icon::Trash) =>
+            {
+                "Archive and delete files"
+            }
+            _ => self.removal.verb(),
+        }
+    }
 }
 
 impl AppState {
@@ -303,9 +322,6 @@ impl AppState {
     fn seen_losses(&self, workspace_id: &str) -> Vec<Loss> {
         let working = self.unfinished_in(workspace_id);
         let mut losses = Vec::new();
-        if working > 0 {
-            losses.push(Loss::work(running_agents(working)));
-        }
         let workspace = self.workspaces.get(workspace_id);
         let changes = workspace
             .filter(|workspace| workspace.workspace_kind == "worktree")
@@ -313,7 +329,10 @@ impl AppState {
             .map(|stat| line_changes(stat.additions, stat.deletions))
             .filter(|changes| !changes.is_empty());
         if let Some(changes) = changes {
-            losses.push(Loss::files(format!("Changes that are not committed will be deleted{changes}")));
+            losses.push(Loss::files(format!("Deletes uncommitted changes{changes}")));
+        }
+        if working > 0 {
+            losses.push(Loss::work(running_agents(working)));
         }
         losses
     }
@@ -379,6 +398,7 @@ mod tests {
 
         state.ask_to_archive_agent("busy".into());
         assert_eq!(texts(&state), ["The agent still works and will be stopped"]);
+        assert_eq!(state.loss_question.as_ref().unwrap().confirm_label(), "Archive");
         state.answer_loss_question(false);
         assert!(state.loss_question.is_none() && sent.try_recv().is_err());
 
@@ -405,13 +425,14 @@ mod tests {
         ]);
         state.take_answer(ask, inspected(warnings));
         let expected = [
-            "1 running agent will be stopped",
-            "3 uncommitted files will be deleted (+12 −4)",
+            "Deletes 3 uncommitted files (+12 −4)",
             "2 items in its folder will be deleted",
+            "1 running agent will be stopped",
             "Something else",
             "CI: still builds",
         ];
         assert_eq!(texts(&state), expected);
+        assert_eq!(state.loss_question.as_ref().unwrap().confirm_label(), "Archive and delete files");
         assert!(state.workspaces.contains_key("ws") && sent.try_recv().is_err());
 
         state.answer_loss_question(true);
@@ -485,7 +506,7 @@ mod tests {
     fn an_older_daemon_leaves_the_check_to_the_window() {
         let (mut state, _sent) = state(false);
         state.ask_to_archive_workspace("ws".into());
-        let expected = ["1 running agent will be stopped", "Changes that are not committed will be deleted (+12)"];
+        let expected = ["Deletes uncommitted changes (+12)", "1 running agent will be stopped"];
         assert_eq!(texts(&state), expected);
     }
 

@@ -1183,7 +1183,13 @@ fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
                     let name = name.font(ui_font(Weight::Medium, 13.0)).color(p.foreground);
                     ui.add(egui::Label::new(name).truncate());
                 }
-                widgets::icon_line(ui, &p, loss.icon, p.status_warning, &loss.text);
+                let mut colors = p;
+                let mut tint = p.status_warning;
+                if loss.icon == Icon::Trash {
+                    tint = p.status_danger;
+                    colors.foreground = tint;
+                }
+                widgets::icon_line(ui, &colors, loss.icon, tint, &loss.text);
             }
         });
         if let Some(kept) = question.kept {
@@ -1191,7 +1197,7 @@ fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
             ui.label(muted(&p, kept));
         }
     };
-    let confirm = TextButton::new(ButtonKind::Danger, verb);
+    let confirm = TextButton::new(ButtonKind::Danger, question.confirm_label());
     let confirm = if checking { confirm.busy() } else { confirm };
     if let Some(answer) = confirm_dialog(ctx, &p, "loss_question", 420.0, &title, content, confirm) {
         state.answer_loss_question(answer);
