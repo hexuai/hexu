@@ -3365,6 +3365,7 @@ impl WorktreeCatalog {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let Ok(db) = Connection::open_with_flags(&db_path, flags) else { return };
         let _ = db.busy_timeout(Duration::from_millis(500));
+        crate::timeline_cache::configure_read_only_db(&db, 32_768, false);
         self.read_db(&db);
     }
 
@@ -3372,9 +3373,11 @@ impl WorktreeCatalog {
         if let Err(error) = paseo_tables::create_views(db) {
             log::warn!("cannot read the agents of the daemon: {error}");
         }
+        let tx = db.unchecked_transaction().ok();
+        let conn: &Connection = tx.as_deref().unwrap_or(db);
 
         // Archived / historical workspaces.
-        if let Ok(mut stmt) = db.prepare(
+        if let Ok(mut stmt) = conn.prepare(
             "SELECT id, cwd,
                     coalesce(json_extract(record, '$.title'), json_extract(record, '$.displayName'), id),
                     json_extract(record, '$.worktreeRoot'),
@@ -3427,7 +3430,7 @@ impl WorktreeCatalog {
 
         // Historical agents & handles.
         let mut agent_meta: HashMap<String, (String, Option<String>)> = HashMap::new();
-        if let Ok(mut stmt) = db.prepare(
+        if let Ok(mut stmt) = conn.prepare(
             "SELECT id,
                     coalesce(nullif(json_extract(record, '$.title'), ''), id),
                     coalesce(json_extract(record, '$.cwd'), ''),
@@ -3465,7 +3468,7 @@ impl WorktreeCatalog {
         }
 
         // Provider handles (Claude, Codex, Antigravity, OpenCode, Cursor, etc.).
-        if let Ok(mut stmt) = db.prepare(
+        if let Ok(mut stmt) = conn.prepare(
             "SELECT handle, provider, agent_id FROM paseo_sessions",
         ) && let Ok(rows) = stmt.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
@@ -3487,7 +3490,7 @@ impl WorktreeCatalog {
         }
 
         // Subagents from timeline_scopes (including their own worktree cwd when present).
-        if let Ok(mut stmt) = db.prepare(
+        if let Ok(mut stmt) = conn.prepare(
             "SELECT agent_id, subagent_id,
                     coalesce(nullif(json_extract(descriptor, '$.title'), ''),
                              nullif(json_extract(descriptor, '$.role'), ''),
@@ -3521,6 +3524,9 @@ impl WorktreeCatalog {
                     self.by_token.entry(sub_id).or_insert(link);
                 }
             }
+        }
+        if let Some(tx) = tx {
+            let _ = tx.commit();
         }
     }
 

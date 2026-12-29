@@ -119,7 +119,7 @@ pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
 }
 
 fn show_hero_card(ui: &mut Ui, state: &mut AppState, p: &Palette, enabled: bool) {
-    let pulse = if enabled {
+    let pulse = if enabled && crate::motion::is_on() {
         crate::render_cache::mark_dynamic_animation();
         Some(pulse_phase(ui.input(|i| i.time)))
     } else {
@@ -147,6 +147,7 @@ fn show_hero_card(ui: &mut Ui, state: &mut AppState, p: &Palette, enabled: bool)
     let tint = tone.color(p);
     let border = match pulse {
         Some(phase) => p.dot_warning.gamma_multiply(0.32 + 0.36 * phase),
+        None if enabled => p.dot_warning,
         None => p.border,
     };
 

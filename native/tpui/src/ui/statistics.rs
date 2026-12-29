@@ -438,7 +438,7 @@ fn page_content(
     let progress = state.statistics.progress().filter(|progress| *progress > 0.0);
     let mut action = None;
     page(ui, "paseo_statistics_screen", PAGE_WIDTH, |ui| {
-        let subtitle = "What your agents on this computer used and wrote, from their own transcripts.";
+        let subtitle = "Usage and activity from agent transcripts on this computer.";
         page_header(ui, &p, "Statistics", subtitle, |ui| {
             if let Some(progress) = progress {
                 show_progress(ui, &p, progress, state.anim_time());

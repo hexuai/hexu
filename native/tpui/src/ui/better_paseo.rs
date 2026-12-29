@@ -1498,8 +1498,8 @@ pub fn show_kanban_tasks_board(ui: &mut Ui, state: &mut AppState) {
     let margin = Margin { left: margin, right: margin, top: 24, bottom };
     egui::Frame::new().inner_margin(margin).show(ui, |ui| {
         let subtitle = match all_providers.get(&provider_filter) {
-            Some(name) => format!("Every {name} agent, by what it needs from you."),
-            None => "Every agent, by what it needs from you.".to_owned(),
+            Some(name) => format!("{name} agents grouped by status."),
+            None => "Agents grouped by status.".to_owned(),
         };
         page_header(ui, &p, "Tasks", &subtitle, |ui| {
             let options = IconButton::new(Icon::ListFilter, "Sort and filter")

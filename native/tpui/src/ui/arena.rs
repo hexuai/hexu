@@ -363,7 +363,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     let margin = |max_width: f32| ((avail - page_column(avail, max_width)) * 0.5).floor();
     let inset = margin(PAGE_WIDTH) - margin(width);
     page(ui, "arena", width, |ui| {
-        let purpose = "Two agents fight over your question. A third decides who survives.";
+        let purpose = "Two agents answer the same question. A third judges the duel.";
         in_column(ui, inset, |ui| page_header(ui, &p, TITLE, purpose, |ui| show_actions(ui, state, &p)));
         let seen = show_stage(ui, state, stage_height);
         ui.add_space(16.);

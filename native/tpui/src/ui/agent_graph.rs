@@ -1349,7 +1349,7 @@ impl Scene<'_> {
         let text = if all == 0 {
             if is_connected { "No agents yet" } else { "Waiting for the daemon" }.to_owned()
         } else if read < all && is_connected {
-            format!("Reading the history of {all} agents, {read} done")
+            format!("Reading agent histories · {read} of {all}")
         } else {
             let totals = galaxy.totals(self.time());
             let plural = |n: usize, what: &str| format!("{} {what}{}", grouped(n), if n == 1 { "" } else { "s" });

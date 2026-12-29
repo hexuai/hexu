@@ -1,0 +1,283 @@
+import { homedir } from "node:os";
+import { execCommand } from "@getpaseo/plugin/server";
+import type { Failure, SavedLog, Session, Snapshot } from "../shared/contracts";
+
+// The two ID forms that Sortie accepts: YYYYMMDD-HHMMSS and the older MMDD-HHMMSS.
+const sessionId = /^(?:[0-9]{4})?[0-9]{4}-[0-9]{6}$/;
+const machineStates = [
+  "running",
+  "stopped",
+  "refused",
+  "finished",
+  "failed",
+  "unknown",
+];
+const maxLogLines = 200;
+const maxLogLength = 16_000;
+const maxDetailsLength = 2_000;
+const maxOutputBytes = 4 * 1024 * 1024;
+
+/** Paseo ends a plugin RPC after 30 s. Sortie allows one machine probe 60 s. */
+export const limits = { listMs: 90_000, listWaitMs: 20_000, logMs: 25_000 };
+
+class SortieError extends Error {
+  constructor(
+    summary: string,
+    readonly details = ""
+  ) {
+    super(summary);
+  }
+}
+
+const stopping = new AbortController();
+const listedIds = new Set<string>();
+let activeLogs = 0;
+let lastJob = 0;
+let refresh: {
+  job: number;
+  done: boolean;
+  result: Promise<{ snapshot: Snapshot | null; error: Failure | null }>;
+} | null = null;
+
+/** Ends running Sortie processes when the plugin stops. */
+export function stopCommands() {
+  stopping.abort();
+}
+
+/** Removes terminal sequences, control characters, and invisible or direction-changing marks. */
+export function plainText(value: string) {
+  return (
+    value
+      // String sequences end at the line break at the latest, so an open one cannot hide later lines.
+      .replace(/(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?/g, "")
+      .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "")
+      .replace(/\x1b[ -/]*[0-~]/g, "")
+      .replace(/\r\n?/g, "\n")
+      .replace(
+        /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g,
+        ""
+      )
+      .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "\ufffd")
+  );
+}
+
+function field(value: unknown, maxLength = 240) {
+  if (typeof value !== "string") return "";
+  const text = plainText(value).replace(/\s+/g, " ").trim();
+  const characters = Array.from(text);
+  return characters.length > maxLength
+    ? `${characters.slice(0, maxLength).join("")}…`
+    : text;
+}
+
+function hideHome(value: string) {
+  const home = homedir();
+  return home.length > 1 ? value.replaceAll(home, "~") : value;
+}
+
+/** The message of Sortie's JSON error line, or everything it wrote to stderr. */
+function errorText(stderr: string) {
+  for (const line of stderr.trim().split("\n").reverse()) {
+    if (!line.startsWith("{")) continue;
+    try {
+      const message = JSON.parse(line)?.error?.message;
+      if (typeof message === "string") return message;
+    } catch {
+      // Not the error line.
+    }
+  }
+  return stderr;
+}
+
+function describe(error: unknown): Failure {
+  if (error instanceof SortieError)
+    return { summary: error.message, details: error.details };
+  console.error("Unexpected Sortie plugin failure", error);
+  return { summary: "The Sortie plugin failed on this host.", details: "" };
+}
+
+async function run(args: string[], timeout: number, failed: string) {
+  try {
+    return await execCommand("sortie", args, {
+      timeout,
+      maxBuffer: maxOutputBytes,
+      signal: stopping.signal,
+    });
+  } catch (error) {
+    const failure = error as {
+      code?: string | number;
+      killed?: boolean;
+      signal?: string;
+      stderr?: string;
+    };
+    if (failure.code === "ENOENT")
+      throw new SortieError(
+        "Sortie was not found. Install it on this host and make it available on the daemon’s PATH."
+      );
+    if (failure.code === "EACCES")
+      throw new SortieError("The Paseo daemon is not allowed to run Sortie.");
+    if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+      throw new SortieError(
+        "Sortie returned more data than the plugin can display."
+      );
+    if (failure.killed)
+      throw new SortieError(
+        `Sortie did not finish within ${Math.ceil(timeout / 1000)} seconds.`
+      );
+    const status =
+      typeof failure.code === "number"
+        ? `Exit code ${failure.code}`
+        : failure.signal
+        ? `Ended by ${failure.signal}`
+        : "";
+    const message = hideHome(
+      plainText(errorText(failure.stderr ?? "")).trim()
+    ).slice(-maxDetailsLength);
+    throw new SortieError(failed, [status, message].filter(Boolean).join("\n"));
+  }
+}
+
+function machineState(value: unknown) {
+  const state = field(value, 40);
+  if (!state) return "unknown";
+  return machineStates.includes(state) ? state : `unrecognized (${state})`;
+}
+
+async function readSnapshot(): Promise<Snapshot> {
+  const { stdout, stderr } = await run(
+    ["-o", "json", "ls"],
+    limits.listMs,
+    "Sortie could not list sessions."
+  );
+  let items: unknown;
+  try {
+    items = JSON.parse(stdout)?.items;
+  } catch {
+    // Reported below.
+  }
+  if (!Array.isArray(items))
+    throw new SortieError(
+      "Sortie returned a session list that this plugin cannot read. Check the Sortie version on this host."
+    );
+
+  const machineErrors = new Map<string, string>();
+  const warnings: string[] = [];
+  for (const line of stderr.split("\n")) {
+    const text = field(hideHome(line), 400).replace(/^warning: /, "");
+    if (!text) continue;
+    const probe = /^([0-9-]+): machine status unknown: (.*)$/.exec(text);
+    if (probe) machineErrors.set(probe[1], probe[2]);
+    else warnings.push(text);
+  }
+
+  const sessions: Session[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const id = item?.id;
+    if (typeof id !== "string" || !sessionId.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    listedIds.add(id);
+    sessions.push({
+      id,
+      name: field(item.name),
+      machine: machineState(item.machine),
+      machineError: machineErrors.get(id) ?? "",
+      backend: field(item.backend),
+      profile: field(item.profile),
+      repo: field(item.repo),
+      branch: field(item.branch),
+      created: field(item.created),
+    });
+  }
+  const skipped = items.length - sessions.length;
+  if (skipped)
+    warnings.push(`Skipped ${skipped} invalid or duplicate session records.`);
+  return {
+    sessions,
+    updatedAt: new Date().toISOString(),
+    warning: warnings.slice(0, 5).join("\n"),
+  };
+}
+
+function startRefresh() {
+  const started = {
+    job: ++lastJob,
+    done: false,
+    result: readSnapshot()
+      .then(
+        (snapshot) => ({ snapshot, error: null }),
+        (error) => ({ snapshot: null, error: describe(error) })
+      )
+      .finally(() => {
+        started.done = true;
+      }),
+  };
+  return started;
+}
+
+export async function loadSessions({ job }: { job: number }) {
+  if (!refresh || (refresh.done && refresh.job !== job))
+    refresh = startRefresh();
+  const current = refresh;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const result = await Promise.race([
+    current.result,
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), limits.listWaitMs);
+    }),
+  ]);
+  clearTimeout(timer);
+  return result
+    ? { job: current.job, pending: false, ...result }
+    : { job: current.job, pending: true, snapshot: null, error: null };
+}
+
+async function readLog(id: string): Promise<SavedLog> {
+  // Sortie can still read the saved log of a session that was removed after it was listed.
+  if (!sessionId.test(id) || !listedIds.has(id))
+    throw new SortieError(
+      "This session is not in the list on this host. Refresh sessions and try again."
+    );
+  if (activeLogs >= 2)
+    throw new SortieError(
+      "Other saved logs are still loading. Try again in a moment."
+    );
+  activeLogs += 1;
+  try {
+    // One line more than is shown tells whether earlier lines exist.
+    const { stdout } = await run(
+      ["logs", "--saved", "--follow=false", `--tail=${maxLogLines + 1}`, id],
+      limits.logMs,
+      "The saved log could not be read."
+    );
+    const saved = stdout.replace(/\r?\n$/, "").split("\n");
+    let truncated = saved.length > maxLogLines;
+    let text = plainText(saved.slice(-maxLogLines).join("\n")).trimEnd();
+    if (text.length > maxLogLength) {
+      truncated = true;
+      text = plainText(text.slice(-maxLogLength));
+      const lineEnd = text.indexOf("\n");
+      if (lineEnd !== -1) text = text.slice(lineEnd + 1);
+    }
+    return {
+      text,
+      lines: text ? text.split("\n").length : 0,
+      truncated,
+      loadedAt: new Date().toISOString(),
+    };
+  } catch (error) {
+    if (error instanceof SortieError && /no saved log for/.test(error.details))
+      throw new SortieError("Sortie has no saved log for this session.");
+    throw error;
+  } finally {
+    activeLogs -= 1;
+  }
+}
+
+export async function loadSavedLog({ id }: { id: string }) {
+  try {
+    return { log: await readLog(id), error: null };
+  } catch (error) {
+    return { log: null, error: describe(error) };
+  }
+}

@@ -36,6 +36,7 @@ pub mod schedules;
 pub mod scratch;
 pub mod session_import;
 pub mod settings;
+pub(crate) mod setup;
 pub mod sidebar;
 pub mod split;
 pub mod spydr;
@@ -135,6 +136,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.poll_browser_events(&ctx);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
+    handle_space_hold(&ctx, state, input_snap.now_time);
 
     // 2a. Vibe Mode has the window to itself, and moves in every frame.
     if state.vibe.active {
@@ -161,6 +163,16 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // 2b. Poll regular voice dictation when active (no-op when idle).
     if state.dictation.is_active() {
         state.poll_dictation(&ctx);
+    }
+
+    if let Some(mut wizard) = state.setup.take() {
+        let _frame_guard = widgets::begin_frame_guard(&ctx);
+        state.apply_next_look(&ctx);
+        if !wizard.show(ui, state) {
+            state.setup = Some(wizard);
+        }
+        show_toast(&ctx, state, ctx.content_rect().center_top() + Vec2::new(0.0, 12.0));
+        return;
     }
 
     let vibe_cover = state.vibe.exit_cover(input_snap.now_time, motion::is_on());
@@ -702,6 +714,25 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
     toast_anchor
 }
 
+fn dispatch_settings(state: &mut AppState, patch: Option<serde_json::Value>, voice: Option<voice_settings::VoiceAction>) {
+    if let Some(patch) = patch {
+        state.send_cmd(UiCommand::SetDaemonConfig(patch));
+    }
+    if let Some(va) = voice {
+        match va {
+            voice_settings::VoiceAction::RefreshModels => {
+                state.send_cmd(UiCommand::ListLocalSpeechModels);
+            }
+            voice_settings::VoiceAction::DownloadModel(model_id) => {
+                state.send_cmd(UiCommand::DownloadLocalSpeechModel { model_id });
+            }
+            voice_settings::VoiceAction::DeleteModel(model_id) => {
+                state.send_cmd(UiCommand::DeleteLocalSpeechModel { model_id });
+            }
+        }
+    }
+}
+
 fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     let (tone, status) = match &state.connection {
         ConnectionState::Connected(info) => {
@@ -737,6 +768,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
         _ => None,
     };
+    let features = state.features();
     let speech_supported = matches!(
         &state.connection,
         ConnectionState::Connected(info) if info.features.speech_settings
@@ -767,6 +799,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             drafts: &mut state.voice_drafts,
         },
         settings::PluginsView {
+            gallery: &state.gallery,
+            features,
             plugins: &state.plugins,
             catalog: &state.plugin_catalog,
             logs: &state.plugin_logs,
@@ -780,23 +814,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         state.bug_reports.act(action);
         ui.ctx().request_repaint();
     }
+    if action.start_setup {
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        ui.ctx().request_repaint();
+    }
     state.restart_requested |= action.restart;
-    if let Some(patch) = action.daemon_patch {
-        state.send_cmd(UiCommand::SetDaemonConfig(patch));
-    }
-    if let Some(va) = action.voice_action {
-        match va {
-            voice_settings::VoiceAction::RefreshModels => {
-                state.send_cmd(UiCommand::ListLocalSpeechModels);
-            }
-            voice_settings::VoiceAction::DownloadModel(model_id) => {
-                state.send_cmd(UiCommand::DownloadLocalSpeechModel { model_id });
-            }
-            voice_settings::VoiceAction::DeleteModel(model_id) => {
-                state.send_cmd(UiCommand::DeleteLocalSpeechModel { model_id });
-            }
-        }
-    }
+    dispatch_settings(state, action.daemon_patch, action.voice_action);
     if action.test_alert {
         state.test_alert();
     }
@@ -815,6 +838,16 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     }
     if let Some(pa) = action.plugin_action {
         match pa {
+            settings::PluginAction::Browse => {
+                state.gallery.loading = true;
+                state.gallery.error = None;
+                state.ask(crate::ask::Ask::PluginRegistry);
+            }
+            settings::PluginAction::Install(source) => {
+                state.gallery.installing = Some(source.clone());
+                state.gallery.error = None;
+                state.ask(crate::ask::Ask::InstallPlugin(source));
+            }
             settings::PluginAction::RefreshList => state.send_cmd(UiCommand::PluginList),
             settings::PluginAction::SetEnabled(plugin_id, enabled) => {
                 if enabled {
@@ -1318,6 +1351,85 @@ fn is_copy_command(modifiers: Modifiers, key: Key) -> bool {
     key == Key::Copy
         || (modifiers.command_only() && key == Key::C)
         || (cfg!(target_os = "windows") && modifiers.ctrl && key == Key::Insert)
+}
+
+pub(crate) enum SpaceHold {
+    Waiting { deadline: f64, field: egui::Id, agent: Option<String> },
+    Held { stream: Option<String> },
+}
+
+fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: f64) {
+    use egui::Event;
+    if !ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space)) {
+        if let Some(SpaceHold::Held { stream: Some(id) }) = state.space_hold.take()
+            && state.dictation.stream_id() == Some(&id)
+        {
+            state.finish_dictation(ctx);
+            state.changes.everything();
+        }
+        return;
+    }
+
+    if !matches!(state.space_hold, Some(SpaceHold::Held { .. })) {
+        let pending = state.space_hold.take();
+        let field = match state.active_view {
+            ActiveView::Conversation => composer::composer_id(),
+            ActiveView::NewWorkspace => new_workspace::prompt_id(),
+            _ => return,
+        };
+        if !can_paste_image_to_chat(ctx, state) {
+            return;
+        }
+        if !ctx.memory(|m| m.has_focus(field)) || state.vibe.active || state.setup.is_some()
+            || state.dictation.is_active()
+            || ctx.input(|i| i.events.iter().any(|event| match event {
+                Event::Text(text) => text != " ",
+                Event::Paste(_) | Event::Cut => true,
+                Event::Key { key, pressed: true, .. } => *key != Key::Space,
+                _ => false,
+            }))
+        {
+            return;
+        }
+        let draft = if field == composer::composer_id() {
+            &mut state.composer_text
+        } else {
+            &mut state.new_workspace.prompt
+        };
+        let Some(SpaceHold::Waiting { deadline, field: original, ref agent }) = pending else {
+            if draft.is_empty() && ctx.input(|i| i.events.iter().any(|event| matches!(event,
+                Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.is_none()
+            ))) {
+                state.space_hold = Some(SpaceHold::Waiting {
+                    deadline: now + 2.0, field, agent: state.selected_agent_id.clone(),
+                });
+                ctx.request_repaint_after(Duration::from_secs(2));
+            }
+            return;
+        };
+        if original != field || agent != &state.selected_agent_id || !draft.bytes().all(|b| b == b' ') {
+            return;
+        }
+        if now < deadline {
+            state.space_hold = pending;
+            ctx.request_repaint_after(Duration::from_secs_f64(deadline - now));
+            return;
+        }
+        draft.clear();
+        state.toggle_dictation(ctx);
+        state.space_hold = Some(SpaceHold::Held {
+            stream: state.dictation.stream_id().map(str::to_owned),
+        });
+        state.changes.everything();
+    }
+
+    // Key repeat delivers separate key and text events.
+    ctx.input_mut(|i| i.events.retain(|event| match event {
+        Event::Key { key: Key::Space, .. } => false,
+        Event::Text(text) => text != " ",
+        _ => true,
+    }));
 }
 
 fn is_paste_command(modifiers: Modifiers, key: Key) -> bool {
@@ -2138,6 +2250,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn space_hold_requires_an_empty_draft_and_continuous_press() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, vec![]);
+        let space = |pressed| egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let frame = |now, events, state: &mut AppState| {
+            let mut input = raw_input(events);
+            input.time = Some(now);
+            ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
+        };
+        frame(1.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        frame(1.2, vec![space(false)], &mut state);
+        assert_eq!(state.composer_text, " ");
+        frame(2.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        frame(4.1, vec![], &mut state);
+        assert_eq!(state.composer_text, "  ");
+        frame(4.2, vec![space(false)], &mut state);
+        state.composer_text.clear();
+        frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        frame(6.99, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        assert_eq!(state.composer_text, "  ");
+        state.connection = ConnectionState::Connected(Default::default());
+        frame(7.0, vec![], &mut state);
+        assert!(state.composer_text.is_empty());
+        assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
+        frame(7.1, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+        assert!(state.composer_text.is_empty());
+        assert!(state.dictation.is_recording());
+        frame(7.2, vec![space(false)], &mut state);
+        assert!(!state.dictation.is_recording());
+        assert!(state.space_hold.is_none());
+    }
+
     pub fn run_pass(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) {
         let mut out = ctx.run_ui(raw_input(events), |ui| render_app(ui, state));
         out.textures_delta.clear();
@@ -2334,7 +2486,11 @@ mod tests {
     #[test]
     fn pages_start_at_the_same_left_edge() {
         type Show = fn(&mut Ui, &mut AppState);
-        let pages: [(&str, Show); 5] = [
+        let pages: [(&str, Show); 9] = [
+            ("Resources", processes::show_processes_screen),
+            ("Statistics", statistics::show),
+            ("Skills", skills::show),
+            ("Cleanup", plugins::show_cleanup_screen),
             ("Subscriptions", plugins::show_subscriptions_screen),
             ("Aliases", plugins::show_aliases_screen),
             ("Schedules", schedules::show_schedules_screen),
@@ -2351,7 +2507,7 @@ mod tests {
             });
             left.unwrap_or_else(|| panic!("no title on {title}"))
         });
-        assert_eq!(lefts, [lefts[0]; 5]);
+        assert_eq!(lefts, [lefts[0]; 9]);
     }
 
     #[test]
@@ -2699,6 +2855,35 @@ mod tests {
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert!(!state.yolo_confirm_open);
         assert!(!state.yolo_mode);
+    }
+
+    #[test]
+    fn setup_wizard_click_through_and_discard() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.animate_interface = false;
+        let original = state.config.clone();
+        let click = |label: &str, state: &mut AppState| {
+            let mut output = ctx.run_ui(raw_input(vec![]), |ui| render_app(ui, state));
+            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label}"));
+            output.textures_delta.clear();
+            click_at(&ctx, state, pos);
+        };
+        state.config.setup_pending = true;
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        for name in ["Focus", "Discard desktop changes"] {
+            click(name, &mut state);
+        }
+        assert!(state.setup.is_none());
+        assert_eq!(state.config, original);
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        for name in ["Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+            click(name, &mut state);
+        }
+        assert!(state.setup.is_none());
+        assert!(state.config.sidebar_show_agents && state.config.list_subagents);
     }
 
     fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
@@ -3968,6 +4153,64 @@ mod tests {
         assert!(!cfg.use_better_paseo());
         assert!(!cfg.use_daybreak());
         assert!(!cfg.use_nested_workspaces());
+    }
+
+    #[test]
+    fn tool_categories_fold_independently_without_closing_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
+        state.active_view = ActiveView::Skills;
+        let position = |state: &mut AppState, label: &str| {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label && t.pos.x < state.left_sidebar_width => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        run_pass(&ctx, &mut state, Vec::new());
+        let title = position(&mut state, "Skills & shortcuts").unwrap();
+        click_at(&ctx, &mut state, title);
+        assert!(position(&mut state, "Skills").is_none());
+        assert!(position(&mut state, "Schedules").is_some());
+        assert_eq!(state.active_view, ActiveView::Skills);
+        let work = position(&mut state, "Tasks & runs").unwrap();
+        click_at(&ctx, &mut state, work);
+        assert!(position(&mut state, "Schedules").is_none());
+        let title = position(&mut state, "Skills & shortcuts").unwrap();
+        click_at(&ctx, &mut state, title);
+        assert!(position(&mut state, "Skills").is_some());
+        assert!(position(&mut state, "Schedules").is_none());
+        click_at(&ctx, &mut state, work);
+        assert!(position(&mut state, "Schedules").is_some());
+    }
+
+    #[test]
+    fn tool_groups_keep_one_gap_when_the_middle_group_is_hidden() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
+        let positions = |state: &mut AppState| {
+            run_pass(&ctx, state, Vec::new());
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            ["Tasks", "Schedules", "Agent arena", "Skills", "Agent graph"].map(|label| {
+                shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y.round()),
+                    _ => None,
+                })
+            })
+        };
+        let [tasks, schedules, arena, skills, _] = positions(&mut state);
+        let pitch = schedules.unwrap() - tasks.unwrap();
+        let boundary = skills.unwrap() - arena.unwrap();
+        assert!(boundary > pitch && pitch > 0.0);
+        for id in ["tpui-skills", "paseo-alias"] {
+            state.config.builtin_plugin_uis.set_builtin_for(id, false);
+        }
+        state.changes.everything();
+        let [_, _, arena, skills, graph] = positions(&mut state);
+        assert!(skills.is_none());
+        assert_eq!(graph.unwrap() - arena.unwrap(), boundary);
     }
 
     #[test]

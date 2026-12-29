@@ -254,7 +254,7 @@ pub(super) fn show_missing(ui: &mut Ui, p: &Palette, connected: bool) {
     if connected {
         ui.label(muted(p, "Loading daemon settings"));
     } else {
-        notice(ui, p, Icon::Info, Tone::Warning, "Not connected. The daemon keeps these settings.");
+        notice(ui, p, Icon::Info, Tone::Warning, "Connect in Settings → Connection to manage daemon settings.");
     }
 }
 
@@ -286,7 +286,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
     let mut patch = None;
     if has_agents {
         gap(ui);
-        section_heading(ui, p, "Running agents", "Applies to everyone who is connected to this daemon.");
+        section_heading(ui, p, "Running agents", "These settings affect everyone using this daemon.");
         patch = rows(ui, p, |rows| {
             if let Some(saved) = &mut config.agent_shell {
                 let inherited = config.default_agent_shell.as_deref();
@@ -296,14 +296,14 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
             rows.switch(
                 &mut config.resume_on_startup,
                 "Resume after a restart",
-                "Agents that worked when the daemon stopped carry on by themselves.",
+                "Automatically resume agents that were running when the daemon stopped.",
                 |on| json!({ "resumeOnStartup": on }),
             );
             if config.resume_on_startup == Some(true)
                 && let Some(saved) = &mut config.resume_prompt
             {
                 rows.ui.add_space(8.0);
-                field_label(rows.ui, p, "What they are told");
+                field_label(rows.ui, p, "Resume prompt");
                 let prompts = (RESUME_PROMPT, RESUME_PROMPT);
                 let draft = &mut drafts.resume_prompt;
                 if let Some(text) = prompt_field(rows.ui, p, "resume_prompt", saved, draft, prompts) {
@@ -313,7 +313,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
             rows.switch(
                 &mut config.idle_runtime_cleanup,
                 "Release idle agents",
-                "Stops the process of an agent after an idle hour. A message starts it again.",
+                "Stop agents after an idle hour. A new message restarts them.",
                 |on| json!({ "idleRuntimeCleanup": on }),
             );
             rows.switch(
@@ -351,12 +351,12 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
     let has_legacy_browser_tools = config.browser_tools.is_some();
     if let Some(tools) = &mut config.tools {
         gap(ui);
-        section_heading(ui, p, "Tools", "What Paseo and its plugins let agents do.");
+        section_heading(ui, p, "Tools", "Choose which Paseo tools agents can use.");
         let changed = rows(ui, p, |rows| {
             rows.switch(
                 &mut tools.enabled,
                 "Give tools to agents",
-                "Off also takes away the tools of plugins.",
+                "Turning this off disables both Paseo and plugin tools.",
                 |on| json!({ "tools": { "enabled": on } }),
             );
             if tools.enabled == Some(false) {
@@ -375,13 +375,13 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
                     &mut groups.change_requests,
                     "changeRequests",
                     "Pull requests",
-                    "Watching pull requests and merge requests.",
+                    "Monitor pull requests and merge requests.",
                 ),
                 (
                     &mut groups.browser,
                     "browser",
                     "Browser",
-                    "Browser tabs in Paseo with your logins. Only for agents you trust.",
+                    "Agents can use your signed-in browser tabs. Enable only for trusted agents.",
                 ),
             ] {
                 rows.switch(on, title, hint, |on| {
@@ -398,7 +398,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
 
     if !providers.is_empty() {
         gap(ui);
-        section_heading(ui, p, "Providers", "Which agents can be started.");
+        section_heading(ui, p, "Providers", "Choose which providers can start new agents.");
         let changed = rows(ui, p, |rows| {
             for entry in providers {
                 rows.separate();
@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn settings_on_their_way_are_not_called_unreachable() {
         let mut page = Page::new(None);
-        let offline = "Not connected. The daemon keeps these settings.";
+        let offline = "Connect in Settings → Connection to manage daemon settings.";
         assert!(!page.shows(offline) && page.shows("Loading daemon settings"));
         page.connected = false;
         page.pass(Vec::new());

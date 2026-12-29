@@ -1313,8 +1313,9 @@ impl<'a> Reader<'a> {
 
     /// The links in the tool calls of the rows after `from`, up to `to`.
     fn read(&mut self, from: i64, to: i64) -> rusqlite::Result<HashMap<usize, Link>> {
+        let tx = self.history.db.unchecked_transaction()?;
         // Most of the time went to searching the rows in SQL, so that is done here.
-        let mut query = self.history.db.prepare_cached(
+        let mut query = tx.prepare_cached(
             "SELECT scope_id, row FROM timeline_rows
              WHERE rowid > ?1 AND rowid <= ?2 AND item_type = 'tool_call'",
         )?;
@@ -1335,6 +1336,9 @@ impl<'a> Reader<'a> {
                 self.linker.add(agent, &call);
             }
         }
+        drop(rows);
+        drop(query);
+        tx.commit()?;
         Ok(std::mem::take(&mut self.linker.links))
     }
 }
@@ -1396,6 +1400,7 @@ impl History {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(5))?;
+        crate::timeline_cache::configure_read_only_db(&db, 32_768, false);
         Ok(db)
     }
 

@@ -466,8 +466,10 @@ fn sqlite_stats(path: &Path, cache: bool) -> rusqlite::Result<SqliteStats> {
 }
 
 fn scan_tables(path: &Path) -> rusqlite::Result<TableScan> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(Duration::from_millis(500))?;
+    crate::timeline_cache::configure_read_only_db(&conn, 65_536, true);
     let tx = conn.unchecked_transaction()?;
 
     let mut kinds: HashMap<String, String> = HashMap::new();
@@ -484,43 +486,60 @@ fn scan_tables(path: &Path) -> rusqlite::Result<TableScan> {
         }
     }
 
-    if let Ok(mut stmt) = tx.prepare(
+    // `dbstat` aggregate mode returns one pre-aggregated row per object without per-page VDBE rows.
+    for dbstat_sql in [
+        "SELECT name, coalesce(pgsize, 0), coalesce(pageno, 0)
+         FROM dbstat
+         WHERE aggregate = TRUE
+         ORDER BY 2 DESC, 1 ASC
+         LIMIT ?1",
         "SELECT name, coalesce(sum(pgsize), 0), count(*)
          FROM dbstat
          GROUP BY name
          ORDER BY 2 DESC, 1 ASC
          LIMIT ?1",
-    ) && let Ok(rows) = stmt.query_map([MAX_TABLE_SCAN as i64], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    }) {
-        let mut out = Vec::new();
-        let mut failed = false;
-        for row in rows {
-            match row {
-                Ok((name, bytes, pages)) => {
-                    let kind = kinds
-                        .get(&name)
-                        .cloned()
-                        .unwrap_or_else(|| if name.starts_with("sqlite_") { "internal" } else { "object" }.to_owned());
-                    out.push(TableSizeRow {
-                        name,
-                        kind,
-                        bytes: bytes.max(0) as u64,
-                        pages: pages.max(0) as u64,
-                    });
-                }
-                Err(_) => {
-                    failed = true;
-                    break;
+    ] {
+        if let Ok(mut stmt) = tx.prepare(dbstat_sql)
+            && let Ok(rows) = stmt.query_map([MAX_TABLE_SCAN as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+        {
+            let mut out = Vec::new();
+            let mut failed = false;
+            for row in rows {
+                match row {
+                    Ok((name, bytes, pages)) => {
+                        let kind = kinds
+                            .get(&name)
+                            .cloned()
+                            .unwrap_or_else(|| {
+                                if name.starts_with("sqlite_") {
+                                    "internal"
+                                } else {
+                                    "object"
+                                }
+                                .to_owned()
+                            });
+                        out.push(TableSizeRow {
+                            name,
+                            kind,
+                            bytes: bytes.max(0) as u64,
+                            pages: pages.max(0) as u64,
+                        });
+                    }
+                    Err(_) => {
+                        failed = true;
+                        break;
+                    }
                 }
             }
-        }
-        if !failed && !out.is_empty() {
-            return Ok(TableScan::DbStat(out));
+            if !failed && !out.is_empty() {
+                return Ok(TableScan::DbStat(out));
+            }
         }
     }
 

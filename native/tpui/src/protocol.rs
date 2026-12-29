@@ -21,6 +21,10 @@ pub enum WorkspaceNames {
 #[serde(rename_all = "camelCase")]
 pub struct ServerFeatures {
     #[serde(default)]
+    pub plugin_registry: bool,
+    #[serde(default)]
+    pub plugin_source_installation: bool,
+    #[serde(default)]
     pub provider_switching: bool,
     #[serde(default)]
     pub agent_message_queue: bool,

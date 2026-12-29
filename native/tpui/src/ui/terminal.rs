@@ -1055,8 +1055,8 @@ fn edge_gain(text: Color32, behind: Color32) -> f32 {
     ((text.intensity() - behind.intensity()) * 0.6).max(0.0)
 }
 
-/// The colour of text on a background other than that of the terminal. Programs choose it for a dark
-/// or a light terminal, so it can be hard to read on the other.
+/// The colour of text on a background. Programs choose it for a dark or a light terminal, so it can
+/// be hard to read on the other. On the terminal's own background it keeps as much of its hue as it can.
 #[cfg(tpui_ghostty)]
 fn legible(text: Color32, behind: Color32, p: &Palette) -> Color32 {
     const LEAST: f32 = 4.5;
@@ -1064,9 +1064,11 @@ fn legible(text: Color32, behind: Color32, p: &Palette) -> Color32 {
     if text == behind || contrast(text, behind) >= LEAST {
         return text;
     }
-    let of = |color: &Color32| contrast(*color, behind);
+    let of = |color: Color32| contrast(color, behind);
     let [a, b] = [p.foreground, p.surface0];
-    if of(&a) > of(&b) { a } else { b }
+    let clearest = if of(a) > of(b) { a } else { b };
+    let mut steps = (1..10).map(|tenths| text.lerp_to_gamma(clearest, tenths as f32 / 10.0));
+    steps.find(|step| behind == p.surface0 && of(*step) >= LEAST).unwrap_or(clearest)
 }
 
 /// Paints the cells and Kitty graphics into `area`. The rest of `pane` takes the terminal's background.
@@ -1174,10 +1176,7 @@ fn paint_terminal(
         let dimmed = |text: Color32| if cell.flags & 16 != 0 { text.gamma_multiply(0.65) } else { text };
         // Parts of a line that lie over each other would show in a see-through colour.
         let lines = behind.blend(dimmed(foreground));
-        if is_selected || cell.background != frame.background {
-            foreground = legible(foreground, behind, p);
-        }
-        let letters = dimmed(foreground);
+        let letters = dimmed(legible(foreground, behind, p));
         (lines, letters, edge_gain(behind.blend(letters), behind))
     };
     // Neighbours mostly have the same ones.
@@ -1341,7 +1340,7 @@ mod tests {
 
     #[cfg(tpui_ghostty)]
     #[test]
-    fn text_on_a_colour_stays_readable_in_every_theme() {
+    fn text_stays_readable_in_every_theme() {
         use crate::theme::{Palette, ThemeKind, contrast};
         for kind in ThemeKind::ALL {
             let p = Palette::for_theme(kind);
@@ -1354,9 +1353,16 @@ mod tests {
                     assert!(contrast(shown, behind) >= 3.0, "{} {text:?} on {behind:?}", kind.name());
                 }
             }
+            for text in ansi.into_iter().filter(|text| *text != p.surface0) {
+                let shown = super::legible(text, p.surface0, &p);
+                assert!(contrast(shown, p.surface0) >= 4.5, "{} {text:?}", kind.name());
+            }
         }
         let [white, black] = [egui::Color32::WHITE, egui::Color32::BLACK];
-        assert_eq!(super::legible(white, black, &Palette::for_theme(ThemeKind::Light)), white, "readable as it is");
+        let light = Palette::for_theme(ThemeKind::Light);
+        assert_eq!(super::legible(white, black, &light), white, "readable as it is");
+        let green = super::legible(egui::Color32::from_rgb(60, 200, 90), light.surface0, &light);
+        assert!(green.g() > green.r() + 30 && green.g() > green.b() + 20, "still green: {green:?}");
         assert!(super::edge_gain(white, black) > 0.5 && super::edge_gain(black, white) == 0.0);
     }
 

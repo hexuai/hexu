@@ -83,7 +83,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-subscriptions",
         name: "Subscriptions",
-        summary: "Sidebar page, account cards and the account menu of the message box.",
+        summary: "Track account usage and switch accounts from the message box.",
         adds: &[
             (Place::Page, "Page with account cards"),
             (Place::MessageBox, "Account menu"),
@@ -94,7 +94,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-alias",
         name: "Aliases",
-        summary: "Sidebar page, slash suggestions and expanded drafts.",
+        summary: "Create slash commands and expand them into prompts.",
         adds: &[
             (Place::Page, "Page to edit aliases"),
             (Place::MessageBox, "Slash suggestions and expanded drafts"),
@@ -105,7 +105,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-cleanup",
         name: "Cleanup",
-        summary: "Sidebar page and the scan for stuck subagents.",
+        summary: "Scan for stuck subagents and review stalled work.",
         adds: &[(Place::Page, "Page with the scan for stuck subagents")],
         page: Some(ActiveView::Cleanup),
         standalone: false,
@@ -113,7 +113,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-daybreak",
         name: "Daybreak",
-        summary: "The switch in the message box of Codex agents and the /daybreak command.",
+        summary: "Add the Daybreak switch and /daybreak command to Codex chats.",
         adds: &[
             (Place::MessageBox, "Switch for Codex agents"),
             (Place::MessageBox, "/daybreak command"),
@@ -159,7 +159,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-skills",
         name: "Skills",
-        summary: "Sidebar page with the installed skills and their updates.",
+        summary: "Review installed skills and check for updates.",
         adds: &[(Place::Page, "Page with skills and their updates")],
         page: Some(ActiveView::Skills),
         standalone: true,
@@ -167,7 +167,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-schedules",
         name: "Schedules",
-        summary: "Sidebar page for agents that run on a timer. They keep running while it is off.",
+        summary: "Manage scheduled runs. Hiding this page keeps schedules running.",
         adds: &[(Place::Page, "Page to edit schedules and read their runs")],
         page: Some(ActiveView::Schedules),
         standalone: true,
@@ -175,7 +175,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-agent-graph",
         name: "Agent graph",
-        summary: "Sidebar page that shows all agents as a galaxy, in 3D or 2D.",
+        summary: "Explore agents and their connections in 2D or 3D.",
         adds: &[(Place::Page, "Page with the galaxy of agents")],
         page: Some(ActiveView::AgentGraph),
         standalone: true,
@@ -191,7 +191,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: crate::spydr::PLUGIN_ID,
         name: "Spydr",
-        summary: "Sidebar page that splits a task into a tree and has agents do it.",
+        summary: "Split work into subtasks and assign them to agents.",
         adds: &[(Place::Page, "Page with the tree of a task")],
         page: Some(ActiveView::Spydr),
         standalone: true,
@@ -199,7 +199,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-resources",
         name: "Resources",
-        summary: "Processor, memory and disk use of your agents.",
+        summary: "Inspect CPU, memory and disk use by agent.",
         adds: &[
             (Place::Page, "Page with processes, folders and disk use"),
             (Place::MessageBox, "Processor use of a busy agent"),
@@ -245,7 +245,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-statistics",
         name: "Statistics",
-        summary: "Tokens, cost and lines written, from the transcripts of your agents.",
+        summary: "Track tokens, costs and lines written from agent transcripts.",
         adds: &[(Place::Page, "Page with tokens, cost and lines written")],
         page: Some(ActiveView::Statistics),
         standalone: true,
@@ -431,6 +431,125 @@ fn compiled_adds(loaded: &AotPluginStatusView) -> Vec<(Option<Place>, String)> {
     .collect()
 }
 
+#[derive(Clone, Default)]
+struct Browse {
+    query: String,
+    page: usize,
+    confirm: Option<String>,
+}
+
+fn show_directory(
+    ui: &mut Ui,
+    p: &Palette,
+    view: PluginsView<'_>,
+    action: &mut SettingsAction,
+    browse: &mut Browse,
+) {
+    let gallery = view.gallery;
+    if !view.features.plugin_registry {
+        ui.label(muted(p, "Connect to a daemon with plugin directory support to browse plugins."));
+        browse.confirm = None;
+        return;
+    }
+    let busy = gallery.loading || gallery.installing.is_some();
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 44.0).max(80.0);
+        if search_field(ui, p, "directory_search", &mut browse.query, "Search plugins, authors or categories", width).changed() {
+            browse.page = 0;
+        }
+        ui.add_enabled_ui(!busy, |ui| {
+            if IconButton::new(Icon::RefreshCw, "Refresh plugin directory").show(ui, p).clicked() {
+                action.plugin_action = Some(PluginAction::Browse);
+            }
+        });
+    });
+    ui.add_space(12.0);
+    if let Some(error) = &gallery.error {
+        ui.label(error);
+    }
+    if gallery.loading {
+        ui.label(muted(p, "Loading plugin directory…"));
+    }
+    let Some(listings) = &gallery.listings else {
+        if !busy && gallery.error.is_none() {
+            action.plugin_action = Some(PluginAction::Browse);
+        }
+        return;
+    };
+    if !view.features.plugin_source_installation {
+        ui.label(muted(p, "This daemon does not support installing plugins from the directory."));
+    }
+    const PAGE: usize = 10;
+    let query = browse.query.trim().to_lowercase();
+    let results: Vec<_> = listings.iter().filter(|item| item.matches(&query)).collect();
+    let last = results.len().saturating_sub(1) / PAGE;
+    browse.page = browse.page.min(last);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(muted(p, plural(results.len(), "plugin")));
+        if last > 0 {
+            if browse.page > 0 && TextButton::new(ButtonKind::Ghost, "Previous").show(ui, p).clicked() {
+                browse.page -= 1;
+            }
+            ui.label(muted(p, format!("{} / {}", browse.page + 1, last + 1)));
+            if browse.page < last && TextButton::new(ButtonKind::Ghost, "Next").show(ui, p).clicked() {
+                browse.page += 1;
+            }
+        }
+    });
+    let installed: std::collections::HashSet<_> = view.plugins.iter()
+        .filter_map(|plugin| plugin.installation.as_ref()?.identity.registry.as_ref())
+        .map(|registry| registry.id.as_str()).collect();
+    for item in results.into_iter().skip(browse.page * PAGE).take(PAGE) {
+        row_rule(ui, p);
+        let mut summary = item.id.clone();
+        if let Some(name) = item.author.as_ref().and_then(|author| author.name.as_deref()) {
+            summary.push_str("  ·  ");
+            summary.push_str(name);
+        }
+        for category in &item.categories {
+            summary.push_str("  ·  ");
+            summary.push_str(category);
+        }
+        summary.push('\n');
+        summary.push_str(&item.description);
+        ui.push_id(&item.id, |ui| {
+            setting_row(ui, p, &item.name, &summary, |ui| {
+                if installed.contains(item.id.as_str()) {
+                    ui.label(muted(p, "Installed"));
+                } else if gallery.installing.as_ref() == Some(&item.id) {
+                    TextButton::new(ButtonKind::Secondary, "Installing").busy().show(ui, p);
+                } else if view.features.plugin_source_installation {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if TextButton::new(ButtonKind::Secondary, "Install").show(ui, p).clicked() {
+                            browse.confirm = Some(item.id.clone());
+                        }
+                    });
+                }
+            });
+        });
+    }
+    if let Some(id) = &browse.confirm
+        && let Some(item) = listings.iter().find(|item| &item.id == id)
+        && let Some(confirmed) = super::widgets::confirm_dialog(
+            ui.ctx(), p, "install_plugin", 430.0, &format!("Install {}?", item.name),
+            |ui| {
+                ui.label(&item.id);
+                if let Some(repository) = &item.repository {
+                    ui.label(muted(p, &repository.url));
+                }
+                ui.add_space(12.0);
+                ui.label("Plugins run code with the daemon’s permissions. Only install plugins you trust. Some Paseo interfaces may be unavailable in TurboPaseo.");
+            },
+            TextButton::new(ButtonKind::Primary, "Trust and install"),
+        )
+    {
+        if confirmed && !busy && view.features.plugin_source_installation {
+            action.plugin_action = Some(PluginAction::Install(id.clone()));
+        }
+        browse.confirm = None;
+    }
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     config: &mut AppConfig,
@@ -438,6 +557,20 @@ pub(super) fn show(
     view: PluginsView<'_>,
     action: &mut SettingsAction,
 ) {
+    let tab = ui.make_persistent_id("plugin_tab");
+    let mut browsing = ui.data(|data| data.get_temp::<bool>(tab)).unwrap_or_default();
+    if let Some(next) = segmented_control(ui, p, &[(false, "Installed"), (true, "Browse")], browsing) {
+        browsing = next;
+        ui.data_mut(|data| data.insert_temp(tab, next));
+    }
+    ui.add_space(16.0);
+    if browsing {
+        let key = tab.with("directory");
+        let mut browse = ui.data(|data| data.get_temp::<Browse>(key)).unwrap_or_default();
+        show_directory(ui, p, view, action, &mut browse);
+        ui.data_mut(|data| data.insert_temp(key, browse));
+        return;
+    }
     let mut installed: Vec<Entry<'_>> = view.plugins.iter().map(Entry::installed).collect();
     installed.sort_by_cached_key(|entry| {
         (entry.plugin.and_then(failure).is_none(), entry.title.to_lowercase())
@@ -937,18 +1070,18 @@ fn show_additions(
     }
     let hint = if mode == PluginUiMode::Off {
         if entry.plugin.is_some() {
-            "The app shows nothing for it. The plugin itself is not affected."
+            "The interface is hidden. The plugin keeps its current state."
         } else {
-            "The app shows nothing for it."
+            "The interface is hidden."
         }
     } else if shown.live || shown.problem.is_some() && !shown.adds.is_empty() {
         ""
     } else if entry.id == "nested-workspaces" && mode == PluginUiMode::BuiltIn {
         "Turned off in Settings → Sidebar."
     } else if !entry.runs() {
-        "Shows while the plugin runs."
+        "Start the plugin to show its interface."
     } else {
-        "What it adds is listed here once its UI is loaded."
+        "Features appear here when the interface loads."
     };
     if !hint.is_empty() {
         ui.add_space(4.0);
@@ -1371,7 +1504,7 @@ mod tests {
     #[test]
     fn a_part_is_lit_only_while_the_plugin_adds_to_it() {
         let logs = HashMap::new();
-        let none = PluginsView { plugins: &[], catalog: &[], logs: &logs, aot_statuses: &[], aot_themes: &[] };
+        let none = PluginsView { gallery: &Default::default(), features: Default::default(), plugins: &[], catalog: &[], logs: &logs, aot_statuses: &[], aot_themes: &[] };
         let mut config = AppConfig::default();
         let mut plugin = alias();
         let lit = |config: &AppConfig, plugin: &PluginListItem| {
@@ -1401,6 +1534,7 @@ mod tests {
     /// The Plugins section, clicked by the names of its controls.
     struct Section {
         ctx: egui::Context,
+        gallery: crate::plugins::Gallery,
         plugins: Vec<PluginListItem>,
         config: AppConfig,
         width: f32,
@@ -1410,6 +1544,23 @@ mod tests {
         actions: Vec<PluginAction>,
         changed: bool,
         time: f64,
+    }
+
+    #[test]
+    fn plugin_registry_install_requires_confirmation() {
+        let mut section = Section::new();
+        section.gallery.listings = Some(serde_json::from_value(serde_json::json!([{
+            "id": "studio/tool", "name": "Build tool", "categories": ["automation"],
+            "author": {"github":"studio", "name":"Pat"}
+        }])).unwrap());
+        section.click("Browse");
+        section.click("Install");
+        assert!(section.actions.is_empty());
+        section.click("Cancel");
+        assert!(section.actions.is_empty());
+        section.click("Install");
+        section.click("Trust and install");
+        assert!(matches!(section.actions.as_slice(), [PluginAction::Install(id)] if id == "studio/tool"));
     }
 
     impl Section {
@@ -1422,6 +1573,7 @@ mod tests {
             ctx.enable_accesskit();
             let mut section = Self {
                 ctx,
+                gallery: Default::default(),
                 plugins,
                 config,
                 width,
@@ -1445,6 +1597,12 @@ mod tests {
             };
             let logs = HashMap::new();
             let view = PluginsView {
+                gallery: &self.gallery,
+                features: crate::protocol::ServerFeatures {
+                    plugin_registry: true,
+                    plugin_source_installation: true,
+                    ..Default::default()
+                },
                 plugins: &self.plugins,
                 catalog: &[],
                 logs: &logs,

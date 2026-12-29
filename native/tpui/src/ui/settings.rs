@@ -1,3 +1,5 @@
+mod doctor;
+
 use crate::motion::Pill;
 use crate::alerts;
 use crate::config::{
@@ -62,27 +64,38 @@ enum SettingsSection {
     BugReports,
     Plugins,
     Connection,
+    Doctor,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Appearance,
         Self::Typography,
-        Self::Chat,
-        Self::Notifications,
-        Self::BetterPaseo,
         Self::Sidebar,
-        Self::Agents,
+        Self::Chat,
+        Self::BetterPaseo,
         Self::Voice,
-        Self::Skills,
+        Self::Notifications,
+        Self::Agents,
         Self::Budgets,
+        Self::Skills,
         Self::Git,
         Self::BugReports,
         Self::Plugins,
         Self::Connection,
+        Self::Doctor,
         Self::Updates,
     ];
+
+    const fn category(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Appearance | Self::Typography | Self::Sidebar => ("settings/layout/closed", "Display"),
+            Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
+            Self::Agents | Self::Budgets | Self::Skills | Self::Git => ("settings/work/closed", "Agent workflow"),
+            Self::BugReports | Self::Plugins | Self::Connection | Self::Doctor | Self::Updates => ("settings/system/closed", "System"),
+        }
+    }
 
     const fn label(self) -> &'static str {
         match self {
@@ -100,6 +113,7 @@ impl SettingsSection {
             Self::BugReports => "Bug reports",
             Self::Plugins => "Plugins",
             Self::Connection => "Connection",
+            Self::Doctor => "Doctor",
             Self::Updates => "Updates",
         }
     }
@@ -120,6 +134,7 @@ impl SettingsSection {
             Self::BugReports => Icon::Bug,
             Self::Plugins => Icon::Puzzle,
             Self::Connection => Icon::Plug,
+            Self::Doctor => Icon::Activity,
             Self::Updates => Icon::CircleArrowUp,
         }
     }
@@ -127,6 +142,8 @@ impl SettingsSection {
 
 #[derive(Clone, Debug)]
 pub enum PluginAction {
+    Browse,
+    Install(String),
     RefreshList,
     SetEnabled(String, bool),
     Reload(String),
@@ -143,6 +160,8 @@ pub enum PluginAction {
 /// Read-only view of daemon plugin state passed into Settings → Plugins.
 #[derive(Clone, Copy)]
 pub struct PluginsView<'a> {
+    pub gallery: &'a crate::plugins::Gallery,
+    pub features: crate::protocol::ServerFeatures,
     pub plugins: &'a [PluginListItem],
     pub catalog: &'a [PluginCatalogEntry],
     pub logs: &'a HashMap<String, Vec<PluginLogEntry>>,
@@ -160,6 +179,7 @@ pub struct VoiceParams<'a> {
 /// Actions emitted by `show_settings_screen` for the host shell to apply.
 #[derive(Clone, Debug, Default)]
 pub struct SettingsAction {
+    pub start_setup: bool,
     pub theme_changed: Option<ThemeKind>,
     pub plugin_theme_changed: Option<AotPluginTheme>,
     pub reconnect: Option<(String, Option<String>)>,
@@ -239,8 +259,11 @@ pub fn show_settings_screen(
             ui,
             &p,
             "Settings",
-            &format!("Saved to {}", home_relative(&AppConfig::config_path())),
-            |_| {},
+            &format!("Local settings file · {}", home_relative(&AppConfig::config_path())),
+            |ui| {
+                action.start_setup = TextButton::new(ButtonKind::Secondary, "Setup wizard")
+                    .show(ui, &p).clicked();
+            },
         );
         let width = ui.available_width();
         if width < STACK_WIDTH {
@@ -317,8 +340,14 @@ pub fn show_settings_screen(
 }
 
 fn nav_height() -> f32 {
-    let rows = SettingsSection::ALL.len() as f32;
-    rows * ui_row(NAV_ROW_HEIGHT) + (rows - 1.0) * NAV_ROW_GAP
+    let mut height = 0.0;
+    for items in SettingsSection::ALL.chunk_by(|a, b| a.category() == b.category()) {
+        height += super::widgets::category_height() + NAV_ROW_GAP;
+        if super::widgets::category_open(items[0].category().0) {
+            height += items.len() as f32 * (ui_row(NAV_ROW_HEIGHT) + NAV_ROW_GAP);
+        }
+    }
+    height - NAV_ROW_GAP
 }
 
 /// Where the names on the left start: at their place in the page, or at the top of the window once
@@ -331,7 +360,16 @@ fn nav_top(place: Rect, view: Rect) -> f32 {
 fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
     ui.spacing_mut().item_spacing.y = NAV_ROW_GAP;
     let pill = Pill::new(ui, egui::Id::unique("settings_pill"));
+    let mut last = None;
+    let mut open = false;
     for item in SettingsSection::ALL {
+        let (key, title) = item.category();
+        if last.replace(key) != Some(key) {
+            open = super::widgets::nav_category(ui, p, key, title);
+        }
+        if !open {
+            continue;
+        }
         let selected = *active == item;
         let (rect, resp) =
             ui.allocate_exact_size(Vec2::new(NAV_WIDTH, ui_row(NAV_ROW_HEIGHT)), Sense::click());
@@ -341,7 +379,7 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, item.label())
         });
-        let tint = if selected || resp.hovered() {
+        let tint = if selected || hot {
             p.foreground
         } else {
             p.foreground_muted
@@ -372,7 +410,12 @@ fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
     };
     let current = *active;
     select(ui, p, "settings_section", current.label(), style, |ui| {
+        let mut last = None;
         for item in SettingsSection::ALL {
+            let (key, title) = item.category();
+            if last.replace(key) != Some(key) {
+                crate::ui::widgets::menu_caption(ui, p, title);
+            }
             let row = MenuRow {
                 icon: Some(item.icon()),
                 label: item.label(),
@@ -453,6 +496,7 @@ fn show_section_body(
                 action,
             );
         }
+        SettingsSection::Doctor => doctor::show(ui, p),
         SettingsSection::Updates => show_updates_section(ui, config, p, build, action),
     }
 }
@@ -502,7 +546,7 @@ fn show_appearance_section(
             ui,
             p,
             "Plugin themes",
-            "From the compiled plugins that are loaded.",
+            "Themes from loaded plugins.",
         );
         ui.spacing_mut().item_spacing = Vec2::splat(GAP);
         for row in plugin_themes.chunks(cols) {
@@ -536,38 +580,29 @@ fn show_appearance_section(
     section_gap(ui);
     let calm = config.zen_mode;
     let detail =
-        if calm { "Off in Zen mode." } else { "Clicks and keys act at once, with or without motion." };
+        if calm { "Off in Zen mode." } else { "Choose which parts of the interface animate." };
     section_heading(ui, p, "Motion", detail);
     card(ui, p, |ui| {
         if calm {
             ui.disable();
         }
         let title = "Animate the interface";
-        let detail = "Pages, rows and menus glide into place, and a light circles the message box of a busy agent.";
+        let detail = "Animate transitions and highlight the message box while an agent works.";
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
         });
         row_rule(ui, p);
-        let title = "Animate the new conversation page";
-        let detail = "The turbine speeds up as the pointer approaches and stops after it rests.";
+        let title = "Animate the turbine";
+        let detail = "On the new conversation page, the turbine responds to pointer movement.";
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_home, title);
-        });
-    });
-    section_gap(ui);
-    section_heading(ui, p, "Conversation", "What surrounds the messages.");
-    card(ui, p, |ui| {
-        let title = "Overview card";
-        let detail = "Changes, context, tasks and subagents beside a conversation in a wide window.";
-        setting_row(ui, p, title, detail, |ui| {
-            action.config_changed |= toggle_switch(ui, p, &mut config.show_overview, title);
         });
     });
 }
 
 /// A miniature of the app in the colours of a theme above its name. A theme that is light or dark
 /// has both side by side.
-fn theme_card(
+pub(super) fn theme_card(
     ui: &mut Ui,
     name: &str,
     colors: &[Palette],
@@ -787,7 +822,7 @@ fn show_typography_section(
     });
 
     section_gap(ui);
-    section_heading(ui, p, "Reading width", "How wide a conversation and your messages in it are.");
+    section_heading(ui, p, "Reading width", "Set the conversation width and the maximum width of your messages.");
     card(ui, p, |ui| {
         setting_row(ui, p, "Conversation width", config.content_width.detail(), |ui| {
             let choices = ContentWidthPreset::ALL.map(|c| (c, c.label()));
@@ -799,7 +834,7 @@ fn show_typography_section(
         row_rule(ui, p);
         let mut percent = f32::from(config.user_bubble_percent);
         let range = f32::from(*USER_BUBBLE_RANGE.start())..=f32::from(*USER_BUBBLE_RANGE.end());
-        let text = ("Your messages", "The widest they get, as a share of the conversation.");
+        let text = ("Your messages", "Percentage of the conversation width.");
         let default = f32::from(DEFAULT_USER_BUBBLE_PERCENT);
         if slider_row(ui, p, text, &mut percent, range, default, (5.0, "%")) {
             config.user_bubble_percent = percent.round() as u8;
@@ -989,7 +1024,7 @@ fn show_chat_section(
     });
 
     section_gap(ui);
-    section_heading(ui, p, "Conversation", "How much of a turn is shown.");
+    section_heading(ui, p, "Conversation", "Choose what appears alongside messages and tool calls.");
     card(ui, p, |ui| {
         setting_row(
             ui,
@@ -1019,6 +1054,12 @@ fn show_chat_section(
                 );
             },
         );
+        row_rule(ui, p);
+        let title = "Overview card";
+        let detail = "Show changes, context, tasks and subagents beside the chat in wide windows.";
+        setting_row(ui, p, title, detail, |ui| {
+            changed |= toggle_switch(ui, p, &mut config.show_overview, title);
+        });
     });
     action.config_changed |= changed;
 }
@@ -1187,7 +1228,7 @@ fn show_budgets_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Budgets", "Limits for each agent session on this daemon. Empty means unlimited.");
+    section_heading(ui, p, "Budgets", "Limits apply per agent session on this daemon. Leave blank or enter zero for no limit.");
     let id = ui.make_persistent_id("budget_draft");
     let mut draft = ui.data(|data| data.get_temp::<BudgetDraft>(id))
         .filter(|draft| draft.saved == config.budgets)
@@ -1203,7 +1244,7 @@ fn show_budgets_section(
             text_field(ui, p, "budget_usd", &mut draft.usd, "Unlimited", WIDTH, FieldStyle::default());
         });
         row_rule(ui, p);
-        setting_row(ui, p, "Stop the active turn", "Off only shows a warning.", |ui| {
+        setting_row(ui, p, "Stop the active turn", "When off, reaching a limit only triggers a warning.", |ui| {
             toggle_switch(ui, p, &mut draft.stop_running, "Stop the active turn");
         });
         row_rule(ui, p);
@@ -1264,8 +1305,8 @@ fn show_notifications_section(
                     changed |= toggle_switch(ui, p, sound, "Sound");
                 });
                 row_rule(ui, p);
-                setting_row(ui, p, "Test", "Sends one with these settings.", |ui| {
-                    let send = TextButton::new(ButtonKind::Secondary, "Send a notification");
+                setting_row(ui, p, "Preview", "Try your current notification settings.", |ui| {
+                    let send = TextButton::new(ButtonKind::Secondary, "Send test notification");
                     action.test_alert |= send.show(ui, p).clicked();
                 });
             });
@@ -1284,7 +1325,7 @@ fn show_notifications_section(
                     ),
                     (&mut reasons.error, "Agent failed", "It stopped with an error."),
                     (&mut reasons.finished, "Agent finished", "Its turn is over."),
-                    (&mut reasons.plugins, "Plugins", "Whatever an installed plugin reports."),
+                    (&mut reasons.plugins, "Plugins", "Alerts from installed plugins."),
                 ]
                 .into_iter()
                 .enumerate()
@@ -1313,7 +1354,7 @@ fn show_better_paseo_section(
         ui,
         p,
         "Better Paseo",
-        "Extras for the timeline and Tasks, ported from the Better Paseo plugin.",
+        "Customize the conversation timeline and Tasks board.",
     );
     if !builtin_on {
         crate::ui::widgets::notice(
@@ -1321,7 +1362,7 @@ fn show_better_paseo_section(
             p,
             Icon::Info,
             Tone::Warning,
-            "The Better Paseo screens are off in the plugin settings.",
+            "Enable Better Paseo in Settings → Plugins to change these options.",
         );
         ui.add_space(12.0);
     }
@@ -1331,14 +1372,14 @@ fn show_better_paseo_section(
             ui,
             p,
             "Use Better Paseo",
-            "Off brings back the plain timeline and Tasks list.",
+            "Turn off to use the basic timeline and Tasks list.",
             |ui| changed |= toggle_switch(ui, p, &mut bp.enabled, "Use Better Paseo"),
         );
     });
 
     ui.add_enabled_ui(bp.enabled, |ui| {
         section_gap(ui);
-        section_heading(ui, p, "Timeline", "How much of a turn shows, and what its rows offer.");
+        section_heading(ui, p, "Timeline", "Choose which details and actions appear in each turn.");
         card(ui, p, |ui| {
             setting_row(ui, p, "Agent steps", bp.agent_steps.description(), |ui| {
                 let choices = AgentStepsLevel::ALL.map(|c| (c, c.label()));
@@ -1422,7 +1463,7 @@ fn show_better_paseo_section(
                 ui,
                 p,
                 "Board",
-                "Agents in lanes. Off lists workspaces in groups.",
+                "Show agents in lanes. Turn off to group workspaces in a list.",
                 |ui| {
                     changed |=
                         toggle_switch(ui, p, &mut bp.kanban_tasks_board, "Board");
@@ -1504,12 +1545,15 @@ fn show_sidebar_section(
                 }
             },
         );
-        row_rule(ui, p);
+    });
+    section_gap(ui);
+    section_heading(ui, p, "Workspace details", "Choose what appears in the workspace list.");
+    card(ui, p, |ui| {
         setting_row(
             ui,
             p,
             "Agents",
-            "Lists them below their workspace.",
+            "Show agents under each workspace.",
             |ui| changed |= toggle_switch(ui, p, &mut config.sidebar_show_agents, "Agents"),
         );
         row_rule(ui, p);
@@ -1517,7 +1561,7 @@ fn show_sidebar_section(
             ui,
             p,
             "Subagents",
-            "Lists them below their agent. Needs Agents turned on.",
+            "Show subagents under their parent. Requires Agents.",
             |ui| {
                 ui.add_enabled_ui(config.sidebar_show_agents, |ui| {
                     changed |= toggle_switch(ui, p, &mut config.list_subagents, "Subagents");
@@ -1562,7 +1606,7 @@ fn show_connection_section(
     password_draft: &mut String,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Daemon", "The Paseo daemon this window talks to.");
+    section_heading(ui, p, "Daemon", "Connect this window to a Paseo daemon.");
     let (tone, status) = connection;
     card(ui, p, |ui| {
         let (title, color) = match tone {
@@ -1654,7 +1698,7 @@ fn show_git_section(
         return;
     };
     let worktrees = daemon.worktrees.clone();
-    section_heading(ui, p, "Git", "What the daemon runs for git commands.");
+    section_heading(ui, p, "Git", "Choose how the daemon runs Git commands.");
     card(ui, p, |ui| {
         let offered = daemon.git.as_mut().and_then(|git| git.use_ugit.as_mut());
         let subtitle = match &offered {
@@ -1724,7 +1768,7 @@ fn show_updates_section(
     build: Build<'_>,
     action: &mut SettingsAction,
 ) {
-    let subtitle = "A restart comes back to the same view, with your drafts.";
+    let subtitle = "Restarting restores your current view and drafts.";
     section_heading(ui, p, "Updates", subtitle);
     card(ui, p, |ui| {
         if build.updates_itself {
@@ -1740,7 +1784,7 @@ fn show_updates_section(
             ui,
             p,
             "Restart automatically",
-            "Moves to a newly installed build once you pause for 3 seconds.",
+            "Restart after 3 seconds of inactivity when a new build is installed.",
             |ui| {
                 let on = &mut config.restart_on_update;
                 action.config_changed |= toggle_switch(ui, p, on, "Restart automatically");
@@ -1764,7 +1808,7 @@ fn show_updates_section(
     });
 
     section_gap(ui);
-    section_heading(ui, p, "Diagnostics", "How fast this window draws.");
+    section_heading(ui, p, "Diagnostics", "Monitor rendering performance.");
     card(ui, p, |ui| {
         setting_row(
             ui,
@@ -1833,8 +1877,8 @@ pub(super) fn setting_row_with(
     (title, subtitle, color): (&str, &str, Color32),
     control: impl FnOnce(&mut Ui),
 ) -> Rect {
-    /// Longer texts, such as errors, are cut after one line.
-    const MOST_LINES: usize = 3;
+    // Bound unusually long provider errors while keeping ordinary descriptions readable.
+    const MOST_LINES: usize = 6;
     let width = ui.available_width();
     let text_h = ui_row(36.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, text_h), Sense::hover());

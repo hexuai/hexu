@@ -2579,6 +2579,7 @@ pub struct AppState {
     pub add_project: AddProjectState,
     /// The daemon is making what the New workspace page asked for.
     pub creating: bool,
+    pub(crate) setup: Option<Box<crate::ui::setup::Wizard>>,
     pub settings_url_draft: String,
     pub settings_password_draft: String,
 
@@ -2626,6 +2627,7 @@ pub struct AppState {
 
     // Native plugin state (paseo-subscriptions, paseo-alias, paseo-cleanup)
     pub plugins: Vec<PluginListItem>,
+    pub gallery: crate::plugins::Gallery,
     pub plugin_catalog: Vec<PluginCatalogEntry>,
     pub plugin_logs: HashMap<String, Vec<PluginLogEntry>>,
     pub subscriptions: SubscriptionsStateView,
@@ -2696,6 +2698,7 @@ pub struct AppState {
     pub yolo_total_approved: usize,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
+    pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// The agents as a record that plays their work.
     pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
@@ -2759,6 +2762,7 @@ impl AppState {
         let default_cwd = started_in.map_or_else(String::new, |dir| dir.to_string_lossy().into_owned());
         Self {
             client,
+            setup: config.setup_pending.then(|| Box::new(crate::ui::setup::Wizard::new(&config))),
             settings_url_draft: daemon_url.clone(),
             settings_password_draft: daemon_password.clone().unwrap_or_default(),
             connection: ConnectionState::Connecting(daemon_url.clone()),
@@ -2909,6 +2913,7 @@ impl AppState {
             open_when_back: None,
             staged_switches: HashMap::new(),
             plugins: Vec::new(),
+            gallery: Default::default(),
             plugin_catalog: Vec::new(),
             plugin_logs: HashMap::new(),
             subscriptions: SubscriptionsStateView::default(),
@@ -2957,6 +2962,7 @@ impl AppState {
             yolo_audit_log: VecDeque::new(),
             yolo_total_approved: 0,
             dictation: crate::dictation::DictationController::new(),
+            space_hold: None,
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
             updates_itself: false,
@@ -7834,6 +7840,7 @@ impl AppState {
         self.project_icon_colors.clear();
         self.graph.invalidate_projects();
         self.plugins.clear();
+        self.gallery = Default::default();
         self.plugin_catalog.clear();
         self.plugin_logs.clear();
         self.daemon_config = None;

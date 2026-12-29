@@ -366,30 +366,38 @@ impl Known {
     }
 
     fn read(&mut self, history: &History) -> rusqlite::Result<()> {
+        let tx = history.db.unchecked_transaction()?;
         // Removed worktrees remain in the registry.
-        let mut query = history.db.prepare(
-            "SELECT cwd, json_extract(record, '$.worktreeRoot'), json_extract(record, '$.mainRepoRoot')
-             FROM paseo_workspaces WHERE json_extract(record, '$.mainRepoRoot') <> ''",
-        )?;
-        let mut rows = query.query([])?;
-        while let Some(row) = rows.next()? {
-            let main = normalize_folder_path(&row.get::<_, String>(2)?);
-            let project = self.projects.get(&main).cloned().unwrap_or(main);
-            for folder in [row.get::<_, Option<String>>(0)?, row.get(1)?].into_iter().flatten() {
-                let folder = normalize_folder_path(&folder);
-                self.projects.entry(folder).or_insert_with(|| project.clone());
+        {
+            let mut query = tx.prepare(
+                "SELECT cwd, json_extract(record, '$.worktreeRoot'), json_extract(record, '$.mainRepoRoot')
+                 FROM paseo_workspaces WHERE json_extract(record, '$.mainRepoRoot') <> ''",
+            )?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let main = normalize_folder_path(row.get_ref(2)?.as_str()?);
+                let project = self.projects.get(&main).cloned().unwrap_or(main);
+                for col in [0usize, 1] {
+                    if let Ok(folder) = row.get_ref(col)?.as_str() {
+                        let folder = normalize_folder_path(folder);
+                        self.projects.entry(folder).or_insert_with(|| project.clone());
+                    }
+                }
             }
         }
-        let mut query = history.db.prepare(
-            "SELECT handle, agent_id, coalesce(json_extract(record, '$.title'), '')
-             FROM paseo_sessions ORDER BY previous",
-        )?;
-        let mut rows = query.query([])?;
-        while let Some(row) = rows.next()? {
-            if let Some(session) = session_id(&row.get::<_, String>(0)?) {
-                self.agents.entry(session).or_insert((row.get(1)?, row.get(2)?));
+        {
+            let mut query = tx.prepare(
+                "SELECT handle, agent_id, coalesce(json_extract(record, '$.title'), '')
+                 FROM paseo_sessions ORDER BY previous",
+            )?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                if let Some(session) = session_id(row.get_ref(0)?.as_str()?) {
+                    self.agents.entry(session).or_insert((row.get(1)?, row.get(2)?));
+                }
             }
         }
+        tx.commit()?;
         Ok(())
     }
 

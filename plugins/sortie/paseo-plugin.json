@@ -1,0 +1,6 @@
+{
+  "id": "sortie",
+  "name": "Sortie",
+  "description": "Browse Sortie sessions and saved run logs on your Paseo host.",
+  "requirements": { "paseo": ">=0.22.4" }
+}

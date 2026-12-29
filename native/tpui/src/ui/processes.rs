@@ -882,7 +882,7 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
                 remote_host.unwrap_or("remote host")
             )
         } else {
-            "What your agents run on this computer, and what it takes.".to_owned()
+            "Inspect agent processes and their CPU, memory and disk use.".to_owned()
         };
         page_header(ui, &p, "Resources", &subtitle, |ui| {
             if available || view.is_database_open() {
