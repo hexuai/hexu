@@ -1702,17 +1702,7 @@ fn show_agent_settings(
         });
         pills.len() - 1
     });
-    let mut widths = measure_pills(ui, &pills);
-    let available = ui.available_width();
-    let gap = ui.spacing().item_spacing.x;
-    if let (Some(i), Some(_)) = (account_at, used) {
-        let long = format!("{} used", pills[i].text);
-        let wide = pill_text_width(ui, &long);
-        if use_wider_pill(&mut widths, i, wide, available, gap) {
-            pills[i].text = std::borrow::Cow::Owned(long);
-        }
-    }
-    shrink_to_fit(&mut widths, available, gap);
+    let widths = fit_account_pills(ui, &mut pills, account_at.filter(|_| used.is_some()));
     let style = |i: usize| SelectStyle {
         icon: Some(pills[i].icon),
         brand: pills[i].brand,
@@ -2541,6 +2531,21 @@ pub fn usage_tone(used_percent: f64) -> Option<Tone> {
 pub fn fit_pills(ui: &Ui, pills: &[Pill<'_>]) -> Vec<f32> {
     let mut widths = measure_pills(ui, pills);
     shrink_to_fit(&mut widths, ui.available_width(), ui.spacing().item_spacing.x);
+    widths
+}
+
+pub(super) fn fit_account_pills(ui: &Ui, pills: &mut [Pill<'_>], usage_at: Option<usize>) -> Vec<f32> {
+    let mut widths = measure_pills(ui, pills);
+    let available = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    if let Some(i) = usage_at {
+        let long = format!("{} used", pills[i].text);
+        let wide = pill_text_width(ui, &long);
+        if use_wider_pill(&mut widths, i, wide, available, gap) {
+            pills[i].text = long.into();
+        }
+    }
+    shrink_to_fit(&mut widths, available, gap);
     widths
 }
 
