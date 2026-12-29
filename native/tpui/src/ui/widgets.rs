@@ -2397,10 +2397,12 @@ pub fn menu_caption(ui: &mut Ui, p: &Palette, text: &str) {
 
 /// A remark between the rows of a menu, in line with their text.
 pub fn menu_note(ui: &mut Ui, p: &Palette, text: &str) {
+    // As wide as the menu, but no note makes a menu wider than 236.
+    let menu = if ui.is_sizing_pass() { ui.min_rect().width() } else { ui.available_width() };
+    let width = (menu - 16.0).max(220.0);
     egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
         let font = ui_font(Weight::Regular, 12.0);
-        let galley = wrapped_galley(ui, text, font, p.foreground_muted, 220.0);
-        ui.label(galley);
+        ui.label(wrapped_galley(ui, text, font, p.foreground_muted, width));
     });
 }
 

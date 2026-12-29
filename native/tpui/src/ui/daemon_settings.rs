@@ -151,7 +151,7 @@ fn show_agent_shell_row(
     let button_label = agent_shell_button_label(saved.as_deref(), inherited, editing_custom);
     let hint = match saved.as_deref() {
         Some(path) => format!("Agents run commands with {path}. Codex and terminals use your login shell."),
-        None => "Agents run commands with it. Codex and terminals use your login shell.".to_owned(),
+        None => "For agents. Codex and terminals use your login shell.".to_owned(),
     };
     let mut selected_patch: Option<Option<String>> = None;
     let mut open_custom = false;
