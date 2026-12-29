@@ -38,8 +38,9 @@ A release has one file for each program:
 | `tpui-linux-x64` | the desktop client | glibc 2.28 or newer and the graphics driver, which works only with the system's C library |
 
 `paseo-tp` also runs without `tp`: `./paseo-tp-linux-x64 daemon start`. On its first start it
-unpacks its programs to `~/.local/share/paseo-tp`, or the folder in `PASEO_TP_DIR`. Git and the
-agents you use have to be installed.
+unpacks its programs to `~/.local/share/paseo-tp`, or the folder in `PASEO_TP_DIR`. A new version
+unpacks beside the old one, whose folder you can delete once no daemon runs from it. Git and the
+agents you use have to be installed, and `clang` for [plugins with server code](docs/porffor-port.md#external-plugins-without-nodejs).
 
 The static programs find hosts only in `/etc/hosts` and DNS. A `.local` name that Avahi resolves
 for other programs does not work in them.
