@@ -95,7 +95,7 @@ fn paint(ui: &mut Ui, p: &Palette, d: &AppConfig, scene: Scene, rect: Rect) {
     let is_home = scene == Scene::Home;
     let painter = &ui.painter().clone();
     let bar = ui_row(26.0);
-    let side = (rect.width() * 0.35).clamp(132.0, 184.0).round();
+    let side = (rect.width() * 0.35).clamp(172.0, 184.0).min(rect.width() * 0.4).round();
     let split = rect.left() + side;
     paint_sidebar(painter, p, d, &parts, !is_home, rect.with_max_x(split));
 

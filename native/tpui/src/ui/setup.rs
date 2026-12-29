@@ -94,15 +94,23 @@ const COLUMN: f32 = 680.0;
 /// The room between the column and the preview, and to the edge of the window.
 const GAP: f32 = 24.0;
 
-/// How far the column moves to the left so that it and the preview on its right are in the middle of a
-/// window `avail` wide, and how wide the preview is. `None` where it has to be above the options.
-fn beside(avail: f32) -> Option<(f32, f32)> {
-    let free = avail - COLUMN - 3.0 * GAP;
-    if free < 420.0 {
-        return None;
-    }
-    let width = free.min(520.0).floor();
-    Some((((width + GAP) * 0.5).round(), width))
+/// The options with the preview on their right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Beside {
+    /// The width of the options.
+    column: f32,
+    preview: f32,
+    /// How far the options move to the left so that both are in the middle of the window.
+    shift: f32,
+}
+
+/// `None` where the preview has to be above the options in a window `avail` wide.
+fn beside(avail: f32) -> Option<Beside> {
+    let room = (avail - 3.0 * GAP).floor();
+    // Less cuts names in the preview.
+    let preview = (room - COLUMN).clamp(470.0, 520.0);
+    let column = (room - preview).min(COLUMN);
+    (column >= 600.0).then(|| Beside { column, preview, shift: ((preview + GAP) * 0.5).round() })
 }
 
 impl Wizard {
@@ -197,9 +205,10 @@ impl Wizard {
             _ => None,
         };
         let place = scene.and_then(|_| beside(area.width()));
-        let shift = flow::toward(egui::Id::unique("setup_shift"), place.map_or(0.0, |(shift, _)| shift), 0.5).round();
+        let shift = flow::toward(egui::Id::unique("setup_shift"), place.map_or(0.0, |place| place.shift), 0.5).round();
+        let column = place.map_or(COLUMN, |place| place.column);
         let mut top = area.top();
-        page_shifted(ui, step.id(), COLUMN, shift, |ui| {
+        page_shifted(ui, step.id(), column, shift, |ui| {
             ui.add_space(12.0);
             ui.label(muted(p, format!("TurboPaseo   /   Setup     {} of {}", index + 1, steps.len())));
             ui.add_space(8.0);
@@ -219,7 +228,10 @@ impl Wizard {
             ui.push_id(step.id(), |ui| match step {
                 Step::Start => self.start(ui, p, &steps),
                 Step::Daemon => self.daemon.show(ui, p, state),
-                Step::Layout => layout(ui, p, &mut self.draft, &mut self.scene),
+                Step::Layout => {
+                    theme(ui, p, &mut self.draft, state);
+                    layout(ui, p, &mut self.draft, &mut self.scene);
+                }
                 Step::Messages => messages(ui, p, &mut self.draft),
                 Step::Dictation => {
                     let computer = self.daemon.computer(state);
@@ -231,11 +243,11 @@ impl Wizard {
             ui.add_space(22.0);
             close = self.buttons(ui, p, state, &steps, index);
         });
-        if let (Some(scene), Some((_, width))) = (scene, place) {
-            let left = area.left() + ((area.width() - page_column(area.width(), COLUMN)) * 0.5).floor() - shift + COLUMN + GAP;
+        if let (Some(scene), Some(place)) = (scene, place) {
+            let left = area.left() + ((area.width() - page_column(area.width(), column)) * 0.5).floor() - shift + column + GAP;
             // It stays in view while the options scroll.
             let at = Pos2::new(left, top.max(area.top() + GAP));
-            let rect = Rect::from_min_size(at, Vec2::new(width, ui_row(preview::HEIGHT)));
+            let rect = Rect::from_min_size(at, Vec2::new(place.preview, ui_row(preview::HEIGHT)));
             preview::show(ui, p, &self.palette(ui.ctx(), state), &self.draft, scene, rect);
         }
         if close {
@@ -343,7 +355,7 @@ impl Wizard {
                 ui,
                 p,
                 "After setup",
-                "Choose sessions to bring into your workspace, or start fresh and import later.",
+                "Choose sessions now, or start fresh and import later.",
                 |ui| {
                     if let Some(choice) = segmented_control(
                         ui,
@@ -510,33 +522,36 @@ fn paint_progress(ui: &mut Ui, p: &Palette, index: usize, count: usize) {
     }
 }
 
-fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, scene: &mut Scene) {
-    let width = ((ui.available_width() - 16.0) / 3.0).floor();
+fn theme(ui: &mut Ui, p: &Palette, d: &mut AppConfig, state: &AppState) {
+    let light = Palette::for_theme(ThemeKind::Light);
+    let dark = Palette::for_theme(ThemeKind::PaseoDark);
+    let pair = [light, dark];
+    let mut themes = vec![
+        (ThemeKind::Auto, None, &pair[..]),
+        (ThemeKind::Light, None, &pair[..1]),
+        (ThemeKind::PaseoDark, None, &pair[1..]),
+    ];
+    // Another theme is only there if the window has it already.
+    let own = (state.config.theme, state.config.active_plugin_theme.clone());
+    if own.1.is_some() || themes.iter().all(|(kind, ..)| *kind != own.0) {
+        themes.push((own.0, own.1, std::slice::from_ref(&state.palette)));
+    }
+    let count = themes.len() as f32;
+    let width = ((ui.available_width() - 8.0 * (count - 1.0)) / count).floor();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let light = Palette::for_theme(ThemeKind::Light);
-        let dark = Palette::for_theme(ThemeKind::PaseoDark);
-        for (kind, colors) in [
-            (ThemeKind::Auto, &[light, dark][..]),
-            (ThemeKind::Light, &[light][..]),
-            (ThemeKind::PaseoDark, &[dark][..]),
-        ] {
-            if theme_card(
-                ui,
-                kind.name(),
-                colors,
-                d.active_plugin_theme.is_none() && d.theme == kind,
-                width,
-                p,
-            )
-            .clicked()
-            {
-                d.theme = kind;
-                d.active_plugin_theme = None;
+        for (kind, plugin, colors) in themes {
+            let name = if plugin.is_some() { "Plugin theme" } else { kind.name() };
+            let selected = d.active_plugin_theme == plugin && (plugin.is_some() || d.theme == kind);
+            if theme_card(ui, name, colors, selected, width, p).clicked() {
+                (d.theme, d.active_plugin_theme) = (kind, plugin);
             }
         }
     });
     ui.add_space(14.0);
+}
+
+fn layout(ui: &mut Ui, p: &Palette, d: &mut AppConfig, scene: &mut Scene) {
     let had_home_animation = d.animate_home;
     let mut is_about_home = false;
     let options = card(ui, p, |ui| {
@@ -711,13 +726,33 @@ mod tests {
     #[test]
     fn the_preview_has_room_beside_the_column_or_goes_above_the_options() {
         assert_eq!(beside(1100.0), None);
-        for avail in [1180.0, 1300.0, 1440.0, 2560.0] {
-            let (shift, width) = beside(avail).unwrap();
-            let left = (avail - COLUMN) * 0.5 - shift;
-            let right = avail - (left + COLUMN + GAP + width);
+        for avail in [1142.0, 1180.0, 1300.0, 1440.0, 2560.0] {
+            let Beside { column, preview, shift } = beside(avail).unwrap();
+            assert!(column <= COLUMN && preview >= 470.0, "{avail}: {column} and {preview}");
+            let left = (avail - column) * 0.5 - shift;
+            let right = avail - (left + column + GAP + preview);
             assert!(left >= GAP - 1.0, "the column leaves a window {avail} wide: {left}");
             assert!((left - right).abs() <= 1.0, "not in the middle of a window {avail} wide: {left} and {right}");
         }
+    }
+
+    #[test]
+    fn the_theme_of_the_window_can_be_kept() {
+        let cards = |kind: ThemeKind, plugin: Option<&str>| {
+            let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+            (state.config.theme, state.config.active_plugin_theme) = (kind, plugin.map(str::to_owned));
+            let mut draft = state.config.clone();
+            let mut out = ctx.run_ui(Default::default(), |ui| theme(ui, &state.palette, &mut draft, &state));
+            out.textures_delta.clear();
+            let name = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            };
+            out.shapes.iter().filter_map(name).collect::<Vec<_>>()
+        };
+        assert_eq!(cards(ThemeKind::Light, None), ["Auto", "Light", "Paseo Dark"]);
+        assert_eq!(cards(ThemeKind::PureBlack, None), ["Auto", "Light", "Paseo Dark", "Pure Black"]);
+        assert_eq!(cards(ThemeKind::Light, Some("mine")), ["Auto", "Light", "Paseo Dark", "Plugin theme"]);
     }
 
     /// The texts of the preview with `change` applied to the default settings.
