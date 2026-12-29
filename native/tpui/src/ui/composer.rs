@@ -120,6 +120,8 @@ pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
     let border = if let Some(g) = p.glass {
         if focused {
             p.border_focus
+        } else if g.kind == crate::theme::GlassKind::LiquidGlass {
+            p.border_accent
         } else {
             g.rim_top.gamma_multiply(0.45)
         }

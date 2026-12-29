@@ -133,6 +133,30 @@ fn the_question_offers_a_way_out_and_remembers_the_tick() {
 }
 
 #[test]
+fn find_the_cause_opens_the_report_of_this_crash() {
+    use crate::state::ActiveView;
+    let mut other = case(Step::Issue, Stage::Done);
+    (other.id, other.title) = ("tpui-fedcba9876543210".into(), "another".into());
+    let asked = || {
+        let mut screen = Screen::new(vec![other.clone(), case(Step::Cause, Stage::New)]);
+        screen.state.active_view = ActiveView::Conversation;
+        screen.state.bug_reports.open_case = Some(other.id.clone());
+        screen.state.bug_reports.ask_about(ID);
+        screen
+    };
+    let mut screen = asked();
+    screen.click("Find the cause", Screen::question);
+    assert_eq!((screen.state.active_view, screen.state.bug_reports.open_case.as_deref()), (ActiveView::BugReports, Some(ID)));
+    assert!(matches!(screen.actions().as_slice(), [Action::Begin { id, step: Step::Cause, .. }] if id == ID));
+    screen.page(Vec::new());
+    assert!(screen.find("All bug reports").is_some() && screen.texts.contains("index out of bounds"), "{}", screen.texts);
+
+    let mut screen = asked();
+    screen.click("Not now", Screen::question);
+    assert_eq!((screen.state.active_view, screen.state.bug_reports.open_case), (ActiveView::Conversation, Some(other.id.clone())));
+}
+
+#[test]
 fn keys_go_to_the_question_and_not_to_the_window_behind_it() {
     let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
     screen.size = Vec2::new(1280.0, 820.0);

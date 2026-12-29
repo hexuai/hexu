@@ -334,7 +334,8 @@ impl Bench {
 /// frame to the next while something moves, and `late` how many of them missed a refresh of the display.
 ///
 /// `TPUI_SLOW_FRAMES=3` also writes when each frame of more than 3 ms began and ended, to look only at
-/// these in what `perf record -k CLOCK_MONOTONIC` saw.
+/// these in what `perf record -k CLOCK_MONOTONIC` saw, how many instructions it took and what it
+/// painted.
 pub struct Script {
     parts: Vec<(String, f64)>,
     part: usize,
@@ -352,6 +353,8 @@ pub struct Script {
     refresh_ms: f32,
     /// From how many microseconds of CPU time a frame is listed, and when the last one began.
     slow_us: Option<f64>,
+    /// What the panels of the frames of a part did.
+    counts: std::collections::BTreeMap<String, u32>,
     frame_ns: u64,
     report: Vec<serde_json::Value>,
 }
@@ -471,6 +474,7 @@ impl Script {
             refresh_ms: 1000.0 / 60.0,
             slow_us: std::env::var("TPUI_SLOW_FRAMES").ok().map(|ms| ms.parse::<f64>().expect("milliseconds") * 1e3),
             frame_ns: 0,
+            counts: std::collections::BTreeMap::new(),
             report: Vec::new(),
         })
     }
@@ -480,11 +484,16 @@ impl Script {
         let events = self.counters.as_ref().map_or([0; 4], counters::Counters::stop);
         let cpu_us = thread_cpu_us();
         let allocs = ALLOCS.load(Relaxed);
+        let counts = crate::pane::take_counts();
         if self.slow_us.is_some_and(|slow| cpu_us - self.cpu_us > slow)
             && self.step >= ACTS_AT
             && let Some((name, _)) = self.parts.get(self.part)
         {
-            eprintln!("slow {} {} {name}", self.frame_ns, monotonic_ns());
+            let what: Vec<String> = counts.iter().map(|(what, n)| format!("{what} {n}")).collect();
+            eprintln!("slow {} {} {name} {} {}", self.frame_ns, monotonic_ns(), events[0], what.join(", "));
+        }
+        for (what, n) in counts {
+            *self.counts.entry(what).or_default() += n;
         }
         let Some((name, seconds)) = self.parts.get(self.part).cloned() else {
             return;
@@ -506,7 +515,8 @@ impl Script {
             self.allocs_seen.push((allocs - self.allocs) as f64);
         }
         if began.elapsed().as_secs_f64() >= seconds {
-            self.finish_part(&name, began.elapsed().as_secs_f64(), crate::pane::take_counts());
+            let counts = std::mem::take(&mut self.counts);
+            self.finish_part(&name, began.elapsed().as_secs_f64(), counts);
             self.part += 1;
             self.step = 0;
             self.began = None;

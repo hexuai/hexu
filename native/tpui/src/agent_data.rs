@@ -540,7 +540,11 @@ pub(crate) fn homes() -> Homes {
     let data = crate::host::folder("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
     let mut homes = homes_in(&home);
     homes.extend(["opencode", "amp", "goose"].map(|provider| (provider, data.join(provider))));
-    let moved = [("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")];
+    let moved = [
+        ("claude", "CLAUDE_CONFIG_DIR"),
+        ("codex", "CODEX_HOME"),
+        ("microagent", "MICROAGENT_SESSION_DIR"),
+    ];
     homes.extend(moved.iter().filter_map(|(provider, name)| Some((*provider, set(name)?))));
     if let Some(paseo) = places::paseo_home() {
         // A provider with another account has a folder of its own.
@@ -637,6 +641,36 @@ struct Part {
     is_text: bool,
 }
 
+/// Reads `cwd` (expanding a leading `~`) and `model` from the first line of a Microagent session log.
+fn read_microagent_session_head(
+    path: &Path,
+    home_root: Option<&Path>,
+) -> (Option<String>, Option<String>) {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Head {
+        cwd: String,
+        model: String,
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return (None, None);
+    };
+    let mut buf = Vec::with_capacity(512);
+    use std::io::{BufRead as _, Read as _};
+    let mut reader = std::io::BufReader::new(file.take(8 * 1024));
+    if reader.read_until(b'\n', &mut buf).is_err() || buf.is_empty() {
+        return (None, None);
+    }
+    let Ok(head) = serde_json::from_slice::<Head>(&buf) else {
+        return (None, None);
+    };
+    let folder = (!head.cwd.is_empty()).then(|| {
+        crate::statistics::readers::expand_tilde(&head.cwd, home_root).into_owned()
+    });
+    let model = (!head.model.is_empty()).then_some(head.model);
+    (folder, model)
+}
+
 /// Goes through the folders of providers.
 struct Collector<'a> {
     homes: &'a [(&'static str, PathBuf)],
@@ -701,6 +735,12 @@ impl<'a> Collector<'a> {
             "opencode" => {
                 self.opencode(home);
                 &[]
+            }
+            "microagent" => {
+                if self.microagent(home) {
+                    return;
+                }
+                &["sessions", "memory"]
             }
             _ => &[],
         };
@@ -1015,6 +1055,40 @@ impl<'a> Collector<'a> {
             item.dirs.push(item.path.clone());
             self.items.push(item);
         }
+    }
+
+    /// `sessions/<id>.jsonl` and `memory/<key>.md`. Returns true when `home` is a standalone
+    /// `MICROAGENT_SESSION_DIR` rather than `.microagent`, so callers skip `rest()`.
+    fn microagent(&mut self, home: &Path) -> bool {
+        let is_default_home = home.file_name().and_then(|name| name.to_str()) == Some(".microagent");
+        let sessions_dir = if is_default_home { home.join("sessions") } else { home.to_path_buf() };
+        let home_root = if is_default_home {
+            home.parent().map(Path::to_path_buf)
+        } else {
+            std::env::home_dir()
+        };
+        if let Some(sessions) = self.enter(&sessions_dir) {
+            for (name, path, meta, bytes) in entries_of(&sessions) {
+                if meta.is_dir() {
+                    continue;
+                }
+                let Some(stem) = name.strip_suffix(".jsonl") else {
+                    continue;
+                };
+                let (folder, model) = read_microagent_session_head(&path, home_root.as_deref());
+                let mut item = Item::new(Kind::Session, "microagent", stem, &path);
+                item.folder = folder;
+                item.title = model.unwrap_or_default();
+                item.files = Some(bytes);
+                item.modified = modified(&meta);
+                item.is_text = true;
+                self.items.push(item);
+            }
+        }
+        if is_default_home {
+            self.memories("microagent", &home.join("memory"), None);
+        }
+        !is_default_home
     }
 
     /// Every session is in one database, so what each takes is not known.
@@ -1668,6 +1742,32 @@ mod tests {
         assert_eq!(find(&listing, "app-0a1b2c3d").folder.as_deref(), Some("/w/app"));
         let main = find(&listing, "ses_1");
         assert_eq!((main.bytes, main.modified, main.archived, main.subagents), (None, 9, true, 1));
+    }
+
+    #[test]
+    fn microagent_sessions_and_memories_are_classified_with_tilde_expanded_folders() {
+        let temp = Temp::new("microagent");
+        let line = r#"{"ts":1796119200123,"turn":1,"cwd":"~/Projects/demo","model":"deepseek-v4-flash","usage":{"prompt_tokens":10,"completion_tokens":5}}"#;
+        temp.write(".microagent/sessions/1796990372.jsonl", format!("{line}\n"));
+        temp.write(".microagent/memory/notes.md", "remember this");
+        temp.write(".microagent/config.toml", "model = \"deepseek-v4-flash\"\n");
+        let listing = temp.list(&[("microagent", ".microagent")], Places::new(), &mut Index::default());
+        let expected_folder = temp.0.join("Projects/demo").to_string_lossy().into_owned();
+        let session = listing
+            .items
+            .iter()
+            .find(|item| item.kind == Kind::Session && item.provider == "microagent")
+            .expect("microagent session");
+        assert_eq!(session.title, "deepseek-v4-flash");
+        assert_eq!(session.folder.as_deref(), Some(expected_folder.as_str()));
+        assert!(listing
+            .items
+            .iter()
+            .any(|item| item.kind == Kind::Memory && item.provider == "microagent" && item.title == "notes.md"));
+        assert!(listing
+            .items
+            .iter()
+            .any(|item| item.kind == Kind::Other && item.provider == "microagent" && item.title == "Other files"));
     }
 
     #[test]

@@ -1307,11 +1307,23 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     if p.win2k {
         let fill = if tone == Tone::Neutral { win2k::FACE } else { win2k::WINDOW.blend(fill) };
         win2k::paint_bevel(ui.painter(), rect, fill, Edge::SunkenThin);
+    } else if let Some(g) = p.glass
+        && g.kind == crate::theme::GlassKind::LiquidGlass
+    {
+        let r = (rect.height() * 0.5).round() as u8;
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(r),
+            fill,
+            Stroke::new(1.0, g.bevel_outer),
+            StrokeKind::Inside,
+        );
+        super::glass::paint_top_specular_rim(ui.painter(), rect, f32::from(r), g.rim_top.gamma_multiply(0.70));
     } else {
         ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
-    }
-    if let Some(g) = p.glass {
-        super::glass::paint_top_specular_rim(ui.painter(), rect, 5.0, g.rim_top.gamma_multiply(0.55));
+        if let Some(g) = p.glass {
+            super::glass::paint_top_specular_rim(ui.painter(), rect, 5.0, g.rim_top.gamma_multiply(0.55));
+        }
     }
     let pos = rect.center() - galley.size() * 0.5;
     ui.painter().galley(pos, galley, color);
@@ -1587,7 +1599,13 @@ fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
         return;
     }
     // Paint fill before stroke so translucent border blends over field, not background.
-    if let Some(g) = p.glass {
+    let radius = if let Some(g) = p.glass {
+        let r = super::glass::effective_radius(
+            rect,
+            f32::from(CONTROL_RADIUS.nw),
+            g,
+            super::glass::GlassStyle::Field,
+        );
         super::glass::paint_glass_control(
             ui.painter(),
             rect,
@@ -1598,12 +1616,14 @@ fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
             field_fill(p),
             0.0,
         );
+        CornerRadius::same(r.round() as u8)
     } else {
     // One after the other, or the translucent border would mix with what is behind the field.
         ui.painter().rect_filled(rect, CONTROL_RADIUS, field_fill(p));
-    }
+        CONTROL_RADIUS
+    };
     let stroke = field_stroke(ui, p, rect, id);
-    ui.painter().rect_stroke(rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
+    ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
 }
 
 fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
@@ -2145,6 +2165,12 @@ pub fn select(
     let hot = resp.hovered() || resp.has_focus() || open;
     if framed {
         if let Some(g) = p.glass {
+            let r = super::glass::effective_radius(
+                rect,
+                f32::from(CONTROL_RADIUS.nw),
+                g,
+                super::glass::GlassStyle::Field,
+            );
             super::glass::paint_glass_control(
                 ui.painter(),
                 rect,
@@ -2157,7 +2183,7 @@ pub fn select(
             );
             ui.painter().rect_stroke(
                 rect,
-                CONTROL_RADIUS,
+                CornerRadius::same(r.round() as u8),
                 Stroke::new(1.0, if hot { p.border_accent } else { p.border }),
                 StrokeKind::Inside,
             );
@@ -3660,7 +3686,8 @@ pub fn paint_cached_text(
     if text.is_empty() {
         return Rect::from_min_size(pos, Vec2::ZERO);
     }
-    let galley = cached_no_wrap_galley(painter, text, font_id.clone(), color);
+    // Colored when it is painted, so that another theme needs no other layout.
+    let galley = cached_no_wrap_galley(painter, text, font_id.clone(), Color32::PLACEHOLDER);
     let mut rect = anchor.anchor_size(pos, galley.size());
     if anchor.y() == egui::Align::Center {
         let top = row_text_top(painter, pos.y, &font_id, rect.height());
@@ -4215,7 +4242,7 @@ pub fn paint_truncated_text(
     if max_width <= 8.0 || text.is_empty() {
         return 0.0;
     }
-    let galley = truncated_galley(painter, text, font_id.clone(), color, max_width);
+    let galley = truncated_galley(painter, text, font_id.clone(), Color32::PLACEHOLDER, max_width);
     let size = galley.size();
     let top = row_text_top(painter, center_y, &font_id, size.y);
     painter.galley(Pos2::new(left_x, top), galley, color);

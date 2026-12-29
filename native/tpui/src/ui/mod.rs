@@ -505,7 +505,6 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         timeline::above_jump_button(&ctx, toast_anchor)
     };
     show_toast(&ctx, state, toast_anchor);
-    state.panes.end(&ctx);
     if motion::is_moving() {
         crate::render_cache::mark_dynamic_animation();
     }
@@ -514,6 +513,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if shown != (state.active_view, state.selected_agent_id.clone()) {
         ctx.request_discard("the view changed");
     }
+    state.panes.end(&ctx);
 
     if win2k {
         win2k::dress(&ctx);

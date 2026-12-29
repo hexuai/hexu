@@ -2771,8 +2771,9 @@ struct EditedFile {
     row_ids: Vec<u64>,
 }
 
-/// A run of tool calls as one card: what they did, and the files they edited. A click opens the
-/// calls in the details panel, or under the header when the panel is off.
+/// A run of tool calls as one card: what they did, and the files they edited. Clicking the header
+/// opens the calls in the details panel (or inline when the panel is off); clicking a file row
+/// expands its diff inline beneath that file.
 fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) {
     const FEW_FILES: usize = 4;
     let p = ctx.p;
@@ -2913,7 +2914,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
             let stats = files.values().fold((0, 0), |sum, f| (sum.0 + f.stats.0, sum.1 + f.stats.1));
             let title = format!("{} edited", plural(files.len(), "file"));
             let chevron = if listed { Icon::ChevronDown } else { Icon::ChevronRight };
-            let resp = work_card_row(ui, p, widget.with("files"), &title, |ui, inner, hot| {
+            let resp = work_card_row(ui, p, widget.with("files"), &title, listed, |ui, inner, hot| {
                 let cy = inner.center().y;
                 let slot = Pos2::new(inner.left() + ICON_X, cy);
                 let color = if hot { p.foreground } else { p.foreground_muted };
@@ -2932,11 +2933,18 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         }
         for (path, file) in files.iter().filter(|_| listed) {
             let shown = home_relative(Path::new(relative_path(path, ctx.cwd)));
-            let resp = work_card_row(ui, p, widget.with(path), &shown, |ui, inner, hot| {
+            let file_key = work_card_file_key(id, path);
+            let mut file_open = recall::<bool>(&file_key).unwrap_or(false);
+            let resp = work_card_row(ui, p, widget.with(path), &shown, file_open, |ui, inner, hot| {
                 let cy = inner.center().y;
                 let name = path.rsplit('/').next().unwrap_or(path);
                 let slot = Pos2::new(inner.left() + ICON_X, cy);
-                paint_file_icon(ui, FileIcon::for_name(name), slot, 16.0);
+                if hot || file_open {
+                    let chevron = if file_open { Icon::ChevronDown } else { Icon::ChevronRight };
+                    paint_icon(ui, chevron, slot, 14.0, p.foreground);
+                } else {
+                    paint_file_icon(ui, FileIcon::for_name(name), slot, 16.0);
+                }
                 let mut right = inner.right() - paint_diff_stats(ui, p, inner.right(), cy, file.stats);
                 if file.edits > 1 {
                     let at = Pos2::new(right, cy);
@@ -2957,17 +2965,39 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
                 let font = FontId::monospace(ctx.opts.code_font_size);
                 let column = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
                 let shown = shorten_path(&shown, ((right - left) / column).max(0.0) as usize);
-                let color = if hot { p.foreground } else { p.foreground_muted };
+                let color = if hot || file_open { p.foreground } else { p.foreground_muted };
                 paint_truncated_text(ui.painter(), left, cy, right - left, &shown, font, color);
             });
-            if !inline && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                let target = BlockDetailsTarget::EditedFile {
-                    agent_id: ctx.agent_id.to_owned(),
-                    path: path.clone(),
-                    row_ids: file.row_ids.clone(),
-                    show_full_file: false,
+            if resp.clicked() {
+                file_open = !file_open;
+                remember_flag(&file_key, file_open);
+                ctx.toggled.set(true);
+            }
+            flow::opens(&resp);
+            let mut copied_path = false;
+            context_menu(&resp, |ui| {
+                let mut item = |icon, label: &str| {
+                    let row = MenuRow { icon: Some(icon), label, ..Default::default() };
+                    menu_row(ui, p, row).clicked()
                 };
-                *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
+                if !inline && item(Icon::PanelRight, "Open in the details panel") {
+                    let target = BlockDetailsTarget::EditedFile {
+                        agent_id: ctx.agent_id.to_owned(),
+                        path: path.clone(),
+                        row_ids: file.row_ids.clone(),
+                        show_full_file: false,
+                    };
+                    *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
+                } else if item(Icon::Copy, "Copy path") {
+                    copied_path = true;
+                    *ctx.action.borrow_mut() = Some(TimelineAction::Toast("Copied".to_owned()));
+                }
+            });
+            if copied_path {
+                ui.ctx().copy_text(path.clone());
+            }
+            if file_open {
+                show_work_card_file_diff(ui, group, ctx, id, path, &file.row_ids, !inline);
             }
         }
         ui.add_space(4.0);
@@ -2998,6 +3028,75 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
     ui.add_space(OPEN_CARD_GAP);
 }
 
+fn work_card_file_key(card_id: u64, path: &str) -> String {
+    format!("bp/work/file/{card_id:016x}/{path}")
+}
+
+fn has_diff(detail: &ToolCallDetail) -> bool {
+    detail.unified_diff.as_deref().is_some_and(|d| !d.is_empty())
+        || detail.old_string.is_some()
+        || detail.new_string.is_some()
+}
+
+/// Inline diff expanded directly beneath a single edited file row inside a work card.
+fn show_work_card_file_diff(
+    ui: &mut Ui,
+    group: &[TimelineRow],
+    ctx: &RowContext<'_>,
+    card_id: u64,
+    path: &str,
+    row_ids: &[u64],
+    can_open_panel: bool,
+) {
+    let p = ctx.p;
+    let style = ctx.detail_style();
+    egui::Frame::new()
+        .outer_margin(Margin { left: 8, right: 8, top: 2, bottom: 6 })
+        .fill(p.surface0)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(CornerRadius::same(6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if can_open_panel {
+                let size = Vec2::new(ui.available_width(), ui_row(28.0));
+                let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
+                let mut buttons = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(bar.shrink2(Vec2::new(8.0, 0.0)))
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                buttons.spacing_mut().item_spacing.x = 2.0;
+                let open_btn = IconButton::new(Icon::PanelRight, "Open in side panel").small();
+                if open_btn.show(&mut buttons, p).clicked() {
+                    let target = BlockDetailsTarget::EditedFile {
+                        agent_id: ctx.agent_id.to_owned(),
+                        path: path.to_owned(),
+                        row_ids: row_ids.to_vec(),
+                        show_full_file: false,
+                    };
+                    *ctx.action.borrow_mut() = Some(TimelineAction::OpenDetails(target));
+                }
+                copy_button(&mut buttons, p, "Copy path", path);
+                hairline(ui, p);
+            }
+            scrolling_body(ui, &format!("work_file/{card_id:016x}/{path}"), |ui| {
+                let edits = group.iter().filter(|row| row_ids.contains(&row.id));
+                for (i, row) in edits.enumerate() {
+                    if i > 0 {
+                        show_rule(ui, style);
+                    }
+                    if let TimelineRowKind::ToolCall { detail, error, .. } = &row.kind {
+                        match (detail, error) {
+                            (Some(detail), None) if has_diff(detail) => show_diff(ui, detail, style),
+                            _ => show_tool_detail(ui, detail.as_ref(), error.as_deref(), style),
+                        }
+                    }
+                }
+            });
+        });
+}
+
 /// A row inside a work card. `content` paints between the card's paddings and is told whether the
 /// pointer is on the row.
 fn work_card_row(
@@ -3005,15 +3104,29 @@ fn work_card_row(
     p: &Palette,
     id: egui::Id,
     name: &str,
+    open: bool,
     content: impl FnOnce(&Ui, Rect, bool),
 ) -> Response {
     let size = Vec2::new(ui.available_width(), ui_row(26.0));
     let (row, _) = ui.allocate_exact_size(size, Sense::hover());
-    let resp = ui.interact(row, id, Sense::click());
+    let resp = ui
+        .interact(row, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hot = resp.hovered() || resp.has_focus();
-    paint_hover(ui, p, id, row.shrink2(Vec2::new(4.0, 0.0)), CornerRadius::same(6), hot);
+    let fill_rect = row.shrink2(Vec2::new(4.0, 0.0));
+    paint_hover(ui, p, id, fill_rect, CornerRadius::same(6), hot);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            fill_rect,
+            CornerRadius::same(6),
+            Stroke::new(1.0, p.border_focus),
+            StrokeKind::Inside,
+        );
+    }
     content(ui, row.shrink2(Vec2::new(CARD_PAD, 0.0)), hot);
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, ui.is_enabled(), open, name)
+    });
     resp
 }
 
@@ -5172,5 +5285,234 @@ mod tests {
         assert_eq!(files[1].path, rel_file);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clicking_work_card_file_toggles_only_that_files_inline_diff() {
+        let card_id = 0x574f_524b_4341_5244;
+        let alpha_path = "src/alpha.rs";
+        let beta_path = "src/beta.rs";
+        let alpha_key = work_card_file_key(card_id, alpha_path);
+        let beta_key = work_card_file_key(card_id, beta_path);
+        forget(&alpha_key);
+        forget(&beta_key);
+
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 600.0));
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let agents = HashMap::new();
+        let opts = TimelineOpts {
+            content_width: ContentWidthPreset::Default,
+            user_bubble_percent: 60,
+            content_font_size: 14.0,
+            code_font_size: 12.0,
+            auto_expand_reasoning: false,
+            display: ChatDisplay::default(),
+            message_gap: 12.0,
+            tool_gap: 4.0,
+            agent_steps: Some(AgentStepsLevel::Standard),
+            tool_icons: true,
+            open_failed_calls: true,
+            block_details_panel: true,
+            rich_turn_footer: false,
+            quote_actions: false,
+        };
+
+        let make_edit = |id: u64, path: &str, old: &str, new: &str| TimelineRow {
+            id,
+            time: String::new(),
+            ts_secs: None,
+            turn_id: None,
+            turn_metrics: Vec::new(),
+            last_height: 0.0,
+            kind: TimelineRowKind::ToolCall {
+                call_id: format!("call-{id}"),
+                name: "Edit".into(),
+                status: "completed".into(),
+                summary: path.into(),
+                detail: Some(ToolCallDetail {
+                    kind: "edit".into(),
+                    file_path: Some(path.into()),
+                    old_string: Some(old.into()),
+                    new_string: Some(new.into()),
+                    ..Default::default()
+                }),
+                error: None,
+                timing: Default::default(),
+                diff_stats: (1, 1),
+                expanded: false,
+            },
+        };
+        let mut group = vec![
+            make_edit(card_id, alpha_path, "alpha_old\n", "alpha_new\n"),
+            make_edit(card_id + 1, beta_path, "beta_old\n", "beta_new\n"),
+            TimelineRow {
+                id: card_id + 2,
+                time: String::new(),
+                ts_secs: None,
+                turn_id: None,
+                turn_metrics: Vec::new(),
+                last_height: 0.0,
+                kind: TimelineRowKind::ToolCall {
+                    call_id: "call-cmd".into(),
+                    name: "Bash".into(),
+                    status: "completed".into(),
+                    summary: "cargo test".into(),
+                    detail: Some(ToolCallDetail {
+                        kind: "shell".into(),
+                        command: Some("cargo test".into()),
+                        ..Default::default()
+                    }),
+                    error: None,
+                    timing: Default::default(),
+                    diff_stats: (0, 0),
+                    expanded: false,
+                },
+            },
+        ];
+
+        struct FrameOut {
+            texts: Vec<(String, Pos2)>,
+            toggled: bool,
+            opened_panel: bool,
+        }
+
+        let run_frame = |group: &mut [TimelineRow], events: Vec<egui::Event>| -> FrameOut {
+            let toggled = Cell::new(false);
+            let wanted_top = Cell::new(None);
+            let first = Cell::new(None);
+            let action = RefCell::new(None);
+            let remote_images = HashMap::new();
+            let remote_image_requests = RefCell::new(Vec::new());
+            let exec_sel = Cell::new(None);
+            let exec_jump = Cell::new(None);
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let anchor = Anchor::of(ui, egui::Id::unique("work_card_test_anchor"));
+                let row_ctx = RowContext {
+                    p: &p,
+                    agent_id: "agent-1",
+                    agents: &agents,
+                    provider_subagents: &[],
+                    cwd: None,
+                    providers: &[],
+                    provider: None,
+                    model: None,
+                    thinking: None,
+                    usage: None,
+                    session_metrics: &[],
+                    anim_time: 0.0,
+                    opts,
+                    live: false,
+                    toggled: &toggled,
+                    wanted: None,
+                    wanted_top: &wanted_top,
+                    first: &first,
+                    anchor: &anchor,
+                    action: &action,
+                    remote_images: &remote_images,
+                    remote_image_requests: &remote_image_requests,
+                    find_active: false,
+                    execution_selection: &exec_sel,
+                    execution_jump: &exec_jump,
+                };
+                show_work_card(ui, group, &row_ctx);
+            });
+            out.textures_delta.clear();
+            let texts = out
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos)),
+                    _ => None,
+                })
+                .collect();
+            let opened_panel = matches!(
+                action.into_inner(),
+                Some(TimelineAction::OpenDetails(_))
+            );
+            FrameOut { texts, toggled: toggled.get(), opened_panel }
+        };
+
+        let click_at = |group: &mut [TimelineRow], pos: Pos2| -> FrameOut {
+            let _ = run_frame(
+                group,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            run_frame(
+                group,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+        };
+
+        let find_y = |frame: &FrameOut, needle: &str| -> Option<f32> {
+            frame.texts.iter().find(|(t, _)| t.contains(needle)).map(|(_, pos)| pos.y)
+        };
+
+        // Initial render: both files are listed, neither diff is expanded.
+        let initial = run_frame(&mut group, Vec::new());
+        assert!(!initial.opened_panel);
+        let alpha_pos = initial
+            .texts
+            .iter()
+            .find(|(t, _)| t.contains(alpha_path))
+            .map(|(_, pos)| *pos + Vec2::new(10.0, 6.0))
+            .expect("alpha file row should be rendered");
+        assert!(find_y(&initial, "alpha_new").is_none());
+        assert!(find_y(&initial, "beta_new").is_none());
+
+        // Clicking alpha expands ONLY alpha's diff inline between alpha and beta, without opening
+        // the side panel.
+        let after_expand = click_at(&mut group, alpha_pos);
+        assert!(after_expand.toggled);
+        assert!(!after_expand.opened_panel);
+        assert_eq!(recall::<bool>(&alpha_key), Some(true));
+        assert_eq!(recall::<bool>(&beta_key), None);
+
+        let expanded_view = run_frame(&mut group, Vec::new());
+        let alpha_y = find_y(&expanded_view, alpha_path).expect("alpha row");
+        let diff_y = find_y(&expanded_view, "alpha_new").expect("alpha inline diff");
+        let beta_y = find_y(&expanded_view, beta_path).expect("beta row");
+        assert!(
+            alpha_y < diff_y && diff_y < beta_y,
+            "expected inline diff between alpha ({alpha_y}) and beta ({beta_y}), got {diff_y}"
+        );
+        assert!(
+            find_y(&expanded_view, "beta_new").is_none(),
+            "sibling file diff must remain collapsed"
+        );
+
+        // Clicking alpha again collapses its inline diff without opening the side panel.
+        let after_collapse = click_at(&mut group, alpha_pos);
+        assert!(after_collapse.toggled);
+        assert!(!after_collapse.opened_panel);
+        assert_eq!(recall::<bool>(&alpha_key), None);
+
+        let collapsed_view = run_frame(&mut group, Vec::new());
+        assert!(find_y(&collapsed_view, "alpha_new").is_none());
+        assert!(find_y(&collapsed_view, "beta_new").is_none());
+
+        forget(&alpha_key);
+        forget(&beta_key);
     }
 }

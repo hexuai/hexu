@@ -873,6 +873,92 @@ impl AgentModelDefinition {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInstanceSettings {
+    #[serde(default)]
+    pub fields: Vec<ProviderConfigField>,
+    #[serde(default)]
+    pub values: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfigVisibility {
+    pub key: String,
+    pub equals: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfigOption {
+    pub value: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ProviderConfigField {
+    #[serde(rename_all = "camelCase")]
+    Select {
+        key: String,
+        label: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        default: Option<String>,
+        #[serde(default)]
+        options: Vec<ProviderConfigOption>,
+        #[serde(default)]
+        visible_when: Option<ProviderConfigVisibility>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Toggle {
+        key: String,
+        label: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        default: Option<bool>,
+        #[serde(default)]
+        visible_when: Option<ProviderConfigVisibility>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl ProviderInstanceSettings {
+    pub fn effective_value(&self, key: &str) -> Option<Value> {
+        if let Some(value) = self.values.get(key) {
+            return Some(value.clone());
+        }
+        self.fields.iter().find_map(|field| match field {
+            ProviderConfigField::Select { key: k, default, .. } if k == key => {
+                default.as_ref().map(|v| Value::String(v.clone()))
+            }
+            ProviderConfigField::Toggle { key: k, default, .. } if k == key => {
+                default.map(Value::Bool)
+            }
+            _ => None,
+        })
+    }
+
+    pub fn is_visible(&self, condition: Option<&ProviderConfigVisibility>) -> bool {
+        let Some(condition) = condition else {
+            return true;
+        };
+        let Some(actual) = self.effective_value(&condition.key) else {
+            return false;
+        };
+        match &condition.equals {
+            Value::Array(items) => items.iter().any(|item| item == &actual),
+            other => other == &actual,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderSnapshotEntry {
@@ -892,6 +978,8 @@ pub struct ProviderSnapshotEntry {
     pub models: Option<Vec<AgentModelDefinition>>,
     #[serde(default)]
     pub modes: Option<Vec<AgentMode>>,
+    #[serde(default)]
+    pub instance_settings: Option<ProviderInstanceSettings>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

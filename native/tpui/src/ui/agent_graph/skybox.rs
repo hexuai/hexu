@@ -11,9 +11,9 @@ use std::sync::Arc;
 // https://science.nasa.gov/svs/deep-star-maps-2020/
 const MAP: &[u8] = include_bytes!("../../../assets/milky-way.jpg");
 
-/// The map as the thread that read it hands it over.
+/// A picture as the thread that made it hands it over.
 pub(super) enum Loaded {
-    Image(ColorImage),
+    Image(ColorImage, TextureOptions),
     Gpu(OnGpu),
 }
 
@@ -36,34 +36,33 @@ impl Drop for OnGpu {
 }
 
 impl Loaded {
-    /// Copies the map to the GPU of the window, if there is one. These 32 MB take longer than most
-    /// frames have, so it is for another thread than the one that draws.
-    pub fn new(image: ColorImage, render: Option<&RenderState>) -> Self {
-        match render.and_then(|render| OnGpu::new(&image, render)) {
+    /// Copies a picture to the GPU of the window, if there is one. The 32 MB of the map take longer than
+    /// most frames have, so it is for another thread than the one that draws. What egui uploads itself
+    /// is there one frame later, and without its atlas a frame of the graph takes nine times as long.
+    pub fn new(image: ColorImage, repeats: bool, render: Option<&RenderState>) -> Self {
+        match render.and_then(|render| OnGpu::new(&image, repeats, render)) {
             Some(texture) => Self::Gpu(texture),
-            None => Self::Image(image),
+            None => Self::Image(image, if repeats { TextureOptions::LINEAR_REPEAT } else { TextureOptions::LINEAR }),
         }
     }
 
-    pub fn texture(self, ctx: &egui::Context) -> Texture {
+    pub fn texture(self, ctx: &egui::Context, name: &str) -> Texture {
         match self {
-            Self::Image(image) => {
-                Texture::Egui(ctx.load_texture("agent-graph-skybox", image, TextureOptions::LINEAR_REPEAT))
-            }
+            Self::Image(image, options) => Texture::Egui(ctx.load_texture(name, image, options)),
             Self::Gpu(texture) => Texture::Gpu(texture),
         }
     }
 }
 
 impl OnGpu {
-    fn new(image: &ColorImage, render: &RenderState) -> Option<Self> {
+    fn new(image: &ColorImage, repeats: bool, render: &RenderState) -> Option<Self> {
         let [width, height] = image.resolution().map(|side| side as u32);
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let row = 4 * width;
         let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         // The queue is locked while it copies what is written through it, and the window would wait.
         let buffer = render.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sky"),
+            label: Some("Agent graph"),
             size: u64::from(stride) * u64::from(height),
             usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: true,
@@ -78,7 +77,7 @@ impl OnGpu {
         }
         buffer.unmap();
         let texture = render.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("sky"),
+            label: Some("Agent graph"),
             size,
             mip_level_count: 1,
             sample_count: 1,
@@ -99,11 +98,12 @@ impl OnGpu {
         );
         render.queue.submit([encoder.finish()]);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let edge = if repeats { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
         let sampler = wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_u: edge,
+            address_mode_v: edge,
             ..Default::default()
         };
         let id = render.renderer.write().register_native_texture_with_sampler_options(&render.device, &view, sampler);
@@ -112,14 +112,14 @@ impl OnGpu {
 }
 
 impl Texture {
-    fn id(&self) -> TextureId {
+    pub fn id(&self) -> TextureId {
         match self {
             Self::Egui(texture) => texture.id(),
             Self::Gpu(texture) => texture.id,
         }
     }
 
-    fn height(&self) -> f32 {
+    pub fn height(&self) -> f32 {
         match self {
             Self::Egui(texture) => texture.resolution()[1] as f32,
             Self::Gpu(texture) => texture.height as f32,
@@ -141,8 +141,15 @@ pub(super) fn image(limit: u32) -> Option<ColorImage> {
     ))
 }
 
+/// How many fields the grid has that carries the sky, in each direction.
+pub(super) const STEPS: usize = 32;
+
+/// The radius of the corners of the view.
+pub(super) fn corner(view: Rect) -> f32 {
+    crate::ui::CARD_RADIUS.min(view.width().min(view.height()) * 0.5)
+}
+
 pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &Texture) {
-    const STEPS: usize = 32;
     if !view.is_positive() {
         return;
     }
@@ -151,7 +158,7 @@ pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &Tex
     let (pitch_sin, pitch_cos) = pitch.sin_cos();
     let middle = camera.middle(view);
     let focal = focal(view);
-    let radius = crate::ui::CARD_RADIUS.min(view.width().min(view.height()) * 0.5);
+    let radius = corner(view);
     let half_texel = 0.5 / texture.height();
 
     let vertex = |column: usize, row: usize| {

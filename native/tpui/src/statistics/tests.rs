@@ -400,10 +400,11 @@ fn an_antigravity_database_without_tables_is_not_read_again() {
 fn microagent_requests_are_read_from_its_sessions() {
     let temp = Temp::new();
     let line = r#"{"ts":1796119200123,"turn":1,"cwd":"/w/app","model":"glm-5.3","usage":{"prompt_tokens":100,"cached_tokens":60,"completion_tokens":9,"reasoning_tokens":2}}"#;
-    let mock = r#"{"ts":1796119200124,"turn":2,"cwd":"/w/app","model":"mock","usage":{"prompt_tokens":0}}"#;
-    temp.write(".microagent/sessions/abc.jsonl", format!("{line}\n{mock}\n"));
+    let tilde = r#"{"ts":1796119200125,"turn":2,"cwd":"~/Projects/demo","model":"glm-5.3","usage":{"prompt_tokens":50,"cached_tokens":10,"completion_tokens":5,"reasoning_tokens":0}}"#;
+    let mock = r#"{"ts":1796119200124,"turn":3,"cwd":"/w/app","model":"mock","usage":{"prompt_tokens":0}}"#;
+    temp.write(".microagent/sessions/abc.jsonl", format!("{line}\n{tilde}\n{mock}\n"));
     let data = temp.count();
-    let expected = Amount {
+    let expected_abs = Amount {
         input: 40,
         cache_read: 60,
         output: 9,
@@ -411,7 +412,21 @@ fn microagent_requests_are_read_from_its_sessions() {
         requests: 1,
         ..Amount::default()
     };
-    assert_eq!(by_context(&data), [("microagent||glm-5.3||abc||/w/app".to_owned(), expected)]);
+    let expected_tilde = Amount {
+        input: 40,
+        cache_read: 10,
+        output: 5,
+        reasoning: 0,
+        requests: 1,
+        ..Amount::default()
+    };
+    let expanded = temp.0.join("Projects/demo").to_string_lossy().into_owned();
+    let mut expected = vec![
+        ("microagent||glm-5.3||abc||/w/app".to_owned(), expected_abs),
+        (format!("microagent||glm-5.3||abc||{expanded}"), expected_tilde),
+    ];
+    expected.sort_by(|(a, _), (b, _)| a.cmp(b));
+    assert_eq!(by_context(&data), expected);
 }
 
 #[test]
