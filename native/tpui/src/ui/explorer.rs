@@ -789,6 +789,7 @@ fn show_code(
     });
 }
 
+/// Where a line of code and its number start in a row around `center`.
 fn code_top(center: f32, line_height: f32) -> f32 {
     center - line_height * 0.5
 }

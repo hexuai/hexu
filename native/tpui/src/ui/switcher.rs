@@ -1,6 +1,6 @@
 //! The last workspaces as cards, while Alt is held after Alt+Q.
 
-use crate::markdown::{InlineSpan, preview_job_with_markers};
+use crate::markdown::{InlineSpan, preview_job};
 use crate::render_cache::record_widget;
 use crate::state::{AppState, relative_time};
 use crate::theme::{Palette, identity_color, ui_font, ui_px, ui_row};
@@ -98,9 +98,10 @@ fn show_card(ui: &mut Ui, state: &AppState, p: &Palette, id: &str, size: Vec2, s
     response.clicked()
 }
 
-/// The start of what was last said in a workspace, in as many lines as fit into `body`.
-pub fn paint_last_message(ui: &Ui, state: &AppState, p: &Palette, id: &str, body: Rect, max_chars: usize, multiline: bool) {
-    let (spans, color) = match state.last_message_preview(id, max_chars, multiline) {
+/// The start of what was last said in a workspace, in as many rows as fit into `body`. `in_lines`
+/// starts each block of an answer on a new one.
+pub fn paint_last_message(ui: &Ui, state: &AppState, p: &Palette, id: &str, body: Rect, max_chars: usize, in_lines: bool) {
+    let (spans, color) = match state.last_message(id, max_chars, in_lines) {
         Some(mut last) => {
             if last.from_user {
                 last.spans.insert(0, InlineSpan::Text("You: ".to_owned()));
@@ -109,11 +110,10 @@ pub fn paint_last_message(ui: &Ui, state: &AppState, p: &Palette, id: &str, body
         }
         None => (vec![InlineSpan::Text("No message loaded".to_owned())], p.foreground_extra_muted),
     };
-    let marker = multiline.then_some(p.foreground_extra_muted);
-    let mut job = preview_job_with_markers(&spans, ui_px(12.0), color, marker);
+    let mut job = preview_job(&spans, ui_px(12.0), color);
     let line = ui.ctx().fonts_mut(|fonts| fonts.row_height(&ui_font(Weight::Regular, 12.0)));
     job.wrap.max_width = body.width();
-    job.wrap.max_rows = if multiline { ((body.height() / line) as usize).max(1) } else { 1 };
+    job.wrap.max_rows = (((body.height() + 0.5) / line) as usize).max(1);
     ui.painter().galley(body.min, ui.painter().layout_job(job), color);
 }
 
@@ -141,7 +141,7 @@ mod tests {
             _ => None,
         });
         let galley = galley.expect("the message");
-        assert!(galley.text().starts_with("Done\n[Code]\nThe cache holds"), "{}", galley.text());
+        assert!(galley.text().starts_with("Done\nCode\nThe cache holds"), "{}", galley.text());
         assert!(galley.elided && galley.rows.len() > 1 && galley.size().y <= body.height() + 0.5, "{:?}", galley.size());
     }
 }

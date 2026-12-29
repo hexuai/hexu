@@ -1,7 +1,7 @@
 //! Finding a workspace among hundreds: where the user has been, focus sets, bundles of related
 //! workspaces, how long each has been quiet, and the words to look for in a half-remembered search.
 
-use crate::markdown::{CachedMarkdown, InlineSpan};
+use crate::markdown::InlineSpan;
 use crate::protocol::{AgentStatus, WorkspaceDescriptor};
 use crate::state::{AppState, SidebarGrouping, TimelineRowKind, parse_iso_secs};
 use crate::ui::tabs::{clean_snippet, message_snippet};
@@ -421,12 +421,9 @@ impl AppState {
         }
     }
 
-    /// The last thing said in a workspace, as far as its conversation is loaded.
-    pub fn last_message(&self, workspace_id: &str, max_chars: usize) -> Option<LastMessage> {
-        self.last_message_preview(workspace_id, max_chars, false)
-    }
-
-    pub fn last_message_preview(&self, workspace_id: &str, max_chars: usize, multiline: bool) -> Option<LastMessage> {
+    /// The last thing said in a workspace, as far as its conversation is loaded. `in_lines` keeps the
+    /// blocks of an answer on lines of their own.
+    pub fn last_message(&self, workspace_id: &str, max_chars: usize, in_lines: bool) -> Option<LastMessage> {
         let agent = self
             .active_agent_by_workspace
             .get(workspace_id)
@@ -435,9 +432,8 @@ impl AppState {
             .or_else(|| self.latest_agent_in(workspace_id))?;
         self.timelines.get(&agent)?.rows.iter().rev().take(40).find_map(|row| {
             let (from_user, spans) = match &row.kind {
-                TimelineRowKind::User { text, .. } if multiline => (true, CachedMarkdown::from_text(text.chars().take(max_chars).collect()).preview_lines(max_chars)),
                 TimelineRowKind::User { text, .. } => (true, vec![InlineSpan::Text(clean_snippet(text, max_chars))]),
-                TimelineRowKind::Assistant { md, .. } if multiline => (false, md.preview_lines(max_chars)),
+                TimelineRowKind::Assistant { md, .. } if in_lines => (false, md.preview_lines(max_chars)),
                 TimelineRowKind::Assistant { md, .. } => (false, message_snippet(md, max_chars)),
                 _ => return None,
             };

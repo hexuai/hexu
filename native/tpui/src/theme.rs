@@ -430,6 +430,7 @@ impl Palette {
         self.in_row_on(selected, self.surface_sidebar.blend(crate::ui::widgets::selected_fill(self)))
     }
 
+    /// Like [`Self::in_row`], for a row with the opaque fill `under`.
     pub fn in_row_on(&self, selected: bool, under: Color32) -> Self {
         let mut row = *self;
         if selected {

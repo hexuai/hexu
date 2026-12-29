@@ -6,13 +6,12 @@ use crate::navigate::{DAY, WEEK};
 use crate::protocol::AgentStatus;
 use crate::state::{ActiveView, AppState, plural, relative_time};
 use crate::sidebar_tree::identity_initial;
-use crate::theme::{contrast, identity_color, ui_font, ui_row};
+use crate::theme::{Palette, contrast, identity_color, ui_font, ui_row};
 use crate::ui::widgets::{
     empty_state, lines_tooltip, page, page_header, paint_project_icon, paint_status_indicator, paint_truncated_text, pulse_phase,
     search_field,
 };
 use crate::icons::Icon;
-use crate::theme::Palette;
 use egui::{Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
 use std::collections::BTreeMap;
@@ -247,7 +246,7 @@ fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect,
         if let Some(secs) = state.workspace_touched_secs(&tile.id) {
             lines.push((format!("Last visit: {}", relative_time(secs, state.frame_now_secs)), false));
         }
-        if let Some(last) = state.last_message(&tile.id, 120) {
+        if let Some(last) = state.last_message(&tile.id, 120, false) {
             lines.push((last.spans.iter().map(InlineSpan::text).collect(), false));
         }
         lines_tooltip(response, p, &lines);
@@ -259,6 +258,7 @@ fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect,
 mod tests {
     use super::*;
     use crate::protocol::WorkspaceDescriptor;
+    use crate::theme::ThemeKind;
 
     #[test]
     fn a_new_workspace_goes_to_the_end_and_moves_no_other_project() {
@@ -284,12 +284,6 @@ mod tests {
         assert_eq!(add("bee", "one", 3)[..2], before);
         assert_eq!(add("zoo", "two", 4)[0].1, "zoo/one zoo/two");
     }
-}
-
-#[cfg(test)]
-mod edge_tests {
-    use super::*;
-    use crate::theme::{ThemeKind, contrast};
 
     #[test]
     fn the_open_tile_outline_stands_out_in_every_theme() {

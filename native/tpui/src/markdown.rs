@@ -827,17 +827,20 @@ impl CachedMarkdown {
         out
     }
 
-    /// The prose at the start on one line with its inline styles, cut at `max_chars`. Reads at most
+    /// The prose at the start on one line with its inline styles, cut at `max_chars`. Leaves out a
+    /// paragraph that only introduces a block, unless it is all there is. Reads at most
     /// [`PREVIEW_SOURCE`] bytes of a message that grew since it was parsed.
     pub fn preview_spans(&self, max_chars: usize) -> Vec<InlineSpan> {
         self.preview(max_chars, false)
     }
 
+    /// Like [`Self::preview_spans`], with each block on a line of its own and a name in the place of
+    /// code, tables and images.
     pub fn preview_lines(&self, max_chars: usize) -> Vec<InlineSpan> {
         self.preview(max_chars, true)
     }
 
-    fn preview(&self, max_chars: usize, multiline: bool) -> Vec<InlineSpan> {
+    fn preview(&self, max_chars: usize, in_lines: bool) -> Vec<InlineSpan> {
         let parsed;
         let blocks = if self.parsed_len == self.source.len() {
             &self.blocks
@@ -845,39 +848,26 @@ impl CachedMarkdown {
             parsed = parse_markdown(first_lines(&self.source, PREVIEW_SOURCE)).blocks;
             &parsed
         };
+        let introduces = |i: usize| blocks[i].ends_in_colon() && blocks.get(i + 1).is_some_and(|next| next.stand_in().is_some());
+        let skips = !in_lines && (0..blocks.len()).any(|i| blocks[i].prose().is_some() && !introduces(i));
         let mut out = Vec::new();
         let mut left = max_chars;
         let mut after_space = true;
-        let marker = |block: &MdBlock| match &block.kind {
-            BlockKind::CodeBlock { lang, .. } if is_drawn(lang) => "[Diagram]",
-            BlockKind::CodeBlock { .. } => "[Code]",
-            BlockKind::Table { .. } => "[Table]",
-            BlockKind::Image { .. } => "[Image]",
-            _ => "",
-        };
-        let introduces_block = |i: usize, block: &MdBlock| {
-            matches!(&block.kind, BlockKind::Paragraph { spans }
-                if spans.iter().rev().map(InlineSpan::text).find(|text| !text.trim().is_empty())
-                    .is_some_and(|text| text.trim_end().ends_with(':')))
-                && blocks.get(i + 1).is_some_and(|next| !marker(next).is_empty())
-        };
-        let has_other_prose = !multiline && blocks.iter().enumerate()
-            .any(|(i, block)| block.prose().is_some() && !introduces_block(i, block));
         for (i, block) in blocks.iter().enumerate() {
-            let placeholder;
-            let (mark, spans) = if let Some(prose) = block.prose() {
-                if !multiline && (has_other_prose || !out.is_empty()) && introduces_block(i, block) {
-                    continue;
+            let stand_in;
+            let (mark, spans) = match block.prose() {
+                Some(_) if skips && introduces(i) => continue,
+                Some(prose) => prose,
+                None => {
+                    let Some(name) = block.stand_in().filter(|_| in_lines) else {
+                        continue;
+                    };
+                    stand_in = [InlineSpan::Italic(name.to_owned())];
+                    ("", stand_in.as_slice())
                 }
-                prose
-            } else if multiline && !marker(block).is_empty() {
-                placeholder = [InlineSpan::Text(marker(block).to_owned())];
-                ("", placeholder.as_slice())
-            } else {
-                continue;
             };
-            if multiline && !out.is_empty() {
-                out.push(InlineSpan::Text("\n".into()));
+            if in_lines && !out.is_empty() {
+                out.push(InlineSpan::Text("\n".to_owned()));
                 after_space = true;
             }
             let mark = InlineSpan::Text(format!(" {mark}"));
@@ -1157,6 +1147,25 @@ impl MdBlock {
             BlockKind::ListItem { spans, .. } => Some(("• ", spans)),
             _ => None,
         }
+    }
+
+    /// What a preview shows for a block without prose.
+    fn stand_in(&self) -> Option<&'static str> {
+        match &self.kind {
+            BlockKind::CodeBlock { lang, .. } if is_drawn(lang) => Some("Diagram"),
+            BlockKind::CodeBlock { .. } => Some("Code"),
+            BlockKind::Table { .. } => Some("Table"),
+            BlockKind::Image { .. } => Some("Image"),
+            _ => None,
+        }
+    }
+
+    fn ends_in_colon(&self) -> bool {
+        let BlockKind::Paragraph { spans } = &self.kind else {
+            return false;
+        };
+        let last = spans.iter().rev().map(|span| span.text().trim_end()).find(|text| !text.is_empty());
+        last.is_some_and(|text| text.ends_with(':'))
     }
 
     /// The matches that [`find::mark`] gets to see when the block is drawn.
@@ -1942,10 +1951,6 @@ fn build_inline_job(
 
 /// `spans` for a small preview that cannot be clicked: in one color, with no fill behind code.
 pub fn preview_job(spans: &[InlineSpan], size: f32, color: Color32) -> LayoutJob {
-    preview_job_with_markers(spans, size, color, None)
-}
-
-pub fn preview_job_with_markers(spans: &[InlineSpan], size: f32, color: Color32, marker: Option<Color32>) -> LayoutJob {
     let mut job = LayoutJob::default();
     for span in spans {
         let mut format = TextFormat::simple(Weight::Regular.font_id(size), color);
@@ -1962,11 +1967,6 @@ pub fn preview_job_with_markers(spans: &[InlineSpan], size: f32, color: Color32,
                 format.font_id = inline_code_font(size);
                 format.valign = Align::Center;
             }
-        }
-        if let Some(marker) = marker
-            && matches!(span.text(), "[Diagram]" | "[Code]" | "[Table]" | "[Image]")
-        {
-            format.color = marker;
         }
         job.append(span.text(), 0.0, format);
     }
@@ -2693,11 +2693,11 @@ mod tests {
     }
 
     #[test]
-    fn previews_keep_block_context_only_when_the_block_is_shown() {
+    fn a_preview_in_lines_names_code_and_one_on_a_line_leaves_out_its_introduction() {
         let md = CachedMarkdown::from_text("First.\n\nFlow:\n\n```mermaid\nA-->B\n```\n\nLast.".into());
         let text = |spans: Vec<InlineSpan>| spans.iter().map(InlineSpan::text).collect::<String>();
         assert_eq!(text(md.preview_spans(200)), "First. Last.");
-        assert_eq!(text(md.preview_lines(200)), "First.\nFlow:\n[Diagram]\nLast.");
+        assert_eq!(text(md.preview_lines(200)), "First.\nFlow:\nDiagram\nLast.");
         let intro = CachedMarkdown::from_text("Example:\n\n```sh\nls\n```".into());
         assert_eq!(text(intro.preview_spans(200)), "Example:");
     }

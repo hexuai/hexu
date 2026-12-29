@@ -1467,13 +1467,10 @@ fn model_selects(
     // The columns of the form's other pair.
     let room = ui.available_width();
     let width = if room < 460.0 { room } else { (room - 12.0) * 0.5 };
-    let labelled = |ui: &mut Ui, text: &str, add: &mut dyn FnMut(&mut Ui)| {
-        ui.vertical(|ui| {
-            ui.set_width(width);
-            ui.label(muted(p, text));
-            ui.add_space(4.0);
-            add(ui);
-        });
+    let label = |ui: &mut Ui, text: &str| {
+        ui.set_width(width);
+        ui.label(muted(p, text));
+        ui.add_space(4.0);
     };
     ui.push_id(id, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -1487,25 +1484,28 @@ fn model_selects(
                 .then(|| Icon::for_provider(&choice.provider));
             let style = SelectStyle { icon, brand, width: Some(width), ..Default::default() };
             let mut picked = None;
-            labelled(ui, "Provider", &mut |ui| { select(ui, p, "provider", text, style.clone(), |ui| {
-                for provider in providers.iter().filter(|provider| available(provider)) {
-                    let label = provider_name(providers, &provider.provider);
-                    let brand = BrandIcon::for_provider(&provider.provider);
-                    let row = MenuRow {
-                        icon: brand.is_none().then(|| Icon::for_provider(&provider.provider)),
-                        brand,
-                        label: &label,
-                        selected: provider.provider == choice.provider,
-                        ..Default::default()
-                    };
-                    if menu_row(ui, p, row).clicked() {
-                        picked = Some(provider.provider.clone());
+            ui.vertical(|ui| {
+                label(ui, "Provider");
+                select(ui, p, "provider", text, style, |ui| {
+                    for provider in providers.iter().filter(|provider| available(provider)) {
+                        let label = provider_name(providers, &provider.provider);
+                        let brand = BrandIcon::for_provider(&provider.provider);
+                        let row = MenuRow {
+                            icon: brand.is_none().then(|| Icon::for_provider(&provider.provider)),
+                            brand,
+                            label: &label,
+                            selected: provider.provider == choice.provider,
+                            ..Default::default()
+                        };
+                        if menu_row(ui, p, row).clicked() {
+                            picked = Some(provider.provider.clone());
+                        }
                     }
-                }
-                if !providers.iter().any(available) {
-                    menu_message(ui, p, "No enabled providers");
-                }
-            }); });
+                    if !providers.iter().any(available) {
+                        menu_message(ui, p, "No enabled providers");
+                    }
+                });
+            });
             let entry = providers.iter().find(|entry| entry.provider == choice.provider);
             let models = entry.and_then(|entry| entry.models.as_deref()).unwrap_or_default();
             let model = choice.model.as_deref();
@@ -1527,8 +1527,9 @@ fn model_selects(
                 ..Default::default()
             };
             let mut model = None;
-            labelled(ui, "Model", &mut |ui| {
-                select(ui, p, "model", text, style.clone(), |ui| {
+            ui.vertical(|ui| {
+                label(ui, "Model");
+                select(ui, p, "model", text, style, |ui| {
                     model = model_menu(ui, p, models, choice.model.as_deref(), true, 0.0);
                 });
             });
