@@ -20,6 +20,8 @@ interface Node {
   inputId?: string;
   closeId?: string;
   disabled?: boolean;
+  active?: boolean;
+  badge?: string;
   children?: Node[];
   options?: { label: string; actionId?: string }[];
 }
@@ -46,10 +48,12 @@ interface Output {
   badges: Surface[];
   chatFooters: Surface[];
   sidebarItems: Surface[];
+  footerIcons: Surface[];
   composerItems: Surface[];
   commands: { id: string; title: string; context: string }[];
   themes: { id: string; name: string }[];
   attachmentSources: { id: string }[];
+  subscriptions: { id: number; name: string }[];
   effects: Effect[];
   gen: number;
 }
@@ -63,6 +67,8 @@ interface Step {
   answer?: unknown;
   fail?: string;
   to?: string;
+  event?: unknown;
+  from?: string;
   open?: string;
   wait?: number;
   input?: Record<string, unknown>;
@@ -82,6 +88,7 @@ Prints what the plugin draws, then again after each step:
   {"command": "/name", "args": "text"}   run a slash command or a Command Center item by its ID
   {"answer": {...}, "to": "rpc.name"}    answer the oldest waiting request of that name
   {"fail": "message", "to": "rpc.name"}  let that request fail
+  {"event": {...}, "from": "sub.name"}   send an event of the subscription of that name
   {"open": "screen-id"}                  open another screen
   {"wait": 1000}                         let timers of the plugin come due
   {"input": {"agents": {...}}}           replace parts of what tpui tells the plugin
@@ -173,9 +180,9 @@ function nodes(root: Node | undefined): Node[] {
 
 /** What the user can see and press now. Closed screens and undrawn kinds are left out. */
 function visible(): Node[] {
-  const { screens, chatFooters, composerItems } = output;
+  const { screens, chatFooters, composerItems, footerIcons } = output;
   const open = screens.find((s) => s.id === input.openScreen) ?? screens[0];
-  const surfaces = [...(open ? [open] : []), ...composerItems, ...chatFooters];
+  const surfaces = [...(open ? [open] : []), ...composerItems, ...chatFooters, ...footerIcons];
   return surfaces.flatMap((s) => [...nodes(s.tree), ...nodes(s.popover)]);
 }
 
@@ -212,6 +219,11 @@ async function apply(plugin: Bundle, step: Step): Promise<void> {
     const answer = step.fail === undefined ? { call, output: step.answer } : { call, error: step.fail };
     return run(plugin, { answers: [answer] });
   }
+  if (step.event !== undefined) {
+    const heard = output.subscriptions.filter((s) => !step.from || s.name === step.from);
+    if (heard.length === 0) throw new Error(`The plugin does not listen to ${step.from ?? "anything"}`);
+    return run(plugin, { answers: heard.map((s) => ({ sub: s.id, kind: "event", event: step.event })) });
+  }
   if (step.open !== undefined) input.openScreen = step.open;
   else if (step.wait !== undefined) await new Promise((resolve) => setTimeout(resolve, step.wait));
   else if (step.input) Object.assign(input, step.input);
@@ -225,6 +237,8 @@ function outline(node: Node, depth: number): void {
     if (text !== undefined && text !== "") words.push(JSON.stringify(text));
   }
   if (node.options) words.push(`[${node.options.map((o) => o.label).join(" | ")}]`);
+  if (node.badge) words.push(`badge ${JSON.stringify(node.badge)}`);
+  if (node.active) words.push("active");
   if (node.actionId) words.push(node.disabled ? "disabled" : "pressable");
   if (node.tooltip) words.push(`tooltip ${JSON.stringify(node.tooltip)}`);
   console.log("  ".repeat(depth) + words.filter(Boolean).join(" "));
@@ -246,6 +260,7 @@ function show(): void {
   };
   surfaces("screen", output.screens);
   surfaces("above the message box", [...output.composerItems, ...output.chatFooters]);
+  surfaces("foot of the sidebar", output.footerIcons);
   if (output.sidebarItems.length > 0 && output.screens.length === 0) {
     console.log("NOT SHOWN: sidebar items, because the plugin has no screen");
   }
@@ -253,6 +268,7 @@ function show(): void {
   for (const theme of output.themes) console.log(`theme ${theme.id} ${JSON.stringify(theme.name)}`);
   if (output.badges.length > 0) console.log("NOT SHOWN: workspace row badges");
   if (output.attachmentSources.length > 0) console.log("NOT SHOWN: attachment sources");
+  if (output.subscriptions.length > 0) console.log(`listens to: ${output.subscriptions.map((s) => s.name).join(", ")}`);
   if (waiting.length > 0) console.log(`waiting for: ${waiting.map((e) => e.method ?? e.kind).join(", ")}`);
 }
 

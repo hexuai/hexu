@@ -39,6 +39,9 @@ pub struct AotPluginOutput {
     pub chat_footers: Vec<AotPluginScreen>,
     #[serde(default)]
     pub sidebar_items: Vec<AotPluginScreen>,
+    /// Buttons beside the app's own at the foot of the sidebar.
+    #[serde(default)]
+    pub footer_icons: Vec<AotPluginScreen>,
     #[serde(default)]
     pub composer_items: Vec<AotPluginScreen>,
     #[serde(default)]
@@ -48,7 +51,7 @@ pub struct AotPluginOutput {
     #[serde(default)]
     pub attachment_sources: Vec<AotAttachmentSource>,
     #[serde(default)]
-    pub subscriptions: Vec<serde_json::Value>,
+    pub subscriptions: Vec<AotSubscription>,
     #[serde(default)]
     pub effects: Vec<PluginEffect>,
     /// Which run of the plugin this is. Its action IDs only mean something together with it.
@@ -57,6 +60,15 @@ pub struct AotPluginOutput {
     /// How long until a timer of the plugin is due, or less than 0 without one.
     #[serde(default = "no_timer")]
     pub wake_ms: f64,
+}
+
+/// What the plugin wants to hear from its server code.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AotSubscription {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub input: serde_json::Value,
 }
 
 const fn no_timer() -> f64 {
@@ -107,6 +119,12 @@ pub enum PluginEffect {
     ReloadAgent {
         #[serde(default, rename = "agentId")]
         agent_id: String,
+        call: u64,
+    },
+    SendMessage {
+        #[serde(rename = "agentId")]
+        agent_id: String,
+        text: String,
         call: u64,
     },
 }
@@ -170,7 +188,7 @@ pub struct AotPluginScreen {
     pub asleep: bool,
     #[serde(default = "PluginUiNode::nothing")]
     pub tree: PluginUiNode,
-    /// What an item above the message box opened with `openPopover`.
+    /// What an item above the message box or at the foot of the sidebar opened with `openPopover`.
     #[serde(default)]
     pub popover: Option<PluginUiNode>,
     /// The action that closes the popover.
@@ -302,6 +320,7 @@ fn find_icon_in_node(node: &PluginUiNode) -> Option<Icon> {
     match node {
         PluginUiNode::Icon { name, .. } => resolve_icon(name),
         PluginUiNode::Button { label, .. } => resolve_icon(label),
+        PluginUiNode::Pill { icon, .. } => icon.as_deref().and_then(resolve_icon),
         PluginUiNode::Vstack { children, .. }
         | PluginUiNode::Hstack { children, .. }
         | PluginUiNode::Pressable { children, .. } => children.iter().find_map(find_icon_in_node),
@@ -324,7 +343,7 @@ fn find_trailing_count_in_node(node: &PluginUiNode) -> Option<usize> {
 impl AotPluginOutput {
     /// The icon that the plugin gave its row in the navigation.
     pub fn nav_icon(&self) -> Icon {
-        if let Some(icon) = self.sidebar_items.iter().find_map(|item| {
+        if let Some(icon) = self.sidebar_items.iter().chain(&self.footer_icons).find_map(|item| {
             item.icon
                 .as_deref()
                 .and_then(resolve_icon)
@@ -597,6 +616,13 @@ pub enum PluginUiNode {
         action_id: String,
         #[serde(default)]
         disabled: bool,
+        #[serde(default)]
+        active: bool,
+        /// A short text over a corner of the icon, in the colour of `tone`.
+        #[serde(default)]
+        badge: String,
+        #[serde(default)]
+        tone: String,
     },
     Divider,
 }
@@ -882,9 +908,9 @@ fn resolve_icon(name: &str) -> Option<Icon> {
         "Users" => Some(Icon::Users),
         "User" | "CircleUserRound" => Some(Icon::CircleUserRound),
         "Archive" => Some(Icon::Archive),
-        "ExternalLink" => Some(Icon::ExternalLink),
+        "ExternalLink" | "ArrowUpRight" => Some(Icon::ExternalLink),
         "CircleAlert" | "AlertCircle" => Some(Icon::CircleAlert),
-        "TriangleAlert" | "AlertTriangle" => Some(Icon::TriangleAlert),
+        "TriangleAlert" | "AlertTriangle" | "ShieldAlert" => Some(Icon::TriangleAlert),
         "CircleCheck" | "CheckCircle" | "CheckCircle2" => Some(Icon::CircleCheck),
         "CircleDot" => Some(Icon::CircleDot),
         "CircleArrowUp" => Some(Icon::CircleArrowUp),
@@ -927,7 +953,7 @@ fn resolve_icon(name: &str) -> Option<Icon> {
         "GitFork" => Some(Icon::GitFork),
         "Sparkles" => Some(Icon::Sparkles),
         "Star" => Some(Icon::Star),
-        "Clock" => Some(Icon::Clock),
+        "Clock" | "Timer" => Some(Icon::Clock),
         "CalendarDays" | "Calendar" => Some(Icon::CalendarDays),
         "ListFilter" | "Filter" => Some(Icon::ListFilter),
         "ListOrdered" => Some(Icon::ListOrdered),
@@ -959,7 +985,7 @@ fn resolve_icon(name: &str) -> Option<Icon> {
         "ImageOff" => Some(Icon::ImageOff),
         "MicVocal" | "Mic" => Some(Icon::MicVocal),
         "Wrench" => Some(Icon::Wrench),
-        "ShieldCheck" => Some(Icon::ShieldCheck),
+        "ShieldCheck" | "Shield" => Some(Icon::ShieldCheck),
         "Brain" => Some(Icon::Brain),
         "Cpu" => Some(Icon::Cpu),
         "Plug" => Some(Icon::Plug),
@@ -967,7 +993,8 @@ fn resolve_icon(name: &str) -> Option<Icon> {
         "Eye" => Some(Icon::Eye),
         "Lock" => Some(Icon::Lock),
         "Blocks" => Some(Icon::Blocks),
-        "Zap" => Some(Icon::Zap),
+        "Activity" | "Radio" => Some(Icon::Activity),
+        "Zap" | "ZapOff" => Some(Icon::Zap),
         _ => None,
     }
 }
@@ -1452,8 +1479,17 @@ fn is_row(style: Option<&PluginStyle>) -> bool {
     style.and_then(|s| s.flex_direction.as_deref()) == Some("row")
 }
 
+/// Whether a pressable is a button that fills its share of a row, such as one of several choices.
+fn is_wide_button(children: &[PluginUiNode], style: Option<&PluginStyle>) -> bool {
+    matches!(children, [PluginUiNode::Text { .. }])
+        && style.is_some_and(|s| s.is_flex() && s.has_box() && s.align_items.as_deref() == Some("center"))
+}
+
 /// Whether a pressable is a whole row of a list or card, and not a button in one.
 fn is_row_button(p: &Palette, children: &[PluginUiNode], style: Option<&PluginStyle>) -> bool {
+    if is_wide_button(children, style) {
+        return false;
+    }
     let fill = css(style.and_then(|s| s.background_color.as_deref()));
     let transparent_or_page = fill.is_none_or(|c| c.a() == 0 || c == p.surface0);
     let grows = style.is_some_and(PluginStyle::is_flex)
@@ -2050,6 +2086,7 @@ fn render_opaque_node(
             tooltip: tip,
             action_id,
             disabled,
+            ..
         } => {
             let resolved_icon = icon.as_deref().and_then(resolve_icon);
             event = paint_composer_pill(ui, p, resolved_icon, label, tip, action_id, *disabled).1;
@@ -2079,6 +2116,7 @@ pub fn show_composer_item(ui: &mut Ui, p: &Palette, item: &AotPluginScreen) -> O
         tooltip: tip,
         action_id,
         disabled,
+        ..
     } = &item.tree
     {
         let icon = icon.as_deref().and_then(resolve_icon);
@@ -2094,6 +2132,51 @@ pub fn show_composer_item(ui: &mut Ui, p: &Palette, item: &AotPluginScreen) -> O
     };
     // The click on the pill that closes its popover would open another one.
     show_popover(ui, p, rect, item).or(event)
+}
+
+/// Shows a button at the foot of the sidebar, with the popover it opened.
+pub fn show_footer_icon(
+    ui: &Ui,
+    p: &Palette,
+    item: &AotPluginScreen,
+    center: Pos2,
+    id: egui::Id,
+) -> Option<PluginUiEvent> {
+    let PluginUiNode::Pill { icon, tooltip, action_id, active, badge, tone, .. } = &item.tree else {
+        return None;
+    };
+    let icon = icon.as_deref().and_then(resolve_icon).unwrap_or(Icon::Blocks);
+    let tip = if tooltip.is_empty() { &item.title } else { tooltip };
+    let warns = *active && tone == "warning";
+    let resp = IconButton::new(icon, tip)
+        .small()
+        .active(*active)
+        .warning(warns)
+        .pulse(warns)
+        .show_at(ui, p, center, id);
+    if !badge.is_empty() {
+        paint_footer_badge(ui, p, resp.rect, badge, tone);
+    }
+    // The click on the button that closes its popover would open another one.
+    show_popover(ui, p, resp.rect, item).or_else(|| resp.clicked().then(|| press_event(action_id)).flatten())
+}
+
+/// Paints a short text over the upper right corner of a button.
+fn paint_footer_badge(ui: &Ui, p: &Palette, button: Rect, text: &str, tone: &str) {
+    const MAX_TEXT: f32 = 26.0;
+    let (fill, color) = match tone {
+        "warning" => (p.status_warning, p.surface0),
+        "danger" => (p.status_danger, p.surface0),
+        "default" => (p.surface2, p.foreground),
+        _ => (p.accent, p.accent_foreground),
+    };
+    let galley = truncated_galley(ui.painter(), text, ui_font(Weight::SemiBold, 8.0), color, MAX_TEXT);
+    let size = Vec2::new((galley.size().x + 5.0).ceil().max(11.0), 11.0);
+    let corner = button.right_top() + Vec2::new(4.0, -5.0);
+    let rect = Rect::from_min_size(Pos2::new(corner.x - size.x, corner.y), size);
+    ui.painter().rect_filled(rect, CornerRadius::same(5), opaque(p, fill));
+    let at = Pos2::new(rect.center().x - galley.size().x * 0.5, row_galley_top(ui.painter(), rect.center().y, &galley));
+    ui.painter().galley(at, galley, color);
 }
 
 /// The width at which a wrapped text does not end in a line of a single short word, or `width`.
@@ -2928,7 +3011,8 @@ fn segmented_active(
         let label_only = matches!(children.as_slice(), [PluginUiNode::Text { .. }]);
         if action_id.is_empty()
             || icon_button(children, "").is_some()
-            || !(boxed_track && label_only) && is_row_button(p, children, style.as_ref())
+            || !(boxed_track && label_only)
+                && (is_row_button(p, children, style.as_ref()) || is_wide_button(children, style.as_ref()))
         {
             return None;
         }
@@ -2971,7 +3055,10 @@ fn render_pressable(
     if is_row_button(p, children, style) {
         return render_row_button(ui, p, children, style, tip, action_id);
     }
-    let resp = if let Some((kind, lead, label)) = app_button(p, children, style) {
+    let resp = if is_wide_button(children, style) {
+        let width = ui.available_width();
+        paint_own_button_styled(ui, p, children, style, false, width)
+    } else if let Some((kind, lead, label)) = app_button(p, children, style) {
         let button = TextButton::new(kind, label);
         match lead {
             Some(Lead::Icon(icon)) => button.icon(icon),
@@ -3378,7 +3465,7 @@ impl AotPluginEntry {
         let Some(output) = self.output.as_mut().map(Arc::make_mut) else {
             return;
         };
-        let shown = output.screens.iter_mut().chain(&mut output.composer_items);
+        let shown = output.screens.iter_mut().chain(&mut output.composer_items).chain(&mut output.footer_icons);
         for screen in shown {
             for (id, text) in &self.typed {
                 screen.tree.type_into(id, text);
@@ -3653,6 +3740,14 @@ impl AotPluginHost {
                 .then(|| entry.output.as_deref().map(|o| (id.as_str(), o)))
                 .flatten()
         })
+    }
+
+    /// Lists `output` as what the plugin drew, without its library.
+    #[cfg(test)]
+    pub fn show_output(&mut self, plugin_id: &str, output: serde_json::Value) {
+        let entry = self.entries.entry(plugin_id.to_owned()).or_default();
+        entry.status = AotLoadStatus::Loaded;
+        entry.output = Some(Arc::new(serde_json::from_value(output).expect("output")));
     }
 
     pub fn any_loaded(&self) -> bool {
@@ -4835,6 +4930,78 @@ mod tests {
     }
 
     #[test]
+    fn a_footer_icon_runs_its_action_and_opens_its_popover_above() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let at = Pos2::new(120.0, 510.0);
+        let frame = |popover: bool, events: Vec<egui::Event>| {
+            let mut item = serde_json::json!({
+                "id": "yolo",
+                "tree": { "kind": "pill", "icon": "Zap", "label": "YOLO", "actionId": "p_0", "active": true,
+                    "badge": "ON", "tone": "warning" },
+            });
+            if popover {
+                item["popover"] = serde_json::json!(
+                    { "kind": "vstack", "style": { "height": 40.0, "backgroundColor": "#ff0000" } });
+                item["closeId"] = "p_1".into();
+            }
+            let item: AotPluginScreen = serde_json::from_value(item).expect("item");
+            let mut event = None;
+            let red = red_boxes(&ctx, events, |ui| {
+                event = show_footer_icon(ui, &p, &item, at, egui::Id::unique("icon"));
+            });
+            (event, red.first().copied())
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let press = |id: &str| Some(PluginUiEvent::Press(id.into()));
+        frame(false, Vec::new());
+        frame(false, vec![egui::Event::PointerMoved(at)]);
+        assert_eq!(frame(false, vec![button(true)]).0, None);
+        assert_eq!(frame(false, vec![button(false)]).0, press("p_0"));
+        for _ in 0..3 {
+            assert_eq!(frame(true, Vec::new()).0, None);
+        }
+        let popover = frame(true, Vec::new()).1.expect("popover");
+        assert!(popover.bottom() < at.y - 12.0, "{popover:?}");
+        assert_eq!(frame(true, vec![button(true)]).0, None);
+        assert_eq!(frame(true, vec![button(false)]).0, press("p_1"));
+    }
+
+    #[test]
+    fn choices_that_share_a_row_have_the_same_size() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fastframe_fonts::FontSetup::default().definitions());
+        let choice = |label: &str, fill: &str| {
+            serde_json::json!({ "kind": "pressable", "actionId": label, "style": {
+                "flex": 1.0, "alignItems": "center", "minHeight": 34.0, "borderRadius": 999.0, "backgroundColor": fill,
+            }, "children": [{ "kind": "text", "text": label }] })
+        };
+        let page = format!("#{:02x}{:02x}{:02x}", p.surface0.r(), p.surface0.g(), p.surface0.b());
+        let selected = |index: usize| {
+            let choices: Vec<_> = ["15m", "30m", "Always"].iter().enumerate()
+                .map(|(i, label)| choice(label, if i == index { "#ff0000" } else { &page }))
+                .collect();
+            let row = node(serde_json::json!({ "kind": "hstack", "children": choices,
+                "style": { "flexDirection": "row", "gap": 8.0 } }));
+            let boxes = red_boxes(&ctx, Vec::new(), |ui| {
+                ui.set_width(316.0);
+                render_plugin_ui_tree(ui, &p, &row);
+            });
+            boxes.first().expect("the selected choice").size()
+        };
+        assert_eq!(selected(0), Vec2::new(100.0, ui_row(CONTROL_HEIGHT)));
+        assert_eq!(selected(0), selected(2));
+    }
+
+    #[test]
     fn a_menu_stays_open_when_the_plugin_draws_again() {
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
         let layout = |action: &str| {
@@ -5140,7 +5307,7 @@ mod tests {
         // 5. sidebar-footer-icons
         let s1 = sidebar.eval("{}").expect("sidebar-footer-icons");
         assert!(format!("{:?}", s1.screens[0].tree).contains("3 reviews waiting"));
-        assert!(!s1.sidebar_items.is_empty());
+        assert!(!s1.footer_icons.is_empty());
 
         // 6. settings
         let st1 = settings

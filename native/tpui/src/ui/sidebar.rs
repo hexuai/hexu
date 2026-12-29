@@ -9,6 +9,7 @@ use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
 use crate::fs_stats::format_compact_count;
 use crate::motion::{self, Pill};
 use crate::pane::{self, Pane, Part};
+use crate::plugin_aot;
 use crate::icons::Icon;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree};
@@ -2407,6 +2408,26 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         {
             state.request_toggle_yolo_mode();
         }
+    }
+    let first_icon = bar.left() + ROW_INSET_X + 12.0 + button_step;
+    let mut plugin_event = None;
+    if state.config.experimental_aot_plugins {
+        let mut gap = if state.config.builtin_plugin_uis.use_yolo() { 0.0 } else { 7.0 };
+        let plugins = state.aot_plugins.loaded_outputs().filter(|(plugin_id, _)| state.lists_compiled(plugin_id));
+        for (plugin_id, item) in plugins.flat_map(|(id, out)| out.footer_icons.iter().map(move |item| (id, item))) {
+            let next = x - button_step - gap;
+            if next < first_icon {
+                break;
+            }
+            (x, gap) = (next, 0.0);
+            let id = id.with((plugin_id, &item.id));
+            if let Some(event) = plugin_aot::show_footer_icon(ui, p, item, Pos2::new(x, cy), id) {
+                plugin_event = Some((plugin_id.to_owned(), event));
+            }
+        }
+    }
+    if let Some((plugin_id, event)) = plugin_event {
+        state.dispatch_aot_event(&plugin_id, &event, ui.ctx());
     }
 
     let status = if separate_status {
