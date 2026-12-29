@@ -1148,7 +1148,8 @@ pub mod tests {
             "cwd": "/home/maci/Projects/turbopaseo",
             "runtimeInfo": { "sessionId": "active-handle" },
         })).unwrap();
-        state.agents.insert(active.id.clone(), state.agent_entry(active, None));
+        let listed = state.agent_entry(active, None);
+        state.agents.insert(listed.snapshot.id.clone(), listed);
         // Archived Paseo agent (e.g. Agent Arena "Judge: hi") with persistence sessionId.
         let archived: AgentSnapshot = serde_json::from_value(json!({
             "id": "agent-judge",

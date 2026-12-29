@@ -8,11 +8,13 @@ use crate::compaction;
 use crate::protocol::{AgentStatus, ProviderSubagentDescriptor, TimelineCursor};
 use crate::session::state_dir;
 use crate::state::AgentEntry;
+use crate::tracked::{Agents, ProviderSubagents};
 use crossbeam_channel::TryRecvError;
 use egui::Color32;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::Cell;
 use std::ops::{Add, Mul, Sub};
 use std::time::{Duration, Instant};
 use store::{Kept, Memory, Recalled};
@@ -23,6 +25,8 @@ mod store;
 const READERS: usize = 3;
 /// How long after a read the history of a working agent is read again.
 const REREAD: Duration = Duration::from_secs(4);
+/// How long after nothing was to be read the clock alone is no reason to look again.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
 /// Lookback window for re-listing agents (absorbs clock skew).
 const LOOK_BACK: i64 = 24 * 3600;
 /// Points kept of how a history grew.
@@ -312,6 +316,9 @@ impl History {
     }
 }
 
+/// The revisions of the agents and of the graph.
+type Source = (u64, u64);
+
 /// Graph state and the resulting galaxy layout.
 #[derive(Default)]
 pub struct AgentGraph {
@@ -337,6 +344,13 @@ pub struct AgentGraph {
     arrivals: Vec<(Speaker, String)>,
     /// Last galaxy sync time and duration.
     synced: Option<(Instant, Duration)>,
+    /// What `archived`, the galaxy and `progress` were last made from. The galaxy also shows provider
+    /// subagents, by their revision.
+    listed_from: Option<Source>,
+    synced_from: Option<(Source, u64)>,
+    progress: Cell<Option<(Source, (usize, usize))>>,
+    /// When no history was to be read, and what that was found from.
+    all_read: Option<(Source, Instant)>,
     pub galaxy: Galaxy,
     pub view: crate::ui::agent_graph::View,
 }
@@ -394,7 +408,10 @@ impl AgentGraph {
     }
 
     /// Syncs `archived` with `known` and `agents` without rebuilding the 3D galaxy layout.
-    pub fn sync_archived(&mut self, agents: &HashMap<String, AgentEntry>) {
+    pub fn sync_archived(&mut self, agents: &Agents) {
+        if self.listed_from == Some(self.source(agents)) {
+            return;
+        }
         let before = self.archived.len();
         self.archived.retain(|id, _| !agents.contains_key(id));
         if self.is_listed {
@@ -407,6 +424,11 @@ impl AgentGraph {
         if self.archived.len() != before {
             self.revision += 1;
         }
+        self.listed_from = Some(self.source(agents));
+    }
+
+    const fn source(&self, agents: &Agents) -> Source {
+        (agents.revision(), self.revision)
     }
 
     /// Whether the archived agents are still to be asked for.
@@ -460,6 +482,7 @@ impl AgentGraph {
     /// Answers that were on their way are lost.
     pub fn disconnected(&mut self) {
         self.reading.clear();
+        self.all_read = None;
         self.archive_asked = false;
     }
 
@@ -500,10 +523,14 @@ impl AgentGraph {
     /// The histories to ask for now, those last active first, and where to go on in each.
     pub fn next_reads(
         &mut self,
-        agents: &HashMap<String, AgentEntry>,
+        agents: &Agents,
         now: Instant,
     ) -> Vec<(String, Option<TimelineCursor>)> {
         let mut next = Vec::new();
+        let source = self.source(agents);
+        if self.all_read.is_some_and(|(of, at)| of == source && now.saturating_duration_since(at) < LOOK_AGAIN) {
+            return next;
+        }
         while self.reading.len() < READERS {
             let wanted = agents.values().chain(self.archived.values()).filter(|entry| {
                 let id = &entry.snapshot.id;
@@ -522,6 +549,7 @@ impl AgentGraph {
                 (unread, entry.updated_secs, &entry.snapshot.id)
             });
             let Some(entry) = first else {
+                self.all_read = Some((source, now));
                 break;
             };
             let id = entry.snapshot.id.clone();
@@ -533,11 +561,17 @@ impl AgentGraph {
     }
 
     /// `(read, total)` history counts.
-    pub fn progress(&self, agents: &HashMap<String, AgentEntry>) -> (usize, usize) {
+    pub fn progress(&self, agents: &Agents) -> (usize, usize) {
+        let source = self.source(agents);
+        if let Some((_, progress)) = self.progress.get().filter(|(of, _)| *of == source) {
+            return progress;
+        }
         let ids = agents.keys().chain(self.archived.keys());
-        ids.fold((0, 0), |(read, all), id| {
+        let progress = ids.fold((0, 0), |(read, all), id| {
             (read + usize::from(self.histories.contains_key(id)), all + 1)
-        })
+        });
+        self.progress.set(Some((source, progress)));
+        progress
     }
 
     pub fn entry<'a>(
@@ -551,53 +585,50 @@ impl AgentGraph {
     pub fn invalidate_projects(&mut self) {
         self.galaxy.mark = None;
         self.synced = None;
+        self.synced_from = None;
     }
 
     /// Waits longer after an expensive sync.
     pub fn sync_when_due(
         &mut self,
-        agents: &HashMap<String, AgentEntry>,
+        agents: &Agents,
         project_color: impl Fn(&AgentEntry) -> Color32,
     ) {
-        let empty = HashMap::new();
-        self.sync_when_due_with_subagents(agents, &empty, project_color);
+        self.sync_when_due_with_subagents(agents, &ProviderSubagents::default(), project_color);
     }
 
     /// Waits longer after an expensive sync, including provider subagents and swarm workers.
     pub fn sync_when_due_with_subagents(
         &mut self,
-        agents: &HashMap<String, AgentEntry>,
-        provider_subagents: &HashMap<String, Vec<ProviderSubagentDescriptor>>,
+        agents: &Agents,
+        provider_subagents: &ProviderSubagents,
         project_color: impl Fn(&AgentEntry) -> Color32,
     ) {
+        let source = |graph: &Self| (graph.source(agents), provider_subagents.revision());
+        if self.synced_from == Some(source(self)) {
+            return;
+        }
         if self.synced.is_none_or(|(at, took)| at.elapsed() >= took * 20) {
             let start = Instant::now();
             self.sync_with_colors(agents, provider_subagents, project_color);
             self.synced = Some((Instant::now(), start.elapsed()));
+            self.synced_from = Some(source(self));
         }
     }
 
     #[cfg(test)]
-    fn sync(&mut self, agents: &HashMap<String, AgentEntry>) {
-        let empty = HashMap::new();
-        self.sync_with_colors(agents, &empty, |entry| entry.identity().0);
+    fn sync(&mut self, agents: &Agents) {
+        self.sync_with_colors(agents, &ProviderSubagents::default(), |entry| entry.identity().0);
     }
 
     /// Brings the galaxy up to date with the agents and provider subagents.
     fn sync_with_colors(
         &mut self,
-        agents: &HashMap<String, AgentEntry>,
-        provider_subagents: &HashMap<String, Vec<ProviderSubagentDescriptor>>,
+        agents: &Agents,
+        provider_subagents: &ProviderSubagents,
         project_color: impl Fn(&AgentEntry) -> Color32,
     ) {
-        self.archived.retain(|id, _| !agents.contains_key(id));
-        if self.is_listed {
-            for (id, entry) in self.known.iter().filter(|(id, _)| !agents.contains_key(*id)) {
-                if !self.archived.contains_key(id) {
-                    self.archived.insert(id.clone(), entry.clone());
-                }
-            }
-        }
+        self.sync_archived(agents);
         let mut mark = agents.iter().fold(self.revision.wrapping_mul(31), |sum, (id, entry)| {
             let status = entry.snapshot.agent_status() as u64;
             let own = (u64::from(seed_of(id)) << 32) ^ entry.updated_secs.unwrap_or(0) as u64;
@@ -848,6 +879,8 @@ pub struct Galaxy {
     /// The first agent and now, in Unix seconds.
     pub span: (i64, i64),
     mark: Option<u64>,
+    /// The last answer of `totals`, and what was asked.
+    counted: Cell<Option<((i64, bool, Option<usize>), Totals)>>,
     pub hide_archived: bool,
     /// The only project to show. Systems are never removed, so it keeps its index.
     only: Option<usize>,
@@ -902,6 +935,10 @@ impl Galaxy {
 
     /// What there is at `time`, without what is hidden.
     pub fn totals(&self, time: i64) -> Totals {
+        let asked = (time, self.hide_archived, self.only);
+        if let Some((_, totals)) = self.counted.get().filter(|(of, _)| *of == asked) {
+            return totals;
+        }
         let is_shown = |at: usize| !(self.hide_archived && self.bodies[at].archived) && self.is_inside(None, at);
         let mut totals = Totals::default();
         for (_, body) in self.bodies.iter().enumerate().filter(|(at, b)| is_shown(*at) && b.created <= time) {
@@ -912,6 +949,7 @@ impl Galaxy {
             link.kind == LinkKind::Wrote && is_shown(link.to) && link.from.is_some_and(is_shown)
         });
         totals.messages = between.map(|link| link.count_at(time)).sum();
+        self.counted.set(Some((asked, totals)));
         totals
     }
 
@@ -935,6 +973,7 @@ impl Galaxy {
         histories: &HashMap<String, History>,
         project_color: impl Fn(&AgentEntry) -> Color32,
     ) {
+        self.counted.set(None);
         let mut active_provider_ids: HashSet<String> = HashSet::new();
         for (parent_id, list) in provider_subagents {
             if !agents.contains_key(parent_id) && !archived.contains_key(parent_id) {
@@ -1618,6 +1657,7 @@ mod tests {
                 },
             ],
         );
+        let provider_subagents = provider_subagents.into();
         let mut graph = AgentGraph::default();
         graph.sync_when_due_with_subagents(&entries, &provider_subagents, |e| e.identity().0);
         let coord_idx = graph.galaxy.find("coord").expect("coordinator node");
@@ -1650,7 +1690,7 @@ mod tests {
         assert_eq!(graph.galaxy.systems[0].place, place);
     }
 
-    fn agents(list: &[(&str, &str, Option<&str>)]) -> HashMap<String, AgentEntry> {
+    fn agents(list: &[(&str, &str, Option<&str>)]) -> Agents {
         let entry = |(at, (id, project, parent)): (usize, &(&str, &str, Option<&str>))| {
             let snapshot = AgentSnapshot {
                 id: (*id).into(),
@@ -1664,7 +1704,7 @@ mod tests {
             };
             ((*id).to_owned(), AgentEntry::from_snapshot(snapshot, None))
         };
-        list.iter().enumerate().map(entry).collect()
+        list.iter().enumerate().map(entry).collect::<HashMap<_, _>>().into()
     }
 
     fn said(from: Speaker, at: i64) -> Talk {
@@ -1833,7 +1873,7 @@ mod tests {
 
         // Paseo lists none but a new one.
         agents.retain(|_, _| false);
-        agents.extend(self::agents(&[("new", "p", None)]));
+        agents.extend(self::agents(&[("new", "p", None)]).into_inner());
         let mut graph = temp.recall("here");
         assert_eq!(graph.archive_since(), Some(78 - LOOK_BACK));
         graph.sync(&agents);
@@ -1862,16 +1902,16 @@ mod tests {
         let agents = agents(&[("a", "p", None), ("b", "p", None)]);
         let mut graph = AgentGraph::default();
         graph.keep(&agents, "a");
-        graph.sync(&HashMap::new());
+        graph.sync(&Agents::default());
         assert!(graph.galaxy.bodies.is_empty());
         graph.agents_listed();
         graph.sync(&agents);
         assert_eq!((graph.galaxy.bodies.len(), graph.archived.len()), (2, 0));
         // One that goes away is archived. The graph never read the other one.
-        graph.sync(&HashMap::new());
+        graph.sync(&Agents::default());
         assert_eq!(graph.archived.keys().collect::<Vec<_>>(), ["a"]);
         graph.reset_host();
-        graph.sync(&HashMap::new());
+        graph.sync(&Agents::default());
         assert!(graph.galaxy.bodies.is_empty());
     }
 
@@ -1940,7 +1980,7 @@ mod tests {
     }
 
     /// Builds agents with creation times in seconds after the first.
-    fn agents_from(list: &[(&str, Option<&str>, i64)]) -> (HashMap<String, AgentEntry>, i64) {
+    fn agents_from(list: &[(&str, Option<&str>, i64)]) -> (Agents, i64) {
         let first = seconds("2026-01-01T00:00:00Z").unwrap();
         let mut agents = agents(&list.iter().map(|(id, parent, _)| (*id, "p", *parent)).collect::<Vec<_>>());
         for (id, _, after) in list {
@@ -2211,7 +2251,7 @@ mod tests {
     }
 
     /// Forty families of an agent and its five subagents in eight projects, all read and at rest.
-    fn families() -> (HashMap<String, AgentEntry>, AgentGraph) {
+    fn families() -> (Agents, AgentGraph) {
         let ids: Vec<(String, String, Option<String>)> = (0..240)
             .map(|i| {
                 let first = i / 6 * 6;
@@ -2265,7 +2305,7 @@ mod tests {
     #[test]
     fn a_new_agent_takes_a_free_place_near_its_parent() {
         let (mut all, mut graph) = families();
-        all.extend(agents(&[("new", "project-1", Some("agent-6"))]));
+        all.extend(agents(&[("new", "project-1", Some("agent-6"))]).into_inner());
         graph.sync(&all);
         let galaxy = &mut graph.galaxy;
         let (new, parent) = (galaxy.find("new").unwrap(), galaxy.find("agent-6").unwrap());
