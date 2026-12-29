@@ -181,7 +181,7 @@ impl Wizard {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, state: &mut AppState) -> bool {
-        self.daemon.poll(ui.ctx());
+        self.daemon.poll(ui.ctx(), state);
         let palette = state.palette;
         let p = &palette;
         let mut close = false;

@@ -5937,6 +5937,9 @@ impl AppState {
                         {
                             self.show_toast(format!("Could not load accounts: {reason}"));
                         }
+                    } else if method == "settings.aliases.read" && self.active_view != ActiveView::Aliases {
+                        // Every connection asks for them, also where the plugin is not installed.
+                        log::info!("could not read the aliases: {reason}");
                     } else {
                         self.show_toast(reason);
                     }
@@ -11704,6 +11707,35 @@ mod tests {
             .unwrap();
         state.drain_daemon_events(&ctx);
         assert!(!state.subscriptions_refreshing);
+    }
+
+    #[test]
+    fn aliases_that_a_daemon_does_not_have_are_no_error() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let mut toast_after = |view: ActiveView, method: &str| {
+            state.active_view = view;
+            let failed = DaemonEvent::PluginRpcFailed {
+                plugin_id: "paseo-alias".into(),
+                method: method.into(),
+                refresh_usage: false,
+                reason: "Plugin is not available: paseo-alias".into(),
+            };
+            events.send(failed).unwrap();
+            state.drain_daemon_events(&egui::Context::default());
+            state.toast.take().map(|(message, _)| message)
+        };
+        assert_eq!(toast_after(ActiveView::Conversation, "settings.aliases.read"), None);
+        assert!(toast_after(ActiveView::Aliases, "settings.aliases.read").is_some());
+        assert!(toast_after(ActiveView::Conversation, "settings.aliases.write").is_some());
     }
 
     #[test]

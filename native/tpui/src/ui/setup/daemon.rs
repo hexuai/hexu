@@ -52,6 +52,8 @@ type Change = Arc<OnceLock<Result<(), String>>>;
 #[derive(Default)]
 pub(super) struct Daemon {
     survey: Option<Arc<Survey>>,
+    /// Whether this window shows a daemon of this computer that is surely not TurboPaseo.
+    shows_paseo: bool,
     choice: Option<Choice>,
     /// The daemon to change to once the user agrees.
     asks: Option<Choice>,
@@ -103,7 +105,9 @@ fn has_graphics_card() -> bool {
 
 impl Daemon {
     /// Looks around the first time, and takes note of a change that has ended.
-    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll(&mut self, ctx: &egui::Context, state: &AppState) {
+        self.shows_paseo = crate::local_diff::is_local_daemon(&state.daemon_url)
+            && matches!(&state.connection, ConnectionState::Connected(info) if info.features.turbopaseo == 0);
         if self.survey.is_none() {
             self.survey = Some(survey(ctx.clone()));
         }
@@ -143,7 +147,11 @@ impl Daemon {
 
     /// The daemon that runs, or `None` if none does or it is not known.
     fn runs(&self) -> Option<Choice> {
-        let Some(Ok(local)) = self.local() else { return None };
+        let local = match self.local()? {
+            Ok(local) => local,
+            // Only `tp` could say more.
+            Err(_) => return self.shows_paseo.then_some(Choice::Paseo),
+        };
         let choice = if local.report.runs_turbopaseo() { Choice::TurboPaseo } else { Choice::Paseo };
         local.report.pid().map(|_| choice)
     }
@@ -203,11 +211,14 @@ impl Daemon {
             Some(Ok(local)) => Ok(local.clone()),
         };
         let runs = self.runs();
-        if let (Ok(local), true) = (&local, runs == Some(chosen)) {
-            let mut facts = local.report.pid().map(|pid| format!("PID {pid}")).into_iter().collect::<Vec<_>>();
-            facts.extend(local.report.daemon.as_ref().and_then(|daemon| daemon.listen.clone()));
-            facts.extend(local.service.clone());
-            setting_row(ui, p, &format!("{} runs on this computer", chosen.name()), &facts.join(" · "), |ui| {
+        if runs == Some(chosen) {
+            let facts = local.map_or_else(|_| "This window is connected to it.".to_owned(), |local| {
+                let mut facts = local.report.pid().map(|pid| format!("PID {pid}")).into_iter().collect::<Vec<_>>();
+                facts.extend(local.report.daemon.as_ref().and_then(|daemon| daemon.listen.clone()));
+                facts.extend(local.service);
+                facts.join(" · ")
+            });
+            setting_row(ui, p, &format!("{} runs on this computer", chosen.name()), &facts, |ui| {
                 badge(ui, p, Tone::Success, "Running");
             });
             return;
@@ -232,7 +243,9 @@ impl Daemon {
         setting_row(ui, p, "TurboPaseo runs now", "Stop it with this command, then start Paseo the way you did before.", |ui| {
             self.look_again(ui, p);
         });
-        command(ui, p, "tp stop");
+        if let Some(local) = local {
+            command(ui, p, &tp::typed(&local.report, "stop"));
+        }
     }
 
     fn show_way_over(&mut self, ui: &mut Ui, p: &Palette, state: &AppState, local: Result<Local, Trouble>) {
@@ -255,7 +268,7 @@ impl Daemon {
             setting_row(ui, p, "The daemon is not installed", "Run this command in a terminal to download it.", |ui| {
                 self.look_again(ui, p);
             });
-            command(ui, p, "tp install");
+            command(ui, p, &tp::typed(&local.report, "install"));
             return;
         }
         if matches!(&state.connection, ConnectionState::Connected(info) if info.desktop_managed) {

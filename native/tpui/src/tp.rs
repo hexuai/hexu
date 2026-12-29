@@ -77,6 +77,23 @@ fn program() -> (PathBuf, Option<PathBuf>) {
     in_folder(&apart).map_or_else(|| (name.into(), None), |path| (path, Some(apart)))
 }
 
+/// `tp` with `words` as the user types it.
+pub fn typed(report: &Report, words: &str) -> String {
+    typed_in(Path::new(&report.prefix), &std::env::home_dir().unwrap_or_default(), words)
+}
+
+fn typed_in(folder: &Path, home: &Path, words: &str) -> String {
+    if cfg!(windows) || folder == home.join(".local") {
+        return format!("tp {words}");
+    }
+    // An installation elsewhere is seldom on the PATH, and has to be told its folder.
+    let folder = match folder.strip_prefix(home) {
+        Ok(rest) => format!("$HOME/{}", rest.display()),
+        Err(_) => folder.display().to_string(),
+    };
+    format!("TP_PREFIX=\"{folder}\" \"{folder}/bin/tp\" {words}")
+}
+
 #[derive(Clone, Debug)]
 pub enum Trouble {
     /// `tp` is not installed.
@@ -283,6 +300,16 @@ mod tests {
         );
         // Without an empty one before it, systemd would add the command to the earlier one.
         assert!(text.contains("\nExecStart=\nExecStart="), "{text}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_typed_command_names_an_unusual_folder() {
+        let typed = |folder: &str| typed_in(Path::new(folder), Path::new("/home/me"), "stop");
+        assert_eq!(typed("/home/me/.local"), "tp stop");
+        let apart = r#"TP_PREFIX="$HOME/.local/turbopaseo" "$HOME/.local/turbopaseo/bin/tp" stop"#;
+        assert_eq!(typed("/home/me/.local/turbopaseo"), apart);
+        assert_eq!(typed("/opt/my tools"), r#"TP_PREFIX="/opt/my tools" "/opt/my tools/bin/tp" stop"#);
     }
 
     #[test]
