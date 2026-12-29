@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.png" alt="" width="56" height="56"></p>
+<p align="center"><img src="docs/logo.png" alt="" width="36" height="36"></p>
 <h1 align="center">TurboPaseo</h1>
 
 <p align="center"><strong>TPUI, a native Rust desktop client for Paseo</strong><br>and an experimental daemon that runs without Node.js</p>
