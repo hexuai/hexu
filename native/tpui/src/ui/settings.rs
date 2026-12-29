@@ -2607,7 +2607,7 @@ pub(super) fn setting_row_with(
     paint_truncated_text(
         ui.painter(),
         rect.left(),
-        cy - ui_row(9.0),
+        if subtitle.is_empty() { cy } else { cy - ui_row(9.0) },
         max_width,
         title,
         ui_font(Weight::Medium, 13.0),

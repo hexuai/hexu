@@ -3619,18 +3619,34 @@ fn show_inspected(ui: &mut Ui, p: &Palette, info: &ProcessInfo, depth: u8, lines
     paint_guides(ui, p, rect, None, depth, lines);
 }
 
+fn is_process(row: &Row) -> bool {
+    matches!(row.kind, RowKind::Process { .. })
+}
+
+/// The icon of a process that runs a terminal or a script.
+fn process_icon(row: &Row) -> Option<Icon> {
+    match &row.kind {
+        RowKind::Process { info, is_root: true } => match info.owner {
+            Owner::Terminal { .. } => Some(Icon::SquareTerminal),
+            Owner::Script { .. } => Some(Icon::Play),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The middle of the icon of a row `depth` deep.
 fn icon_x(rect: Rect, depth: u8) -> f32 {
     rect.left() + FIRST_CHEVRON_X + f32::from(depth) * INDENT + 22.0
 }
 
 /// Paints a guide for each row around this one. The Windows 2000 theme joins the last one to the
-/// icon at the height `icon_y`; `lines` are those that go on below.
-fn paint_guides(ui: &Ui, p: &Palette, rect: Rect, icon_y: Option<f32>, depth: u8, lines: u32) {
+/// row at `end`; `lines` are those that go on below.
+fn paint_guides(ui: &Ui, p: &Palette, rect: Rect, end: Option<Pos2>, depth: u8, lines: u32) {
     if p.win2k {
-        let center = Pos2::new(icon_x(rect, depth), icon_y.unwrap_or(rect.top()));
+        let center = Pos2::new(icon_x(rect, depth), end.map_or(rect.top(), |end| end.y));
         let icon = Rect::from_center_size(center, Vec2::splat(16.0));
-        let to = icon_y.map(|_| icon.left());
+        let to = end.map(|end| end.x);
         return win2k::paint_tree_lines(ui.painter(), icon, to, rect.y_range(), INDENT, depth.into(), lines);
     }
     for level in 0..depth {
@@ -3816,7 +3832,7 @@ fn show_row(
     if !ui.is_rect_visible(rect) {
         return None;
     }
-    let is_leaf_process = row.open.is_none() && matches!(row.kind, RowKind::Process { .. });
+    let is_leaf_process = row.open.is_none() && is_process(row);
     let sense = if row.open.is_some() || is_leaf_process {
         Sense::click()
     } else {
@@ -3835,8 +3851,10 @@ fn show_row(
     flow::opens(&resp);
     let columns = Columns::new(rect, list.show_gpu, list.show_net, list.mode);
     let cy = rect.center().y;
-    paint_guides(ui, p, rect, Some(cy), row.depth, lines);
     let mut left = rect.left() + FIRST_CHEVRON_X + f32::from(row.depth) * INDENT;
+    // Most processes have no icon, so their name begins there.
+    let gap = if process_icon(row).is_none() && is_process(row) { 3.0 } else { 0.0 };
+    paint_guides(ui, p, rect, Some(Pos2::new(left + 14.0 - gap, cy)), row.depth, lines);
     if let Some(open) = row.open {
         let tint = if hovered {
             p.foreground
@@ -3893,17 +3911,13 @@ fn show_row(
                 }
             }
             let command = format!("{} {}", info.name, info.args);
-            let (icon, name, detail) = match &info.owner {
-                Owner::Terminal { .. } if *is_root => {
-                    (Some(Icon::SquareTerminal), "Terminal", command.as_str())
-                }
-                Owner::Script { name, .. } if *is_root => {
-                    (Some(Icon::Play), name.as_str(), command.as_str())
-                }
-                _ => (None, info.name.as_str(), info.args.as_str()),
+            let (name, detail) = match &info.owner {
+                Owner::Terminal { .. } if *is_root => ("Terminal", command.as_str()),
+                Owner::Script { name, .. } if *is_root => (name.as_str(), command.as_str()),
+                _ => (info.name.as_str(), info.args.as_str()),
             };
             let mut x = left;
-            if let Some(icon) = icon {
+            if let Some(icon) = process_icon(row) {
                 paint_icon(ui, icon, icon_at, 14.0, p.foreground_muted);
                 x = name_at;
             }
@@ -3929,7 +3943,7 @@ fn show_row(
             title
         }
         RowKind::LeftoverAgent { label } => {
-            ui.painter().circle_filled(icon_at, 3.0, p.dot_idle);
+            paint_status_indicator(ui.painter(), icon_at, crate::protocol::AgentStatus::Idle, p, state.anim_time());
             paint_name(ui, p, name_at, cy, right, (label, ""), Weight::Regular);
             label
         }
