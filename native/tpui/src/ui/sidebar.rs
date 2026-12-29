@@ -595,7 +595,9 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                         ui_font(Weight::SemiBold, 12.5),
                         p.foreground,
                     );
-                    let (sub_left, sub_room) = if header.is_worktree && text_room > 44.0 {
+                    // The icons of Windows 2000 are taller than this line and would touch the title.
+                    let has_icon = header.is_worktree && text_room > 44.0 && !p.win2k;
+                    let (sub_left, sub_room) = if has_icon {
                         paint_icon(
                             ui,
                             Icon::GitBranch,
