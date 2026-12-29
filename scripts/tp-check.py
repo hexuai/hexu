@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -126,7 +127,7 @@ def check_install(tp: str) -> None:
 
 
 
-def check_transcribe(folder: Path, run, fails) -> None:
+def check_transcribe(folder: Path, run) -> None:
     """A release's transcribe.json makes tp fetch that library, and only with its checksum."""
     library = folder / "upstream" / "libtranscribe.so"
     library.parent.mkdir(parents=True)
@@ -150,7 +151,8 @@ def check_transcribe(folder: Path, run, fails) -> None:
             Path(f"{program}.sha256").write_text(line, encoding="utf-8")
             return str(program)
 
-        fails("checksum", "install", release("bad-library", "0" * 64))
+        done = run("install", release("bad-library", "0" * 64))
+        assert done.returncode != 0 and "checksum mismatch for transcribe.cpp" in done.stderr, done
         done = run("install", release("good-library", digest))
         assert done.returncode == 0, done
         installed = folder.parent / "opt" / "turbopaseo" / "current" / "transcribe"
@@ -287,7 +289,7 @@ def main() -> None:
         fails("parse", "config")
 
         if os.name == "posix":
-            check_transcribe(Path(root) / "transcribe", run, fails)
+            check_transcribe(Path(root) / "transcribe", run)
     print("tp-check: passed")
 
 
