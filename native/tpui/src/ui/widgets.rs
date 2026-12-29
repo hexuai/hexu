@@ -5,7 +5,8 @@ use crate::pane;
 use crate::protocol::{AgentModelDefinition, AgentStatus, ThinkingOption};
 use crate::session::{kept_scroll, restore_focus};
 use crate::sidebar_tree::identity_initial;
-use crate::theme::{Palette, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
+use crate::theme::{Palette, ThemeKind, icon_px, identity_color, ui_font, ui_mono, ui_px, ui_row};
+use crate::win2k::{self, Drawing, Edge, Glyph, Win2kIcon};
 use egui::emath::GuiRounding as _;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rangef, Rect, RectAlign, Response,
@@ -184,8 +185,8 @@ pub fn begin_frame(ctx: &egui::Context) {
     FRAME_RENDER_METRICS.with(|c| c.set((pass_id, ppp_bits, resets, ctx_uid)));
 }
 
-/// A number that changes when egui empties the glyph atlas, after which laid out text is void. The
-/// atlas only gets fuller otherwise, and glyphs stay where they are.
+/// A number that changes with the fonts and when egui empties the glyph atlas, after which laid out
+/// text is void. The atlas only gets fuller otherwise, and glyphs stay where they are.
 fn atlas_resets(ctx: &egui::Context, ctx_uid: u64) -> u32 {
     let filled = ctx.fonts(|f| f.font_atlas_fill_ratio());
     let (last_uid, last_filled, mut resets) = ATLAS.get();
@@ -241,6 +242,13 @@ fn frame_ppp_and_ctx_uid(ctx: &egui::Context) -> (f32, u64) {
 /// Paints an icon on whole pixels. Even sizes stay sharp inside even-sized controls. All icons
 /// share one GPU sprite atlas, so they batch into one `TextureId`.
 pub fn paint_icon(ui: &Ui, icon: Icon, center: Pos2, size: f32, tint: Color32) {
+    if win2k::is_active() {
+        match win2k::drawing(icon) {
+            Drawing::Art(art) => return paint_win2k_icon(ui.painter(), art, center, size, tint.a()),
+            Drawing::Glyph(glyph) => return win2k::paint_glyph(ui.painter(), glyph, center, tint),
+            Drawing::Tinted => {}
+        }
+    }
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ui.ctx());
     let rect = snapped_square_ppp(ppp, center, size);
@@ -277,8 +285,22 @@ pub fn paint_icon_at(
     }
 }
 
+/// Paints an icon of the Windows 2000 theme on whole pixels, close to `size`.
+pub fn paint_win2k_icon(painter: &egui::Painter, icon: Win2kIcon, center: Pos2, size: f32, alpha: u8) {
+    let ctx = painter.ctx();
+    let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ctx);
+    let size = Win2kIcon::size(size, ppp);
+    if let Some(entry) = crate::icon_atlas::win2k_icon_entry(ctx, ctx_uid, icon, size, ppp) {
+        let rect = snapped_square_ppp(ppp, center, size);
+        painter.image(entry.tex_id, rect, entry.uv, Color32::from_white_alpha(alpha));
+    }
+}
+
 /// Paints a file-type icon in its own colours, darkened where they are pale on a light theme.
 pub fn paint_file_icon(ui: &Ui, icon: FileIcon, center: Pos2, size: f32) {
+    if win2k::is_active() {
+        return paint_win2k_icon(ui.painter(), win2k::file_drawing(icon), center, size, 255);
+    }
     let size = icon_px(size);
     let (ppp, ctx_uid) = frame_ppp_and_ctx_uid(ui.ctx());
     let rect = snapped_square_ppp(ppp, center, size);
@@ -325,6 +347,9 @@ pub fn paint_project_icon(
         .paint_at(ui, rect);
         return;
     }
+    if win2k::is_active() {
+        return paint_win2k_icon(ui.painter(), Win2kIcon::Folder, center, size, 255);
+    }
     let (fill, initial) = fallback;
     ui.painter().rect_filled(rect, radius, fill);
     let mut buf = [0u8; 4];
@@ -347,6 +372,19 @@ pub fn paint_status_indicator(
     p: &Palette,
     anim_time: f64,
 ) {
+    if p.win2k {
+        let icon = match status {
+            AgentStatus::NeedsInput => Win2kIcon::Question,
+            AgentStatus::Running => {
+                return paint_spinner(painter, center, 5.0, p.dot_running, anim_time);
+            }
+            AgentStatus::Failed => Win2kIcon::Error,
+            AgentStatus::RateLimited => Win2kIcon::Warning,
+            AgentStatus::Unread => Win2kIcon::Mail,
+            AgentStatus::Idle => Win2kIcon::Text,
+        };
+        return paint_win2k_icon(painter, icon, center, 16.0, 255);
+    }
     match status {
         AgentStatus::NeedsInput => {
             painter.circle_filled(center, 3.5, p.dot_warning);
@@ -400,6 +438,14 @@ pub fn paint_status_badge(
     painter.circle_filled(center, 6.0, behind);
     if status == AgentStatus::Running {
         paint_spinner(painter, center, 3.75, p.dot_running, anim_time);
+    } else if p.win2k {
+        let dot = match status {
+            AgentStatus::NeedsInput => p.dot_warning,
+            AgentStatus::Failed => p.dot_danger,
+            AgentStatus::Unread => p.dot_success,
+            _ => p.dot_idle,
+        };
+        painter.circle(center, 3.5, dot, (1.0, Color32::BLACK));
     } else {
         paint_status_indicator(painter, center, status, p, anim_time);
     }
@@ -627,6 +673,19 @@ impl<'a> IconButton<'a> {
             crate::render_cache::record_tooltip_rect(rect);
         }
         let hot = resp.hovered() || resp.has_focus();
+        if p.win2k {
+            let held = resp.is_pointer_button_down_on();
+            let latched = self.active || self.accent || self.warning;
+            paint_tool_button(ui, rect, hot, held, latched);
+            let shift = if held || latched { win2k::line(ui.pixels_per_point()) } else { 0.0 };
+            let center = rect.center() + Vec2::splat(shift);
+            paint_icon(ui, self.icon, center, self.icon_size, p.foreground);
+            if resp.has_focus() {
+                win2k::paint_focus(ui.painter(), rect.shrink(2.0), Color32::BLACK);
+            }
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.tooltip));
+            return tooltip(resp, p, self.tooltip, self.shortcut);
+        }
         let glow = motion::hover(resp.id, hot);
         let radius = if self.size < 20.0 { 4 } else { 6 };
         let pulses = self.pulse && self.warning;
@@ -704,6 +763,23 @@ impl<'a> IconButton<'a> {
     }
 }
 
+/// Paints a button of a Windows 2000 toolbar: flat, raised under the pointer, sunken while it is
+/// held, and dithered while it is latched.
+pub fn paint_tool_button(ui: &Ui, rect: Rect, hot: bool, held: bool, latched: bool) {
+    let edge = if held || latched {
+        Edge::SunkenThin
+    } else if hot {
+        Edge::RaisedThin
+    } else {
+        return;
+    };
+    win2k::paint_bevel(ui.painter(), rect, win2k::FACE, edge);
+    if latched && !held && !hot {
+        let inside = rect.shrink(win2k::line(ui.pixels_per_point()));
+        win2k::paint_dither(ui.painter(), inside, win2k::HILIGHT);
+    }
+}
+
 /// Asks at the right end of a row before something is removed. Returns the answer once there is one.
 pub fn confirm_removal(ui: &mut Ui, p: &Palette, remove: &str) -> Option<bool> {
     ui.spacing_mut().item_spacing.x = 6.0;
@@ -714,8 +790,12 @@ pub fn confirm_removal(ui: &mut Ui, p: &Palette, remove: &str) -> Option<bool> {
     (remove || keep.clicked()).then_some(remove)
 }
 
-/// The fill of an active button on any surface.
+/// The fill of an active button or a selected row on any surface. What is on such a row takes
+/// its colours from [`Palette::on_selection`].
 pub fn selected_fill(p: &Palette) -> Color32 {
+    if p.win2k {
+        return win2k::SELECTION;
+    }
     p.foreground.gamma_multiply(if p.dark { 0.085 } else { 0.11 })
 }
 
@@ -800,7 +880,7 @@ pub fn neutral_fill(p: &Palette) -> Color32 {
     p.foreground.gamma_multiply(if p.dark { 0.07 } else { 0.06 })
 }
 
-fn paint_focus_ring(ui: &Ui, p: &Palette, rect: Rect, resp: &Response) {
+pub fn paint_focus_ring(ui: &Ui, p: &Palette, rect: Rect, resp: &Response) {
     if resp.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -1027,6 +1107,10 @@ impl<'a> TextButton<'a> {
         );
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         crate::render_cache::record_widget(&resp);
+        if p.win2k {
+            self.paint_win2k(ui, p, rect, &resp, galley, pad);
+            return resp;
+        }
         let hot = resp.hovered() || resp.has_focus();
         let glow = motion::hover(resp.id, hot);
         let (fill, stroke, text) = match self.kind {
@@ -1095,6 +1179,44 @@ impl<'a> TextButton<'a> {
             .galley_with_override_text_color(Pos2::new(x, y), galley, text);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.label));
         resp
+    }
+
+    /// The main action is the default button, with a black frame around it.
+    fn paint_win2k(
+        &self,
+        ui: &Ui,
+        p: &Palette,
+        rect: Rect,
+        resp: &Response,
+        galley: Arc<egui::Galley>,
+        pad: f32,
+    ) {
+        let w = win2k::line(ui.pixels_per_point());
+        let held = resp.is_pointer_button_down_on() && resp.hovered();
+        if self.kind == ButtonKind::Ghost {
+            paint_tool_button(ui, rect, resp.hovered() || resp.has_focus(), held, false);
+        } else {
+            let mut inside = rect;
+            if self.kind == ButtonKind::Primary {
+                win2k::paint_bevel(ui.painter(), rect, win2k::FACE, Edge::Flat);
+                inside = rect.shrink(w);
+            }
+            let edge = if held { Edge::Pressed } else { Edge::Raised };
+            win2k::paint_bevel(ui.painter(), inside, win2k::FACE, edge);
+        }
+        if resp.has_focus() {
+            win2k::paint_focus(ui.painter(), rect.shrink(4.0 * w), Color32::BLACK);
+        }
+        let text = if self.kind == ButtonKind::Danger { p.status_danger } else { p.foreground };
+        let shift = if held { w } else { 0.0 };
+        let (mut x, cy) = (rect.left() + pad + shift, rect.center().y + shift);
+        if let Some(icon) = self.icon {
+            paint_icon(ui, icon, Pos2::new(x + 7.0, cy), 14.0, text);
+            x += 20.0;
+        }
+        let y = row_galley_top(ui.painter(), cy, &galley);
+        ui.painter().galley_with_override_text_color(Pos2::new(x, y), galley, text);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), self.label));
     }
 }
 
@@ -1182,7 +1304,12 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     let galley = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Medium, 11.0), color);
     let size = Vec2::new((galley.size().x + 12.0).ceil(), ui_row(18.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+    if p.win2k {
+        let fill = if tone == Tone::Neutral { win2k::FACE } else { win2k::WINDOW.blend(fill) };
+        win2k::paint_bevel(ui.painter(), rect, fill, Edge::SunkenThin);
+    } else {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+    }
     if let Some(g) = p.glass {
         super::glass::paint_top_specular_rim(ui.painter(), rect, 5.0, g.rim_top.gamma_multiply(0.55));
     }
@@ -1219,6 +1346,9 @@ pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadiu
 
 /// Paints a horizontal fill bar for a `0.0..=1.0` fraction.
 pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color32) {
+    if p.win2k {
+        return paint_blocks(ui, rect, fraction, color);
+    }
     let radius = CornerRadius::same((rect.height() * 0.5) as u8);
     let id = ui.scope_id().with(("meter", rect.left() as i32, rect.top() as i32));
     let fraction = flow::toward(id, fraction.clamp(0.0, 1.0), 0.3 / rect.width().max(1.0));
@@ -1287,6 +1417,27 @@ pub fn paint_quota_ring(
         painter.circle_filled(last, cap_r, color);
     }
     painter.add(egui::Shape::line(points, Stroke::new(stroke_w, color)));
+}
+
+/// Paints a progress bar of blocks in a sunken well, at least 10 points high.
+fn paint_blocks(ui: &Ui, rect: Rect, fraction: f32, color: Color32) {
+    let ppp = ui.pixels_per_point();
+    let w = win2k::line(ppp);
+    let rect = rect.expand2(Vec2::new(0.0, ((10.0 - rect.height()) * 0.5).max(0.0))).round_to_pixels(ppp);
+    win2k::paint_bevel(ui.painter(), rect, win2k::FACE, Edge::SunkenThin);
+    let inside = rect.shrink(2.0 * w);
+    let block = (inside.height() * 0.75).max(4.0 * w).round_to_pixels(ppp);
+    let step = block + w;
+    let full = (inside.width() * fraction.clamp(0.0, 1.0)).round_to_pixels(ppp);
+    let mut mesh = egui::Mesh::default();
+    let mut x = 0.0;
+    while x < full {
+        let right = (x + block).min(inside.width());
+        let span = inside.left() + x..=inside.left() + right;
+        mesh.add_colored_rect(Rect::from_x_y_ranges(span, inside.y_range()), color);
+        x += step;
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// Font and masking of a [`text_field`].
@@ -1366,8 +1517,12 @@ pub fn growing_field_with_id(ui: &mut Ui, p: &Palette, id: Id, text: &mut String
             field
         });
     let rect = shown.response.rect;
-    let stroke = field_stroke(ui, p, rect, id);
-    ui.painter().rect_stroke(rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), rect, Color32::TRANSPARENT, Edge::Sunken);
+    } else {
+        let stroke = field_stroke(ui, p, rect, id);
+        ui.painter().rect_stroke(rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
+    }
     shown.inner
 }
 
@@ -1428,6 +1583,10 @@ pub fn search_field_with_key(
 }
 
 fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), rect, field_fill(p), Edge::Sunken);
+        return;
+    }
     // Paint fill before stroke so translucent border blends over field, not background.
     if let Some(g) = p.glass {
         super::glass::paint_glass_control(
@@ -1462,7 +1621,9 @@ fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
 
 /// Fields sit below the surface they are on: darker in dark themes, white in light ones.
 fn field_fill(p: &Palette) -> Color32 {
-    if p.dark {
+    if p.win2k {
+        win2k::WINDOW
+    } else if p.dark {
         Color32::from_black_alpha(46)
     } else {
         p.surface0
@@ -2010,11 +2171,18 @@ pub fn select(
                 StrokeKind::Inside,
             );
         }
+        if p.win2k {
+            let button = drop_button(ui, rect);
+            let edge = if open { Edge::SunkenThin } else { Edge::Window };
+            win2k::paint_bevel(ui.painter(), button, win2k::FACE, edge);
+        }
+    } else if p.win2k {
+        paint_tool_button(ui, rect, hot, open, false);
     } else {
         let radius = CornerRadius::same((rect.height() * 0.5) as u8);
         paint_hover(ui, p, resp.id, rect, radius, hot);
     }
-    let color = if hot || framed {
+    let color = if hot || framed || p.win2k {
         style.tint.unwrap_or(p.foreground)
     } else {
         style.tint.unwrap_or(p.foreground_muted)
@@ -2036,13 +2204,16 @@ pub fn select(
     let pos = Pos2::new(x, row_galley_top(ui.painter(), cy, &galley));
     ui.painter()
         .galley_with_override_text_color(pos, galley, color);
-    if !icon_only {
+    if p.win2k && framed {
+        let center = drop_button(ui, rect).center();
+        win2k::paint_glyph(ui.painter(), Glyph::Down, center, Color32::BLACK);
+    } else if !icon_only {
         paint_icon(
             ui,
             Icon::ChevronDown,
             Pos2::new(rect.right() - pad - 5.0, cy),
             12.0,
-            p.foreground_muted,
+            if p.win2k { p.foreground } else { p.foreground_muted },
         );
     }
     let name = if icon_only { style.tooltip } else { text };
@@ -2057,7 +2228,7 @@ pub fn select(
         .id(popup_id)
         .anchor(rect.with_min_x(left))
         .align(align)
-        .gap(4.0)
+        .gap(if p.win2k { 0.0 } else { 4.0 })
         // A row closes the menu when it is picked, and a filter in it stays open.
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
@@ -2083,9 +2254,35 @@ pub fn select(
     }
 }
 
+/// The arrow button at the right end of a combo box, inside its edge.
+fn drop_button(ui: &Ui, rect: Rect) -> Rect {
+    let inside = rect.shrink(2.0 * win2k::line(ui.pixels_per_point()));
+    inside.with_min_x(inside.right() - win2k::SCROLL_BAR)
+}
+
+/// The two halves of a theme's disc. `Auto` is half light and half dark.
+pub const fn theme_swatch(kind: ThemeKind) -> [Color32; 2] {
+    match kind {
+        ThemeKind::Auto => [
+            ThemeKind::Light.swatch(),
+            Palette::for_theme(ThemeKind::PaseoDark).surface0,
+        ],
+        _ => [kind.swatch(); 2],
+    }
+}
+
 /// A disc in a theme's colours.
 pub fn paint_swatch(ui: &Ui, p: &Palette, center: Pos2, swatch: [Color32; 2]) {
     const RADIUS: f32 = 6.0;
+    if p.win2k {
+        let square = Rect::from_center_size(center, Vec2::splat(2.0 * RADIUS));
+        win2k::paint_bevel(ui.painter(), square, swatch[0], Edge::Flat);
+        let half = square.with_min_x(center.x).shrink(win2k::line(ui.pixels_per_point()));
+        if swatch[0] != swatch[1] {
+            ui.painter().rect_filled(half, 0.0, swatch[1]);
+        }
+        return;
+    }
     let disc = Rect::from_center_size(center, Vec2::splat(2.0 * RADIUS + 2.0));
     let (left, right) = disc.split_left_right_at_fraction(0.5);
     for (half, color) in [left, right].into_iter().zip(swatch) {
@@ -2212,17 +2409,35 @@ pub fn has_open_menu(ui: &Ui, resp: &Response) -> bool {
     egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(resp))
 }
 
+/// Paints the mark in front of a row that opens: a chevron, or the box of a tree.
+pub fn paint_disclosure(ui: &Ui, p: &Palette, center: Pos2, open: bool, tint: Color32) {
+    if p.win2k {
+        return win2k::paint_tree_box(ui.painter(), center, !open);
+    }
+    let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+    paint_icon(ui, chevron, center, 14.0, tint);
+}
+
+/// The height of a [`menu_row`].
+pub fn menu_row_height() -> f32 {
+    ui_row(if win2k::is_active() { 21.0 } else { MENU_ROW_HEIGHT })
+}
+
 /// Paints a menu row across the menu's width. The current choice carries a check mark.
 pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let width = if ui.is_sizing_pass() { row.natural_width(ui) } else { ui.available_width() };
-    let size = Vec2::new(width, ui_row(MENU_ROW_HEIGHT));
+    let size = Vec2::new(width, menu_row_height());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
-    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
+    if p.win2k && hot {
+        ui.painter().rect_filled(rect, 0.0, win2k::SELECTION);
+    } else {
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);
+    }
     let cy = rect.center().y;
     let mut left = rect.left() + 8.0;
     let mut right = rect.right() - 8.0;
-    let p = &p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p)));
+    let p = &if p.win2k && hot { p.on_selection() } else { p.in_row_on(hot, ui.stack().bg_color().blend(hover_fill(p))) };
     let icon_tint = if row.danger && hot {
         p.status_danger
     } else {
@@ -2349,6 +2564,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
 }
 
+/// Every row keeps a column for its icon. The current choice has a check mark there, or an icon
 /// How wide a menu has to be for rows with these labels and details, within reason.
 pub fn menu_width<'a>(ui: &Ui, rows: impl Iterator<Item = (&'a str, &'a str)>) -> f32 {
     let width = |text: &str, size: f32| {
@@ -2565,7 +2781,7 @@ pub fn model_menu(
         ui.close();
         return found.iter().flatten().next().map(|&i| Some(models[i].id.clone()));
     }
-    let row_h = ui_row(MENU_ROW_HEIGHT);
+    let row_h = menu_row_height();
     let mut picked = None;
     let max_height = LIST_HEIGHT.min(ui.available_height() - below).max(row_h * 2.0);
     let mut area = egui::ScrollArea::vertical()
@@ -2664,7 +2880,7 @@ pub fn menu_filter(ui: &mut Ui, p: &Palette, hint: &str) -> MenuFilter {
 
 /// A line in place of the rows of a menu.
 pub fn menu_message(ui: &mut Ui, p: &Palette, text: &str) {
-    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+    let size = Vec2::new(ui.available_width(), menu_row_height());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let font = ui_font(Weight::Regular, 13.0);
     let (left, width) = (rect.left() + 8.0, rect.width() - 16.0);
@@ -2692,7 +2908,8 @@ pub fn segmented_control<T: Copy + PartialEq>(
     const INSET: f32 = 2.0;
     let galleys = |font: &FontId| -> Vec<_> {
         let galley = |(value, label): &(T, &str)| {
-            let color = if *value == current { p.foreground } else { p.foreground_muted };
+            let strong = *value == current || p.win2k;
+            let color = if strong { p.foreground } else { p.foreground_muted };
             ui.painter().layout_no_wrap((*label).to_owned(), font.clone(), color)
         };
         choices.iter().map(galley).collect()
@@ -2722,17 +2939,19 @@ pub fn segmented_control<T: Copy + PartialEq>(
         ui_row(CONTROL_HEIGHT),
     );
     let (rect, slot) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect(
-        rect,
-        CONTROL_RADIUS,
-        if p.dark {
-            field_fill(p)
-        } else {
-            p.surface3.gamma_multiply(0.7)
-        },
-        Stroke::new(1.0, p.border),
-        StrokeKind::Inside,
-    );
+    if !p.win2k {
+        ui.painter().rect(
+            rect,
+            CONTROL_RADIUS,
+            if p.dark {
+                field_fill(p)
+            } else {
+                p.surface3.gamma_multiply(0.7)
+            },
+            Stroke::new(1.0, p.border),
+            StrokeKind::Inside,
+        );
+    }
     let mut picked = None;
     let pill = motion::Pill::new(ui, slot.id.with("pill"));
     let mut x = rect.left() + INSET;
@@ -2744,9 +2963,24 @@ pub fn segmented_control<T: Copy + PartialEq>(
         x += width;
         let resp = ui.interact(cell, slot.id.with(*label), Sense::click());
         let selected = *value == current;
+        if p.win2k {
+            // Toggle buttons side by side, of which one is latched.
+            let cell = cell.expand2(Vec2::new(0.0, INSET));
+            let held = resp.is_pointer_button_down_on();
+            let edge = if selected || held { Edge::Pressed } else { Edge::Raised };
+            win2k::paint_bevel(ui.painter(), cell, win2k::FACE, edge);
+            if selected {
+                let inside = cell.shrink(2.0 * win2k::line(ui.pixels_per_point()));
+                win2k::paint_dither(ui.painter(), inside, win2k::HILIGHT);
+            }
+            if resp.has_focus() {
+                win2k::paint_focus(ui.painter(), cell.shrink(4.0), Color32::BLACK);
+            }
+        } else {
         let bare = !selected || pill.select(ui, resp.id, cell);
         let hot = bare && (resp.hovered() || resp.has_focus());
         paint_hover(ui, p, resp.id, cell, CornerRadius::same(4), hot);
+        }
         let pos = cell.center() - galley.size() * 0.5;
         ui.painter().galley(pos, galley, p.foreground);
         resp.widget_info(|| {
@@ -2766,6 +3000,11 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
     if resp.clicked() {
         *value = !*value;
         resp.mark_changed();
+    }
+    if p.win2k {
+        paint_check_box(ui, rect, &resp, *value);
+        resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, label));
+        return resp.changed();
     }
     let on = flow::presence(resp.id.with("on"), *value);
     let off_fill = if p.dark { p.surface3 } else { p.surface4 };
@@ -2818,9 +3057,26 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
     resp.changed()
 }
 
+/// A check box at the right end of `rect`.
+fn paint_check_box(ui: &Ui, rect: Rect, resp: &Response, on: bool) {
+    const SIZE: f32 = 13.0;
+    let center = Pos2::new(rect.right() - SIZE * 0.5 - 1.0, rect.center().y);
+    let square = snapped_square(ui, center, SIZE);
+    let fill = if resp.is_pointer_button_down_on() { win2k::FACE } else { win2k::WINDOW };
+    win2k::paint_bevel(ui.painter(), square, fill, Edge::Sunken);
+    if on {
+        win2k::paint_glyph(ui.painter(), Glyph::Tick, square.center(), Color32::BLACK);
+    }
+    if resp.has_focus() {
+        win2k::paint_focus(ui.painter(), square.expand(2.0), Color32::BLACK);
+    }
+}
+
 /// A bordered surface that spans the available width.
 pub fn card<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> R {
-    let fill = if p.glass.is_some() {
+    let fill = if p.win2k {
+        Color32::TRANSPARENT
+    } else if p.glass.is_some() {
         Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 212)
     } else {
         p.surface1
@@ -2853,8 +3109,8 @@ pub fn titled_block(
     let stroke = Stroke::new(1.0, p.border);
     let radius = CornerRadius::same(8);
     let block = egui::Frame::new()
-        .fill(p.surface1)
-        .inner_margin(1.0)
+        .fill(if p.win2k { win2k::WINDOW } else { p.surface1 })
+        .inner_margin(if p.win2k { 2.0 } else { 1.0 })
         .corner_radius(radius)
         .show(ui, |ui| {
             let width = ui.available_width();
@@ -2862,6 +3118,9 @@ pub fn titled_block(
             ui.spacing_mut().item_spacing.y = 0.0;
             let (bar, _) =
                 ui.allocate_exact_size(Vec2::new(width, ui_row(BAR_HEIGHT)), Sense::hover());
+            if p.win2k {
+                win2k::paint_bevel(ui.painter(), bar, win2k::FACE, Edge::RaisedThin);
+            }
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(bar.shrink2(Vec2::new(4.0, 0.0)))
@@ -2879,9 +3138,15 @@ pub fn titled_block(
                 ui_font(Weight::Medium, 12.0),
                 p.foreground_muted,
             );
-            hairline(ui, p);
+            if !p.win2k {
+                hairline(ui, p);
+            }
             content(ui);
         });
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), block.response.rect, Color32::TRANSPARENT, Edge::Sunken);
+        return;
+    }
     // Paint last so horizontal scroll fades don't cover corners.
     if let Some(g) = p.glass {
         super::glass::paint_glass_overlay_chrome(ui.painter(), block.response.rect, 8.0, g, 0.72);
@@ -3119,6 +3384,13 @@ pub fn page_header(
     if !subtitle.is_empty() {
         ui.add_space(-2.0);
         ui.label(muted(p, subtitle));
+    }
+    if p.win2k {
+        // The line under the name of a folder in its web view.
+        ui.add_space(6.0);
+        let size = Vec2::new(ui.available_width(), 2.0);
+        let (line, _) = ui.allocate_exact_size(size, Sense::hover());
+        win2k::paint_caption(ui.painter(), line, [win2k::SELECTION, win2k::DESKTOP, win2k::FACE]);
     }
     ui.add_space(14.0);
 }
@@ -3498,8 +3770,12 @@ pub fn dialog_backdrop(ctx: &egui::Context, p: &Palette, panel: egui::Id) -> boo
     let area = egui::Area::new(panel.with("backdrop")).order(order).fixed_pos(screen.min);
     let shown = area.show(ctx, |ui| {
         ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
-        let alpha = if p.dark { 128 } else { 72 };
-        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(alpha));
+        if p.win2k {
+            win2k::paint_dialog_shade(ui.painter(), screen);
+        } else {
+            let alpha = if p.dark { 128 } else { 72 };
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(alpha));
+        }
         ui.allocate_response(screen.size(), Sense::click()).clicked()
     });
     // A click raises the backdrop. Without this it would cover the dialog that opens next.
@@ -3576,9 +3852,17 @@ pub fn dialog_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui)) {
 /// A tinted message with an icon.
 pub fn notice(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, message: &str) {
     let tint = tone.color(p);
+    // An alert is an error in the Windows 2000 theme.
+    let is_warning = p.win2k && icon == Icon::CircleAlert && matches!(tone, Tone::Warning);
+    let icon = if is_warning { Icon::TriangleAlert } else { icon };
+    let (fill, border) = if p.win2k {
+        (win2k::INFO, Color32::BLACK)
+    } else {
+        (tone.fill(p).gamma_multiply(0.1), tone.fill(p).gamma_multiply(0.25))
+    };
     egui::Frame::new()
-        .fill(tone.fill(p).gamma_multiply(0.1))
-        .stroke(Stroke::new(1.0, tone.fill(p).gamma_multiply(0.25)))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| icon_line(ui, p, icon, tint, message));
@@ -3620,14 +3904,18 @@ pub fn empty_state(
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(12),
-            p.surface1,
-            Stroke::new(1.0, p.border),
-            StrokeKind::Inside,
-        );
-        paint_icon(ui, icon, rect.center(), 20.0, p.foreground_muted);
+        if p.win2k {
+            paint_icon(ui, icon, rect.center(), 32.0, p.foreground);
+        } else {
+            ui.painter().rect(
+                rect,
+                CornerRadius::same(12),
+                p.surface1,
+                Stroke::new(1.0, p.border),
+                StrokeKind::Inside,
+            );
+            paint_icon(ui, icon, rect.center(), 20.0, p.foreground_muted);
+        }
         ui.add_space(12.0);
         ui.label(
             RichText::new(title)

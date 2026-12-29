@@ -291,6 +291,18 @@ pub fn icon_entry(ctx: &egui::Context, ctx_id: u64, icon: Icon, size: f32, ppp: 
 }
 
 #[inline]
+pub fn win2k_icon_entry(
+    ctx: &egui::Context,
+    ctx_id: u64,
+    icon: crate::win2k::Win2kIcon,
+    size: f32,
+    ppp: f32,
+) -> Option<AtlasEntry> {
+    let px = (size * ppp).round().clamp(1.0, 256.0) as u16;
+    lookup_or_pack(ctx, ctx_id, 3, icon as u16, px, |p| rasterize_svg(&icon.svg(p), p))
+}
+
+#[inline]
 pub fn file_icon_entry(
     ctx: &egui::Context,
     ctx_id: u64,

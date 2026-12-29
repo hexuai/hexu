@@ -168,6 +168,13 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 ui.max_rect().bottom() - footer_height,
             ),
         );
+        let list = if p.win2k {
+            let well = list.shrink2(Vec2::new(4.0, 0.0));
+            crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
+            well.shrink(2.0)
+        } else {
+            list
+        };
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             ui.set_clip_rect(list.intersect(ui.clip_rect()));
             if tree.rows().is_empty() {
@@ -431,6 +438,7 @@ fn attention_row(
         return;
     }
     let selected = state.selected_agent_id.as_deref() == Some(id);
+    let p = &if p.win2k && selected { p.on_selection() } else { *p };
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
@@ -1580,14 +1588,18 @@ fn draw_row(
                 ui_font(Weight::Medium, 13.0),
                 tint,
             );
-            if *collapsed || hot || is_pinned_section {
+            if p.win2k || *collapsed || hot || is_pinned_section {
                 let chevron = if *collapsed {
                     Icon::ChevronRight
                 } else {
                     Icon::ChevronDown
                 };
                 let center = Pos2::new(left + label_w + 10.0, cy);
-                paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
+                if p.win2k {
+                    crate::win2k::paint_tree_box(ui.painter(), center, *collapsed);
+                } else {
+                    paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
+                }
             }
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -1664,7 +1676,12 @@ fn draw_bundle_row(
     let cy = slot.center().y;
     let indent = f32::from(*guide_depth) * INDENT_STEP;
     let chevron = if *collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
-    paint_icon(ui, chevron, Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy), 12.0, p.foreground_muted);
+    let center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy);
+    if p.win2k {
+        crate::win2k::paint_tree_box(ui.painter(), center, *collapsed);
+    } else {
+        paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
+    }
     let mut right = slot.right() - TRAILING_X;
     right -= paint_trailing_text(ui, p, slot, cy, &members.len().to_string()) + 8.0;
     // The ones that want something come first, so that they are never among those left out.
@@ -1789,7 +1806,7 @@ fn draw_workspace_row(
     let waiting_on = state.workspace_waiting_on(workspace_id);
 
     let mut toggled_expand = false;
-    if *expandable && (*collapsed || hovered) {
+    if *expandable && (p.win2k || *collapsed || hovered) {
         let chevron = if *collapsed {
             Icon::ChevronRight
         } else {
@@ -1797,17 +1814,12 @@ fn draw_workspace_row(
         };
         let chev_rect = Rect::from_center_size(icon_center, Vec2::splat(18.0));
         let chev_resp = ui.interact(chev_rect, id.with("expand"), Sense::click());
-        paint_icon(
-            ui,
-            chevron,
-            icon_center,
-            12.0,
-            if chev_resp.hovered() {
-                p.foreground
-            } else {
-                p.foreground_muted
-            },
-        );
+        if p.win2k {
+            crate::win2k::paint_tree_box(ui.painter(), icon_center, *collapsed);
+        } else {
+            let tint = if chev_resp.hovered() { p.foreground } else { p.foreground_muted };
+            paint_icon(ui, chevron, icon_center, 12.0, tint);
+        }
         flow::opens_below(slot, &chev_resp);
         if chev_resp.clicked() {
             actions.toggle_group = Some(collapse_key.clone());

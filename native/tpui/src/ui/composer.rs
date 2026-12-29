@@ -18,14 +18,15 @@ use crate::state::{
 };
 use crate::tabs_layout::SplitPreset;
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
-use crate::ui::{composer_light, overview, pull_request, queue};
+use crate::ui::{composer_light, frame_stats, overview, pull_request, queue};
 use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
+use crate::win2k::{self, Edge, Win2kIcon};
 use egui::{
     Align, Align2, Color32, CornerRadius, Key, Layout, Margin, Modifiers, Pos2, Rect, RectAlign,
     Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -72,6 +73,12 @@ fn handle_session_drop(response: &egui::Response, ui: &Ui, state: &mut AppState,
     }
 }
 
+/// Space on each side of the conversation and of the message box. The Windows 2000 theme keeps the
+/// text off its wide scroll bar.
+fn column_margin() -> f32 {
+    if win2k::is_active() { win2k::SCROLL_BAR + 8.0 } else { SIDE_MARGIN }
+}
+
 /// One toolbar select: what it shows, and what it says when there is only room for its icon.
 pub struct Pill<'a> {
     pub icon: Icon,
@@ -88,7 +95,7 @@ pub(crate) const USAGE_PANEL_WIDTH: f32 = 272.0;
 pub fn column_width(preset: ContentWidthPreset, avail_w: f32) -> f32 {
     /// Narrow views, such as split panes and phones, give up their margins before the text.
     const LEAST: f32 = 560.0;
-    let most = (avail_w - 2.0 * SIDE_MARGIN).max(200.0);
+    let most = (avail_w - 2.0 * column_margin()).max(200.0);
     (avail_w * preset.share()).max(LEAST).min(most).floor()
 }
 
@@ -109,6 +116,10 @@ const BOX_RADIUS: u8 = 18;
 
 /// The rounded frame around the message and its toolbar, in a ring that lights up with the focus.
 pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
+    if p.win2k {
+        // The text has a well of its own, see [`composer_text_well`].
+        return egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6));
+    }
     let border = if let Some(g) = p.glass {
         if focused {
             p.border_focus
@@ -154,12 +165,25 @@ pub fn composer_frame(p: &Palette, focused: bool, pad_v: i8) -> egui::Frame {
         })
 }
 
+/// Lays the text of the message box out. The Windows 2000 theme puts it in a white field above the
+/// buttons.
+pub fn composer_text_well<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> R {
+    if !p.win2k {
+        return content(ui);
+    }
+    let frame = egui::Frame::new()
+        .fill(win2k::WINDOW)
+        .stroke(Stroke::new(1.0, p.border))
+        .inner_margin(egui::Margin { left: 5, right: 3, top: 5, bottom: 3 });
+    frame.show(ui, content).inner
+}
+
 /// Space under the message box, more of it when the frame time counter sits there.
 pub fn space_below_composer(ui: &mut Ui, state: &AppState) {
-    ui.add_space(if state.frame_stats.show_hud {
-        28.0
-    } else {
-        SIDE_MARGIN
+    ui.add_space(match frame_stats::strip(state) {
+        0.0 if state.palette.win2k => 2.0,
+        0.0 => SIDE_MARGIN,
+        strip => strip,
     });
 }
 
@@ -371,8 +395,10 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
             let frame = base_frame
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    show_attachments(ui, &mut state.pasted_images, &p, composer_id);
-                    let keys = show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd);
+                    let keys = composer_text_well(ui, &p, |ui| {
+                        show_attachments(ui, &mut state.pasted_images, &p, composer_id);
+                        show_text(ui, state, &p, composer_id, is_focused, &agent_id, &live_cwd)
+                    });
                     trigger_send = trigger_send.or(keys);
                     ui.add_space(8.0);
 
@@ -1196,7 +1222,7 @@ fn show_broadcast_picker(
                             continue;
                         };
                         let checked = state.broadcast.is_targeted(id);
-                        let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+                        let size = Vec2::new(ui.available_width(), menu_row_height());
                         let (r, r_resp) = ui.allocate_exact_size(size, Sense::click());
                         let r_hot = r_resp.has_focus() || pointer_in(ui, r);
                         paint_hover(ui, p, r_resp.id, r, CornerRadius::same(5), r_hot);
@@ -2460,7 +2486,7 @@ pub(crate) fn show_subscription_usage_card(
 
 /// The height that [`show_model_usage_submenu`] takes in the menu.
 pub(crate) fn model_usage_row_height() -> f32 {
-    MENU_SEPARATOR_HEIGHT + ui_row(MENU_ROW_HEIGHT)
+    MENU_SEPARATOR_HEIGHT + menu_row_height()
 }
 
 /// Footer row (`View usage >`) inside a model menu that opens a side popover with quota rings.
@@ -3074,6 +3100,11 @@ pub fn dictation_disc(
 ) -> bool {
     let recording = state.dictation.is_recording();
     let transcribing = state.dictation.is_transcribing();
+    if p.win2k && !transcribing {
+        let label = if recording { "Finish dictation" } else { "Dictate" };
+        let button = IconButton::new(Icon::MicVocal, label).shortcut("Ctrl+D").active(recording);
+        return button.show_at(ui, p, center, id.with("dictate")).clicked();
+    }
     let rect = Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("dictate"), Sense::click());
 
@@ -3133,7 +3164,7 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 
     let mut finish = false;
     let mut cancel = false;
-    let border = if recording {
+    let border = if recording && !p.win2k {
         p.destructive.gamma_multiply(0.45)
     } else {
         p.border_accent
@@ -3194,7 +3225,7 @@ pub fn show_dictation_strip(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             if recording {
                 if IconButton::new(Icon::Check, "Insert dictation")
                     .small()
-                    .accent(true)
+                    .accent(!p.win2k)
                     .shortcut("Enter")
                     .show_at(ui, p, Pos2::new(right_x, cy), id.with("finish"))
                     .clicked()
@@ -3258,6 +3289,11 @@ fn send_action_disc(
 ) -> bool {
     let rect = Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("send"), Sense::click());
+    if p.win2k {
+        paint_push_button(ui, rect, &resp, enabled, Win2kIcon::Send);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        return tooltip(resp, p, label, Some(keys)).clicked() && enabled;
+    }
     let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
     let ready = flow::presence(resp.id.with("ready"), enabled);
     let accent = p.accent.lerp_to_gamma(p.accent_hover, glow);
@@ -3275,9 +3311,27 @@ fn send_action_disc(
     tooltip(resp, p, label, Some(keys)).clicked() && enabled
 }
 
+/// Paints a raised button with an icon, which is faint while the button does nothing.
+fn paint_push_button(ui: &Ui, rect: Rect, resp: &egui::Response, enabled: bool, icon: Win2kIcon) {
+    let held = enabled && resp.is_pointer_button_down_on() && resp.hovered();
+    let edge = if held { Edge::Pressed } else { Edge::Raised };
+    win2k::paint_bevel(ui.painter(), rect, win2k::FACE, edge);
+    let shift = if held { win2k::line(ui.pixels_per_point()) } else { 0.0 };
+    let alpha = if enabled { 255 } else { 90 };
+    paint_win2k_icon(ui.painter(), icon, rect.center() + Vec2::splat(shift), 16.0, alpha);
+    if resp.has_focus() {
+        win2k::paint_focus(ui.painter(), rect.shrink(4.0), Color32::BLACK);
+    }
+}
+
 fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> bool {
     let rect = Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("stop"), Sense::click());
+    if p.win2k {
+        paint_push_button(ui, rect, &resp, true, Win2kIcon::Stop);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stop"));
+        return tooltip(resp, p, "Stop", Some("Esc")).clicked();
+    }
     let glow = motion::hover(resp.id, resp.hovered() || resp.has_focus());
     let fill = p.surface3.lerp_to_gamma(p.destructive, glow);
     let tint = p.foreground.lerp_to_gamma(Color32::WHITE, glow);

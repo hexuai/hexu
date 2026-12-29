@@ -12,14 +12,15 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
     DISC, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
-    composer_column, composer_frame, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
+    composer_column, composer_frame, composer_text_well, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
     set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
     show_model_usage_submenu, show_subscription_usage_card, space_below_composer, take_send_key,
     usage_tone,
 };
 use crate::ui::home::show_home;
+use crate::win2k;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, menu_row_height, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark,
     SelectStyle, TextButton, menu_filter,
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
     message_editor_for_chat, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
@@ -217,9 +218,11 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
         let frame = composer_frame(p, focused, state.config.density.composer_pad_v());
         let frame = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add_enabled_ui(!creating, |ui| {
-                show_attachments(ui, &mut state.new_workspace_images, p, id);
-                show_message(ui, state, p, id);
+            composer_text_well(ui, p, |ui| {
+                ui.add_enabled_ui(!creating, |ui| {
+                    show_attachments(ui, &mut state.new_workspace_images, p, id);
+                    show_message(ui, state, p, id);
+                });
             });
             ui.add_space(8.0);
 
@@ -337,7 +340,11 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
 fn busy_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id, new_agent: bool) {
     let rect = egui::Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("busy"), Sense::hover());
-    ui.painter().circle_filled(center, DISC * 0.5, neutral_fill(p));
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), rect, win2k::FACE, win2k::Edge::Pressed);
+    } else {
+        ui.painter().circle_filled(center, DISC * 0.5, neutral_fill(p));
+    }
     paint_spinner(ui.painter(), center, 7.0, p.foreground_muted, ui.input(|i| i.time));
     ui.ctx().request_repaint();
     let label = if new_agent { "Starting the agent" } else { "Creating the workspace" };
@@ -498,7 +505,7 @@ fn ask_for_branches(ui: &Ui, state: &mut AppState) {
 
 /// The height for `rows` rows of a menu, or for as many as leave `below` free under them.
 fn list_height(ui: &Ui, rows: f32, below: f32) -> f32 {
-    let row = ui_row(MENU_ROW_HEIGHT);
+    let row = menu_row_height();
     (row * rows).min(ui.available_height() - below).max(row * 2.0)
 }
 
@@ -535,7 +542,7 @@ fn project_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     if shown.is_empty() && filter.is_some() {
         menu_message(ui, p, "No project matches");
     }
-    let row_h = ui_row(MENU_ROW_HEIGHT);
+    let row_h = menu_row_height();
     let height = list_height(ui, 8.5, MENU_SEPARATOR_HEIGHT + row_h * 2.0);
     let list = egui::ScrollArea::vertical().id_salt("projects").max_height(height);
     list.show_rows(ui, row_h, shown.len(), |ui, visible| {
@@ -656,7 +663,7 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let list = egui::ScrollArea::vertical()
         .id_salt("branch_list")
         .auto_shrink(false)
-        .max_height(list_height(ui, ROWS, MENU_SEPARATOR_HEIGHT + ui_row(MENU_ROW_HEIGHT)));
+        .max_height(list_height(ui, ROWS, MENU_SEPARATOR_HEIGHT + menu_row_height()));
     list.show(ui, |ui| {
         if branches_off && search.query.is_empty() {
             let row = MenuRow {

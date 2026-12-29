@@ -387,7 +387,7 @@ pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
     let panel = egui::Panel::right(id)
         .default_size(usual)
         .frame(egui::Frame::new().fill(p.surface1).inner_margin(Margin {
-            bottom: if state.frame_stats.show_hud { frame_stats::STRIP as i8 } else { 0 },
+            bottom: frame_stats::strip(state) as i8,
             ..Margin::ZERO
         }))
         .show_separator_line(true);

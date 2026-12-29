@@ -20,6 +20,7 @@ use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugin_settings;
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::voice_settings::{self, VoiceAction, VoiceDrafts, VoiceModelsState, VoiceView};
+use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
     muted, notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
@@ -451,7 +452,9 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: 
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, item.label())
         });
-        let tint = if selected || hot {
+        let tint = if selected {
+            p.on_selection().foreground
+        } else if hot || p.win2k {
             p.foreground
         } else {
             p.foreground_muted
@@ -763,7 +766,45 @@ pub(super) fn theme_card(
     resp
 }
 
+/// A miniature of the window of the Windows 2000 theme.
+fn paint_win2k_preview(painter: &egui::Painter, rect: Rect) {
+    let part = |x: f32, y: f32, w: f32, h: f32| {
+        Rect::from_min_size(rect.min + Vec2::new(x, y), Vec2::new(w, h))
+    };
+    painter.rect_filled(rect, 0.0, win2k::DESKTOP);
+    let (w, h) = (rect.width() - 16.0, rect.height() - 8.0);
+    let window = part(8.0, 8.0, w, h);
+    win2k::paint_bevel(painter, window, win2k::FACE, Edge::Window);
+    let caption = part(11.0, 11.0, w - 6.0, 9.0);
+    win2k::paint_caption(painter, caption, win2k::CAPTION);
+    for i in 0..3 {
+        let button = part(w - 3.0 - 8.0 * i as f32, 12.0, 7.0, 7.0);
+        win2k::paint_bevel(painter, button, win2k::FACE, Edge::RaisedThin);
+    }
+    let list_w = ((w - 6.0) * 0.3).round();
+    let list = part(11.0, 22.0, list_w, h - 14.0);
+    win2k::paint_bevel(painter, list, win2k::WINDOW, Edge::Sunken);
+    let page = part(13.0 + list_w, 22.0, w - list_w - 8.0, h - 26.0);
+    win2k::paint_bevel(painter, page, win2k::WINDOW, Edge::Sunken);
+    painter.rect_filled(part(13.0, 32.0, list_w - 4.0, 8.0), 0.0, win2k::SELECTION);
+    for (i, share) in [0.7_f32, 0.9, 0.6, 0.8].into_iter().enumerate() {
+        let color = if i == 1 { Color32::WHITE } else { win2k::SHADOW };
+        let width = ((list_w - 12.0) * share).round();
+        painter.rect_filled(part(17.0, 27.0 + 8.0 * i as f32, width, 2.0), 0.0, color);
+    }
+    for (i, share) in [0.8_f32, 0.55, 0.7].into_iter().enumerate() {
+        let width = ((page.width() - 14.0) * share).round();
+        let line = part(20.0 + list_w, 28.0 + 6.0 * i as f32, width, 2.0);
+        painter.rect_filled(line, 0.0, win2k::DK_SHADOW);
+    }
+    let button = part(w - 19.0, h - 2.0, 24.0, 8.0);
+    win2k::paint_bevel(painter, button, win2k::FACE, Edge::RaisedThin);
+}
+
 fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
+    if t.win2k {
+        return paint_win2k_preview(painter, rect);
+    }
     let top = CornerRadius {
         nw: 8,
         ne: 8,
@@ -1059,6 +1100,21 @@ pub(super) fn slider(
         *value = (raw / step).round() * step;
     }
     let x = egui::remap_clamp(*value, range, track);
+    if p.win2k {
+        let cy = rect.center().y;
+        let groove = Rect::from_x_y_ranges(rect.x_range(), cy - 2.0..=cy + 2.0).round();
+        win2k::paint_bevel(ui.painter(), groove, win2k::WINDOW, Edge::Sunken);
+        let thumb = Rect::from_center_size(Pos2::new(x, cy), Vec2::new(11.0, 20.0));
+        let thumb = Rect::from_min_size(thumb.min.round(), thumb.size());
+        win2k::paint_bevel(ui.painter(), thumb, win2k::FACE, Edge::Raised);
+        if resp.has_focus() {
+            win2k::paint_focus(ui.painter(), rect, Color32::BLACK);
+        }
+        resp.widget_info(|| {
+            egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
+        });
+        return;
+    }
     let rail = |from: f32, to: f32| {
         Rect::from_x_y_ranges(from..=to, rect.center().y - 2.0..=rect.center().y + 2.0)
     };

@@ -6,6 +6,7 @@ use crate::state::{AgentTimeline, AppState, TimelineRow, TimelineRowKind};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::take_enter;
 use crate::ui::widgets::{IconButton, cached_no_wrap_galley, paint_icon, put_line_edit, row_galley_top};
+use crate::win2k::{self, Edge};
 use egui::layers::ShapeIdx;
 use egui::{Color32, CornerRadius, Galley, Id, Key, Modifiers, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -605,6 +606,13 @@ pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect) {
         }
 
         let mut right = rect.right() - PAD - 24.0 * 3.0 - 10.0;
+        let mut left = rect.left() + 34.0;
+        if p.win2k {
+            let well = Rect::from_x_y_ranges(left - 2.0..=right + 4.0, cy - 12.0..=cy + 12.0);
+            win2k::paint_bevel(ui.painter(), well, win2k::WINDOW, Edge::Sunken);
+            left += 4.0;
+            right -= 2.0;
+        }
         if loading {
             crate::ui::widgets::paint_spinner(ui.painter(), Pos2::new(right - 6.0, cy), 5.0, p.foreground_muted, time);
             ui.ctx().request_repaint();
@@ -633,7 +641,7 @@ pub fn show_bar(ui: &Ui, state: &mut AppState, p: &Palette, view: Rect) {
                 }
             });
         }
-        let text_rect = Rect::from_x_y_ranges(rect.left() + 34.0..=right, rect.y_range());
+        let text_rect = Rect::from_x_y_ranges(left..=right, rect.y_range());
         let font = ui_font(Weight::Regular, 13.0);
         let resp = put_line_edit(ui, p, text_rect, field, &mut find.query, "Find in conversation", font, false);
         if resp.changed() {

@@ -14,7 +14,7 @@ use crate::ui::composer::{changed_lines, column_width, latest_todos, usage_tone}
 use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row};
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
-    FxHasher, IconButton, MENU_ROW_HEIGHT, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
+    FxHasher, IconButton, menu_row_height, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
     paint_meter_mark, paint_truncated_text, pointer_in, tooltip,
 };
 use egui::{Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2, WidgetInfo};
@@ -358,7 +358,7 @@ fn more(ui: &mut Ui, p: &Palette, count: usize) {
 fn link_row(ui: &mut Ui, p: &Palette, icon: Icon, label: &str, stats: (usize, usize)) -> bool {
     let has_changes = stats != (0, 0);
     let strip_space = if has_changes { 10.0 } else { 0.0 };
-    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT) + strip_space);
+    let size = Vec2::new(ui.available_width(), menu_row_height() + strip_space);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hot = resp.hovered() || resp.has_focus();
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hot);

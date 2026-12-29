@@ -602,6 +602,13 @@ Tabs open when the mouse button goes down. On Linux with an unlimited `ulimit -l
 memory out of swap, so that switching stays fast while other programs need the memory. It stops doing
 so when it uses more than a sixteenth of the physical memory.
 
+**Windows 2000**, a theme, redraws the whole window: its own title bar, menus and status bar,
+bevelled controls, scroll bars with arrows and the icons of
+[win2kcss](https://github.com/maci0/win2kcss). Pick it under **Settings > Appearance** or start
+`tpui --theme win2k`.
+
+![A conversation and its changes in the Windows 2000 theme](docs/tpui-windows-2000.png)
+
 **Settings** also change the daemon: which providers can be started, which tools agents get, what
 happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone
 connected to that daemon gets the change.

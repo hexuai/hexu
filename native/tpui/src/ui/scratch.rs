@@ -14,7 +14,7 @@ use crate::ui::processes::{
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
     IconButton, Tone, copy_icon, empty_state, lines_tooltip, mark_copied, muted, paint_cached_text,
-    paint_hover, paint_icon, paint_meter, paint_project_icon, paint_spinner, paint_truncated_text,
+    paint_disclosure, paint_hover, paint_icon, paint_meter, paint_project_icon, paint_spinner, paint_truncated_text,
     paint_vertical_rule, truncated_galley, tooltip,
 };
 use egui::emath::GuiRounding as _;
@@ -309,10 +309,9 @@ fn show_group(
             }
         }
     }
-    let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
     let tint = if hovered { p.foreground } else { p.foreground_muted };
     let left = rect.left() + FIRST_CHEVRON_X;
-    paint_icon(ui, chevron, Pos2::new(left, cy), 14.0, tint);
+    paint_disclosure(ui, p, Pos2::new(left, cy), open, tint);
     let icon_at = Pos2::new(left + 22.0, cy);
     if group.cwd.is_empty() {
         paint_icon(ui, Icon::Folder, icon_at, 16.0, p.foreground_muted);

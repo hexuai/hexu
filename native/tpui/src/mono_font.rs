@@ -20,6 +20,7 @@ const REGULAR: f32 = 400.0;
 
 /// The data of each face that the font has.
 type Faces = [Option<FontData>; 4];
+type Loaded = (Faces, Option<FontDefinitions>);
 
 /// A face of [`FontFamily::Monospace`], with letters of the same width. Only terminals use them all.
 pub fn face(size: f32, bold: bool, italic: bool) -> FontId {
@@ -171,32 +172,39 @@ fn monospaced(db: &Database) -> Vec<Installed> {
 /// Exchanges the font while the app runs.
 pub struct Switch {
     name: String,
-    loading: Option<Receiver<Faces>>,
+    loading: Option<Receiver<Loaded>>,
+    win2k: bool,
+    loaded_win2k: bool,
     /// How many fonts there were before the one in use.
     pub changes: u64,
 }
 
 impl Switch {
     /// For a window that started with the font called `name`.
-    pub fn new(name: &str) -> Self {
-        Self { name: name.to_owned(), loading: None, changes: 0 }
+    pub fn new(name: &str, win2k: bool) -> Self {
+        Self { name: name.to_owned(), loading: None, changes: 0, win2k, loaded_win2k: win2k }
     }
 
     /// Called in each frame. Reads the font called `name` once that is another one than before, and
     /// returns whether the next frame is the first with it.
-    pub fn follow(&mut self, ctx: &Context, name: &str, rendering: &TextRendering) -> bool {
-        if self.name != name {
+    pub fn follow(&mut self, ctx: &Context, name: &str, rendering: &TextRendering, win2k: bool) -> bool {
+        if self.name != name || self.win2k != win2k {
+            self.win2k = win2k;
             self.read(ctx, name);
         }
         self.loading.is_some() && self.poll(ctx, rendering)
     }
 
     fn read(&mut self, ctx: &Context, name: &str) {
+        self.loading = None;
         name.clone_into(&mut self.name);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (name, ctx) = (name.to_owned(), ctx.clone());
+        let win2k = self.win2k;
+        let reset = self.loaded_win2k != win2k;
         let read = move || {
-            let _ = tx.send(faces(&name));
+            let fonts = reset.then(|| crate::theme::fonts_of(win2k));
+            let _ = tx.send((faces(&name), fonts));
             ctx.request_repaint();
         };
         match std::thread::Builder::new().name("tpui-mono-font".into()).spawn(read) {
@@ -206,15 +214,30 @@ impl Switch {
     }
 
     fn poll(&mut self, ctx: &Context, rendering: &TextRendering) -> bool {
-        let Some(faces) = self.loading.as_ref().and_then(|rx| rx.try_recv().ok()) else { return false };
+        let Some(rx) = self.loading.as_ref() else { return false };
+        let (faces, fonts) = match rx.try_recv() {
+            Ok(loaded) => loaded,
+            Err(crossbeam_channel::TryRecvError::Empty) => return false,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                self.loading = None;
+                return false;
+            }
+        };
         self.loading = None;
-        let mut fonts = ctx.fonts(|fonts| fonts.definitions().clone());
+        let reset = fonts.is_some();
+        let mut fonts = fonts.unwrap_or_else(|| ctx.fonts(|fonts| fonts.definitions().clone()));
         lead(&mut fonts, faces);
-        for name in FACES {
-            if let Some(data) = fonts.font_data.get_mut(name) {
-                rendering.tweak(&mut Arc::make_mut(data).tweak);
+        let rendering = if self.win2k { crate::win2k::text_rendering(rendering) } else { *rendering };
+        if reset {
+            rendering.apply_to(&mut fonts);
+        } else {
+            for name in FACES {
+                if let Some(data) = fonts.font_data.get_mut(name) {
+                    rendering.tweak(&mut Arc::make_mut(data).tweak);
+                }
             }
         }
+        self.loaded_win2k = self.win2k;
         ctx.set_fonts(fonts);
         widgets::expect_new_atlas();
         self.changes += 1;
@@ -262,16 +285,16 @@ mod tests {
         let mut fonts = FontDefinitions::default();
         add_to(&mut fonts, INCLUDED);
         ctx.set_fonts(fonts);
-        let mut switch = Switch::new(INCLUDED);
+        let mut switch = Switch::new(INCLUDED, false);
         for pass in 0..4 {
             if pass == 2 {
                 let (tx, rx) = crossbeam_channel::bounded(1);
                 let bold = FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNL-Bold.ttf"));
-                tx.send([Some(bold), None, None, None]).unwrap();
+                tx.send(([Some(bold), None, None, None], None)).unwrap();
                 switch.loading = Some(rx);
             }
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                assert_eq!(switch.follow(ui.ctx(), INCLUDED, &TextRendering::default()), pass == 2);
+                assert_eq!(switch.follow(ui.ctx(), INCLUDED, &TextRendering::default(), false), pass == 2);
                 widgets::begin_frame(ui.ctx());
                 // The atlas has these in another order after the change.
                 let texts = if pass < 2 { ["code", "Settings"] } else { ["Settings", "code"] };
@@ -298,14 +321,14 @@ mod tests {
         ctx.set_fonts(fonts);
         pass(&ctx);
 
-        let mut switch = Switch::new(INCLUDED);
+        let mut switch = Switch::new(INCLUDED, false);
         let (tx, rx) = crossbeam_channel::bounded(1);
         switch.loading = Some(rx);
-        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default()), "it is still being read");
+        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), false), "it is still being read");
         let regular = FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf"));
-        tx.send([Some(regular), None, None, None]).unwrap();
-        assert!(switch.follow(&ctx, INCLUDED, &TextRendering::default()));
-        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default()), "only once");
+        tx.send(([Some(regular), None, None, None], None)).unwrap();
+        assert!(switch.follow(&ctx, INCLUDED, &TextRendering::default(), false));
+        assert!(!switch.follow(&ctx, INCLUDED, &TextRendering::default(), false), "only once");
         pass(&ctx);
 
         assert!(!has_italic(&ctx));

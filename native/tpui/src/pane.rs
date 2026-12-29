@@ -512,6 +512,8 @@ impl Panes {
         });
         let changed = self.look.replace(look) != Some(look);
         let busy = !*IS_ON
+            // Windows 2000 turns raw shapes into bevels and live scroll bars after layout.
+            || p.win2k
             || crate::render_cache::is_replay_enabled()
             || crate::render_cache::is_recording()
             || cfg!(target_os = "ios")

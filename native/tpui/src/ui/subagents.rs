@@ -7,7 +7,7 @@ use crate::state::{AppState, plural, relative_time};
 use crate::subagents::parent_id;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_ROW_HEIGHT, MenuRow, hover_fill, menu_row, menu_separator,
+    CONTROL_HEIGHT, IconButton, menu_row_height, MenuRow, hover_fill, menu_row, menu_separator,
     paint_cached_text, paint_hover, paint_icon, paint_status_indicator, paint_truncated_text, pointer_in,
     row_galley_top, tooltip, truncated_galley,
 };
@@ -15,6 +15,7 @@ use egui::{
     Align2, CornerRadius, Pos2, PopupCloseBehavior, Rect, Response, Sense, Stroke, StrokeKind, Ui,
     Vec2, WidgetInfo,
 };
+use crate::win2k;
 use fastframe_fonts::Weight;
 
 const PAD: f32 = 10.0;
@@ -34,8 +35,10 @@ pub enum Mark {
 
 impl Mark {
     /// The width it is drawn in. A dot is smaller than the icons and the rings around it.
-    const fn width(self) -> f32 {
+    fn width(self) -> f32 {
         match self {
+            // Every state has an icon there.
+            Self::Status(_) if win2k::is_active() => 16.0,
             Self::Status(AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Unread | AgentStatus::Idle) => 8.0,
             _ => MARK,
         }
@@ -254,7 +257,7 @@ fn paint_archiving(ui: &Ui, p: &Palette, at: Pos2) -> f32 {
 
 pub fn child_row(ui: &mut Ui, state: &AppState, p: &Palette, id: &str) -> Option<Link> {
     let entry = state.agents.get(id)?;
-    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+    let size = Vec2::new(ui.available_width(), menu_row_height());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.has_focus() || pointer_in(ui, rect);
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hovered);
@@ -334,7 +337,7 @@ pub fn provider_child_row(
     p: &Palette,
     desc: &ProviderSubagentDescriptor,
 ) -> Option<Link> {
-    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+    let size = Vec2::new(ui.available_width(), menu_row_height());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.has_focus() || pointer_in(ui, rect);
     paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hovered);
@@ -519,7 +522,7 @@ mod tests {
                 let mut right = Pos2::ZERO;
                 let mut out = ctx.run_ui(raw, |ui| {
                     let top = ui.cursor().min;
-                    right = Pos2::new(ui.max_rect().right() - 14.0, top.y + MENU_ROW_HEIGHT * 0.5);
+                    right = Pos2::new(ui.max_rect().right() - 14.0, top.y + menu_row_height() * 0.5);
                     picked = provider_child_row(ui, &state, &p, &desc).or(picked.take());
                 });
                 out.textures_delta.clear();

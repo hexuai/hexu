@@ -1086,6 +1086,9 @@ pub fn compute_frame_key(
     h = hash_u64(h, state.graph.revision());
     h = hash_u64(h, state.spydr.awaiting() as u64);
     h = hash_u64(h, state.bug_reports.revision);
+    if state.palette.win2k {
+        h = hash_u64(h, crate::ui::win2k_window::look_key());
+    }
     h = hash_u64(h, state.config.disabled_plugin_uis.len() as u64);
     for id in &state.config.disabled_plugin_uis {
         h = fnv_bytes(h, id.as_bytes());

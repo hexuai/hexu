@@ -1,4 +1,5 @@
 use crate::config::DEFAULT_UI_FONT_SIZE;
+use crate::win2k;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
@@ -71,11 +72,13 @@ pub enum ThemeKind {
     Afterburner,
     #[serde(alias = "liquid-glass", alias = "vista", alias = "aero", alias = "glass", alias = "vista-aero")]
     LiquidGlass,
+    #[serde(alias = "win2k")]
+    Windows2000,
 }
 
 impl ThemeKind {
     /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -89,6 +92,7 @@ impl ThemeKind {
         Self::AntigravityLight,
         Self::Afterburner,
         Self::LiquidGlass,
+        Self::Windows2000,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -106,6 +110,7 @@ impl ThemeKind {
             Self::AntigravityLight => "Antigravity Light",
             Self::Afterburner => "Afterburner",
             Self::LiquidGlass => "Liquid Glass",
+            Self::Windows2000 => "Windows 2000",
         }
     }
 
@@ -123,7 +128,8 @@ impl ThemeKind {
             Self::Antigravity => Self::AntigravityLight,
             Self::AntigravityLight => Self::Afterburner,
             Self::Afterburner => Self::LiquidGlass,
-            Self::LiquidGlass => Self::Light,
+            Self::LiquidGlass => Self::Windows2000,
+            Self::Windows2000 => Self::Light,
         }
     }
 
@@ -144,6 +150,7 @@ impl ThemeKind {
             "liquid-glass" | "liquidglass" | "liquid glass" | "vista" | "aero" | "vista-aero" | "glass" | "frutiger-aero" => {
                 Some(Self::LiquidGlass)
             }
+            "win2k" | "windows-2000" | "windows2000" | "windows 2000" => Some(Self::Windows2000),
             _ => None,
         }
     }
@@ -164,6 +171,7 @@ impl ThemeKind {
             Self::AntigravityLight => Color32::from_rgb(0xD5, 0xE3, 0xF5),
             Self::Afterburner => Color32::from_rgb(0xFF, 0xAE, 0x42),
             Self::LiquidGlass => Color32::from_rgb(0x4C, 0xC8, 0xF0),
+            Self::Windows2000 => win2k::DESKTOP,
         }
     }
 
@@ -182,7 +190,7 @@ impl ThemeKind {
     }
 
     pub const fn is_dark(self) -> bool {
-        !matches!(self, Self::Light | Self::AntigravityLight)
+        !matches!(self, Self::Light | Self::AntigravityLight | Self::Windows2000)
     }
 }
 
@@ -246,9 +254,11 @@ impl GlassMaterial {
 }
 
 /// Complete semantic color palette matching Paseo's `src/styles/theme.ts` and `derive-colors.ts`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
+    /// Draws bevels, square corners and pixel icons, see [`win2k`].
+    pub win2k: bool,
     pub swatch: Color32,
     /// Optional translucent frosted/glossy glass material finish.
     pub glass: Option<GlassMaterial>,
@@ -351,6 +361,51 @@ impl Palette {
             ThemeKind::AntigravityLight => Self::antigravity_light(),
             ThemeKind::Afterburner => Self::afterburner(),
             ThemeKind::LiquidGlass => Self::liquid_glass(),
+            ThemeKind::Windows2000 => Self::windows_2000(),
+        }
+    }
+
+    /// The palette of a page of controls, which is grey instead of white in the Windows 2000 theme.
+    pub const fn on_face(self) -> Self {
+        if !self.win2k {
+            return self;
+        }
+        Self { surface0: win2k::FACE, ..self }
+    }
+
+    /// The palette for what is drawn on a selected row, whose fill is dark in the Windows 2000
+    /// theme.
+    pub const fn on_selection(self) -> Self {
+        if !self.win2k {
+            return self;
+        }
+        const WHITE: Color32 = Color32::WHITE;
+        const QUIET: Color32 = Color32::from_rgb(0xC6, 0xCF, 0xE6);
+        Self {
+            foreground: WHITE,
+            foreground_muted: WHITE,
+            foreground_extra_muted: QUIET,
+            accent_bright: WHITE,
+            surface_sidebar: win2k::SELECTION,
+            surface1: win2k::SELECTION,
+            status_success: Color32::from_rgb(0x9C, 0xE8, 0xA6),
+            status_danger: Color32::from_rgb(0xFF, 0xB3, 0xAB),
+            status_warning: Color32::from_rgb(0xFF, 0xD9, 0x8A),
+            dot_running: Color32::from_rgb(0xA6, 0xCA, 0xF0),
+            dot_idle: QUIET,
+            ..self
+        }
+    }
+
+    /// The palette for what is drawn on the desktop of the Windows 2000 theme.
+    pub const fn on_desktop(self) -> Self {
+        Self {
+            dark: true,
+            surface0: win2k::DESKTOP,
+            foreground: Color32::WHITE,
+            foreground_muted: Color32::from_rgb(0xE4, 0xEC, 0xF6),
+            accent_bright: Color32::from_rgb(0xA6, 0xCA, 0xF0),
+            ..self
         }
     }
 
@@ -506,6 +561,9 @@ impl Palette {
 
     /// Like [`Self::in_row`], for a row with the opaque fill `under`.
     pub fn in_row_on(&self, selected: bool, under: Color32) -> Self {
+        if selected && self.win2k && under == win2k::SELECTION {
+            return self.on_selection();
+        }
         let mut row = *self;
         if selected {
             row.status_warning = self.status_text(self.status_warning, under);
@@ -518,6 +576,9 @@ impl Palette {
 
     /// Whether links need an underline because their colour is close to that of the text.
     pub fn underlines_links(&self) -> bool {
+        if self.win2k {
+            return true;
+        }
         let (link, text) = (self.accent_text().to_array(), self.foreground.to_array());
         link.iter().zip(text).all(|(a, b)| a.abs_diff(b) < 48)
     }
@@ -525,6 +586,7 @@ impl Palette {
     const fn dark_base() -> Self {
         Self {
             dark: true,
+            win2k: false,
             swatch: ThemeKind::PaseoDark.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
@@ -868,10 +930,54 @@ impl Palette {
         p
     }
 
+    /// The Windows Standard scheme of Windows 2000, with win2kcss's darker greys for text.
+    const fn windows_2000() -> Self {
+        let mut p = Self::light();
+        p.win2k = true;
+        p.swatch = ThemeKind::Windows2000.swatch();
+        p.surface0 = win2k::WINDOW;
+        p.surface_sidebar = win2k::FACE;
+        p.surface1 = win2k::FACE;
+        p.surface2 = win2k::FACE;
+        p.surface3 = Color32::from_rgb(0xBE, 0xB9, 0xAF);
+        p.surface4 = Color32::from_rgb(0xA9, 0xA4, 0x9A);
+        p.surface_hover = Color32::from_rgb(0xEC, 0xEA, 0xE5);
+        p.surface_selected = win2k::SELECTION;
+        p.surface_sidebar_hover = Color32::from_rgb(0xEC, 0xEA, 0xE5);
+        p.surface_sidebar_selected = win2k::SELECTION;
+        p.border = win2k::PEN;
+        p.border_accent = win2k::PEN_WINDOW;
+        p.border_focus = win2k::PEN_FOCUS;
+        p.tree_guide = win2k::PEN_TREE;
+        p.foreground = Color32::from_rgb(0x00, 0x00, 0x00);
+        p.foreground_muted = Color32::from_rgb(0x40, 0x40, 0x40);
+        p.foreground_extra_muted = Color32::from_rgb(0x58, 0x58, 0x58);
+        p.accent = win2k::SELECTION;
+        p.accent_hover = Color32::from_rgb(0x1C, 0x3A, 0x8A);
+        p.accent_bright = Color32::from_rgb(0x00, 0x00, 0xC0);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0x9E, 0x00, 0x00);
+        p.status_success = Color32::from_rgb(0x00, 0x60, 0x10);
+        p.status_danger = Color32::from_rgb(0x9E, 0x00, 0x00);
+        p.status_warning = Color32::from_rgb(0x6E, 0x48, 0x00);
+        p.status_merged = Color32::from_rgb(0x66, 0x00, 0x99);
+        p.dot_running = Color32::from_rgb(0x00, 0x40, 0xD0);
+        p.dot_warning = Color32::from_rgb(0xE0, 0x9A, 0x00);
+        p.dot_danger = Color32::from_rgb(0xD8, 0x18, 0x08);
+        p.dot_success = Color32::from_rgb(0x00, 0x98, 0x20);
+        p.dot_idle = Color32::from_rgb(0x80, 0x80, 0x80);
+        p.diff_add_text = Color32::from_rgb(0x00, 0x60, 0x10);
+        p.diff_del_text = Color32::from_rgb(0x9E, 0x00, 0x00);
+        p.diff_add_bg = rgba_translucent(0x20, 0xB0, 0x40, 44);
+        p.diff_del_bg = rgba_translucent(0xE0, 0x30, 0x20, 36);
+        p
+    }
+
     /// Light: crisp white surfaces with forest green accent.
     const fn light() -> Self {
         Self {
             dark: false,
+            win2k: false,
             swatch: ThemeKind::Light.swatch(),
             glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -960,6 +1066,11 @@ pub fn apply_theme_resolved(
     apply_palette(ctx, kind.name(), p, text_rendering);
 }
 
+/// The interface fonts of the Windows 2000 theme or of the others.
+pub fn fonts_of(win2k: bool) -> egui::FontDefinitions {
+    if win2k { win2k::fonts() } else { fastframe_fonts::FontSetup::default().definitions() }
+}
+
 /// Applies an arbitrary resolved `Palette` (built-in or plugin-contributed) to the egui context.
 pub fn apply_palette(
     ctx: &egui::Context,
@@ -967,6 +1078,8 @@ pub fn apply_palette(
     p: Palette,
     text_rendering: &fastframe_text::TextRendering,
 ) {
+    let rendering =
+        if p.win2k { win2k::text_rendering(text_rendering) } else { *text_rendering };
     // Sync fastframe-ui look + theme appearance.
     let ff_theme = fastframe_ui::Theme::new(
         name,
@@ -1059,7 +1172,7 @@ pub fn apply_palette(
         v.warn_fg_color = p.status_warning;
         v.error_fg_color = p.status_danger;
 
-        text_rendering.apply_to_visuals(&mut v);
+        rendering.apply_to_visuals(&mut v);
         style.visuals = v;
 
         style.spacing.item_spacing = egui::vec2(6.0, 6.0);
@@ -1086,6 +1199,9 @@ pub fn apply_palette(
         // Overlays open opaque on frame 0; zero also prevents delayed_highlight
         // from resetting hovered scrollbars to 0 after retained frames.
         style.animation_time = 0.0;
+        if p.win2k {
+            apply_win2k_style(style);
+        }
     });
     apply_calm(ctx);
 }
@@ -1101,6 +1217,43 @@ pub fn apply_calm(ctx: &egui::Context) {
             egui::style::ScrollAnimation::new(2800.0, egui::Rangef::new(0.08, 0.18))
         };
     });
+}
+
+/// Hard edges, solid scroll bars and no fades. The pens reach egui's own frames through this.
+fn apply_win2k_style(style: &mut egui::Style) {
+    let v = &mut style.visuals;
+    v.window_stroke = Stroke::new(1.0, win2k::PEN_WINDOW);
+    v.window_corner_radius = CornerRadius::ZERO;
+    v.menu_corner_radius = CornerRadius::ZERO;
+    v.window_shadow = egui::Shadow::NONE;
+    v.popup_shadow = egui::Shadow::NONE;
+    v.extreme_bg_color = win2k::TRACK;
+    v.selection.bg_fill = win2k::SELECTION;
+    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    let widgets = &mut v.widgets;
+    for state in [
+        &mut widgets.noninteractive,
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.corner_radius = CornerRadius::ZERO;
+        state.bg_fill = win2k::THUMB;
+    }
+    style.spacing.menu_margin = egui::Margin::same(2);
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: false,
+        bar_width: win2k::SCROLL_BAR,
+        handle_min_length: 24.0,
+        bar_inner_margin: 0.0,
+        bar_outer_margin: 0.0,
+        foreground_color: false,
+        ..egui::style::ScrollStyle::solid()
+    };
+    style.spacing.scroll.fade.strength = 0.0;
+    style.interaction.tooltip_delay = 0.4;
+    style.animation_time = 0.0;
 }
 
 /// The WCAG contrast ratio of two opaque colours.
@@ -1253,7 +1406,7 @@ mod tests {
             .into_iter()
             .filter(|kind| Palette::for_theme(*kind).underlines_links())
             .collect();
-        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus]);
+        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000]);
     }
 
     #[test]

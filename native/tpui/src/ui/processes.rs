@@ -29,13 +29,14 @@ use crate::ui::suggestions::{PendingCleanupPrompt, show_cleanup_confirm_modal, s
 use crate::ui::units::show_units;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, Tone, empty_state, first_baseline, hairline, hover_fill,
-    CONTROL_HEIGHT, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_meter,
+    CONTROL_HEIGHT, muted, neutral_fill, page, page_header, paint_cached_text, paint_hover, paint_disclosure, paint_icon, paint_meter,
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, text_tooltip,
     tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
     submenu_row, SelectStyle, TILE_GAP, TILE_PAD, select,
 };
 use egui::emath::GuiRounding as _;
+use crate::win2k;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
@@ -3888,6 +3889,9 @@ fn show_column_titles(
     let (row, slot) = ui.allocate_exact_size(size, Sense::hover());
     let cy = row.center().y;
     let columns = Columns::new(row, show_gpu, show_net, view.mode);
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), row, win2k::FACE, win2k::Edge::Raised);
+    }
     let font = ui_font(Weight::Medium, 12.0);
     let titles = [
         (SortColumn::Name, "Name", Some(row.left() + 16.0)),
@@ -3930,10 +3934,11 @@ fn show_column_titles(
             .galley_with_override_text_color(pos, galley, color);
         if sorted {
             let from_top = (column == SortColumn::Name) == view.reversed;
-            let arrow = if from_top {
-                Icon::ArrowDown
-            } else {
-                Icon::ArrowUp
+            let arrow = match (from_top, p.win2k) {
+                (true, false) => Icon::ArrowDown,
+                (false, false) => Icon::ArrowUp,
+                (true, true) => Icon::ChevronDown,
+                (false, true) => Icon::ChevronUp,
             };
             paint_icon(ui, arrow, Pos2::new(arrow_x, cy), 12.0, color);
         }
@@ -4072,17 +4077,12 @@ fn show_row(
     }
     let mut left = rect.left() + FIRST_CHEVRON_X + f32::from(row.depth) * INDENT;
     if let Some(open) = row.open {
-        let chevron = if open {
-            Icon::ChevronDown
-        } else {
-            Icon::ChevronRight
-        };
         let tint = if hovered {
             p.foreground
         } else {
             p.foreground_muted
         };
-        paint_icon(ui, chevron, Pos2::new(left, cy), 14.0, tint);
+        paint_disclosure(ui, p, Pos2::new(left, cy), open, tint);
     } else if is_leaf_process && (hovered || inspected) {
         let dot_col = if inspected { p.accent_bright } else { p.foreground_extra_muted };
         ui.painter().circle_filled(Pos2::new(left, cy), 2.2, dot_col);

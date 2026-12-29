@@ -1,0 +1,1299 @@
+//! The Windows 2000 look, after win2kcss: system colours, bevels, glyphs, icons, scroll bars, fonts.
+//!
+//! Views draw rounded rects with a one-point border in every theme. This theme gives those borders
+//! colours of their own, the pens, and [`dress`] turns what was drawn with one into a bevel at the
+//! end of a frame. A pen is one step off the grey it stands for, so a line that is not turned into
+//! a bevel still has the right colour.
+
+use crate::icons::{FileIcon, Icon};
+use egui::emath::GuiRounding as _;
+use egui::epaint::RectShape;
+use egui::layers::ShapeIdx;
+use egui::{
+    Color32, Context, CornerRadius, FontDefinitions, Id, LayerId, Mesh, Order, Painter, Pos2, Rect,
+    Shape, StrokeKind, TextureId, Vec2,
+};
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub const fn rgb(hex: u32) -> Color32 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+pub const FACE: Color32 = rgb(0xD4_D0_C8);
+pub const HILIGHT: Color32 = rgb(0xFF_FF_FF);
+pub const SHADOW: Color32 = rgb(0x80_80_80);
+pub const DK_SHADOW: Color32 = rgb(0x40_40_40);
+pub const WINDOW: Color32 = rgb(0xFF_FF_FF);
+pub const SELECTION: Color32 = rgb(0x0A_24_6A);
+pub const INFO: Color32 = rgb(0xFF_FF_E1);
+pub const DESKTOP: Color32 = rgb(0x3A_6E_A5);
+/// Both ends of a caption, and the shade that keeps white text readable on the way.
+pub const CAPTION: [Color32; 3] = [rgb(0x0A_24_6A), rgb(0x2B_47_86), rgb(0xA6_CA_F0)];
+pub const IDLE_CAPTION: [Color32; 3] = [rgb(0x70_70_70), rgb(0x81_81_81), rgb(0xC0_C0_C0)];
+
+/// Borders: sunken around a field, raised around a control, etched around nothing.
+pub const PEN: Color32 = rgb(0x81_80_80);
+/// The outline of menus, dialogs and tooltips.
+pub const PEN_WINDOW: Color32 = rgb(0x80_81_80);
+/// Marks what has the keyboard focus.
+pub const PEN_FOCUS: Color32 = rgb(0x80_80_81);
+/// The dotted lines of a tree.
+pub const PEN_TREE: Color32 = rgb(0x81_81_80);
+/// The background and the handle of a scroll bar, as egui paints them.
+pub const TRACK: Color32 = rgb(0xD4_D0_C9);
+pub const THUMB: Color32 = rgb(0xD4_D1_C8);
+
+/// Width of a scroll bar and length of its arrow buttons.
+pub const SCROLL_BAR: f32 = 16.0;
+
+thread_local! {
+    static ACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this frame is drawn in the Windows 2000 theme, for code that has no palette at hand.
+pub fn is_active() -> bool {
+    ACTIVE.with(Cell::get)
+}
+
+pub fn set_active(active: bool) {
+    ACTIVE.with(|a| a.set(active));
+}
+
+/// A border of one or two lines, lit from the top left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    /// A button.
+    Raised,
+    /// A button that is held down.
+    Pressed,
+    /// A window, a menu, or a part of a scroll bar.
+    Window,
+    /// A field or a list.
+    Sunken,
+    /// A group box.
+    Etched,
+    /// A toolbar button under the pointer, or a chip.
+    RaisedThin,
+    /// A latched toolbar button, or a pane of a status bar.
+    SunkenThin,
+    /// A tooltip.
+    Flat,
+}
+
+impl Edge {
+    /// The colours at the top left and at the bottom right, of the outer line and the inner one.
+    const fn lines(self) -> [Option<(Color32, Color32)>; 2] {
+        match self {
+            Self::Raised => [Some((HILIGHT, DK_SHADOW)), Some((FACE, SHADOW))],
+            Self::Pressed => [Some((DK_SHADOW, HILIGHT)), Some((SHADOW, FACE))],
+            Self::Window => [Some((FACE, DK_SHADOW)), Some((HILIGHT, SHADOW))],
+            Self::Sunken => [Some((SHADOW, HILIGHT)), Some((DK_SHADOW, FACE))],
+            Self::Etched => [Some((SHADOW, HILIGHT)), Some((HILIGHT, SHADOW))],
+            Self::RaisedThin => [Some((HILIGHT, SHADOW)), None],
+            Self::SunkenThin => [Some((SHADOW, HILIGHT)), None],
+            Self::Flat => [Some((Color32::BLACK, Color32::BLACK)), None],
+        }
+    }
+}
+
+/// The width of a bevel's line in points: one, rounded down to whole pixels.
+pub fn line(ppp: f32) -> f32 {
+    ppp.floor().max(1.0) / ppp
+}
+
+fn add_edge(mesh: &mut Mesh, rect: Rect, edge: Edge, ppp: f32) {
+    let w = line(ppp);
+    let mut r = rect;
+    for (top_left, bottom_right) in edge.lines().into_iter().flatten() {
+        if r.width() < 2.0 * w || r.height() < 2.0 * w {
+            return;
+        }
+        // Both far corners belong to the bottom right.
+        mesh.add_colored_rect(Rect::from_min_max(r.min, Pos2::new(r.right() - w, r.top() + w)), top_left);
+        mesh.add_colored_rect(
+            Rect::from_min_max(Pos2::new(r.left(), r.top() + w), Pos2::new(r.left() + w, r.bottom() - w)),
+            top_left,
+        );
+        mesh.add_colored_rect(Rect::from_min_max(Pos2::new(r.left(), r.bottom() - w), r.max), bottom_right);
+        mesh.add_colored_rect(
+            Rect::from_min_max(Pos2::new(r.right() - w, r.top()), Pos2::new(r.right(), r.bottom() - w)),
+            bottom_right,
+        );
+        r = r.shrink(w);
+    }
+}
+
+/// `rect` filled with `fill` inside `edge`.
+fn bevel(rect: Rect, fill: Color32, edge: Edge, ppp: f32) -> Mesh {
+    let rect = rect.round_to_pixels(ppp);
+    let mut mesh = Mesh::default();
+    if fill != Color32::TRANSPARENT {
+        mesh.add_colored_rect(rect, fill);
+    }
+    add_edge(&mut mesh, rect, edge, ppp);
+    mesh
+}
+
+/// Paints `rect` filled with `fill` inside `edge`.
+pub fn paint_bevel(painter: &Painter, rect: Rect, fill: Color32, edge: Edge) {
+    painter.add(bevel_shape(painter.ctx(), rect, fill, edge));
+}
+
+/// What [`paint_bevel`] paints, for a place kept free behind content that comes first.
+pub fn bevel_shape(ctx: &Context, rect: Rect, fill: Color32, edge: Edge) -> Shape {
+    Shape::mesh(bevel(rect, fill, edge, ctx.pixels_per_point()))
+}
+
+/// A white checkerboard with clear gaps.
+fn checker(ctx: &Context) -> TextureId {
+    let id = Id::unique("win2k_checker");
+    if let Some(handle) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return handle.id();
+    }
+    let (on, off) = (Color32::WHITE, Color32::TRANSPARENT);
+    let image = egui::ColorImage::new([2, 2], vec![on, off, off, on]);
+    let handle = ctx.load_texture("win2k_checker", image, egui::TextureOptions::NEAREST_REPEAT);
+    let texture = handle.id();
+    ctx.data_mut(|d| d.insert_temp(id, handle));
+    texture
+}
+
+/// Every other pixel of `rect` in `color`.
+fn dither(texture: TextureId, rect: Rect, color: Color32, ppp: f32) -> Mesh {
+    let rect = rect.round_to_pixels(ppp);
+    let period = 2.0 * line(ppp);
+    let uv = Rect::from_min_max((rect.min.to_vec2() / period).to_pos2(), (rect.max.to_vec2() / period).to_pos2());
+    let mut mesh = Mesh::with_texture(texture);
+    mesh.add_rect_with_uv(rect, uv, color);
+    mesh
+}
+
+/// Paints every other pixel of `rect` in `color`.
+pub fn paint_dither(painter: &Painter, rect: Rect, color: Color32) {
+    let ctx = painter.ctx();
+    painter.add(Shape::mesh(dither(checker(ctx), rect, color, ctx.pixels_per_point())));
+}
+
+/// Darkens every other pixel of `rect`, as behind the dialog that shuts Windows down.
+pub fn paint_dialog_shade(painter: &Painter, rect: Rect) {
+    paint_dither(painter, rect, Color32::from_black_alpha(150));
+}
+
+fn add_dotted_frame(mesh: &mut Mesh, texture: TextureId, rect: Rect, color: Color32, ppp: f32) {
+    let w = line(ppp);
+    let r = rect.round_to_pixels(ppp);
+    for side in [
+        r.with_max_y(r.top() + w),
+        r.with_min_y(r.bottom() - w),
+        Rect::from_min_max(Pos2::new(r.left(), r.top() + w), Pos2::new(r.left() + w, r.bottom() - w)),
+        Rect::from_min_max(Pos2::new(r.right() - w, r.top() + w), Pos2::new(r.right(), r.bottom() - w)),
+    ] {
+        mesh.append(dither(texture, side, color, ppp));
+    }
+}
+
+/// Paints the dotted frame of what has the focus.
+pub fn paint_focus(painter: &Painter, rect: Rect, color: Color32) {
+    let ctx = painter.ctx();
+    let texture = checker(ctx);
+    let mut mesh = Mesh::with_texture(texture);
+    add_dotted_frame(&mut mesh, texture, rect, color, ctx.pixels_per_point());
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Paints a caption: `colors` from left to right.
+pub fn paint_caption(painter: &Painter, rect: Rect, colors: [Color32; 3]) {
+    let rect = rect.round_to_pixels(painter.ctx().pixels_per_point());
+    let mut mesh = Mesh::default();
+    let middle = rect.left() + rect.width() * 0.65;
+    for (x, color) in [rect.left(), middle, rect.right()].into_iter().zip(colors) {
+        mesh.colored_vertex(Pos2::new(x, rect.top()), color);
+        mesh.colored_vertex(Pos2::new(x, rect.bottom()), color);
+    }
+    for i in [0, 2] {
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i + 1, i + 2, i + 3);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// A drawing in whole pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    Up,
+    Down,
+    Left,
+    Right,
+    Tick,
+    Cross,
+    Plus,
+    Minus,
+    Minimize,
+    Maximize,
+    Restore,
+}
+
+impl Glyph {
+    const fn rows(self) -> &'static [&'static str] {
+        match self {
+            Self::Up => &["   #   ", "  ###  ", " ##### ", "#######"],
+            Self::Down => &["#######", " ##### ", "  ###  ", "   #   "],
+            Self::Left => &["   #", "  ##", " ###", "####", " ###", "  ##", "   #"],
+            Self::Right => &["#   ", "##  ", "### ", "####", "### ", "##  ", "#   "],
+            Self::Tick => &["      #", "     ##", "#   ###", "## ### ", "#####  ", " ###   ", "  #    "],
+            Self::Cross => &[
+                "##    ##", " ##  ## ", "  ####  ", "   ##   ", "  ####  ", " ##  ## ", "##    ##",
+            ],
+            Self::Plus => &["  #  ", "  #  ", "#####", "  #  ", "  #  "],
+            Self::Minus => &["#####"],
+            Self::Minimize => &["      ", "      ", "      ", "      ", "      ", "      ", "######", "######"],
+            Self::Maximize => &[
+                "#########", "#########", "#       #", "#       #", "#       #", "#       #", "#       #",
+                "#       #", "#########",
+            ],
+            Self::Restore => &[
+                "  ######", "  ######", "  #    #", "###### #", "###### #", "#    ###", "#    #  ", "#    #  ",
+                "######  ",
+            ],
+        }
+    }
+}
+
+fn add_glyph(mesh: &mut Mesh, glyph: Glyph, center: Pos2, color: Color32, ppp: f32) {
+    let cell = line(ppp);
+    let rows = glyph.rows();
+    let columns = rows.iter().map(|row| row.len()).max().unwrap_or(0);
+    let size = Vec2::new(columns as f32, rows.len() as f32) * cell;
+    let origin = (center - size * 0.5).round_to_pixels(ppp);
+    for (y, row) in rows.iter().enumerate() {
+        let mut x = 0;
+        // One rect for each run of pixels.
+        for run in row.split_inclusive(' ') {
+            let on = run.trim_end().len();
+            if on > 0 {
+                let min = origin + Vec2::new(x as f32, y as f32) * cell;
+                mesh.add_colored_rect(Rect::from_min_size(min, Vec2::new(on as f32, 1.0) * cell), color);
+            }
+            x += run.len();
+        }
+    }
+}
+
+/// Paints `glyph` around `center`.
+pub fn paint_glyph(painter: &Painter, glyph: Glyph, center: Pos2, color: Color32) {
+    let mut mesh = Mesh::default();
+    add_glyph(&mut mesh, glyph, center, color, painter.ctx().pixels_per_point());
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Paints the tab of a property sheet whose page starts at the bottom of `rect`. The active one
+/// covers the edge of the page.
+pub fn paint_tab(painter: &Painter, rect: Rect, active: bool) {
+    let ppp = painter.ctx().pixels_per_point();
+    let w = line(ppp);
+    let mut r = rect.round_to_pixels(ppp);
+    if active {
+        r.max.y += w;
+    }
+    let mut mesh = Mesh::default();
+    let mut part = |x0: f32, y0: f32, x1: f32, y1: f32, color: Color32| {
+        mesh.add_colored_rect(Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)), color);
+    };
+    let (left, top, right, bottom) = (r.left(), r.top(), r.right(), r.bottom());
+    part(left + w, top + 2.0 * w, right - w, bottom, FACE);
+    part(left + 2.0 * w, top + w, right - 2.0 * w, top + 2.0 * w, FACE);
+    part(left, top + 2.0 * w, left + w, bottom, HILIGHT);
+    part(left + w, top + w, left + 2.0 * w, top + 2.0 * w, HILIGHT);
+    part(left + 2.0 * w, top, right - 2.0 * w, top + w, HILIGHT);
+    part(right - 2.0 * w, top + w, right - w, top + 2.0 * w, DK_SHADOW);
+    part(right - w, top + 2.0 * w, right, bottom, DK_SHADOW);
+    part(right - 2.0 * w, top + 2.0 * w, right - w, bottom, SHADOW);
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Paints the round mark of a choice of which one is picked.
+pub fn paint_radio(painter: &Painter, center: Pos2, picked: bool) {
+    painter.add(round_mark(center, picked, painter.ctx().pixels_per_point()));
+}
+
+/// Paints the box in front of a branch of a tree, with a plus while the branch is closed.
+pub fn paint_tree_box(painter: &Painter, center: Pos2, closed: bool) {
+    let ppp = painter.ctx().pixels_per_point();
+    let w = line(ppp);
+    let min = (center - Vec2::splat(4.5 * w)).round_to_pixels(ppp);
+    let rect = Rect::from_min_size(min, Vec2::splat(9.0 * w));
+    let mut mesh = Mesh::default();
+    mesh.add_colored_rect(rect, SHADOW);
+    mesh.add_colored_rect(rect.shrink(w), WINDOW);
+    let glyph = if closed { Glyph::Plus } else { Glyph::Minus };
+    add_glyph(&mut mesh, glyph, rect.center(), Color32::BLACK, ppp);
+    painter.add(Shape::mesh(mesh));
+}
+
+/// A sunken disc of 12 pixels, with a dot in it when it is `picked`.
+fn round_mark(center: Pos2, picked: bool, ppp: f32) -> Shape {
+    const SIDE: i32 = 12;
+    let w = line(ppp);
+    let min = (center - Vec2::splat(SIDE as f32 * 0.5 * w)).round_to_pixels(ppp);
+    let color = |x: i32, y: i32| {
+        let (dx, dy) = (x as f32 - 5.5, y as f32 - 5.5);
+        let lit = x + y >= SIDE - 1;
+        // The squares of the distances at which the rings of a disc on whole pixels end.
+        Some(match dx * dx + dy * dy {
+            d if d > 35.0 => return None,
+            d if d > 25.0 => if lit { HILIGHT } else { SHADOW },
+            d if d > 16.0 => if lit { FACE } else { DK_SHADOW },
+            d if d < 3.0 && picked => Color32::BLACK,
+            _ => WINDOW,
+        })
+    };
+    let mut mesh = Mesh::default();
+    for y in 0..SIDE {
+        let mut x = 0;
+        while x < SIDE {
+            let (start, fill) = (x, color(x, y));
+            while x < SIDE && color(x, y) == fill {
+                x += 1;
+            }
+            if let Some(fill) = fill {
+                let at = min + w * Vec2::new(start as f32, y as f32);
+                mesh.add_colored_rect(Rect::from_min_size(at, w * Vec2::new((x - start) as f32, 1.0)), fill);
+            }
+        }
+    }
+    Shape::mesh(mesh)
+}
+
+/// A scroll bar on screen. egui lets its handle run over the whole track; here an arrow button
+/// takes each end, and the handle is drawn between them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bar {
+    layer: LayerId,
+    vertical: bool,
+    track: Rect,
+    back: Rect,
+    on: Rect,
+    thumb: Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BarPart {
+    /// An arrow button; `on` leads to the end of the content.
+    Arrow { on: bool },
+    /// The track on one side of the handle.
+    Page { on: bool },
+    Thumb,
+}
+
+impl Bar {
+    fn new(layer: LayerId, track: Rect, handle: Rect, ppp: f32) -> Self {
+        let vertical = track.height() > track.width();
+        let at = |rect: Rect| if vertical { rect.y_range() } else { rect.x_range() };
+        let (whole, handle) = (at(track), at(handle));
+        let cross = if vertical { track.width() } else { track.height() };
+        let arrow = cross.min(whole.span() * 0.5);
+        let scale = (whole.span() - 2.0 * arrow) / whole.span();
+        let place = |v: f32| whole.min + arrow + (v - whole.min) * scale;
+        let part = |from: f32, to: f32| {
+            let rect = if vertical {
+                Rect::from_x_y_ranges(track.x_range(), from..=to)
+            } else {
+                Rect::from_x_y_ranges(from..=to, track.y_range())
+            };
+            rect.round_to_pixels(ppp)
+        };
+        Self {
+            layer,
+            vertical,
+            track: track.round_to_pixels(ppp),
+            back: part(whole.min, whole.min + arrow),
+            on: part(whole.max - arrow, whole.max),
+            thumb: part(place(handle.min), place(handle.max)),
+        }
+    }
+
+    fn part_at(&self, pos: Pos2) -> BarPart {
+        let before = if self.vertical { pos.y < self.thumb.top() } else { pos.x < self.thumb.left() };
+        if self.back.contains(pos) {
+            BarPart::Arrow { on: false }
+        } else if self.on.contains(pos) {
+            BarPart::Arrow { on: true }
+        } else if self.thumb.contains(pos) {
+            BarPart::Thumb
+        } else {
+            BarPart::Page { on: !before }
+        }
+    }
+
+    /// How far one step on `part` scrolls, as a wheel reports it.
+    fn step(&self, part: BarPart) -> Vec2 {
+        const LINE: f32 = 48.0;
+        let length = if self.vertical { self.track.height() } else { self.track.width() };
+        let (on, by) = match part {
+            BarPart::Arrow { on } => (on, LINE),
+            BarPart::Page { on } => (on, (length - LINE).max(LINE)),
+            BarPart::Thumb => return Vec2::ZERO,
+        };
+        let by = if on { -by } else { by };
+        if self.vertical { Vec2::new(0.0, by) } else { Vec2::new(by, 0.0) }
+    }
+}
+
+/// What the pointer holds down on a scroll bar.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    at: Pos2,
+    part: BarPart,
+    /// When to scroll by another step.
+    next: f64,
+}
+
+fn bars_id() -> Id {
+    Id::unique("win2k_scroll_bars")
+}
+
+fn held_id() -> Id {
+    Id::unique("win2k_scroll_held")
+}
+
+/// Turns presses on the arrows and the track of a scroll bar into steps, before egui sees them as
+/// a jump to that place.
+pub fn steer_scroll_bars(ctx: &Context, input: &mut egui::RawInput) {
+    const DELAY: f64 = 0.35;
+    const REPEAT: f64 = 0.05;
+    let bars: Arc<Vec<Bar>> = ctx.data(|d| d.get_temp(bars_id())).unwrap_or_default();
+    let mut held: Option<Held> = ctx.data(|d| d.get_temp(held_id()));
+    if bars.is_empty() && held.is_none() {
+        return;
+    }
+    let bar_at = |pos: Pos2| {
+        let layer = ctx.layer_id_at(pos).unwrap_or(LayerId::background());
+        bars.iter().rev().find(|bar| bar.track.contains(pos) && bar.layer == layer)
+    };
+    let now = input.time.unwrap_or_else(|| ctx.input(|i| i.time));
+    let mut steps = Vec::new();
+    input.events.retain(|event| {
+        let egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } = event else {
+            return true;
+        };
+        if !pressed {
+            return held.take().is_none();
+        }
+        let Some(bar) = bar_at(*pos) else {
+            return true;
+        };
+        let part = bar.part_at(*pos);
+        if part == BarPart::Thumb {
+            return true;
+        }
+        steps.push(bar.step(part));
+        held = Some(Held { at: *pos, part, next: now + DELAY });
+        false
+    });
+    if let Some(held) = &mut held {
+        if now >= held.next {
+            // A page stops where the handle has reached the pointer.
+            if let Some(bar) = bar_at(held.at).filter(|bar| bar.part_at(held.at) == held.part) {
+                steps.push(bar.step(held.part));
+            }
+            held.next = now + REPEAT;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64((held.next - now).max(0.0)));
+    }
+    input.events.extend(steps.into_iter().map(|delta| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    }));
+    ctx.data_mut(|d| {
+        if let Some(held) = held {
+            d.insert_temp(held_id(), held);
+        } else {
+            d.remove::<Held>(held_id());
+        }
+    });
+}
+
+struct Dresser {
+    ppp: f32,
+    checker: TextureId,
+    layer: LayerId,
+    clip: Rect,
+    held: Option<Held>,
+    bars: Vec<Bar>,
+    /// The track of a scroll bar whose handle comes next.
+    track: Option<Rect>,
+}
+
+impl Dresser {
+    fn shape(&mut self, shape: &mut Shape) {
+        match shape {
+            Shape::Vec(shapes) => {
+                for shape in shapes {
+                    self.shape(shape);
+                }
+            }
+            Shape::Rect(rect) => {
+                if let Some(dressed) = self.rect(rect) {
+                    *shape = dressed;
+                }
+            }
+            Shape::LineSegment { points: [from, to], stroke }
+                if stroke.width > 0.0 && matches!(stroke.color, PEN | PEN_WINDOW | PEN_FOCUS) =>
+            {
+                let half = stroke.width * 0.5;
+                let line = Rect::from_two_pos(*from, *to);
+                if from.y == to.y {
+                    *shape = self.groove(line.expand2(Vec2::new(0.0, half)));
+                } else if from.x == to.x {
+                    *shape = self.groove(line.expand2(Vec2::new(half, 0.0)));
+                }
+            }
+            Shape::Circle(circle)
+                if circle.stroke.width > 0.0 && matches!(circle.stroke.color, PEN | PEN_WINDOW | PEN_FOCUS) =>
+            {
+                *shape = round_mark(circle.center, false, self.ppp);
+            }
+            _ => {}
+        }
+    }
+
+    /// An etched line that starts at the top left of `rect` and is as long as it.
+    fn groove(&self, rect: Rect) -> Shape {
+        let w = line(self.ppp);
+        let rect = rect.round_to_pixels(self.ppp);
+        let mut mesh = Mesh::default();
+        let (dark, light) = if rect.width() >= rect.height() {
+            let dark = rect.with_max_y(rect.top() + w);
+            (dark, dark.translate(Vec2::new(0.0, w)))
+        } else {
+            let dark = rect.with_max_x(rect.left() + w);
+            (dark, dark.translate(Vec2::new(w, 0.0)))
+        };
+        mesh.add_colored_rect(dark, SHADOW);
+        mesh.add_colored_rect(light, HILIGHT);
+        Shape::mesh(mesh)
+    }
+
+    fn rect(&mut self, rect: &mut RectShape) -> Option<Shape> {
+        if rect.blur_width > 0.0 {
+            return Some(Shape::Noop);
+        }
+        rect.corner_radius = CornerRadius::ZERO;
+        if rect.brush.is_some() {
+            return None;
+        }
+        match rect.fill {
+            TRACK => {
+                self.track = Some(rect.rect);
+                return Some(Shape::Noop);
+            }
+            THUMB => {
+                let track = self.track.take()?;
+                return Some(self.scroll_bar(track, rect.rect));
+            }
+            PEN if rect.rect.size().min_elem() < 2.0 => return Some(self.groove(rect.rect)),
+            PEN_TREE => return Some(Shape::mesh(dither(self.checker, rect.rect, SHADOW, self.ppp))),
+            _ => {}
+        }
+        if rect.stroke.width <= 0.0 {
+            return None;
+        }
+        let outline = match rect.stroke_kind {
+            StrokeKind::Inside => rect.rect,
+            StrokeKind::Middle => rect.rect.expand(rect.stroke.width * 0.5),
+            StrokeKind::Outside => rect.rect.expand(rect.stroke.width),
+        };
+        let fill = rect.fill;
+        let edge = match rect.stroke.color {
+            PEN_WINDOW if self.layer.order == Order::Tooltip => {
+                return Some(Shape::mesh(bevel(outline, INFO, Edge::Flat, self.ppp)));
+            }
+            PEN_FOCUS if fill == Color32::TRANSPARENT => {
+                let mut mesh = Mesh::with_texture(self.checker);
+                add_dotted_frame(&mut mesh, self.checker, outline.shrink(2.0), Color32::BLACK, self.ppp);
+                return Some(Shape::mesh(mesh));
+            }
+            PEN | PEN_WINDOW | PEN_FOCUS if fill == Color32::TRANSPARENT => Edge::Etched,
+            PEN | PEN_WINDOW | PEN_FOCUS if fill == WINDOW => Edge::Sunken,
+            PEN | PEN_FOCUS => Edge::RaisedThin,
+            PEN_WINDOW => Edge::Window,
+            _ => return None,
+        };
+        Some(Shape::mesh(bevel(outline, fill, edge, self.ppp)))
+    }
+
+    fn scroll_bar(&mut self, track: Rect, handle: Rect) -> Shape {
+        let bar = Bar::new(self.layer, track, handle, self.ppp);
+        if !self.clip.intersects(bar.track) {
+            return Shape::Noop;
+        }
+        let held = self.held.filter(|held| bar.track.contains(held.at)).map(|held| held.part);
+        let mut mesh = Mesh::default();
+        mesh.add_colored_rect(bar.track, FACE);
+        let mut shapes = vec![
+            Shape::mesh(mesh),
+            Shape::mesh(dither(self.checker, bar.track, HILIGHT, self.ppp)),
+        ];
+        let mut mesh = Mesh::default();
+        let (back, on) = if bar.vertical { (Glyph::Up, Glyph::Down) } else { (Glyph::Left, Glyph::Right) };
+        for (rect, glyph, is_on) in [(bar.back, back, false), (bar.on, on, true)] {
+            let down = held == Some(BarPart::Arrow { on: is_on });
+            let edge = if down { Edge::SunkenThin } else { Edge::Window };
+            mesh.append(bevel(rect, FACE, edge, self.ppp));
+            let shift = if down { line(self.ppp) } else { 0.0 };
+            add_glyph(&mut mesh, glyph, rect.center() + Vec2::splat(shift), Color32::BLACK, self.ppp);
+        }
+        mesh.append(bevel(bar.thumb, FACE, Edge::Window, self.ppp));
+        shapes.push(Shape::mesh(mesh));
+        self.bars.push(bar);
+        Shape::Vec(shapes)
+    }
+}
+
+/// Squares off everything drawn in this frame, drops its soft shadows, and turns pens into bevels.
+pub fn dress(ctx: &Context) {
+    let mut layers: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    if !layers.contains(&LayerId::background()) {
+        layers.push(LayerId::background());
+    }
+    let mut dresser = Dresser {
+        ppp: ctx.pixels_per_point(),
+        checker: checker(ctx),
+        layer: LayerId::background(),
+        clip: Rect::NOTHING,
+        held: ctx.data(|d| d.get_temp(held_id())),
+        bars: Vec::new(),
+        track: None,
+    };
+    ctx.graphics_mut(|graphics| {
+        for layer in layers {
+            let Some(list) = graphics.get_mut(layer) else {
+                continue;
+            };
+            dresser.layer = layer;
+            for i in 0..list.next_idx().0 {
+                list.mutate_shape(ShapeIdx(i), |clipped| {
+                    dresser.clip = clipped.clip_rect;
+                    dresser.shape(&mut clipped.shape);
+                });
+            }
+        }
+    });
+    ctx.data_mut(|d| d.insert_temp(bars_id(), Arc::new(dresser.bars)));
+}
+
+/// Forgets the scroll bars, so that presses reach those of another theme.
+pub fn undress(ctx: &Context) {
+    ctx.data_mut(|d| {
+        d.remove::<Arc<Vec<Bar>>>(bars_id());
+        d.remove::<Held>(held_id());
+    });
+}
+
+/// How this theme draws an [`Icon`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawing {
+    Art(Win2kIcon),
+    Glyph(Glyph),
+    /// The icon of every theme, in the colour of the text.
+    Tinted,
+}
+
+fastframe_icons::icons! {
+    /// The icons of win2kcss, painted in their own colours. Each holds a drawing of 32 pixels and
+    /// one of 16.
+    pub enum Win2kIcon {
+        prefix: "win2k-icon-",
+        directory: "../assets/icons/win2k/",
+        Add => "add",
+        AddRemove => "add-remove",
+        AdminTools => "admin-tools",
+        Back => "back",
+        Bell => "bell",
+        Branch => "branch",
+        BrandAntigravity => "brand-antigravity",
+        BrandClaude => "brand-claude",
+        BrandCopilot => "brand-copilot",
+        BrandCursor => "brand-cursor",
+        BrandGemini => "brand-gemini",
+        BrandGrok => "brand-grok",
+        BrandMistral => "brand-mistral",
+        BrandOpenAi => "brand-openai",
+        BrandOpenCode => "brand-opencode",
+        BrandPi => "brand-pi",
+        BrandQwen => "brand-qwen",
+        Calendar => "calendar",
+        Cards => "cards",
+        CdAudio => "cd-audio",
+        Chart => "chart",
+        Chat => "chat",
+        Check => "check",
+        Chip => "chip",
+        Clock => "clock",
+        Cloud => "cloud",
+        CollapseAll => "collapse-all",
+        Computer => "computer",
+        Copy => "copy",
+        Cut => "cut",
+        Database => "database",
+        DateTime => "date-time",
+        DiskClean => "disk-clean",
+        Display => "display",
+        Down => "down",
+        Edit => "edit",
+        Error => "error",
+        ExpandAll => "expand-all",
+        Favorites => "favorites",
+        File => "file",
+        FileArchive => "file-archive",
+        FileBatch => "file-batch",
+        FileChanges => "file-changes",
+        FileConfig => "file-config",
+        FileWeb => "file-web",
+        Filter => "filter",
+        Folder => "folder",
+        FolderBranch => "folder-branch",
+        FolderOpen => "folder-open",
+        FolderTasks => "folder-tasks",
+        Fonts => "fonts",
+        Forward => "forward",
+        FullScreen => "full-screen",
+        Gear => "gear",
+        Globe => "globe",
+        Hourglass => "hourglass",
+        Image => "image",
+        ImageMissing => "image-missing",
+        Info => "info",
+        Key => "key",
+        Keyboard => "keyboard",
+        Lightbulb => "lightbulb",
+        Lightning => "lightning",
+        Link => "link",
+        ListNumbers => "list-numbers",
+        Lock => "lock",
+        LogOff => "log-off",
+        LogOn => "log-on",
+        Mail => "mail",
+        Merge => "merge",
+        Microphone => "microphone",
+        MoveToFolder => "move-to-folder",
+        NetworkConnection => "network-connection",
+        NewFolder => "new-folder",
+        NewWindow => "new-window",
+        Paint => "paint",
+        PaneLeft => "pane-left",
+        PaneRight => "pane-right",
+        Paragraph => "paragraph",
+        Pause => "pause",
+        Pin => "pin",
+        Play => "play",
+        Plug => "plug",
+        PrintPreview => "print-preview",
+        Properties => "properties",
+        PullRequest => "pull-request",
+        PullRequestClosed => "pull-request-closed",
+        PullRequestDraft => "pull-request-draft",
+        Question => "question",
+        Quote => "quote",
+        Refresh => "refresh",
+        Remove => "remove",
+        Rename => "rename",
+        Restart => "restart",
+        Robot => "robot",
+        Script => "script",
+        Search => "search",
+        Send => "send",
+        Server => "server",
+        Settings => "settings",
+        Shield => "shield",
+        Smartphone => "smartphone",
+        Speaker => "speaker",
+        SpeakerOff => "speaker-off",
+        Stop => "stop",
+        Sunrise => "sunrise",
+        Swap => "swap",
+        Terminal => "terminal",
+        Text => "text",
+        Trash => "trash",
+        Undo => "undo",
+        Unlink => "unlink",
+        Unpin => "unpin",
+        Up => "up",
+        Update => "update",
+        User => "user",
+        Users => "users",
+        View => "view",
+        Warning => "warning",
+        Wizard => "wizard",
+        WordWrap => "word-wrap",
+        Workgroup => "workgroup",
+    }
+}
+
+impl Win2kIcon {
+    /// The drawing for a square of `px` pixels. The file shows the one of 32 pixels.
+    pub fn svg(self, px: u32) -> Vec<u8> {
+        if px >= 24 {
+            return self.bytes().to_vec();
+        }
+        let svg = std::str::from_utf8(self.bytes()).unwrap_or_default();
+        svg.replacen(r#"<g class="l""#, r#"<g class="l" display="none""#, 1)
+            .replacen(r#"<g class="s" display="none""#, r#"<g class="s""#, 1)
+            .into_bytes()
+    }
+
+    /// The size in points at which an icon meant to be `size` points wide keeps its pixels.
+    pub fn size(size: f32, ppp: f32) -> f32 {
+        let px = size * ppp;
+        let px = if px < 19.0 {
+            16.0
+        } else if px < 28.0 && ppp > 1.0 {
+            24.0
+        } else {
+            32.0 * (px / 32.0).round().max(1.0)
+        };
+        px / ppp
+    }
+}
+
+pub const fn drawing(icon: Icon) -> Drawing {
+    use Win2kIcon as W;
+    let art = match icon {
+        Icon::Archive => W::FileArchive,
+        Icon::ArrowDown => W::Down,
+        Icon::ArrowLeft => W::Back,
+        Icon::ArrowLeftRight | Icon::ArrowRightLeft => W::Swap,
+        Icon::ArrowRight => W::Forward,
+        Icon::ArrowUp => W::Up,
+        Icon::Bell => W::Bell,
+        Icon::Blocks => W::AddRemove,
+        Icon::Bot => W::Robot,
+        Icon::Brain => W::Lightbulb,
+        Icon::BrushCleaning => W::DiskClean,
+        Icon::CalendarDays => W::Calendar,
+        Icon::CircleAlert | Icon::CircleX => W::Error,
+        Icon::CircleArrowUp => W::Update,
+        Icon::CircleCheck => W::Check,
+        Icon::CirclePause | Icon::Pause => W::Pause,
+        Icon::CirclePlay | Icon::Play => W::Play,
+        Icon::CircleStop => W::Stop,
+        Icon::CircleUserRound => W::User,
+        Icon::Clock => W::Clock,
+        Icon::Cloud => W::Cloud,
+        Icon::Copy => W::Copy,
+        Icon::Cpu => W::Chip,
+        Icon::ExternalLink => W::NewWindow,
+        Icon::Eye => W::PrintPreview,
+        Icon::File => W::File,
+        Icon::FileDiff => W::FileChanges,
+        Icon::FileText => W::Text,
+        Icon::Folder => W::Folder,
+        Icon::FolderGit2 => W::FolderBranch,
+        Icon::FolderOpen => W::FolderOpen,
+        Icon::FolderOutput => W::MoveToFolder,
+        Icon::FolderPen => W::Rename,
+        Icon::FolderPlus => W::NewFolder,
+        Icon::Gauge => W::Chart,
+        Icon::GitBranch | Icon::GitFork => W::Branch,
+        Icon::GitMerge => W::Merge,
+        Icon::GitPullRequest => W::PullRequest,
+        Icon::GitPullRequestClosed => W::PullRequestClosed,
+        Icon::GitPullRequestDraft => W::PullRequestDraft,
+        Icon::Globe => W::Globe,
+        Icon::Hourglass => W::Hourglass,
+        Icon::Image => W::Image,
+        Icon::ImageOff => W::ImageMissing,
+        Icon::Info => W::Info,
+        Icon::KeyRound => W::Key,
+        Icon::Link => W::Link,
+        Icon::ListChecks => W::Properties,
+        Icon::ListChevronsDownUp | Icon::ListCollapse => W::CollapseAll,
+        Icon::ListChevronsUpDown => W::ExpandAll,
+        Icon::ListFilter => W::Filter,
+        Icon::ListOrdered => W::ListNumbers,
+        Icon::Lock => W::Lock,
+        Icon::LogIn => W::LogOn,
+        Icon::LogOut => W::LogOff,
+        Icon::Maximize2 | Icon::Minimize2 => W::FullScreen,
+        Icon::MessageCircleQuestionMark => W::Question,
+        Icon::MessageSquare => W::Chat,
+        Icon::MicVocal => W::Microphone,
+        Icon::Monitor => W::Display,
+        Icon::Palette => W::Paint,
+        Icon::PanelLeft => W::PaneLeft,
+        Icon::PanelRight => W::PaneRight,
+        Icon::Pencil => W::Edit,
+        Icon::Pilcrow => W::Paragraph,
+        Icon::Pin => W::Pin,
+        Icon::PinOff => W::Unpin,
+        Icon::Plug => W::Plug,
+        Icon::Plus => W::Add,
+        Icon::Quote => W::Quote,
+        Icon::RefreshCw => W::Refresh,
+        Icon::RotateCcw => W::Restart,
+        Icon::Route => W::NetworkConnection,
+        Icon::Scissors => W::Cut,
+        Icon::Search => W::Search,
+        Icon::Waypoints => W::Workgroup,
+        Icon::Disc3 => W::CdAudio,
+        Icon::Volume2 => W::Speaker,
+        Icon::VolumeX => W::SpeakerOff,
+        Icon::Server => W::Server,
+        Icon::Settings => W::Gear,
+        Icon::ShieldCheck => W::Shield,
+        Icon::ShieldQuestionMark => W::Lock,
+        Icon::SlidersHorizontal => W::Settings,
+        Icon::Smartphone => W::Smartphone,
+        Icon::Sparkles => W::Wizard,
+        Icon::SquareDot => W::Edit,
+        Icon::SquareKanban => W::FolderTasks,
+        Icon::SquareMinus => W::Remove,
+        Icon::SquarePen => W::NewFolder,
+        Icon::SquarePlus => W::Add,
+        Icon::SquareSlash => W::Keyboard,
+        Icon::SquareTerminal => W::Terminal,
+        Icon::Star => W::Favorites,
+        Icon::Summary => W::View,
+        Icon::Sunrise => W::Sunrise,
+        Icon::TextWrap => W::WordWrap,
+        Icon::TimerReset => W::DateTime,
+        Icon::Trash => W::Trash,
+        Icon::TriangleAlert => W::Warning,
+        Icon::Type => W::Fonts,
+        Icon::Undo2 => W::Undo,
+        Icon::Unlink => W::Unlink,
+        Icon::Users => W::Users,
+        Icon::Wallet => W::Cards,
+        Icon::Wrench => W::AdminTools,
+        Icon::Zap => W::Lightning,
+        Icon::BrandAntigravity => W::BrandAntigravity,
+        Icon::BrandClaude => W::BrandClaude,
+        Icon::BrandCursor => W::BrandCursor,
+        Icon::BrandCopilot => W::BrandCopilot,
+        Icon::BrandGemini => W::BrandGemini,
+        Icon::BrandGrok => W::BrandGrok,
+        Icon::BrandMistral => W::BrandMistral,
+        Icon::BrandOpenAi => W::BrandOpenAi,
+        Icon::BrandOpenCode => W::BrandOpenCode,
+        Icon::BrandPi => W::BrandPi,
+        Icon::BrandQwen => W::BrandQwen,
+        Icon::Check => return Drawing::Glyph(Glyph::Tick),
+        Icon::ChevronDown => return Drawing::Glyph(Glyph::Down),
+        Icon::ChevronLeft => return Drawing::Glyph(Glyph::Left),
+        Icon::ChevronRight => return Drawing::Glyph(Glyph::Right),
+        Icon::ChevronUp => return Drawing::Glyph(Glyph::Up),
+        Icon::X => return Drawing::Glyph(Glyph::Cross),
+        _ => return Drawing::Tinted,
+    };
+    Drawing::Art(art)
+}
+
+/// The icon for a file, by what the file holds.
+pub const fn file_drawing(icon: FileIcon) -> Win2kIcon {
+    match icon {
+        FileIcon::Console | FileIcon::Makefile => Win2kIcon::FileBatch,
+        FileIcon::Css | FileIcon::Html | FileIcon::Less | FileIcon::Sass | FileIcon::Svelte | FileIcon::Vue => {
+            Win2kIcon::FileWeb
+        }
+        FileIcon::Database => Win2kIcon::Database,
+        FileIcon::Document | FileIcon::Log | FileIcon::Markdown => Win2kIcon::Text,
+        FileIcon::Docker
+        | FileIcon::Git
+        | FileIcon::Gradle
+        | FileIcon::Hcl
+        | FileIcon::Json
+        | FileIcon::Settings
+        | FileIcon::Terraform
+        | FileIcon::Toml
+        | FileIcon::Xml
+        | FileIcon::Yaml => Win2kIcon::FileConfig,
+        FileIcon::File => Win2kIcon::File,
+        FileIcon::Image | FileIcon::Svg => Win2kIcon::Image,
+        FileIcon::Lock => Win2kIcon::Lock,
+        _ => Win2kIcon::Script,
+    }
+}
+
+/// Tahoma where it is installed, or a face with its widths. None may be shipped with the app.
+fn faces() -> Option<[PathBuf; 2]> {
+    const DIRECTORIES: [&str; 12] = [
+        "C:/Windows/Fonts",
+        "/System/Library/Fonts/Supplemental",
+        "/usr/share/fonts/TTF",
+        "/usr/share/fonts/tahoma",
+        "/usr/share/fonts/truetype/msttcorefonts",
+        "/usr/share/wine/fonts",
+        "/opt/wine-stable/share/wine/fonts",
+        "/opt/wine-staging/share/wine/fonts",
+        "/usr/share/fonts/truetype/dejavu",
+        "/usr/share/fonts/dejavu-sans-fonts",
+        "/usr/share/fonts/dejavu",
+        "/usr/local/share/fonts/dejavu",
+    ];
+    const NAMES: [[&str; 2]; 4] = [
+        ["tahoma.ttf", "tahomabd.ttf"],
+        ["Tahoma.ttf", "Tahoma Bold.ttf"],
+        ["Tahoma.ttf", "Tahomabd.ttf"],
+        ["DejaVuSansCondensed.ttf", "DejaVuSansCondensed-Bold.ttf"],
+    ];
+    NAMES.into_iter().find_map(|names| {
+        DIRECTORIES
+            .iter()
+            .map(|directory| names.map(|name| PathBuf::from(directory).join(name)))
+            .find(|files| files.iter().all(|file| file.is_file()))
+    })
+}
+
+/// Renames the `liga` features of a font, so that text keeps separate letters as in Windows 2000.
+/// `None` where the tables are not as expected, which leaves the rest as it is.
+fn split_ligatures(font: &mut [u8]) -> Option<()> {
+    fn number<const N: usize>(font: &[u8], at: usize) -> Option<usize> {
+        let bytes = font.get(at..at.checked_add(N)?)?;
+        Some(bytes.iter().fold(0, |n, byte| n << 8 | usize::from(*byte)))
+    }
+    let tables = number::<2>(font, 4)?;
+    let entry = (0..tables)
+        .map(|i| 12 + 16 * i)
+        .find(|at| font.get(*at..at + 4).is_some_and(|tag| tag == b"GSUB"))?;
+    let table = number::<4>(font, entry + 8)?;
+    let features = table.checked_add(number::<2>(font, table.checked_add(6)?)?)?;
+    for i in 0..number::<2>(font, features)? {
+        let at = features + 2 + 6 * i;
+        let tag = font.get_mut(at..at + 4)?;
+        if tag == b"liga" {
+            tag.copy_from_slice(b"----");
+        }
+    }
+    Some(())
+}
+
+/// The interface fonts of this theme: Tahoma in front of those of the other themes.
+pub fn fonts() -> FontDefinitions {
+    use fastframe_fonts::Weight;
+    let mut fonts = fastframe_fonts::FontSetup::default().definitions();
+    let read = |file: &PathBuf| {
+        let mut font = std::fs::read(file).ok()?;
+        let _ = split_ligatures(&mut font);
+        Some(Arc::new(egui::FontData::from_owned(font)))
+    };
+    let Some([regular, bold]) = faces().and_then(|[regular, bold]| Some([read(&regular)?, read(&bold)?])) else {
+        return fonts;
+    };
+    for (name, data, weights) in [
+        ("tahoma", regular, [Weight::Regular, Weight::Medium]),
+        ("tahoma-bold", bold, [Weight::SemiBold, Weight::Bold]),
+    ] {
+        fonts.font_data.insert(name.to_owned(), data);
+        for weight in weights {
+            fonts.families.entry(weight.family()).or_default().insert(0, name.to_owned());
+        }
+    }
+    fonts
+}
+
+/// How text is drawn in this theme: sharp along the lines of text and evenly spaced in them.
+pub fn text_rendering(desktop: &fastframe_text::TextRendering) -> fastframe_text::TextRendering {
+    fastframe_text::TextRendering {
+        hinting: fastframe_text::Hinting::Slight,
+        subpixel_positioning: true,
+        ..*desktop
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Stroke;
+
+    fn dresser(order: Order) -> Dresser {
+        Dresser {
+            ppp: 1.0,
+            checker: TextureId::default(),
+            layer: LayerId::new(order, Id::unique("test")),
+            clip: Rect::EVERYTHING,
+            held: None,
+            bars: Vec::new(),
+            track: None,
+        }
+    }
+
+    fn drawn(order: Order, fill: Color32, pen: Color32) -> Shape {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(20.0));
+        let mut shape = Shape::Rect(RectShape::new(rect, 6, fill, Stroke::new(1.0, pen), StrokeKind::Inside));
+        dresser(order).shape(&mut shape);
+        shape
+    }
+
+    /// The colour a mesh of axis-aligned rects leaves at `at`.
+    fn pixel(shape: &Shape, at: Pos2) -> Option<Color32> {
+        let Shape::Mesh(mesh) = shape else {
+            return None;
+        };
+        let quads = mesh.vertices.chunks(4).rev();
+        let at = at + Vec2::splat(0.5);
+        let mut found = quads.filter(|q| Rect::from_two_pos(q[0].pos, q[3].pos).contains(at));
+        found.next().map(|q| q[0].color)
+    }
+
+    #[test]
+    fn pens_become_bevels_that_fit_what_they_surround() {
+        let corners = |shape: &Shape| {
+            [(10.0, 10.0), (11.0, 11.0), (28.0, 28.0), (29.0, 29.0), (20.0, 20.0)]
+                .map(|(x, y)| pixel(shape, Pos2::new(x, y)).unwrap_or(Color32::TRANSPARENT))
+        };
+        let field = drawn(Order::Middle, WINDOW, PEN);
+        assert_eq!(corners(&field), [SHADOW, DK_SHADOW, FACE, HILIGHT, WINDOW]);
+        let menu = drawn(Order::Foreground, FACE, PEN_WINDOW);
+        assert_eq!(corners(&menu), [FACE, HILIGHT, SHADOW, DK_SHADOW, FACE]);
+        let group = drawn(Order::Middle, Color32::TRANSPARENT, PEN);
+        assert_eq!(corners(&group), [SHADOW, HILIGHT, SHADOW, HILIGHT, Color32::TRANSPARENT]);
+        let chip = drawn(Order::Middle, FACE, PEN);
+        assert_eq!(corners(&chip), [HILIGHT, FACE, FACE, SHADOW, FACE]);
+        let tip = drawn(Order::Tooltip, FACE, PEN_WINDOW);
+        assert_eq!(corners(&tip), [Color32::BLACK, INFO, INFO, Color32::BLACK, INFO]);
+    }
+
+    #[test]
+    fn other_shapes_lose_their_round_corners_and_their_shadow() {
+        let Shape::Rect(rect) = drawn(Order::Middle, Color32::RED, Color32::GREEN) else {
+            panic!("a rect without a pen stays a rect");
+        };
+        assert_eq!(rect.corner_radius, CornerRadius::ZERO);
+        let shadow = egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::BLACK };
+        let mut shape = Shape::from(shadow.as_shape(Rect::from_min_size(Pos2::ZERO, Vec2::splat(40.0)), 8));
+        dresser(Order::Middle).shape(&mut shape);
+        assert_eq!(shape, Shape::Noop);
+    }
+
+    #[test]
+    fn a_font_loses_its_ligatures_and_a_broken_one_stays_as_it_is() {
+        // One table, GSUB at 28, whose features start 10 bytes in: `kern` and `liga`.
+        let mut font = vec![0; 12];
+        font[5] = 1;
+        font.extend(b"GSUB\0\0\0\0\0\0\0\x1c\0\0\0\x18");
+        font.extend([0, 1, 0, 0, 0, 10, 0, 10, 0, 0, 0, 2]);
+        font.extend(b"kern\0\0liga\0\0");
+        let mut split = font.clone();
+        assert_eq!(split_ligatures(&mut split), Some(()));
+        assert!(split.ends_with(b"kern\0\0----\0\0"));
+        assert_eq!(split.len(), font.len());
+        for len in 0..font.len() - 2 {
+            let mut cut = font[..len].to_vec();
+            assert_eq!(split_ligatures(&mut cut), None, "{len}");
+        }
+        let mut far = font.clone();
+        far[20..24].fill(0xFF);
+        assert_eq!(split_ligatures(&mut far), None);
+    }
+
+    #[test]
+    fn a_radio_mark_is_round_and_shows_its_dot_when_picked() {
+        let area = |picked: bool, color: Color32| {
+            let Shape::Mesh(mesh) = round_mark(Pos2::new(20.0, 20.0), picked, 1.0) else {
+                panic!("a mark is a mesh");
+            };
+            assert_eq!(mesh.calc_bounds(), Rect::from_center_size(Pos2::new(20.0, 20.0), Vec2::splat(12.0)));
+            let quads = mesh.vertices.as_chunks::<4>().0.iter().filter(|quad| quad[0].color == color);
+            quads.map(|quad| (quad[3].pos - quad[0].pos).x * (quad[3].pos - quad[0].pos).y).sum::<f32>()
+        };
+        assert_eq!(area(false, Color32::BLACK), 0.0);
+        assert_eq!(area(true, Color32::BLACK), 12.0);
+        assert_eq!(area(true, WINDOW), area(false, WINDOW) - 12.0);
+    }
+
+    #[test]
+    fn a_scroll_bar_keeps_its_ends_for_the_arrows() {
+        let track = Rect::from_min_size(Pos2::ZERO, Vec2::new(16.0, 200.0));
+        let layer = LayerId::background();
+        let at = |top: f32, bottom: f32| {
+            Bar::new(layer, track, Rect::from_x_y_ranges(track.x_range(), top..=bottom), 1.0)
+        };
+        assert_eq!(at(0.0, 50.0).thumb.top(), 16.0);
+        assert_eq!(at(150.0, 200.0).thumb.bottom(), 184.0);
+        let bar = at(100.0, 150.0);
+        let part = |y: f32| bar.part_at(Pos2::new(8.0, y));
+        assert_eq!(part(4.0), BarPart::Arrow { on: false });
+        assert_eq!(part(196.0), BarPart::Arrow { on: true });
+        assert_eq!(part(30.0), BarPart::Page { on: false });
+        assert_eq!(part(120.0), BarPart::Thumb);
+        assert_eq!(part(170.0), BarPart::Page { on: true });
+        assert!(bar.step(part(196.0)).y < 0.0 && bar.step(part(30.0)).y > 0.0);
+    }
+
+    #[test]
+    fn a_press_on_an_arrow_scrolls_instead_of_jumping() {
+        let ctx = Context::default();
+        let track = Rect::from_min_size(Pos2::new(100.0, 0.0), Vec2::new(16.0, 200.0));
+        let bar = Bar::new(LayerId::background(), track, track.with_max_y(50.0), 1.0);
+        ctx.data_mut(|d| d.insert_temp(bars_id(), Arc::new(vec![bar])));
+        let press = |y: f32, pressed: bool, time: f64| egui::RawInput {
+            time: Some(time),
+            events: vec![egui::Event::PointerButton {
+                pos: Pos2::new(108.0, y),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let wheel = |input: &egui::RawInput| match input.events.as_slice() {
+            [egui::Event::MouseWheel { delta, .. }] => delta.y,
+            _ => 0.0,
+        };
+        let mut input = press(195.0, true, 1.0);
+        steer_scroll_bars(&ctx, &mut input);
+        assert_eq!(wheel(&input), -48.0);
+        let mut wait = egui::RawInput { time: Some(1.1), ..Default::default() };
+        steer_scroll_bars(&ctx, &mut wait);
+        assert!(wait.events.is_empty());
+        let mut repeat = egui::RawInput { time: Some(1.5), ..Default::default() };
+        steer_scroll_bars(&ctx, &mut repeat);
+        assert_eq!(wheel(&repeat), -48.0);
+        let mut release = press(195.0, false, 1.6);
+        steer_scroll_bars(&ctx, &mut release);
+        assert!(release.events.is_empty());
+        let mut thumb = press(30.0, true, 2.0);
+        steer_scroll_bars(&ctx, &mut thumb);
+        assert_eq!(thumb.events.len(), 1, "the handle is dragged by egui");
+    }
+
+    #[test]
+    fn both_drawings_of_every_icon_paint_something() {
+        let options = Default::default();
+        for icon in Win2kIcon::ALL {
+            for px in [16, 32] {
+                let hint = egui::SizeHint::Size { width: px, height: px, maintain_aspect_ratio: true };
+                let image = egui_extras::image::load_svg_bytes_with_size(&icon.svg(px), hint, &options)
+                    .unwrap_or_else(|e| panic!("{icon:?} at {px}: {e}"));
+                let solid = image.pixels().iter().filter(|px| px.a() == 255).count();
+                assert!(solid > 20, "{icon:?} at {px} is blank");
+            }
+            assert_ne!(icon.svg(16), icon.svg(32), "{icon:?} has one drawing");
+        }
+    }
+
+    #[test]
+    fn every_icon_of_the_set_is_used() {
+        let used: Vec<Win2kIcon> = Icon::ALL
+            .iter()
+            .filter_map(|icon| match drawing(*icon) {
+                Drawing::Art(art) => Some(art),
+                _ => None,
+            })
+            .chain(FileIcon::ALL.iter().map(|icon| file_drawing(*icon)))
+            .chain(DIRECT.iter().copied())
+            .collect();
+        for icon in Win2kIcon::ALL {
+            assert!(used.contains(icon), "{icon:?}");
+        }
+    }
+
+    /// Icons that views name themselves.
+    const DIRECT: &[Win2kIcon] = &[Win2kIcon::Computer, Win2kIcon::Mail, Win2kIcon::Send];
+}

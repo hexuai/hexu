@@ -11,7 +11,7 @@ use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
-    Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
+    MenuRow, menu_row, menu_separator, Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     put_line_edit, row_galley_top, selected_fill, single_line_summary, truncated_galley,
 };
@@ -183,6 +183,88 @@ impl Page {
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
             Self::BugReports => state.config.builtin_plugin_uis.use_bug_reports(),
         }
+    }
+}
+
+/// The menus of the menu bar in the Windows 2000 theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    File,
+    View,
+    Go,
+    Tools,
+}
+
+impl Menu {
+    pub const ALL: [Self; 4] = [Self::File, Self::View, Self::Go, Self::Tools];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::File => "File",
+            Self::View => "View",
+            Self::Go => "Go",
+            Self::Tools => "Tools",
+        }
+    }
+
+    const fn groups(self) -> &'static [&'static [Command]] {
+        match self {
+            Self::File => &[
+                &[Command::NewWorkspace, Command::NewAgentInWorkspace, Command::AddProject],
+                &[Command::CloseTab, Command::CloseOtherTabs, Command::ReopenClosedTabs],
+                &[Command::Restart],
+            ],
+            Self::View => &[
+                &[Command::ToggleSidebar, Command::ToggleExplorer, Command::ToggleOverview, Command::ToggleFocus, Command::ToggleZen],
+                &[Command::ZoomIn, Command::ZoomOut, Command::ZoomReset],
+                &[Command::CycleTheme, Command::ToggleHud, Command::Refresh],
+            ],
+            Self::Go => &[
+                &[
+                    Command::Open(Page::Tasks),
+                    Command::Open(Page::Schedules),
+                    Command::Open(Page::Processes),
+                    Command::Open(Page::Subscriptions),
+                    Command::Open(Page::Aliases),
+                    Command::Open(Page::Cleanup),
+                ],
+                &[Command::PrevTab, Command::NextTab, Command::FocusComposer],
+            ],
+            Self::Tools => &[
+                &[Command::StopAgent, Command::TogglePinWorkspace, Command::CopyWorkspacePath],
+                &[Command::ToggleYoloMode, Command::Settings],
+            ],
+        }
+    }
+}
+
+/// Shows the commands of `menu` and runs the one that is picked. A page that is turned off has no
+/// row, and a command that has nothing to act on is grey.
+pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
+    let mut picked = None;
+    for (i, group) in menu.groups().iter().enumerate() {
+        if i > 0 {
+            menu_separator(ui, p);
+        }
+        for &command in *group {
+            let usable = command.is_available(state);
+            if matches!(command, Command::Open(_)) && !usable {
+                continue;
+            }
+            let row = MenuRow {
+                icon: Some(command.icon()),
+                label: command.menu_label(state),
+                shortcut: command.shortcut(state),
+                selected: command.is_checked(state),
+                ..Default::default()
+            };
+            if ui.add_enabled_ui(usable, |ui| menu_row(ui, p, row)).inner.clicked() {
+                picked = Some(command);
+            }
+        }
+    }
+    if let Some(command) = picked {
+        run(ui.ctx(), state, Item::Command(command));
     }
 }
 
@@ -645,6 +727,27 @@ impl Command {
             Self::ToggleBroadcastAll => state.broadcast.active,
             Self::UnsplitAll => state.is_split(),
             _ => false,
+        }
+    }
+
+    /// The name in a menu, where a check mark says whether something is on.
+    fn menu_label(self, state: &AppState) -> &'static str {
+        match self {
+            Self::ToggleSidebar => "Sidebar",
+            Self::ToggleExplorer => "Explorer",
+            Self::ToggleOverview => "Conversation overview",
+            Self::ToggleFocus => "Focus mode",
+            Self::ToggleHud => "Frame timing",
+            Self::ToggleYoloMode => "YOLO mode",
+            _ => self.label_for(state),
+        }
+    }
+
+    fn is_checked(self, state: &AppState) -> bool {
+        match self {
+            Self::ToggleSidebar => state.show_left_sidebar && !state.focus_mode,
+            Self::ToggleExplorer => state.show_right_explorer && !state.focus_mode,
+            _ => self.is_active(state),
         }
     }
 

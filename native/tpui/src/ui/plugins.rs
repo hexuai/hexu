@@ -26,6 +26,7 @@ use crate::ui::widgets::{
     wrapped_galley,
 };
 use egui::emath::GuiRounding as _;
+use crate::win2k;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
     Stroke, Ui, Vec2,
@@ -41,10 +42,14 @@ pub fn show_yolo_screen(ui: &mut Ui, state: &mut AppState) {
 
 /// A bordered list whose rows run edge to edge.
 pub fn list_card(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
+    let mut frame = egui::Frame::new()
         .fill(p.surface1)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(8));
+    if p.win2k {
+        frame = frame.fill(win2k::WINDOW).inner_margin(1.0);
+    }
+    frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;

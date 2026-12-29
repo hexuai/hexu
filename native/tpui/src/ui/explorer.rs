@@ -109,6 +109,17 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         TabAction::Refresh => state.refresh_explorer_for_selected(),
         TabAction::None => {}
     }
+    let mut well;
+    let ui = if p.win2k {
+        let frame = ui.available_rect_before_wrap().shrink2(Vec2::new(2.0, 0.0));
+        crate::win2k::paint_bevel(ui.painter(), frame, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
+        let inside = frame.shrink(2.0);
+        well = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+        well.set_clip_rect(inside.intersect(ui.clip_rect()));
+        &mut well
+    } else {
+        ui
+    };
     let typing = ui.memory(|m| m.focused().is_some());
     if !typing && ui.rect_contains_pointer(rect) {
         let can_scroll = ui.data(|d| d.get_temp(Id::unique(CAN_SCROLL))).unwrap_or(true);
@@ -230,8 +241,15 @@ fn tab_button(
     let size = Vec2::new((label_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() || resp.has_focus();
-    let bare = !active || pill.select(ui, resp.id, rect);
-    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hovered && bare);
+    if p.win2k {
+        crate::win2k::paint_tab(ui.painter(), rect, active);
+        if hovered {
+            crate::win2k::paint_focus(ui.painter(), rect.shrink(3.0), p.foreground);
+        }
+    } else {
+        let bare = !active || pill.select(ui, resp.id, rect);
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hovered && bare);
+    }
     let color = if active || hovered {
         p.foreground
     } else {
