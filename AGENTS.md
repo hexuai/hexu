@@ -21,6 +21,11 @@ Leave generated files, third-party files and submodules alone.
 
 - Use `bun` instead of `npm` wherever possible.
 - Write scripts in TypeScript (run with `bun`), not Python.
+- Use `sortie` VMs for benchmarks and heavy compilation (such as `cargo build`, `cargo test`,
+  Porffor builds, and multi-run benchmarks) wherever possible instead of running them on the local
+  host. Launch a VM with `sortie run -d --keep --no-hold shell`, sync code with `sortie sync` or
+  `--upload`, run builds and benchmarks via `sortie exec`, copy results back with `sortie cp` or
+  `--download`, and remove the VM with `sortie rm` (or `--rm` / `--ttl`).
 
 # Frame, hot path and cache rules (`native/tpui`)
 
