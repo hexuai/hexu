@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { Worker } from "node:worker_threads";
 import { DaemonClient } from "../paseo/packages/client/dist/daemon-client.js";
 
 const { values, positionals } = parseArgs({
@@ -103,15 +104,9 @@ try {
     streaming.push(agent.id);
   }
 
-  const socket = new WebSocket(url);
-  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error("no connection")); });
-  const waiting = new Map();
-  socket.onmessage = ({ data }) => {
-    if (typeof data !== "string" || !data.includes('"pong"')) return;
-    const { message } = JSON.parse(data);
-    waiting.get(message?.payload?.requestId)?.(performance.now());
-  };
-  socket.send(JSON.stringify({ type: "hello", clientId: "latency-probe", clientType: "cli", protocolVersion: 1, appVersion: "0.23.0" }));
+  const probe = new Worker(new URL("./porffor-latency-probe.mjs", import.meta.url), { workerData: { url, seconds } });
+  const fromProbe = () => new Promise((resolve, reject) => { probe.once("message", resolve); probe.once("error", reject); });
+  await fromProbe();
   let reading = 0;
   const reader = reads > 0 && streaming.length > 0 ? setInterval(() => {
     const id = streaming[reading++ % streaming.length];
@@ -120,17 +115,9 @@ try {
   await sleep(warmup * 1000);
   const worker = descendants(daemon.pid)[0].pid;
   const cpu = () => descendants(daemon.pid).find((p) => p.pid === worker).cpuMs;
-  const cpuBefore = cpu(), samples = [], end = performance.now() + seconds * 1000;
-  for (let i = 0; performance.now() < end; i++) {
-    const requestId = `ping-${i}`;
-    const answered = new Promise((resolve) => waiting.set(requestId, resolve));
-    const sent = performance.now();
-    socket.send(JSON.stringify({ type: "session", message: { type: "ping", requestId, clientSentAt: Date.now() } }));
-    samples.push(await Promise.race([answered, sleep(20_000).then(() => { throw new Error("a ping got no answer"); })]) - sent);
-    waiting.delete(requestId);
-    // spread over time, or a stop is counted once however long it is
-    await sleep(3 + (i % 7));
-  }
+  const cpuBefore = cpu(), measured = fromProbe();
+  probe.postMessage("start");
+  const samples = await measured;
   const cpuPercent = Math.round((cpu() - cpuBefore) / (seconds * 10));
   if (process.env.LATENCY_VERBOSE) console.error(`worker ${worker}, slowest: ${samples.map((ms, i) => [i, Math.round(ms)]).sort((x, y) => y[1] - x[1]).slice(0, 12).map(([i, ms]) => `#${i} ${ms}`).join(", ")}\n${fs.readFileSync(logPath, "utf8").split("\n").filter((l) => /eventLoopDelay|slow_request/.test(l)).map((l) => /"eventLoopDelay":\{[^}]*\}|"heapUsed":\d+|"requestType":"[^"]*","durationMs":\d+/g[Symbol.match](l)?.join(" ")).slice(-8).join("\n")}`);
   samples.sort((a, b) => a - b);
@@ -141,7 +128,6 @@ try {
     rssMb: Math.round(status(worker, "VmRSS")), peakRssMb: Math.round(status(worker, "VmHWM")), cpuPercent,
   }));
   clearInterval(reader);
-  socket.close();
   for (const client of views) await client.close();
 } finally {
   if (daemon && daemon.exitCode === null) {
