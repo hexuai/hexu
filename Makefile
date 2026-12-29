@@ -545,6 +545,7 @@ $(TPUI_PARTS)/.ready: $(TPUI_PARTS_LIST)
 endif
 
 # TPUI_PGO=1 optimizes for a recorded session, in two builds.
+TPUI_BUILD = $(if $(TPUI_PGO),CARGO="$(CARGO)" bun "$(ROOT)/scripts/tpui-pgo.ts" "$(TPUI_TARGET)",$(CARGO) build --release --locked $(TPUI_CARGO_TARGET))
 tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 	mkdir -p "$(BUILD_DIR)/tpui"
 	$(PYTHON) scripts/tpui-licenses.py "$(ROOT)/native/ghostty/LICENSE" \
@@ -552,13 +553,8 @@ tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 	@# A newer date alone makes cargo compile the app again.
 	cd "$(BUILD_DIR)/tpui" && { cmp -s tpui-licenses.new tpui-licenses.txt || cp tpui-licenses.new tpui-licenses.txt; }
 	rm "$(BUILD_DIR)/tpui/tpui-licenses.new"
-ifdef TPUI_PGO
-	TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" $(TPUI_CARGO_ENV) TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" \
-	  CARGO="$(CARGO)" bun scripts/tpui-pgo.ts "$(TPUI_TARGET)"
-else
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
-	  TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" $(CARGO) build --release --locked $(TPUI_CARGO_TARGET)
-endif
+	  TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" $(TPUI_BUILD)
 	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
 	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
 
