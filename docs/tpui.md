@@ -313,6 +313,11 @@ Open **Settings → Plugins → Browse** to search the connected daemon’s regi
 or category. Select **Install**, review the source, then choose **Trust and install**. Plugins run
 with the daemon’s permissions.
 
+**Aliases** needs the `paseo-alias` plugin. Its page lists your slash commands, with a search from
+six on. An alias is in the list once the plugin stored it. If saving fails, or the aliases changed
+in another app meanwhile, your text stays in the form with the reason. In a chat,
+`/alias add <name> <text>`, `/alias remove <name>` and `/alias list` do the same.
+
 **Settings → Plugins** lists the plugins of the daemon, failed ones first with their error. The
 drawing beside each plugin shows which parts of the window it adds to. Click a row to list them,
 choose which UI the app shows, open the plugin's page, read its log, or restart or remove it.

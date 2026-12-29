@@ -19,7 +19,7 @@ use crate::markdown::{CachedMarkdown, first_text};
 use crate::plugin_facts;
 use crate::plugins::{
     AliasesState, CleanupState, PluginCatalogEntry, PluginListItem, PluginLogEntry, ScanAgent,
-    StuckAgent, SubscriptionsStateView, expand_draft_alias,
+    AliasChange, AliasCommand, StuckAgent, SubscriptionsStateView, expand_draft_alias,
 };
 use crate::processes::{Owner, ProcessMonitor};
 use crate::protocol::{
@@ -4190,15 +4190,54 @@ impl AppState {
         }
     }
 
-    pub fn save_aliases_to_daemon(&self) {
+    /// Asks the plugin to store `change`. The list and the typed text stay until it did.
+    pub fn save_alias(&mut self, change: crate::plugins::AliasChange) {
+        if self.aliases.saving.is_some() {
+            return;
+        }
+        let is_connected = matches!(self.connection, ConnectionState::Connected(_));
+        if !is_connected || self.aliases.revision.is_empty() {
+            let reason = if is_connected { "the aliases are not loaded yet" } else { "the daemon is not connected" };
+            self.aliases.error = Some(format!("Not saved: {reason}."));
+            return;
+        }
+        let mut aliases = self.aliases.aliases.clone();
+        match &change.text {
+            Some(text) => _ = aliases.insert(change.name.clone(), text.clone()),
+            None => _ = aliases.remove(&change.name),
+        }
+        self.aliases.error = None;
+        self.aliases.saving = Some(change);
         self.send_cmd(UiCommand::PluginRpc {
             plugin_id: "paseo-alias".into(),
             method: "settings.aliases.write".into(),
-            input: json!({
-                "revision": self.aliases.revision,
-                "values": { "aliases": self.aliases.aliases }
-            }),
+            input: json!({ "revision": self.aliases.revision, "values": { "aliases": aliases } }),
         });
+    }
+
+    pub fn read_aliases(&mut self) {
+        self.aliases.load_error = None;
+        self.send_cmd(UiCommand::PluginRpc {
+            plugin_id: "paseo-alias".into(),
+            method: "settings.aliases.read".into(),
+            input: json!({}),
+        });
+    }
+
+    fn alias_not_saved(&mut self, reason: &str) {
+        if let Some(change) = self.aliases.saving.take() {
+            let verb = if change.text.is_some() { "saved" } else { "removed" };
+            let error = format!("/{} was not {verb}: {reason}", change.name);
+            if let Some(command) = self.aliases.unsent.take()
+                && self.composer_text.is_empty()
+            {
+                self.composer_text = command;
+            }
+            if self.active_view != ActiveView::Aliases {
+                self.show_toast(error.clone());
+            }
+            self.aliases.error = Some(error);
+        }
     }
 
     pub fn trigger_cleanup_scan(&mut self) {
@@ -5274,6 +5313,7 @@ impl AppState {
                     self.bug_reports.disconnected();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.sortie_running = None;
+                    self.alias_not_saved("the connection dropped. Check the list once it is back.");
                     self.terminal_dock.observing = None;
                     self.terminal_dock.ready = false;
                     self.terminal_tabs.creating = false;
@@ -6511,9 +6551,19 @@ impl AppState {
                         {
                             self.show_toast(format!("Could not load accounts: {reason}"));
                         }
-                    } else if method == "settings.aliases.read" && self.active_view != ActiveView::Aliases {
+                    } else if method == "settings.aliases.write" {
+                        if self.aliases.saving.is_some() {
+                            self.alias_not_saved(&reason);
+                        } else {
+                            self.show_toast(reason);
+                        }
+                    } else if method == "settings.aliases.read" {
                         // Every connection asks for them, also where the plugin is not installed.
                         log::info!("could not read the aliases: {reason}");
+                        if self.active_view == ActiveView::Aliases {
+                            self.show_toast(format!("Could not load the aliases: {reason}"));
+                        }
+                        self.aliases.load_error = Some(reason);
                     } else {
                         self.show_toast(reason);
                     }
@@ -6523,11 +6573,7 @@ impl AppState {
                     settings_id,
                 } => {
                     if plugin_id == "paseo-alias" && settings_id == "aliases" {
-                        self.send_cmd(UiCommand::PluginRpc {
-                            plugin_id: "paseo-alias".into(),
-                            method: "settings.aliases.read".into(),
-                            input: json!({}),
-                        });
+                        self.read_aliases();
                     }
                 }
                 DaemonEvent::PluginNotification(notification) => self.plugin_notification(notification),
@@ -6897,6 +6943,35 @@ impl AppState {
                 });
             }
             ("paseo-alias", "settings.aliases.read") | ("paseo-alias", "settings.aliases.write") => {
+                let is_write = method == "settings.aliases.write";
+                let status = output.get("status").and_then(serde_json::Value::as_str).unwrap_or_default();
+                let reason = output.get("error").and_then(serde_json::Value::as_str).unwrap_or("the plugin gave no reason");
+                match (is_write, status) {
+                    (true, "conflict") => {
+                        self.alias_not_saved("the aliases changed in the meantime. Check the list and try again.");
+                        self.read_aliases();
+                        return;
+                    }
+                    (true, "invalid") => return self.alias_not_saved(reason),
+                    (true, _) => {
+                        if let (Some(_), Some(change)) = (self.aliases.unsent.take(), &self.aliases.saving) {
+                            let done = if change.text.is_some() { "Saved" } else { "Removed" };
+                            self.show_toast(format!("{done} /{}", change.name));
+                        }
+                        if let Some(AliasChange { name, text: Some(text) }) = self.aliases.saving.take()
+                            && name == self.aliases.new_name.trim().trim_start_matches('/')
+                            && text == self.aliases.new_expansion.trim()
+                        {
+                            self.aliases.new_name.clear();
+                            self.aliases.new_expansion.clear();
+                        }
+                    }
+                    (false, "invalid") => {
+                        self.aliases.load_error = Some(reason.to_owned());
+                        return;
+                    }
+                    (false, _) => self.aliases.load_error = None,
+                }
                 if let Some(rev) = output.get("revision").and_then(|v| v.as_str()) {
                     self.aliases.revision = rev.to_owned();
                 }
@@ -10519,6 +10594,32 @@ impl AppState {
                 _ => return self.show_toast("Use /daybreak on or /daybreak off"),
             };
             return self.set_daybreak(&agent_id, value, true);
+        }
+
+        if self.use_builtin_aliases()
+            && self.has_plugin("paseo-alias")
+            && let Some(command) = crate::plugins::parse_alias_command(&text)
+        {
+            let change = match command {
+                Err(error) => return self.show_toast(error),
+                Ok(AliasCommand::List) => {
+                    self.composer_text.clear();
+                    return self.open_view(ActiveView::Aliases);
+                }
+                Ok(AliasCommand::Change(change)) => change,
+            };
+            if change.text.is_none() && !self.aliases.aliases.contains_key(&change.name) {
+                return self.show_toast(format!("There is no alias /{}", change.name));
+            }
+            if self.aliases.saving.is_some() {
+                return self.show_toast("Another alias is being saved. Try again in a moment.");
+            }
+            self.save_alias(change);
+            if let Some(error) = self.aliases.error.clone() {
+                return self.show_toast(error);
+            }
+            self.aliases.unsent = Some(std::mem::take(&mut self.composer_text));
+            return;
         }
 
         if self.use_builtin_aliases()
