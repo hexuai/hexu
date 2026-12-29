@@ -1,6 +1,127 @@
-# Containment of workspaces and folders of the daemon
+# Native daemon and `tp`
 
-The [README](../README.md#memory-and-cpu-limits) describes `tp` and the limits of the daemon as a whole.
+[Quickstart](../README.md#quickstart) · [Installation](#installation) · [Migration](#migrate-from-paseo-or-paseo-bun) · [Commands](#commands) · [Daemon limits](#memory-and-cpu-limits) · [Workspace limits](#per-workspace-containment) · [Mounts](#temporary-filesystem) · [Worktrees](#worktrees-on-xfs)
+
+## Installation
+
+On Linux x64 and macOS, run the installer to get `tp` and native `paseo`. If you have another `~/.local/bin/paseo`, use [a separate prefix](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon).
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
+```
+
+On Windows, download `tp-windows-x64.exe` from the
+[latest release](https://github.com/maci0/turbopaseo/releases/latest), rename it to `tp.exe` and run
+`tp install`.
+
+The script installs `tp`, which installs the latest
+[release](https://github.com/maci0/turbopaseo/releases). Both verify each file against its
+`.sha256` asset. Under `~/.local` (override with `TP_PREFIX`), `tp` places the release in
+`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`. On Linux x64 it also
+installs [tpui](tpui.md), links it as `bin/tpui` and adds it to the desktop's menu.
+
+Each program ships as a separate file.
+
+| File | Contents | Needs on Linux |
+|---|---|---|
+| `tp-<host>` | the installer | nothing, it is static |
+| `paseo-tp-<host>` | the daemon and the `paseo` command | nothing, its programs are static |
+| `tpui-linux-x64` | the desktop client | glibc 2.28 or newer and the graphics driver, which works only with the system's C library |
+
+`paseo-tp` also runs without `tp`: `./paseo-tp-linux-x64 daemon start`. On its first start it
+unpacks its programs to `~/.local/share/paseo-tp`, or the folder in `PASEO_TP_DIR`. A new version
+unpacks beside the old one, whose folder you can delete once no daemon runs from it. Git and the
+agents you use have to be installed, and `clang` for [plugins with server code](porffor-port.md#external-plugins-without-nodejs).
+
+The static programs find hosts only in `/etc/hosts` and DNS. A `.local` name that Avahi resolves
+for other programs does not work in them.
+
+## Use `tpui` with an existing Paseo or Paseo Bun daemon
+
+Keep your current Node Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) daemon running and
+use only `tpui`. If `~/.local/bin/paseo` already belongs to another installation, install into a
+separate prefix (`TP_PREFIX`) so `tp` leaves your existing `paseo` link untouched:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | \
+  TP_PREFIX="$HOME/.local/turbopaseo" sh
+
+# Connect tpui to your existing daemon on port 6767:
+"$HOME/.local/turbopaseo/bin/tpui" --url ws://127.0.0.1:6767/ws
+```
+
+On Linux x64, a default installation puts `tpui` in `~/.local/bin`. Add that folder to `PATH` and run `tpui` directly. Use `--url ws://<host>:<port>/ws` for another host or port.
+
+You can also [install TPUI alone](tpui.md#install-or-build).
+
+## Migrate from Paseo or Paseo Bun
+
+TurboPaseo shares `~/.paseo` and port `6767`, importing agents and workspaces on startup. A switch interrupts running agents.
+
+1. **Install or update:** `curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh` (or `tp update`). If `~/.local/bin/paseo` belongs to another install (e.g., `/usr/bin/paseo-bun`), install with `TP_PREFIX="$HOME/.local/turbopaseo"` and switch the link when ready: `ln -sfn "$HOME/.local/turbopaseo/bin/paseo" "$HOME/.local/bin/paseo"`.
+2. **Switch the daemon:**
+   - **Manual:** `paseo daemon stop` (or `paseo-bun daemon stop`), then `tp start`.
+   - **Existing systemd user service (`paseo.service`):** point `ExecStart` at `~/.local/bin/paseo` (or `%h/.local/turbopaseo/bin/paseo`), then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`:
+     ```ini
+     [Service]
+     ExecStart=
+     ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo daemon run --home %h/.paseo"
+     ```
+3. **Verify:** `tp doctor && tp status && paseo --version`.
+
+To test side by side, use a separate home and a free port, for example `PASEO_LISTEN=127.0.0.1:6770 tp start --home ~/.paseo-native`. To roll back, stop the native daemon (`tp stop` or revert `ExecStart`), restore your previous `paseo` link, and restart it on `~/.paseo`.
+
+## Commands
+
+```
+tp status        # installed release, link target, daemon and its limits
+tp update        # update tp and Paseo to the latest release; also tp upgrade
+tp start         # start the daemon within limits; also tp stop, tp restart
+tp config        # show the limits; change one with tp config set
+tp install dist/paseo-tp-linux-x64   # a local build
+tp remove        # delete the release and its links; ~/.paseo and tp stay
+tp doctor        # check the install, launchers and daemon target
+tp logs -n 50 -f # follow the daemon log after showing its last 50 lines
+tp releases      # list the active release and rollback target
+tp rollback      # switch to the previous release, or pass a tag from tp releases
+tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases on Linux
+```
+
+`tp doctor`, `tp logs` and the lifecycle commands accept `--home`. They default to `PASEO_HOME` or `~/.paseo`. `tp stop` and `tp restart` require `--force` when they detect a daemon from another installation.
+
+`tp install` also downloads the precompiled `transcribe.cpp` library for the machine (Vulkan and CPU on Linux and Windows, Metal on Apple Silicon, CPU on Intel Macs) and checks its SHA-256. Each TurboPaseo build records the latest upstream release in `transcribe.json`.
+
+`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. With a `tp` of v0.22.4-13 or older, run `tp update` twice: the first run updates only `tp`. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets.
+
+Tests against a local stand-in for GitHub releases covered redirects, checksum mismatches, install, update and removal. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
+
+## Memory and CPU limits
+
+On Linux, `tp start` limits the daemon, its agents, terminals and scripts, and all they start, to 80% of installed memory and 95% of all processor cores by default. The limits apply to the group as a whole. At the memory limit the kernel kills one process in the group, usually the largest, and the rest keep running. At the CPU limit the whole group slows down, including the daemon.
+
+```
+tp config set memory 16G  # or 50%, or none
+tp config set cpu 50%     # of all cores; or 8 (cores), or none
+tp config set swap 0      # also tasks 4096; no limit by default
+tp config unset memory    # back to 80%
+tp restart                # apply and keep terminals
+```
+
+**Resources** in TPUI has a menu that changes the CPU limit of a running daemon on the same computer at once. If `tp` started the daemon, the menu also saves the limit as `tp config set cpu` does. If the daemon runs as a systemd user service, systemd keeps the limit for that service, `tp config` does not apply, and there is no limit until you pick one.
+
+`tp config set sandbox` picks what sets the limits. `auto`, the default, takes the first that works:
+
+| Sandbox | Needs | Limits |
+|---|---|---|
+| `systemd` | systemd and cgroup v2 | all, in a transient scope |
+| `cgroup` | a writable `/sys/fs/cgroup` (v2), such as root without systemd | all |
+| `ulimit` | nothing | memory of each process, not the total |
+
+`tp restart` saves daemon state in the same Paseo home, leaves terminal processes running, and waits for the replacement daemon to be ready. Clients briefly disconnect. Agent history and queued messages survive. Terminals that stay running keep their existing resource limits. In-flight agent turns are interrupted and eligible sessions receive a resume prompt when `agents.resumeOnStartup` is enabled.
+
+`none` sets no limits. These daemon-wide limits apply only on Linux. `paseo daemon start` sets none itself,
+while `paseo daemon restart` keeps those of `tp start`. Without
+`loginctl enable-linger`, systemd stops the daemon at logout. `tp start` does not start it at boot.
 
 ## Per-workspace containment
 
@@ -27,7 +148,7 @@ tp config unset workspace-sandbox      # disable
 - Active workspace cgroups/slices/jobs/PID files are tracked in `<PASEO_HOME>/workspace-sandboxes.json` (mode `0600`), so archiving a workspace after `tp restart` still terminates pre-restart terminals and double-forked/`setsid()` orphans without harming sibling workspaces.
 - `tp status` shows active workspace cgroup count and memory under `limits`; `tp doctor` flags `workspace-sandbox=cgroup` when the running daemon lacks a delegated `workspaces/` subtree.
 
-## Temporary, scratch, and cache filesystems
+## Temporary filesystem
 
 On Linux (especially Btrfs hosts), Paseo and its agents can use separate RAM-backed `tmpfs` or dedicated disk mounts (e.g. ext4/XFS loopback) for high-churn temp, scratch, and cache directories:
 
@@ -41,7 +162,11 @@ On Linux (especially Btrfs hosts), Paseo and its agents can use separate RAM-bac
 
 Keep `PASEO_HOME` and project repositories outside replaced folders. For `~/.cache` and `~/.npm`, prefer a persistent disk mount over `tmpfs` (a `tmpfs` starts empty on every daemon start and holds caches in RAM); copy any needed existing host caches into the mount directory first. Programs outside the daemon keep using the host directories.
 
+For a local daemon, **Resources → Scratch files** in TPUI shows files in `/tmp`, `/var/tmp`, `~/.scratch` and `~/.cache` as the daemon sees them.
+
 ### Daemon started by `tp`
+
+Mounts require Bubblewrap (`bwrap`), unprivileged user namespaces and a short, writable `XDG_RUNTIME_DIR` outside the replaced folders for IPC. `tmpfs` counts against the daemon cgroup memory budget. A full stop and start lets terminal workers inherit the mounts and **closes running terminals**.
 
 ```sh
 # RAM-backed tmpfs for disposable temp/scratch folders:
@@ -56,4 +181,93 @@ tp config set npm-mount /mnt/paseo-xfs/npm
 tp stop && tp start
 ```
 
-Requires Bubblewrap (`bwrap`), unprivileged user namespaces, and a short writable `XDG_RUNTIME_DIR` outside the replaced folders for IPC. `tmpfs` counts against the daemon cgroup memory budget. A full `tp stop` / `tp start` is required so terminal workers inherit the mounts (closes running terminals). Unset with `tp config unset <key>`.
+Use `tp config unset <key>` to restore a host folder on the next full start, for example `tp config unset tmp-mount`.
+
+To use existing mounts instead of RAM for temporary directories, run `tp config set tmp-mount /mnt/paseo-tmp` and `tp config set var-tmp-mount /mnt/paseo-var-tmp` before the full stop and start.
+
+### Existing systemd user service
+
+Run `systemctl --user edit paseo.service` with your unit's name. This example uses RAM for disposable files.
+
+```ini
+[Service]
+TemporaryFileSystem=/tmp:mode=1777 /var/tmp:mode=1777 %h/.scratch:mode=0700
+Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_RUNTIME_DIR=%t
+```
+
+This alternative binds an existing loopback mount at `/mnt/paseo-tmp` to `/tmp`.
+
+```ini
+[Unit]
+AssertPathIsMountPoint=/mnt/paseo-tmp
+
+[Service]
+BindPaths=/mnt/paseo-tmp:/tmp
+Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_RUNTIME_DIR=%t
+```
+
+The mount must be writable by your user. `AssertPathIsMountPoint=` prevents startup if the backing filesystem is missing. The user service needs kernel support for unprivileged user namespaces. The [systemd execution environment reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) describes both mount directives.
+
+For `~/.cache`, add `BindPaths=/mnt/paseo-cache:%h/.cache` and `Environment=XDG_CACHE_HOME=%h/.cache`.
+For `/var/tmp`, add `BindPaths=/mnt/paseo-var-tmp:/var/tmp`.
+
+To put all five directories on one disk, create writable `tmp`, `var-tmp`, `scratch`, `cache` and `npm` directories on the mount. For a volume mounted at `/mnt/paseo-xfs`, use this drop-in instead.
+
+```ini
+[Unit]
+AssertPathIsMountPoint=/mnt/paseo-xfs
+
+[Service]
+BindPaths=/mnt/paseo-xfs/tmp:/tmp /mnt/paseo-xfs/var-tmp:/var/tmp
+BindPaths=/mnt/paseo-xfs/scratch:%h/.scratch /mnt/paseo-xfs/cache:%h/.cache /mnt/paseo-xfs/npm:%h/.npm
+Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_CACHE_HOME=%h/.cache npm_config_cache=%h/.npm XDG_RUNTIME_DIR=%t
+```
+
+Restart with `systemctl --user restart paseo.service`, which closes the unit's running terminals. Then run `findmnt -T /tmp` from an agent shell to verify the backing filesystem. Repeat for each mounted path.
+
+## Git executable
+
+Use **Settings → Git → Use ugit** in TPUI, or set the same Paseo option with
+`tp config set ugit true` or `tp config set ugit false`. Use `tp config unset ugit` to restore
+the daemon default. Pass `--home` when the service uses a separate Paseo home.
+
+## Workspace folders
+
+A workspace runs agents and terminals together. In a managed workspace, Paseo creates the working
+directory and tracks it as the workspace's own. The folder choice in TPUI sets where the work happens.
+
+| Choice | Where the work happens |
+|---|---|
+| **New worktree** | Select a Git project and choose **New worktree** in the folder menu. Paseo creates a managed Git worktree, a separate checkout of that repository, and starts the workspace's agents there. |
+| **Project folder** | Agents work directly in the existing project directory, so edits appear in that checkout. |
+| **No project** | Paseo creates a standalone managed folder under `<PASEO_HOME>/workspaces`, without a Git checkout. |
+
+## Worktrees on XFS
+
+`worktrees.root` sets the parent directory for **New worktree** checkouts (existing worktrees stay in place; direct `git worktree add` uses its own destination). On Btrfs hosts with heavy worktree churn, mount a fixed-size XFS volume or loopback image at `/mnt/paseo-xfs` outside worktree/temp dirs, create writable `worktrees`, `tmp`, and `cache` dirs, and monitor with `df -h /mnt/paseo-xfs` (fixed size caps disk use). For a loopback image: allocate final size (optional `chattr +C` on Btrfs before allocation for disposable scratch, disabling checksums/compression), format with `mkfs.xfs -m reflink=1`, and mount persistently with `loop` before starting Paseo ([XFS formatting](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [Loop mounts](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs file attributes](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
+
+Configure via **TPUI → Settings → Git → Worktrees → Worktree directory** or `tp config set worktrees-root /mnt/paseo-xfs/worktrees` (pass `--home` for another Paseo home; supports `config get`/`unset`; relative paths resolve from `PASEO_HOME`; blank/unset restores `<PASEO_HOME>/worktrees`).
+
+To route `/tmp` and `~/.cache` to the same volume (copy needed host caches first; see [Temporary filesystem](#temporary-filesystem)), add a systemd user drop-in:
+
+```ini
+[Unit]
+AssertPathIsMountPoint=/mnt/paseo-xfs
+
+[Service]
+BindPaths=/mnt/paseo-xfs/tmp:/tmp /mnt/paseo-xfs/cache:%h/.cache
+Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_CACHE_HOME=%h/.cache XDG_RUNTIME_DIR=%t
+```
+
+Keep `AssertPathIsMountPoint=` even if only redirecting worktrees (prevents starting against an unmounted dir) and keep memory limits. Restart (`systemctl --user restart paseo.service`), create a managed workspace, and verify with `findmnt -T "$PWD"` and `findmnt -T /tmp` in an agent shell. Keep existing worktrees accessible while in use. Git reflinks require source and destination on the same XFS mount; measure stock Git checkout cost before switching.
+
+## Scripts and agents
+
+On Linux, the optional [on-demand MCP proxy](../scripts/mcp-on-demand/README.md) lets agents discover
+Blender and SolidCraft without starting a copy of each server in every session.
+
+`tp` prints text in a terminal and JSON otherwise; `-o text` or `-o json` chooses. Results go to
+stdout, progress, hints and errors to stderr. `tp` never asks questions, and each kind of error has
+its own exit code. `tp schema` describes all commands, fields and codes in the format of
+[clispec](https://clispec.dev) 0.2, with one difference taken from its 0.3 draft: text output gets
+text errors, not JSON ones. `make tp-check` tests a build.
