@@ -1775,9 +1775,12 @@ fn stuck_agent_card(
     let mut confirming = ui.data(|data| data.get_temp::<bool>(confirm_id)).unwrap_or(false);
     list_card(ui, p, |ui| {
         let title = agent.title.as_deref().filter(|s| !s.is_empty()).unwrap_or(&agent.agent_id);
-        let end = if agent.subagents.len() == 1 { "End subagent" } else { "End all" };
+        let end = match agent.subagents.len() {
+            1 => "End subagent".to_owned(),
+            count => format!("End {count} subagents"),
+        };
         let names = (title, agent.cwd.as_deref());
-        let (open, ended) = cleanup_card_head(ui, p, names, true, (!review).then_some(end));
+        let (open, ended) = cleanup_card_head(ui, p, names, true, (!review).then_some(end.as_str()));
         confirming |= ended;
         if open {
             action = Some(CleanupAction::Open(agent.agent_id.clone(), None));
@@ -2121,7 +2124,7 @@ mod tests {
         }
 
         state.active_view = ActiveView::Cleanup;
-        let end = find(&ctx, &mut state, "End all");
+        let end = find(&ctx, &mut state, "End 2 subagents");
         click(&ctx, &mut state, end);
         assert_eq!(state.active_view, ActiveView::Cleanup);
         find(&ctx, &mut state, "End 2 subagents?");
