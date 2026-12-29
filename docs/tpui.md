@@ -225,7 +225,9 @@ The round is shown as a duel in one of five settings: **Gladiators**, **Pirates*
 tool call into a special move that carries the tool's name. Damage, HP and MP are decoration. The
 first line of the judge's reply names the winner, and the loser goes to the lions, sharks,
 dragons, aliens or crocodiles. After a tie both live. The picture flashes and shakes: turn off
-**Settings → Motion → Animate the interface** for a still one.
+**Settings → Motion → Animate the interface** for a still one, or use the image button in the
+header to hide the duel visualization and its sounds altogether. Visualizations are also off
+automatically in **Zen mode** without changing your saved preference.
 
 The arena is muted at first. Use the speaker button in the header to hear the fighters,
 announcer, crowd and battle effects. With animation off, you hear only the result and
@@ -461,7 +463,7 @@ Panels slide, folds open and close, rows and tabs glide into place, conversation
 
 While something moves, the window is drawn once per refresh of the display. Turn off **Settings → Appearance → VSync** to draw a focused window as often as the computer can. It applies at once, uses more power and may tear. With `--renderer glow` it needs a restart and has no effect on Wayland. Set **Settings → Appearance → Max FPS** (`Uncapped`, presets, or a custom cap from 15 to 1000 FPS) to limit animated repaints without waking idle frames or delaying input; with VSync on, the display refresh rate also caps presented frames, while lower caps still apply.
 
-**Zen mode** (Ctrl+Shift+H) shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine and the sidebar its traffic graph, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on with the leaf at the top right, in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
+**Zen mode** (Ctrl+Shift+H) shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine, the sidebar its traffic graph and Agent arena its duel visualization, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on with the leaf at the top right, in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
 
 Tabs open when the mouse button goes down. On Linux with an unlimited `ulimit -l`, the app keeps its
 memory out of swap, so that switching stays fast while other programs need the memory. It stops doing
