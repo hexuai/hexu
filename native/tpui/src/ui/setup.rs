@@ -54,7 +54,7 @@ impl Step {
     }
 
     /// The title and what the step is about.
-    fn text(self) -> (&'static str, String) {
+    fn text(self, daemon: &daemon::Daemon) -> (&'static str, String) {
         let (title, hint) = match self {
             Self::Start => {
                 ("Welcome to TurboPaseo", "How do you work? Pick a starting point or continue with your current settings.")
@@ -62,9 +62,9 @@ impl Step {
             Self::Daemon => {
                 let folder = daemon::data_folder();
                 let hint = format!(
-                    "Your projects and conversations from Paseo are in {folder}. Either daemon can run your agents with them, and you can change back."
+                    "Your projects and conversations are in {folder}. Either daemon can run your agents with them, and you can change back."
                 );
-                return ("Are you moving from Paseo?", hint);
+                return (daemon.question(), hint);
             }
             Self::Layout => {
                 ("Make room for your work", "Choose a theme and decide what stays visible beside your conversation.")
@@ -189,7 +189,7 @@ impl Wizard {
         let step = self.step;
         let steps = self.steps(state);
         let index = steps.iter().position(|at| *at == step).unwrap_or(0);
-        let (title, hint) = step.text();
+        let (title, hint) = step.text(&self.daemon);
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0, p.surface0);
         let scene = match step {
@@ -312,7 +312,10 @@ impl Wizard {
             };
             // An error of the daemon must not go unseen.
             let can_close = !self.daemon.is_changing();
-            let resp = ui.add_enabled_ui(!last || can_close, |ui| TextButton::new(ButtonKind::Primary, next).show(ui, p));
+            // A page has one primary button.
+            let is_secondary = self.step == Step::Daemon && self.daemon.has_offer();
+            let kind = if is_secondary { ButtonKind::Secondary } else { ButtonKind::Primary };
+            let resp = ui.add_enabled_ui(!last || can_close, |ui| TextButton::new(kind, next).show(ui, p));
             if resp.inner.clicked() {
                 if last {
                     self.finish(ui, state);

@@ -765,7 +765,6 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
         _ => None,
     };
-    let features = state.features();
     let speech_supported = matches!(
         &state.connection,
         ConnectionState::Connected(info) if info.features.speech_settings

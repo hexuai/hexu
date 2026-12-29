@@ -57,6 +57,8 @@ pub(super) struct Daemon {
     asks: Option<Choice>,
     change: Option<(Choice, Change)>,
     error: Option<String>,
+    /// Whether the page shows a button that starts the daemon that is chosen.
+    has_offer: bool,
 }
 
 fn survey(ctx: egui::Context) -> Arc<Survey> {
@@ -124,6 +126,17 @@ impl Daemon {
         self.change.is_some()
     }
 
+    pub(super) const fn has_offer(&self) -> bool {
+        self.has_offer
+    }
+
+    pub(super) fn question(&self) -> &'static str {
+        match self.runs() {
+            Some(Choice::TurboPaseo) => "Which daemon runs your agents?",
+            _ => "Are you moving from Paseo?",
+        }
+    }
+
     fn local(&self) -> Option<&Result<Local, Trouble>> {
         self.survey.as_ref()?.local.get()
     }
@@ -159,6 +172,7 @@ impl Daemon {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, p: &Palette, state: &AppState) {
+        self.has_offer = false;
         let chosen = self.chosen();
         if let Some(choice) = compare(ui, p, chosen, self.runs()) {
             self.choice = Some(choice);
@@ -259,6 +273,7 @@ impl Daemon {
 
     /// A row that changes to `choice` with a click.
     fn offer(&mut self, ui: &mut Ui, p: &Palette, choice: Choice, detail: &str) {
+        self.has_offer = true;
         let is_start = matches!(self.local(), Some(Ok(local)) if local.report.pid().is_none());
         let (title, label) = match (choice, is_start) {
             (_, true) => (format!("Start {}", choice.name()), "Start"),
@@ -371,8 +386,8 @@ const FACTS: [Fact; 7] = {
     [
         fact("Runs on", "Node.js", "Native code", None),
         fact("Memory when idle", "474 MB", "145 MB", Some(Choice::TurboPaseo)),
-        fact("Start of the daemon", "5.8 s", "1.2 s", Some(Choice::TurboPaseo)),
-        fact("Answer of paseo ls", "169 ms", "25 ms", Some(Choice::TurboPaseo)),
+        fact("Start time", "5.8 s", "1.2 s", Some(Choice::TurboPaseo)),
+        fact("Listing your agents", "169 ms", "25 ms", Some(Choice::TurboPaseo)),
         fact("Limits for agents", "None", "Memory and CPU", Some(Choice::TurboPaseo)),
         fact("Plugins with server code", "Work right away", "Need clang", Some(Choice::Paseo)),
         fact("Maturity", "Stable", "Experimental", Some(Choice::Paseo)),
@@ -397,7 +412,7 @@ fn compare(ui: &mut Ui, p: &Palette, chosen: Choice, runs: Option<Choice>) -> Op
     for (choice, area) in columns {
         let is_chosen = choice == chosen;
         let button = Rect::from_min_size(area.min, Vec2::new(area.width(), head)).shrink(6.0);
-        let resp = ui.interact(button, ui.id().with(("daemon", choice.name())), Sense::click());
+        let resp = ui.interact(button, ui.scope_id().with(("daemon", choice.name())), Sense::click());
         if is_chosen {
             let radius = CornerRadius::same(7);
             painter.rect_filled(area.shrink2(Vec2::new(4.0, 4.0)), radius, p.accent.gamma_multiply(if p.dark { 0.12 } else { 0.07 }));
@@ -410,13 +425,12 @@ fn compare(ui: &mut Ui, p: &Palette, chosen: Choice, runs: Option<Choice>) -> Op
             Stroke::new(1.0, p.border_accent)
         };
         painter.rect(button, 6, if is_chosen { p.surface2 } else { p.surface1 }, stroke, StrokeKind::Inside);
-        let color = if is_chosen { p.foreground } else { p.foreground_muted };
         let is_running = runs == Some(choice);
         let middle = button.center().y;
         let name_y = if is_running { middle - ui_row(8.0) } else { middle };
         let left = area.left() + pad;
         let room = button.right() - left - if is_chosen { 28.0 } else { 8.0 };
-        paint_truncated_text(&painter, left, name_y, room, choice.name(), font(Weight::SemiBold), color);
+        paint_truncated_text(&painter, left, name_y, room, choice.name(), font(Weight::SemiBold), p.foreground);
         if is_running {
             let y = middle + ui_row(9.0);
             painter.circle_filled(Pos2::new(left + 3.0, y), 3.0, p.dot_success);
@@ -443,7 +457,7 @@ fn compare(ui: &mut Ui, p: &Palette, chosen: Choice, runs: Option<Choice>) -> Op
         }
     }
     let words = || FACTS.map(|fact| format!("{}: Paseo {}, TurboPaseo {}", fact.name, fact.paseo, fact.turbopaseo)).join(". ");
-    let table = ui.interact(rect.with_min_y(rect.top() + head), ui.id().with("facts"), Sense::hover());
+    let table = ui.interact(rect.with_min_y(rect.top() + head), ui.scope_id().with("facts"), Sense::hover());
     table.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words()));
     clicked
 }

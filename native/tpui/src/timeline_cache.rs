@@ -254,7 +254,7 @@ impl TimelineCacheWorker {
         let worker_local_ready = Arc::clone(&local_db_ready);
         let queries = Arc::new(Mutex::new(QueryStats::new()));
         let worker_queries = Arc::clone(&queries);
-        let handle = std::thread::Builder::new()
+        let _handle = std::thread::Builder::new()
             .name("tpui-timeline-cache".into())
             .spawn(move || {
                 worker_loop(worker_box, tx, paths, worker_queries, worker_local_ready)
@@ -267,7 +267,7 @@ impl TimelineCacheWorker {
             local_db_ready,
             queries,
             #[cfg(test)]
-            handle,
+            handle: _handle,
         }
     }
 
