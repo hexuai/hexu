@@ -2,9 +2,11 @@
 //!
 //! As in the duel nothing here draws, and `x` and `lift` mean the same.
 
+use super::audio::{Cue, Takes};
 use super::{Burst, Feast, Fight, Mote, MoteKind, Number, NumberKind, PIT_DEPTH, Phase, Pose, SKY, Thumb, Word};
 use super::{home, ramp, side_of};
 use crate::arena::Theme;
+use crate::sound::effects::Sample;
 
 const MOST_DUCKS: usize = 6;
 /// No beast and no runner is seen this far from the middle.
@@ -83,9 +85,6 @@ enum Stunt {
 }
 
 impl Stunt {
-    /// One more with every click.
-    const POKES: [Self; 4] = [Self::Hop, Self::Moonwalk, Self::Dizzy, Self::Launch];
-
     fn length(self) -> f32 {
         match self {
             Self::Hop => 0.7,
@@ -188,9 +187,9 @@ pub struct Runaway {
 #[derive(Default)]
 pub struct Antics {
     found: Vec<Secret>,
+    cues: Vec<(Cue, f32)>,
+    takes: Takes,
     pokes: [usize; 2],
-    pub(super) squeak: Option<f32>,
-    pub(super) splat: Option<usize>,
     quiet: f32,
     exchange: usize,
     reply: Option<(usize, &'static str)>,
@@ -446,6 +445,16 @@ impl Fight {
 
 /// What a click does.
 impl Fight {
+    fn cue(&mut self, sound: Cue, x: f32) {
+        self.antics.cues.push((sound, x));
+    }
+
+    /// Drain after clicks and animation, even on muted frames.
+    pub fn lobby_sounds(&mut self, theme: Theme) -> impl Iterator<Item = Sample> {
+        let takes = &mut self.antics.takes;
+        self.antics.cues.drain(..).map(move |(cue, x)| takes.sample(cue, theme, x))
+    }
+
     /// Someone clicked on `prop` at `x`, `lift`. Once a round has begun nobody has time for jokes.
     pub fn click(&mut self, prop: Prop, x: f32, lift: f32, theme: Theme) -> Option<()> {
         if self.phase != Phase::Lobby || self.approval().is_some() {
@@ -461,11 +470,15 @@ impl Fight {
             Prop::Lamp => {
                 if self.antics.is_free() && self.antics.meal.is_none() {
                     self.start(Scene::Dark);
+                    self.cue(Cue::Switch, x);
                 } else {
                     return None;
                 }
             }
-            Prop::Sky => self.antics.wish = Some(((x, lift), 0.0)),
+            Prop::Sky => {
+                self.antics.wish = Some(((x, lift), 0.0));
+                self.cue(Cue::Star, x);
+            }
             Prop::Floor => self.hatch(x, lift),
             Prop::Duck(number) => self.ask(number)?,
         }
@@ -492,6 +505,7 @@ impl Fight {
             return;
         }
         self.antics.found.push(secret);
+        self.cue(Cue::Secret, 0.0);
         let (found, all) = (self.antics.found.len(), Secret::ALL.len());
         let title = Secret::ALL.iter().find(|(known, _)| *known == secret).map_or("", |(_, title)| title);
         self.technique = Some((format!("Secret {found} of {all}: {title}"), 3.2));
@@ -508,17 +522,24 @@ impl Fight {
             self.antics.poked = [None; 2];
             self.antics.bubbles.clear();
             self.start(Scene::Duet);
+            self.cue(Cue::Dash, 0.0);
             return Some(());
         }
-        let turn = self.antics.pokes[side] % Stunt::POKES.len();
+        let pokes = [
+            (Stunt::Hop, Cue::Startled(side), Some("Was that your big move?")),
+            (Stunt::Moonwalk, Cue::Laugh(side), Some("Keep backing up.")),
+            (Stunt::Dizzy, Cue::Dazed(side), Some("Try aiming at one of me.")),
+            (Stunt::Launch, Cue::Yelp(side), None),
+        ];
+        let turn = self.antics.pokes[side] % pokes.len();
         self.antics.pokes[side] += 1;
-        self.antics.stunts[side] = Some((Stunt::POKES[turn], 0.0));
-        self.antics.reply = match turn {
-            0 => Some((1 - side, "Was that your big move?")),
-            1 => Some((1 - side, "Keep backing up.")),
-            2 => Some((1 - side, "Try aiming at one of me.")),
-            _ => None,
-        };
+        let (stunt, reaction, reply) = pokes[turn];
+        self.antics.stunts[side] = Some((stunt, 0.0));
+        self.cue(reaction, home(side));
+        if stunt == Stunt::Hop {
+            self.cue(Cue::Hop, home(side));
+        }
+        self.antics.reply = reply.map(|text| (1 - side, text));
         let says = lines(theme).0[side];
         self.say(Speaker::Fighter(side), says.get(turn).copied().unwrap_or("Uh-oh."));
         Some(())
@@ -536,9 +557,16 @@ impl Fight {
             0 => {
                 self.antics.meal = Some((Meal::Pet(beast), 0.0));
                 self.say(Speaker::Beast(beast), lines(theme).1);
+                self.cue(Cue::Pet, side_of(beast) * 20.0);
             }
-            1 => self.antics.meal = Some((Meal::Treat, 0.0)),
-            _ => self.start(Scene::Escape(beast)),
+            1 => {
+                self.antics.meal = Some((Meal::Treat, 0.0));
+                self.cue(Cue::Toss, 0.0);
+            }
+            _ => {
+                self.start(Scene::Escape(beast));
+                self.cue(Cue::Escape, 0.0);
+            }
         }
         Some(())
     }
@@ -552,6 +580,7 @@ impl Fight {
         ][self.antics.rulings % 3];
         self.antics.rulings += 1;
         self.antics.ruling = Some(((thumb, thumb == Thumb::Up), 0.0));
+        self.cue(Cue::Judge(thumb), 0.0);
         match says {
             Some(says) => self.say(Speaker::Judge, says),
             None => self.antics.bubbles.clear(),
@@ -567,8 +596,10 @@ impl Fight {
         if self.antics.knocks >= 3 && ready {
             self.antics.knocks = 0;
             self.antics.meal = Some((Meal::Letters, 0.0));
+            self.cue(Cue::Fall, 0.0);
         } else {
             self.antics.knock = Some(((), 0.0));
+            self.cue(Cue::Spring, 0.0);
             let aside = [-88.0, 88.0][self.antics.knocks % 2];
             self.shout(Word::Latin("BOING!"), aside, 78.0, 0.6);
         }
@@ -579,11 +610,13 @@ impl Fight {
         self.antics.spins[side] = Some(((), 0.0));
         self.antics.tokens += 1;
         if self.antics.tokens < 3 {
+            self.cue(Cue::Coin(side), x);
             self.coin(x, lift, 0.0);
             self.numbers.push(Number { text: "+1 token".into(), x, lift, age: 0.0, kind: NumberKind::Heavy });
             return;
         }
         self.antics.tokens = 0;
+        self.cue(Cue::Jackpot, 0.0);
         self.antics.spins = [Some(((), 0.0)); 2];
         self.shout(Word::Latin("1M CONTEXT!"), 0.0, 96.0, 1.6);
         for i in 0..44 {
@@ -599,6 +632,11 @@ impl Fight {
     }
 
     fn cheer(&mut self, x: f32, lift: f32) {
+        if self.antics.wave.is_none() {
+            self.cue(Cue::Wave, x);
+        } else {
+            self.cue(Cue::Clap, x);
+        }
         self.antics.wave = Some((x, 0.0));
         for _ in 0..16 {
             let (aside, seed) = (self.chance() - 0.5, self.chance());
@@ -608,10 +646,12 @@ impl Fight {
         let side = usize::from(x > 0.0);
         if self.antics.toss.is_none() && self.antics.is_free() {
             self.antics.toss = Some(((x, lift, side), 0.0));
+            self.cue(Cue::Toss, x);
         }
     }
 
     fn hatch(&mut self, x: f32, lift: f32) {
+        self.cue(Cue::Hatch, x);
         self.antics.hatched += 1;
         let number = self.antics.hatched;
         if self.antics.ducks.len() >= MOST_DUCKS {
@@ -634,6 +674,8 @@ impl Fight {
         let duck = self.antics.ducks.iter_mut().find(|duck| duck.number == number)?;
         duck.speed = 150.0;
         duck.left = !duck.left;
+        let x = duck.x;
+        self.cue(Cue::Quack, x);
         let advice = ADVICE[self.antics.advice % ADVICE.len()];
         self.antics.advice += 1;
         self.say(Speaker::Duck(number), advice);
@@ -644,6 +686,11 @@ impl Fight {
 
 /// What comes of it.
 impl Fight {
+    fn quip(&mut self, side: usize, text: &'static str) {
+        self.say(Speaker::Fighter(side), text);
+        self.cue(Cue::Banter(side), self.fighters[side].x);
+    }
+
     fn banter(&mut self, dt: f32) {
         let antics = &mut self.antics;
         if !antics.is_free() || antics.meal.is_some() || antics.toss.is_some() || antics.ruling.is_some() {
@@ -654,7 +701,7 @@ impl Fight {
             return;
         }
         if let Some((side, text)) = antics.reply.take() {
-            self.say(Speaker::Fighter(side), text);
+            self.quip(side, text);
             return;
         }
         antics.quiet += dt;
@@ -665,7 +712,7 @@ impl Fight {
             antics.exchange += 1;
             antics.quiet = 0.0;
             antics.reply = Some((1 - side, reply));
-            self.say(Speaker::Fighter(side), line);
+            self.quip(side, line);
         }
     }
 
@@ -685,12 +732,14 @@ impl Fight {
             tick(spin, dt, |()| SPIN);
         }
         if let Some(((_, true), t)) = tick(&mut antics.ruling, dt, |(_, shades)| if shades { 6.5 } else { 2.2 })
-            && t >= 1.9
         {
-            self.find(Secret::Shades);
+            if t >= 1.0 && t - dt < 1.0 {
+                self.cue(Cue::Shades, 0.0);
+            }
+            if t >= 1.9 {
+                self.find(Secret::Shades);
+            }
         }
-        self.antics.squeak = None;
-        self.antics.splat = None;
         self.bounce(dt);
         self.fly(dt);
         for side in 0..2 {
@@ -702,6 +751,7 @@ impl Fight {
             // Whoever wants to may look for them again.
             self.antics.found.clear();
             self.start(Scene::Party);
+            self.cue(Cue::Party, 0.0);
         }
         match tick(&mut self.antics.scene, dt, Scene::length) {
             Some((Scene::Duet, t)) => self.duet(t, dt),
@@ -724,13 +774,13 @@ impl Fight {
                 duck.high = 0.0;
                 // A hard landing squeaks.
                 if duck.speed < -300.0 {
-                    self.antics.squeak = Some(duck.x);
-                    squeaks.push(duck.number);
+                    squeaks.push((duck.number, duck.x));
                 }
                 duck.speed = if duck.speed < -60.0 { duck.speed * -0.32 } else { 0.0 };
             }
         }
-        for number in squeaks {
+        for (number, x) in squeaks {
+            self.cue(Cue::Squeak, x);
             self.say(Speaker::Duck(number), "Squeak!");
         }
     }
@@ -745,7 +795,7 @@ impl Fight {
             let (vx, vy) = (aside * 150.0, 90.0 * seed);
             self.motes.push(Mote { x: home(side), lift: 50.0, vx, vy, age: 0.0, life: 0.8, kind: MoteKind::Juice, seed });
         }
-        self.antics.splat = Some(side);
+        self.cue(Cue::Splat, home(side));
         self.shout(Word::Latin("SPLAT!"), home(side) + side_of(side) * 66.0, 34.0, 0.7);
         if self.antics.is_free() {
             self.antics.stunts[side] = Some((Stunt::Splat, 0.0));
@@ -762,6 +812,9 @@ impl Fight {
             Stunt::Hop => {
                 fighter.pose = if t < 0.42 { Pose::Leap } else { Pose::Land };
                 fighter.lift = 30.0 * arc(ramp(t, 0.0, 0.42));
+                if now(0.42) {
+                    self.cue(Cue::Land, home(side));
+                }
             }
             Stunt::Moonwalk => {
                 // Backwards both ways, with a spin in between.
@@ -771,10 +824,19 @@ impl Fight {
                 fighter.left = if spins { (t * 20.0) as usize % 2 == 0 } else { (side == 1) != (t >= 1.6) };
                 let x = fighter.x;
                 self.tune(x, 60.0, 0.07);
+                if now(0.2) || now(1.6) {
+                    self.cue(Cue::Shuffle, x);
+                }
+                if now(1.3) {
+                    self.cue(Cue::Spin, x);
+                }
             }
             Stunt::Dizzy => {
                 fighter.pose = Pose::Dazed;
                 fighter.x = home(side) + (t * 4.0).sin() * 9.0;
+                if now(0.55) {
+                    self.cue(Cue::Dizzy, home(side));
+                }
             }
             Stunt::Splat => fighter.pose = if t < 0.5 { Pose::HitFace } else { Pose::Dazed },
             Stunt::Launch => {
@@ -790,6 +852,7 @@ impl Fight {
                     _ => (Pose::Land, 0.0),
                 };
                 if now(0.35) {
+                    self.cue(Cue::Launch, home(side));
                     self.shout(Word::Latin("YEET!"), home(side) * 0.55, 88.0, 0.7);
                     self.crater(home(side));
                     self.shake = 5.0;
@@ -798,10 +861,17 @@ impl Fight {
                     self.burst(Burst::Dust, home(side), 0.0, side == 1, 1.0);
                 }
                 if now(1.1) {
+                    self.cue(Cue::Star, home(side));
                     self.find(Secret::Star);
                 }
+                if now(2.2) {
+                    self.cue(Cue::Chute, home(side));
+                }
                 if now(3.3) {
-                    self.say(Speaker::Fighter(side), "I can see my repo from here!");
+                    self.quip(side, "I can see my repo from here!");
+                }
+                if now(4.6) {
+                    self.cue(Cue::Land, home(side));
                 }
             }
         }
@@ -821,6 +891,7 @@ impl Fight {
             return;
         }
         if now(LANDS) {
+            self.cue(if meal == Meal::Treat { Cue::Chomp } else { Cue::Crunch }, 0.0);
             self.burst(Burst::Dust, 0.0, -PIT_DEPTH, false, 1.4);
             self.shake = 4.0;
             self.shout(Word::Latin(if meal == Meal::Treat { "NOM!" } else { "CRUNCH!" }), 92.0, -34.0, 0.8);
@@ -829,6 +900,7 @@ impl Fight {
             self.shake = self.shake.max(0.8);
         }
         if now(EATEN + 0.2) {
+            self.cue(Cue::Burp, 0.0);
             if meal == Meal::Treat {
                 self.say(Speaker::Beast(1), "Burp. Pardon me.");
             } else {
@@ -841,6 +913,7 @@ impl Fight {
         }
         if meal == Meal::Letters && now(3.0) {
             self.antics.knock = Some(((), 0.0));
+            self.cue(Cue::Spring, 0.0);
         }
     }
 
@@ -858,7 +931,7 @@ impl Fight {
     }
 
     /// Both step to the same beat, mirrored.
-    fn dance(&mut self, t: f32) {
+    fn dance(&mut self, t: f32, dt: f32) {
         const BEAT: f32 = 0.42;
         /// The pose, a step outwards and a hop.
         const STEPS: [(Pose, f32, f32); 8] = [
@@ -872,6 +945,9 @@ impl Fight {
             (Pose::Win, 0.0, 22.0),
         ];
         let count = (t / BEAT) as usize;
+        if t - dt < count as f32 * BEAT {
+            self.cue(if count.is_multiple_of(2) { Cue::Step } else { Cue::Clap }, 0.0);
+        }
         let way = (t / BEAT).fract();
         let (pose, step, hop) = STEPS[count % STEPS.len()];
         let (_, before, _) = STEPS[(count + STEPS.len() - 1) % STEPS.len()];
@@ -899,11 +975,12 @@ impl Fight {
         match t {
             t if t < 0.35 => self.cross(Pose::Dash, DANCE, ramp(t, 0.0, 0.35), 0.0),
             t if t < 0.75 => self.cross(Pose::Thrust, DANCE, 1.0, 0.0),
-            t if t < 4.95 => self.dance(t - 0.75),
+            t if t < 4.95 => self.dance(t - 0.75, dt),
             t if t < 5.35 => self.cross(Pose::Leap, DANCE, 1.0 - ramp(t, 4.95, 5.3), 34.0),
             _ => self.cross(Pose::Land, DANCE, 0.0, 0.0),
         }
         if now(0.4) {
+            self.cue(Cue::HighFive, 0.0);
             self.sparks(0.0, 44.0, 22);
             self.shout(Word::Latin("HIGH FIVE!"), 0.0, 92.0, 0.8);
         }
@@ -911,7 +988,10 @@ impl Fight {
             self.find(Secret::Pair);
         }
         if now(5.0) {
-            self.say(Speaker::Fighter(0), "Nailed it.");
+            self.quip(0, "Nailed it.");
+        }
+        if now(5.3) {
+            self.cue(Cue::Land, 0.0);
         }
         if now(5.45) {
             self.antics.knock = Some(((), 0.0));
@@ -944,6 +1024,16 @@ impl Fight {
         }
         if now(0.25) {
             self.say(Speaker::Fighter(beast), "NOPE!");
+            self.cue(Cue::Yelp(beast), home(beast));
+        }
+        if now(0.6) || now(2.12) {
+            self.cue(Cue::Scurry, self.fighters[beast].x);
+        }
+        if now(2.42) || now(2.86) {
+            self.cue(Cue::Hop, home(1 - beast));
+        }
+        if now(3.7) {
+            self.cue(Cue::Plunge, 0.0);
         }
         if now(0.05) || now(3.7) {
             self.burst(Burst::Dust, 0.0, -PIT_DEPTH, false, 1.4);
@@ -956,7 +1046,7 @@ impl Fight {
             self.burst(Burst::Dust, x - out * 24.0, 0.0, left, 0.6);
         }
         if now(3.8) {
-            self.say(Speaker::Fighter(beast), "I meant to do that.");
+            self.quip(beast, "I meant to do that.");
             self.find(Secret::Escape);
         }
     }
@@ -971,16 +1061,18 @@ impl Fight {
             _ => self.cross(Pose::Land, HUG, 0.0, 0.0),
         }
         if now(0.4) {
-            self.say(Speaker::Fighter(0), "Who turned off the lights?");
+            self.quip(0, "Who turned off the lights?");
         }
         if now(1.7) {
             self.antics.bubbles.clear();
-            self.say(Speaker::Fighter(1), "That was my foot!");
+            self.quip(1, "That was my foot!");
         }
         if now(2.3) {
+            self.cue(Cue::Crash, 0.0);
             self.shout(Word::Latin("*crash*"), 0.0, 96.0, 0.6);
         }
         if now(DARK.1) {
+            self.cue(Cue::Light, 0.0);
             self.antics.bubbles.clear();
         }
         if (DARK.1..4.7).contains(&t) && self.chance() < 0.08 {
@@ -988,10 +1080,14 @@ impl Fight {
             self.float(MoteKind::Heart, x, 58.0);
         }
         if now(3.9) {
-            self.say(Speaker::Fighter(0), "We were... pairing.");
+            self.quip(0, "We were... pairing.");
         }
         if now(4.8) {
+            self.cue(Cue::Hop, 0.0);
             self.find(Secret::Dark);
+        }
+        if now(5.15) {
+            self.cue(Cue::Land, 0.0);
         }
         if now(5.45) {
             self.antics.knock = Some(((), 0.0));
@@ -1001,7 +1097,7 @@ impl Fight {
     fn celebrate(&mut self, t: f32, dt: f32) {
         match t {
             t if t < 0.35 => self.cross(Pose::Dash, DANCE, ramp(t, 0.0, 0.35), 0.0),
-            t if t < 11.3 => self.dance(t - 0.35),
+            t if t < 11.3 => self.dance(t - 0.35, dt),
             t if t < 11.7 => self.cross(Pose::Leap, DANCE, 1.0 - ramp(t, 11.3, 11.65), 34.0),
             _ => self.cross(Pose::Land, DANCE, 0.0, 0.0),
         }
@@ -1010,6 +1106,9 @@ impl Fight {
         }
         if t - dt <= 0.0 {
             self.technique = Some((format!("All {} secrets found", Secret::ALL.len()), 4.0));
+        }
+        if t >= 11.65 && t - dt < 11.65 {
+            self.cue(Cue::Land, 0.0);
         }
         if t >= 11.85 && t - dt < 11.85 {
             self.antics.knock = Some(((), 0.0));

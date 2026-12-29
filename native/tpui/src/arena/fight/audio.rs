@@ -1,6 +1,7 @@
-//! Compare the two ends of a visible frame. A freeze, redraw or unmute never repeats an old cue.
+//! Lobby actions emit cues as they happen. Battle cues compare the two ends of a visible frame.
 
-use super::{Art, Banner, Blow, Burst, FINISH, Fight, KICK, Phase, Prop, RAY, STAR, Thumb, side_of};
+use super::{Art, Banner, Blow, Burst, FINISH, Fight, KICK, Phase, Pose, RAY, STAR, Thumb, side_of};
+use crate::arena::Theme;
 use crate::sound::effects::Sample;
 
 type Clip = &'static [u8];
@@ -12,38 +13,226 @@ macro_rules! clip {
 }
 
 macro_rules! voice {
-    ($side:expr, $line:literal) => {
+    ($side:expr, $line:expr) => {
         [clip!(concat!("blue-", $line)), clip!(concat!("red-", $line))][$side]
     };
 }
 
 pub fn ambience() -> Sample {
-    Sample::new(clip!("murmur"), 0.0, 0.55, 1.0).looping()
+    Sample::new(clip!("murmur"), 0.0, 0.32, 1.0).looping()
 }
 
-pub fn click(prop: Prop, x: f32, wet: bool) -> Sample {
-    let (pcm, gain, pitch) = match prop {
-        Prop::Fighter(side) => (voice!(side, "attack"), 0.65, 1.0),
-        Prop::Beast(_) if wet => (clip!("splash"), 0.55, 1.1),
-        Prop::Beast(_) => (clip!("roar"), 0.5, 1.1),
-        Prop::Judge => (clip!("gong"), 0.55, 1.25),
-        Prop::Versus => (clip!("block"), 0.65, 1.0),
-        Prop::Disc(side) => (clip!("blip"), 0.6, 1.2 + side as f32 * 0.2),
-        Prop::Crowd => (clip!("cheer"), 0.5, 1.0),
-        Prop::Lamp => (clip!("tick"), 0.8, 0.85),
-        Prop::Sky => (clip!("star"), 0.6, 1.0),
-        Prop::Floor => (clip!("tick"), 0.7, 1.2),
-        Prop::Duck(_) => (clip!("blip"), 0.55, 1.75),
-    };
-    Sample::new(pcm, x / 320.0, gain, pitch)
+#[derive(Clone, Copy)]
+pub(super) enum Cue {
+    Startled(usize),
+    Laugh(usize),
+    Dazed(usize),
+    Yelp(usize),
+    Banter(usize),
+    Hop,
+    Land,
+    Shuffle,
+    Spin,
+    Dizzy,
+    Launch,
+    Chute,
+    Dash,
+    HighFive,
+    Step,
+    Clap,
+    Party,
+    Pet,
+    Toss,
+    Chomp,
+    Crunch,
+    Burp,
+    Escape,
+    Scurry,
+    Plunge,
+    Judge(Thumb),
+    Shades,
+    Spring,
+    Fall,
+    Coin(usize),
+    Jackpot,
+    Wave,
+    Splat,
+    Switch,
+    Crash,
+    Light,
+    Star,
+    Hatch,
+    Squeak,
+    Quack,
+    Secret,
 }
 
-pub fn reactions(fight: &Fight, mut emit: impl FnMut(Sample)) {
-    if let Some(x) = fight.antics.squeak {
-        emit(Sample::new(clip!("blip"), x / 320.0, 0.45, 2.0));
+fn reaction(theme: Theme, side: usize) -> Clip {
+    match theme {
+        Theme::Gladiators => voice!(side, "gladiator"),
+        Theme::Pirates => voice!(side, "pirate"),
+        Theme::Samurai => voice!(side, "samurai"),
+        Theme::Space => voice!(side, "space"),
+        Theme::Western => voice!(side, "western"),
     }
-    if let Some(side) = fight.antics.splat {
-        emit(Sample::new(clip!("hit"), side_of(side) * 0.4, 0.55, 1.3));
+}
+
+macro_rules! emote {
+    ($theme:expr, $side:expr, $line:literal) => {
+        match $theme {
+            Theme::Gladiators => voice!($side, $line),
+            Theme::Pirates => voice!($side, concat!("pirate-", $line)),
+            Theme::Samurai => voice!($side, concat!("samurai-", $line)),
+            Theme::Space => voice!($side, concat!("space-", $line)),
+            Theme::Western => voice!($side, concat!("western-", $line)),
+        }
+    };
+}
+
+#[derive(Default)]
+struct Rotation(usize);
+
+impl Rotation {
+    fn pick<const N: usize>(&mut self, bank: [Clip; N]) -> Clip {
+        let clip = bank[self.0];
+        self.0 = (self.0 + 1) % N;
+        clip
+    }
+}
+
+/// Each sound advances independently, so intervening clicks never reset a sequence.
+#[derive(Default)]
+pub(super) struct Takes {
+    replies: [Rotation; 2],
+    steps: Rotation,
+    claps: Rotation,
+    throws: Rotation,
+    runs: Rotation,
+    rulings: Rotation,
+    springs: Rotation,
+    coins: Rotation,
+    jackpots: Rotation,
+    waves: Rotation,
+    splats: Rotation,
+    switches: Rotation,
+    lights: Rotation,
+    stars: Rotation,
+    hatches: Rotation,
+    squeaks: Rotation,
+    quacks: Rotation,
+    secrets: Rotation,
+}
+
+impl Takes {
+    pub(super) fn sample(&mut self, cue: Cue, theme: Theme, x: f32) -> Sample {
+        let (pcm, gain, pitch) = match cue {
+            Cue::Startled(side) => (reaction(theme, side), 0.70, 1.0),
+            Cue::Laugh(side) => (emote!(theme, side, "laugh"), 0.63, 1.0),
+            Cue::Dazed(side) => (emote!(theme, side, "dizzy"), 0.64, 1.0),
+            Cue::Yelp(side) => (emote!(theme, side, "yelp"), 0.68, 1.0),
+            Cue::Banter(side) => {
+                let reply = self.replies[side].pick([
+                    emote!(theme, side, "reply"),
+                    emote!(theme, side, "laugh"),
+                    reaction(theme, side),
+                ]);
+                (reply, 0.36, 1.0)
+            }
+            Cue::Hop => (clip!("hop"), 0.41, 1.0),
+            Cue::Land => {
+                let sound = match theme {
+                    Theme::Gladiators => clip!("land"),
+                    Theme::Pirates => clip!("deck"),
+                    Theme::Samurai => clip!("tatami"),
+                    Theme::Space => clip!("hull"),
+                    Theme::Western => clip!("spurs"),
+                };
+                (sound, 0.44, 1.2)
+            }
+            Cue::Shuffle => (clip!("shuffle"), 0.62, 1.0),
+            Cue::Spin => (clip!("spin"), 0.58, 1.0),
+            Cue::Dizzy => (clip!("dizzy"), 0.45, 1.0),
+            Cue::Launch => (clip!("launch"), 0.72, 1.0),
+            Cue::Chute => (clip!("chute"), 0.60, 1.0),
+            Cue::Dash => (clip!("dash"), 0.62, 1.0),
+            Cue::HighFive => (clip!("high-five"), 0.86, 1.0),
+            Cue::Step => (self.steps.pick([clip!("step"), clip!("heel"), clip!("stomp")]), 0.52, 1.0),
+            Cue::Clap => (self.claps.pick([clip!("clap"), clip!("snap"), clip!("palms")]), 0.52, 1.0),
+            Cue::Party => (clip!("party"), 0.70, 1.0),
+            Cue::Pet => {
+                let pet = match theme {
+                    Theme::Gladiators => clip!("purr"),
+                    Theme::Pirates => clip!("bubbles"),
+                    Theme::Samurai => clip!("dragon"),
+                    Theme::Space => clip!("alien"),
+                    Theme::Western => clip!("croc"),
+                };
+                (pet, 0.75, 1.0)
+            }
+            Cue::Toss => (self.throws.pick([clip!("toss"), clip!("lob"), clip!("fling")]), 0.58, 1.0),
+            Cue::Chomp => (clip!("chomp"), 0.68, 1.0),
+            Cue::Crunch => (clip!("crunch"), 0.68, 1.0),
+            Cue::Burp => (clip!("burp"), 0.56, 1.0),
+            Cue::Escape => {
+                let sound = match theme {
+                    Theme::Gladiators => clip!("roar"),
+                    Theme::Pirates => clip!("pirate-breach"),
+                    Theme::Samurai => clip!("samurai-breach"),
+                    Theme::Space => clip!("space-breach"),
+                    Theme::Western => clip!("western-breach"),
+                };
+                (sound, 0.54, 1.15)
+            }
+            Cue::Scurry => (self.runs.pick([clip!("scurry"), clip!("stampede")]), 0.60, 1.0),
+            Cue::Plunge if theme == Theme::Gladiators => (clip!("boom"), 0.46, 1.25),
+            Cue::Plunge => (clip!("splash"), 0.68, 1.2),
+            Cue::Judge(Thumb::Up) => (clip!("gong"), 0.55, 1.25),
+            Cue::Judge(Thumb::Down) => (clip!("reject"), 0.60, 1.0),
+            Cue::Judge(_) => {
+                let sound = match theme {
+                    Theme::Gladiators => clip!("gavel"),
+                    Theme::Pirates => clip!("pirate-judge"),
+                    Theme::Samurai => clip!("samurai-judge"),
+                    Theme::Space => clip!("space-judge"),
+                    Theme::Western => clip!("western-judge"),
+                };
+                (self.rulings.pick([sound, clip!("mallet")]), 0.73, 1.0)
+            }
+            Cue::Shades => (clip!("shades"), 0.62, 1.0),
+            Cue::Spring => (self.springs.pick([clip!("spring"), clip!("twang"), clip!("wobble")]), 0.58, 1.0),
+            Cue::Fall => (clip!("fall"), 0.53, 1.0),
+            Cue::Coin(side) => {
+                let sound = match theme {
+                    Theme::Gladiators => clip!("coin"),
+                    Theme::Pirates => clip!("doubloon"),
+                    Theme::Samurai => clip!("koban"),
+                    Theme::Space => clip!("credit"),
+                    Theme::Western => clip!("dollar"),
+                };
+                (self.coins.pick([sound, clip!("flip")]), 0.51, 1.0 + side as f32 * 0.15)
+            }
+            Cue::Jackpot => (self.jackpots.pick([clip!("jackpot"), clip!("payout")]), 0.63, 1.0),
+            Cue::Wave => (self.waves.pick([clip!("cheer"), clip!("whistles"), clip!("whoops")]), 0.49, 1.15),
+            Cue::Splat => (self.splats.pick([clip!("splat"), clip!("squish"), clip!("squash")]), 0.74, 1.0),
+            Cue::Switch => (self.switches.pick([clip!("tick"), clip!("breaker")]), 0.90, 0.85),
+            Cue::Crash => (clip!("crash"), 0.56, 1.0),
+            Cue::Light => (self.lights.pick([clip!("light"), clip!("spark")]), 0.56, 1.0),
+            Cue::Star => {
+                let sound = match theme {
+                    Theme::Gladiators => clip!("star"),
+                    Theme::Pirates => clip!("pirate-sky"),
+                    Theme::Samurai => clip!("samurai-sky"),
+                    Theme::Space => clip!("space-sky"),
+                    Theme::Western => clip!("western-sky"),
+                };
+                (self.stars.pick([sound, clip!("glint"), clip!("comet")]), 0.68, 1.0)
+            }
+            Cue::Hatch => (self.hatches.pick([clip!("hatch"), clip!("egg"), clip!("pop")]), 0.60, 1.0),
+            Cue::Squeak => (self.squeaks.pick([clip!("squeak"), clip!("rubber"), clip!("squeal")]), 0.54, 1.0),
+            Cue::Quack => (self.quacks.pick([clip!("quack"), clip!("mallard"), clip!("duckling"), clip!("honk")]), 0.62, 1.0),
+            Cue::Secret => (self.secrets.pick([clip!("blip"), clip!("prize"), clip!("unlock"), clip!("bonus")]), 0.65, 1.3),
+        };
+        Sample::new(pcm, x / 320.0, gain, pitch)
     }
 }
 
@@ -141,6 +330,16 @@ impl Frame {
         let Some(act) = &fight.act else { return };
         let side = act.who;
         let pan = side_of(side) * 0.35;
+        for (i, fighter) in fight.fighters.iter().enumerate() {
+            if self.airborne[i] && fighter.lift == 0.0 {
+                match fighter.pose {
+                    Pose::Land if act.art.is_mutual() => play(clip!("skid"), fighter.x / 320.0, 0.42, 1.0),
+                    Pose::Land => play(clip!("step"), fighter.x / 320.0, 0.48, 1.0),
+                    Pose::Down => play(clip!("tumble"), fighter.x / 320.0, 0.65, 0.95),
+                    _ => {}
+                }
+            }
+        }
         if self.move_time.is_none() {
             let sound = match act.art {
                 Art::Skyfall => voice!(side, "thunder"),
@@ -149,10 +348,12 @@ impl Frame {
                 Art::Beam => voice!(side, "cannon"),
                 Art::Rave => voice!(side, "cyclone"),
                 Art::Sever => voice!(side, "splitter"),
-                Art::Stumble => voice!(side, "hurt"),
-                Art::Heal => clip!("star"),
+                Art::Stumble => [voice!(side, "hurt"), voice!(side, "dizzy")][fight.seed as usize % 2],
+                Art::Heal => clip!("shades"),
                 Art::Charge | Art::Struggle => clip!("charge"),
-                Art::Cut | Art::Combo | Art::Blitz | Art::Clash => clip!("dash"),
+                Art::Blitz => clip!("zip"),
+                Art::Combo => clip!("rush"),
+                Art::Cut | Art::Clash => clip!("dash"),
             };
             let source = if act.art.is_mutual() { 0.0 } else { pan };
             play(sound, source, 0.9, 1.0);
@@ -177,12 +378,18 @@ impl Frame {
             };
             let pitches = [1.0, 1.13, 0.94, 1.06];
             let pitch = pitches[(hit + (fight.seed & 3) as usize) % pitches.len()];
-            if act.art == Art::Clash || (act.blocked && !act.art.is_technique()) {
+            if act.art == Art::Clash && blow.heavy {
+                play(clip!("crash"), target, 0.72, pitch);
+            } else if act.art == Art::Clash {
+                let clang = [clip!("steel"), clip!("parry"), clip!("guard")][hit % 3];
+                play(clang, target, 0.62, pitch);
+            } else if act.blocked && !act.art.is_technique() {
                 play(clip!("block"), target, if blow.heavy { 0.9 } else { 0.62 }, pitch);
             } else if !blow.heavy && matches!(act.art, Art::Struggle | Art::Beam) {
-                play(clip!("pulse"), target, 0.43, 1.45 * pitch);
+                let pulse = [clip!("pulse"), clip!("zap"), clip!("plasma")][hit % 3];
+                play(pulse, target, 0.43, 1.45 * pitch);
             } else if act.art == Art::Blitz && !blow.heavy {
-                play(clip!("jab"), target, 0.52, 1.35 * pitch);
+                play(light_hit(hit), target, 0.52, 1.35 * pitch);
             } else {
                 impact(blow, target, hit, pitch, play);
                 if blow.heavy && (act.art.is_technique() || act.art.is_mutual()) {
@@ -195,14 +402,20 @@ impl Frame {
     }
 }
 
+fn light_hit(hit: usize) -> Clip {
+    let hits = [clip!("hit"), clip!("jab"), clip!("strike"), clip!("body"), clip!("knuckle"), clip!("chop"), clip!("whack")];
+    hits[hit % hits.len()]
+}
+
 fn impact(blow: Blow, pan: f32, hit: usize, pitch: f32, play: &mut impl FnMut(Clip, f32, f32, f32)) {
     let clip = match blow.burst {
         Burst::Bolt => clip!("bolt"),
         Burst::Fire => clip!("fire"),
         Burst::Dust => clip!("boom"),
-        Burst::Slash => clip!("slash"),
+        Burst::Slash => [clip!("slash"), clip!("slice"), clip!("draw")][hit % 3],
+        Burst::Spark if blow.heavy && hit > 0 => clip!("smash"),
         Burst::Spark if blow.heavy => clip!("heavy"),
-        Burst::Spark => [clip!("hit"), clip!("jab"), clip!("strike")][hit % 3],
+        Burst::Spark => light_hit(hit),
     };
     play(clip, pan, 0.8, pitch);
     if blow.burst == Burst::Slash || blow.burst == Burst::Bolt {
@@ -214,7 +427,179 @@ fn impact(blow: Blow, pan: f32, hit: usize, pitch: f32, play: &mut impl FnMut(Cl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arena::fight::{Activity, Bout, Corner, Ruling};
+    use crate::arena::fight::{Activity, Bout, Corner, Prop, Ruling};
+    use std::collections::HashSet;
+
+    fn lobby(fight: &mut Fight, frames: usize) -> Vec<Clip> {
+        lobby_in(fight, frames, Theme::Gladiators)
+    }
+
+    fn lobby_in(fight: &mut Fight, frames: usize, theme: Theme) -> Vec<Clip> {
+        let mut activity = [Activity::default(), Activity::default()];
+        let bout = Bout { corners: [Corner::Arriving; 2], ruling: Ruling::None };
+        let mut clips = Vec::new();
+        for _ in 0..frames {
+            fight.advance(1.0 / 30.0, bout, activity.each_mut());
+            clips.extend(fight.lobby_sounds(theme).map(|s| s.pcm));
+        }
+        clips
+    }
+
+    fn click(fight: &mut Fight, prop: Prop) {
+        fight.click(prop, 90.0, 30.0, Theme::Gladiators).unwrap();
+    }
+
+    #[test]
+    fn each_theme_has_two_fighter_reactions_and_its_own_pet() {
+        let mut heard = HashSet::new();
+        for (theme, _) in Theme::ALL {
+            for prop in [Prop::Fighter(0), Prop::Fighter(1), Prop::Beast(0)] {
+                let mut fight = Fight::lobby();
+                fight.click(prop, 0.0, 0.0, theme).unwrap();
+                let sound = fight.lobby_sounds(theme).next().unwrap();
+                assert!(heard.insert(sound.pcm), "repeated {theme:?} {prop:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pokes_change_voice_and_interrupt_the_previous_stunt() {
+        let mut voices = HashSet::new();
+        for side in 0..2 {
+            let mut fight = Fight::lobby();
+            for _ in 0..4 {
+                click(&mut fight, Prop::Fighter(side));
+                let sounds = lobby(&mut fight, 1);
+                assert!(voices.insert(sounds[0]));
+            }
+            assert!(fight.click(Prop::Fighter(side), 0.0, 0.0, Theme::Gladiators).is_none());
+            assert!(lobby(&mut fight, 8).is_empty());
+            assert!(lobby(&mut fight, 6) == [clip!("launch")]);
+            let sounds = lobby(&mut fight, 140);
+            assert!(sounds.starts_with(&[clip!("star"), clip!("blip"), clip!("chute")]));
+            assert!(sounds.ends_with(&[clip!("land")]));
+            assert_eq!(sounds.len(), 5);
+        }
+    }
+
+    #[test]
+    fn a_muted_throw_stays_muted_but_the_impact_can_be_heard_once() {
+        let mut fight = Fight::lobby();
+        click(&mut fight, Prop::Crowd);
+        drop(fight.lobby_sounds(Theme::Gladiators));
+        assert!(lobby(&mut fight, 20).is_empty());
+        assert!(lobby(&mut fight, 30) == [clip!("splat")]);
+    }
+
+    #[test]
+    fn the_duet_plays_the_high_five_then_ten_dance_beats() {
+        let mut fight = Fight::lobby();
+        click(&mut fight, Prop::Fighter(1));
+        click(&mut fight, Prop::Fighter(0));
+        let sounds = lobby(&mut fight, 170);
+        let rhythm = [clip!("step"), clip!("clap"), clip!("heel"), clip!("snap"), clip!("stomp"), clip!("palms")];
+        let beats = sounds.iter().copied().filter(|s| rhythm.contains(s));
+        assert!(sounds.starts_with(&[clip!("red-gladiator"), clip!("hop"), clip!("dash"), clip!("high-five")]));
+        assert!(beats.eq(rhythm.into_iter().cycle().take(10)));
+        assert!(sounds.ends_with(&[clip!("land")]));
+    }
+
+    #[test]
+    fn props_have_distinct_delayed_payoffs() {
+        let mut fight = Fight::lobby();
+        click(&mut fight, Prop::Floor);
+        assert!(lobby(&mut fight, 40) == [clip!("hatch"), clip!("squeak")]);
+        click(&mut fight, Prop::Duck(1));
+        assert!(lobby(&mut fight, 30) == [clip!("quack"), clip!("blip")]);
+        for _ in 0..3 {
+            click(&mut fight, Prop::Versus);
+        }
+        assert!(lobby(&mut fight, 95) == [
+            clip!("spring"), clip!("twang"), clip!("fall"), clip!("crunch"), clip!("burp"), clip!("prize"), clip!("wobble"),
+        ]);
+        click(&mut fight, Prop::Lamp);
+        assert!(lobby(&mut fight, 100).ends_with(&[clip!("crash"), clip!("light")]));
+    }
+
+    #[test]
+    fn unrelated_clicks_do_not_reset_or_advance_the_duck_voice() {
+        let mut fight = Fight::lobby();
+        click(&mut fight, Prop::Floor);
+        lobby(&mut fight, 40);
+        for expected in [clip!("quack"), clip!("mallard"), clip!("duckling"), clip!("honk"), clip!("quack")] {
+            click(&mut fight, Prop::Disc(0));
+            lobby(&mut fight, 1);
+            click(&mut fight, Prop::Duck(1));
+            assert!(lobby(&mut fight, 1)[0] == expected);
+        }
+    }
+
+    #[test]
+    fn each_fighter_has_a_distinct_voice_for_each_stunt_and_reply() {
+        let mut heard = HashSet::new();
+        for (theme, _) in Theme::ALL {
+            for side in 0..2 {
+                let mut fight = Fight::lobby();
+                for _ in 0..4 {
+                    fight.click(Prop::Fighter(side), 0.0, 0.0, theme).unwrap();
+                    let clips = lobby_in(&mut fight, 180, theme);
+                    assert!(heard.insert(clips[0]), "repeated stunt in {theme:?} for side {side}");
+                }
+            }
+            let replies = lobby_in(&mut Fight::lobby(), 240, theme);
+            assert_eq!(replies.len(), 2);
+            assert!(replies.into_iter().all(|pcm| heard.insert(pcm)), "repeated banter in {theme:?}");
+        }
+    }
+
+    #[test]
+    fn the_lobby_and_battles_play_at_least_two_hundred_distinct_recordings() {
+        use Prop::*;
+
+        let mut heard = HashSet::from([ambience().pcm]);
+        for (theme, _) in Theme::ALL {
+            let mut fight = Fight::lobby();
+            for prop in [
+                Fighter(0), Fighter(0), Fighter(0), Fighter(0),
+                Fighter(1), Fighter(1), Fighter(1), Fighter(1),
+                Beast(0), Beast(1), Beast(0), Judge, Judge, Judge, Judge,
+                Versus, Versus, Versus, Disc(0), Disc(1), Disc(0), Disc(1), Disc(0), Disc(1),
+                Crowd, Crowd, Crowd, Lamp, Lamp, Sky, Floor, Floor, Floor,
+                Duck(1), Duck(2), Duck(3), Duck(1),
+            ] {
+                fight.click(prop, 90.0, 30.0, theme).unwrap();
+                heard.extend(lobby_in(&mut fight, 180, theme));
+            }
+            for side in 0..2 {
+                fight.click(Fighter(side), 0.0, 0.0, theme).unwrap();
+            }
+            heard.extend(lobby_in(&mut fight, 360, theme));
+        }
+
+        for side in 0..2 {
+            let moves = [Art::Cut, Art::Combo, Art::Blitz, Art::Clash, Art::Charge, Art::Stumble];
+            for art in Art::TECHNIQUES.map(|(art, _)| art).into_iter().chain(moves) {
+                let mut fight = Fight::new(3);
+                fight.go_to(Phase::Fighting);
+                let before = Frame::capture(&fight);
+                fight.begin(art, side, art == Art::Cut);
+                // Exercise the combo attack call and the stumble's hurt reaction.
+                fight.seed = if art == Art::Combo { 3 } else { 2 };
+                before.play(&fight, false, |s| {
+                    heard.insert(s.pcm);
+                });
+                heard.extend(watch(&mut fight, Ruling::Winner(side), false));
+            }
+        }
+        for ruling in [Ruling::Tie, Ruling::NoContest, Ruling::Winner(1)] {
+            heard.extend(watch(&mut Fight::new(3), ruling, true));
+        }
+        assert!(heard.len() >= 200, "only {} distinct recordings", heard.len());
+        for pcm in heard {
+            assert_eq!(pcm.len() % 2, 0);
+            assert!(pcm.chunks_exact(2).any(|pair| i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs() > 1024));
+        }
+    }
 
     #[test]
     fn lobby_reactions_play_once_on_impact() {
@@ -222,13 +607,11 @@ mod tests {
         for prop in [Prop::Floor, Prop::Crowd] {
             assert!(fight.click(prop, 120.0, 0.0, crate::arena::Theme::Gladiators).is_some());
         }
-        let mut clips = Vec::new();
-        for _ in 0..120 {
-            fight.clown(1.0 / 30.0);
-            reactions(&fight, |sample| clips.push(sample.pcm));
-        }
+        let clicks: Vec<_> = fight.lobby_sounds(Theme::Gladiators).map(|s| s.pcm).collect();
+        assert!(clicks == [clip!("hatch"), clip!("cheer"), clip!("toss")]);
+        let clips = lobby(&mut fight, 120);
         assert_eq!(clips.len(), 2);
-        assert!(clips.contains(&clip!("hit")) && clips.contains(&clip!("blip")));
+        assert!(clips.contains(&clip!("splat")) && clips.contains(&clip!("squeak")));
     }
 
     fn watch(fight: &mut Fight, ruling: Ruling, wet: bool) -> Vec<Clip> {

@@ -266,11 +266,8 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         if antics::beckons(prop) {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if response.clicked()
-            && fight.click(prop, x, lift, theme).is_some()
-            && let Some(player) = &show.player
-        {
-            player.play(audio::click(prop, x, art::set(theme).wet));
+        if response.clicked() {
+            let _ = fight.click(prop, x, lift, theme);
         }
     }
     let mut idle = [Activity::default(), Activity::default()];
@@ -285,12 +282,16 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         fight.still(bout);
     } else if visible {
         fight.advance(dt as f32, bout, [a, b]);
-        if lobby && let Some(player) = &show.player {
-            audio::reactions(fight, |sample| player.play(sample));
-        }
         crate::motion::next_frame(&ctx);
     }
-    if let Some(before) = before {
+    if fight.is_lobby() {
+        let sounds = fight.lobby_sounds(theme);
+        if let Some(player) = &show.player {
+            for sound in sounds {
+                player.play(sound);
+            }
+        }
+    } else if let Some(before) = before {
         before.play(fight, art::set(theme).wet, |sample| {
             show.player.get_or_insert_with(|| Arc::new(Effects::start())).play(sample);
             show.last_sound = now;
