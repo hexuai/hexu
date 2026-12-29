@@ -19,7 +19,7 @@ use crate::ui::better_paseo::{
     BlockDetailsTarget, WorkFilter, format_cost, format_tokens, insert_quote_into_composer,
     resolve_tool_icon, thinking_name, tool_copy_text,
 };
-use crate::ui::composer::column_width;
+use crate::ui::composer::conversation_column;
 use crate::ui::execution_timeline;
 use crate::ui::find;
 use crate::ui::fit;
@@ -656,8 +656,7 @@ pub fn show_timeline_for(
     }
 
     let avail_w = ui.available_width();
-    let content_w = column_width(opts.content_width, avail_w);
-    let side_pad = ((avail_w - content_w) * 0.5).floor();
+    let (side_pad, content_w) = conversation_column(opts.content_width, avail_w, overview_shown);
     let (toggled, wanted_top, first) = (Cell::new(false), Cell::new(None), Cell::new(None));
     let list = egui::Id::unique(("timeline_flow", pane_id, &agent_id));
     let anchor = Anchor::of(ui, list);
@@ -1034,8 +1033,8 @@ fn show_provider_subagent_timeline(
         .or_else(|| state.agents.get(parent_id).map(|a| a.snapshot.provider.clone()));
 
     let avail_w = ui.available_width();
-    let content_w = column_width(opts.content_width, avail_w);
-    let side_pad = ((avail_w - content_w) * 0.5).floor();
+    let overview_shown = crate::ui::overview::is_shown(state, avail_w);
+    let (side_pad, content_w) = conversation_column(opts.content_width, avail_w, overview_shown);
 
     let provider_tag = sub_provider
         .as_deref()
