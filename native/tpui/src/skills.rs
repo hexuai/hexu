@@ -87,6 +87,7 @@ pub struct Skill {
     pub version: String,
     pub file: PathBuf,
     pub directory: PathBuf,
+    pub instruction_tokens: Option<u64>,
     pub locations: Vec<Location>,
     pub source: Option<Source>,
     pub status: Status,
@@ -140,6 +141,7 @@ pub enum Filter {
     All,
     Updates,
     Hygiene,
+    Usage,
 }
 
 #[derive(Clone, Default)]
@@ -189,6 +191,139 @@ struct ScanUpdate {
     done: bool,
 }
 
+#[derive(Deserialize)]
+struct LegacyReads {
+    latest: String,
+    calls: HashSet<(String, String)>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct ObservedReads {
+    latest: String,
+    sessions: HashMap<String, HashMap<String, Option<ReadDetail>>>,
+}
+
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+struct ReadDetail {
+    at: i64,
+    project: Option<String>,
+    provider: Option<String>,
+    output_tokens: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct ReadContext<'a> {
+    pub project: Option<&'a str>,
+    pub provider: Option<&'a str>,
+    pub output_bytes: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub enum UsagePeriod {
+    #[default]
+    All,
+    Days7,
+    Days30,
+    Days90,
+    Dormant,
+}
+
+impl UsagePeriod {
+    fn days(self) -> i64 {
+        match self {
+            Self::All => 0,
+            Self::Days7 => 7,
+            Self::Days30 | Self::Dormant => 30,
+            Self::Days90 => 90,
+        }
+    }
+}
+
+pub struct RecentRead {
+    pub agent: String,
+    call: String,
+    pub at: i64,
+    pub project: Option<String>,
+    pub provider: Option<String>,
+    pub output_tokens: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub enum UsageOrder {
+    #[default]
+    MostRead,
+    Unused,
+    Largest,
+    Recent,
+}
+
+#[derive(Default)]
+pub struct SkillStats {
+    pub name: String,
+    pub reads: usize,
+    pub last_read: Option<jiff::Timestamp>,
+    sessions: HashSet<String>,
+    pub projects: BTreeMap<String, usize>,
+    pub providers: BTreeMap<String, usize>,
+    pub recent: Vec<RecentRead>,
+    pub output_tokens: u64,
+    pub reads_with_output: usize,
+    ever_used: bool,
+    pub instruction_tokens: Option<u64>,
+}
+
+impl SkillStats {
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    fn add_read(&mut self, agent: &str, call: &str, detail: &ReadDetail) {
+        if let Some(project) = &detail.project {
+            *self.projects.entry(project.clone()).or_default() += 1;
+        }
+        if let Some(provider) = &detail.provider {
+            *self.providers.entry(provider.clone()).or_default() += 1;
+        }
+        if let Some(tokens) = detail.output_tokens {
+            self.output_tokens += tokens;
+            self.reads_with_output += 1;
+        }
+        let index = self.recent.partition_point(|read| {
+            (read.at, read.agent.as_str(), read.call.as_str()) >= (detail.at, agent, call)
+        });
+        if index < 5 {
+            self.recent.insert(index, RecentRead {
+                agent: agent.to_owned(),
+                call: call.to_owned(),
+                at: detail.at,
+                project: detail.project.clone(),
+                provider: detail.provider.clone(),
+                output_tokens: detail.output_tokens,
+            });
+            self.recent.truncate(5);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct UsageStats {
+    pub rows: Vec<SkillStats>,
+    pub used: usize,
+    pub reads: usize,
+    pub instruction_tokens: u64,
+    pub unused_instruction_tokens: u64,
+    pub sized_skills: usize,
+    pub first_detailed_read: Option<i64>,
+    pub last_detailed_read: Option<i64>,
+    row_indices: HashMap<String, usize>,
+}
+
+impl UsageStats {
+    pub fn skill(&self, name: &str) -> Option<&SkillStats> {
+        self.row_indices.get(name).map(|&index| &self.rows[index])
+    }
+}
+
 #[derive(Default)]
 pub struct Library {
     pub inventory: Inventory,
@@ -202,6 +337,11 @@ pub struct Library {
     cached_query_raw: String,
     cached_query_lower: String,
     usage_loaded: bool,
+    observed_reads: HashMap<PathBuf, ObservedReads>,
+    usage_stats: Option<UsageStats>,
+    pub usage_order: UsageOrder,
+    pub usage_period: UsagePeriod,
+    usage_day: i64,
     workspace: Option<PathBuf>,
     result: Option<Receiver<ScanUpdate>>,
     loaded: bool,
@@ -224,6 +364,7 @@ impl Library {
     pub fn query_lower(&mut self) -> &str {
         let trimmed = self.query.trim();
         if self.cached_query_raw != trimmed {
+            self.usage_stats = None;
             self.cached_query_raw.clear();
             self.cached_query_raw.push_str(trimmed);
             self.cached_query_lower = trimmed.to_lowercase();
@@ -288,12 +429,14 @@ impl Library {
             }
         }
         if updated {
+            self.usage_stats = None;
             self.rebuild_search_index();
         }
         if !self.applying && (!self.loaded || self.workspace != workspace) {
             self.pending = None;
             self.workspace = workspace;
             self.inventory = Inventory::default();
+            self.usage_stats = None;
             self.search_haystacks.clear();
             self.refresh(ctx, false);
         }
@@ -323,11 +466,152 @@ impl Library {
                 .iter()
                 .filter_map(|(path, raw)| raw.parse::<jiff::Timestamp>().ok().map(|ts| (path.clone(), ts)))
                 .collect();
+            self.observed_reads = crate::session::recall("skills/observed-reads-v2")
+                .unwrap_or_else(|| {
+                    let legacy: HashMap<PathBuf, LegacyReads> =
+                        crate::session::recall("skills/observed-reads-v1").unwrap_or_default();
+                    legacy.into_iter().map(|(path, reads)| {
+                        let mut migrated = ObservedReads { latest: reads.latest, ..Default::default() };
+                        for (agent, call) in reads.calls {
+                            migrated.sessions.entry(agent).or_default().insert(call, None);
+                        }
+                        (path, migrated)
+                    }).collect()
+                });
+            for (path, reads) in &self.observed_reads {
+                if let Ok(at) = reads.latest.parse::<jiff::Timestamp>()
+                    && self.usage_timestamps.get(path).is_none_or(|previous| at > *previous)
+                {
+                    self.usage_timestamps.insert(path.clone(), at);
+                    self.usage.insert(path.clone(), reads.latest.clone());
+                }
+            }
             self.usage_loaded = true;
+            self.usage_stats = None;
         }
     }
 
-    pub fn observe_read(&mut self, path: &Path, timestamp: &str) -> bool {
+    pub fn set_usage_period(&mut self, period: UsagePeriod, now: i64) {
+        let day = now.div_euclid(86_400);
+        if self.usage_period != period || (period != UsagePeriod::All && self.usage_day != day) {
+            self.usage_stats = None;
+        }
+        self.usage_period = period;
+        self.usage_day = day;
+    }
+
+    pub fn stats(&mut self) -> &UsageStats {
+        self.query_lower();
+        self.usage_stats.get_or_insert_with(|| {
+            let mut by_name = BTreeMap::<&str, SkillStats>::new();
+            let query = &self.cached_query_lower;
+            let mut matches = HashSet::new();
+            let mut first_detailed_read = None;
+            let mut last_detailed_read = None;
+            let period = self.usage_period;
+            let cutoff = (self.usage_day - period.days() + 1) * 86_400;
+            for (index, skill) in self.inventory.skills.iter().enumerate() {
+                if !query.is_empty() && self.search_haystacks[index].contains(query) {
+                    matches.insert(skill.name.as_str());
+                }
+                let entry = by_name.entry(&skill.name).or_insert_with(|| SkillStats {
+                    name: skill.name.clone(),
+                    ..Default::default()
+                });
+                let last_read = self.usage_timestamps.get(&skill.file).copied();
+                entry.ever_used |= last_read.is_some();
+                entry.last_read = entry.last_read.max(last_read);
+                let mut counted = 0;
+                if let Some(reads) = self.observed_reads.get(&skill.file) {
+                    for (agent, calls) in &reads.sessions {
+                        let mut session_reads = 0;
+                        for (call, detail) in calls {
+                            if let Some(detail) = detail {
+                                first_detailed_read = Some(first_detailed_read
+                                    .map_or(detail.at, |at: i64| at.min(detail.at)));
+                                last_detailed_read = last_detailed_read.max(Some(detail.at));
+                                if matches!(period, UsagePeriod::All | UsagePeriod::Dormant)
+                                    || detail.at >= cutoff
+                                {
+                                    entry.add_read(agent, call, detail);
+                                    session_reads += 1;
+                                }
+                            } else if matches!(period, UsagePeriod::All | UsagePeriod::Dormant) {
+                                session_reads += 1;
+                            }
+                        }
+                        if session_reads > 0 {
+                            entry.sessions.insert(agent.clone());
+                            counted += session_reads;
+                        }
+                    }
+                }
+                entry.reads += if matches!(period, UsagePeriod::All | UsagePeriod::Dormant) {
+                    counted.max(usize::from(last_read.is_some()))
+                } else {
+                    counted
+                };
+                entry.instruction_tokens = entry.instruction_tokens.max(skill.instruction_tokens);
+            }
+            let mut rows: Vec<_> = by_name.into_values().collect();
+            let used = rows.iter().filter(|row| row.ever_used).count();
+            let reads = rows.iter().map(|row| row.reads).sum();
+            let instruction_tokens = rows.iter().filter_map(|row| row.instruction_tokens).sum();
+            let unused_instruction_tokens = rows.iter()
+                .filter(|row| !row.ever_used)
+                .filter_map(|row| row.instruction_tokens)
+                .sum();
+            let sized_skills = rows.iter().filter(|row| row.instruction_tokens.is_some()).count();
+            if period == UsagePeriod::Dormant {
+                rows.retain(|row| row.last_read.is_some_and(|at| at.as_second() < cutoff));
+            } else if period != UsagePeriod::All && self.usage_order != UsageOrder::Unused {
+                rows.retain(|row| row.reads > 0);
+            }
+            if !query.is_empty() {
+                rows.retain(|row| matches.contains(row.name.as_str()));
+            }
+            match self.usage_order {
+                UsageOrder::MostRead => rows.sort_by_key(|row| std::cmp::Reverse(row.reads)),
+                UsageOrder::Unused => rows.retain(|row| !row.ever_used),
+                UsageOrder::Largest => {
+                    rows.sort_by_key(|row| std::cmp::Reverse(row.instruction_tokens));
+                }
+                UsageOrder::Recent => rows.sort_by_key(|row| std::cmp::Reverse(row.last_read)),
+            }
+            let row_indices = rows.iter().enumerate().map(|(index, row)| (row.name.clone(), index)).collect();
+            UsageStats {
+                rows,
+                used,
+                reads,
+                instruction_tokens,
+                unused_instruction_tokens,
+                sized_skills,
+                first_detailed_read,
+                last_detailed_read,
+                row_indices,
+            }
+        })
+    }
+
+    pub fn set_usage_order(&mut self, order: UsageOrder) {
+        if self.usage_order != order {
+            self.usage_order = order;
+            self.usage_stats = None;
+        }
+    }
+
+    pub fn save_usage(&self) {
+        crate::session::remember("skills/observed-reads-v2", &self.observed_reads);
+    }
+
+    pub fn observe_read(
+        &mut self,
+        path: &Path,
+        agent: &str,
+        call: &str,
+        timestamp: &str,
+        context: ReadContext<'_>,
+    ) -> bool {
         if !path.is_absolute()
             || path.file_name().and_then(|name| name.to_str()) != Some("SKILL.md")
         {
@@ -339,16 +623,42 @@ impl Library {
             return false;
         };
         self.load_usage();
-        if self
-            .usage_timestamps
-            .get(&path)
-            .is_some_and(|previous| *previous >= observed_at)
-        {
-            return false;
+        let reads = self.observed_reads.entry(path.clone()).or_default();
+        let id = if call.is_empty() { timestamp } else { call };
+        let calls = reads.sessions.entry(agent.to_owned()).or_default();
+        let recorded = calls.entry(id.to_owned()).or_default();
+        let mut detail = recorded.clone().unwrap_or_else(|| ReadDetail {
+            at: observed_at.as_second(),
+            project: None,
+            provider: None,
+            output_tokens: None,
+        });
+        if detail.project.is_none() {
+            detail.project = context.project.filter(|value| !value.is_empty()).map(str::to_owned);
         }
-        self.usage_timestamps.insert(path.clone(), observed_at);
-        self.usage.insert(path, timestamp.to_owned());
-        true
+        if detail.provider.is_none() {
+            detail.provider = context.provider.filter(|value| !value.is_empty()).map(str::to_owned);
+        }
+        if detail.output_tokens.is_none() {
+            detail.output_tokens = context.output_bytes.map(|bytes| (bytes as u64).div_ceil(4));
+        }
+        let changed = recorded.as_ref() != Some(&detail);
+        if changed {
+            *recorded = Some(detail);
+        }
+        let latest = reads.latest.parse::<jiff::Timestamp>().ok();
+        let newer = latest.is_none_or(|previous| observed_at > previous);
+        if newer {
+            reads.latest = timestamp.to_owned();
+            if self.usage_timestamps.get(&path).is_none_or(|previous| observed_at > *previous) {
+                self.usage_timestamps.insert(path.clone(), observed_at);
+                self.usage.insert(path, timestamp.to_owned());
+            }
+        }
+        if changed || newer {
+            self.usage_stats = None;
+        }
+        changed || newer
     }
 
     fn start(
@@ -545,6 +855,12 @@ impl FileStamp {
         }
         false
     }
+}
+
+fn estimate_instruction_tokens(stamp: Option<FileStamp>) -> Option<u64> {
+    stamp
+        .filter(|stamp| !stamp.is_symlink)
+        .map(|stamp| stamp.len.div_ceil(4))
 }
 
 fn stamp_path(path: &Path) -> Option<FileStamp> {
@@ -2248,6 +2564,7 @@ fn scan_inner(workspace: Option<&Path>, need_consolidations: bool) -> Inventory 
                 },
                 description: metadata.description,
                 version: metadata.version,
+                instruction_tokens: estimate_instruction_tokens(stamp),
                 file,
                 directory: directory.clone(),
                 locations: Vec::new(),
@@ -2508,7 +2825,7 @@ fn apply_scoped_events(
     let (groups_to_check, consolidations_ready) = with_cache(|cache| {
         {
             let entry = cache.scans.iter_mut().find(|e| e.key == *key)?;
-            for (file, _, fm) in &updated_fms {
+            for (file, stamp, fm) in &updated_fms {
                 if let Some(skill) = entry.inventory.skills.iter_mut().find(|s| s.file == *file) {
                     let id = skill
                         .locations
@@ -2527,6 +2844,7 @@ fn apply_scoped_events(
                     }
                     skill.description = fm.description.clone();
                     skill.version = fm.version.clone();
+                    skill.instruction_tokens = estimate_instruction_tokens(*stamp);
                 }
             }
         }
@@ -3563,6 +3881,64 @@ mod tests {
     }
 
     #[test]
+    fn observed_read_counts_survive_replay_and_out_of_order_history() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/tpui-tabbar/SKILL.md");
+        let mut library = Library {
+            usage_loaded: true,
+            ..Library::default()
+        };
+        let recent = "2026-04-02T00:00:00Z";
+        let older = "2026-04-01T00:00:00Z";
+        assert!(library.observe_read(&path, "agent-a", "call-2", recent, ReadContext::default()));
+        assert!(library.observe_read(&path, "agent-a", "call-2", recent, ReadContext {
+            project: Some("TurboPaseo"),
+            provider: Some("codex"),
+            output_bytes: Some(129),
+        }));
+        assert!(library.observe_read(&path, "agent-a", "call-1", older, ReadContext::default()));
+        assert!(library.observe_read(&path, "agent-b", "call-1", older, ReadContext::default()));
+        assert!(!library.observe_read(&path, "agent-a", "call-1", older, ReadContext::default()));
+
+        let json = serde_json::to_string(&library.observed_reads).unwrap();
+        library.observed_reads = serde_json::from_str(&json).unwrap();
+        assert!(!library.observe_read(&path, "agent-a", "call-2", recent, ReadContext::default()));
+        let canonical = path.canonicalize().unwrap();
+        assert_eq!(library.observed_reads[&canonical].sessions.values().map(HashMap::len).sum::<usize>(), 3);
+        assert_eq!(library.usage[&canonical], recent);
+        library.inventory.skills.push(Skill {
+            name: "tabbar".into(),
+            description: String::new(),
+            version: String::new(),
+            file: canonical,
+            directory: path.parent().unwrap().to_owned(),
+            instruction_tokens: Some(100),
+            locations: Vec::new(),
+            source: None,
+            status: Status::Local,
+            update: None,
+        });
+        let row = library.stats().skill("tabbar").unwrap();
+        assert_eq!(row.reads, 3);
+        assert_eq!(row.session_count(), 2);
+        assert_eq!(row.projects["TurboPaseo"], 1);
+        assert_eq!(row.providers["codex"], 1);
+        assert_eq!(row.recent[0].agent, "agent-a");
+        assert_eq!(row.recent[0].output_tokens, Some(33));
+        assert_eq!(row.output_tokens, 33);
+        assert_eq!(row.reads_with_output, 1);
+
+        let recent = recent.parse::<jiff::Timestamp>().unwrap().as_second();
+        library.set_usage_period(UsagePeriod::Days7, recent + 6 * 86_400);
+        assert_eq!(library.stats().skill("tabbar").unwrap().reads, 1);
+        library.set_usage_period(UsagePeriod::Days7, recent + 7 * 86_400);
+        assert!(library.stats().rows.is_empty());
+        library.set_usage_period(UsagePeriod::Dormant, recent + 29 * 86_400);
+        assert!(library.stats().rows.is_empty());
+        library.set_usage_period(UsagePeriod::Dormant, recent + 30 * 86_400);
+        assert_eq!(library.stats().skill("tabbar").unwrap().reads, 3);
+    }
+
+    #[test]
     fn inventory_stats_and_query_cache_avoid_rework() {
         let mut lib = Library::default();
         lib.inventory.skills = vec![
@@ -3573,6 +3949,7 @@ mod tests {
                 file: "/a/SKILL.md".into(),
                 directory: "/a".into(),
                 locations: Vec::new(),
+                instruction_tokens: None,
                 source: None,
                 status: Status::Update,
                 update: None,
@@ -3584,6 +3961,7 @@ mod tests {
                 file: "/b/SKILL.md".into(),
                 directory: "/b".into(),
                 locations: Vec::new(),
+                instruction_tokens: None,
                 source: None,
                 status: Status::Unavailable,
                 update: None,
@@ -3595,6 +3973,7 @@ mod tests {
                 file: "/c/SKILL.md".into(),
                 directory: "/c".into(),
                 locations: Vec::new(),
+                instruction_tokens: None,
                 source: None,
                 status: Status::Current,
                 update: None,
@@ -3610,5 +3989,30 @@ mod tests {
         assert_eq!(q, "duplicate");
         assert!(lib.search_haystack(1).contains(&q));
         assert!(!lib.search_haystack(0).contains(&q));
+
+        lib.inventory.skills[0].instruction_tokens = Some(100);
+        lib.inventory.skills[1].instruction_tokens = Some(120);
+        lib.inventory.skills[2].instruction_tokens = Some(50);
+        lib.query.clear();
+        let at = "2026-04-02T00:00:00Z".parse().unwrap();
+        lib.usage_timestamps.insert("/b/SKILL.md".into(), at);
+        let stats = lib.stats();
+        assert_eq!(stats.used, 1);
+        assert_eq!(stats.rows[0].reads, 1);
+        assert_eq!(stats.rows[0].last_read, Some(at));
+        assert_eq!(stats.rows[0].instruction_tokens, Some(120));
+        assert_eq!(stats.instruction_tokens, 170);
+        assert_eq!(stats.unused_instruction_tokens, 50);
+        lib.query = "first".into();
+        let stats = lib.stats();
+        assert_eq!(stats.rows.len(), 1);
+        assert_eq!(stats.rows[0].reads, 1);
+        assert_eq!(stats.rows[0].instruction_tokens, Some(120));
+        assert_eq!(stats.instruction_tokens, 170);
+        lib.query.clear();
+        lib.set_usage_order(UsageOrder::Unused);
+        let stats = lib.stats();
+        assert_eq!(stats.rows.len(), 1);
+        assert_eq!(stats.rows[0].name, "beta");
     }
 }

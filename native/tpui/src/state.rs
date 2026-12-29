@@ -2294,11 +2294,12 @@ fn note_status(agent: &AgentSnapshot, before: AgentStatus) {
     crate::motion::status_changed(&agent.id, workspace, before, agent.agent_status());
 }
 
-fn observed_skill_path(item: &TimelineItem) -> Option<&std::path::Path> {
+fn observed_skill_read(item: &TimelineItem) -> Option<(&std::path::Path, &str, Option<usize>)> {
     let TimelineItem::ToolCall {
         status,
         error: None,
         detail: Some(detail),
+        call_id,
         ..
     } = item
     else {
@@ -2332,7 +2333,10 @@ fn observed_skill_path(item: &TimelineItem) -> Option<&std::path::Path> {
         }
         _ => return None,
     };
-    Some(std::path::Path::new(path))
+    let output_bytes = [&detail.output, &detail.content, &detail.result, &detail.text]
+        .into_iter()
+        .find_map(|output| output.as_ref().map(String::len));
+    Some((std::path::Path::new(path), call_id, output_bytes))
 }
 
 
@@ -5298,12 +5302,11 @@ impl AppState {
                     if self.sees_processes() {
                         let mut changed = false;
                         for row in &page.entries {
-                            if let Some(path) = observed_skill_path(&row.item) {
-                                changed |= self.skills.observe_read(path, &row.timestamp);
-                            }
+                            changed |= self.record_skill_read(&agent_id, &row.item, &row.timestamp, &row.provider);
                         }
                         if changed {
-                            crate::session::remember("skills/observed-usage", &self.skills.usage);
+                            self.skills.save_usage();
+                            self.changes.everything();
                         }
                     }
                     let is_open = self.open_tabs.contains(&agent_id);
@@ -5340,11 +5343,11 @@ impl AppState {
                     self.load_next_timeline();
                 }
                 DaemonEvent::TimelineStreamItem { agent_id, live } => {
-                    if let Some(path) = observed_skill_path(&live.item)
-                        && self.sees_processes()
-                        && self.skills.observe_read(path, &live.timestamp)
+                    if self.sees_processes()
+                        && self.record_skill_read(&agent_id, &live.item, &live.timestamp, "")
                     {
-                        crate::session::remember("skills/observed-usage", &self.skills.usage);
+                        self.skills.save_usage();
+                        self.changes.everything();
                     }
                     if let Some(entry) = self.agents.get_mut(&agent_id) {
                         if note_quota_stop(&mut entry.snapshot, &live.item, &live.timestamp) {
@@ -7772,6 +7775,23 @@ impl AppState {
         }
         self.agents_version = self.agents_version.wrapping_add(1);
         self.sidebar_tree.mark_dirty();
+    }
+
+    fn record_skill_read(&mut self, agent: &str, item: &TimelineItem, timestamp: &str, provider: &str) -> bool {
+        let Some((path, call, output_bytes)) = observed_skill_read(item) else {
+            return false;
+        };
+        let entry = self.agents.get(agent);
+        let context = crate::skills::ReadContext {
+            project: entry.map(|entry| entry.project_label.as_str()),
+            provider: if provider.is_empty() {
+                entry.map(|entry| entry.snapshot.provider.as_str())
+            } else {
+                Some(provider)
+            },
+            output_bytes,
+        };
+        self.skills.observe_read(path, agent, call, timestamp, context)
     }
 
     /// An agent under the name its project has here, which can differ from that of its folder.
