@@ -1,0 +1,202 @@
+//! Extract the bundled release once and run its CLI.
+use std::ffi::{OsStr, OsString};
+use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fs};
+
+const BUFFER_BYTES: usize = 1 << 20;
+const PROGRAM: &str = if cfg!(windows) {
+    "paseo-tp.exe"
+} else {
+    "paseo-tp"
+};
+
+#[cfg(not(test))]
+fn main() {
+    let payload = include_bytes!(env!("PASEO_TP_PAYLOAD"));
+    let id = include_str!(env!("PASEO_TP_PAYLOAD_ID")).trim_end_matches(['\r', '\n']);
+    if let Err(error) = run(payload, id, env::args_os().skip(1).collect()) {
+        eprintln!("paseo-tp: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run(payload: &[u8], id: &str, args: Vec<OsString>) -> io::Result<()> {
+    if let [arg] = args.as_slice() {
+        if let Some(path) = unpack_path(arg) {
+            return unpack(payload, path).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("cannot unpack into {}: {error}", path.display()),
+                )
+            });
+        }
+    }
+    if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid release identifier",
+        ));
+    }
+    let dir = data_dir()
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no home folder to unpack into: set PASEO_TP_DIR",
+            )
+        })?
+        .join(id);
+    let program = dir.join(PROGRAM);
+    match fs::metadata(&program) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Err(error) = unpack(payload, &dir) {
+                // A concurrent start may have installed the same release.
+                fs::metadata(&program).map_err(|_| error)?;
+            }
+        }
+        Err(error) => return Err(error),
+    }
+    let mut command = Command::new(&program);
+    command.args(args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(command.exec())
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::exit(command.status()?.code().unwrap_or(1))
+    }
+}
+
+fn unpack_path(arg: &OsStr) -> Option<&Path> {
+    let path = arg.as_encoded_bytes().strip_prefix(b"--unpack=")?;
+    // The ASCII prefix ends at a character boundary in OsStr's encoding.
+    Some(Path::new(unsafe {
+        OsStr::from_encoded_bytes_unchecked(path)
+    }))
+}
+
+fn data_dir() -> Option<PathBuf> {
+    let value = |name| {
+        env::var_os(name)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(dir) = value("PASEO_TP_DIR") {
+        return Some(dir);
+    }
+    let name = if cfg!(windows) {
+        "LOCALAPPDATA"
+    } else {
+        "XDG_DATA_HOME"
+    };
+    let base = value(name).or_else(|| value("HOME").map(|home| home.join(".local/share")))?;
+    Some(base.join("paseo-tp"))
+}
+
+fn unpack(payload: &[u8], target: &Path) -> io::Result<()> {
+    absent(target)?;
+    let parent = target
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".paseo-tp-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o777));
+    }
+    let staging = builder.tempdir_in(parent)?;
+    let decoder = zstd::stream::read::Decoder::new(payload)?;
+    let mut archive = tar::Archive::new(BufReader::with_capacity(BUFFER_BYTES, decoder));
+    archive.set_preserve_mtime(false);
+    archive.unpack(staging.path())?;
+    // Reject corrupt or incomplete bundles before advertising the new release.
+    fs::metadata(staging.path().join(PROGRAM))?;
+    publish(staging.path(), target)
+}
+
+fn absent(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "destination exists",
+        )),
+    }
+}
+
+fn publish(staging: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, staging, CWD, target, RenameFlags::NOREPLACE)?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        absent(target)?;
+        fs::rename(staging, target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload(with_program: bool) -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o755);
+        let name = if with_program { PROGRAM } else { "readme" };
+        tar.append_data(&mut header, name, &b"cli"[..]).unwrap();
+        zstd::stream::encode_all(&tar.into_inner().unwrap()[..], 1).unwrap()
+    }
+
+    #[test]
+    fn extracts_a_complete_bundle_and_refuses_to_replace_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("a/release");
+        let args = [OsString::from(format!("--unpack={}", target.display()))];
+        run(&payload(true), "unused", args.to_vec()).unwrap();
+        assert_eq!(fs::read(target.join(PROGRAM)).unwrap(), b"cli");
+        assert_eq!(
+            run(&payload(true), "unused", args.to_vec())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn removes_staging_for_an_incomplete_bundle() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("release");
+        assert!(unpack(&payload(false), &target).is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_one_concurrent_unpack_publishes() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("release");
+        let payload = payload(true);
+        let (other, first) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| unpack(&payload, &target));
+            let first = unpack(&payload, &target);
+            (other.join().unwrap(), first)
+        });
+        assert_ne!(other.is_ok(), first.is_ok());
+        assert_eq!(fs::read(target.join(PROGRAM)).unwrap(), b"cli");
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+}
