@@ -594,7 +594,7 @@ pub(crate) fn linked_file_if(link: &str, cwd: Option<&str>, exists: impl Fn(&Pat
     let is_path = host.is_empty()
         || matches!(host, "." | ".." | "~")
         || Path::new(link).is_absolute()
-        || (link.contains('/') && !host.contains(['.', ':']) && host != "localhost");
+        || (!host.contains(['.', ':']) && host != "localhost");
     found.or_else(|| is_path.then(|| resolve(without_position)).flatten())
 }
 
@@ -4197,6 +4197,7 @@ mod tests {
             assert_eq!(file(link), Some(root.join("README.md")), "{link}");
         }
         assert_eq!(file("dist/gone.m4a"), Some(root.join("dist/gone.m4a")));
+        assert_eq!(file("gone"), Some(root.join("gone")));
         assert!(open_link(&egui::Context::default(), "dist/gone.m4a", Some(cwd), false).is_err());
         assert_eq!(
             file(&path_to_file_url(&song)).and_then(|path| path.canonicalize().ok()),

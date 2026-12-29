@@ -6,7 +6,7 @@ use crate::browser::{
 };
 use crate::clipboard::write_clipboard_text;
 use crate::config::LinkOpenTarget;
-use crate::icons::Icon;
+use crate::icons::{FileIcon, Icon};
 use crate::markdown::InlineSpan;
 use crate::theme::Palette;
 use crate::ui::widgets::{MenuRow, context_menu, menu_row, menu_separator, submenu_row};
@@ -60,7 +60,12 @@ impl LinkMenuKind {
         if trimmed.starts_with('#') {
             return Some(Self::CopyOnly(trimmed.to_owned()));
         }
-        if let Some(path) = linked_file_if(trimmed, cwd, |_| false) {
+        // "README.md" could be a host, but a link to a file beside it is likelier.
+        let has_file_name = |path: &Path| {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            !trimmed.contains('/') && FileIcon::for_name(name) != FileIcon::File
+        };
+        if let Some(path) = linked_file_if(trimmed, cwd, has_file_name) {
             return Some(Self::File {
                 is_html: is_html_path(&path),
                 path,
@@ -120,7 +125,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                 }
             });
             let copy = MenuRow {
-                icon: Some(Icon::Copy),
+                icon: Some(Icon::Link),
                 label: "Copy link",
                 ..Default::default()
             };
@@ -142,7 +147,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
                 browser::request_toast(ui.ctx(), format!("Could not open link: {err}"));
             }
             let copy = MenuRow {
-                icon: Some(Icon::Copy),
+                icon: Some(Icon::Link),
                 label: "Copy link",
                 ..Default::default()
             };
@@ -258,7 +263,7 @@ pub(crate) fn show_link_menu_rows(ui: &mut Ui, p: &Palette, raw: &str, cwd: Opti
         }
         LinkMenuKind::CopyOnly(raw) => {
             let copy = MenuRow {
-                icon: Some(Icon::Copy),
+                icon: Some(Icon::Link),
                 label: "Copy link",
                 ..Default::default()
             };
@@ -595,6 +600,22 @@ mod tests {
                 is_html: false,
             }),
         );
+        for (link, path) in [
+            ("docs", "/repo/docs"),
+            ("Makefile", "/repo/Makefile"),
+            ("README.md", "/repo/README.md"),
+            ("README.md#L12", "/repo/README.md"),
+            ("limits.ts:12:3", "/repo/limits.ts"),
+        ] {
+            assert_eq!(
+                LinkMenuKind::classify(link, Some("/repo")),
+                Some(LinkMenuKind::File { path: path.into(), raw: link.into(), is_html: false }),
+            );
+        }
+        for host in ["example.com", "localhost", "localhost:3000", "example.com/a.md"] {
+            let kind = LinkMenuKind::classify(host, Some("/repo"));
+            assert!(matches!(kind, Some(LinkMenuKind::Web(_))), "{host}: {kind:?}");
+        }
         assert_eq!(
             LinkMenuKind::classify("file:///tmp/report.html", None),
             Some(LinkMenuKind::File {
