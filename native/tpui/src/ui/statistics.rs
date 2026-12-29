@@ -547,7 +547,7 @@ fn show_tiles(ui: &mut Ui, p: &Palette, own: &StatisticsPage, report: &Report) {
             format!("In {}", plural(amount.edits, "edit")),
         ),
     ];
-    let least = ui_row(148.0);
+    let least = ui_row(128.0 + 2.0 * TILE_PAD);
     let width = ui.available_width();
     let fits = (((width + TILE_GAP) / (least + TILE_GAP)) as usize).clamp(2, tiles.len());
     for row in tiles.chunks(fits) {
