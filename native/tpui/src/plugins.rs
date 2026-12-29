@@ -447,61 +447,51 @@ impl CleanupState {
 // ---------------------------------------------------------------------------
 
 pub const DAYBREAK_KEY: &str = "paseo-daybreak.enabled";
+pub const DAYBREAK_ELIGIBLE_KEY: &str = "paseo-daybreak.eligible";
+pub const DAYBREAK_UNSUPPORTED_KEY: &str = "paseo-daybreak.unsupportedModels";
 pub const DAYBREAK_PENDING_KEY: &str = "paseo-daybreak.pending";
 pub const DAYBREAK_ERROR_KEY: &str = "paseo-daybreak.error";
 
-/// Current Daybreak toggle state stored in a Codex agent's metadata.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DaybreakState {
-    pub enabled: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DaybreakState<'a> {
+    /// The saved choice can still be turned off after a change of login or model.
+    pub requested: bool,
+    pub blocked: Option<&'static str>,
     pub pending: bool,
-    pub error: Option<String>,
+    pub error: Option<&'a str>,
 }
 
-/// Reads the `paseo-daybreak` metadata fields from an agent snapshot.
-/// Matches `paseo-daybreak/shared/daybreak.ts`: defaults to `enabled = true` when unset.
-pub fn daybreak_state(metadata: &BTreeMap<String, serde_json::Value>) -> DaybreakState {
-    let enabled = metadata
-        .get(DAYBREAK_KEY)
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true);
-    let pending = metadata
-        .get(DAYBREAK_PENDING_KEY)
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let error = metadata
-        .get(DAYBREAK_ERROR_KEY)
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
+impl DaybreakState<'_> {
+    pub fn enabled(self) -> bool {
+        self.requested && self.blocked.is_none()
+    }
+
+    pub fn can_toggle(self) -> bool {
+        self.requested || self.blocked.is_none()
+    }
+}
+
+/// Only the daemon plugin sees the login used to launch this Codex session.
+pub fn daybreak_state(agent: &crate::protocol::AgentSnapshot) -> DaybreakState<'_> {
+    let metadata = &agent.metadata;
+    let flag = |key: &str| metadata.get(key).and_then(serde_json::Value::as_bool);
+    let eligible = flag(DAYBREAK_ELIGIBLE_KEY) == Some(true);
+    let blocked = if !eligible {
+        Some("Daybreak requires a confirmed hardware-key sign-in for this session.")
+    } else if let Some(model) = agent.model.as_deref().and_then(|id| id.rsplit('/').next())
+        && let Some(excluded) = metadata.get(DAYBREAK_UNSUPPORTED_KEY).and_then(serde_json::Value::as_array)
+        && excluded.iter().filter_map(serde_json::Value::as_str).any(|id| id.eq_ignore_ascii_case(model))
+    {
+        Some("This model does not support Daybreak.")
+    } else {
+        None
+    };
     DaybreakState {
-        enabled,
-        pending,
-        error,
+        requested: flag(DAYBREAK_KEY).unwrap_or(eligible),
+        blocked,
+        pending: flag(DAYBREAK_PENDING_KEY) == Some(true),
+        error: metadata.get(DAYBREAK_ERROR_KEY).and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()),
     }
-}
-
-/// Whether a Codex account has Daybreak access AND was authenticated with a hardware security key.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DaybreakEligibility {
-    pub account_has_daybreak: bool,
-    pub hardware_key_login: bool,
-    pub model_supported: bool,
-}
-
-impl DaybreakEligibility {
-    pub const fn is_eligible(self) -> bool {
-        self.account_has_daybreak && self.hardware_key_login && self.model_supported
-    }
-}
-
-#[derive(Clone, Debug)]
-struct CachedCodexEligibility {
-    models_mtime: Option<std::time::SystemTime>,
-    auth_mtime: Option<std::time::SystemTime>,
-    account_has_daybreak: bool,
-    hardware_key_login: bool,
-    model_support: std::collections::HashMap<String, bool>,
 }
 
 /// The user's home, also inside a home that paseo-subscriptions manages below it.
@@ -513,292 +503,45 @@ pub(crate) fn real_user_home() -> std::path::PathBuf {
     }
 }
 
-/// Resolves the `CODEX_HOME` directory for a Codex subscription account (or default `~/.codex`).
-pub fn resolve_codex_home(
-    account_id: Option<&str>,
-    account_kind: Option<&str>,
-) -> std::path::PathBuf {
-    let home = real_user_home();
-    if let Some(id) = account_id {
-        let is_managed = account_kind == Some("managed")
-            || (id != "codex-main" && id.starts_with("codex-"));
-        if is_managed {
-            let candidate = home
-                .join(".paseo")
-                .join("paseo-subscriptions")
-                .join("data")
-                .join("homes")
-                .join(id);
-            if candidate.exists() {
-                return candidate;
-            }
-        }
-    }
-    home.join(".codex")
-}
-
-fn file_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(path).ok()?.modified().ok()
-}
-
-fn decode_jwt_payload(token: &str) -> Option<serde_json::Value> {
-    use base64::Engine as _;
-    let payload = token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload)
-        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(payload))
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-/// Returns true if a Codex `auth.json` token set shows hardware-key / passkey authentication.
-pub fn auth_json_has_hardware_key(raw: &str) -> bool {
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return false;
-    };
-    let Some(tokens) = root.get("tokens").and_then(serde_json::Value::as_object) else {
-        return false;
-    };
-    let mut amr_values: Vec<String> = Vec::new();
-    for key in ["id_token", "access_token"] {
-        let Some(tok) = tokens.get(key).and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let Some(claims) = decode_jwt_payload(tok) else {
-            continue;
-        };
-        let extract = |arr: Option<&Vec<serde_json::Value>>, out: &mut Vec<String>| {
-            if let Some(items) = arr {
-                for v in items {
-                    if let Some(s) = v.as_str() {
-                        out.push(s.to_ascii_lowercase());
-                    }
-                }
-            }
-        };
-        extract(claims.get("amr").and_then(serde_json::Value::as_array), &mut amr_values);
-        if let Some(auth_claim) = claims.get("https://api.openai.com/auth") {
-            extract(
-                auth_claim.get("amr").and_then(serde_json::Value::as_array),
-                &mut amr_values,
-            );
-        }
-    }
-    amr_values.iter().any(|m| {
-        m.contains("passkey")
-            || m.contains("hwk")
-            || m.contains("fido")
-            || m.contains("webauthn")
-            || m.contains("hardware_key")
-            || m.contains("security_key")
-    })
-}
-
-/// Parses Codex `models_cache.json` to find which models advertise Daybreak availability.
-pub fn parse_models_cache_daybreak(raw: &str) -> (bool, std::collections::HashMap<String, bool>) {
-    let mut map = std::collections::HashMap::new();
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return (false, map);
-    };
-    let Some(models) = root.get("models").and_then(serde_json::Value::as_array) else {
-        return (false, map);
-    };
-    let mut any_available = false;
-    for model in models {
-        let Some(slug) = model.get("slug").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let ap = model.get("available_access_programs");
-        let avail = ap
-            .and_then(|v| v.get("daybreak_availability"))
-            .and_then(serde_json::Value::as_str)
-            == Some("available");
-        let cyber_db = ap
-            .and_then(|v| v.get("cyber"))
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|arr| {
-                arr.iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .any(|s| s.to_ascii_lowercase().contains("daybreak"))
-            });
-        let supported = avail || cyber_db;
-        any_available |= supported;
-        map.insert(slug.to_ascii_lowercase(), supported);
-    }
-    (any_available, map)
-}
-
-/// Checks whether the active Codex account has Daybreak entitlement, hardware-key login, and model
-/// compatibility. Cached per thread with a TTL and mtime validation, so that keystrokes and frames
-/// do not each call `stat()`.
-pub fn check_codex_daybreak_eligibility(
-    account_id: Option<&str>,
-    account_kind: Option<&str>,
-    model_id: Option<&str>,
-) -> DaybreakEligibility {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    use std::time::{Duration, Instant};
-
-    const STAT_TTL: Duration = Duration::from_secs(5);
-
-    struct TtlEntry {
-        checked_at: Instant,
-        codex_home: std::path::PathBuf,
-        cached: CachedCodexEligibility,
-    }
-
-    thread_local! {
-        static CACHE: RefCell<HashMap<(Option<String>, Option<String>), TtlEntry>> =
-            RefCell::new(HashMap::new());
-    }
-
-    let lookup_key = (
-        account_id.map(str::to_owned),
-        account_kind.map(str::to_owned),
-    );
-    let now = Instant::now();
-
-    CACHE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let entry = match guard.get_mut(&lookup_key) {
-            Some(existing) if now.duration_since(existing.checked_at) < STAT_TTL => &existing.cached,
-            Some(existing) => {
-                let models_path = existing.codex_home.join("models_cache.json");
-                let auth_path = existing.codex_home.join("auth.json");
-                let models_mtime = file_mtime(&models_path);
-                let auth_mtime = file_mtime(&auth_path);
-                if existing.cached.models_mtime != models_mtime
-                    || existing.cached.auth_mtime != auth_mtime
-                {
-                    let (account_has_daybreak, model_support) =
-                        std::fs::read_to_string(&models_path)
-                            .map(|raw| parse_models_cache_daybreak(&raw))
-                            .unwrap_or_default();
-                    let hardware_key_login = std::fs::read_to_string(&auth_path)
-                        .map(|raw| auth_json_has_hardware_key(&raw))
-                        .unwrap_or(false);
-                    existing.cached = CachedCodexEligibility {
-                        models_mtime,
-                        auth_mtime,
-                        account_has_daybreak,
-                        hardware_key_login,
-                        model_support,
-                    };
-                }
-                existing.checked_at = now;
-                &existing.cached
-            }
-            None => {
-                let codex_home = resolve_codex_home(account_id, account_kind);
-                let models_path = codex_home.join("models_cache.json");
-                let auth_path = codex_home.join("auth.json");
-                let models_mtime = file_mtime(&models_path);
-                let auth_mtime = file_mtime(&auth_path);
-                let (account_has_daybreak, model_support) = std::fs::read_to_string(&models_path)
-                    .map(|raw| parse_models_cache_daybreak(&raw))
-                    .unwrap_or_default();
-                let hardware_key_login = std::fs::read_to_string(&auth_path)
-                    .map(|raw| auth_json_has_hardware_key(&raw))
-                    .unwrap_or(false);
-                let fresh = TtlEntry {
-                    checked_at: now,
-                    codex_home,
-                    cached: CachedCodexEligibility {
-                        models_mtime,
-                        auth_mtime,
-                        account_has_daybreak,
-                        hardware_key_login,
-                        model_support,
-                    },
-                };
-                &guard.entry(lookup_key).or_insert(fresh).cached
-            }
-        };
-
-        let model_supported = match model_id {
-            Some(id) if !id.is_empty() => {
-                let norm = id
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(id)
-                    .to_ascii_lowercase();
-                entry.model_support.get(&norm).copied().unwrap_or(true)
-            }
-            _ => true,
-        };
-
-        DaybreakEligibility {
-            account_has_daybreak: entry.account_has_daybreak,
-            hardware_key_login: entry.hardware_key_login,
-            model_supported,
-        }
-    })
-}
-
 #[cfg(test)]
 mod daybreak_tests {
     use super::*;
-    use base64::Engine as _;
+    use crate::protocol::AgentSnapshot;
+    use serde_json::json;
 
-    fn fake_jwt(payload: serde_json::Value) -> String {
-        let header = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"alg":"none"}"#);
-        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(payload.to_string().as_bytes());
-        format!("{header}.{body}.sig")
+    #[test]
+    fn daybreak_requires_an_explicit_session_confirmation_even_for_saved_preferences() {
+        let mut agent = AgentSnapshot::default();
+        let state = daybreak_state(&agent);
+        assert!(!state.enabled());
+        assert!(!state.can_toggle());
+
+        agent.metadata.insert(DAYBREAK_KEY.into(), json!(true));
+        for eligible in [json!(null), json!(false), json!("true"), json!(1)] {
+            agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), eligible);
+            let state = daybreak_state(&agent);
+            assert!(!state.enabled());
+            assert!(state.requested && state.can_toggle(), "off must remain available");
+        }
+        agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
+        agent.metadata.remove(DAYBREAK_KEY);
+        assert!(daybreak_state(&agent).enabled(), "eligible chats default to on");
+        agent.metadata.insert(DAYBREAK_KEY.into(), json!(false));
+        let state = daybreak_state(&agent);
+        assert!(!state.enabled());
+        assert!(state.can_toggle());
     }
 
     #[test]
-    fn detects_hardware_key_amr_in_id_and_access_tokens() {
-        let with_passkey = serde_json::json!({
-            "tokens": {
-                "id_token": fake_jwt(serde_json::json!({
-                    "amr": ["urn:openai:amr:google", "urn:openai:amr:passkey", "mfa"]
-                }))
-            }
-        })
-        .to_string();
-        assert!(auth_json_has_hardware_key(&with_passkey));
-
-        let without_hwk = serde_json::json!({
-            "tokens": {
-                "id_token": fake_jwt(serde_json::json!({
-                    "amr": ["pwd", "otp"]
-                }))
-            }
-        })
-        .to_string();
-        assert!(!auth_json_has_hardware_key(&without_hwk));
-
-        let api_key_only = serde_json::json!({ "OPENAI_API_KEY": "sk-test" }).to_string();
-        assert!(!auth_json_has_hardware_key(&api_key_only));
-    }
-
-    #[test]
-    fn parses_models_cache_daybreak_availability() {
-        let cache = serde_json::json!({
-            "models": [
-                {
-                    "slug": "gpt-6-sol",
-                    "available_access_programs": {
-                        "cyber": ["standard", "daybreak_blue"],
-                        "daybreak_availability": "available"
-                    }
-                },
-                {
-                    "slug": "gpt-6.3-astra",
-                    "available_access_programs": {
-                        "cyber": ["standard"],
-                        "daybreak_availability": "unavailable_for_model"
-                    }
-                }
-            ]
-        })
-        .to_string();
-        let (has_db, map) = parse_models_cache_daybreak(&cache);
-        assert!(has_db);
-        assert_eq!(map.get("gpt-6-sol"), Some(&true));
-        assert_eq!(map.get("gpt-6.3-astra"), Some(&false));
+    fn daybreak_model_exclusions_can_only_restrict_a_confirmed_session() {
+        let mut agent = AgentSnapshot { model: Some("codex/model-a".into()), ..Default::default() };
+        agent.metadata.insert(DAYBREAK_UNSUPPORTED_KEY.into(), json!(["MODEL-A"]));
+        agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
+        assert!(!daybreak_state(&agent).enabled());
+        agent.model = Some("model-b".into());
+        assert!(daybreak_state(&agent).enabled());
+        agent.metadata.remove(DAYBREAK_ELIGIBLE_KEY);
+        assert!(!daybreak_state(&agent).can_toggle());
     }
 }
 

@@ -3,10 +3,7 @@ use crate::config::{AgentStepsLevel, AppConfig, ContentWidthPreset, SendBehavior
 use crate::icons::{BrandIcon, Icon};
 use crate::flow;
 use crate::motion;
-use crate::plugins::{
-    DaybreakState, SubscriptionAccount, UsageWindow, check_codex_daybreak_eligibility, daybreak_state,
-    expand_draft_alias,
-};
+use crate::plugins::{DaybreakState, SubscriptionAccount, UsageWindow, daybreak_state, expand_draft_alias};
 use crate::protocol::{
     AgentMode, AgentStatus, BackgroundWorkItem, DiffScope, ProviderSnapshotEntry, TodoItem,
     thinking_label,
@@ -478,35 +475,14 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let active_codex_account = if provider == "codex" {
-                        account_id
-                            .and_then(|id| accounts.iter().find(|a| a.id == id).copied())
-                            .or_else(|| accounts.iter().find(|a| a.is_default).copied())
-                    } else {
-                        None
-                    };
                     let daybreak = if !is_staged
                         && state.use_builtin_daybreak()
                         && provider == "codex"
                         && state.has_plugin("paseo-daybreak")
                     {
-                        let meta = state
-                            .agents
-                            .get(&agent_id)
-                            .map(|a| &a.snapshot.metadata);
-                        let db_state = meta.map(daybreak_state).unwrap_or_default();
-                        let elig = check_codex_daybreak_eligibility(
-                            active_codex_account.map(|a| a.id.as_str()),
-                            active_codex_account.map(|a| a.kind.as_str()),
-                            current_model.as_deref(),
-                        );
-                        // Show when the account has Daybreak + hardware-key login (and model
-                        // supports it), or when a pending/error state needs to be visible.
-                        if elig.is_eligible() || db_state.pending || db_state.error.is_some() {
-                            Some(db_state)
-                        } else {
-                            None
-                        }
+                        state.agents.get(&agent_id)
+                            .map(|agent| daybreak_state(&agent.snapshot))
+                            .filter(|db| db.can_toggle() || db.pending || db.error.is_some())
                     } else {
                         None
                     };
@@ -545,7 +521,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
                             } else {
                                 agent_route.as_ref().is_none_or(|r| !r.pinned)
                             },
-                            daybreak: daybreak.as_ref(),
+                            daybreak,
                             aot_selects: &aot_selects,
                         },
                         &mut new_provider,
@@ -738,19 +714,7 @@ pub fn show_composer(ui: &mut Ui, state: &mut AppState) {
         ui.ctx().request_repaint();
     }
     if let Some(value) = toggle_daybreak {
-        state.send_cmd(UiCommand::PluginRpc {
-            plugin_id: "paseo-daybreak".into(),
-            method: "daybreak.toggle".into(),
-            input: json!({
-                "agentId": agent_id,
-                "value": value,
-            }),
-        });
-        state.show_toast(if value {
-            "Turning Daybreak on"
-        } else {
-            "Turning Daybreak off"
-        });
+        state.set_daybreak(&agent_id, Some(value), false);
     }
 }
 
@@ -1565,7 +1529,7 @@ struct AgentSettings<'a> {
     refreshing_usage: bool,
     session_metrics: &'a [crate::protocol::AgentMetric],
     follows_default: bool,
-    daybreak: Option<&'a DaybreakState>,
+    daybreak: Option<DaybreakState<'a>>,
     aot_selects: &'a [(String, String, crate::plugin_aot::PluginUiNode)],
 }
 
@@ -1841,23 +1805,29 @@ fn show_agent_settings(
             .collect();
     let daybreak_at = agent.daybreak.map(|db| {
         let label = daybreak_status(Some(db));
-        let tip = if db.pending {
-            "Daybreak change queued for the next turn"
-        } else if let Some(err) = &db.error {
-            err.as_str()
-        } else if db.enabled {
-            "Daybreak is on for this Codex chat (click to turn off)"
+        let tip = if let Some(reason) = db.blocked {
+            if db.requested {
+                format!("{reason} Click to turn off the saved preference.")
+            } else {
+                db.error.unwrap_or(reason).to_owned()
+            }
+        } else if db.pending {
+            "Daybreak change queued for the next turn".to_owned()
+        } else if let Some(err) = db.error {
+            err.to_owned()
+        } else if db.enabled() {
+            "Daybreak is on for this Codex chat (click to turn off)".to_owned()
         } else {
-            "Daybreak is off for this Codex chat (click to turn on)"
+            "Daybreak is off for this Codex chat (click to turn on)".to_owned()
         };
         pills.push(Pill {
             icon: Icon::Sunrise,
             brand: None,
             text: std::borrow::Cow::Borrowed(label),
-            tooltip: tip.to_owned(),
-            tint: if db.error.is_some() {
+            tooltip: tip,
+            tint: if db.blocked.is_some() || db.error.is_some() {
                 Some(p.status_warning)
-            } else if db.enabled {
+            } else if db.enabled() {
                 Some(p.accent_bright)
             } else {
                 None
@@ -2065,31 +2035,33 @@ fn show_agent_settings(
             );
         });
     }
-    if let (Some(i), Some(db)) = (daybreak_at, agent.daybreak) {
-        if toggle_pill(ui, p, "composer_daybreak", &pills[i], widths[i], db.enabled).clicked() {
-            *toggle_daybreak = Some(!db.enabled);
-        }
+    if let (Some(i), Some(db)) = (daybreak_at, agent.daybreak)
+        && daybreak_pill(ui, p, &pills[i], widths[i], db).clicked()
+        && db.can_toggle()
+    {
+        *toggle_daybreak = Some(!db.requested);
     }
 }
 
-fn daybreak_status(daybreak: Option<&DaybreakState>) -> &'static str {
+fn daybreak_status(daybreak: Option<DaybreakState<'_>>) -> &'static str {
     match daybreak {
+        Some(db) if db.blocked.is_some() => "Daybreak unavailable",
         Some(db) if db.pending => "Daybreak (next turn)",
         Some(db) if db.error.is_some() => "Daybreak (unconfirmed)",
-        Some(db) if db.enabled => "Daybreak on",
+        Some(db) if db.enabled() => "Daybreak on",
         _ => "Daybreak off",
     }
 }
 
-/// A compact pill toggle button matching the toolbar's select buttons.
-fn toggle_pill(
+fn daybreak_pill(
     ui: &mut Ui,
     p: &Palette,
-    id: &str,
     pill: &Pill<'_>,
     max_text_width: f32,
-    active: bool,
+    db: DaybreakState<'_>,
 ) -> egui::Response {
+    let active = db.enabled();
+    let interactive = db.can_toggle();
     let font = ui_font(Weight::Regular, 13.0);
     let label = if max_text_width > 0.0 {
         pill.text.as_ref()
@@ -2111,17 +2083,24 @@ fn toggle_pill(
     };
     let (rect, resp) = ui.allocate_exact_size(
         Vec2::new(width, ui_row(CONTROL_HEIGHT)),
-        Sense::click(),
+        if interactive { Sense::click() } else { Sense::hover() },
     );
-    let _ = id;
-    let hot = resp.hovered() || resp.has_focus();
+    resp.widget_info(|| {
+        if db.blocked.is_none() {
+            egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), active, pill.text.as_ref())
+        } else {
+            let role = if interactive { egui::Role::Button } else { egui::Role::Label };
+            egui::WidgetInfo::labeled(role, interactive && ui.is_enabled(), &pill.tooltip)
+        }
+    });
+    let hot = interactive && (resp.hovered() || resp.has_focus());
     if active {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.16));
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(1.0, p.accent.gamma_multiply(0.5)),
+            Stroke::new(1.0, if hot { p.border_focus } else { p.accent.gamma_multiply(0.5) }),
             StrokeKind::Inside,
         );
     } else {
@@ -3355,6 +3334,20 @@ fn stop_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daybreak_pill_never_offers_to_enable_an_unconfirmed_session() {
+        let mut agent = crate::protocol::AgentSnapshot::default();
+        agent.metadata.insert(crate::plugins::DAYBREAK_PENDING_KEY.into(), json!(true));
+        agent.metadata.insert(crate::plugins::DAYBREAK_ERROR_KEY.into(), json!("Sign in again"));
+        for requested in [false, true] {
+            agent.metadata.insert(crate::plugins::DAYBREAK_KEY.into(), json!(requested));
+            let db = daybreak_state(&agent);
+            assert_eq!(daybreak_status(Some(db)), "Daybreak unavailable");
+            assert!(!db.enabled());
+            assert_eq!(db.can_toggle(), requested);
+        }
+    }
 
     #[test]
     fn account_usage_uses_the_longest_label_that_fits_the_row() {

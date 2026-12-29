@@ -2567,7 +2567,10 @@ async fn run_client_loop(
                 }
 
                 for (_, ask) in requests.asks.drain() {
-                    if matches!(ask, Ask::PluginRegistry | Ask::InstallPlugin(_) | Ask::Rename { .. }) {
+                    if matches!(
+                        ask,
+                        Ask::PluginRegistry | Ask::InstallPlugin(_) | Ask::Rename { .. } | Ask::Daybreak { .. }
+                    ) {
                         emit(&event_tx, &egui_ctx, DaemonEvent::Answered {
                             ask, output: Err(CONNECTION_DROPPED.into()),
                         });

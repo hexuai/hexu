@@ -113,6 +113,15 @@ impl AppState {
                     }
                 }
             }
+            Ask::Daybreak { agent_id, command, .. } => match output {
+                Ok(_) => self.show_toast("Daybreak updated"),
+                Err(reason) => {
+                    if let Some(text) = command {
+                        self.restore_draft(&agent_id, crate::state::ComposerDraft { text, ..Default::default() });
+                    }
+                    self.show_toast(reason);
+                }
+            },
             Ask::Queue { agent_id } => {
                 if self.selected_agent_id.as_deref() != Some(&agent_id) {
                     return;
