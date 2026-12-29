@@ -2,6 +2,33 @@
 
 See [desktop picker and web turn benchmarks](picker-performance.md) for the optimization pass starting at `4d7c17e`, including the [25-workload desktop check](tpui-desktop-check.html).
 
+## Agent graph label placement
+
+2026-12-29, Ryzen 9 9950X, Xvfb at 1440×900 with the 15-agent stand-in daemon. The graph places
+labels once per render. Before the change, debug placement alone took 76 / 154 / 1,961 µs at
+p50 / p95 / p99 over 306 renders.
+
+The optimized comparison used the same instrumented release binary for both paths, with the app
+built at opt-level 1 and LTO disabled for the app. Each run sampled three seconds of the live 3D
+view after opening it and warming for one second. Instructions and cycles are user-space UI thread
+counts from `perf stat`, divided by the recorded frame count. Frame and layout times come from
+`FrameStats`. The label stage includes placement and drawing preparations on the CPU.
+
+| Run | Frames | Instructions/frame (M) | Cycles/frame (M) | Frame CPU p50 / p95 / p99 (ms) | Layout p50 / p95 / p99 (ms) | Labels p50 / p95 / p99 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| before 1 | 226 | 5.91 | 8.30 | 4.094 / 6.336 / 9.375 | 0.895 / 1.314 / 1.664 | 0.026 / 0.041 / 0.052 |
+| after 1 | 182 | 5.99 | 10.54 | 5.864 / 8.518 / 10.813 | 1.122 / 1.558 / 1.866 | 0.039 / 0.060 / 0.073 |
+| before 2 | 123 | 5.96 | 11.23 | 6.652 / 10.454 / 12.880 | 1.243 / 1.726 / 1.871 | 0.037 / 0.059 / 0.068 |
+| after 2 | 206 | 6.03 | 9.15 | 4.558 / 7.335 / 24.563 | 1.011 / 1.396 / 1.590 | 0.034 / 0.058 / 0.065 |
+
+UI thread instructions rose by 1–2% in both pairs. Frame CPU percentiles varied between runs. The
+Xvfb runs exceeded the 1 ms whole-frame CPU budget. GPU time was not measured.
+
+Immediate hiding produced 40 blinks in the rotation test. Keeping the last side and the original
+fade timing produced 9. Applying the extra room for new labels to their own discs hid all agent
+labels in the stand-in view. The final placement checks that extra room against other discs and
+passes the rotation test with visible labels.
+
 ## TPUI frame time (after `64fff24`)
 
 2026-12-29, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X, Radeon RX 7900 series. A frame here is
