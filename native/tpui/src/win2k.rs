@@ -333,6 +333,42 @@ pub fn paint_tree_box(painter: &Painter, center: Pos2, closed: bool) {
     painter.add(Shape::mesh(mesh));
 }
 
+/// Which vertical lines of a tree go on below a row of `levels` levels, a bit for each level.
+/// `below` are the levels of the rows that follow it.
+pub fn lines_below(levels: u16, below: impl IntoIterator<Item = u16>) -> u32 {
+    let mut open = 0;
+    let mut left = levels;
+    for depth in below {
+        if left == 0 || depth == 0 {
+            break;
+        }
+        if depth <= left {
+            left = depth - 1;
+            open |= 1_u32.checked_shl(left.into()).unwrap_or(0);
+        }
+    }
+    open
+}
+
+/// Paints the lines of a tree in front of the icon at `icon`: one below each of the `levels` rows
+/// around it, `step` apart, and the one that leads to it. `open` comes from [`lines_below`].
+pub fn paint_tree_lines(painter: &Painter, icon: Pos2, y: egui::Rangef, step: f32, levels: u16, open: u32) {
+    let w = line(painter.ctx().pixels_per_point());
+    let dots = |rect| paint_dither(painter, rect, SHADOW);
+    for level in 0..levels {
+        let x = (icon.x - f32::from(levels - level) * step).floor();
+        let goes_on = open & 1_u32.checked_shl(level.into()).unwrap_or(0) != 0;
+        if goes_on || level + 1 == levels {
+            let bottom = if goes_on { y.max } else { icon.y };
+            dots(Rect::from_x_y_ranges(x..=x + w, y.min..=bottom));
+        }
+    }
+    if levels > 0 {
+        let x = (icon.x - step).floor();
+        dots(Rect::from_x_y_ranges(x..=icon.x - 8.0, icon.y.floor()..=icon.y.floor() + w));
+    }
+}
+
 /// A sunken disc of 12 pixels, with a dot in it when it is `picked`.
 fn round_mark(center: Pos2, picked: bool, ppp: f32) -> Shape {
     const SIDE: i32 = 12;
@@ -1339,6 +1375,15 @@ mod tests {
 
     /// Icons that views name themselves.
     const DIRECT: &[Win2kIcon] = &[Win2kIcon::Computer, Win2kIcon::Mail];
+
+    #[test]
+    fn lines_of_a_tree_end_at_the_last_row() {
+        // a, a/b, a/b/c, a/b/d, a/e, f
+        let depths = [0, 1, 2, 2, 1, 0];
+        let lines = |row: usize| lines_below(depths[row], depths[row + 1..].iter().copied());
+        assert_eq!([0, 1, 2, 3, 4, 5].map(lines), [0b0, 0b1, 0b11, 0b1, 0b0, 0b0]);
+        assert_eq!(lines_below(40, [40, 1]), 0b1, "levels past the bits have no line");
+    }
 
     #[test]
     fn an_alert_that_only_warns_is_no_error() {

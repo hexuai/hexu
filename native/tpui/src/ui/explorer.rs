@@ -2102,8 +2102,13 @@ fn show_changes_tree_rows(
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     tab_scroll(ui, "changes/tree", area, |ui, area| {
         area.show_rows(ui, row_h, rows.len(), |ui, range| {
-            for row in &rows[range] {
-                if let Some(picked) = show_diff_tree_row(ui, p, row, row_h, reviewed) {
+            for at in range {
+                let lines = if p.win2k {
+                    crate::win2k::lines_below(rows[at].depth(), rows[at + 1..].iter().map(DiffTreeRow::depth))
+                } else {
+                    0
+                };
+                if let Some(picked) = show_diff_tree_row(ui, p, &rows[at], row_h, reviewed, lines) {
                     action = Some(picked);
                 }
             }
@@ -2118,6 +2123,7 @@ fn show_diff_tree_row(
     row: &DiffTreeRow,
     row_h: f32,
     reviewed: &std::collections::BTreeSet<String>,
+    lines: u32,
 ) -> Option<ChangeTreeAction> {
     let size = Vec2::new(ui.available_width(), row_h);
     let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -2136,26 +2142,25 @@ fn show_diff_tree_row(
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
             paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
-            paint_tree_indent_guides(ui, slot, *depth, p);
+            paint_tree_indent_guides(ui, slot, *depth, lines, p);
 
             let cy = slot.center().y;
-            let icon_center = Pos2::new(
-                slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5,
-                cy,
-            );
-            let chevron = if *collapsed {
-                Icon::ChevronRight
+            let icon_center = tree_icon_center(slot, *depth, p);
+            if p.win2k {
+                let at = Pos2::new((icon_center.x - TREE_INDENT_STEP).floor() + 0.5, cy);
+                crate::win2k::paint_tree_box(ui.painter(), at, *collapsed);
+                paint_icon(ui, if *collapsed { Icon::Folder } else { Icon::FolderOpen }, icon_center, 16.0, p.foreground);
             } else {
-                Icon::ChevronDown
-            };
-            paint_icon(ui, chevron, icon_center, 14.0, p.foreground_muted);
+                let chevron = if *collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
+                paint_icon(ui, chevron, icon_center, 14.0, p.foreground_muted);
+            }
 
             let mut right = slot.right() - 10.0;
             if slot.width() >= 330.0 && (*additions > 0 || *deletions > 0) {
                 right = paint_diffstat_bar(ui.painter(), p, right, cy, *additions, *deletions);
             }
             right = paint_trailing_diff_stats(ui.painter(), p, right, cy, *additions, *deletions);
-            let left = slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT + TREE_ICON_GAP;
+            let left = icon_center.x + TREE_ICON_SLOT * 0.5 + TREE_ICON_GAP;
             let name_color = if hot { p.foreground } else { p.foreground.gamma_multiply(0.86) };
             fit::paint_text(
                 ui.painter(),
@@ -2222,13 +2227,10 @@ fn show_diff_tree_row(
             let resp = ui.interact(slot, id, Sense::click());
             let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
             paint_hover(ui, p, id, slot, CornerRadius::ZERO, hot);
-            paint_tree_indent_guides(ui, slot, *depth, p);
+            paint_tree_indent_guides(ui, slot, *depth, lines, p);
 
             let cy = slot.center().y;
-            let icon_center = Pos2::new(
-                slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5,
-                cy,
-            );
+            let icon_center = tree_icon_center(slot, *depth, p);
             paint_file_icon(ui, FileIcon::for_name(name), icon_center, 16.0);
 
             let badge_center = Pos2::new(slot.right() - 10.0 - 7.0, cy);
@@ -2251,7 +2253,7 @@ fn show_diff_tree_row(
                 *additions,
                 *deletions,
             );
-            let left = slot.left() + TREE_LEFT_PAD + f32::from(*depth) * TREE_INDENT_STEP + TREE_ICON_SLOT + TREE_ICON_GAP;
+            let left = icon_center.x + TREE_ICON_SLOT * 0.5 + TREE_ICON_GAP;
             let name_color = if is_reviewed {
                 p.foreground.gamma_multiply(if hot { 0.78 } else { 0.56 })
             } else if hot {
@@ -2331,7 +2333,17 @@ fn show_diff_tree_row(
     action
 }
 
-fn paint_tree_indent_guides(ui: &Ui, slot: Rect, depth: u16, p: &Palette) {
+/// Where the icon of a row stands. A folder of the Windows 2000 theme has a box in front of it.
+fn tree_icon_center(slot: Rect, depth: u16, p: &Palette) -> Pos2 {
+    let steps = f32::from(depth) + if p.win2k { 1.0 } else { 0.0 };
+    Pos2::new(slot.left() + TREE_LEFT_PAD + steps * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5, slot.center().y)
+}
+
+fn paint_tree_indent_guides(ui: &Ui, slot: Rect, depth: u16, lines: u32, p: &Palette) {
+    if p.win2k {
+        let icon = tree_icon_center(slot, depth, p);
+        return crate::win2k::paint_tree_lines(ui.painter(), icon, slot.y_range(), TREE_INDENT_STEP, depth, lines);
+    }
     for level in 0..depth {
         let x = (slot.left() + TREE_LEFT_PAD + f32::from(level) * TREE_INDENT_STEP + TREE_ICON_SLOT * 0.5)
             .floor();
