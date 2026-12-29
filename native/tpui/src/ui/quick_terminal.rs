@@ -1,7 +1,7 @@
 //! A console over the page, which slides down from its upper edge and back up like the one of Quake.
 
 use crate::motion;
-use crate::protocol::{QuickTerminalTarget, TerminalInfo};
+use crate::protocol::{QUICK_TERMINAL_NAME, QuickTerminalTarget, TerminalInfo};
 use crate::state::{AppState, ConnectionState, TerminalDock};
 use crate::theme::{Palette, ThemeKind};
 use std::collections::{HashMap, HashSet};
@@ -15,8 +15,6 @@ const HEIGHT: f32 = 0.55;
 #[cfg(tpui_ghostty)]
 const OPACITY: f32 = 0.96;
 const ID_PREFIX: &str = "tpui-quick-";
-/// The name that the daemon gets for one.
-pub const NAME: &str = "Quick Terminal";
 
 impl QuickTerminalTarget {
     pub fn new(workspace: &str) -> Self {
@@ -86,7 +84,7 @@ impl QuickTerminal {
     /// Whether this terminal shows here and not in a tab.
     pub fn owns(&self, terminal: &TerminalInfo) -> bool {
         terminal.id.starts_with(ID_PREFIX)
-            || terminal.name == NAME
+            || terminal.name == QUICK_TERMINAL_NAME
             || self.known_ids.values().any(|id| *id == terminal.id)
     }
 
@@ -278,7 +276,7 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
                     .terminal_tabs
                     .entries
                     .iter()
-                    .find(|t| t.name == NAME)
+                    .find(|t| t.name == QUICK_TERMINAL_NAME)
                     .map(|t| t.id.clone())
             })
             .unwrap_or_default();

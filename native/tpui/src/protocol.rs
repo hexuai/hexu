@@ -3177,6 +3177,9 @@ pub fn build_list_terminals(request_id: &str, cwd: Option<&str>) -> String {
     wrap_session(msg)
 }
 
+/// The name that the daemon gets for a quick terminal.
+pub const QUICK_TERMINAL_NAME: &str = "Quick Terminal";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuickTerminalTarget {
     pub workspace: String,
@@ -3188,13 +3191,6 @@ pub struct QuickTerminalTarget {
 pub struct TerminalColors {
     pub foreground: u32,
     pub background: u32,
-}
-
-impl From<&crate::theme::Palette> for TerminalColors {
-    fn from(p: &crate::theme::Palette) -> Self {
-        let packed = crate::theme::packed_rgb;
-        Self { foreground: packed(p.foreground), background: packed(p.surface0) }
-    }
 }
 
 impl TerminalColors {
@@ -3227,7 +3223,7 @@ pub fn build_create_terminal(
         if !quick.id.is_empty() {
             message["terminalId"] = json!(quick.id);
         }
-        message["name"] = json!(crate::ui::quick_terminal::NAME);
+        message["name"] = json!(QUICK_TERMINAL_NAME);
     }
     wrap_session(message)
 }

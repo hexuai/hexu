@@ -41,6 +41,12 @@ pub fn packed_rgb(color: Color32) -> u32 {
     u32::from_be_bytes([0, r, g, b])
 }
 
+impl From<&Palette> for crate::protocol::TerminalColors {
+    fn from(p: &Palette) -> Self {
+        Self { foreground: packed_rgb(p.foreground), background: packed_rgb(p.surface0) }
+    }
+}
+
 pub fn ui_font(weight: Weight, size: f32) -> FontId {
     weight.font_id(ui_px(size))
 }
