@@ -388,13 +388,17 @@ pub fn show_settings_screen(
         let shown = section;
         let mut column = ui.new_child(egui::UiBuilder::new().max_rect(nav.translate(Vec2::new(0.0, top - nav.top()))));
         let picked = show_left_nav(&mut column, &mut section, &p, level);
-        if let Some(picked) = picked.filter(|_| section != shown && top > nav.top()) {
-            // The new section starts beside the first name, not in the middle, unless that moves the
-            // picked name out of view.
-            let below = (picked.bottom() - top + 2.0 * NAV_MARGIN - view.height()).max(0.0);
-            let start = nav.top() - NAV_MARGIN + ui.spacing().item_spacing.y + below;
-            let start = Rect::from_min_size(Pos2::new(nav.left(), start), Vec2::splat(1.0));
-            ui.scroll_to_rect_animation(start, Some(Align::Min), egui::style::ScrollAnimation::none());
+        if let Some(picked) = picked.filter(|_| section != shown) {
+            let (target, align) = if top > nav.top() {
+                // The new section starts beside the first name, not in the middle, unless that moves
+                // the picked name out of view.
+                let below = (picked.bottom() - top + 2.0 * NAV_MARGIN - view.height()).max(0.0);
+                let start = nav.top() - NAV_MARGIN + ui.spacing().item_spacing.y + below;
+                (Rect::from_min_size(Pos2::new(nav.left(), start), Vec2::splat(1.0)), Some(Align::Min))
+            } else {
+                (picked.expand2(Vec2::new(0.0, NAV_MARGIN)), None)
+            };
+            ui.scroll_to_rect_animation(target, align, egui::style::ScrollAnimation::none());
         }
         // The first heading stands level with the first name on the left.
         let heading_h = ui.fonts_mut(|f| f.row_height(&heading_font()));
