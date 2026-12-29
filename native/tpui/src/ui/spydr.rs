@@ -1062,6 +1062,9 @@ impl Page<'_> {
             levels(ui, draft);
         }
         ui.add_space(12.0);
+        if settings.role_models.iter().any(Option::is_some) {
+            ui.label(muted(&p, "Some roles use their own models. See Spydr settings."));
+        }
         model_selects(ui, &p, &state.providers, "spydr_model", &mut settings.model);
         ui.add_space(12.0);
         self.show_numbers(ui, width, settings);
@@ -1282,8 +1285,9 @@ impl Page<'_> {
             });
 
             section_gap(ui);
-            section_heading(ui, &p, "Models", "Choose a default model and override it by role.");
+            section_heading(ui, &p, "Models", "Apply a preset or assign models manually. You can edit any assignment.");
             card(ui, &p, |ui| {
+                model_presets(ui, &p, state, set);
                 setting_row(ui, &p, "All roles", "Default model for every role.", |_| {});
                 model_selects(ui, &p, &state.providers, "spydr_model", &mut set.model);
                 for role in Role::ALL {
@@ -1445,6 +1449,142 @@ fn stepper(
             *value = (now + step).min(most);
         }
     });
+}
+
+fn alternate<'a>(providers: &[&'a ProviderSnapshotEntry], except: &str, preferred: &str) -> Option<&'a str> {
+    providers
+        .iter()
+        .filter(|entry| available(entry) && entry.provider != except)
+        .map(|entry| entry.provider.as_str())
+        .min_by_key(|id| *id != preferred)
+}
+
+fn auto_mix(providers: &[&ProviderSnapshotEntry]) -> Option<(ModelChoice, [Option<ModelChoice>; 5])> {
+    let worker = alternate(providers, "claude", "codex").or_else(|| alternate(providers, "", "claude"))?;
+    let planner = alternate(providers, worker, "claude").unwrap_or(worker);
+    let reviewer = providers
+        .iter()
+        .filter(|entry| available(entry) && entry.provider != worker && entry.provider != planner)
+        .map(|entry| entry.provider.as_str())
+        .min_by_key(|id| *id != "gemini")
+        .unwrap_or(planner);
+    let choice = |id: &str| ModelChoice { provider: id.into(), model: None };
+    let roles = Role::ALL.map(|role| {
+        let id = match role {
+            Role::Worker => worker,
+            Role::Decomposer | Role::Synthesizer => planner,
+            Role::Reviewer | Role::Aggregator => reviewer,
+        };
+        (id != worker).then(|| choice(id))
+    });
+    Some((choice(worker), roles))
+}
+
+fn quota_ok(subscriptions: &crate::plugins::SubscriptionsStateView, provider: &str) -> Option<bool> {
+    let family = subscriptions.providers.get(provider)?;
+    let accounts = subscriptions.accounts.iter().filter(|a| &a.family == family);
+    let has_default = accounts.clone().any(|a| a.is_default);
+    let mut found = false;
+    let mut unknown = false;
+    for account in accounts {
+        if has_default && !subscriptions.auto_switch && !account.is_default {
+            continue;
+        }
+        found = true;
+        if account.disabled
+            || account.limited_until.is_some()
+            || account.problem().is_some()
+            || matches!(account.status.as_str(), "disabled" | "limited")
+        {
+            continue;
+        }
+        if account.is_api() || account.usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
+            unknown = true;
+            continue;
+        }
+        match account.max_used_percent() {
+            Some(used) if used < 100.0 => return Some(true),
+            Some(_) => {}
+            None => unknown = true,
+        }
+    }
+    (found && !unknown).then_some(false)
+}
+
+fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings) {
+    let providers = &state.providers;
+    let mut confirmed = Vec::new();
+    let mut unknown = Vec::new();
+    for entry in providers.iter().filter(|entry| available(entry)) {
+        match quota_ok(&state.subscriptions, &entry.provider) {
+            Some(true) => confirmed.push(entry),
+            Some(false) => {}
+            None => unknown.push(entry),
+        }
+    }
+    let eligible = if confirmed.is_empty() { &unknown } else { &confirmed };
+    if eligible.is_empty() {
+        ui.label(muted(p, "No providers available for presets. Check your accounts and quota."));
+    } else {
+        let note = if confirmed.is_empty() {
+            "Quota unknown. Presets use available providers and exclude known limits."
+        } else {
+            "Presets use providers with reported quota remaining."
+        };
+        ui.label(muted(p, note));
+        row_rule(ui, p);
+        provider_presets(ui, p, providers, eligible, set);
+    }
+    if set.role_models.iter().any(Option::is_some) {
+        setting_row(ui, p, "Single model", "Use your default for every role.", |ui| {
+            if TextButton::new(ButtonKind::Secondary, "Clear overrides").show(ui, p).clicked() {
+                set.role_models = Default::default();
+            }
+        });
+        row_rule(ui, p);
+    }
+}
+
+fn provider_presets(
+    ui: &mut Ui,
+    p: &Palette,
+    providers: &[ProviderSnapshotEntry],
+    eligible: &[&ProviderSnapshotEntry],
+    set: &mut Settings,
+) {
+    let Some((worker, roles)) = auto_mix(eligible) else { return };
+    let name = |choice: &ModelChoice| provider_name(providers, &choice.provider);
+    let assigned = |role: Role| name(roles[role as usize].as_ref().unwrap_or(&worker));
+    let summary = if roles[Role::Decomposer as usize].is_some() {
+        format!(
+            "{} works. {} plans and synthesizes. {} reviews and aggregates.",
+            name(&worker),
+            assigned(Role::Decomposer),
+            assigned(Role::Reviewer)
+        )
+    } else {
+        format!("Only {} is available. Use its default model for all roles.", name(&worker))
+    };
+    setting_row(ui, p, "Auto mix", &summary, |ui| {
+        if TextButton::new(ButtonKind::Secondary, "Apply mix").show(ui, p).clicked() {
+            set.model = worker;
+            set.role_models = roles;
+        }
+    });
+    row_rule(ui, p);
+    if eligible.iter().any(|entry| entry.provider == set.model.provider)
+        && set.model.is_available(providers)
+        && let Some(other) = alternate(eligible, &set.model.provider, "claude")
+    {
+        let summary = format!("{} reviews. All other roles use your default.", provider_name(providers, other));
+        setting_row(ui, p, "Independent review", &summary, |ui| {
+            if TextButton::new(ButtonKind::Secondary, "Apply review").show(ui, p).clicked() {
+                set.role_models = Default::default();
+                set.role_models[Role::Reviewer as usize] = Some(ModelChoice { provider: other.into(), model: None });
+            }
+        });
+        row_rule(ui, p);
+    }
 }
 
 /// Takes the first provider there is as long as none was chosen.
@@ -1878,6 +2018,68 @@ mod tests {
                 assert_eq!(app.state.spydr.view.screen, Screen::New, "{size} {selected:?}");
             }
         }
+    }
+
+    #[test]
+    fn auto_mix_tracks_available_providers() {
+        let mut providers = ["claude", "other", "codex", "gemini"].map(|provider| ProviderSnapshotEntry {
+            provider: provider.into(),
+            ..Default::default()
+        });
+        let mix = |providers: &[ProviderSnapshotEntry]| {
+            let (worker, roles) = auto_mix(&providers.iter().filter(|entry| available(entry)).collect::<Vec<_>>()).unwrap();
+            assert!(roles[Role::Worker as usize].is_none());
+            roles.map(|choice| choice.unwrap_or_else(|| worker.clone()).provider)
+        };
+        assert_eq!(mix(&providers), ["claude", "codex", "claude", "gemini", "gemini"]);
+        providers[3].enabled = Some(false);
+        providers[2].error = Some("Offline".into());
+        assert_eq!(mix(&providers), ["claude", "other", "claude", "claude", "claude"]);
+        providers[1].enabled = Some(false);
+        assert_eq!(mix(&providers), ["claude"; 5]);
+        providers[0].enabled = Some(false);
+        assert!(auto_mix(&providers.each_ref()).is_none());
+    }
+
+    #[test]
+    fn presets_follow_account_routing_and_quota() {
+        use crate::plugins::{AccountUsage, SubscriptionAccount, SubscriptionsStateView, UsageWindow};
+        let mut subs = SubscriptionsStateView::default();
+        subs.providers.insert("agent".into(), "codex".into());
+        let account = |used_percent, is_default| SubscriptionAccount {
+            family: "codex".into(),
+            is_default,
+            usage: Some(AccountUsage {
+                windows: vec![UsageWindow { used_percent, ..Default::default() }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(quota_ok(&subs, "agent"), None);
+        subs.accounts = vec![account(100.0, true), account(10.0, false)];
+        assert_eq!(quota_ok(&subs, "agent"), Some(false));
+        subs.auto_switch = true;
+        assert_eq!(quota_ok(&subs, "agent"), Some(true));
+        subs.accounts[1].limited_until = Some("later".into());
+        assert_eq!(quota_ok(&subs, "agent"), Some(false));
+        subs.accounts[1].limited_until = None;
+        subs.accounts[1].usage = None;
+        assert_eq!(quota_ok(&subs, "agent"), None);
+    }
+
+    #[test]
+    fn presets_replace_overrides_and_allow_returning_to_one_model() {
+        let mut app = App::new(vec2(1280.0, 3200.0));
+        app.state.providers.push(ProviderSnapshotEntry { provider: "claude".into(), ..Default::default() });
+        app.state.spydr.view.screen = Screen::Settings;
+        app.click("Apply mix");
+        assert_eq!(app.state.spydr.settings().model_for(Role::Decomposer).provider, "claude");
+        app.click("Apply review");
+        let settings = app.state.spydr.settings();
+        assert_eq!(settings.model_for(Role::Decomposer).provider, "codex");
+        assert_eq!(settings.model_for(Role::Reviewer).provider, "claude");
+        app.click("Clear overrides");
+        assert!(app.state.spydr.settings().role_models.iter().all(Option::is_none));
     }
 
     #[test]
