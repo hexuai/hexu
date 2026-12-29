@@ -7,7 +7,7 @@ use crate::alerts;
 use crate::config::{
     AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
-    DEFAULT_DAEMON_URL, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, SavedHost, SendBehavior,
+    DEFAULT_DAEMON_URL, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, LinkOpenTarget, SavedHost, SendBehavior,
     SendShortcut, SettingsLevel, SidebarSort, SidebarTrailing, UI_FONT_RANGE, USER_BUBBLE_RANGE, WorkspaceNames,
 };
 use crate::config::{
@@ -30,7 +30,7 @@ use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
     badge, muted, notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
-    row_text_top, segmented_control, select, selected_fill, text_field, toggle_switch, tooltip,
+    row_text_top, segmented_control, segmented_control_focus, select, selected_fill, text_field, toggle_switch, tooltip,
     wrapped_galley,
 };
 use egui::{
@@ -264,6 +264,38 @@ pub enum ConnectionTone {
 }
 
 const SECTION_KEY: &str = "settings/section";
+const PENDING_OPEN_LINKS_SETTINGS_KEY: &str = "tpui_pending_open_links_settings";
+const PENDING_FOCUS_LINKS_SETTING_KEY: &str = "tpui_pending_focus_links_setting";
+
+/// Opens Settings on the Chat section and focuses the link opening preference.
+pub fn request_open_links_settings(ctx: &egui::Context) {
+    remember(SECTION_KEY, SettingsSection::Chat);
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique(PENDING_OPEN_LINKS_SETTINGS_KEY), true);
+        data.insert_temp(egui::Id::unique(PENDING_FOCUS_LINKS_SETTING_KEY), true);
+    });
+    ctx.request_repaint();
+}
+
+/// Consumes a pending request from [`request_open_links_settings`] to switch to Settings.
+pub fn take_open_links_settings(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| {
+        data.remove_temp::<bool>(egui::Id::unique(PENDING_OPEN_LINKS_SETTINGS_KEY))
+    })
+    .unwrap_or(false)
+}
+
+fn has_focus_links_setting(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(egui::Id::unique(PENDING_FOCUS_LINKS_SETTING_KEY)))
+        .unwrap_or(false)
+}
+
+fn take_focus_links_setting(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|data| {
+        data.remove_temp::<bool>(egui::Id::unique(PENDING_FOCUS_LINKS_SETTING_KEY))
+    })
+    .unwrap_or(false)
+}
 
 /// Makes the Connection section the one the Settings screen opens on.
 pub fn open_connection_section() {
@@ -323,7 +355,11 @@ pub fn show_settings_screen(
     let mut action = SettingsAction::default();
     let p = *palette;
 
-    let mut section = recall::<SettingsSection>(SECTION_KEY).unwrap_or_default();
+    let mut section = if has_focus_links_setting(ui.ctx()) {
+        SettingsSection::Chat
+    } else {
+        recall::<SettingsSection>(SECTION_KEY).unwrap_or_default()
+    };
 
     page(ui, "paseo_settings_screen", PAGE_WIDTH, |ui| {
         page_header(
@@ -1376,6 +1412,31 @@ fn show_chat_section(
                 let choices = SendBehavior::ALL.map(|c| (c, c.label()));
                 if let Some(next) = segmented_control(ui, p, &choices, config.send_behavior) {
                     config.send_behavior = next;
+                    changed = true;
+                }
+            },
+        );
+    });
+
+    section_gap(ui);
+    section_heading(ui, p, "Links", "Choose where web links open when you click them.");
+    let focus_links = take_focus_links_setting(ui.ctx());
+    card(ui, p, |ui| {
+        setting_row(
+            ui,
+            p,
+            "Open links in",
+            config.link_open_target.description(),
+            |ui| {
+                let choices = LinkOpenTarget::ALL.map(|c| (c, c.label()));
+                if let Some(next) = segmented_control_focus(
+                    ui,
+                    p,
+                    &choices,
+                    config.link_open_target,
+                    focus_links,
+                ) {
+                    config.link_open_target = next;
                     changed = true;
                 }
             },
@@ -2679,5 +2740,49 @@ mod tests {
         assert_eq!(nav_top(names(-300.0), window(420.0)), 36.0);
         // It moves on without a jump from the height at which they just fit.
         assert_eq!(nav_top(names(-300.0), window(448.0)), 40.0 + NAV_MARGIN);
+    }
+
+    #[test]
+    fn open_links_settings_navigates_to_chat_and_focuses_control_at_simple_level() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let mut config = AppConfig::default();
+        config.settings_level = SettingsLevel::Simple;
+        remember(SECTION_KEY, SettingsSection::Appearance);
+
+        request_open_links_settings(&ctx);
+        assert!(take_open_links_settings(&ctx));
+        assert!(!take_open_links_settings(&ctx));
+        assert_eq!(recall::<SettingsSection>(SECTION_KEY), Some(SettingsSection::Chat));
+
+        let mut action = SettingsAction::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                show_chat_section(ui, &mut config, &p, &mut action);
+            });
+        });
+        out.textures_delta.clear();
+        assert!(
+            ctx.memory(|m| m.focused().is_some()),
+            "Open links in control should receive focus when opened from link context menu"
+        );
+        let has_text = |needle: &str| {
+            fn find(shape: &egui::Shape, needle: &str) -> bool {
+                match shape {
+                    egui::Shape::Text(text) => text.galley.text() == needle,
+                    egui::Shape::Vec(shapes) => shapes.iter().any(|s| find(s, needle)),
+                    _ => false,
+                }
+            }
+            out.shapes.iter().any(|c| find(&c.shape, needle))
+        };
+        assert!(has_text("Links"));
+        assert!(has_text("Open links in"));
+        assert!(has_text("Built-in Browser"));
+        assert!(has_text("External Browser"));
     }
 }

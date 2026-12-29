@@ -308,6 +308,8 @@ fn spawn_browser_engine_with_profile(
 // ---------------------------------------------------------------------------
 
 const PENDING_OPEN_IN_BROWSER_KEY: &str = "tpui_pending_open_in_paseo_browser";
+const LINK_OPEN_TARGET_KEY: &str = "tpui_link_open_target";
+const PENDING_LINK_TOAST_KEY: &str = "tpui_pending_link_toast";
 
 /// Queues a URL or `file://` URI to be opened inside tpui's embedded Browser tab on the next pass.
 pub fn request_open_in_paseo_browser(ctx: &egui::Context, url: String) {
@@ -327,6 +329,35 @@ pub fn take_pending_open_in_paseo_browser(ctx: &egui::Context) -> Option<String>
         }
         url
     })
+}
+
+/// Records the user's configured default web-link target on `ctx` for widgets that render links.
+pub fn set_link_open_target(ctx: &egui::Context, target: crate::config::LinkOpenTarget) {
+    if link_open_target(ctx) == target {
+        return;
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(LINK_OPEN_TARGET_KEY), target);
+    });
+}
+
+/// Returns the configured default web-link target for `ctx`.
+pub fn link_open_target(ctx: &egui::Context) -> crate::config::LinkOpenTarget {
+    ctx.data(|d| d.get_temp::<crate::config::LinkOpenTarget>(egui::Id::unique(LINK_OPEN_TARGET_KEY)))
+        .unwrap_or_default()
+}
+
+/// Queues a short toast message emitted by a link action (such as Copy Link or an open error).
+pub fn request_toast(ctx: &egui::Context, message: impl Into<String>) {
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique(PENDING_LINK_TOAST_KEY), message.into());
+    });
+    ctx.request_repaint();
+}
+
+/// Consumes any toast message queued via [`request_toast`].
+pub fn take_pending_toast(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::unique(PENDING_LINK_TOAST_KEY)))
 }
 
 /// Normalizes typed address-bar URL for HTTP/HTTPS.
@@ -386,6 +417,46 @@ pub fn is_safe_external_url(url: &str) -> bool {
         || lower.starts_with("https://")
         || lower.starts_with("mailto:")
         || lower.starts_with("file://")
+}
+
+/// Validates and normalizes an `http://` or `https://` web URL for opening in a browser.
+pub fn safe_web_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("http://") && !lower.starts_with("https://") {
+        let authority = trimmed.split(['/', '?', '#']).next().unwrap_or(trimmed);
+        if !authority.starts_with('[')
+            && let Some((_, after_colon)) = authority.split_once(':')
+            && (after_colon.is_empty() || !after_colon.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+    }
+    let normalized = normalize_browser_url(trimmed)?;
+    let lower = normalized.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://")).then_some(normalized)
+}
+
+/// Opens a scheme-checked `http://` or `https://` URL in tpui's embedded Built-in Browser.
+pub fn open_link_in_built_in_browser(ctx: &egui::Context, raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    let Some(url) = safe_web_url(trimmed) else {
+        return Err(format!("Unsupported URL scheme: {trimmed}"));
+    };
+    request_open_in_paseo_browser(ctx, url);
+    Ok(())
+}
+
+/// Opens an existing local file in tpui's embedded Built-in Browser via a `file://` URL.
+pub fn open_file_in_built_in_browser(ctx: &egui::Context, path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err(format!("File does not exist: {}", path.display()));
+    }
+    request_open_in_paseo_browser(ctx, path_to_file_url(path));
+    Ok(())
 }
 
 /// Converts a local filesystem path into a `file://` URL.
@@ -468,7 +539,17 @@ pub fn open_link(
             Ok(())
         }
         Some(path) => open_external_file(&path),
-        None => open_external_url(link),
+        None => {
+            if !external
+                && link_open_target(ctx) == crate::config::LinkOpenTarget::BuiltInBrowser
+                && let Some(url) = safe_web_url(link)
+            {
+                request_open_in_paseo_browser(ctx, url);
+                Ok(())
+            } else {
+                open_external_url(link)
+            }
+        }
     }
 }
 
@@ -526,8 +607,24 @@ pub fn open_external_file(path: &Path) -> Result<(), String> {
     spawn_system_opener(&arg)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_OPENED_EXTERNAL: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_test_opened_external() -> Vec<String> {
+    TEST_OPENED_EXTERNAL.with(|opened| std::mem::take(&mut *opened.borrow_mut()))
+}
+
 fn spawn_system_opener(target: &str) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(test)]
+    {
+        TEST_OPENED_EXTERNAL.with(|opened| opened.borrow_mut().push(target.to_owned()));
+        return Ok(());
+    }
+
+    #[cfg(all(not(test), target_os = "linux"))]
     {
         let mut candidates: Vec<(&str, Vec<&str>)> = vec![
             ("xdg-open", vec![target]),
@@ -557,7 +654,7 @@ fn spawn_system_opener(target: &str) -> Result<(), String> {
         Err(last_err)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(not(test), target_os = "macos"))]
     {
         std::process::Command::new("open")
             .arg(target)
@@ -569,7 +666,7 @@ fn spawn_system_opener(target: &str) -> Result<(), String> {
             .map_err(|err| format!("open: {err}"))
     }
 
-    #[cfg(target_os = "windows")]
+    #[cfg(all(not(test), target_os = "windows"))]
     {
         std::process::Command::new("rundll32.exe")
             .args(["url.dll,FileProtocolHandler", target])
@@ -581,7 +678,7 @@ fn spawn_system_opener(target: &str) -> Result<(), String> {
             .map_err(|err| format!("rundll32: {err}"))
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    #[cfg(all(not(test), not(any(target_os = "linux", target_os = "macos", target_os = "windows"))))]
     {
         let _ = target;
         Err("External browser opening is not supported on this platform".into())
@@ -4034,6 +4131,53 @@ mod tests {
         assert!(!is_safe_external_url("javascript:alert(1)"));
         assert!(is_safe_external_url("https://paseo.sh"));
         assert!(is_safe_external_url("file:///tmp/test.html"));
+    }
+
+    #[test]
+    fn open_link_honors_default_target_and_scheme_checks() {
+        let ctx = egui::Context::default();
+        let _ = take_test_opened_external();
+
+        // Default target is External Browser.
+        assert_eq!(link_open_target(&ctx), crate::config::LinkOpenTarget::ExternalBrowser);
+        open_link(&ctx, "https://paseo.sh/docs", None, false).unwrap();
+        assert_eq!(take_test_opened_external(), vec!["https://paseo.sh/docs"]);
+        assert_eq!(take_pending_open_in_paseo_browser(&ctx), None);
+
+        // Switching default to Built-in Browser routes normal web clicks into embedded browser.
+        set_link_open_target(&ctx, crate::config::LinkOpenTarget::BuiltInBrowser);
+        open_link(&ctx, "https://paseo.sh/docs", None, false).unwrap();
+        assert_eq!(
+            take_pending_open_in_paseo_browser(&ctx).as_deref(),
+            Some("https://paseo.sh/docs"),
+        );
+        assert!(take_test_opened_external().is_empty());
+
+        // Ctrl/Cmd-click (external = true) still forces External Browser.
+        open_link(&ctx, "https://paseo.sh/docs", None, true).unwrap();
+        assert_eq!(take_test_opened_external(), vec!["https://paseo.sh/docs"]);
+        assert_eq!(take_pending_open_in_paseo_browser(&ctx), None);
+
+        // mailto: always goes to the external handler even when Built-in Browser is default.
+        open_link(&ctx, "mailto:dev@example.com", None, false).unwrap();
+        assert_eq!(take_test_opened_external(), vec!["mailto:dev@example.com"]);
+        assert_eq!(take_pending_open_in_paseo_browser(&ctx), None);
+
+        // Unsafe or non-web schemes are rejected for the built-in browser opener.
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "vbscript:msgbox(1)",
+            "mailto:dev@example.com",
+            "tel:+15551234",
+            "about:blank",
+            "https://paseo.sh/\nfoo",
+        ] {
+            assert!(open_link_in_built_in_browser(&ctx, bad).is_err(), "{bad}");
+        }
+        assert!(open_link(&ctx, "javascript:alert(1)", None, false).is_err());
+        assert_eq!(take_pending_open_in_paseo_browser(&ctx), None);
+        assert!(take_test_opened_external().is_empty());
     }
 
     #[test]

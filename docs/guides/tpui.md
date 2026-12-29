@@ -100,6 +100,10 @@ that an agent's click opens become background tabs.
 Pages can ask you with `confirm` or `prompt` after you click or type in them. While an agent
 operates the tab, such questions are answered no and reported to the agent.
 
+Right-click a link in a message or panel to copy it or choose **Open In → Built-in Browser** or
+**External Browser**. Pick the default for left-clicks in **Settings → Chat → Links** (or via
+**Open In → Settings**); Ctrl-click (Command-click on macOS) opens in the external browser.
+
 Code and terminals use the built-in JetBrains Mono. **Settings → Text and layout** offers every
 installed monospaced font and a terminal text size. Lines, blocks and
 prompt arrows are drawn to the pixel, so they join in every font. Text too close to its

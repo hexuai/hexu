@@ -152,7 +152,8 @@ fn perform(ui: &Ui, state: &mut AppState, what: Do) {
             }
         }
         Do::Url(url) => {
-            if let Err(error) = crate::browser::open_external_url(&url) {
+            let external = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
+            if let Err(error) = crate::browser::open_link(ui.ctx(), &url, None, external) {
                 state.show_toast(error);
             }
         }
@@ -1283,6 +1284,7 @@ fn show_link(ui: &mut Ui, p: &Palette, link: &Link, what: &str, state: &str, (ic
     if resp.clicked() {
         todo.push(Do::Url(link.url.clone()));
     }
+    crate::ui::link_menu::show_link_context_menu(&resp, p, &link.url, None);
 }
 
 fn show_status(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {

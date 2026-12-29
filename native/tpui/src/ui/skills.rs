@@ -1,6 +1,6 @@
 mod usage;
 
-use crate::browser::{open_external_file, open_external_url};
+use crate::browser::{open_external_file, open_link};
 use crate::icons::Icon;
 use crate::skills::{Action, CLI_VERSION, Filter, Inventory, Skill, Status};
 use crate::state::{AppState, home_relative, plural};
@@ -786,14 +786,17 @@ fn file_buttons(ui: &mut Ui, p: &Palette, file: &Path, source: Option<&str>, err
         {
             *error = Some(reason);
         }
-        if let Some(url) = source
-            && TextButton::new(ButtonKind::Ghost, "Open source")
+        if let Some(url) = source {
+            let resp = TextButton::new(ButtonKind::Ghost, "Open source")
                 .icon(Icon::ExternalLink)
-                .show(ui, p)
-                .clicked()
-            && let Err(reason) = open_external_url(url)
-        {
-            *error = Some(reason);
+                .show(ui, p);
+            if resp.clicked() {
+                let external = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
+                if let Err(reason) = open_link(ui.ctx(), url, None, external) {
+                    *error = Some(reason);
+                }
+            }
+            crate::ui::link_menu::show_link_context_menu(&resp, p, url, None);
         }
         if IconButton::new(Icon::Copy, "Copy SKILL.md path")
             .show(ui, p)
