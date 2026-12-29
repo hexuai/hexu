@@ -5,8 +5,9 @@ compiler patches, builds `tp` and `paseo-tp` for Linux x64, macOS arm64 and x64,
 x64 from the pinned Paseo and Porffor sources, verifies the checksums, installs `paseo-tp` with
 `tp`, and checks the installed daemon, browser assets, and speech worker. On Linux these programs
 must be static, and `tp` also installs `tpui`; its tests run and it must start. Another job packs
-`tpui` as an AppImage, a Flatpak and a macOS disk image, and starts each. The `tpui_only` option of
-the manual trigger runs just that job. Pull requests that touch the native build run the same checks. Use the manual trigger to verify a candidate; its
+`tpui` as an AppImage, a Flatpak and a macOS disk image, starts each, and lets each update itself.
+The `tpui_only` option of the manual trigger runs just that job. Pull requests that touch the native
+build run the same checks. Use the manual trigger to verify a candidate; its
 `compare_performance` option measures the installed release and npm Paseo on the same
 runner with the same web assets, and saves JSON results and a job summary.
 
