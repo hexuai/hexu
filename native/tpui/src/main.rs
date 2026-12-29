@@ -27,6 +27,7 @@ mod frame_stats;
 mod fs_stats;
 mod gpu;
 mod highlight;
+mod host;
 mod icon_atlas;
 mod icon_data;
 mod icons;
@@ -1045,6 +1046,21 @@ fn run_headless_bench() {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    host::add_homebrew_to_path();
+    // A tpui in a Flatpak starts these on the computer itself.
+    #[cfg(target_os = "linux")]
+    match std::env::args().nth(1).as_deref() {
+        Some("host-processes") => {
+            processes::serve_samples();
+            return Ok(());
+        }
+        Some("host-end") => {
+            processes::end_listed(std::env::args().skip(2));
+            return Ok(());
+        }
+        _ => {}
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if std::env::args().nth(1).as_deref() == Some("tabbar") {
         if let Err(err) = tabbar::cli(&std::env::args().skip(2).collect::<Vec<_>>()) {
@@ -1097,7 +1113,7 @@ fn main() -> eframe::Result {
     let window = session.as_ref().map(|(_, s)| s.window).unwrap_or_default();
     let inner = args.size.or(window.size).unwrap_or([1280.0, 820.0]);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_app_id("tpui")
+        .with_app_id(host::app_id())
         .with_title("Paseo")
         .with_inner_size(inner)
         .with_min_inner_size([640.0, 440.0])

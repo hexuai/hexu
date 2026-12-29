@@ -80,8 +80,11 @@ fn running_file() -> PathBuf {
     }
 }
 
-/// When this build was made, in local time.
+/// When this build was made, in local time. A Flatpak does not keep the time.
 pub fn build_time() -> Option<String> {
+    if crate::host::is_flatpak() {
+        return None;
+    }
     let modified = std::fs::metadata(running_file()).ok()?.modified().ok()?;
     let at = jiff::Timestamp::try_from(modified).ok()?;
     let at = at.to_zoned_datetime(jiff::tz::TimeZone::system());
@@ -102,8 +105,11 @@ impl Updater {
         if !cfg!(unix) {
             return None;
         }
-        let exe = std::env::current_exe().ok()?;
-        let running = Stamp::of(&running_file())?;
+        // An AppImage runs from a mount that stays as it is, and its file is what gets replaced.
+        let (exe, running) = match crate::host::appimage() {
+            Some(file) => (file.clone(), Stamp::of(&file)?),
+            None => (std::env::current_exe().ok()?, Stamp::of(&running_file())?),
+        };
         let (tx, ready) = crossbeam_channel::bounded(1);
         let (path, ctx) = (exe.clone(), ctx.clone());
         std::thread::Builder::new()

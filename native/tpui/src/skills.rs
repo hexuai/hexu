@@ -1289,7 +1289,7 @@ fn save_disk_cache_if_dirty() {
     if fs::create_dir_all(parent).is_err() {
         return;
     }
-    let tmp = path.with_file_name(format!(".skills-cache-{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(format!(".skills-cache-{}.tmp", crate::host::instance()));
     if fs::write(&tmp, bytes).is_err() || fs::rename(&tmp, &path).is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -1415,17 +1415,16 @@ fn run_update(update: &Update) -> String {
             .stdin(Stdio::null())
             .output()
     };
-    let output = run(&mut Command::new("skills")).or_else(|error| {
-        if error.kind() != io::ErrorKind::NotFound {
-            return Err(error);
-        }
+    let output = if crate::host::find("skills").is_some() {
+        run(&mut crate::host::command("skills", &[]))
+    } else {
         #[cfg(windows)]
         let executable = "npx.cmd";
         #[cfg(not(windows))]
         let executable = "npx";
         let package = format!("--package=skills@{CLI_VERSION}");
-        run(Command::new(executable).args(["--yes", &package, "--", "skills"]))
-    });
+        run(crate::host::command(executable, &[]).args(["--yes", &package, "--", "skills"]))
+    };
     match output {
         Ok(output) => {
             let report = serde_json::from_slice::<Vec<Value>>(&output.stdout).unwrap_or_default();
@@ -1959,7 +1958,7 @@ fn scan_inner(workspace: Option<&Path>, need_consolidations: bool) -> Inventory 
     let codex = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| home.as_ref().map(|home| home.join(".codex")));
-    let xdg_config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let xdg_config = crate::host::folder("XDG_CONFIG_HOME");
     let key = CacheKey {
         home: home.clone(),
         codex: codex.clone(),

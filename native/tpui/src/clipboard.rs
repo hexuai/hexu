@@ -282,7 +282,7 @@ fn is_wayland() -> bool {
 
 #[cfg(target_os = "linux")]
 fn wl_paste_list_types() -> Option<Vec<String>> {
-    let out = std::process::Command::new("wl-paste")
+    let out = crate::host::command("wl-paste", &[])
         .arg("--list-types")
         .output()
         .ok()?;
@@ -301,7 +301,7 @@ fn wl_paste_list_types() -> Option<Vec<String>> {
 
 #[cfg(target_os = "linux")]
 fn wl_paste_read_mime(mime: &str) -> Option<Vec<u8>> {
-    let out = std::process::Command::new("wl-paste")
+    let out = crate::host::command("wl-paste", &[])
         .args(["--no-newline", "--type", mime])
         .output()
         .ok()?;

@@ -6,9 +6,11 @@
 
 use crate::gpu::{GpuInfo, GpuSampler, summary_utilization, summary_vram};
 use crossbeam_channel::{Receiver, Sender};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io;
+use std::io::{self, BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -73,7 +75,7 @@ const DAEMON_MARKS: [&str; 5] = [
 ];
 
 /// What a process was started for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Owner {
     Agent {
         id: String,
@@ -91,7 +93,7 @@ pub enum Owner {
 }
 
 /// Bytes that went from and to disks. Data served from memory is not part of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskUse {
     pub read: u64,
     pub written: u64,
@@ -135,13 +137,13 @@ impl std::iter::Sum for DiskUse {
 }
 
 /// Size of a file system in bytes, and what is left of it for this user.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskSpace {
     pub total: u64,
     pub free: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProcessInfo {
     pub live_cwd: Option<String>,
     pub pid: u32,
@@ -166,7 +168,7 @@ pub struct ProcessInfo {
     pub open_scratch_paths: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProcessSnapshot {
     pub processes: Vec<ProcessInfo>,
     pub cores: usize,
@@ -713,6 +715,8 @@ struct SamplingState {
 
 #[derive(Default)]
 struct Signal {
+    /// Set when a Flatpak could not get at the processes of the computer.
+    hidden: AtomicBool,
     state: Mutex<SamplingState>,
     changed: Condvar,
 }
@@ -769,7 +773,9 @@ impl ProcessMonitor {
     /// Whether the daemon on `hostname` starts its processes on this computer.
     pub fn runs_here(&self, hostname: &str) -> bool {
         let short = |name: &str| name.split('.').next().unwrap_or("").to_ascii_lowercase();
-        !self.hostname.is_empty() && short(&self.hostname) == short(hostname)
+        !self.hostname.is_empty()
+            && short(&self.hostname) == short(hostname)
+            && !self.signal.hidden.load(Ordering::Relaxed)
     }
 
     /// Starts or pauses sampling.
@@ -928,10 +934,20 @@ impl ProcessMonitor {
             .filter(|p| p.pid != std::process::id())
             .map(|p| (p.pid, p.started))
             .collect();
-        for &(target, started) in &targets {
-            match terminate(target, started) {
-                Err(error) if target == pid => return Err(error),
-                _ => {}
+        if let Some(mut outside) = crate::host::tpui() {
+            outside.arg("host-end").args(targets.iter().map(|(pid, started)| format!("{pid}:{started}")));
+            // Whether it worked shows in the next sample.
+            std::thread::Builder::new().name("paseo-end".into()).spawn(move || match outside.status() {
+                Ok(status) if status.success() => {}
+                Ok(status) => log::warn!("could not end processes: {status}"),
+                Err(error) => log::warn!("could not end processes: {error}"),
+            })?;
+        } else {
+            for &(target, started) in &targets {
+                match terminate(target, started) {
+                    Err(error) if target == pid => return Err(error),
+                    _ => {}
+                }
             }
         }
         let ended: HashSet<u32> = targets.into_iter().map(|(pid, _)| pid).collect();
@@ -1063,12 +1079,102 @@ fn terminate(pid: u32, started: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether the readings before a sample were recent enough to measure against, and the sample.
+type Reading = (bool, ProcessSnapshot);
+
+/// Ends the processes named `pid:started`.
+#[cfg(target_os = "linux")]
+pub fn end_listed(listed: impl Iterator<Item = String>) {
+    for item in listed {
+        let parts = item.split_once(':').and_then(|(pid, started)| Some((pid.parse().ok()?, started.parse().ok()?)));
+        let Some((pid, started)) = parts else { continue };
+        if let Err(error) = terminate(pid, started) {
+            eprintln!("could not end {pid}: {error}");
+        }
+    }
+}
+
+/// Answers every line of the input with a [`Reading`] as JSON, for a [`HostSampler`].
+#[cfg(target_os = "linux")]
+pub fn serve_samples() {
+    crate::perf::lower_worker_thread_priority();
+    let mut sampler = Sampler::new(PathBuf::from("/proc"));
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lines() {
+        let reading: Reading = (sampler.is_warm(), sampler.sample());
+        let written = line.and_then(|_| {
+            serde_json::to_writer(&mut out, &reading)?;
+            writeln!(out)?;
+            out.flush()
+        });
+        if written.is_err() {
+            return;
+        }
+    }
+}
+
+/// Samples the processes of the computer from inside a Flatpak, whose `/proc` has only its own,
+/// through a tpui that runs outside.
+struct HostSampler {
+    outside: std::process::Child,
+    ask: std::process::ChildStdin,
+    answers: io::BufReader<std::process::ChildStdout>,
+}
+
+impl HostSampler {
+    fn start(mut tpui: std::process::Command) -> io::Result<Self> {
+        let mut outside = tpui
+            .arg("host-processes")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let (Some(ask), Some(answers)) = (outside.stdin.take(), outside.stdout.take()) else {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
+        Ok(Self { outside, ask, answers: io::BufReader::new(answers) })
+    }
+
+    fn read(&mut self) -> io::Result<Reading> {
+        self.ask.write_all(b"\n")?;
+        let mut line = String::new();
+        self.answers.read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    }
+}
+
+impl Drop for HostSampler {
+    fn drop(&mut self) {
+        let _ = self.outside.kill();
+        let _ = self.outside.wait();
+    }
+}
+
 fn run_sampler(signal: &Signal, samples: &Sender<ProcessSnapshot>, ctx: &egui::Context) {
     crate::perf::lower_worker_thread_priority();
+    if let Some(tpui) = crate::host::tpui() {
+        let ran = HostSampler::start(tpui)
+            .and_then(|mut outside| sample_while_active(signal, samples, ctx, || outside.read()));
+        if let Err(error) = ran {
+            log::warn!("cannot see the processes outside the Flatpak: {error}");
+            signal.hidden.store(true, Ordering::Relaxed);
+            ctx.request_repaint();
+        }
+        return;
+    }
     #[cfg(any(target_os = "macos", windows))]
     let mut sampler = portable::Sampler::new();
     #[cfg(not(any(target_os = "macos", windows)))]
     let mut sampler = Sampler::new(PathBuf::from("/proc"));
+    let _ = sample_while_active(signal, samples, ctx, || Ok((sampler.is_warm(), sampler.sample())));
+}
+
+/// Sends samples until the window is gone or `read` fails.
+fn sample_while_active(
+    signal: &Signal,
+    samples: &Sender<ProcessSnapshot>,
+    ctx: &egui::Context,
+    mut read: impl FnMut() -> io::Result<Reading>,
+) -> io::Result<()> {
     let mut sent = ProcessSnapshot::default();
     loop {
         let state = signal.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1084,11 +1190,10 @@ fn run_sampler(signal: &Signal, samples: &Sender<ProcessSnapshot>, ctx: &egui::C
             // The window dropped its copy when it paused, so send the next sample even if equal.
             sent = ProcessSnapshot::default();
         }
-        let warm = sampler.is_warm();
-        let snapshot = sampler.sample();
+        let (warm, snapshot) = read()?;
         if warm && (collect_history || snapshot != sent) {
             if samples.send(snapshot.clone()).is_err() {
-                return;
+                return Ok(());
             }
             sent = snapshot;
             ctx.request_repaint();

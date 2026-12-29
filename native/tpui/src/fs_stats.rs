@@ -1007,7 +1007,7 @@ impl FsMonitor {
         let name_copy = repo_name.clone();
         let path_copy = repo_path.clone();
         let spawned = std::thread::Builder::new().name("paseo-git-gc".into()).spawn(move || {
-            let res = match std::process::Command::new("git")
+            let res = match crate::host::command("git", &[])
                 .args(["-C", &path_copy, "gc", "--auto"])
                 .output()
             {
@@ -1159,7 +1159,7 @@ fn prune_repos(repos: &[(String, String, usize)]) -> PruneResult {
     let mut pruned = 0usize;
     let mut errors = Vec::new();
     for (name, path, expected) in repos {
-        match std::process::Command::new("git")
+        match crate::host::command("git", &[])
             .args(["-C", path, "worktree", "prune"])
             .output()
         {

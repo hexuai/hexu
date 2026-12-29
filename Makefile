@@ -102,6 +102,9 @@ help:
 	@echo "make tp               Porffor install manager ($(BUILD_DIR)/tp-$(HOST_NAME))"
 	@echo "make tpui             desktop client (Rust 1.98 or newer)"
 	@echo "make tpui-check       its tests"
+	@echo "make tpui-appimage    it as an AppImage in $(DIST_DIR) (needs mksquashfs)"
+	@echo "make tpui-flatpak     it as a Flatpak bundle in $(DIST_DIR) (needs flatpak-builder)"
+	@echo "make tpui-dmg         it as a macOS disk image in $(DIST_DIR) (on a Mac)"
 	@echo "make tp-check         build tp and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
 	@echo "make porffor-latest   pin Porffor's latest release and run the smoke checks on it"
@@ -445,11 +448,25 @@ CARGO ?= cargo
 TPUI_TARGET ?= $(BUILD_DIR)/tpui-target
 TPUI_GHOSTTY_REVISION := 83fb95624b0439ee660c2679b43b38c8b63769cd
 TPUI_GHOSTTY_SOURCE ?= $(BUILD_DIR)/ghostty-$(TPUI_GHOSTTY_REVISION)
-TPUI_GHOSTTY_PREFIX ?= $(BUILD_DIR)/ghostty-vt
+TPUI_GHOSTTY_DIR ?= ghostty-vt
+TPUI_GHOSTTY_PREFIX ?= $(BUILD_DIR)/$(TPUI_GHOSTTY_DIR)
 ZIG ?= zig
+# On Linux, `zig cc` links the client against a glibc of 2018, so that one build runs on every
+# common distribution. HOST_TARGET=aarch64-linux-gnu HOST_NAME=linux-arm64 builds it for ARM.
+TPUI_ZIG_TARGET ?= $(if $(filter Linux,$(UNAME_S)),$(HOST_TARGET).2.28)
+ifeq ($(UNAME_S),Linux)
+  TPUI_RUST_TARGET := $(subst -linux-,-unknown-linux-,$(HOST_TARGET))
+  TPUI_ZIG_CC := $(ROOT)/scripts/zig-cc.sh
+  TPUI_CARGO_ENV := ZIG="$(ZIG)" ZIG_TARGET="$(TPUI_ZIG_TARGET)" \
+    CC_$(subst -,_,$(TPUI_RUST_TARGET))="$(TPUI_ZIG_CC)" \
+    CARGO_TARGET_$(shell echo "$(TPUI_RUST_TARGET)" | tr a-z- A-Z_)_LINKER="$(TPUI_ZIG_CC)"
+  TPUI_CARGO_TARGET := --target $(TPUI_RUST_TARGET)
+endif
 
-.PHONY: tpui-ghostty tpui tpui-check
-tpui-ghostty: $(TPUI_GHOSTTY_PREFIX)/lib/libghostty-vt.a
+.PHONY: tpui-ghostty tpui tpui-check tpui-tree tpui-appimage tpui-flatpak tpui-dmg
+# Named by what it was built from, so that another revision or target replaces it.
+TPUI_GHOSTTY_BUILT := $(TPUI_GHOSTTY_PREFIX)/.built-$(TPUI_GHOSTTY_REVISION)-$(or $(TPUI_ZIG_TARGET),native)
+tpui-ghostty: $(if $(filter file,$(origin TPUI_GHOSTTY_PREFIX)),$(TPUI_GHOSTTY_BUILT),$(TPUI_GHOSTTY_PREFIX)/lib/libghostty-vt.a)
 
 $(TPUI_GHOSTTY_SOURCE)/.ready:
 	mkdir -p "$(TPUI_GHOSTTY_SOURCE)"
@@ -458,20 +475,84 @@ $(TPUI_GHOSTTY_SOURCE)/.ready:
 	git -C "$(TPUI_GHOSTTY_SOURCE)" checkout --detach FETCH_HEAD
 	touch "$@"
 
-ifeq ($(origin TPUI_GHOSTTY_PREFIX),file)
-$(TPUI_GHOSTTY_PREFIX)/lib/libghostty-vt.a: $(TPUI_GHOSTTY_SOURCE)/.ready
-	cd "$(TPUI_GHOSTTY_SOURCE)" && $(ZIG) build -Demit-lib-vt=true -Doptimize=ReleaseFast --prefix "$(TPUI_GHOSTTY_PREFIX)"
-endif
+$(TPUI_GHOSTTY_BUILT): | $(TPUI_GHOSTTY_SOURCE)/.ready
+	cd "$(TPUI_GHOSTTY_SOURCE)" && $(ZIG) build -Demit-lib-vt=true -Doptimize=ReleaseFast \
+	  $(addprefix -Dtarget=,$(TPUI_ZIG_TARGET)) --prefix "$(TPUI_GHOSTTY_PREFIX)"
+	rm -f "$(TPUI_GHOSTTY_PREFIX)"/.built-*
+	touch "$@"
 
 tpui: tpui-ghostty
-	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) build --release --locked
+	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
+	  $(CARGO) build --release --locked $(TPUI_CARGO_TARGET)
 	mkdir -p "$(BUILD_DIR)/tpui"
-	cp "$(TPUI_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
+	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
 	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
 	$(PYTHON) scripts/tpui-licenses.py > "$(BUILD_DIR)/tpui/tpui-licenses.txt"
 
 tpui-check: tpui-ghostty
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(CARGO) test --locked
+
+# What the AppImage and the Flatpak contain.
+TPUI_TREE := $(BUILD_DIR)/tpui/tree
+tpui-tree: tpui
+	rm -rf "$(TPUI_TREE)"
+	install -Dm755 "$(BUILD_DIR)/tpui/tpui" -t "$(TPUI_TREE)/bin"
+	install -Dm644 "$(ROOT)/native/tpui/assets/tpui.desktop" -t "$(TPUI_TREE)/share/applications"
+	install -Dm644 "$(BUILD_DIR)/tpui/tpui-licenses.txt" "$(ROOT)/native/ghostty/LICENSE" -t "$(TPUI_TREE)/share/licenses/tpui"
+	@set -eu; for size in 16 32 48 64 128 256 512; do \
+	  install -Dm644 "$(ROOT)/native/tpui/assets/icons/$${size}x$$size/tpui.png" \
+	    -t "$(TPUI_TREE)/share/icons/hicolor/$${size}x$$size/apps"; \
+	done
+
+TPUI_VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' "$(ROOT)/native/tpui/Cargo.toml" | head -1)
+TPUI_PACKAGE = $(DIST_DIR)/tpui-$(TPUI_VERSION)-$(HOST_NAME)
+define sha256_beside
+	cd "$(DIST_DIR)" && $(SHA256SUM) "$(notdir $(1))" > "$(notdir $(1)).sha256"
+endef
+
+APPIMAGE_ARCH := $(firstword $(subst -, ,$(HOST_TARGET)))
+APPIMAGE_RUNTIME_SHA256_x86_64 := 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+APPIMAGE_RUNTIME_SHA256_aarch64 := 00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+APPIMAGE_RUNTIME := $(BUILD_DIR)/appimage-runtime-20251108-$(APPIMAGE_ARCH)
+$(APPIMAGE_RUNTIME):
+	mkdir -p "$(@D)"
+	curl -fsSL "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$(APPIMAGE_ARCH)" -o "$@.part"
+	printf '%s  %s\n' "$(APPIMAGE_RUNTIME_SHA256_$(APPIMAGE_ARCH))" "$@.part" | $(SHA256SUM) -c -
+	mv "$@.part" "$@"
+
+# An AppImage is its runtime followed by a squashfs of the files.
+tpui-appimage: tpui-tree $(APPIMAGE_RUNTIME)
+	@mkdir -p "$(DIST_DIR)"
+	@set -eu; stage=$$(mktemp -d "$(BUILD_DIR)/tpui/AppDir.XXXXXX"); trap 'rm -rf "$$stage" "$$stage.squashfs"' EXIT; \
+	  chmod 755 "$$stage"; \
+	  cp -a "$(TPUI_TREE)" "$$stage/usr"; \
+	  cp "$$stage/usr/share/applications/tpui.desktop" "$$stage/"; \
+	  cp "$$stage/usr/share/icons/hicolor/256x256/apps/tpui.png" "$$stage/"; \
+	  ln -s tpui.png "$$stage/.DirIcon"; \
+	  ln -s usr/bin/tpui "$$stage/AppRun"; \
+	  mksquashfs "$$stage" "$$stage.squashfs" -root-owned -noappend -comp zstd -b 1M -quiet -no-progress; \
+	  cat "$(APPIMAGE_RUNTIME)" "$$stage.squashfs" > "$(TPUI_PACKAGE).AppImage"
+	chmod 755 "$(TPUI_PACKAGE).AppImage"
+	$(call sha256_beside,$(TPUI_PACKAGE).AppImage)
+
+tpui-flatpak: tpui-tree
+	@mkdir -p "$(DIST_DIR)"
+	flatpak-builder --force-clean --disable-rofiles-fuse --default-branch=stable --state-dir="$(BUILD_DIR)/flatpak/state" \
+	  --repo="$(BUILD_DIR)/flatpak/repo" "$(BUILD_DIR)/flatpak/app" "$(ROOT)/native/tpui/linux/io.github.maci0.tpui.yml"
+	flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+	  "$(BUILD_DIR)/flatpak/repo" "$(TPUI_PACKAGE).flatpak" io.github.maci0.tpui stable
+	$(call sha256_beside,$(TPUI_PACKAGE).flatpak)
+
+# One app for both kinds of Mac.
+tpui-dmg: TPUI_PACKAGE = $(DIST_DIR)/tpui-$(TPUI_VERSION)-macos
+tpui-dmg:
+	@mkdir -p "$(DIST_DIR)"
+	TPUI_PROFILE=release TPUI_ARCHS="arm64 x86_64" CARGO_TARGET_DIR="$(TPUI_TARGET)" "$(ROOT)/native/tpui/macos/build.sh"
+	@set -eu; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
+	  cp -R "$(TPUI_TARGET)/release/TPUI.app" "$$stage/"; \
+	  ln -s /Applications "$$stage/Applications"; \
+	  hdiutil create -quiet -ov -volname TurboPaseo -srcfolder "$$stage" -format ULFO "$(TPUI_PACKAGE).dmg"
+	$(call sha256_beside,$(TPUI_PACKAGE).dmg)
 
 dist: porffor-dist
 porffor-dist: porffor-cli porffor-supervisor porffor-worker tp $(UI)

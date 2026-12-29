@@ -66,7 +66,7 @@ package_tpui() {
   depends=('glibc' 'gcc-libs' 'libglvnd' 'wayland' 'libxkbcommon' 'libxcb' 'fontconfig')
   optdepends=('turbopaseo: native local Paseo daemon')
 
-  local _bin="${srcdir}/tpui-target/release/tpui"
+  local _bin="${_root}/builds/tpui/tpui"
   install -Dm755 "${_bin}" "${pkgdir}/usr/bin/tpui"
   install -Dm644 "${_root}/native/ghostty/LICENSE" "${pkgdir}/usr/share/licenses/tpui/libghostty-vt"
   install -Dm644 "${_root}/native/tpui/assets/tpui.desktop" \

@@ -1,6 +1,7 @@
 //! The systemd units that agents leave behind. Nothing records who wrote a unit file, so a unit
 //! counts when its files name a folder that agents work in.
 
+use crate::host;
 use crate::perf;
 use crate::places::{self, Places};
 use crate::state::AppState;
@@ -10,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(5);
@@ -183,15 +184,12 @@ type Sources = BTreeMap<(bool, String), Source>;
 /// packages install is not among them.
 fn unit_dirs() -> Vec<(PathBuf, bool)> {
     let home = std::env::home_dir().unwrap_or_default();
-    let base = |name: &str, fallback: &str| {
-        let set = std::env::var_os(name).map(PathBuf::from);
-        set.filter(|dir| dir.is_absolute()).unwrap_or_else(|| home.join(fallback))
-    };
+    let base = |name: &str, fallback: &str| host::folder(name).unwrap_or_else(|| home.join(fallback));
     let mut dirs = vec![
         (base("XDG_CONFIG_HOME", ".config").join("systemd/user"), false),
         (base("XDG_DATA_HOME", ".local/share").join("systemd/user"), false),
-        ("/etc/systemd/user".into(), false),
-        ("/etc/systemd/system".into(), true),
+        (host::path(Path::new("/etc/systemd/user")), false),
+        (host::path(Path::new("/etc/systemd/system")), true),
         ("/run/systemd/system".into(), true),
         ("/run/systemd/transient".into(), true),
     ];
@@ -422,7 +420,7 @@ fn find_units(sources: &Sources, finder: &Finder) -> Vec<Unit> {
 
 /// The text that `systemctl show` prints about `names`, empty when it fails.
 fn systemctl_show(system: bool, names: &[String]) -> String {
-    let mut command = Command::new("systemctl");
+    let mut command = host::command("systemctl", &[]);
     if !system {
         command.arg("--user");
     }

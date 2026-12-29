@@ -1061,7 +1061,7 @@ impl SessionKeeper {
 /// Replaces `dir/name` in one step, readable by the user only.
 pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!("{name}.{}.tmp", std::process::id()));
+    let temporary = dir.join(format!("{name}.{}.tmp", crate::host::instance()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]

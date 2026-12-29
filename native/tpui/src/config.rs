@@ -1288,7 +1288,7 @@ fn write_config_atomic(path: &std::path::Path, json: &str) {
     let Some(parent) = path.parent() else {
         return;
     };
-    let tmp_path = parent.join(format!("config.json.tmp.{}", std::process::id()));
+    let tmp_path = parent.join(format!("config.json.tmp.{}", crate::host::instance()));
     let result = std::fs::create_dir_all(parent)
         .and_then(|()| std::fs::write(&tmp_path, json))
         .and_then(|()| std::fs::rename(&tmp_path, path));

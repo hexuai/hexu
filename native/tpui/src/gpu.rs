@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// One physical GPU on this computer that reports utilization or VRAM.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GpuInfo {
     /// Short identifier, e.g. `"card1"` or `"gpu0"`.
     pub id: String,
