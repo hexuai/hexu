@@ -2665,7 +2665,7 @@ fn show_sections(
         }
         let header_top = y;
         let header_bottom = header_top + header_h;
-        if header_bottom >= viewport.top() && header_top <= viewport.bottom() {
+        if header_bottom >= viewport.top() && header_bottom <= viewport.bottom() {
             let hrect = Rect::from_min_size(
                 Pos2::new(left_x, origin.y + header_top),
                 Vec2::new(inner_w, header_h),
@@ -2708,7 +2708,7 @@ fn show_sections(
             (0, 0)
         } else {
             let f = ((viewport.top() - items_top) / row_h).floor().max(0.0) as usize;
-            let l = (((viewport.bottom() - items_top) / row_h).ceil().max(0.0) as usize).min(items.len());
+            let l = (((viewport.bottom() - items_top) / row_h).floor().max(0.0) as usize).min(items.len());
             (f.min(items.len()), l)
         };
 
