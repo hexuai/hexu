@@ -470,6 +470,11 @@ impl Palette {
         if self.win2k { Self { surface2: win2k::WINDOW, ..self } } else { self }
     }
 
+    /// What a block of code or a diagram is drawn on.
+    pub const fn block_fill(&self) -> Color32 {
+        if self.win2k { win2k::WINDOW } else { self.surface1 }
+    }
+
     /// Builds a full `Palette` from a plugin-contributed theme (such as `win2k-theme`).
     pub fn from_plugin_theme(theme: &crate::plugin_aot::AotPluginTheme) -> Self {
         let dark = !theme.appearance.eq_ignore_ascii_case("light");

@@ -3397,7 +3397,7 @@ pub fn titled_block(
     let stroke = Stroke::new(1.0, p.border);
     let radius = CornerRadius::same(8);
     let block = egui::Frame::new()
-        .fill(if p.win2k { win2k::WINDOW } else { p.surface1 })
+        .fill(p.block_fill())
         .inner_margin(if p.win2k { 2.0 } else { 1.0 })
         .corner_radius(radius)
         .show(ui, |ui| {

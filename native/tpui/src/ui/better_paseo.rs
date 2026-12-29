@@ -2172,8 +2172,7 @@ fn task_card(
         let size = Vec2::new(text_w, command.size().y + 2.0 * COMMAND_PAD);
         let well = Rect::from_min_size(Pos2::new(left, y), size);
         let edge = Stroke::new(1.0, p.border);
-        let fill = if p.win2k { crate::win2k::WINDOW } else { p.surface1 };
-        ui.painter().rect(well, CornerRadius::same(6), fill, edge, StrokeKind::Inside);
+        ui.painter().rect(well, CornerRadius::same(6), p.block_fill(), edge, StrokeKind::Inside);
         ui.painter().galley(well.min + Vec2::splat(COMMAND_PAD), command, p.foreground);
         y += size.y;
     }

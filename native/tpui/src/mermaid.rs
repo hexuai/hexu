@@ -50,8 +50,8 @@ const RASTER_TIERS: [u32; 7] = [512, 768, 1024, 1536, 2048, 3072, MAX_RASTER_DIM
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ThemeKey {
     dark: bool,
+    canvas: [u8; 3],
     surface0: [u8; 3],
-    surface1: [u8; 3],
     surface2: [u8; 3],
     surface3: [u8; 3],
     surface4: [u8; 3],
@@ -70,8 +70,8 @@ impl ThemeKey {
         let rgb = |c: Color32| [c.r(), c.g(), c.b()];
         Self {
             dark: p.dark,
+            canvas: rgb(p.block_fill()),
             surface0: rgb(p.surface0),
-            surface1: rgb(p.surface1),
             surface2: rgb(p.surface2),
             surface3: rgb(p.surface3),
             surface4: rgb(p.surface4),
@@ -87,7 +87,7 @@ impl ThemeKey {
     }
 
     fn canvas_color(self) -> Color32 {
-        Color32::from_rgb(self.surface1[0], self.surface1[1], self.surface1[2])
+        Color32::from_rgb(self.canvas[0], self.canvas[1], self.canvas[2])
     }
 }
 
@@ -432,7 +432,7 @@ fn compile_theme_selection(key: ThemeKey) -> ThemeSelection {
     } else {
         Appearance::Light
     };
-    let canvas = Color32::from_rgb(key.surface1[0], key.surface1[1], key.surface1[2]);
+    let canvas = key.canvas_color();
     let accent_a = Color32::from_rgb(key.accent[0], key.accent[1], key.accent[2]);
     let accent_b = Color32::from_rgb(
         key.accent_bright[0],
@@ -457,7 +457,7 @@ fn compile_theme_selection(key: ThemeKey) -> ThemeSelection {
         "schema_version": 2,
         "extends": "studio",
         "seed": {
-            "canvas": hex_rgb(key.surface1),
+            "canvas": hex_rgb(key.canvas),
             "surface": hex_rgb(surface),
             "ink": hex_rgb(key.foreground),
             "accent": hex_rgb(accent),
@@ -1060,7 +1060,7 @@ pub fn show_fullscreen_if_open(ctx: &egui::Context, p: &Palette) {
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             // Solid themed backdrop, so that the diagram blends in without flicker.
-            ui.painter().rect_filled(screen, 0.0, p.surface1);
+            ui.painter().rect_filled(screen, 0.0, p.block_fill());
 
             // Top bar
             let bar = Rect::from_min_size(screen.min, vec2(screen.width(), BAR_HEIGHT));
@@ -1408,7 +1408,8 @@ mod tests {
             assert!(svg.contains("<svg"), "{kind:?} missing <svg");
             assert_eq!(family, "flowchart");
             assert!(img.resolution()[0] >= 64 && img.resolution()[1] >= 32);
-            let bg = ThemeKey::from_palette(&p).canvas_color();
+            let bg = p.block_fill();
+            assert_eq!(img.pixels()[0], bg, "{kind:?} shows an edge around the diagram");
             let non_bg = img.pixels().iter().filter(|&&px| px != bg).count();
             assert!(non_bg > 500, "{kind:?} rendered mostly blank ({non_bg} non-bg px)");
         }
