@@ -163,10 +163,12 @@ extern "C" fn handle(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut c_
     }
     for (at, (known, _)) in SIGNALS.iter().enumerate() {
         let before = BEFORE[at].load(Relaxed);
-        if *known == signal && !before.is_null() {
+        // The standard library ends a stack overflow with an abort from its own handler. The stack for
+        // signals can lack the room for one more handler, which would turn the abort into a SIGSEGV.
+        if (*known == signal || *known == libc::SIGABRT) && !before.is_null() {
             // SAFETY: the pointer is never freed.
             unsafe {
-                libc::sigaction(signal, before, std::ptr::null_mut());
+                libc::sigaction(*known, before, std::ptr::null_mut());
             }
         }
     }
@@ -368,6 +370,17 @@ mod tests {
                 std::hint::black_box(std::ptr::null_mut::<u8>()).write_volatile(1);
             },
             "overflow" => {
+                // As little room as processors with large registers leave of the usual 8192 bytes.
+                // SAFETY: the new stack is the upper part of the one that this thread has.
+                unsafe {
+                    let mut stack: libc::stack_t = std::mem::zeroed();
+                    libc::sigaltstack(std::ptr::null(), &raw mut stack);
+                    if cfg!(target_os = "linux") && stack.ss_size == 8192 {
+                        stack.ss_sp = stack.ss_sp.byte_add(1692);
+                        stack.ss_size -= 1692;
+                        assert_eq!(libc::sigaltstack(&raw const stack, std::ptr::null_mut()), 0);
+                    }
+                }
                 std::hint::black_box(recurse(0));
             }
             // SAFETY: the signal has a handler.
