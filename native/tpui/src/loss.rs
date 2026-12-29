@@ -209,26 +209,29 @@ impl AppState {
         });
     }
 
-    /// Closes the tab of an agent. Background work would go on unseen, so it is stopped first, after
-    /// a question.
+    /// Closes the tab of an agent. Foreground, subagent, or background work would go on unseen, so
+    /// it is stopped first, after a question.
     pub fn ask_to_close_tab(&mut self, agent_id: &str) {
         if self.closing_tabs.contains_key(agent_id) {
             return;
         }
-        let agent = self.agents.get(agent_id).map(|agent| &agent.snapshot);
-        let Some(agent) = agent.filter(|agent| agent.background_tasks() > 0) else {
+        let Some(agent) = self.agents.get(agent_id).map(|agent| &agent.snapshot) else {
             self.close_tab(agent_id);
             return;
         };
+        let mut losses = self.tab_work_losses(agent_id);
+        let bg_count = agent.background_tasks();
+        if losses.is_empty() && bg_count == 0 {
+            self.close_tab(agent_id);
+            return;
+        }
         let name = agent.display_title().to_owned();
-        let running = plural(agent.background_tasks(), "background task");
         let features = self.features();
-        let stops = features.agent_background_work && features.agent_background_work_stop;
-        let losses = if stops {
-            Vec::new()
-        } else {
-            vec![Loss::other(format!("{running} cannot be stopped from here and will go on running"))]
-        };
+        let stops = bg_count > 0 && features.agent_background_work && features.agent_background_work_stop;
+        if bg_count > 0 && !stops {
+            let running = plural(bg_count, "background task");
+            losses.push(Loss::other(format!("{running} cannot be stopped from here and will go on running")));
+        }
         let checking = stops.then(Instant::now);
         let removal = Removal::Tab(agent_id.to_owned());
         self.loss_question = Some(LossQuestion { removal, name, losses, kept: None, checking, idle: None });
@@ -240,12 +243,16 @@ impl AppState {
     /// Keeps what an agent runs in the background, and what the question about its tab says of it.
     pub(crate) fn take_background_work(&mut self, agent_id: String, items: Vec<BackgroundWorkItem>) {
         let is_it = |question: &&mut LossQuestion| matches!(&question.removal, Removal::Tab(id) if *id == agent_id);
-        if let Some(question) = self.loss_question.as_mut().filter(is_it) {
-            question.checking = None;
-            question.losses = background_losses(&items);
-            if question.losses.is_empty() {
-                self.loss_question = None;
-                self.close_tab(&agent_id);
+        if self.loss_question.as_ref().is_some_and(|q| matches!(&q.removal, Removal::Tab(id) if *id == agent_id)) {
+            let mut losses = self.tab_work_losses(&agent_id);
+            losses.extend(background_losses(&items));
+            if let Some(question) = self.loss_question.as_mut().filter(is_it) {
+                question.checking = None;
+                question.losses = losses;
+                if question.losses.is_empty() {
+                    self.loss_question = None;
+                    self.close_tab(&agent_id);
+                }
             }
         }
         self.background_work.insert(agent_id, items);
@@ -261,11 +268,30 @@ impl AppState {
         }
     }
 
-    /// Stops the background work of an agent. Its tab closes once all of it has ended.
+    /// Stops the active work of an agent. Its tab closes once any stoppable background tasks end.
     fn stop_work_and_close_tab(&mut self, agent_id: String) {
+        let mut cancel_targets = Vec::new();
+        let active_self = self.agents.get(&agent_id).is_some_and(|a| {
+            a.snapshot.is_running()
+                || a.snapshot.has_pending_permissions()
+                || self.active_provider_subagents(&agent_id) > 0
+        });
+        if active_self {
+            cancel_targets.push(agent_id.clone());
+        }
+        self.collect_unfinished_subagents(&agent_id, &mut cancel_targets);
+        for id in &cancel_targets {
+            self.send_cmd(UiCommand::CancelAgent { agent_id: id.clone() });
+        }
+        if !cancel_targets.is_empty() {
+            self.cancelling_closed_tabs.insert(agent_id.clone());
+        }
         let items = self.background_work.get(&agent_id).into_iter().flatten();
         let stopped: Vec<_> = items.filter(|item| item.is_running() && item.is_stoppable()).cloned().collect();
         if stopped.is_empty() {
+            if !cancel_targets.is_empty() {
+                self.show_toast(format!("Stopping {}", plural(cancel_targets.len(), "agent")));
+            }
             self.close_tab(&agent_id);
             return;
         }
@@ -453,6 +479,26 @@ impl AppState {
         self.sidebar_tree.mark_dirty();
     }
 
+    /// Foreground and subagent work stopped by closing the tab of `agent_id`.
+    fn tab_work_losses(&self, agent_id: &str) -> Vec<Loss> {
+        let Some(agent) = self.agents.get(agent_id).map(|a| &a.snapshot) else {
+            return Vec::new();
+        };
+        let what = if self.subagents.owner(agent_id).is_some() { "subagent" } else { "agent" };
+        let mut losses = Vec::new();
+        if agent.has_pending_permissions() {
+            losses.push(Loss::work(format!("The {what} waits for your answer and will be stopped")));
+        } else if agent.is_running() {
+            losses.push(Loss::work(format!("The {what} still works and will be stopped")));
+        }
+        match self.unfinished_below(agent_id) + self.active_provider_subagents(agent_id) {
+            0 => {}
+            1 => losses.push(Loss::work("Its working subagent will be stopped".to_owned())),
+            below => losses.push(Loss::work(format!("Its {below} working subagents will be stopped"))),
+        }
+        losses
+    }
+
     /// Work stopped by archiving agent and its subagents.
     fn work_lost_with(&self, agent_id: &str) -> Vec<Loss> {
         let Some(agent) = self.agents.get(agent_id).map(|a| &a.snapshot) else {
@@ -469,7 +515,7 @@ impl AppState {
         if background > 0 {
             losses.push(Loss::work(format!("{} will be stopped", plural(background, "background task"))));
         }
-        match self.unfinished_below(agent_id) {
+        match self.unfinished_below(agent_id) + self.active_provider_subagents(agent_id) {
             0 => {}
             1 => losses.push(Loss::work("Its working subagent will be stopped".to_owned())),
             below => losses.push(Loss::work(format!("Its {below} working subagents will be stopped"))),
@@ -477,7 +523,7 @@ impl AppState {
         losses
     }
 
-    fn unfinished_below(&self, agent_id: &str) -> usize {
+    pub(crate) fn unfinished_below(&self, agent_id: &str) -> usize {
         // Mutual-parent cycles have no owner, preventing loops.
         let owned = self.subagents.of(agent_id).iter().filter(|id| self.subagents.owner(id).is_some());
         owned
@@ -486,6 +532,17 @@ impl AppState {
                 usize::from(works) + self.unfinished_below(id)
             })
             .sum()
+    }
+
+    fn collect_unfinished_subagents(&self, agent_id: &str, out: &mut Vec<String>) {
+        // Mutual-parent cycles have no owner, preventing loops.
+        let owned = self.subagents.of(agent_id).iter().filter(|id| self.subagents.owner(id).is_some());
+        for id in owned {
+            if self.agents.get(id).is_some_and(|a| a.snapshot.is_running() || a.snapshot.has_pending_permissions()) {
+                out.push(id.clone());
+            }
+            self.collect_unfinished_subagents(id, out);
+        }
     }
 
     fn unfinished_in(&self, workspace_id: &str) -> usize {
@@ -633,6 +690,99 @@ mod tests {
         state.open_tabs = vec!["idle".into(), "busy".into()];
         state.ask_to_close_tab("idle");
         assert!(state.loss_question.is_none() && !is_open(&state));
+    }
+
+    #[test]
+    fn a_running_tab_asks_and_cancels_the_agent_before_closing() {
+        let (mut state, mut sent) = state(true);
+        state.open_tabs = vec!["idle".into(), "busy".into()];
+        state.ask_to_close_tab("busy");
+        assert_eq!(texts(&state), ["The agent still works and will be stopped"]);
+        assert_eq!(state.loss_question.as_ref().map(LossQuestion::confirm_label), Some("Stop and close"));
+        assert!(!state.closed_tabs.contains("busy"));
+
+        state.answer_loss_question(false);
+        assert!(state.loss_question.is_none() && !state.closed_tabs.contains("busy") && all(&mut sent).is_empty());
+
+        state.ask_to_close_tab("busy");
+        state.answer_loss_question(true);
+        assert!(state.closed_tabs.contains("busy"));
+        assert!(state.cancelling_closed_tabs.contains("busy"));
+        assert!(all(&mut sent).iter().any(|cmd| matches!(cmd, UiCommand::CancelAgent { agent_id } if agent_id == "busy")));
+
+        // An in-flight running update before the cancel settles must not reopen the tab.
+        assert!(!state.sync_closed_tab_activity("busy"));
+        assert!(state.closed_tabs.contains("busy"));
+
+        // Once the agent settles, the cancel guard clears; if it later resumes, the tab reopens.
+        state.agents.get_mut("busy").unwrap().snapshot.status = "idle".into();
+        assert!(!state.sync_closed_tab_activity("busy"));
+        assert!(!state.cancelling_closed_tabs.contains("busy"));
+        assert!(state.closed_tabs.contains("busy"));
+
+        state.agents.get_mut("busy").unwrap().snapshot.status = "running".into();
+        assert!(state.sync_closed_tab_activity("busy"));
+        assert!(!state.closed_tabs.contains("busy"));
+        assert!(state.open_tabs.iter().any(|id| id == "busy"));
+    }
+
+    #[test]
+    fn a_running_tab_with_background_work_stays_open_if_only_background_ends() {
+        let (mut state, _sent) = with_background(json!([shell("a")]), 1);
+        state.agents.get_mut("idle").unwrap().snapshot.status = "running".into();
+        state.take_background_work("idle".into(), Vec::new());
+        assert!(state.loss_question.is_some() && is_open(&state));
+        assert_eq!(texts(&state), ["The agent still works and will be stopped"]);
+    }
+
+    #[test]
+    fn a_tab_with_working_provider_subagent_asks_and_cancels() {
+        let (mut state, mut sent) = state(true);
+        state.open_tabs = vec!["idle".into()];
+        let sub = serde_json::from_value(json!({
+            "id": "worker-1",
+            "parentAgentId": "idle",
+            "status": "running",
+            "title": "swarm worker"
+        }))
+        .expect("provider subagent");
+        state.provider_subagents.insert("idle".into(), vec![sub]);
+
+        state.ask_to_close_tab("idle");
+        assert_eq!(texts(&state), ["Its working subagent will be stopped"]);
+        assert_eq!(state.loss_question.as_ref().map(LossQuestion::confirm_label), Some("Stop and close"));
+        assert!(is_open(&state));
+
+        state.answer_loss_question(true);
+        assert!(!is_open(&state));
+        assert!(all(&mut sent).iter().any(|cmd| matches!(cmd, UiCommand::CancelAgent { agent_id } if agent_id == "idle")));
+    }
+
+    #[test]
+    fn a_tab_with_working_child_subagent_asks_and_cancels_child() {
+        let (mut state, mut sent) = state(true);
+        let child = json!({
+            "id": "child",
+            "title": "child",
+            "status": "running",
+            "workspaceId": "ws",
+            "cwd": "/repo",
+            "labels": { "paseo.parent-agent-id": "idle" }
+        });
+        state.agents.insert(
+            "child".into(),
+            AgentEntry::from_snapshot(serde_json::from_value(child).expect("child"), None),
+        );
+        state.rebuild_sorted_agents();
+        state.open_tabs = vec!["idle".into()];
+
+        state.ask_to_close_tab("idle");
+        assert_eq!(texts(&state), ["Its working subagent will be stopped"]);
+        assert!(is_open(&state));
+
+        state.answer_loss_question(true);
+        assert!(!is_open(&state));
+        assert!(all(&mut sent).iter().any(|cmd| matches!(cmd, UiCommand::CancelAgent { agent_id } if agent_id == "child")));
     }
 
     #[test]

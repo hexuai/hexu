@@ -2890,6 +2890,9 @@ pub struct AppState {
     pub stopping_work: HashSet<String>,
     /// The background work that has to stop before the tab of an agent closes, by agent.
     pub closing_tabs: HashMap<String, HashSet<String>>,
+    /// Closed tabs whose running agent was cancelled on close; cleared once the agent stops so
+    /// in-flight running updates do not immediately reopen the tab.
+    pub(crate) cancelling_closed_tabs: HashSet<String>,
     /// Agents with a desktop notification.
     pub alerted: HashSet<String>,
     pub presence: crate::answers::PresenceReport,
@@ -3229,6 +3232,7 @@ impl AppState {
             background_work: HashMap::new(),
             stopping_work: HashSet::new(),
             closing_tabs: HashMap::new(),
+            cancelling_closed_tabs: HashSet::new(),
             alerted: HashSet::new(),
             presence: crate::answers::PresenceReport::default(),
             plugin_events: Vec::new(),
@@ -6030,6 +6034,7 @@ impl AppState {
                                 self.graph.add_archived([entry]);
                             }
                             self.staged_switches.remove(&id);
+                            self.cancelling_closed_tabs.remove(&id);
                             self.yolo_approved.retain(|(aid, _)| aid != &id);
                         }
                     } else if let Some(entry) = self.agents.get_mut(&delta.id) {
@@ -6088,6 +6093,7 @@ impl AppState {
                                 let entry = self.agent_entry(snap, existing_proj);
                                 self.graph.add_archived([entry]);
                                 self.staged_switches.remove(&id);
+                                self.cancelling_closed_tabs.remove(&id);
                                 self.yolo_approved.retain(|(aid, _)| aid != &id);
                             }
                         } else {
@@ -6158,6 +6164,7 @@ impl AppState {
                     } else {
                         self.agents.remove(&id);
                         self.staged_switches.remove(&id);
+                        self.cancelling_closed_tabs.remove(&id);
                         self.yolo_approved.retain(|(aid, _)| aid != &id);
                         self.forget_tab(&id);
                         self.timelines.remove(&id);
@@ -6382,6 +6389,9 @@ impl AppState {
                     self.provider_subagents.insert(parent_agent_id.clone(), active);
                     self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
                     self.sidebar_tree.mark_dirty();
+                    if self.sync_closed_tab_activity(&parent_agent_id) {
+                        self.subscribe_timelines();
+                    }
                     let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
                     self.changes.listed(&parent_agent_id, ws.as_deref());
                     if self.is_agent_visible_or_open(&parent_agent_id) {
@@ -6421,6 +6431,9 @@ impl AppState {
                     }
                     self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
                     self.sidebar_tree.mark_dirty();
+                    if self.sync_closed_tab_activity(&parent_id) {
+                        self.subscribe_timelines();
+                    }
                     let ws = self.agents.get(&parent_id).and_then(|a| a.snapshot.workspace_id.clone());
                     self.changes.listed(&parent_id, ws.as_deref());
                     if self.is_agent_visible_or_open(&parent_id) {
@@ -7105,6 +7118,7 @@ impl AppState {
         }
         if agents_dirty {
             self.rebuild_sorted_agents();
+            self.reopen_working_tabs();
             workspaces_dirty = true;
             if self.use_builtin_cleanup()
                 && !self.cleanup_initial_scanned
@@ -7179,6 +7193,7 @@ impl AppState {
         if self.closed_tabs.len() > MAX_CLOSED_TABS {
             self.closed_tabs.retain(|id| self.agents.contains_key(id));
         }
+        self.reopen_working_tabs();
         // The agent snapshot can arrive before the workspace snapshot.
         self.tab_order.retain(|_, ids| {
             ids.retain(|id| self.agents.contains_key(id));
@@ -7752,6 +7767,7 @@ impl AppState {
                 self.graph.add_archived([entry]);
             }
             self.staged_switches.remove(&id);
+            self.cancelling_closed_tabs.remove(&id);
             self.yolo_approved.retain(|(aid, _)| aid != &id);
             self.close_tab(&id);
             self.closed_tabs.remove(&id);
@@ -8701,6 +8717,8 @@ impl AppState {
         proj: Option<ProjectPlacement>,
     ) -> Result<(), (AgentSnapshot, Option<ProjectPlacement>)> {
         if snap.archived_at.is_some()
+            || self.closed_tabs.contains(&snap.id)
+            || self.cancelling_closed_tabs.contains(&snap.id)
             || self.sorted_agent_ids.len() != self.agents.len()
             || (self.use_builtin_cleanup() && !self.cleanup_initial_scanned)
             || (self.selected_workspace_id.is_none() && self.selected_agent_id.is_some())
@@ -9225,6 +9243,7 @@ impl AppState {
         self.tab_order.clear();
         self.closed_tabs.clear();
         self.closing_tabs.clear();
+        self.cancelling_closed_tabs.clear();
         self.tab_groups = TabGroupsState::default();
         self.split_layout = None;
         self.broadcast.clear();
@@ -9431,45 +9450,137 @@ impl AppState {
     pub fn reopen_tabs(&mut self, workspace_id: String) {
         for id in self.workspace_agents(&workspace_id) {
             self.closed_tabs.remove(&id);
+            self.cancelling_closed_tabs.remove(&id);
         }
         self.select_workspace(workspace_id);
     }
 
-    /// Closes every visible tab in the current strip except `keep_id`.
-    pub fn close_other_tabs(&mut self, keep_id: &str) {
-        let to_close: Vec<String> = self
-            .displayed_workspace_tabs()
-            .into_iter()
-            .filter(|id| id != keep_id)
+    pub(crate) fn active_provider_subagents(&self, parent_id: &str) -> usize {
+        self.provider_subagents_of(parent_id)
+            .iter()
+            .filter(|desc| !desc.is_archived() && desc.agent_status() == AgentStatus::Running)
+            .count()
+    }
+
+    pub(crate) fn agent_is_actively_working(&self, agent_id: &str) -> bool {
+        let Some(agent) = self.agents.get(agent_id).map(|a| &a.snapshot) else {
+            return false;
+        };
+        agent.is_running()
+            || agent.has_pending_permissions()
+            || agent.background_tasks() > 0
+            || self.active_provider_subagents(agent_id) > 0
+    }
+
+    pub(crate) fn tab_has_active_work(&self, agent_id: &str) -> bool {
+        self.agent_is_actively_working(agent_id) || self.unfinished_below(agent_id) > 0
+    }
+
+    fn is_panel_managed_agent(&self, agent_id: &str) -> bool {
+        self.spydr.owns(agent_id) || self.bug_reports.owns(agent_id)
+    }
+
+    /// Reopens a closed top-level tab whenever its agent is actively working so running work never
+    /// continues unseen. Returns `true` when the tab was reopened.
+    pub(crate) fn sync_closed_tab_activity(&mut self, agent_id: &str) -> bool {
+        if !self.tab_has_active_work(agent_id) {
+            self.cancelling_closed_tabs.remove(agent_id);
+            return false;
+        }
+        if self.cancelling_closed_tabs.contains(agent_id)
+            || !self.closed_tabs.contains(agent_id)
+            || self.is_panel_managed_agent(agent_id)
+            || self.subagents.owner(agent_id).is_some()
+        {
+            return false;
+        }
+        self.closed_tabs.remove(agent_id);
+        if !self.open_tabs.contains(&agent_id.to_owned()) {
+            self.open_tabs.push(agent_id.to_owned());
+        }
+        self.changes.pane(crate::pane::Pane::Tabs);
+        self.changes.pane(crate::pane::Pane::Sidebar);
+        true
+    }
+
+    fn reopen_working_tabs(&mut self) {
+        if self.closed_tabs.is_empty() && self.cancelling_closed_tabs.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = self
+            .closed_tabs
+            .iter()
+            .chain(self.cancelling_closed_tabs.iter())
+            .cloned()
             .collect();
+        let mut reopened = false;
+        for id in ids {
+            reopened |= self.sync_closed_tab_activity(&id);
+        }
+        if reopened {
+            self.subscribe_timelines();
+        }
+    }
+
+    /// Closes every idle visible tab in the current strip except `keep_id`. Running tabs stay open.
+    pub fn close_other_tabs(&mut self, keep_id: &str) {
+        let mut to_close = Vec::new();
+        let mut skipped = 0usize;
+        for id in self.displayed_workspace_tabs() {
+            if id == keep_id {
+                continue;
+            }
+            if self.tab_has_active_work(&id) {
+                skipped += 1;
+            } else {
+                to_close.push(id);
+            }
+        }
         for id in to_close {
             self.drop_tab(&id);
         }
         if self.agents.contains_key(keep_id) {
             self.select_agent(keep_id.to_owned());
         }
+        if skipped > 0 {
+            self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
+        }
         self.subscribe_timelines();
     }
 
-    /// Closes every visible tab to the right of `anchor_id`.
+    /// Closes every idle visible tab to the right of `anchor_id`. Running tabs stay open.
     pub fn close_tabs_to_right(&mut self, anchor_id: &str) {
         let tabs = self.tab_groups.visual_tabs(&self.displayed_workspace_tabs());
         let Some(pos) = tabs.iter().position(|t| t == anchor_id) else {
             return;
         };
-        let to_close = &tabs[pos + 1..];
+        let mut to_close = Vec::new();
+        let mut skipped = 0usize;
+        for id in &tabs[pos + 1..] {
+            if self.tab_has_active_work(id) {
+                skipped += 1;
+            } else {
+                to_close.push(id.clone());
+            }
+        }
         if to_close.is_empty() {
+            if skipped > 0 {
+                self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
+            }
             return;
         }
         let closing_selected = self
             .selected_agent_id
             .as_deref()
             .is_some_and(|sel| to_close.iter().any(|id| id == sel));
-        for id in to_close {
+        for id in &to_close {
             self.drop_tab(id);
         }
         if closing_selected && self.agents.contains_key(anchor_id) {
             self.select_agent(anchor_id.to_owned());
+        }
+        if skipped > 0 {
+            self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
         }
         self.subscribe_timelines();
     }
@@ -9703,8 +9814,16 @@ impl AppState {
             .map(|g| g.members.clone())
             .unwrap_or_default();
         self.tab_groups.ungroup(group_id);
+        let mut skipped = 0usize;
         for id in members {
-            self.close_tab(&id);
+            if self.tab_has_active_work(&id) {
+                skipped += 1;
+            } else {
+                self.close_tab(&id);
+            }
+        }
+        if skipped > 0 {
+            self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
         }
     }
 
@@ -9819,6 +9938,7 @@ impl AppState {
 
     fn ensure_agent_loaded_for_pane(&mut self, agent_id: &str) {
         self.closed_tabs.remove(agent_id);
+        self.cancelling_closed_tabs.remove(agent_id);
         if !self.open_tabs.contains(&agent_id.to_owned()) {
             self.open_tabs.push(agent_id.to_owned());
         }
@@ -10559,6 +10679,7 @@ impl AppState {
     /// Selects an agent without waiting for the daemon. Each agent keeps its own draft.
     pub fn select_agent(&mut self, agent_id: String) {
         self.closed_tabs.remove(&agent_id);
+        self.cancelling_closed_tabs.remove(&agent_id);
         self.tab_groups.expand_for_tab(&agent_id);
         if let Some(layout) = &mut self.split_layout {
             if layout.active_agent() != Some(agent_id.as_str()) {
@@ -11545,6 +11666,12 @@ impl AppState {
     fn accept_new_agent(&mut self, agent: AgentSnapshot, error: Option<String>) -> String {
         let id = agent.id.clone();
         self.agents.insert(id.clone(), self.agent_entry(agent, None));
+        self.closed_tabs.remove(&id);
+        self.cancelling_closed_tabs.remove(&id);
+        if !self.open_tabs.contains(&id) {
+            self.open_tabs.push(id.clone());
+            self.subscribe_timelines();
+        }
         if self.yolo_mode {
             self.auto_approve_agent_permissions(&id);
         }
@@ -15439,6 +15566,147 @@ mod tests {
         assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
         state.select_agent("a2".into());
         assert_eq!(state.composer_text, "half a thought");
+    }
+
+    #[test]
+    fn bulk_tab_close_keeps_running_tabs_open() {
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.workspaces.insert(
+            "ws1".into(),
+            WorkspaceDescriptor { id: "ws1".into(), name: "w".into(), ..Default::default() },
+        );
+        for (i, (id, status)) in [("a1", "idle"), ("a2", "running"), ("a3", "idle")].into_iter().enumerate() {
+            state.agents.insert(
+                id.into(),
+                AgentEntry::from_snapshot(
+                    AgentSnapshot {
+                        id: id.into(),
+                        workspace_id: Some("ws1".into()),
+                        status: status.into(),
+                        created_at: Some(format!("2026-01-01T00:00:0{i}Z")),
+                        ..Default::default()
+                    },
+                    None,
+                ),
+            );
+        }
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.select_agent("a1".into());
+
+        state.close_tabs_to_right("a1");
+        assert_eq!(state.workspace_tabs(), ["a1", "a2"]);
+        assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+
+        state.select_agent("a3".into());
+        state.close_other_tabs("a1");
+        assert_eq!(state.workspace_tabs(), ["a1", "a2"]);
+        assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+
+        let gid = state.create_tab_group(Some("a1".into()), None);
+        state.add_tab_to_group("a2", &gid);
+        state.close_tab_group(&gid);
+        assert_eq!(state.workspace_tabs(), ["a2"]);
+        assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+    }
+
+    #[test]
+    fn closed_tab_reopens_when_agent_is_running_or_starts_running() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.workspaces.insert(
+            "ws".into(),
+            WorkspaceDescriptor { id: "ws".into(), name: "w".into(), ..Default::default() },
+        );
+        state.on_agents = OnAgents::RestoreView;
+        state.selected_workspace_id = Some("ws".into());
+        state.closed_tabs.insert("was-running".into());
+        state.closed_tabs.insert("wakes-up".into());
+        state.closed_tabs.insert("swarm".into());
+
+        let snap = |id: &str, status: &str| AgentSnapshot {
+            id: id.into(),
+            workspace_id: Some("ws".into()),
+            status: status.into(),
+            ..Default::default()
+        };
+        events
+            .send(DaemonEvent::AgentsSnapshot(vec![
+                (snap("was-running", "running"), None),
+                (snap("wakes-up", "idle"), None),
+                (snap("swarm", "idle"), None),
+            ]))
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.workspace_tabs(), ["was-running"]);
+        assert!(state.closed_tabs.contains("wakes-up"));
+        assert!(state.closed_tabs.contains("swarm"));
+
+        // An idle closed tab that later starts running reopens even on the fast upsert path.
+        events.send(DaemonEvent::AgentUpsert(snap("wakes-up", "running"), None)).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.closed_tabs.contains("wakes-up"));
+        assert!(state.workspace_tabs().iter().any(|id| id == "wakes-up"));
+
+        // An idle closed coordinator whose Antigravity swarm subagent starts running also reopens.
+        let sub: crate::protocol::ProviderSubagentDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "worker-1",
+            "parentAgentId": "swarm",
+            "status": "running",
+            "title": "worker"
+        }))
+        .unwrap();
+        events.send(DaemonEvent::ProviderSubagentUpsert(sub)).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.closed_tabs.contains("swarm"));
+        assert!(state.workspace_tabs().iter().any(|id| id == "swarm"));
+    }
+
+    #[test]
+    fn agent_created_after_leaving_page_still_opens_tab() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.active_view = ActiveView::Conversation;
+        state.creating = true;
+        events
+            .send(DaemonEvent::AgentCreated {
+                agent: AgentSnapshot {
+                    id: "created-away".into(),
+                    workspace_id: Some("ws".into()),
+                    status: "running".into(),
+                    ..Default::default()
+                },
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.open_tabs.iter().any(|id| id == "created-away"));
+        assert!(!state.closed_tabs.contains("created-away"));
     }
 
     #[test]
