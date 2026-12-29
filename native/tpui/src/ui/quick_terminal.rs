@@ -323,7 +323,7 @@ fn place(ctx: &egui::Context, page: egui::Rect) -> egui::Rect {
 
 #[cfg(tpui_ghostty)]
 fn first_size(ctx: &egui::Context, state: &AppState) -> Option<(u16, u16)> {
-    let metrics = super::terminal::CodeMetrics::new(ctx, state.config.code_font_size);
+    let metrics = super::terminal::CodeMetrics::new(ctx, state.config.terminal_font_size);
     Some(metrics.size_in(super::terminal::cell_area(ctx, place(ctx, state.quick_terminal.page?))))
 }
 
@@ -385,7 +385,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, page: egui::Rect, shown: 
                         None => ("Starting a shell", look.palette.foreground_muted),
                     };
                     let area = terminal::cell_area(ctx, pane);
-                    let font = CodeMetrics::new(ctx, state.config.code_font_size).font;
+                    let font = CodeMetrics::new(ctx, state.config.terminal_font_size).font;
                     let galley = ui.painter().layout(text.to_owned(), font, color, area.width());
                     ui.painter().galley(area.min, galley, color);
                 }

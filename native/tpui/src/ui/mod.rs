@@ -4,6 +4,8 @@ pub mod agent_graph;
 mod arena;
 pub mod better_paseo;
 pub mod browser;
+#[cfg(tpui_ghostty)]
+mod cell_lines;
 pub mod command_center;
 pub mod completions;
 pub mod daemon_settings;
@@ -98,6 +100,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let ctx = ui.ctx().clone();
     let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);
+    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering) {
+        state.changes.everything();
+        ctx.request_repaint();
+    }
 
     if motion::set_calm(state.config.low_dopamine) {
         theme::apply_calm(&ctx);

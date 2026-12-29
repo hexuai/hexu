@@ -3,10 +3,11 @@ use crate::alerts;
 use crate::config::{
     AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
-    DEFAULT_DAEMON_URL, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, SendBehavior,
+    DEFAULT_DAEMON_URL, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, SendBehavior,
     SendShortcut, SidebarSort, SidebarTrailing, UI_FONT_RANGE, USER_BUBBLE_RANGE, WorkspaceNames,
 };
 use crate::icons::Icon;
+use crate::mono_font;
 use crate::plugin_aot::{AotPluginStatusView, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::WorktreeSettings;
@@ -18,7 +19,7 @@ use crate::ui::plugin_settings;
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::voice_settings::{self, VoiceAction, VoiceDrafts, VoiceModelsState, VoiceView};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, SelectStyle, TextButton, Tone, card, hairline, menu_row,
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, card, hairline, menu_note, menu_row,
     muted, notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
     row_text_top, segmented_control, select, selected_fill, text_field, toggle_switch, tooltip,
     wrapped_galley,
@@ -363,7 +364,7 @@ fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
     let current = *active;
     select(ui, p, "settings_section", current.label(), style, |ui| {
         for item in SettingsSection::ALL {
-            let row = crate::ui::widgets::MenuRow {
+            let row = MenuRow {
                 icon: Some(item.icon()),
                 label: item.label(),
                 selected: item == current,
@@ -731,6 +732,16 @@ fn show_typography_section(
             DEFAULT_CODE_FONT_SIZE,
         );
         row_rule(ui, p);
+        changed |= font_size_row(
+            ui,
+            p,
+            "Terminal",
+            "Terminals, including the quick one.",
+            &mut config.terminal_font_size,
+            CODE_FONT_RANGE,
+            DEFAULT_TERMINAL_FONT_SIZE,
+        );
+        row_rule(ui, p);
         ui.add_space(4.0);
         ui.label(
             RichText::new("The retry queue drains in order, so a slow job delays the ones behind it.")
@@ -743,6 +754,26 @@ fn show_typography_section(
                 .font(FontId::monospace(config.code_font_size))
                 .color(p.foreground_muted),
         );
+        ui.add_space(4.0);
+    });
+
+    section_gap(ui);
+    section_heading(ui, p, "Code font", "Draws code and terminals.");
+    card(ui, p, |ui| {
+        let about = mono_font_note(ui.ctx(), &config.mono_font);
+        setting_row(ui, p, "Font", about, |ui| changed |= mono_font_select(ui, p, &mut config.mono_font));
+        row_rule(ui, p);
+        ui.add_space(4.0);
+        for (bold, italic, sample) in [
+            (false, false, "0O 1lI| 5S 8B {}[]() <= != => -> &*@#"),
+            (true, false, "fn main() { retry(3); }"),
+            (false, true, "// Waits for the queue to drain."),
+        ] {
+            let font = mono_font::face(config.terminal_font_size, bold, italic);
+            let slanted = italic && !mono_font::has_italic(ui.ctx());
+            let text = RichText::new(sample).font(font).color(p.foreground);
+            ui.label(if slanted { text.italics() } else { text });
+        }
         ui.add_space(4.0);
     });
 
@@ -767,6 +798,38 @@ fn show_typography_section(
         }
     });
     action.config_changed |= changed;
+}
+
+fn mono_font_note(ctx: &egui::Context, name: &str) -> &'static str {
+    // Asked first, so that the names are there once the menu opens.
+    match mono_font::installed_names(ctx) {
+        _ if name == mono_font::INCLUDED => "Comes with the app.",
+        None => "Looking for installed fonts.",
+        Some(names) if names.clone().any(|installed| installed == name) => "Installed on this computer.",
+        Some(_) => "Not installed on this computer, so JetBrains Mono replaces it.",
+    }
+}
+
+/// Offers the font that comes with the app, then the installed ones.
+fn mono_font_select(ui: &mut Ui, p: &Palette, name: &mut String) -> bool {
+    let mut picked = None;
+    let style = SelectStyle { width: Some(ui_row(220.0)), menu_width: ui_row(260.0), ..Default::default() };
+    select(ui, p, "mono_font", name, style, |ui| {
+        let installed = mono_font::installed_names(ui.ctx());
+        let is_searching = installed.is_none();
+        for font in std::iter::once(mono_font::INCLUDED).chain(installed.into_iter().flatten()) {
+            let row = MenuRow { label: font, selected: font == name, ..Default::default() };
+            if menu_row(ui, p, row).clicked() {
+                picked = Some(font);
+            }
+        }
+        if is_searching {
+            menu_note(ui, p, "Looking for installed fonts");
+        }
+    });
+    let Some(font) = picked.filter(|font| *font != name) else { return false };
+    font.clone_into(name);
+    true
 }
 
 fn font_size_row(

@@ -7,6 +7,7 @@
 use crate::client::{DaemonClientHandle, Replay};
 use crate::config::AppConfig;
 use crate::icons::{FileIcon, Icon};
+use crate::mono_font;
 use crate::protocol::{AgentSnapshot, FileEntry, TimelineItem, WorkspaceDescriptor};
 use crate::state::{ActiveView, AgentEntry, AgentTimeline, AppState, CommandScope};
 use crate::theme::{self, ThemeKind};
@@ -481,6 +482,7 @@ impl App {
             .primary(fastframe_fonts::Primary::Inter)
             .system_fallbacks(false)
             .definitions();
+        mono_font::add_to(&mut fonts, mono_font::INCLUDED);
         let text_rendering = fastframe_text::detect();
         text_rendering.apply_to(&mut fonts);
         ctx.set_fonts(fonts);

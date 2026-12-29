@@ -5,7 +5,7 @@ pkgver=0.23.0
 pkgrel=2
 arch=('x86_64' 'aarch64')
 url='https://github.com/maci0/turbopaseo'
-license=('Apache-2.0' 'MIT')
+license=('Apache-2.0' 'MIT' 'OFL-1.1')
 makedepends=('git' 'nodejs>=24' 'npm' 'rust' 'cargo' 'pkgconf' 'clang' 'python' 'zig>=0.17')
 options=('!strip' '!debug' '!lto')
 
@@ -69,6 +69,8 @@ package_tpui() {
   local _bin="${srcdir}/tpui-target/release/tpui"
   install -Dm755 "${_bin}" "${pkgdir}/usr/bin/tpui"
   install -Dm644 "${_root}/native/ghostty/LICENSE" "${pkgdir}/usr/share/licenses/tpui/libghostty-vt"
+  install -Dm644 "${_root}/native/tpui/assets/fonts/JetBrainsMono-OFL.txt" \
+    "${pkgdir}/usr/share/licenses/tpui/JetBrainsMono"
   install -Dm644 "${_root}/native/tpui/assets/tpui.desktop" \
     "${pkgdir}/usr/share/applications/tpui.desktop"
   for _sz in 16x16 32x32 48x48 64x64 128x128 256x256 512x512; do

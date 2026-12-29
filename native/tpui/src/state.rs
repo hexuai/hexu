@@ -2453,6 +2453,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub sidebar_tree: SidebarTree,
     pub text_rendering: fastframe_text::TextRendering,
+    pub mono_font: crate::mono_font::Switch,
     pub scrolling: crate::smooth_scroll::SmoothScrolling,
     pub start_instant: Instant,
 
@@ -2767,6 +2768,7 @@ impl AppState {
             changes: crate::pane::Changes::default(),
             theme,
             palette: Palette::for_theme(theme),
+            mono_font: crate::mono_font::Switch::new(&config.mono_font),
             config,
             sidebar_tree: SidebarTree::default(),
             text_rendering,

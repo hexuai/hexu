@@ -19,6 +19,24 @@
 
 ---
 
+## Painting a full terminal
+
+2026-12-29, 4-core cloud VM, `bench-fast` build, median of 349 frames: 200 by 50 cells, each with a letter,
+painted with JetBrains Mono at 13 px. Each cell used to be a text of its own. Now all letters are one text,
+and all fills and lines one mesh. Letters repeat, so each is laid out once per frame.
+
+| Per frame | Paint | Tessellate |
+| --- | ---: | ---: |
+| Dark letters on light, a text for each cell | 2.42 ms | 0.72 ms |
+| Dark letters on light, one text | 0.66 ms | 0.12 ms |
+| Light letters on dark, a text for each cell, painted twice | 2.96 ms | 2.61 ms |
+| Light letters on dark, one text, painted twice | 1.41 ms | 0.73 ms |
+
+Light letters are painted a second time with part of their opacity, since their edges come out too dark
+otherwise. The two ways differ by one of 256 levels in 4 pixels of a 1145 by 845 terminal. Reading the
+cells takes 0.47 ms more. A terminal is only painted when it changes, but one full of letters is still
+over the budget of 1 ms.
+
 ## Favorites in the statistics
 
 2026-12-29, Ryzen 9 9950X, shared host at load 44–92. The favorite prompt comes from Paseo's database,

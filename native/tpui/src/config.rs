@@ -9,6 +9,7 @@ pub const DEFAULT_DAEMON_URL: &str = "ws://127.0.0.1:6767/ws";
 pub const DEFAULT_UI_FONT_SIZE: f32 = 14.0;
 pub const DEFAULT_CONTENT_FONT_SIZE: f32 = 15.0;
 pub const DEFAULT_CODE_FONT_SIZE: f32 = 12.0;
+pub const DEFAULT_TERMINAL_FONT_SIZE: f32 = 13.0;
 
 pub const UI_FONT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=21.0;
 pub const CONTENT_FONT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=21.0;
@@ -806,6 +807,14 @@ fn default_code_font_size() -> f32 {
     DEFAULT_CODE_FONT_SIZE
 }
 
+fn default_terminal_font_size() -> f32 {
+    DEFAULT_TERMINAL_FONT_SIZE
+}
+
+fn default_mono_font() -> String {
+    crate::mono_font::INCLUDED.to_owned()
+}
+
 fn default_user_bubble_percent() -> u8 {
     DEFAULT_USER_BUBBLE_PERCENT
 }
@@ -832,6 +841,11 @@ pub struct AppConfig {
     pub content_font_size: f32,
     #[serde(default = "default_code_font_size")]
     pub code_font_size: f32,
+    #[serde(default = "default_terminal_font_size")]
+    pub terminal_font_size: f32,
+    /// The font of code and terminals.
+    #[serde(default = "default_mono_font")]
+    pub mono_font: String,
     pub content_width: ContentWidthPreset,
     #[serde(default = "default_user_bubble_percent")]
     pub user_bubble_percent: u8,
@@ -953,6 +967,8 @@ impl Default for AppConfig {
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             content_font_size: DEFAULT_CONTENT_FONT_SIZE,
             code_font_size: DEFAULT_CODE_FONT_SIZE,
+            terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
+            mono_font: default_mono_font(),
             content_width: ContentWidthPreset::Default,
             user_bubble_percent: DEFAULT_USER_BUBBLE_PERCENT,
             density: DensityPreset::Compact,
@@ -1141,6 +1157,9 @@ impl AppConfig {
             .clamp(*CONTENT_FONT_RANGE.start(), *CONTENT_FONT_RANGE.end());
         self.code_font_size = self
             .code_font_size
+            .clamp(*CODE_FONT_RANGE.start(), *CODE_FONT_RANGE.end());
+        self.terminal_font_size = self
+            .terminal_font_size
             .clamp(*CODE_FONT_RANGE.start(), *CODE_FONT_RANGE.end());
         self.user_bubble_percent = self
             .user_bubble_percent

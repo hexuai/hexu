@@ -41,6 +41,7 @@ mod mac_menu;
 mod markdown;
 mod media;
 mod mermaid;
+mod mono_font;
 mod motion;
 mod navigate;
 mod pane;
@@ -115,13 +116,16 @@ impl StartupPreload {
     /// Spawns font discovery, desktop text-rendering detection, TZ build-time lookup,
     /// external host discovery, and startup shell icon pre-rasterization in parallel with
     /// `eframe`'s window and GPU initialization.
-    fn spawn(daemon_url: String, ui_font_size: f32) -> Self {
+    fn spawn(daemon_url: String, config: &AppConfig) -> Self {
+        let ui_font_size = config.ui_font_size;
+        let mono_font = config.mono_font.clone();
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("tpui-init-fonts".into())
             .spawn(move || {
                 perf::lower_worker_thread_priority();
-                let fonts = fastframe_fonts::FontSetup::default().definitions();
+                let mut fonts = fastframe_fonts::FontSetup::default().definitions();
+                mono_font::add_to(&mut fonts, &mono_font);
                 let _ = fonts_tx.send(fonts);
             });
 
@@ -217,11 +221,11 @@ impl PaseoApp {
 
         // 3. Font definitions. Usually ready by now; waits if not, so that frame 0 never draws a
         // fallback font or shifts text.
-        let mut fonts = preload
-            .fonts_rx
-            .recv()
-            .unwrap_or_else(|_| fastframe_fonts::FontSetup::default().definitions());
-        theme::add_mono_bold(&mut fonts);
+        let mut fonts = preload.fonts_rx.recv().unwrap_or_else(|_| {
+            let mut fonts = fastframe_fonts::FontSetup::default().definitions();
+            mono_font::add_to(&mut fonts, mono_font::INCLUDED);
+            fonts
+        });
         startup_perf::mark("after_font_definitions");
         text_rendering.apply_to(&mut fonts);
         cc.egui_ctx.set_fonts(fonts);
@@ -709,6 +713,7 @@ fn run_headless_bench() {
         .primary(fastframe_fonts::Primary::Inter)
         .system_fallbacks(false)
         .definitions();
+    mono_font::add_to(&mut fonts, mono_font::INCLUDED);
     let text_rendering = fastframe_text::detect();
     text_rendering.apply_to(&mut fonts);
     ctx.set_fonts(fonts);
@@ -1112,7 +1117,7 @@ fn main() -> eframe::Result {
         crash::install(&dir);
     }
     startup_perf::mark("after_crash_log");
-    let preload = StartupPreload::spawn(url.clone(), config.ui_font_size);
+    let preload = StartupPreload::spawn(url.clone(), &config);
 
     let session = session::state_dir().map(|dir| {
         let session = Session::load(&dir);
