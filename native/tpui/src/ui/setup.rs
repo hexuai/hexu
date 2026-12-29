@@ -10,10 +10,11 @@ pub(crate) struct Wizard {
     step: usize,
     draft: AppConfig,
     voice: bool,
+    import: bool,
     editing: bool,
 }
 
-const STEPS: [(&str, &str, &str); 5] = [
+const STEPS: [(&str, &str, &str); 6] = [
     (
         "setup-start",
         "Welcome to TurboPaseo",
@@ -35,6 +36,11 @@ const STEPS: [(&str, &str, &str); 5] = [
         "Dictation turns speech into editable text. You can keep typing and set this up later in Settings → Voice.",
     ),
     (
+        "setup-sessions",
+        "Bring in past conversations?",
+        "Continue sessions you started in a terminal or another app. You decide which sessions to import from the list.",
+    ),
+    (
         "setup-review",
         "Review your workspace",
         "Finish saves your desktop preferences. You can run setup again from Settings.",
@@ -47,6 +53,7 @@ impl Wizard {
             step: 0,
             draft: config.clone(),
             voice: false,
+            import: false,
             editing: false,
         }
     }
@@ -88,7 +95,11 @@ impl Wizard {
         state.rebuild_sorted_agents();
         state.rebuild_sorted_workspaces();
         state.sidebar_tree.mark_dirty();
-        if !matches!(state.connection, ConnectionState::Connected(_)) {
+        if self.import && state.config.builtin_plugin_uis.enabled {
+            state.config.builtin_plugin_uis.import_sessions = true;
+            state.config.import_temporary = d.import_temporary;
+            state.open_view(ActiveView::ImportSessions);
+        } else if !matches!(state.connection, ConnectionState::Connected(_)) {
             super::settings::open_connection_section();
             state.open_view(ActiveView::Settings);
         }
@@ -180,6 +191,7 @@ impl Wizard {
                 1 => layout(ui, p, &mut self.draft),
                 2 => messages(ui, p, &mut self.draft),
                 3 => self.speech(ui, p, state),
+                4 => self.sessions(ui, p, state),
                 _ => self.review(ui, p, state),
             });
             ui.add_space(22.0);
@@ -198,7 +210,7 @@ impl Wizard {
                     "Finish"
                 } else if current == 0 {
                     "Customize"
-                } else if current == 3 || self.editing {
+                } else if current == STEPS.len() - 2 || self.editing {
                     "Review"
                 } else {
                     "Continue"
@@ -293,6 +305,56 @@ impl Wizard {
         dispatch_settings(state, out.daemon_patch, out.action);
     }
 
+    fn sessions(&mut self, ui: &mut Ui, p: &Palette, state: &AppState) {
+        if !state.config.builtin_plugin_uis.enabled {
+            ui.label(muted(p, "Built-in pages are disabled. Enable them in Settings → Plugins to use Import sessions."));
+            return;
+        }
+        card(ui, p, |ui| {
+            setting_row(
+                ui,
+                p,
+                "After setup",
+                "Choose sessions to bring into your workspace, or start fresh and import later.",
+                |ui| {
+                    if let Some(choice) = segmented_control(
+                        ui,
+                        p,
+                        &[(false, "Start fresh"), (true, "Choose sessions")],
+                        self.import,
+                    ) {
+                        self.import = choice;
+                    }
+                },
+            );
+            if self.import {
+                toggle(
+                    ui,
+                    p,
+                    "Include temporary folders",
+                    "Also show sessions from temporary projects, scripts and tests.",
+                    &mut self.draft.import_temporary,
+                );
+            }
+        });
+        ui.add_space(16.0);
+        if self.import {
+            if !state.config.builtin_plugin_uis.import_sessions {
+                ui.label(muted(p, "Finish will enable the Import sessions page."));
+            }
+            let source = match &state.connection {
+                ConnectionState::Connected(info) if !info.hostname.is_empty() =>
+                    format!("The session picker will search enabled providers on {}.", info.hostname),
+                ConnectionState::Connected(_) => "The session picker will search enabled providers on the connected daemon.".into(),
+                _ => "Connect to the daemon on the computer where you used your agents to see its sessions.".into(),
+            };
+            ui.label(muted(p, source));
+            ui.label(muted(p, "On Windows, start the daemon from the PowerShell or MSYS shell where your agents work. Check Settings → Agents if a provider is missing."));
+        } else {
+            ui.label(muted(p, "Your existing conversations stay where they are. To bring them in later, open Tools → Import sessions."));
+        }
+    }
+
     fn review(&mut self, ui: &mut Ui, p: &Palette, state: &AppState) {
         let d = &self.draft;
         let mut visible = vec![];
@@ -368,6 +430,18 @@ impl Wizard {
                     ),
                 ),
                 (3, "Dictation", speech),
+                (
+                    4,
+                    "Past conversations",
+                    if !self.import {
+                        "Start fresh"
+                    } else if d.import_temporary {
+                        "Choose sessions, including temporary folders"
+                    } else {
+                        "Choose sessions, excluding temporary folders"
+                    }
+                    .into(),
+                ),
             ] {
                 if step != 1 || name == "Workspace" {
                     row_rule(ui, p);
@@ -386,7 +460,9 @@ impl Wizard {
         ui.add_space(16.0);
         ui.label(muted(
             p,
-            if matches!(state.connection, ConnectionState::Connected(_)) {
+            if self.import {
+                "Finish opens the session picker. You decide which sessions to import."
+            } else if matches!(state.connection, ConnectionState::Connected(_)) {
                 "Next, open a workspace and start a conversation."
             } else {
                 "Offline · Finish to open Settings → Connection."

@@ -2879,11 +2879,27 @@ mod tests {
         assert!(state.setup.is_none());
         assert_eq!(state.config, original);
         state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
-        for name in ["Multi-agent", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
+        for name in ["Multi-agent", "Continue", "Continue", "Continue", "Review", "Edit", "Review", "Finish"] {
             click(name, &mut state);
         }
         assert!(state.setup.is_none());
         assert!(state.config.sidebar_show_agents && state.config.list_subagents);
+        assert_ne!(state.active_view, ActiveView::ImportSessions);
+
+        let (mut state, mut sent) = crate::session_import::tests::connected(&["claude"]);
+        state.active_view = ActiveView::Settings;
+        state.config.builtin_plugin_uis.import_sessions = false;
+        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        for name in ["Customize", "Continue", "Continue", "Continue", "Choose sessions", "Review"] {
+            click(name, &mut state);
+        }
+        assert!(crate::session_import::tests::asks(&mut sent).is_empty());
+        assert!(!state.config.builtin_plugin_uis.import_sessions);
+        click("Finish", &mut state);
+        assert_eq!(state.active_view, ActiveView::ImportSessions);
+        run_pass(&ctx, &mut state, vec![]);
+        let asks = crate::session_import::tests::asks(&mut sent);
+        assert!(matches!(asks.as_slice(), [crate::ask::Ask::ImportableSessions { .. }]));
     }
 
     fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
