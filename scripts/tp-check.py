@@ -77,11 +77,15 @@ def check_install(tp: str) -> None:
             assert entry.exists() == (Path(root) / "bin/tpui").exists()
             return paseo.stdout.strip(), entry.exists()
 
+        opt, links = Path(root) / "opt/turbopaseo", Path(root) / "bin"
         has_ui = len(names) > 1
         release("v1.2.3-1", PASEO % "one", UI)
         done = run("install")
         assert done.returncode == 0 and json.loads(done.stdout)["changed"], done
         assert installed() == ("one", has_ui)
+        assert sorted(os.listdir(links)) == ["paseo", "tpui"][: len(names)], "a draft stays"
+        for command in os.listdir(links):
+            assert os.readlink(links / command) == str(opt / "current" / command)
         assert json.loads(run("install").stdout)["changed"] is False
 
         latest = "v1.2.3-2"
@@ -107,6 +111,14 @@ def check_install(tp: str) -> None:
         Path(f"{local}.sha256").write_text(f"{digest}  {names[0]}\n", encoding="utf-8")
         assert run("install", str(local)).returncode == 0
         assert installed() == ("local", False)
+
+        kept = [f"paseo-1.2.3-porffor-{host}{revision}" for revision in ("", "-2", "-3")]
+        assert os.readlink(opt / "current") == kept[2]
+        assert (opt / "previous").read_text() == f"{kept[1]}\n"
+        assert run("rollback").returncode == 0
+        assert os.readlink(opt / "current") == kept[1] and installed() == ("two", False)
+        assert os.listdir(links) == ["paseo"], "a draft stays"
+        assert sorted(os.listdir(opt)) == ["current", *kept, "previous", "release"]
     server.shutdown()
 
 
@@ -233,6 +245,7 @@ def main() -> None:
             json.dumps({"worktrees": {"root": "/mnt/paseo xfs/worktrees"}}), encoding="utf-8"
         )
         assert data("config", "get", "worktrees-root")["value"] == "/mnt/paseo xfs/worktrees"
+        assert os.listdir(Path(root) / "turbopaseo") == ["config.json"], "a draft stays"
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")
     print("tp-check: passed")

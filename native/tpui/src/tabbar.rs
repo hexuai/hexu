@@ -331,26 +331,24 @@ fn install_skill_file(path: &Path, content: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(mut file) => {
-            if let Err(error) = file.write_all(content) {
-                let _ = fs::remove_file(path);
-                return Err(error);
-            }
+    if fs::symlink_metadata(path).is_err() {
+        // The name appears with the whole content. A link, unlike a rename, replaces nothing.
+        let temporary = crate::session::write_beside(path, content, 0o644)?;
+        let mut linked = fs::hard_link(&temporary, path);
+        if linked.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::AlreadyExists) {
+            linked = fs::rename(&temporary, path); // A file system without hard links.
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if fs::read(path)? != content {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!("{} already contains a different skill", path.display()),
-                ));
-            }
+        let _ = fs::remove_file(&temporary);
+        match linked {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
         }
-        Err(error) => return Err(error),
+    }
+    if fs::read(path)? != content {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already contains a different skill", path.display()),
+        ));
     }
     Ok(())
 }
@@ -444,6 +442,7 @@ mod tests {
                 fs::read(bundled.join(file)).unwrap()
             );
         }
+        assert_eq!(fs::read_dir(root.join("tpui-tabbar")).unwrap().count(), 1, "no draft stays");
 
         fs::write(root.join("tpui-tabbar/SKILL.md"), "mine").unwrap();
         fs::remove_dir_all(root.join("paseo-tidy")).unwrap();

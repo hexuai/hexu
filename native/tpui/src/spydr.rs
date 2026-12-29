@@ -8,9 +8,10 @@ use crate::arena::{ModelChoice, finished_error};
 use crate::client::{ArchiveTarget, TimelinePage, UiCommand, next_req_id};
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
 use crate::protocol::{CreateAgentParams, PluginNotification, TimelineItem};
-use crate::session::write_private;
+use crate::session::{set_aside, write_private};
 use crate::state::{AgentEntry, AppState, ConnectionState, plural};
 use crate::ui::widgets::single_line_summary;
+use crossbeam_channel::{Receiver, TryRecvError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -418,6 +419,15 @@ impl Default for Saved {
     }
 }
 
+/// A write on another thread. Dropping it waits for the end, so that the lock is held until then.
+struct Write(Receiver<std::io::Result<()>>);
+
+impl Drop for Write {
+    fn drop(&mut self) {
+        let _ = self.0.recv();
+    }
+}
+
 #[derive(Default)]
 pub struct Spydr {
     /// Where runs are kept. Without it they end with the app.
@@ -426,6 +436,8 @@ pub struct Spydr {
     saved: Saved,
     /// The daemon that the tree belongs to.
     host: Option<String>,
+    /// Before the lock, so that it ends first.
+    writing: Option<Write>,
     /// Held while this window drives the runs of the daemon.
     lock: Option<std::fs::File>,
     lock_tried: i64,
@@ -1212,18 +1224,59 @@ impl Spydr {
         self.stirred = true;
     }
 
-    /// Writes the runs when they changed. An agent must not start before its id is on disk.
-    fn save(&mut self) {
-        if !std::mem::take(&mut self.unsaved) || self.lock.is_none() {
+    /// Writes the runs when they changed and waits for it.
+    pub fn save(&mut self) {
+        self.finish_save();
+        self.start_save(|| {});
+        self.finish_save();
+    }
+
+    /// Writes the runs on another thread when they changed. `wake` runs at the end.
+    fn start_save(&mut self, wake: impl FnOnce() + Send + 'static) {
+        if self.writing.is_some() || !std::mem::take(&mut self.unsaved) || self.lock.is_none() {
             return;
         }
-        let (Some(dir), Some(host)) = (&self.dir, &self.host) else { return };
-        let written = serde_json::to_vec(&self.saved)
-            .map_err(std::io::Error::from)
-            .and_then(|json| write_private(dir, &file_name(host, "json"), &json));
+        let (Some(dir), Some(host)) = (self.dir.clone(), &self.host) else { return };
+        let name = file_name(host, "json");
+        let json = match serde_json::to_vec(&self.saved) {
+            Ok(json) => json,
+            Err(err) => return self.note_save(Err(err.into())),
+        };
+        let (done, written) = crossbeam_channel::bounded(1);
+        let write = move || {
+            let _ = done.send(write_private(&dir, &name, &json));
+            drop(done);
+            wake();
+        };
+        match std::thread::Builder::new().name("paseo-spydr-save".into()).spawn(write) {
+            Ok(_) => self.writing = Some(Write(written)),
+            Err(err) => self.note_save(Err(err)),
+        }
+    }
+
+    /// Whether a write goes on. Takes the outcome of one that ended.
+    fn is_saving(&mut self) -> bool {
+        let Some(write) = &self.writing else { return false };
+        match write.0.try_recv() {
+            Ok(written) => self.note_save(written),
+            Err(TryRecvError::Empty) => return true,
+            Err(err) => self.note_save(Err(std::io::Error::other(err))),
+        }
+        false
+    }
+
+    fn finish_save(&mut self) {
+        if let Some(write) = &self.writing {
+            let written = write.0.recv().unwrap_or_else(|err| Err(std::io::Error::other(err)));
+            self.note_save(written);
+        }
+    }
+
+    fn note_save(&mut self, written: std::io::Result<()>) {
+        self.writing = None;
         self.save_error = written.err().map(|err| err.to_string());
         if let Some(err) = &self.save_error {
-            log::warn!("could not save the Spydr runs to {}: {err}", dir.display());
+            log::warn!("could not save the Spydr runs: {err}");
         }
     }
 }
@@ -1240,7 +1293,7 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     let spydr = &mut state.spydr;
     let is_open = spydr.host.as_deref() == Some(state.daemon_url.as_str()) && !spydr.is_elsewhere();
     let is_idle = spydr.saved.calls.is_empty()
-        && !(spydr.stirred || spydr.unsaved)
+        && !(spydr.stirred || spydr.unsaved || spydr.writing.is_some())
         && spydr.outbox.is_empty()
         && spydr.notices.is_empty();
     if is_open && is_idle {
@@ -1256,13 +1309,19 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
         spydr.advance();
         spydr.launch(now);
     }
-    spydr.save();
+    if !spydr.is_saving() {
+        let ctx = ctx.clone();
+        spydr.start_save(move || ctx.request_repaint());
+    }
     if !spydr.listed {
         return;
     }
     if !spydr.saved.calls.is_empty() {
         // Attempts and time limits are due without anything from the daemon.
         ctx.request_repaint_after(Duration::from_secs(1));
+    }
+    if spydr.writing.is_some() {
+        return; // An agent must not start before its id is on disk.
     }
     let commands = std::mem::take(&mut spydr.outbox);
     let notices = std::mem::take(&mut spydr.notices);
@@ -1418,7 +1477,7 @@ fn load(dir: &Path, name: &str) -> Saved {
         Ok(bytes) => bytes,
         Err(err) => {
             if err.kind() != std::io::ErrorKind::NotFound {
-                log::warn!("could not read {}: {err}", path.display());
+                set_aside(&path, &err);
             }
             return Saved::default();
         }
@@ -1433,10 +1492,7 @@ fn load(dir: &Path, name: &str) -> Saved {
             saved
         }
         Err(err) => {
-            // The next save would replace it.
-            let broken = path.with_extension("json.broken");
-            log::warn!("could not read {}, moving it to {}: {err}", path.display(), broken.display());
-            let _ = std::fs::rename(&path, broken);
+            set_aside(&path, &err);
             Saved::default()
         }
     }
@@ -1790,6 +1846,61 @@ mod tests {
         reopen(&mut third);
         assert!(third.tasks().is_empty());
         assert!(dir.join(file_name("ws://a", "json.broken")).exists(), "an unreadable file is kept");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_agent_starts_only_after_its_id_is_on_disk() {
+        use crate::client::DaemonClientHandle;
+        let dir = std::env::temp_dir().join(format!("tpui-spydr-order-{}", std::process::id()));
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let url = "ws://127.0.0.1:1/ws";
+        let mut state = AppState::new(
+            url.into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx: crossbeam_channel::never() }),
+            crate::config::AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        state.spydr.dir = Some(dir.clone());
+        let ctx = egui::Context::default();
+        tick(&mut state, &ctx);
+        state.spydr.save();
+        state.spydr.listed = true;
+        state.spydr.submit(&draft("root"), place());
+        // A write that has not ended.
+        let (done, written) = crossbeam_channel::bounded(1);
+        state.spydr.writing = Some(Write(written));
+        let mut creates = |state: &mut AppState| {
+            tick(state, &ctx);
+            std::iter::from_fn(|| sent.try_recv().ok())
+                .filter_map(|command| match command {
+                    UiCommand::ArenaCreate { params, .. } => params.agent_id,
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(creates(&mut state).is_empty());
+        assert!(!dir.join(file_name(url, "json")).exists());
+        done.send(Ok(())).unwrap();
+        drop(done);
+        let ids = loop {
+            let ids = creates(&mut state);
+            if !ids.is_empty() {
+                break ids;
+            }
+            if let Some(write) = &state.spydr.writing {
+                // Waits for the write without taking its outcome.
+                let mut select = crossbeam_channel::Select::new();
+                select.recv(&write.0);
+                select.ready_timeout(Duration::from_secs(10)).expect("the write ends");
+            }
+        };
+        let saved = std::fs::read_to_string(dir.join(file_name(url, "json"))).unwrap();
+        assert!(saved.contains(&ids[0]));
+        drop(state);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

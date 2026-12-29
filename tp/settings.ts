@@ -1,8 +1,9 @@
 // The settings of `tp config`: limits on what the daemon and everything it starts may use.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { cpus, homedir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { fail } from "./errors.ts";
+import { replaceFile } from "./files.ts";
 
 export const CONFIG = join(
   process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
@@ -115,9 +116,7 @@ export function saveSetting(name: string, value: string | undefined): boolean {
   }
   if (config[name] === before) return false;
   mkdirSync(dirname(CONFIG), { recursive: true });
-  const draft = `${CONFIG}.${process.pid}`;
-  writeFileSync(draft, `${JSON.stringify(config, null, 2)}\n`);
-  renameSync(draft, CONFIG);
+  replaceFile(CONFIG, `${JSON.stringify(config, null, 2)}\n`);
   return true;
 }
 

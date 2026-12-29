@@ -14,7 +14,6 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -25,6 +24,7 @@ import { daemonStatus, daemonText, observeDaemon, restart, start, stop } from ".
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
+import { flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import { VERSION } from "./version.ts";
 
@@ -181,12 +181,11 @@ function linkUi(): boolean {
   if (link === target && (old === entry || (old !== undefined && !old.includes(UI_MARKER)))) return false;
   if (link !== target) {
     mkdirSync(BIN, { recursive: true });
-    rmSync(UI_LINK, { force: true });
-    symlinkSync(target, UI_LINK);
+    replaceLink(target, UI_LINK);
   }
   if (old === undefined || old.includes(UI_MARKER)) {
     mkdirSync(dirname(UI_ENTRY), { recursive: true });
-    writeFileSync(UI_ENTRY, entry);
+    replaceFile(UI_ENTRY, entry);
   }
   return true;
 }
@@ -222,6 +221,7 @@ async function unpack(tag: string, put: (folder: string) => Promise<void>): Prom
   let release = name;
   for (let revision = 2; existsSync(join(OPT, release)); revision++) release = `${name}-${revision}`;
   writeFileSync(join(files, ".tp-tag"), `${tag}\n`);
+  flushTree(files);
   renameSync(files, join(OPT, release));
   rmSync(stage, { recursive: true, force: true });
   activateRelease(release);
@@ -242,25 +242,21 @@ function activateRelease(release: string): void {
   const previous = currentRelease();
   const previousTag = installedTag();
   if (previous && previousTag && !existsSync(join(OPT, previous, ".tp-tag"))) {
-    writeFileSync(join(OPT, previous, ".tp-tag"), `${previousTag}\n`);
+    replaceFile(join(OPT, previous, ".tp-tag"), `${previousTag}\n`);
   }
-  const next = join(OPT, ".current-next");
-  rmSync(next, { force: true });
-  if (IS_WIN) writeFileSync(next, `${release}\n`);
-  else symlinkSync(release, next);
-  renameSync(next, join(OPT, "current"));
-  if (previous) writeFileSync(join(OPT, "previous"), `${previous}\n`);
+  if (IS_WIN) replaceFile(join(OPT, "current"), `${release}\n`);
+  else replaceLink(release, join(OPT, "current"));
+  if (previous) replaceFile(join(OPT, "previous"), `${previous}\n`);
   const tag = readTag(join(OPT, release, ".tp-tag"));
   const record = join(OPT, "release");
   if (tag === undefined) rmSync(record, { force: true });
-  else writeFileSync(record, `${tag}\n`);
+  else replaceFile(record, `${tag}\n`);
   mkdirSync(BIN, { recursive: true });
-  rmSync(PASEO_LINK, { force: true });
   if (IS_WIN) {
     const exePath = join(OPT, release, "paseo.exe");
-    writeFileSync(PASEO_LINK, `@echo off\r\n${WIN_SHIM_MARKER}\r\n"${exePath}" %*\r\n`);
+    replaceFile(PASEO_LINK, `@echo off\r\n${WIN_SHIM_MARKER}\r\n"${exePath}" %*\r\n`);
   } else {
-    symlinkSync(join(OPT, "current", "paseo"), PASEO_LINK);
+    replaceLink(join(OPT, "current", "paseo"), PASEO_LINK);
     linkUi();
   }
 }
@@ -337,13 +333,21 @@ async function updateTp(tag: string): Promise<boolean> {
   if (expected === sha256(readFileSync(self))) return false;
   const bytes = await download(tag, name, expected);
   writeFileSync(`${self}.new`, bytes);
-  if (!IS_WIN) chmodSync(`${self}.new`, 0o755);
-  if (IS_WIN) {
-    const old = `${self}.old`;
-    rmSync(old, { force: true });
-    renameSync(self, old);
+  flushFile(`${self}.new`);
+  if (!IS_WIN) {
+    chmodSync(`${self}.new`, 0o755);
+    renameSync(`${self}.new`, self);
+    return true;
   }
-  renameSync(`${self}.new`, self);
+  const old = `${self}.old`;
+  rmSync(old, { force: true });
+  renameSync(self, old);
+  try {
+    renameSync(`${self}.new`, self);
+  } catch (error) {
+    renameSync(old, self);
+    throw error;
+  }
   return true;
 }
 

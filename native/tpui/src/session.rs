@@ -25,6 +25,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long a change of the view may stay unsaved.
@@ -467,13 +468,13 @@ impl Session {
             Ok(raw) => raw,
             Err(err) => {
                 if err.kind() != io::ErrorKind::NotFound {
-                    log::warn!("could not read {}: {err}", path.display());
+                    set_aside(&path, &err);
                 }
                 return Self::default();
             }
         };
         serde_json::from_str(&raw).unwrap_or_else(|err| {
-            log::warn!("ignoring {}: {err}", path.display());
+            set_aside(&path, &err);
             Self::default()
         })
     }
@@ -860,27 +861,8 @@ fn write_async_job(
     let images_changed = job.images.len() != known_images.len()
         || job.images.iter().any(|(id, _)| !known_images.contains_key(id));
     if images_changed {
-        let dir = image_dir(&job.dir);
-        let mut names = BTreeMap::new();
-        for (id, bytes) in &job.images {
-            let name = match known_images.get(id) {
-                Some(name) => name.clone(),
-                None => format!("{:016x}.png", fnv_bytes(FNV_OFFSET, bytes)),
-            };
-            if !dir.join(&name).exists() {
-                write_private(&dir, &name, bytes)?;
-            }
-            names.insert(*id, name);
-        }
-        *known_images = names;
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                if !known_images.values().any(|used| name == used.as_str()) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
+        let images = job.images.iter().map(|(id, bytes)| (*id, &**bytes));
+        *known_images = write_images(&job.dir, images, known_images)?;
     }
     let resolve_ids = |ids: &[u64]| -> Vec<String> {
         ids.iter()
@@ -910,7 +892,45 @@ fn write_async_job(
         write_private(&job.dir, "session.json", json.as_bytes())?;
         *written = json;
     }
+    if images_changed {
+        remove_unused_images(&job.dir, known_images);
+    }
     Ok(())
+}
+
+/// Stores the images of all drafts. Returns their file names by image id.
+fn write_images<'a>(
+    dir: &Path,
+    images: impl Iterator<Item = (u64, &'a [u8])>,
+    known: &BTreeMap<u64, String>,
+) -> io::Result<BTreeMap<u64, String>> {
+    let dir = image_dir(dir);
+    let mut names = BTreeMap::new();
+    for (id, bytes) in images {
+        let name = match known.get(&id) {
+            Some(name) => name.clone(),
+            None => format!("{:016x}.png", fnv_bytes(FNV_OFFSET, bytes)),
+        };
+        if !dir.join(&name).exists() {
+            write_private(&dir, &name, bytes)?;
+        }
+        names.insert(id, name);
+    }
+    Ok(names)
+}
+
+/// Removes the files of images that are gone. Only for after `session.json` was replaced: the one
+/// before still names them.
+fn remove_unused_images(dir: &Path, used: &BTreeMap<u64, String>) {
+    let Ok(entries) = std::fs::read_dir(image_dir(dir)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !used.values().any(|used| name == used.as_str()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Writes the session when it changed.
@@ -1018,7 +1038,8 @@ impl SessionKeeper {
         let images_changed = used.len() != self.images.len()
             || used.iter().any(|image| !self.images.contains_key(&image.id));
         if images_changed {
-            self.write_images(&used)?;
+            let images = used.iter().map(|image| (image.id, &*image.png_bytes));
+            self.images = write_images(&self.dir, images, &self.images)?;
         }
         let names = |images: &[PastedImage]| {
             images.iter()
@@ -1041,53 +1062,56 @@ impl SessionKeeper {
             write_private(&self.dir, "session.json", json.as_bytes())?;
             self.written = json;
         }
-        Ok(())
-    }
-
-    /// Stores the images of all drafts and removes the files of those that are gone.
-    fn write_images(&mut self, used: &[&PastedImage]) -> io::Result<()> {
-        let dir = image_dir(&self.dir);
-        let mut names = BTreeMap::new();
-        for image in used {
-            let name = match self.images.get(&image.id) {
-                Some(name) => name.clone(),
-                None => format!("{:016x}.png", fnv_bytes(FNV_OFFSET, &image.png_bytes)),
-            };
-            if !dir.join(&name).exists() {
-                write_private(&dir, &name, &image.png_bytes)?;
-            }
-            names.insert(image.id, name);
-        }
-        self.images = names;
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return Ok(());
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if !self.images.values().any(|used| name == used.as_str()) {
-                let _ = std::fs::remove_file(entry.path());
-            }
+        if images_changed {
+            remove_unused_images(&self.dir, &self.images);
         }
         Ok(())
     }
 }
 
-/// Replaces `dir/name` in one step, readable by the user only.
+/// Replaces `dir/name` in one step, readable by the user only. A crash or a power cut leaves the old
+/// file or the new one. Waits for the disk, so it is not for the UI thread.
 pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let temporary = dir.join(format!("{name}.{}.tmp", crate::host::instance()));
+    let temporary = write_beside(&dir.join(name), bytes, 0o600)?;
+    std::fs::rename(&temporary, dir.join(name)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
+}
+
+/// Writes `bytes` to a new file next to `path`, on disk when this returns.
+pub(crate) fn write_beside(path: &Path, bytes: &[u8], mode: u32) -> io::Result<PathBuf> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}-{}.tmp", crate::host::instance(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let temporary = path.with_file_name(name);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(bytes))
-        .and_then(|()| std::fs::rename(&temporary, dir.join(name)));
-    if written.is_err() {
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
+    #[cfg(not(unix))]
+    let _ = mode;
+    let written = options.open(&temporary).and_then(|mut file| {
+        file.write_all(bytes)?;
+        // Without it a power cut can leave the new name on an empty file.
+        file.sync_all()
+    });
+    if let Err(err) = written {
         let _ = std::fs::remove_file(&temporary);
+        return Err(err);
     }
-    written
+    Ok(temporary)
+}
+
+/// Moves a file that cannot be read to `….broken`, because the next save would replace it.
+pub(crate) fn set_aside(path: &Path, reason: &dyn std::fmt::Display) {
+    let mut broken = path.as_os_str().to_owned();
+    broken.push(".broken");
+    let broken = PathBuf::from(broken);
+    log::warn!("could not read {}, moving it to {}: {reason}", path.display(), broken.display());
+    if let Err(err) = std::fs::rename(path, &broken) {
+        log::warn!("could not move {}: {err}", path.display());
+    }
 }
 
 #[cfg(test)]
@@ -1375,6 +1399,41 @@ mod tests {
         assert_eq!(partly.sidebar.width, 300.0);
         assert_eq!(partly.sidebar.grouping, SidebarGrouping::ByProject);
         assert!(session(b"{\"tabs\": [").tabs.is_empty());
+        let broken = std::fs::read(dir.0.join("session.json.broken")).expect("a copy is kept");
+        assert_eq!(broken, b"{\"tabs\": [");
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_images_of_the_session_before() {
+        let dir = TempDir::new("image-order");
+        let ctx = egui::Context::default();
+        let images = image_dir(&dir.0);
+        write_private(&images, "old.png", b"old").expect("write");
+        // A folder in its place, so that the session cannot be replaced.
+        std::fs::create_dir_all(dir.0.join("session.json/in the way")).expect("folder");
+        let keeper = || SessionKeeper {
+            images: BTreeMap::from([(0, "old.png".into())]),
+            ..SessionKeeper::new(dir.0.clone(), WindowView::default())
+        };
+        keeper().save(&ctx, &state());
+        assert!(images.join("old.png").exists());
+
+        let mut job = AsyncSessionJob {
+            dir: dir.0.clone(),
+            session: Session::default(),
+            images: Vec::new(),
+            composer_text: String::new(),
+            composer_image_ids: Vec::new(),
+            new_workspace_image_ids: Vec::new(),
+            drafts: Vec::new(),
+        };
+        let mut known = BTreeMap::from([(0, "old.png".to_owned())]);
+        write_async_job(&mut job, &mut known, &mut String::new()).unwrap_err();
+        assert!(images.join("old.png").exists());
+
+        std::fs::remove_dir_all(dir.0.join("session.json")).expect("remove");
+        keeper().save(&ctx, &state());
+        assert!(!images.join("old.png").exists());
     }
 
     #[test]

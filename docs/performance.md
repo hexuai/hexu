@@ -333,9 +333,8 @@ runs side by side of 10 s per part, host load 18 to 23:
 | Typing | 1.67–1.68 → 0.84–0.85 ms | 2.30–2.66 → 1.17–1.48 ms | 6.13 M → 1.91 M |
 
 p50 is within the budget except for scrolling and the pointer over the sidebar in one of the two runs. p95 is
-above it in every part and depends on the load: at a load of 13, it was 0.86 ms with only spinners moving. The
-other parts were not measured at that load. When it rose in the same run, scrolling took 10.8 M cycles for the
-2.78 M instructions that took 5.2 to 6.1 M in the runs above.
+above it in every part and depends on the other work on the host: the 2.78 M instructions of scrolling took
+4.4 to 10.8 M cycles, depending on the run.
 
 ### Profile-guided build
 
@@ -356,10 +355,23 @@ of 14. The result runs on any x86-64 CPU. `scripts/build-tpui-pgo.ts` targets th
 | Pointer over the sidebar | 1.27–1.43 → 1.12–1.25 ms | 1.98–2.50 → 1.78–2.14 ms | 2.56 M → 2.34 M |
 | Typing | 0.84–1.19 → 0.69–0.94 ms | 1.46–2.01 → 1.18–1.59 ms | 1.91 M → 1.69 M |
 
-At a load of 13, p95 with only spinners moving went from 0.86 to 0.68 ms. In the first 16 s, p99 went from
-4.36–4.44 to 3.69–3.79 ms. A profile recorded on the VM with Mesa's software Vulkan saves as many
-instructions as one from the GPU of the host. The binary shrank from 107 to 92 MB. The release
-workflow builds the Linux client this way.
+The calmest two runs, at a load of 11 to 16, compare `4576ccc` with `dd98f21` and a profile from the VM:
+
+| Part | p50, without → with | p95 |
+| --- | ---: | ---: |
+| Only spinners move | 0.53–0.59 → 0.32–0.54 ms | 0.75–1.38 → 0.54–1.02 ms |
+| Pointer over the conversation | 0.57–1.26 → 0.45–1.09 ms | 0.90–2.25 → 0.80–1.77 ms |
+| Scrolling | 0.94–1.18 → 0.80–1.08 ms | 1.66–2.10 → 1.53–1.93 ms |
+| Pointer over the sidebar | 0.64–0.88 → 0.65–0.85 ms | 0.93–1.51 → 0.97–1.62 ms |
+| Typing | 0.60–0.62 → 0.51–0.61 ms | 0.95–0.98 → 0.83–0.98 ms |
+
+In the better of these runs, only scrolling is above the budget at p95. In the other, only typing is within it.
+`0b30706` with a profile, in one run at a load of 12 to 14: p50 0.50 to 0.79 ms in all parts, p95 0.74 ms
+(typing) to 1.32 ms (pointer over the conversation).
+
+In the first 16 s, p99 went from 4.36–4.44 to 3.69–3.79 ms at a load of 18 to 37. A profile recorded on the VM
+with Mesa's software Vulkan saves as many instructions as one from the GPU of the host. The binary shrank from
+107 to 92 MB. The release workflow builds the Linux client this way.
 
 ### Tried and rejected
 

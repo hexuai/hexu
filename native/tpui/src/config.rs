@@ -1128,19 +1128,11 @@ impl AppConfig {
     /// or `merge_hosts` asynchronously off the startup critical path).
     pub fn load_fast() -> Self {
         let path = Self::config_path();
-        let mut cfg = if let Ok(raw) = std::fs::read(&path) {
-            serde_json::from_slice::<Self>(&raw).unwrap_or_else(|err| {
-                log::warn!("cannot read the settings in {}: {err}", path.display());
-                if Self::save_path().is_some() {
-                    keep_unreadable(&path, &raw);
-                }
-                Self::default()
-            })
-        } else {
+        let mut cfg = Self::read(&path, Self::save_path().is_some()).unwrap_or_else(|| {
             let mut imported = Self::default();
             imported.import_official_paseo_settings();
             imported
-        };
+        });
         if cfg.hosts.is_empty() {
             cfg.hosts.push(SavedHost {
                 id: "local".into(),
@@ -1154,6 +1146,28 @@ impl AppConfig {
         cfg.join_hosts();
         cfg.clamp();
         cfg
+    }
+
+    /// The settings in `path`, or `None` without the file. One that cannot be read gives the
+    /// defaults, and with `keep` it stays as `config.json.broken`.
+    fn read(path: &std::path::Path, keep: bool) -> Option<Self> {
+        let raw = match std::fs::read(path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(err) => {
+                if keep {
+                    crate::session::set_aside(path, &err);
+                }
+                return Some(Self::default());
+            }
+        };
+        Some(serde_json::from_slice(&raw).unwrap_or_else(|err| {
+            log::warn!("cannot read the settings in {}: {err}", path.display());
+            if keep {
+                keep_unreadable(path, &raw);
+            }
+            Self::default()
+        }))
     }
 
     /// Joins the entries of one host into the first of them.
@@ -1630,6 +1644,19 @@ mod tests {
         for file in [&path, &broken] {
             assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn settings_that_cannot_be_opened_are_moved_aside() {
+        let dir = std::env::temp_dir().join(format!("tpui-unread-settings-{}", std::process::id()));
+        let path = dir.join("config.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(AppConfig::read(&path, true).is_none());
+        // Reading a folder fails for every user, unlike a file without permissions.
+        std::fs::create_dir(&path).unwrap();
+        assert!(AppConfig::read(&path, true).is_some());
+        assert!(!path.exists() && dir.join("config.json.broken").is_dir());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

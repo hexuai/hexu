@@ -718,6 +718,14 @@ fn now_millis_f64() -> f64 {
 // CDP transport & tab state
 // ---------------------------------------------------------------------------
 
+/// Request ID of dialog answers, whose replies nobody waits for (`next_id` starts at 1).
+const DIALOG_ANSWER_ID: u64 = 0;
+
+/// Whether a JavaScript dialog of this type is accepted. No person can answer it in a headless page.
+fn accepts_dialog(dialog_type: &str) -> bool {
+    matches!(dialog_type, "alert" | "beforeunload")
+}
+
 struct CdpOutbound {
     id: u64,
     payload: String,
@@ -884,6 +892,23 @@ impl CdpClient {
                                 .and_then(Value::as_str)
                                 .map(ToOwned::to_owned);
                             let params = val.get("params").cloned().unwrap_or(Value::Null);
+                            // Answered here, not in the engine: an open dialog holds up the reply to
+                            // the click that opened it, and the engine is waiting for that reply.
+                            if method == "Page.javascriptDialogOpening" {
+                                let dialog_type =
+                                    params.get("type").and_then(Value::as_str).unwrap_or("alert");
+                                let mut answer = json!({
+                                    "id": DIALOG_ANSWER_ID,
+                                    "method": "Page.handleJavaScriptDialog",
+                                    "params": { "accept": accepts_dialog(dialog_type) },
+                                });
+                                if let Some(ref sid) = session_id {
+                                    answer["sessionId"] = json!(sid);
+                                }
+                                if ws_sink.send(Message::Text(answer.to_string().into())).await.is_err() {
+                                    break;
+                                }
+                            }
                             let _ = cdp_event_tx.send(CdpIncomingEvent {
                                 session_id,
                                 method: method.to_owned(),
@@ -1012,6 +1037,8 @@ struct BrowserTab {
     height: u32,
     dpr: f32,
     screencast_active: bool,
+    /// An agent acted here last, so pages opened from here stay in the background.
+    agent_driven: bool,
     refs: HashMap<String, Value>,
     console: VecDeque<ConsoleEntry>,
     dialogs: VecDeque<DialogEvent>,
@@ -1042,6 +1069,7 @@ struct Engine {
     cdp: Option<CdpClient>,
     profile_override: Option<PathBuf>,
     cdp_event_tx: tokio_mpsc::UnboundedSender<CdpIncomingEvent>,
+    cdp_event_rx: tokio_mpsc::UnboundedReceiver<CdpIncomingEvent>,
     tabs: HashMap<String, BrowserTab>,
     tab_order: Vec<String>,
     session_to_browser: HashMap<String, String>,
@@ -1086,6 +1114,10 @@ impl Engine {
         }
         match CdpClient::launch(self.cdp_event_tx.clone(), self.profile_override.as_deref()).await {
             Ok(client) => {
+                // Reports pages that links and scripts open, and pages that close themselves.
+                let _ = client
+                    .call(None, "Target.setDiscoverTargets", json!({ "discover": true }))
+                    .await;
                 self.cdp = Some(client);
                 self.last_error = None;
                 self.emit_status();
@@ -1161,7 +1193,62 @@ impl Engine {
             .and_then(Value::as_str)
             .ok_or_else(|| "Chromium did not return targetId".to_owned())?
             .to_owned();
+        let browser_id = self
+            .attach_tab(workspace_id, target_id, target_url.clone(), activate)
+            .await?;
+        if target_url != "about:blank" {
+            let _ = self.navigate_tab(&browser_id, &target_url).await;
+        }
+        self.show_attached_tab(&browser_id, activate).await;
+        Ok(browser_id)
+    }
 
+    /// Makes a tab of a page that another tab opened with `target="_blank"` or `window.open`.
+    async fn adopt_opened_page(&mut self, params: &Value) {
+        let field = |name: &str| params.pointer(&format!("/targetInfo/{name}")).and_then(Value::as_str);
+        let (Some("page"), Some(target_id), Some(opener_id)) =
+            (field("type"), field("targetId"), field("openerId"))
+        else {
+            return;
+        };
+        let Some(opener) = self.tabs.values().find(|t| t.target_id == opener_id) else {
+            return;
+        };
+        let activate = !opener.agent_driven
+            && self.active_browser_id.as_deref() == Some(opener.browser_id.as_str());
+        let workspace_id = opener.workspace_id.clone();
+        let url = field("url").unwrap_or("").to_owned();
+        let Ok(browser_id) = self
+            .attach_tab(workspace_id, target_id.to_owned(), url, activate)
+            .await
+        else {
+            return;
+        };
+        // The page may have loaded before it was attached, and then no event tells.
+        if let Some(sid) = self.tabs.get(&browser_id).map(|t| t.session_id.clone()) {
+            let loading = self
+                .cdp_call(
+                    Some(&sid),
+                    "Runtime.evaluate",
+                    json!({ "expression": "document.readyState !== 'complete'", "returnByValue": true }),
+                )
+                .await
+                .is_ok_and(|v| v.pointer("/result/value") == Some(&Value::Bool(true)));
+            if let Some(tab) = self.tabs.get_mut(&browser_id) {
+                tab.is_loading = loading;
+            }
+        }
+        self.show_attached_tab(&browser_id, activate).await;
+    }
+
+    /// Attaches to a page of Chromium and lists it as a tab.
+    async fn attach_tab(
+        &mut self,
+        workspace_id: String,
+        target_id: String,
+        target_url: String,
+        activate: bool,
+    ) -> Result<String, String> {
         let attached = self
             .cdp_call(
                 None,
@@ -1210,6 +1297,7 @@ impl Engine {
             height: DEFAULT_VIEWPORT_HEIGHT,
             dpr: 1.0,
             screencast_active: false,
+            agent_driven: !activate,
             refs: HashMap::new(),
             console: VecDeque::new(),
             dialogs: VecDeque::new(),
@@ -1221,19 +1309,19 @@ impl Engine {
         if activate || self.active_browser_id.is_none() {
             self.active_browser_id = Some(browser_id.clone());
         }
+        Ok(browser_id)
+    }
 
-        if target_url != "about:blank" {
-            let _ = self.navigate_tab(&browser_id, &target_url).await;
-        }
-        self.refresh_tab_metadata(&browser_id).await;
+    /// Reports a newly attached tab to the interface, and brings it to the front if `activate`.
+    async fn show_attached_tab(&mut self, browser_id: &str, activate: bool) {
+        self.refresh_tab_metadata(browser_id).await;
         if activate {
-            self.set_screencast(Some(browser_id.clone())).await;
+            self.set_screencast(Some(browser_id.to_owned())).await;
         }
         self.emit_tabs();
         if activate {
-            self.emit(BrowserEvent::TabActivated(browser_id.clone()));
+            self.emit(BrowserEvent::TabActivated(browser_id.to_owned()));
         }
-        Ok(browser_id)
     }
 
     fn is_closing(&self, browser_id: &str) -> bool {
@@ -1244,9 +1332,22 @@ impl Engine {
         self.closing.send_modify(|ids| {
             ids.remove(browser_id);
         });
-        let Some(tab) = self.tabs.remove(browser_id) else {
+        let Some(tab) = self.forget_tab(browser_id) else {
             return Err("Browser tab not found".to_owned());
         };
+        let _ = self
+            .cdp_call(
+                None,
+                "Target.closeTarget",
+                json!({ "targetId": tab.target_id }),
+            )
+            .await;
+        Ok(())
+    }
+
+    /// Takes a tab off the list without closing its page.
+    fn forget_tab(&mut self, browser_id: &str) -> Option<BrowserTab> {
+        let tab = self.tabs.remove(browser_id)?;
         self.tab_order.retain(|id| id != browser_id);
         self.session_to_browser.remove(&tab.session_id);
         if self.active_browser_id.as_deref() == Some(browser_id) {
@@ -1256,14 +1357,7 @@ impl Engine {
             self.screencast_browser_id = None;
         }
         self.emit_tabs();
-        let _ = self
-            .cdp_call(
-                None,
-                "Target.closeTarget",
-                json!({ "targetId": tab.target_id }),
-            )
-            .await;
-        Ok(())
+        Some(tab)
     }
 
     async fn set_screencast(&mut self, target_browser_id: Option<String>) {
@@ -1561,7 +1655,28 @@ impl Engine {
         Ok(())
     }
 
+    /// Handles the events that have arrived so far.
+    async fn handle_queued_events(&mut self) {
+        for _ in 0..self.cdp_event_rx.len() {
+            if let Ok(event) = self.cdp_event_rx.try_recv() {
+                self.handle_cdp_event(event).await;
+            }
+        }
+    }
+
     async fn handle_cdp_event(&mut self, event: CdpIncomingEvent) {
+        match event.method.as_str() {
+            "Target.targetCreated" => return self.adopt_opened_page(&event.params).await,
+            "Target.targetDestroyed" => {
+                let target = event.params.get("targetId").and_then(Value::as_str);
+                let closed = self.tabs.values().find(|t| Some(t.target_id.as_str()) == target);
+                if let Some(id) = closed.map(|t| t.browser_id.clone()) {
+                    self.forget_tab(&id);
+                }
+                return;
+            }
+            _ => {}
+        }
         let Some(sid) = event.session_id.as_deref() else {
             return;
         };
@@ -1648,15 +1763,7 @@ impl Engine {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(ToOwned::to_owned);
-                let accept = dtype == "alert" || dtype == "beforeunload";
-                let sid_owned = sid.to_owned();
-                let _ = self
-                    .cdp_call(
-                        Some(&sid_owned),
-                        "Page.handleJavaScriptDialog",
-                        json!({ "accept": accept }),
-                    )
-                    .await;
+                let accept = accepts_dialog(&dtype);
                 if let Some(tab) = self.tabs.get_mut(&browser_id) {
                     if tab.dialogs.len() >= MAX_DIALOG_EVENTS {
                         tab.dialogs.pop_front();
@@ -1839,6 +1946,7 @@ impl Engine {
                     .to_owned();
                 match self.open_tab(ws.clone(), url.clone(), false).await {
                     Ok(browser_id) => {
+                        self.handle_queued_events().await;
                         let actual_url = self
                             .tabs
                             .get(&browser_id)
@@ -1893,9 +2001,14 @@ impl Engine {
                         Vec::new(),
                     );
                 }
+                if let Some(tab) = self.tabs.get_mut(&browser_id) {
+                    tab.agent_driven = true;
+                }
                 let result = self
                     .execute_tab_command(command_name, &browser_id, &args, cwd.as_deref())
                     .await;
+                // Dialogs the command opened belong in its own answer.
+                self.handle_queued_events().await;
                 let dialogs = self
                     .tabs
                     .get_mut(&browser_id)
@@ -2684,11 +2797,12 @@ async fn browser_engine_loop(
     egui_ctx: egui::Context,
     profile_override: Option<PathBuf>,
 ) {
-    let (cdp_event_tx, mut cdp_event_rx) = tokio_mpsc::unbounded_channel();
+    let (cdp_event_tx, cdp_event_rx) = tokio_mpsc::unbounded_channel();
     let mut engine = Engine {
         cdp: None,
         profile_override,
         cdp_event_tx,
+        cdp_event_rx,
         tabs: HashMap::new(),
         tab_order: Vec::new(),
         session_to_browser: HashMap::new(),
@@ -2746,7 +2860,11 @@ async fn browser_engine_loop(
                         engine.set_screencast(browser_id).await;
                     }
                     BrowserCommand::Mouse { browser_id, kind, x, y, button, clicks, modifiers, delta_x, delta_y } => {
-                        if let Some(sid) = engine.tabs.get(&browser_id).map(|t| t.session_id.clone()) {
+                        if let Some(tab) = engine.tabs.get_mut(&browser_id) {
+                            if kind == BrowserMouseKind::Pressed {
+                                tab.agent_driven = false;
+                            }
+                            let sid = tab.session_id.clone();
                             let event_type = match kind {
                                 BrowserMouseKind::Moved => "mouseMoved",
                                 BrowserMouseKind::Pressed => "mousePressed",
@@ -2759,7 +2877,9 @@ async fn browser_engine_loop(
                         }
                     }
                     BrowserCommand::Key { browser_id, kind, key, code, key_code, text, modifiers } => {
-                        if let Some(sid) = engine.tabs.get(&browser_id).map(|t| t.session_id.clone()) {
+                        if let Some(tab) = engine.tabs.get_mut(&browser_id) {
+                            tab.agent_driven = false;
+                            let sid = tab.session_id.clone();
                             let event_type = match kind {
                                 BrowserKeyKind::Down => "rawKeyDown",
                                 BrowserKeyKind::Up => "keyUp",
@@ -2784,17 +2904,13 @@ async fn browser_engine_loop(
                     }
                     BrowserCommand::Automation { request, fallback_workspace_id, reply } => {
                         // What a page sent before the request, such as console messages, belongs in the answer.
-                        for _ in 0..cdp_event_rx.len() {
-                            if let Ok(event) = cdp_event_rx.try_recv() {
-                                engine.handle_cdp_event(event).await;
-                            }
-                        }
+                        engine.handle_queued_events().await;
                         let response = engine.execute_automation(request, fallback_workspace_id).await;
                         let _ = reply.send(response);
                     }
                 }
             }
-            maybe_cdp = cdp_event_rx.recv() => {
+            maybe_cdp = engine.cdp_event_rx.recv() => {
                 let Some(ev) = maybe_cdp else { continue; };
                 engine.handle_cdp_event(ev).await;
             }
@@ -3820,5 +3936,123 @@ mod tests {
         wait("refused again", &failed);
         navigate(&good);
         wait("another address", &works);
+    }
+
+    /// Starts an engine and a server whose first page opens dialogs and other pages.
+    fn engine_with_pages() -> Option<(StopsBrowser, Receiver<BrowserEvent>, String)> {
+        if find_browser_binary().is_none() {
+            eprintln!("not run: Chromium is missing");
+            return None;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0u8; 512];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let page = if request[..read].starts_with(b"GET /second") {
+                    "<title>Second</title><button onclick='window.close()'>Close me</button>"
+                } else {
+                    "<title>First</title><h1>-</h1>\
+                     <button onclick=\"document.querySelector('h1').textContent = 'got ' + confirm('Sure?')\">Ask</button>\
+                     <a href=/second target=_blank>Link</a>"
+                };
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
+                let response = format!("{head}\r\nContent-Length: {}\r\n\r\n{page}", page.len());
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let profile = std::env::temp_dir().join(format!("tpui-cdp-test-{}", new_uuid_v4()));
+        let (handle, events) =
+            spawn_browser_engine_with_profile(egui::Context::default(), Some(profile.clone()));
+        Some((StopsBrowser { handle, profile }, events, url))
+    }
+
+    /// The answer an agent gets for a browser command.
+    fn agent_command(handle: &BrowserHandle, command: &str, args: Value) -> Value {
+        let request = json!({
+            "type": "browser.automation.execute.request",
+            "requestId": command,
+            "workspaceId": "ws-test",
+            "command": { "command": command, "args": args },
+        });
+        let answer = handle.execute_automation(request, None).blocking_recv().expect(command);
+        println!("{answer}");
+        assert_eq!(answer["ok"], true, "{command}: {answer}");
+        answer
+    }
+
+    /// The IDs of the tabs an agent sees, once there are `count`.
+    fn agent_tabs(handle: &BrowserHandle, count: usize) -> Vec<Value> {
+        for _ in 0..300 {
+            let listed = agent_command(handle, "list_tabs", json!({}));
+            let tabs = listed["result"]["tabs"].as_array().unwrap();
+            if tabs.len() == count {
+                return tabs.clone();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("never {count} tabs");
+    }
+
+    #[test]
+    fn a_click_that_opens_a_dialog_is_answered_with_the_dialog() {
+        let Some((browser, _events, url)) = engine_with_pages() else { return };
+        let opened = agent_command(&browser.handle, "new_tab", json!({ "url": url }));
+        let id = &opened["result"]["browserId"];
+        agent_command(&browser.handle, "snapshot", json!({ "browserId": id }));
+        let clicked = agent_command(&browser.handle, "click", json!({ "browserId": id, "ref": "@e1" }));
+        assert_eq!(clicked["dialogs"].as_array().map(Vec::len), Some(1), "{clicked}");
+        assert_eq!(clicked["dialogs"][0]["type"], "confirm");
+        assert_eq!(clicked["dialogs"][0]["message"], "Sure?");
+        assert_eq!(clicked["dialogs"][0]["action"], "dismissed");
+        agent_command(&browser.handle, "wait", json!({ "browserId": id, "text": "got false" }));
+    }
+
+    #[test]
+    fn pages_opened_by_a_page_are_tabs_until_they_close() {
+        let Some((browser, events, url)) = engine_with_pages() else { return };
+        let handle = &browser.handle;
+        handle.send(BrowserCommand::OpenTab { workspace_id: "ws-test".into(), url, activate: true });
+        let first = agent_tabs(handle, 1)[0]["browserId"].clone();
+        agent_command(handle, "snapshot", json!({ "browserId": first }));
+        let clicked = agent_command(handle, "click", json!({ "browserId": first, "ref": "@e2" }));
+
+        // An agent's click leaves the tab in front that the user looks at.
+        let tabs = agent_tabs(handle, 2);
+        let second = tabs[1]["browserId"].clone();
+        assert_eq!(tabs[1]["workspaceId"], "ws-test");
+        assert_eq!(tabs[0]["isActive"], true);
+        assert_eq!(tabs[1]["isActive"], false);
+        agent_command(handle, "wait", json!({ "browserId": second, "text": "Close me" }));
+        agent_command(handle, "snapshot", json!({ "browserId": second }));
+        agent_command(handle, "click", json!({ "browserId": second, "ref": "@e1" }));
+        assert_eq!(agent_tabs(handle, 1)[0]["browserId"], first);
+
+        // The user's click brings the page to the front.
+        for kind in [BrowserMouseKind::Moved, BrowserMouseKind::Pressed, BrowserMouseKind::Released] {
+            handle.send(BrowserCommand::Mouse {
+                browser_id: first.as_str().unwrap().into(),
+                kind,
+                x: clicked["result"]["x"].as_f64().unwrap(),
+                y: clicked["result"]["y"].as_f64().unwrap(),
+                button: BrowserMouseButton::Left,
+                clicks: 1,
+                modifiers: 0,
+                delta_x: 0.0,
+                delta_y: 0.0,
+            });
+        }
+        let tabs = agent_tabs(handle, 2);
+        assert_eq!(tabs[1]["isActive"], true);
+        let activated: Vec<String> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                BrowserEvent::TabActivated(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(activated, [first.as_str().unwrap(), tabs[1]["browserId"].as_str().unwrap()]);
     }
 }
