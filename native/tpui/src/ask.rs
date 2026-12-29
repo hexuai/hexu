@@ -45,6 +45,11 @@ pub enum Ask {
     StopBackgroundWork { agent_id: String, item_id: String, stop_token: String },
     /// Gives a terminal a name that its programs cannot change.
     RenameTerminal { terminal_id: String, title: String },
+    /// Sessions of a provider that Paseo does not list, for the search that `generation` counts.
+    ImportableSessions { provider: String, cwd: Option<String>, query: String, limit: u32, generation: u64 },
+    /// Makes an agent of a session, in the workspace of its folder unless one is given. `key` is how
+    /// the page knows it.
+    ImportSession { key: String, provider: String, handle: String, cwd: String, workspace_id: Option<String> },
 }
 
 impl Ask {
@@ -128,6 +133,20 @@ impl Ask {
                 "terminalId": terminal_id,
                 "title": title,
             }),
+            Self::ImportableSessions { provider, cwd, query, limit, .. } => json!({
+                "type": "fetch_recent_provider_sessions_request",
+                "providers": [provider],
+                "cwd": cwd,
+                "query": Some(query).filter(|query| !query.is_empty()),
+                "limit": limit,
+            }),
+            Self::ImportSession { provider, handle, cwd, workspace_id, .. } => json!({
+                "type": "import_agent_request",
+                "providerId": provider,
+                "providerHandleId": handle,
+                "cwd": cwd,
+                "workspaceId": workspace_id,
+            }),
         };
         message["requestId"] = json!(request_id);
         // The daemon takes an absent field for "not given", and refuses null.
@@ -172,6 +191,26 @@ mod tests {
             sent(&ask),
             json!({ "type": "terminal.rename.request", "requestId": "r1", "terminalId": "t", "title": "Build" })
         );
+    }
+
+    #[test]
+    fn sessions_are_listed_and_imported_as_the_daemon_expects() {
+        let list = |query: &str| Ask::ImportableSessions {
+            provider: "codex".into(), cwd: None, query: query.into(), limit: 25, generation: 3,
+        };
+        assert_eq!(
+            sent(&list("")),
+            json!({ "type": "fetch_recent_provider_sessions_request", "requestId": "r1", "providers": ["codex"], "limit": 25 })
+        );
+        assert_eq!(sent(&list("fix"))["query"], "fix");
+        let import = |workspace_id| Ask::ImportSession {
+            key: "k".into(), provider: "codex".into(), handle: "h".into(), cwd: "/w".into(), workspace_id,
+        };
+        assert_eq!(
+            sent(&import(None)),
+            json!({ "type": "import_agent_request", "requestId": "r1", "providerId": "codex", "providerHandleId": "h", "cwd": "/w" })
+        );
+        assert_eq!(sent(&import(Some("ws".into())))["workspaceId"], "ws");
     }
 
     #[test]

@@ -45,6 +45,8 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub speech_settings: bool,
     #[serde(default)]
+    pub import_session_search: bool,
+    #[serde(default)]
     pub turbopaseo: u8,
 }
 

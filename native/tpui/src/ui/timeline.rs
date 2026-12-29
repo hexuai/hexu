@@ -555,6 +555,10 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 if empty_state(ui, p, icon, "No workspace open", hint, Some(new)) {
                     state.open_new_agent_in_workspace(None);
                 }
+                if state.config.builtin_plugin_uis.use_import_sessions() {
+                    ui.add_space(8.0);
+                    ui.vertical_centered(|ui| super::session_import::entrance(ui, state, p));
+                }
             }
         }
         _ => show_unconnected(ui, state, p),

@@ -32,6 +32,7 @@ pub mod pull_request;
 pub mod queue;
 pub mod schedules;
 pub mod scratch;
+pub mod session_import;
 pub mod settings;
 pub mod sidebar;
 pub mod split;
@@ -589,6 +590,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         ActiveView::Statistics => statistics::show(ui, state),
         ActiveView::Map => workspace_map::show(ui, state),
         ActiveView::Sweep => sweep::show(ui, state),
+        ActiveView::ImportSessions => session_import::show(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Settings => show_settings(ui, state, p),
         ActiveView::Conversation => {
@@ -3850,6 +3852,7 @@ mod tests {
             ("tpui-resources", "Resources", ActiveView::Processes),
             ("tpui-map", "Map", ActiveView::Map),
             ("tpui-sweep", "Sweep", ActiveView::Sweep),
+            ("tpui-import-sessions", "Import sessions", ActiveView::ImportSessions),
         ] {
             assert!(has_row(&mut state, label), "{label}");
             state.active_view = view;

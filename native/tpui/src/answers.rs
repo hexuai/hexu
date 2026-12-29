@@ -67,7 +67,7 @@ pub struct PresenceReport {
 }
 
 /// A list in an answer. An entry that cannot be read is left out.
-fn list<T: serde::de::DeserializeOwned>(answer: &Value, key: &str) -> Vec<T> {
+pub(crate) fn list<T: serde::de::DeserializeOwned>(answer: &Value, key: &str) -> Vec<T> {
     let items = answer.get(key).and_then(Value::as_array);
     items.into_iter().flatten().filter_map(|item| T::deserialize(item).ok()).collect()
 }
@@ -178,6 +178,8 @@ impl AppState {
                     self.show_toast(format!("Terminal not renamed: {reason}"));
                 }
             }
+            Ask::ImportableSessions { provider, generation, .. } => self.take_importable(&provider, generation, output),
+            Ask::ImportSession { key, .. } => self.take_import(&key, output),
         }
     }
 
@@ -189,6 +191,10 @@ impl AppState {
         self.stopping_work.clear();
         self.closing_tabs.clear();
         self.loss_question = None;
+        if self.session_import.is_importing() {
+            self.show_toast("The import stopped: the connection dropped");
+        }
+        self.session_import.disconnected();
     }
 
     /// Follows the messages that wait for the agent on screen.

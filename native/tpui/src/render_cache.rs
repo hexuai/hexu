@@ -999,6 +999,7 @@ pub fn compute_frame_key(
         ActiveView::Statistics => 18,
         ActiveView::Map => 19,
         ActiveView::Sweep => 20,
+        ActiveView::ImportSessions => 21,
     };
     h = hash_u64(
         h,
@@ -1070,7 +1071,8 @@ pub fn compute_frame_key(
         | (u64::from(state.config.builtin_plugin_uis.resources) << 10)
         | (u64::from(state.config.builtin_plugin_uis.map) << 11)
         | (u64::from(state.config.builtin_plugin_uis.sweep) << 12)
-        | (u64::from(state.config.use_better_paseo_sidebar_tasks_card()) << 13);
+        | (u64::from(state.config.use_better_paseo_sidebar_tasks_card()) << 13)
+        | (u64::from(state.config.builtin_plugin_uis.import_sessions) << 14);
     h = hash_u64(h, sections);
     h = hash_u64(h, state.graph.revision());
     h = hash_u64(h, state.spydr.awaiting() as u64);
@@ -2371,7 +2373,7 @@ mod tests {
         assert_ne!(k0, k_resize);
         state.left_sidebar_width -= 10.0;
         // Pages of the sidebar that are turned off
-        for id in ["tpui-skills", "tpui-schedules", "tpui-agent-graph", "tpui-agent-arena", "tpui-resources", "tpui-map", "tpui-sweep"] {
+        for id in ["tpui-skills", "tpui-schedules", "tpui-agent-graph", "tpui-agent-arena", "tpui-resources", "tpui-map", "tpui-sweep", "tpui-import-sessions"] {
             state.config.builtin_plugin_uis.set_builtin_for(id, false);
             assert_ne!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state), "{id}");
             state.config.builtin_plugin_uis.set_builtin_for(id, true);

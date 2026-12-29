@@ -57,6 +57,7 @@ mod render_cache;
 mod scratch;
 mod search;
 mod session;
+mod session_import;
 mod sidebar_tree;
 mod smooth_scroll;
 mod sound;
