@@ -1803,7 +1803,7 @@ fn show_connection_section(
             return;
         }
         if !lan_view.supported {
-            ui.label(muted(p, "The connected daemon does not support local network discovery and PIN pairing."));
+            ui.label(muted(p, "Pairing on the local network is turned off on this daemon, or the daemon is too old for it."));
             return;
         }
 
