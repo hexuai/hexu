@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 pub struct Sample {
     pub pcm: &'static [u8],
+    looping: bool,
     cursor: f64,
     pitch: f32,
     gains: [f32; 2],
@@ -17,7 +18,12 @@ impl Sample {
     pub fn new(pcm: &'static [u8], pan: f32, gain: f32, pitch: f32) -> Self {
         let pan = pan.clamp(-1.0, 1.0);
         let gains = [1.0 - pan, 1.0 + pan].map(|level| gain * (0.5 * level).sqrt());
-        Self { pcm, cursor: 0.0, pitch, gains }
+        Self { pcm, looping: false, cursor: 0.0, pitch, gains }
+    }
+
+    pub fn looping(mut self) -> Self {
+        self.looping = true;
+        self
     }
 }
 
@@ -46,9 +52,14 @@ fn mix(active: &mut Vec<Sample>, frames: &mut [[f32; 2]; BLOCK]) {
     frames.fill([0.0; 2]);
     active.retain_mut(|sample| {
         for frame in frames.iter_mut() {
-            let Some(value) = samples::read(sample.pcm, &mut sample.cursor, sample.pitch) else {
-                return false;
-            };
+            let value = samples::read(sample.pcm, &mut sample.cursor, sample.pitch).or_else(|| {
+                if !sample.looping {
+                    return None;
+                }
+                sample.cursor -= (sample.pcm.len() / 2).saturating_sub(1) as f64;
+                samples::read(sample.pcm, &mut sample.cursor, sample.pitch)
+            });
+            let Some(value) = value else { return false };
             frame[0] += value * sample.gains[0];
             frame[1] += value * sample.gains[1];
         }
@@ -86,6 +97,18 @@ fn stream(receiver: &Receiver<Sample>, stop: &AtomicBool, pipe: &mut dyn Write) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambience_wraps_while_one_shots_end() {
+        let pcm = &[0, 64, 0, 32, 0, 64];
+        let mut active = vec![Sample::new(pcm, -1.0, 1.0, 1.0).looping(), Sample::new(pcm, 1.0, 1.0, 1.0)];
+        let mut frames = [[0.0; 2]; BLOCK];
+        mix(&mut active, &mut frames);
+        mix(&mut active, &mut frames);
+        assert_eq!(frames[0], [0.5, 0.0]);
+        assert_eq!(frames[4], [0.5, 0.0]);
+        assert_eq!(active.len(), 1);
+    }
 
     #[test]
     fn overlapping_samples_pan_and_end_in_silence() {

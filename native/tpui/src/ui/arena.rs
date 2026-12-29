@@ -92,6 +92,7 @@ struct Show {
     badges: [Option<(Icon, u32, TextureHandle)>; 2],
     last: f64,
     player: Option<Arc<Effects>>,
+    lobby_audio: bool,
     last_sound: f64,
     workspace: Option<Arc<str>>,
 }
@@ -209,6 +210,7 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         badges: [None, None],
         last: ui.input(|i| i.time),
         player: None,
+        lobby_audio: false,
         last_sound: 0.0,
         workspace: workspace.map(Arc::from),
     });
@@ -243,11 +245,18 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
     }
     let session = state.arena.session_mut(workspace);
     let fight = session.fight.get_or_insert_with(Fight::lobby);
-    let audible = session.sound_enabled && visible && session.round.is_some();
-    if !audible || now - show.last_sound >= AUDIO_IDLE.as_secs_f64() {
+    let audible = session.sound_enabled && visible && !cfg!(test);
+    let lobby = audible && session.round.is_none();
+    if !audible || lobby != show.lobby_audio || (!lobby && now - show.last_sound >= AUDIO_IDLE.as_secs_f64()) {
         show.player = None;
     }
-    let before = audible.then(|| audio::Frame::capture(fight));
+    show.lobby_audio = lobby;
+    if lobby && show.player.is_none() {
+        let player = Arc::new(Effects::start());
+        player.play(audio::ambience());
+        show.player = Some(player);
+    }
+    let before = (audible && !lobby).then(|| audio::Frame::capture(fight));
     if playful
         && let Some(art) = show.art.get()
         && let Some(pointer) = response.hover_pos().filter(|pointer| rect.contains(*pointer))
@@ -257,8 +266,11 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         if antics::beckons(prop) {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if response.clicked() {
-            fight.click(prop, x, lift, theme);
+        if response.clicked()
+            && fight.click(prop, x, lift, theme).is_some()
+            && let Some(player) = &show.player
+        {
+            player.play(audio::click(prop, x, art::set(theme).wet));
         }
     }
     let mut idle = [Activity::default(), Activity::default()];
@@ -273,15 +285,16 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         fight.still(bout);
     } else if visible {
         fight.advance(dt as f32, bout, [a, b]);
+        if lobby && let Some(player) = &show.player {
+            audio::reactions(fight, |sample| player.play(sample));
+        }
         crate::motion::next_frame(&ctx);
     }
     if let Some(before) = before {
         before.play(fight, art::set(theme).wet, |sample| {
-            if !cfg!(test) {
-                show.player.get_or_insert_with(|| Arc::new(Effects::start())).play(sample);
-                show.last_sound = now;
-                ctx.request_repaint_after(AUDIO_IDLE);
-            }
+            show.player.get_or_insert_with(|| Arc::new(Effects::start())).play(sample);
+            show.last_sound = now;
+            ctx.request_repaint_after(AUDIO_IDLE);
         });
     }
 
@@ -1092,7 +1105,7 @@ mod tests {
             for (width, height) in [(308., 160.), (952., 340.), (1880., 860.)] {
                 let (_, view) = frame_stage(width, height, 1.);
                 let mut fight = Fight::lobby();
-                fight.click(Prop::Floor, -128., 10., theme);
+                let _ = fight.click(Prop::Floor, -128., 10., theme);
                 let mut idle = [Activity::default(), Activity::default()];
                 for _ in 0..180 {
                     fight.advance(1. / 60., Bout { corners: [Corner::Arriving; 2], ruling: Ruling::None }, idle.each_mut());

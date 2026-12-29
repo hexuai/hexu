@@ -189,6 +189,11 @@ pub struct Runaway {
 pub struct Antics {
     found: Vec<Secret>,
     pokes: [usize; 2],
+    pub(super) squeak: Option<f32>,
+    pub(super) splat: Option<usize>,
+    quiet: f32,
+    exchange: usize,
+    reply: Option<(usize, &'static str)>,
     /// When each fighter was last poked.
     poked: [Option<f32>; 2],
     pats: usize,
@@ -214,6 +219,19 @@ pub struct Antics {
     pub ducks: Vec<Duck>,
     pub bubbles: Vec<Bubble>,
 }
+
+const BANTER: [(&str, &str); 10] = [
+    ("I know your next move.", "Then why are you there?"),
+    ("I ran all the tests.", "You skipped the hard one."),
+    ("My sword has a name.", "Is it Blunt?"),
+    ("I fight in constant time.", "You lose in it, too."),
+    ("I trained for this.", "On the wrong data."),
+    ("You brought a duck?", "It found your bug."),
+    ("The crowd loves me.", "That's your echo."),
+    ("I can do this blindfolded.", "That explains the aim."),
+    ("I've got a backup plan.", "Good. Start there."),
+    ("I'll finish in one move.", "Resigning counts."),
+];
 
 /// What they say in each setting: a fighter when it is poked for the first, second and third time,
 /// and a beast that is petted.
@@ -429,29 +447,37 @@ impl Fight {
 /// What a click does.
 impl Fight {
     /// Someone clicked on `prop` at `x`, `lift`. Once a round has begun nobody has time for jokes.
-    pub fn click(&mut self, prop: Prop, x: f32, lift: f32, theme: Theme) {
+    pub fn click(&mut self, prop: Prop, x: f32, lift: f32, theme: Theme) -> Option<()> {
         if self.phase != Phase::Lobby || self.approval().is_some() {
-            return;
+            return None;
         }
         match prop {
-            Prop::Fighter(side) => self.poke(side, theme),
-            Prop::Beast(beast) => self.pat(beast, theme),
+            Prop::Fighter(side) => self.poke(side, theme)?,
+            Prop::Beast(beast) => self.pat(beast, theme)?,
             Prop::Judge => self.appeal(),
-            Prop::Versus => self.knock(),
+            Prop::Versus => self.knock()?,
             Prop::Disc(side) => self.farm(side, x, lift),
             Prop::Crowd => self.cheer(x, lift),
             Prop::Lamp => {
                 if self.antics.is_free() && self.antics.meal.is_none() {
                     self.start(Scene::Dark);
+                } else {
+                    return None;
                 }
             }
             Prop::Sky => self.antics.wish = Some(((x, lift), 0.0)),
             Prop::Floor => self.hatch(x, lift),
-            Prop::Duck(number) => self.ask(number),
+            Prop::Duck(number) => self.ask(number)?,
         }
+        self.antics.quiet = 0.0;
+        if !matches!(prop, Prop::Fighter(_)) {
+            self.antics.reply = None;
+        }
+        Some(())
     }
 
     fn start(&mut self, scene: Scene) {
+        self.antics.reply = None;
         self.antics.scene = Some((scene, 0.0));
         self.antics.stunts = [None; 2];
     }
@@ -472,28 +498,36 @@ impl Fight {
         self.antics.party = found == all;
     }
 
-    fn poke(&mut self, side: usize, theme: Theme) {
+    fn poke(&mut self, side: usize, theme: Theme) -> Option<()> {
         if self.antics.scene.is_some() || self.antics.is_away(side) {
-            return;
+            return None;
         }
         let other = self.antics.poked[1 - side];
         self.antics.poked[side] = Some(self.time);
         if other.is_some_and(|then| self.time - then < TOGETHER) && !self.antics.is_away(1 - side) {
             self.antics.poked = [None; 2];
             self.antics.bubbles.clear();
-            return self.start(Scene::Duet);
+            self.start(Scene::Duet);
+            return Some(());
         }
         let turn = self.antics.pokes[side] % Stunt::POKES.len();
         self.antics.pokes[side] += 1;
         self.antics.stunts[side] = Some((Stunt::POKES[turn], 0.0));
+        self.antics.reply = match turn {
+            0 => Some((1 - side, "Was that your big move?")),
+            1 => Some((1 - side, "Keep backing up.")),
+            2 => Some((1 - side, "Try aiming at one of me.")),
+            _ => None,
+        };
         let says = lines(theme).0[side];
         self.say(Speaker::Fighter(side), says.get(turn).copied().unwrap_or("Uh-oh."));
+        Some(())
     }
 
-    fn pat(&mut self, beast: usize, theme: Theme) {
+    fn pat(&mut self, beast: usize, theme: Theme) -> Option<()> {
         let busy = matches!(self.antics.meal, Some((Meal::Treat | Meal::Letters, _)));
         if busy || self.antics.runs().is_some() {
-            return;
+            return None;
         }
         let turn = if self.antics.is_free() { self.antics.pats % 3 } else { 0 };
         self.antics.pats += usize::from(self.antics.is_free());
@@ -506,6 +540,7 @@ impl Fight {
             1 => self.antics.meal = Some((Meal::Treat, 0.0)),
             _ => self.start(Scene::Escape(beast)),
         }
+        Some(())
     }
 
     fn appeal(&mut self) {
@@ -523,9 +558,9 @@ impl Fight {
         }
     }
 
-    fn knock(&mut self) {
+    fn knock(&mut self) -> Option<()> {
         if !matches!(self.letters(), Letters::Here(_)) {
-            return;
+            return None;
         }
         self.antics.knocks += 1;
         let ready = self.antics.meal.is_none() && self.antics.runs().is_none();
@@ -537,6 +572,7 @@ impl Fight {
             let aside = [-88.0, 88.0][self.antics.knocks % 2];
             self.shout(Word::Latin("BOING!"), aside, 78.0, 0.6);
         }
+        Some(())
     }
 
     fn farm(&mut self, side: usize, x: f32, lift: f32) {
@@ -585,7 +621,7 @@ impl Fight {
         self.antics.ducks.push(Duck { number, x, lift, high: 190.0, speed: 0.0, left: x > 0.0 });
     }
 
-    fn ask(&mut self, number: u32) {
+    fn ask(&mut self, number: u32) -> Option<()> {
         const ADVICE: [&str; 7] = [
             "Quack. Explain it to me.",
             "What did the error say?",
@@ -595,18 +631,44 @@ impl Fight {
             "Maybe it's a cache.",
             "Delete it. Trust me.",
         ];
-        let Some(duck) = self.antics.ducks.iter_mut().find(|duck| duck.number == number) else { return };
+        let duck = self.antics.ducks.iter_mut().find(|duck| duck.number == number)?;
         duck.speed = 150.0;
         duck.left = !duck.left;
         let advice = ADVICE[self.antics.advice % ADVICE.len()];
         self.antics.advice += 1;
         self.say(Speaker::Duck(number), advice);
         self.find(Secret::Duck);
+        Some(())
     }
 }
 
 /// What comes of it.
 impl Fight {
+    fn banter(&mut self, dt: f32) {
+        let antics = &mut self.antics;
+        if !antics.is_free() || antics.meal.is_some() || antics.toss.is_some() || antics.ruling.is_some() {
+            antics.reply = None;
+            return;
+        }
+        if !antics.bubbles.is_empty() {
+            return;
+        }
+        if let Some((side, text)) = antics.reply.take() {
+            self.say(Speaker::Fighter(side), text);
+            return;
+        }
+        antics.quiet += dt;
+        let pause = if antics.exchange == 0 { 5.0 } else { 14.0 };
+        if antics.quiet >= pause {
+            let side = antics.exchange % 2;
+            let (line, reply) = BANTER[antics.exchange % BANTER.len()];
+            antics.exchange += 1;
+            antics.quiet = 0.0;
+            antics.reply = Some((1 - side, reply));
+            self.say(Speaker::Fighter(side), line);
+        }
+    }
+
     /// Moves the jokes on, after both fighters have taken their usual places.
     pub(super) fn clown(&mut self, dt: f32) {
         let antics = &mut self.antics;
@@ -614,6 +676,8 @@ impl Fight {
             bubble.age += dt;
         }
         antics.bubbles.retain(|bubble| bubble.age < 2.2);
+        self.banter(dt);
+        let antics = &mut self.antics;
         tick(&mut antics.knock, dt, |()| KNOCK);
         tick(&mut antics.wave, dt, |_| WAVE);
         tick(&mut antics.wish, dt, |_| WISH);
@@ -625,6 +689,8 @@ impl Fight {
         {
             self.find(Secret::Shades);
         }
+        self.antics.squeak = None;
+        self.antics.splat = None;
         self.bounce(dt);
         self.fly(dt);
         for side in 0..2 {
@@ -658,6 +724,7 @@ impl Fight {
                 duck.high = 0.0;
                 // A hard landing squeaks.
                 if duck.speed < -300.0 {
+                    self.antics.squeak = Some(duck.x);
                     squeaks.push(duck.number);
                 }
                 duck.speed = if duck.speed < -60.0 { duck.speed * -0.32 } else { 0.0 };
@@ -678,6 +745,7 @@ impl Fight {
             let (vx, vy) = (aside * 150.0, 90.0 * seed);
             self.motes.push(Mote { x: home(side), lift: 50.0, vx, vy, age: 0.0, life: 0.8, kind: MoteKind::Juice, seed });
         }
+        self.antics.splat = Some(side);
         self.shout(Word::Latin("SPLAT!"), home(side) + side_of(side) * 66.0, 34.0, 0.7);
         if self.antics.is_free() {
             self.antics.stunts[side] = Some((Stunt::Splat, 0.0));
@@ -979,7 +1047,7 @@ mod tests {
     }
 
     fn click(fight: &mut Fight, prop: Prop) {
-        fight.click(prop, 150.0, 60.0, Theme::Gladiators);
+        let _ = fight.click(prop, 150.0, 60.0, Theme::Gladiators);
     }
 
     fn is_quiet(fight: &Fight) -> bool {
@@ -1060,6 +1128,23 @@ mod tests {
         });
         assert!(changes.len() > 10);
         assert!(changes.windows(2).all(|pair| pair[1] - pair[0] > 0.5), "{changes:?}");
+    }
+
+    #[test]
+    fn banter_takes_turns_and_clicks_interrupt_it() {
+        let mut fight = Fight::lobby();
+        run(&mut fight, 5.2, |_| {});
+        assert_eq!(fight.antics.bubbles[0].text, BANTER[0].0);
+        run(&mut fight, 2.3, |_| {});
+        assert_eq!(fight.antics.bubbles[0].text, BANTER[0].1);
+        assert!(fight.antics.bubbles[0].from == Speaker::Fighter(1));
+        click(&mut fight, Prop::Fighter(0));
+        run(&mut fight, 2.3, |_| {});
+        assert_eq!(fight.antics.bubbles[0].text, "Was that your big move?");
+        click(&mut fight, Prop::Fighter(0));
+        click(&mut fight, Prop::Judge);
+        run(&mut fight, 2.5, |_| {});
+        assert!(fight.antics.bubbles.is_empty());
     }
 
     #[test]

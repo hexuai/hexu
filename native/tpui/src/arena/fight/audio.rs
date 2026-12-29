@@ -1,6 +1,6 @@
 //! Compare the two ends of a visible frame. A freeze, redraw or unmute never repeats an old cue.
 
-use super::{Art, Banner, Blow, Burst, FINISH, Fight, KICK, Phase, RAY, STAR, Thumb, side_of};
+use super::{Art, Banner, Blow, Burst, FINISH, Fight, KICK, Phase, Prop, RAY, STAR, Thumb, side_of};
 use crate::sound::effects::Sample;
 
 type Clip = &'static [u8];
@@ -15,6 +15,36 @@ macro_rules! voice {
     ($side:expr, $line:literal) => {
         [clip!(concat!("blue-", $line)), clip!(concat!("red-", $line))][$side]
     };
+}
+
+pub fn ambience() -> Sample {
+    Sample::new(clip!("murmur"), 0.0, 0.55, 1.0).looping()
+}
+
+pub fn click(prop: Prop, x: f32, wet: bool) -> Sample {
+    let (pcm, gain, pitch) = match prop {
+        Prop::Fighter(side) => (voice!(side, "attack"), 0.65, 1.0),
+        Prop::Beast(_) if wet => (clip!("splash"), 0.55, 1.1),
+        Prop::Beast(_) => (clip!("roar"), 0.5, 1.1),
+        Prop::Judge => (clip!("gong"), 0.55, 1.25),
+        Prop::Versus => (clip!("block"), 0.65, 1.0),
+        Prop::Disc(side) => (clip!("blip"), 0.6, 1.2 + side as f32 * 0.2),
+        Prop::Crowd => (clip!("cheer"), 0.5, 1.0),
+        Prop::Lamp => (clip!("tick"), 0.8, 0.85),
+        Prop::Sky => (clip!("star"), 0.6, 1.0),
+        Prop::Floor => (clip!("tick"), 0.7, 1.2),
+        Prop::Duck(_) => (clip!("blip"), 0.55, 1.75),
+    };
+    Sample::new(pcm, x / 320.0, gain, pitch)
+}
+
+pub fn reactions(fight: &Fight, mut emit: impl FnMut(Sample)) {
+    if let Some(x) = fight.antics.squeak {
+        emit(Sample::new(clip!("blip"), x / 320.0, 0.45, 2.0));
+    }
+    if let Some(side) = fight.antics.splat {
+        emit(Sample::new(clip!("hit"), side_of(side) * 0.4, 0.55, 1.3));
+    }
 }
 
 pub struct Frame {
@@ -185,6 +215,21 @@ fn impact(blow: Blow, pan: f32, hit: usize, pitch: f32, play: &mut impl FnMut(Cl
 mod tests {
     use super::*;
     use crate::arena::fight::{Activity, Bout, Corner, Ruling};
+
+    #[test]
+    fn lobby_reactions_play_once_on_impact() {
+        let mut fight = Fight::lobby();
+        for prop in [Prop::Floor, Prop::Crowd] {
+            assert!(fight.click(prop, 120.0, 0.0, crate::arena::Theme::Gladiators).is_some());
+        }
+        let mut clips = Vec::new();
+        for _ in 0..120 {
+            fight.clown(1.0 / 30.0);
+            reactions(&fight, |sample| clips.push(sample.pcm));
+        }
+        assert_eq!(clips.len(), 2);
+        assert!(clips.contains(&clip!("hit")) && clips.contains(&clip!("blip")));
+    }
 
     fn watch(fight: &mut Fight, ruling: Ruling, wet: bool) -> Vec<Clip> {
         let bout = Bout { corners: [Corner::Fighting; 2], ruling };
