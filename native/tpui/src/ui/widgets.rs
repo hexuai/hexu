@@ -1097,19 +1097,24 @@ impl<'a> TextButton<'a> {
         self
     }
 
+    fn galley(&self, ui: &Ui) -> Arc<egui::Galley> {
+        cached_no_wrap_galley(ui.painter(), self.label, ui_font(Weight::Medium, 13.0), Color32::PLACEHOLDER)
+    }
+
+    const fn icon_width(&self) -> f32 {
+        if self.busy || self.icon.is_some() { 20.0 } else { 0.0 }
+    }
+
+    /// How wide [`Self::show`] makes it.
+    pub fn width(&self, ui: &Ui) -> f32 {
+        (self.galley(ui).size().x + self.icon_width() + 2.0 * self.kind.padding()).ceil()
+    }
+
     pub fn show(self, ui: &mut Ui, p: &Palette) -> Response {
-        let galley = cached_no_wrap_galley(
-            ui.painter(),
-            self.label,
-            ui_font(Weight::Medium, 13.0),
-            Color32::PLACEHOLDER,
-        );
-        let icon_w = if self.busy || self.icon.is_some() { 20.0 } else { 0.0 };
+        let galley = self.galley(ui);
+        let icon_w = self.icon_width();
         let pad = self.kind.padding();
-        let size = Vec2::new(
-            (galley.size().x + icon_w + 2.0 * pad).ceil(),
-            ui_row(CONTROL_HEIGHT),
-        );
+        let size = Vec2::new(self.width(ui), ui_row(CONTROL_HEIGHT));
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         crate::render_cache::record_widget(&resp);
         if p.win2k {
