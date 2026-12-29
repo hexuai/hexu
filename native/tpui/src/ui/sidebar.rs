@@ -2419,7 +2419,10 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         .clicked();
     if state.config.builtin_plugin_uis.use_yolo() {
         x -= button_step + 7.0;
-        let yolo_tip = if state.yolo_mode {
+        let left = state.yolo_until.map(|until| (until - state.frame_now_secs).max(0) / 60 + 1);
+        let yolo_tip = if let Some(minutes) = left.filter(|_| state.yolo_mode) {
+            format!("YOLO mode is on for {minutes} more min. Click to turn off.")
+        } else if state.yolo_mode {
             if state.yolo_total_approved > 0 {
                 format!(
                     "YOLO mode is on ({} auto-approved). Click to turn off.",

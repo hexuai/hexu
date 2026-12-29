@@ -2849,8 +2849,12 @@ pub struct AppState {
     open_first_later: bool,
     /// Automatically approves agent approval requests while active.
     pub yolo_mode: bool,
+    /// When YOLO mode turns itself off, in Unix seconds. Without it, it stays on.
+    pub yolo_until: Option<i64>,
     /// Shows the warning dialog before turning YOLO mode on.
     pub yolo_confirm_open: bool,
+    /// What the `paseo-yolo` plugin approves by itself on this daemon, once it answered.
+    pub yolo_plugin: Option<YoloPlugin>,
     /// An answer from the keyboard, until the card of the request takes it.
     pub approval_key: Option<ApprovalKey>,
     /// Whether a text field had the focus in the last frame.
@@ -2882,6 +2886,15 @@ pub struct AppState {
     pub browser: BrowserUiState,
     /// Last workspace id pushed to the WebSocket client for browser automation fallback.
     last_reported_browser_workspace: Option<String>,
+}
+
+/// What `paseo-yolo` answers about itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct YoloPlugin {
+    pub enabled: bool,
+    /// In Unix milliseconds.
+    pub expires_at: Option<i64>,
 }
 
 /// Record of a permission request automatically approved by YOLO mode.
@@ -3132,7 +3145,9 @@ impl AppState {
             on_agents: OnAgents::OpenFirst,
             open_first_later: false,
             yolo_mode: false,
+            yolo_until: None,
             yolo_confirm_open: false,
+            yolo_plugin: None,
             approval_key: None,
             was_editing: false,
             yolo_approved: HashSet::new(),
@@ -4547,6 +4562,7 @@ impl AppState {
                 serde_json::json!({}),
             ),
             ActiveView::Cleanup => return self.trigger_cleanup_scan(),
+            ActiveView::Yolo => return self.ask_yolo_plugin("yolo.status"),
             _ => return,
         };
         self.send_cmd(UiCommand::PluginRpc {
@@ -5098,6 +5114,7 @@ impl AppState {
         };
         had_local = true;
         let _ = had_local;
+        self.expire_yolo_mode(jiff::Timestamp::now().as_second());
         let budget_start = Instant::now();
         let (mut agents_dirty, mut workspaces_dirty, mut listed, mut warm) =
             (false, false, false, false);
@@ -6511,6 +6528,10 @@ impl AppState {
                         {
                             self.show_toast(format!("Could not load accounts: {reason}"));
                         }
+                    } else if method == "yolo.status" {
+                        log::warn!("could not ask paseo-yolo for its state: {reason}");
+                    } else if method == "yolo.disable" {
+                        self.show_toast(format!("The paseo-yolo plugin is still on: {reason}"));
                     } else if method == "settings.aliases.read" && self.active_view != ActiveView::Aliases {
                         // Every connection asks for them, also where the plugin is not installed.
                         log::info!("could not read the aliases: {reason}");
@@ -6934,6 +6955,9 @@ impl AppState {
                     1 => "Ended 1 subagent.".to_owned(),
                     count => format!("Ended {count} subagents."),
                 });
+            }
+            ("paseo-yolo", "yolo.status" | "yolo.disable") => {
+                self.yolo_plugin = serde_json::from_value(output).ok();
             }
             ("paseo-daybreak", "daybreak.toggle") => {
                 self.show_toast("Daybreak updated");
@@ -8603,7 +8627,9 @@ impl AppState {
         self.voice_drafts = Default::default();
         self.staged_switches.clear();
         self.yolo_mode = false;
+        self.yolo_until = None;
         self.yolo_confirm_open = false;
+        self.yolo_plugin = None;
         self.yolo_approved.clear();
         self.yolo_audit_log.clear();
         self.yolo_total_approved = 0;
@@ -10506,6 +10532,22 @@ impl AppState {
             return;
         }
 
+        // Handle `/yolo [off|log]`
+        if self.config.builtin_plugin_uis.use_yolo() && (text == "/yolo" || text.starts_with("/yolo ")) {
+            match text["/yolo".len()..].trim() {
+                "" if self.yolo_mode => self.show_toast("YOLO mode is on already. Use /yolo off to turn it off."),
+                "" => self.yolo_confirm_open = true,
+                "off" => self.disable_yolo_mode(),
+                "log" => self.open_view(ActiveView::Yolo),
+                _ => {
+                    self.show_toast("Use /yolo, /yolo off or /yolo log");
+                    return;
+                }
+            }
+            self.composer_text.clear();
+            return;
+        }
+
         if self.use_builtin_daybreak()
             && let Some(args) = text.strip_prefix("/daybreak")
             && (args.is_empty() || args.starts_with(char::is_whitespace))
@@ -10956,6 +10998,56 @@ impl AppState {
         }
     }
 
+    /// Enables YOLO mode for `minutes`, or until it is turned off.
+    pub fn enable_yolo_mode_for(&mut self, minutes: Option<u32>) {
+        self.enable_yolo_mode();
+        if self.yolo_mode {
+            self.yolo_until = minutes.map(|minutes| jiff::Timestamp::now().as_second() + i64::from(minutes) * 60);
+        }
+    }
+
+    /// Moves the end of YOLO mode `minutes` further away, at most to a day from now.
+    pub fn extend_yolo_mode(&mut self, minutes: u32) {
+        let now = jiff::Timestamp::now().as_second();
+        if let Some(until) = &mut self.yolo_until {
+            *until = (*until + i64::from(minutes) * 60).min(now + 86_400);
+        }
+    }
+
+    /// Turns YOLO mode off once its time is over. Runs before any request is approved.
+    pub fn expire_yolo_mode(&mut self, now: i64) {
+        if self.yolo_mode && self.yolo_until.is_some_and(|until| now >= until) {
+            self.disable_yolo_mode();
+            self.show_toast("YOLO mode is off: its time is over");
+        }
+    }
+
+    /// Asks the `paseo-yolo` plugin whether it approves requests on the daemon.
+    pub fn ask_yolo_plugin(&self, method: &str) {
+        if self.has_plugin("paseo-yolo") {
+            self.send_cmd(UiCommand::PluginRpc { plugin_id: "paseo-yolo".into(), method: method.into(), input: json!({}) });
+        }
+    }
+
+    /// The commands that built-in plugin interfaces add to the message box of an agent.
+    pub fn builtin_slash_commands(&self, provider: Option<&str>) -> Vec<crate::answers::SlashCommand> {
+        let ui = &self.config.builtin_plugin_uis;
+        let daybreak = provider == Some("codex") && self.use_builtin_daybreak() && self.has_plugin("paseo-daybreak");
+        let all = [
+            (ui.use_yolo(), "yolo", "[off|log]", "Approve requests of agents without asking"),
+            (daybreak, "daybreak", "[on|off]", "Turn Daybreak on or off for this chat"),
+            (self.use_builtin_better_paseo(), "bp-timeline", "[1|2|3]", "Choose how much detail agent steps show"),
+        ];
+        let shown = all.into_iter().filter(|(is_on, ..)| *is_on);
+        shown
+            .map(|(_, name, hint, description)| crate::answers::SlashCommand {
+                name: name.into(),
+                description: description.into(),
+                argument_hint: hint.into(),
+            })
+            .collect()
+    }
+
     /// Enables YOLO mode and approves pending permission requests.
     pub fn enable_yolo_mode(&mut self) {
         self.yolo_confirm_open = false;
@@ -10963,6 +11055,7 @@ impl AppState {
             return;
         }
         self.yolo_mode = true;
+        self.yolo_until = None;
         let approved = self.auto_approve_all_pending_permissions();
         match approved {
             0 => self.show_toast("YOLO mode on"),
@@ -10975,6 +11068,7 @@ impl AppState {
         self.yolo_confirm_open = false;
         if self.yolo_mode {
             self.yolo_mode = false;
+            self.yolo_until = None;
             self.yolo_approved.clear();
             self.show_toast("YOLO mode off");
         }
