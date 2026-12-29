@@ -981,7 +981,8 @@ impl ProcessMonitor {
         drop(sampling);
         self.signal.changed.notify_one();
         if active && self.samples.is_none() {
-            let (tx, rx) = crossbeam_channel::unbounded();
+            // Nobody reads samples while the window is hidden. The sampler waits then.
+            let (tx, rx) = crossbeam_channel::bounded(1);
             let (signal, ctx) = (Arc::clone(&self.signal), ctx.clone());
             let spawned = std::thread::Builder::new()
                 .name("paseo-processes".into())
@@ -1637,6 +1638,15 @@ mod tests {
         result.expect("the child can be ended");
         assert!(!status.success());
         assert!(monitor.snapshot.processes.iter().all(|p| p.pid != found.pid));
+    }
+
+    #[test]
+    fn samples_that_nobody_reads_do_not_pile_up() {
+        let mut monitor = ProcessMonitor::default();
+        monitor.set_active(true, true, &egui::Context::default());
+        let samples = monitor.samples.as_ref().expect("the sampler runs");
+        assert_eq!(samples.capacity(), Some(1));
+        monitor.set_active(false, false, &egui::Context::default());
     }
 
     #[test]
