@@ -1124,8 +1124,14 @@ impl AppConfig {
     /// or `merge_hosts` asynchronously off the startup critical path).
     pub fn load_fast() -> Self {
         let path = Self::config_path();
-        let mut cfg = if let Ok(raw) = std::fs::read_to_string(&path) {
-            serde_json::from_str::<Self>(&raw).unwrap_or_default()
+        let mut cfg = if let Ok(raw) = std::fs::read(&path) {
+            serde_json::from_slice::<Self>(&raw).unwrap_or_else(|err| {
+                log::warn!("cannot read the settings in {}: {err}", path.display());
+                if Self::save_path().is_some() {
+                    keep_unreadable(&path, &raw);
+                }
+                Self::default()
+            })
         } else {
             let mut imported = Self::default();
             imported.import_official_paseo_settings();
@@ -1486,17 +1492,23 @@ impl ConfigWriter {
     }
 }
 
+/// Readable by the user only, since a saved host can have a password.
 fn write_config_atomic(path: &std::path::Path, json: &str) {
     let Some(parent) = path.parent() else {
         return;
     };
-    let tmp_path = parent.join(format!("config.json.tmp.{}", std::process::id()));
-    let result = std::fs::create_dir_all(parent)
-        .and_then(|()| std::fs::write(&tmp_path, json))
-        .and_then(|()| std::fs::rename(&tmp_path, path));
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(&tmp_path);
+    if let Err(err) = crate::session::write_private(parent, "config.json", json.as_bytes()) {
         log::warn!("could not save settings to {}: {err}", path.display());
+    }
+}
+
+/// Copies settings that cannot be read to `config.json.broken`, because the next save replaces them.
+fn keep_unreadable(path: &std::path::Path, raw: &[u8]) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if let Err(err) = crate::session::write_private(parent, "config.json.broken", raw) {
+        log::warn!("could not keep a copy of the unreadable settings: {err}");
     }
 }
 
@@ -1592,6 +1604,29 @@ mod tests {
     #[test]
     fn tests_leave_the_settings_of_the_user_alone() {
         assert_eq!(AppConfig::save_path(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_and_the_copy_of_unreadable_ones_are_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join(format!("tpui-private-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, "{ \"hosts\": [").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        keep_unreadable(&path, &std::fs::read(&path).unwrap());
+        write_config_atomic(&path, "{}");
+
+        let broken = dir.join("config.json.broken");
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "{ \"hosts\": [");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        for file in [&path, &broken] {
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
