@@ -31,6 +31,19 @@ export const DAEMON_SETTINGS = {
   },
 };
 
+/** The folders that the daemon can have a filesystem of its own for, by setting. */
+export const MOUNTS: Record<string, string> = {
+  "tmp-mount": "/tmp",
+  "var-tmp-mount": "/var/tmp",
+  "cache-mount": join(homedir(), ".cache"),
+};
+
+const mount = (folder: string): Setting => ({
+  default: "none",
+  help: `the daemon's ${folder} on Linux: tmpfs, an absolute path to a writable directory, or none`,
+  check: (value) => value === "none" || value === "tmpfs" || value.startsWith("/"),
+});
+
 export const SETTINGS: Record<string, Setting> = {
   memory: {
     default: "80%",
@@ -57,11 +70,9 @@ export const SETTINGS: Record<string, Setting> = {
     help: "what sets the limits: auto, systemd, cgroup, ulimit (memory of each process only), or none",
     check: (value) => ["auto", "systemd", "cgroup", "ulimit", "none"].includes(value),
   },
-  "tmp-mount": {
-    default: "none",
-    help: "the daemon's /tmp on Linux: tmpfs, an absolute path to a writable directory, or none",
-    check: (value) => value === "none" || value === "tmpfs" || value.startsWith("/"),
-  },
+  "tmp-mount": mount("/tmp"),
+  "var-tmp-mount": mount("/var/tmp"),
+  "cache-mount": mount("~/.cache"),
 };
 
 export type Config = Record<string, string>;

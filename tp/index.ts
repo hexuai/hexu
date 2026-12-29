@@ -24,7 +24,7 @@ import { daemonStatus, daemonText, observeDaemon, restart, start, stop } from ".
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
-import { CONFIG, DAEMON_SETTINGS, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
+import { CONFIG, DAEMON_SETTINGS, MOUNTS, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import { VERSION } from "./version.ts";
 
 // Not api.github.com, which allows 60 anonymous requests an hour per address. Overridable so a
@@ -655,7 +655,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const changed = saveSetting(name, command === "config set" ? args.value : undefined);
       const row = settingRow(name, savedConfig());
       result({ ...row, changed }, `${name}: ${row.value}`);
-      if (changed) note(name === "tmp-mount"
+      if (changed) note(Object.hasOwn(MOUNTS, name)
         ? "apply the mount to the daemon and terminal workers with tp stop followed by tp start"
         : "a running daemon keeps its limits until: tp restart");
       return;

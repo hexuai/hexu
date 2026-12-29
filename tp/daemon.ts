@@ -5,7 +5,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { note, warn } from "./cli.ts";
 import { fail } from "./errors.ts";
-import { bytes, cores, read, savedConfig, SETTINGS } from "./settings.ts";
+import { bytes, cores, MOUNTS, read, savedConfig, SETTINGS } from "./settings.ts";
 import type { Config } from "./settings.ts";
 
 const CGROUPS = "/sys/fs/cgroup";
@@ -124,15 +124,20 @@ function resourceSandbox(config: Config): Sandbox {
   return found ?? fail("unsupported", `sandbox ${wanted} does not work here`, "run: tp config unset sandbox");
 }
 
-function underTmp(path: string): boolean {
-  return path === "/tmp" || path.startsWith("/tmp/");
+function isIn(folder: string, path: string): boolean {
+  return path === folder || path.startsWith(`${folder}/`);
 }
 
-function tmpMount(config: Config, home: string): string[] {
-  const source = config["tmp-mount"] ?? SETTINGS["tmp-mount"].default;
-  if (source === "none") return [];
-  if (process.platform !== "linux") fail("unsupported", "tmp-mount needs Linux");
-  if (underTmp(home)) fail("unsupported", "tmp-mount needs a Paseo home outside /tmp");
+/** Runs a command with other filesystems at the folders of `MOUNTS` that are set. */
+function ownMounts(config: Config, home: string): string[] {
+  const mounts = Object.entries(MOUNTS).flatMap(([name, folder]) => {
+    const source = config[name] ?? SETTINGS[name].default;
+    if (source === "none") return [];
+    // Bubblewrap does not follow a link to an absolute path.
+    return [{ name, source, folder, target: existsSync(folder) ? realpathSync(folder) : folder }];
+  });
+  if (mounts.length === 0) return [];
+  if (process.platform !== "linux") fail("unsupported", `${mounts[0].name} needs Linux`);
 
   // Paseo publishes its owner socket here so clients outside the mount namespace can reach it.
   const runtime = process.env.XDG_RUNTIME_DIR ?? "";
@@ -142,29 +147,40 @@ function tmpMount(config: Config, home: string): string[] {
   } catch {
     // The path is checked below.
   }
-  if (!runtimePath || underTmp(runtime) || underTmp(runtimePath) ||
-    Buffer.byteLength(join(runtime, "paseo", "owner-0000000000000000.sock")) > 103) {
-    fail("unsupported", "tmp-mount needs a short XDG_RUNTIME_DIR outside /tmp for Paseo IPC");
+  const isShort = Buffer.byteLength(join(runtime, "paseo", "owner-0000000000000000.sock")) <= 103;
+  for (const { name, folder, target } of mounts) {
+    const isHidden = (path: string) => isIn(folder, path) || isIn(target, path);
+    if (isHidden(home)) fail("unsupported", `${name} needs a Paseo home outside ${folder}`);
+    if (!runtimePath || !isShort || isHidden(runtime) || isHidden(runtimePath)) {
+      fail("unsupported", `${name} needs a short XDG_RUNTIME_DIR outside ${folder} for Paseo IPC`);
+    }
   }
 
-  const mount = source === "tmpfs" ? ["--perms", "01777", "--tmpfs", "/tmp"] : ["--bind", source, "/tmp"];
-  const command = ["bwrap", "--dev-bind", "/", "/", ...mount,
-    "--setenv", "TMPDIR", "/tmp", "--setenv", "TMP", "/tmp", "--setenv", "TEMP", "/tmp", "--"];
+  const command = ["bwrap", "--dev-bind", "/", "/"];
+  for (const { name, source, target } of mounts) {
+    const mode = name === "cache-mount" ? "0700" : "01777";
+    command.push(...(source === "tmpfs" ? ["--perms", mode, "--tmpfs", target] : ["--bind", source, target]));
+    const variables = { "tmp-mount": ["TMPDIR", "TMP", "TEMP"], "cache-mount": ["XDG_CACHE_HOME"] }[name] ?? [];
+    for (const variable of variables) command.push("--setenv", variable, MOUNTS[name]);
+  }
+  command.push("--");
   const probe = spawnSync(command[0], [...command.slice(1), "sh", "-c",
-    'test -d /tmp && test -w /tmp && test -x /tmp && test -d "$XDG_RUNTIME_DIR" && test -w "$XDG_RUNTIME_DIR"'],
-    { encoding: "utf8" });
+    'for folder in "$XDG_RUNTIME_DIR" "$@"; do test -d "$folder" && test -w "$folder" && test -x "$folder" || exit 1; done',
+    "sh", ...mounts.map(({ target }) => target)], { encoding: "utf8" });
   if (probe.status !== 0) {
     const detail = probe.error?.message ?? (probe.stderr ?? "").trim();
-    fail("unsupported", `cannot mount ${source} at /tmp${detail ? `: ${detail}` : ""}`,
-      "check Bubblewrap, user namespaces and directory permissions; or run: tp config unset tmp-mount");
+    const wanted = mounts.map(({ source, folder }) => `${source} at ${folder}`).join(", ");
+    fail("unsupported", `cannot mount ${wanted}${detail ? `: ${detail}` : ""}`,
+      "check Bubblewrap, user namespaces and directory permissions; or run: " +
+        mounts.map(({ name }) => `tp config unset ${name}`).join(" or "));
   }
   return command;
 }
 
 function sandboxFor(config: Config, home: string[]): Sandbox {
-  const mount = tmpMount(config, home[1]);
+  const mounts = ownMounts(config, home[1]);
   const sandbox = resourceSandbox(config);
-  return { name: sandbox.name, command: [...sandbox.command, ...mount] };
+  return { name: sandbox.name, command: [...sandbox.command, ...mounts] };
 }
 
 function gib(size: number): string {
