@@ -388,14 +388,25 @@ impl PaseoApp {
 
     /// Restarts into a new build when the user asked for it or has paused.
     fn poll_update(&mut self) {
+        self.state.tp_updates.poll(&self.ctx);
+        let check_now = std::mem::take(&mut self.state.check_updates_requested);
+        let install_now = std::mem::take(&mut self.state.install_update_requested);
         let Some(updater) = &mut self.updater else {
             return;
         };
         let paused = updater.poll(&self.ctx);
         self.state.update_ready = updater.available;
         if let Some(releases) = &mut updater.releases {
+            if install_now {
+                releases.install_now();
+            } else if check_now {
+                releases.check_now();
+            }
             releases.poll(self.state.config.download_updates);
             self.state.updates_itself = true;
+            if self.state.update_status != releases.status {
+                self.state.update_status.clone_from(&releases.status);
+            }
             if self.state.update_note != releases.note {
                 self.state.update_note.clone_from(&releases.note);
             }

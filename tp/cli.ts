@@ -42,6 +42,18 @@ const FORCE: Arg = { name: "--force", type: "boolean", description: "allow stopp
 const FOLLOW: Arg = { name: "--follow", short: "-f", type: "boolean", description: "keep reading new log output" };
 const LINES: Arg = { name: "--lines", short: "-n", type: "integer", default: "100", description: "number of recent lines" };
 const DRY_RUN: Arg = { name: "--dry-run", type: "boolean", description: "preview eligible releases" };
+const CHECK: Arg = { name: "--check", type: "boolean", description: "check for available updates without installing" };
+const ONLY: Arg = {
+  name: "--only",
+  type: "string",
+  enum: ["tp", "paseo-tp", "tpui"],
+  description: "update only one component",
+};
+const APPIMAGE: Arg = {
+  name: "--appimage",
+  type: "boolean",
+  description: "use the Linux x64 AppImage instead of the raw tpui binary",
+};
 const MIGRATE_DRY_RUN: Arg = { name: "--dry-run", type: "boolean", description: "inspect and show planned fixes without prompting or changing files" };
 const FIX: Arg = { name: "--fix", type: "boolean", description: "apply safe, reversible fixes for user-owned conflicts" };
 const APPLY: Arg = { name: "--apply", type: "boolean", description: "same as --fix" };
@@ -156,28 +168,29 @@ export const COMMANDS: Command[] = [
   {
     name: "install",
     description: "Install the latest release, or a local build",
-    notes: "Installs the native CLI as paseo-tp and, on Linux x64, the tpui desktop client. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
-    examples: ["tp install", "tp install dist/paseo-tp-linux-x64"],
+    notes: "Installs the native CLI as paseo-tp and, on Linux x64 and Windows x64, the tpui desktop client. Pass --appimage on Linux x64 to install tpui as an AppImage. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
+    examples: ["tp install", "tp install --appimage", "tp install dist/paseo-tp-linux-x64"],
     effects: "idempotent",
-    args: [{ name: "file", type: "path", description: "paseo-tp from make dist" }],
-    errors: INSTALL,
+    args: [{ name: "file", type: "path", description: "paseo-tp from make dist" }, APPIMAGE],
+    errors: [...INSTALL, "unsupported"],
     output: { cardinality: "single", fields: [{ name: "tag", type: "string" }, { name: "path", type: "string" }, CHANGED] },
   },
   {
     name: "update",
     aliases: ["upgrade"],
-    description: "Update tp and Paseo to the latest release",
-    notes: "Run tp restart to switch a running daemon to the installed release.",
-    examples: ["tp update"],
+    description: "Update tp, paseo-tp and tpui to the latest release",
+    notes: "Pass --check to inspect available updates without installing, --only to update one component, or --appimage on Linux x64 to use the AppImage. Run tp restart to switch a running daemon to the installed release.",
+    examples: ["tp update", "tp update --check", "tp update --only tpui", "tp update --only paseo-tp", "tp update --appimage"],
     effects: "idempotent",
-    args: [],
-    errors: INSTALL,
+    args: [CHECK, ONLY, APPIMAGE],
+    errors: [...INSTALL, "unsupported"],
     output: {
       cardinality: "single",
       fields: [
         { name: "tag", type: "string" },
         { name: "tp_changed", type: "boolean" },
         { name: "paseo_changed", type: "boolean" },
+        { name: "tpui_changed", type: "boolean" },
         CHANGED,
       ],
     },
@@ -207,7 +220,7 @@ export const COMMANDS: Command[] = [
         { name: "path", type: "string", nullable: true },
         { name: "link", type: "string", description: "command that tp manages" },
         { name: "link_target", type: "string", nullable: true },
-        { name: "tpui", type: "string", nullable: true, description: "installed desktop client; Linux only" },
+        { name: "tpui", type: "string", nullable: true, description: "installed desktop client" },
         { name: "daemon", type: "object", nullable: true, fields: DAEMON },
       ],
     },
@@ -548,7 +561,7 @@ export function parse(argv: string[]): Invocation {
   }
   const words: string[] = [];
   const options: Record<string, string> = {};
-  const local = [HOME, FORCE, FOLLOW, LINES, DRY_RUN, FIX, APPLY, YES, INCLUDE_DAEMON, INSTALL_SERVICE];
+  const local = [HOME, FORCE, FOLLOW, LINES, DRY_RUN, CHECK, ONLY, APPIMAGE, FIX, APPLY, YES, INCLUDE_DAEMON, INSTALL_SERVICE];
   const known = [...GLOBAL, ...local];
   let onlyWords = false;
   for (let index = 0; index < argv.length; index++) {

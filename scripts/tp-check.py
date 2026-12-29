@@ -159,6 +159,33 @@ def check_install(tp: str) -> None:
         done = run("install", str(local))
         assert done.returncode == 4 and os.listdir(links) == ["paseo-tp"], done
         assert (links / "paseo-tp").read_text(encoding="utf-8") == "other"
+
+        # Exercise `tp update --check`, `--only tpui`, and Linux `--appimage`.
+        (links / "paseo-tp").unlink()
+        latest = "v1.2.3-4"
+        release(latest, PASEO % "four", UI)
+        if has_ui:
+            appimage_name = "tpui-linux-x64.AppImage"
+            appimage_body = (UI + "# appimage-v4\n").encode()
+            appimage_sum = hashlib.sha256(appimage_body).hexdigest()
+            files[f"/download/{latest}/{appimage_name}"] = appimage_body
+            files[f"/download/{latest}/{appimage_name}.sha256"] = f"{appimage_sum}  {appimage_name}\n".encode()
+        chk = json.loads(run("update", "--check").stdout)
+        assert chk["tag"] == latest and chk["paseo_update_available"] is True and chk["update_available"] is True, chk
+        done = run("install")
+        assert done.returncode == 0 and installed() == ("four", has_ui), done
+        chk_done = json.loads(run("update", "--check", "--only", "paseo-tp").stdout)
+        assert chk_done["paseo_update_available"] is False and chk_done["update_available"] is False, chk_done
+        if has_ui:
+            up_img = run("update", "--only", "tpui", "--appimage")
+            assert up_img.returncode == 0 and json.loads(up_img.stdout)["tpui_changed"] is True, up_img
+            assert os.readlink(links / "tpui") == str(opt / "current" / "tpui.AppImage")
+            chk_img = json.loads(run("update", "--check", "--only", "tpui", "--appimage").stdout)
+            assert chk_img["tpui_update_available"] is False, chk_img
+            # Updating again is a no-op when SHA-256 matches.
+            up_again = run("update", "--only", "tpui")
+            assert up_again.returncode == 0 and json.loads(up_again.stdout)["tpui_changed"] is False, up_again
+        assert run("remove").returncode == 0
     server.shutdown()
 
 

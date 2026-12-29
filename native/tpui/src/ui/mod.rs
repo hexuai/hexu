@@ -904,6 +904,11 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
     let bug_obstacle = crate::bug_reports::obstacle(state);
     let features = state.features();
+    let working_agents = state
+        .agents
+        .values()
+        .filter(|agent| !agent.snapshot.is_finished())
+        .count();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -915,8 +920,13 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             time: state.build_time.as_deref(),
             update_ready: state.update_ready,
             updates_itself: state.updates_itself,
+            managed_by_tp: crate::releases::is_managed_by_tp(),
+            package_label: crate::releases::package_label(),
+            status: &state.update_status,
             note: state.update_note.as_deref(),
         },
+        &mut state.tp_updates,
+        working_agents,
         daemon_settings::DaemonView {
             connected: tone == ConnectionTone::Connected,
             config: state.daemon_config.as_mut().filter(|_| tone == ConnectionTone::Connected),
@@ -958,6 +968,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ui.ctx().request_repaint();
     }
     state.restart_requested |= action.restart;
+    state.check_updates_requested |= action.check_updates;
+    state.install_update_requested |= action.install_tpui_update;
     dispatch_settings(state, action.daemon_patch, action.voice_action);
     if action.test_alert {
         state.test_alert();
