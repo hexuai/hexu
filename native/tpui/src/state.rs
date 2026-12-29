@@ -2344,13 +2344,14 @@ fn note_quota_stop(agent: &mut AgentSnapshot, item: &TimelineItem, timestamp: &s
                 && data["continuedIn"].is_null();
             stopped.then(|| data["at"].as_str().unwrap_or(timestamp))
         }
-        TimelineItem::AssistantMessage { text, .. } if agent.provider == "claude" => {
-            let notice = text.to_lowercase().replace('’', "'");
-            let stopped = (notice.starts_with("you've hit your ") || notice.starts_with("you've reached your "))
-                && notice.contains("limit")
-                && notice.contains("·")
-                && notice.contains("reset");
-            stopped.then_some(timestamp)
+        TimelineItem::Error { message } => {
+            crate::protocol::is_rate_limit_error(message).then_some(timestamp)
+        }
+        TimelineItem::Notification { level, message } if level.eq_ignore_ascii_case("error") => {
+            crate::protocol::is_rate_limit_error(message).then_some(timestamp)
+        }
+        TimelineItem::AssistantMessage { text, .. } => {
+            crate::protocol::is_rate_limit_notice(text).then_some(timestamp)
         }
         _ => None,
     };
@@ -10735,6 +10736,30 @@ mod tests {
 
     fn item(value: serde_json::Value) -> TimelineItem {
         serde_json::from_value(value).expect("timeline item")
+    }
+
+    #[test]
+    fn quota_errors_set_status_across_providers() {
+        for (provider, error) in [
+            ("claude", json!({"type": "assistant_message", "text": "You've hit your 5-hour limit · resets 1am (Asia/Singapore)"})),
+            ("codex", json!({"type": "assistant_message", "text": "[System Error] You've hit your 5-hour limit · resets 1am (Asia/Singapore)\n\ncode: rate_limit"})),
+            ("opencode", json!({"type": "error", "message": "HTTP 429: RESOURCE_EXHAUSTED"})),
+            ("grok", json!({"type": "assistant_message", "text": "[System Error] ACP prompt failed: status code: 429"})),
+            ("antigravity", json!({"type": "assistant_message", "text": "[System Error] You have exhausted your capacity on this model."})),
+            ("microagent", json!({"type": "assistant_message", "text": "[System Error] rate_limit: slow down"})),
+            ("custom-provider", json!({"type": "notification", "level": "error", "message": "Request failed (HTTP/2 429)"})),
+        ] {
+            let mut agent: AgentSnapshot = serde_json::from_value(json!({
+                "provider": provider, "status": "idle", "requiresAttention": true,
+            })).unwrap();
+            let timestamp = "2026-12-28T00:01:00Z";
+            let discussion = item(json!({
+                "type": "assistant_message", "text": "We should handle rate_limit errors here.",
+            }));
+            assert!(!note_quota_stop(&mut agent, &discussion, timestamp));
+            assert!(note_quota_stop(&mut agent, &item(error), timestamp));
+            assert_eq!(agent.agent_status(), AgentStatus::RateLimited);
+        }
     }
 
     #[test]

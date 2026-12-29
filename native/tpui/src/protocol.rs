@@ -1354,16 +1354,57 @@ impl AgentSnapshot {
     }
 }
 
-fn is_rate_limit_error(error: &str) -> bool {
-    let error = error.to_lowercase().replace('’', "'");
-    [
+pub(crate) fn is_rate_limit_error(error: &str) -> bool {
+    let error = error.trim_start().to_lowercase().replace('’', "'");
+    is_quota_reset_notice(&error) || has_http_rate_limit_status(&error) || [
         "rate limit", "rate_limit", "usage_limit_reached", "usage limit has been reached",
         "hit your usage limit", "hit your limit", "reached your usage limit", "quota exceeded",
         "quota exhausted", "quota reached", "exhausted your quota", "too many requests",
-        "resource_exhausted", "usage limit reached",
+        "resource_exhausted", "usage limit reached", "insufficient_quota", "quota_exceeded",
+        "exceeded your current quota", "quota has been exceeded", "rate-limit",
+        "ratelimiterror", "rateexceeded", "too_many_requests", "toomanyrequestsexception",
+        "ratelimitexceeded", "rate_limit_exceeded", "usage limit exceeded", "usage_limit_exceeded",
+        "quotaexceeded", "quota limit exceeded", "quota has been exhausted",
+        "exhausted your capacity on this model", "request limit exceeded",
     ]
     .iter()
     .any(|phrase| error.contains(phrase))
+}
+
+fn has_http_rate_limit_status(error: &str) -> bool {
+    let mut words = error
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '/' | '.'))
+        .map(|word| word.trim_matches('.'))
+        .filter(|word| !word.is_empty());
+    let mut previous = words.next().unwrap_or_default();
+    if previous == "429" {
+        return true;
+    }
+    for word in words {
+        if word == "429"
+            && matches!(previous, "http" | "http/1.0" | "http/1.1" | "http/2" | "http/3"
+                | "code" | "status" | "error" | "statuscode" | "status_code")
+        {
+            return true;
+        }
+        previous = word;
+    }
+    false
+}
+
+pub(crate) fn is_rate_limit_notice(text: &str) -> bool {
+    let text = text.trim_start();
+    if let Some(error) = text.strip_prefix("[System Error]").or_else(|| text.strip_prefix("[Error]")) {
+        return is_rate_limit_error(error);
+    }
+    text.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("you"))
+        && is_quota_reset_notice(&text.to_lowercase().replace('’', "'"))
+}
+
+fn is_quota_reset_notice(message: &str) -> bool {
+    (message.starts_with("you've hit your ") || message.starts_with("you've reached your "))
+        && message.contains("limit")
+        && message.contains("reset")
 }
 
 /// What the mark of an agent shows, in the order lists sort by.
