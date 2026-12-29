@@ -219,7 +219,9 @@ pub(crate) struct GlyphAtlas {
 impl GlyphAtlas {
     pub fn new(options: TextOptions) -> Self {
         let texture_width = options.max_texture_side.at_most(16 * 1024);
-        let initial_height = 32; // Keep initial font atlas small, so it is fast to upload to GPU. This will expand as needed anyways.
+        // Has room for the glyphs of most windows. When it grows, a frame is laid out twice, and all of
+        // it is copied to the GPU again.
+        let initial_height = 128;
         Self {
             atlas: TextureAtlas::new([texture_width, initial_height], options),
             outline_glyphs: Default::default(),
