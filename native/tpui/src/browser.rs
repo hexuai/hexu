@@ -475,6 +475,11 @@ pub fn open_link(
 /// The file `link` names, or `None` for a web address. The file may be missing. A name can be
 /// percent-encoded and can end in a position such as `#L12` or `:12:3`.
 fn linked_file(link: &str, cwd: Option<&str>) -> Option<PathBuf> {
+    linked_file_if(link, cwd, |path| path.exists())
+}
+
+/// Keep preview and click resolution in sync. The caller checks the fallback path too.
+pub(crate) fn linked_file_if(link: &str, cwd: Option<&str>, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let link = link.trim();
     if link
         .get(..7)
@@ -502,7 +507,7 @@ fn linked_file(link: &str, cwd: Option<&str>) -> Option<PathBuf> {
         .into_iter()
         .filter(|name| !name.is_empty())
         .filter_map(resolve)
-        .find(|path| path.exists());
+        .find(|path| exists(path));
     // Without a file, "example.com/docs" and "localhost:3000" are web addresses.
     let host = link.split(['/', '?', '#']).next().unwrap_or_default();
     let is_path = host.is_empty()

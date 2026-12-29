@@ -22,6 +22,7 @@ pub mod fs_stats;
 pub mod glass;
 pub mod help;
 pub mod home;
+pub(crate) mod link_card;
 mod mode_rates;
 pub mod new_workspace;
 pub mod overview;
@@ -100,6 +101,7 @@ pub fn accept_slow_clicks(ctx: &egui::Context) {
 
 pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let frame_start = Instant::now();
+    link_card::set_local(crate::local_diff::is_local_daemon(&state.daemon_url));
     let ctx = ui.ctx().clone();
     let phone = cfg!(target_os = "ios");
     theme::set_ui_font_size(state.config.ui_font_size);

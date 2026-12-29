@@ -7,7 +7,7 @@ use crate::ui::explorer::{sub_bar, sub_bar_height};
 use crate::ui::find;
 use crate::ui::widgets::{
     IconButton, ScrollKey, Tone, copy_button, dialog_backdrop, empty_state, hairline, hover_fill, notice, paint_edge_fade,
-    paint_file_icon, paint_icon, paint_truncated_text, scroll_with_key, segmented_control, titled_block, tooltip,
+    paint_file_icon, paint_icon, paint_truncated_text, scroll_with_key, segmented_control, titled_block,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -1396,7 +1396,7 @@ fn paint_list_marker(
     }
 }
 
-/// Shows selectable text whose links open on click and carry their address as a tooltip.
+/// Shows selectable text with clickable links and previews on hover.
 /// Links to files are relative to `cwd`.
 fn inline_text(
     ui: &mut Ui,
@@ -1475,7 +1475,7 @@ fn inline_text(
         interact_rect: part,
         ..resp
     };
-    tooltip(link, p, url, None);
+    crate::ui::link_card::link_tooltip(link, p, url, cwd);
 }
 
 /// Galley-relative bounds and baseline of `range` on each row. Bounds span the row height but exclude the
