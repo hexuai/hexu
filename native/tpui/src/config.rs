@@ -19,6 +19,11 @@ pub const CODE_FONT_RANGE: std::ops::RangeInclusive<f32> = 9.0..=22.0;
 pub const DEFAULT_USER_BUBBLE_PERCENT: u8 = 60;
 pub const USER_BUBBLE_RANGE: std::ops::RangeInclusive<u8> = 40..=100;
 
+/// How long Space must be held in an empty message box before dictation starts, in milliseconds.
+pub const DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS: u32 = 2000;
+pub const SPACE_HOLD_DICTATION_DELAY_MS_RANGE: std::ops::RangeInclusive<u32> = 200..=5000;
+pub const SPACE_HOLD_DICTATION_DELAY_STEP_MS: u32 = 100;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ContentWidthPreset {
@@ -819,6 +824,10 @@ fn default_user_bubble_percent() -> u8 {
     DEFAULT_USER_BUBBLE_PERCENT
 }
 
+fn default_space_hold_dictation_delay_ms() -> u32 {
+    DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS
+}
+
 fn default_true() -> bool {
     true
 }
@@ -898,6 +907,9 @@ pub struct AppConfig {
     #[serde(default)]
     pub bug_reports: crate::bug_reports::Settings,
     pub chat_display: ChatDisplay,
+    /// How long Space must be held in an empty message box before dictation starts, in milliseconds.
+    #[serde(default = "default_space_hold_dictation_delay_ms")]
+    pub space_hold_dictation_delay_ms: u32,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
     pub better_paseo: BetterPaseoConfig,
@@ -1004,6 +1016,7 @@ impl Default for AppConfig {
             budgets: crate::budgets::BudgetSettings::default(),
             bug_reports: crate::bug_reports::Settings::default(),
             chat_display: ChatDisplay::Full,
+            space_hold_dictation_delay_ms: DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),
@@ -1035,6 +1048,15 @@ impl AppConfig {
     /// Whether the interface moves: Zen mode overrides the setting without changing it.
     pub const fn animates_interface(&self) -> bool {
         self.animate_interface && !self.zen_mode
+    }
+
+    /// Clamped hold-Space dictation delay for empty message boxes.
+    pub fn space_hold_dictation_delay(&self) -> std::time::Duration {
+        let ms = self.space_hold_dictation_delay_ms.clamp(
+            *SPACE_HOLD_DICTATION_DELAY_MS_RANGE.start(),
+            *SPACE_HOLD_DICTATION_DELAY_MS_RANGE.end(),
+        );
+        std::time::Duration::from_millis(u64::from(ms))
     }
 
     pub fn alert_mode(&self) -> AlertMode {
@@ -1178,6 +1200,10 @@ impl AppConfig {
         self.user_bubble_percent = self
             .user_bubble_percent
             .clamp(*USER_BUBBLE_RANGE.start(), *USER_BUBBLE_RANGE.end());
+        self.space_hold_dictation_delay_ms = self.space_hold_dictation_delay_ms.clamp(
+            *SPACE_HOLD_DICTATION_DELAY_MS_RANGE.start(),
+            *SPACE_HOLD_DICTATION_DELAY_MS_RANGE.end(),
+        );
         self.better_paseo.details_zoom_percent =
             self.better_paseo.details_zoom_percent.clamp(60, 190);
         self.bug_reports.clamp();
@@ -1770,6 +1796,54 @@ mod tests {
         assert_eq!((config.desktop_alerts, config.alerts), (false, AlertsConfig::default()));
         assert!(!config.hide_whitespace);
         assert_eq!(config.user_bubble_percent, DEFAULT_USER_BUBBLE_PERCENT);
+        assert_eq!(
+            config.space_hold_dictation_delay_ms,
+            DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS
+        );
+    }
+
+    #[test]
+    fn space_hold_dictation_delay_defaults_roundtrips_and_clamps() {
+        let default = AppConfig::default();
+        assert_eq!(default.space_hold_dictation_delay_ms, 2000);
+        assert_eq!(
+            default.space_hold_dictation_delay(),
+            std::time::Duration::from_secs(2)
+        );
+
+        let custom = AppConfig {
+            space_hold_dictation_delay_ms: 700,
+            ..AppConfig::default()
+        };
+        let encoded = serde_json::to_string(&custom).unwrap();
+        assert!(encoded.contains("\"spaceHoldDictationDelayMs\":700"));
+        let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.space_hold_dictation_delay_ms, 700);
+        assert_eq!(
+            decoded.space_hold_dictation_delay(),
+            std::time::Duration::from_millis(700)
+        );
+
+        for (stored, expected) in [
+            (0, 200),
+            (199, 200),
+            (200, 200),
+            (1500, 1500),
+            (5000, 5000),
+            (5001, 5000),
+            (u32::MAX, 5000),
+        ] {
+            let mut config = AppConfig {
+                space_hold_dictation_delay_ms: stored,
+                ..AppConfig::default()
+            };
+            assert_eq!(
+                config.space_hold_dictation_delay(),
+                std::time::Duration::from_millis(u64::from(expected))
+            );
+            config.clamp();
+            assert_eq!(config.space_hold_dictation_delay_ms, expected);
+        }
     }
 
     #[test]

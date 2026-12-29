@@ -8,6 +8,10 @@ use crate::config::{
     DEFAULT_DAEMON_URL, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, SendBehavior,
     SendShortcut, SidebarSort, SidebarTrailing, UI_FONT_RANGE, USER_BUBBLE_RANGE, WorkspaceNames,
 };
+use crate::config::{
+    DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS, SPACE_HOLD_DICTATION_DELAY_MS_RANGE,
+    SPACE_HOLD_DICTATION_DELAY_STEP_MS,
+};
 use crate::icons::Icon;
 use crate::mono_font;
 use crate::plugin_aot::{AotPluginStatusView, AotPluginTheme};
@@ -463,6 +467,8 @@ fn show_section_body(
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
         SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon),
         SettingsSection::Voice => {
+            show_voice_shortcuts_section(ui, config, p, action);
+            section_gap(ui);
             let outcome = voice_settings::show(
                 ui,
                 p,
@@ -968,7 +974,21 @@ pub(super) fn slider(
     if let Some(pos) = resp.interact_pointer_pos() {
         let raw = egui::remap_clamp(pos.x, track.clone(), range.clone());
         *value = (raw / step).round() * step;
+    } else if resp.has_focus() {
+        let delta = ui.input(|i| {
+            let dec = i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown);
+            let inc = i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp);
+            match (dec, inc) {
+                (true, false) => -step,
+                (false, true) => step,
+                _ => 0.0,
+            }
+        });
+        if delta != 0.0 {
+            *value = ((*value + delta) / step).round() * step;
+        }
     }
+    *value = value.clamp(*range.start(), *range.end());
     let x = egui::remap_clamp(*value, range, track);
     let rail = |from: f32, to: f32| {
         Rect::from_x_y_ranges(from..=to, rect.center().y - 2.0..=rect.center().y + 2.0)
@@ -981,13 +1001,20 @@ pub(super) fn slider(
     ui.painter()
         .rect_filled(rail(rect.left(), x), CornerRadius::same(2), p.accent);
     let center = Pos2::new(x, rect.center().y);
+    if resp.has_focus() {
+        ui.painter().circle_stroke(
+            center,
+            KNOB + 2.5,
+            Stroke::new(1.5, p.accent_bright),
+        );
+    }
     ui.painter().circle(
         center,
         KNOB,
         Color32::WHITE,
         Stroke::new(
             1.0,
-            if resp.hovered() || resp.dragged() {
+            if resp.hovered() || resp.dragged() || resp.has_focus() {
                 p.accent_bright
             } else {
                 Color32::from_black_alpha(60)
@@ -997,6 +1024,96 @@ pub(super) fn slider(
     resp.widget_info(|| {
         egui::WidgetInfo::slider(ui.is_enabled(), f64::from(*value), label)
     });
+}
+
+fn show_voice_shortcuts_section(
+    ui: &mut Ui,
+    config: &mut AppConfig,
+    p: &Palette,
+    action: &mut SettingsAction,
+) {
+    let min_ms = *SPACE_HOLD_DICTATION_DELAY_MS_RANGE.start();
+    let max_ms = *SPACE_HOLD_DICTATION_DELAY_MS_RANGE.end();
+    let step_ms = SPACE_HOLD_DICTATION_DELAY_STEP_MS;
+    let default_ms = DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS;
+    let before = config.space_hold_dictation_delay_ms;
+    let mut delay_ms = before.clamp(min_ms, max_ms);
+
+    section_heading(
+        ui,
+        p,
+        "Shortcuts",
+        "Keyboard shortcuts for starting dictation in this app.",
+    );
+    card(ui, p, |ui| {
+        setting_row(
+            ui,
+            p,
+            "Hold Space to dictate",
+            "How long to hold Space in an empty message box before dictation starts.",
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // The row runs right to left. The reset slot stays reserved so the slider never shifts.
+                ui.add_enabled_ui(delay_ms != default_ms, |ui| {
+                    let tip = format!("Reset to {:.1} s", f64::from(default_ms) / 1000.0);
+                    if IconButton::new(Icon::RotateCcw, &tip)
+                        .small()
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        delay_ms = default_ms;
+                    }
+                });
+                ui.add_enabled_ui(delay_ms < max_ms, |ui| {
+                    if IconButton::new(Icon::Plus, "Longer")
+                        .small()
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        delay_ms = delay_ms.saturating_add(step_ms).min(max_ms);
+                    }
+                });
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui_row(48.0), 24.0), Sense::hover());
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{:.1} s", f64::from(delay_ms) / 1000.0),
+                    ui_font(Weight::Medium, 12.0),
+                    p.foreground,
+                );
+                ui.add_enabled_ui(delay_ms > min_ms, |ui| {
+                    if IconButton::new(Icon::Minus, "Shorter")
+                        .small()
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        delay_ms = delay_ms.saturating_sub(step_ms).max(min_ms);
+                    }
+                });
+                ui.add_space(8.0);
+                let before_secs = delay_ms as f32 / 1000.0;
+                let mut secs = before_secs;
+                slider(
+                    ui,
+                    p,
+                    &mut secs,
+                    (min_ms as f32 / 1000.0)..=(max_ms as f32 / 1000.0),
+                    step_ms as f32 / 1000.0,
+                    "Hold Space to dictate",
+                );
+                if (secs - before_secs).abs() > 1e-4 {
+                    let steps = (secs * 1000.0 / step_ms as f32).round().max(0.0) as u32;
+                    delay_ms = steps.saturating_mul(step_ms).clamp(min_ms, max_ms);
+                }
+            },
+        );
+    });
+
+    if delay_ms != before {
+        config.space_hold_dictation_delay_ms = delay_ms;
+        action.config_changed = true;
+    }
 }
 
 fn show_chat_section(
