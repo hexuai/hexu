@@ -815,7 +815,6 @@ fastframe_icons::icons! {
         Down => "down",
         Drive => "drive",
         Edit => "edit",
-        EnergyMeter => "energy-meter",
         Error => "error",
         ExpandAll => "expand-all",
         Favorites => "favorites",
@@ -834,6 +833,7 @@ fastframe_icons::icons! {
         Forward => "forward",
         FullScreen => "full-screen",
         Gamepad => "gamepad",
+        Gauge => "gauge",
         Gear => "gear",
         Globe => "globe",
         Help => "help",
@@ -957,7 +957,7 @@ pub const fn drawing(icon: Icon) -> Drawing {
     use Win2kIcon as W;
     let art = match icon {
         Icon::Activity => W::MonitorGraph,
-        Icon::Gauge => W::EnergyMeter,
+        Icon::Gauge => W::Gauge,
         Icon::Archive => W::FileArchive,
         Icon::ArrowDown => W::Down,
         Icon::ArrowLeft => W::Back,
