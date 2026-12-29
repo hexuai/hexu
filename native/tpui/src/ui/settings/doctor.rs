@@ -64,7 +64,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette) {
             check
         });
     let Some(result) = check.get() else {
-        ui.label(muted(p, "Checking local installation…"));
+        ui.label(muted(p, "Checking the local installation"));
         return;
     };
     let (title, detail, color) = match result {
