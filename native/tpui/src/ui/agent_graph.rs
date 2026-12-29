@@ -500,7 +500,7 @@ struct Shown {
 impl Scene<'_> {
     /// Returns the agent to open.
     fn show(mut self, ui: &mut Ui) -> Option<String> {
-        let (now, focused) = ui.input(|i| (i.time, i.focused));
+        let now = ui.input(|i| i.time);
         let dt = (now - self.graph.view.drawn).clamp(0.0, 0.1) as f32;
         let moves = motion::is_on();
         // What only turns or shines stands still without motion.
@@ -613,11 +613,10 @@ impl Scene<'_> {
             || !self.graph.galaxy.flights.is_empty()
             || self.graph.galaxy.is_settling()
             || view.now.differs(&view.goal, view.is_flat);
-        if focused && (is_busy || moves && view.orbiting(now)) {
-            ui.ctx().request_repaint();
+        if is_busy || moves {
+            motion::next_frame(ui.ctx());
         } else {
-            let pause = if !moves && !is_busy { 500 } else if !focused { 50 } else { 33 };
-            ui.ctx().request_repaint_after(Duration::from_millis(pause));
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         open
     }

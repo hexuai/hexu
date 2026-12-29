@@ -407,7 +407,7 @@ pub fn until_next_second() -> std::time::Duration {
     std::time::Duration::from_secs(1).saturating_sub(std::time::Duration::from_nanos(past.into()))
 }
 
-/// Asks for frames at the pace of spinners.
+/// Asks for frames at the pace of [`motion::next_frame`].
 pub fn keep_animated() {
     ANIMATED.set(!motion::is_calm());
 }

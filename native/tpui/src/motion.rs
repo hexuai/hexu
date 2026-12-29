@@ -13,11 +13,14 @@ use egui::emath::TSTransform;
 use egui::{Color32, CornerRadius, Id, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2};
 use std::cell::{Cell, RefCell};
 use std::f32::consts::TAU;
+use std::time::{Duration, Instant};
 
 /// Motion starts this far in, so that the frame that starts it already moves.
 pub const LEAD: f64 = 1.0 / 60.0;
 /// The most that motion goes on in one frame.
 const LONGEST_STEP: f64 = 1.0 / 40.0;
+/// The time between two frames of what moves by itself in a window that the user is not at.
+const AWAY_STEP: f64 = 1.0 / 30.0;
 /// How long a hover takes to fade once the pointer has left.
 const AFTERGLOW: f32 = 0.22;
 const SPARKS: usize = 12;
@@ -43,8 +46,9 @@ struct Motion {
     on: bool,
     /// The time of motion. It takes a slow frame for a short one, so that nothing skips ahead.
     now: f64,
-    /// The time of the frame.
+    /// The time of the frame, and when that was.
     clock: f64,
+    ticked: Option<Instant>,
     glides: Vec<Glide>,
     hovers: Vec<Touch>,
     presses: Vec<Touch>,
@@ -304,8 +308,34 @@ pub fn tick(now: f64, on: bool) {
     MOTION.with_borrow_mut(|m| {
         m.now += (now - m.clock).clamp(0.0, LONGEST_STEP);
         m.clock = now;
+        m.ticked = Some(Instant::now());
         m.on = on;
     });
+}
+
+/// Asks for the next frame of something that moves by itself, like a spinner or a scene.
+///
+/// While the user is at the window it comes with the next refresh of the display. A timer would run
+/// against the refreshes, and some steps would last a refresh longer than others.
+pub fn next_frame(ctx: &egui::Context) {
+    let (at_it, rate) = ctx.input(|i| (i.focused || i.pointer.has_pointer(), i.viewport().monitor_refresh_rate));
+    if at_it {
+        // Without a delay egui adds a second frame, and takes the window for one that still settles.
+        ctx.request_repaint_after(Duration::from_nanos(1));
+        return;
+    }
+    let now = MOTION.with_borrow(|m| m.clock + m.ticked.map_or(0.0, |at| at.elapsed().as_secs_f64()));
+    ctx.request_repaint_after(Duration::from_secs_f64(until_step(now, rate.map_or(60.0, f64::from))));
+}
+
+/// The time until the next step of a window that the user is not at. The steps are a whole number of
+/// refreshes apart, counted from the start of the clock, so that late frames do not add up.
+fn until_step(now: f64, rate: f64) -> f64 {
+    let refresh = 1.0 / rate.clamp(20.0, 1000.0);
+    let step = (AWAY_STEP / refresh).round().max(1.0) * refresh;
+    let left = step - now.rem_euclid(step);
+    // A frame in the refresh before the step stands for it.
+    if left < 0.5 * refresh { left + step } else { left }
 }
 
 /// Like [`is_moving`], and forgets it.
@@ -726,6 +756,50 @@ mod tests {
         // Scrolling moves the target without a new selection.
         let scrolled = B.translate(Vec2::new(-40.0, 0.0));
         assert_eq!(m.glide(id, 2, scrolled, true), scrolled);
+    }
+
+    #[test]
+    fn frames_of_a_window_that_the_user_is_not_at_stay_evenly_spaced() {
+        for rate in [59.94, 60.0, 119.99, 144.0, 165.0, 240.0] {
+            let refresh = 1.0 / rate;
+            let mut now = 1000.0;
+            now += until_step(now, rate);
+            let first = now;
+            let mut steps = Vec::new();
+            for i in 0..600 {
+                // Each frame wakes a little late, and asks after it was laid out.
+                let late = f64::from(i % 7) * 1e-4;
+                let asked = now + late + 0.0009;
+                let next = asked + until_step(asked, rate);
+                steps.push((next - now) / refresh);
+                now = next;
+            }
+            let whole = steps[0].round();
+            assert!(steps.iter().all(|step| (step - whole).abs() < 1e-6), "{rate}: {steps:?}");
+            assert!((now - first - 600.0 * whole * refresh).abs() < 1e-6, "no drift at {rate}");
+            assert!((0.025..0.042).contains(&(whole * refresh)), "{rate}: {whole}");
+        }
+    }
+
+    #[test]
+    fn what_moves_follows_the_display_only_while_the_user_is_at_the_window() {
+        let delay = |focused: bool| {
+            let ctx = egui::Context::default();
+            let input = || egui::RawInput { focused, ..Default::default() };
+            for _ in 0..3 {
+                ctx.run_ui(input(), |_| {}).drop_without_applying_deltas();
+            }
+            let out = ctx.run_ui(input(), |ui| {
+                tick(ui.input(|i| i.time), true);
+                next_frame(ui.ctx());
+            });
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            out.drop_without_applying_deltas();
+            delay
+        };
+        assert_eq!(delay(true), Duration::from_nanos(1));
+        let away = delay(false);
+        assert!(away > Duration::from_millis(5) && away < Duration::from_millis(45), "{away:?}");
     }
 
     #[test]

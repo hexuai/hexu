@@ -194,7 +194,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     {
         state.frame_stats.record_pass(frame_start.elapsed(), true);
         if has_any_running {
-            ctx.request_repaint_after(spinner_pace(&ctx));
+            motion::next_frame(&ctx);
         }
         return;
     }
@@ -462,7 +462,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     state.frame_stats.record_pass(frame_start.elapsed(), first_pass);
 
     if widgets::take_animated() || state.dictation.is_active() {
-        ctx.request_repaint_after(spinner_pace(&ctx));
+        motion::next_frame(&ctx);
     } else if state.has_any_running_agent() {
         // Only how long it has been at it changes.
         ctx.request_repaint_after(widgets::until_next_second());
@@ -473,13 +473,6 @@ fn paint_vibe_cover(ctx: &egui::Context, color: Color32) {
     ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::unique("vibe_exit")))
         .rect_filled(ctx.viewport_rect(), 0.0, color);
     ctx.request_repaint();
-}
-
-/// The time between two frames while only the spinners move: 60 frames a second, and half of that
-/// in a window that the user is not at.
-pub fn spinner_pace(ctx: &egui::Context) -> Duration {
-    let at_it = ctx.input(|i| i.focused || i.pointer.has_pointer());
-    Duration::from_millis(if at_it { 16 } else { 33 })
 }
 
 fn across(x: f32) -> egui::emath::TSTransform {
@@ -3086,15 +3079,17 @@ mod tests {
             }
             delay
         };
-        assert!(delay(&mut state) <= spinner_pace(&ctx), "its spinner is in view");
+        // The slowest pace of what moves, in a window that the user is not at.
+        let pace = Duration::from_millis(45);
+        assert!(delay(&mut state) <= pace, "its spinner is in view");
         state.open_view(ActiveView::Settings);
         state.show_left_sidebar = false;
-        assert!(delay(&mut state) <= spinner_pace(&ctx), "the one on its tab is");
+        assert!(delay(&mut state) <= pace, "the one on its tab is");
         state.open_tabs.clear();
         pane::changed();
         // The second can be about to change.
         let longest = (0..5).map(|_| delay(&mut state)).max().expect("five");
-        assert!(longest > spinner_pace(&ctx) && longest <= Duration::from_secs(1), "{longest:?}");
+        assert!(longest > pace && longest <= Duration::from_secs(1), "{longest:?}");
     }
 
     /// A state in which nothing but motion asks for frames.

@@ -183,7 +183,7 @@ impl Stage {
 
     /// Paints the run. Returns what was clicked.
     pub fn show(&mut self, ui: &mut Ui, scene: &Scene<'_>, folded: &HashSet<TaskId>) -> Option<Clicked> {
-        let (time, focused) = ui.input(|i| (i.time, i.focused));
+        let time = ui.input(|i| i.time);
         let moves = motion::is_on();
         let resp = ui.interact(scene.view, ui.scope_id().with("web"), Sense::click_and_drag());
         self.place(scene, folded);
@@ -277,8 +277,7 @@ impl Stage {
             painter.add(Shape::mesh(lights.mesh));
         }
         if is_alive && moves {
-            let pause = if focused { 16 } else { 66 };
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(pause));
+            motion::next_frame(ui.ctx());
         }
         let label = format!("The tasks of {}", scene.cards[&scene.root].title);
         resp.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, label.as_str()));
@@ -1104,8 +1103,7 @@ pub fn paint_empty(ui: &Ui, look: &Look, view: Rect, texture: Option<TextureId>,
     painter.line_segment([Pos2::new(spider.x, view.top()), at], Stroke::new(1.0, look.silk.gamma_multiply(0.6)));
     paint_spider(painter, look, at, FRAC_PI_2 + (time * 0.7).sin() as f32 * 0.12, 1.9, (time * 1.3) as f32, tint);
     if motion::is_on() {
-        let pause = if ui.input(|i| i.focused) { 33 } else { 100 };
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(pause));
+        motion::next_frame(ui.ctx());
     }
 }
 

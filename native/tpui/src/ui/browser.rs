@@ -18,7 +18,6 @@ use egui::{
     Align, Color32, CornerRadius, Event, Id, Key, Layout, Modifiers, PointerButton, Pos2, Rect,
     Sense, Ui, UiBuilder, Vec2,
 };
-use std::time::Duration;
 
 const MARGIN: f32 = 8.0;
 
@@ -448,7 +447,6 @@ fn show_viewport(ui: &mut Ui, state: &mut AppState, p: &Palette, tab: &BrowserTa
         let center = rect.center();
         let t = ui.input(|i| i.time);
         paint_spinner(ui.painter(), center, 10.0, p.foreground_muted, t);
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
 
     let focused = interact.has_focus();
