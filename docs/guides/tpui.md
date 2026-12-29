@@ -65,6 +65,23 @@ If no daemon is running, start one. Then open TPUI.
 This connects a local build to port 6767; use `tpui` if it is on your PATH, and another WebSocket URL for another
 host or port. `tpui` restores each daemon's tabs, tab groups and splits when you switch back.
 
+### Local daemon control
+
+Open **Settings → Local daemon** to manage a local TurboPaseo daemon through [`tp`](daemon.md#commands).
+When TPUI targets a local daemon, you can also open it from the host switcher in the sidebar footer,
+from **Settings → Connection**, or from the command palette (**Ctrl+K** → **Local daemon**).
+
+- **Status and lifecycle:** inspect running state, PID, listen address, release tag, and active Linux
+  cgroup limits, and run **Start**, **Restart**, or **Stop**. **Stop** and **Restart** ask for
+  confirmation first and warn when agents are working.
+- **Resource limits and `tp` config:** view and edit `tp config` settings such as `memory`, `cpu`,
+  `swap`, `tasks`, `sandbox`, and mounts, or reset a setting to its default. Launcher limit changes
+  take effect on the next daemon start or restart; mount changes require stopping and starting the
+  daemon.
+- **Logs and diagnostics:** view and copy recent `tp logs`, run `tp doctor`, run `tp migrate --dry-run`
+  (and optionally apply safe, reversible fixes after confirmation without passing `--include-daemon`),
+  and inspect retained releases or confirm a `tp rollback`.
+
 ## Terminals and browser tabs
 
 **+** in the workspace tab bar opens a libghostty-vt terminal or an embedded browser tab.
@@ -112,6 +129,9 @@ Linux and macOS can also use
 excludes finished work; when only unread results remain, **Finished** counts them.
 **Working** lists running agents. **Tools** has tasks, schedules, resources and statistics.
 Unused pages can be turned off in **Settings → Plugins**; schedules still run without theirs.
+The sidebar header shows the active workspace or worktree with its project icon; hover for its
+branch and path, or click to switch workspaces. The window title follows the active workspace,
+agent, or view.
 
 ### Workspace board
 
@@ -125,6 +145,22 @@ workspace.
 **Install Paseo skills** includes its companion [paseo-board](https://github.com/maci0/paseo/blob/0.23.0-tp/skills/paseo-board/SKILL.md).
 
 ![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](../images/screenshots/tpui-board.png)
+
+### Computer use (CUA)
+
+Install the [CUA driver plugin](../../plugins/cua-driver/README.md) on the daemon host to show the
+**CUA** tab in the right pane, the **CUA** pill above the composer, and the **Explorer: CUA computer use**
+palette command.
+
+- Choose **Off**, **Let it choose**, **This computer**, or **Its own desktop** for the current agent
+  or as a workspace default.
+- **This computer** uses the host `cua-driver` binary and starts with **Enable local control** off.
+  Use **Take control** to pause agent input immediately and **Hand back** to resume.
+- **Its own desktop** runs an isolated Linux desktop container on Podman or Docker with **Shared**
+  or **Per-agent** isolation, optional read-only or read-write workspace mounts, and confirmed
+  **Reset desktop** cleanup.
+- Use **Screen preview** to capture an on-demand screenshot and **Diagnostics** to inspect
+  `cua-driver` health, permissions, or a custom socket override.
 
 ### Finding a workspace
 
@@ -189,6 +225,12 @@ them to one agent or the open workspace.
   largest first. A `~/.cache` folder counts if an agent named it within an hour of its creation, except
   shared tool caches such as `uv`. Click a row to open its workspace or agent. The tab needs a
   local daemon.
+- **Processes**, beside **Disk**, lists processes spawned by agents in the current workspace. It groups
+  processes by agent by default and collapses repeated identical siblings into expandable groups. Filter
+  by command, PID or `:port`, toggle **All**, **Active** or **Ports**, sort by **CPU**, **RAM**,
+  **Name** or **Ports**, switch between **By agent** and **Tree**, or expand and collapse all groups.
+  Click a process to inspect its raw command line, PID, PPID, folder, uptime and ports, or end a
+  process, tree, group or agent's spawned processes after confirming.
 - Click a workspace diff line to append its location and text to the draft;
   add feedback and repeat before sending. **Turn edits** shows patches
   recorded by tools in one turn. The arrows switch turns.

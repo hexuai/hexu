@@ -1,3 +1,4 @@
+pub mod daemon_control;
 mod doctor;
 pub mod updates;
 
@@ -72,12 +73,13 @@ enum SettingsSection {
     BugReports,
     Plugins,
     Connection,
+    LocalDaemon,
     Doctor,
     Updates,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 17] = [
         Self::Appearance,
         Self::Typography,
         Self::Sidebar,
@@ -92,6 +94,7 @@ impl SettingsSection {
         Self::BugReports,
         Self::Plugins,
         Self::Connection,
+        Self::LocalDaemon,
         Self::Doctor,
         Self::Updates,
     ];
@@ -100,7 +103,7 @@ impl SettingsSection {
     const fn minimum(self) -> SettingsLevel {
         match self {
             Self::Appearance | Self::Typography | Self::Chat | Self::Notifications
-            | Self::Connection | Self::Budgets | Self::Updates => SettingsLevel::Simple,
+            | Self::Connection | Self::LocalDaemon | Self::Budgets | Self::Updates => SettingsLevel::Simple,
             Self::Sidebar | Self::BetterPaseo | Self::Voice | Self::Agents
             | Self::Skills | Self::Plugins | Self::BugReports => SettingsLevel::Standard,
             Self::Git | Self::Doctor => SettingsLevel::Expert,
@@ -116,7 +119,7 @@ impl SettingsSection {
             Self::Appearance | Self::Typography | Self::Sidebar => ("settings/layout/closed", "Display"),
             Self::Chat | Self::BetterPaseo | Self::Voice | Self::Notifications => ("settings/chat/closed", "Conversations"),
             Self::Agents | Self::Budgets | Self::Skills | Self::Git => ("settings/work/closed", "Agent workflow"),
-            Self::BugReports | Self::Plugins | Self::Connection | Self::Doctor | Self::Updates => ("settings/system/closed", "System"),
+            Self::BugReports | Self::Plugins | Self::Connection | Self::LocalDaemon | Self::Doctor | Self::Updates => ("settings/system/closed", "System"),
         }
     }
 
@@ -136,6 +139,7 @@ impl SettingsSection {
             Self::BugReports => "Bug reports",
             Self::Plugins => "Plugins",
             Self::Connection => "Connection",
+            Self::LocalDaemon => "Local daemon",
             Self::Doctor => "Doctor",
             Self::Updates => "Updates",
         }
@@ -157,6 +161,7 @@ impl SettingsSection {
             Self::BugReports => Icon::Bug,
             Self::Plugins => Icon::Puzzle,
             Self::Connection => Icon::Plug,
+            Self::LocalDaemon => Icon::SquareTerminal,
             Self::Doctor => Icon::Activity,
             Self::Updates => Icon::CircleArrowUp,
         }
@@ -265,6 +270,11 @@ pub fn open_connection_section() {
     remember(SECTION_KEY, SettingsSection::Connection);
 }
 
+/// Makes the Local daemon (`tp`) section the one the Settings screen opens on.
+pub fn open_local_daemon_section() {
+    remember(SECTION_KEY, SettingsSection::LocalDaemon);
+}
+
 pub fn open_agents_section() {
     remember(SECTION_KEY, SettingsSection::Agents);
 }
@@ -301,13 +311,14 @@ pub fn show_settings_screen(
     password_draft: &mut String,
     build: Build<'_>,
     tp_updates: &mut updates::TpUpdatesState,
-    working_agents: usize,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
     lan_view: LanConnectionView<'_>,
     paseo_skills_host: Option<&str>,
     bug_reports: super::bug_reports::SettingsView<'_>,
+    daemon_control: &mut daemon_control::DaemonControlState,
+    working_agents: usize,
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
     let p = *palette;
@@ -355,13 +366,15 @@ pub fn show_settings_screen(
                 password_draft,
                 build,
                 tp_updates,
-                working_agents,
                 daemon,
                 voice,
                 plugins_view,
                 lan_view,
                 paseo_skills_host,
                 bug_reports,
+                daemon_control,
+                working_agents,
+                &mut section,
                 &mut action,
             );
             return;
@@ -400,13 +413,15 @@ pub fn show_settings_screen(
                 password_draft,
                 build,
                 tp_updates,
-                working_agents,
                 daemon,
                 voice,
                 plugins_view,
                 lan_view,
                 paseo_skills_host,
                 bug_reports,
+                daemon_control,
+                working_agents,
+                &mut section,
                 &mut action,
             );
         });
@@ -531,13 +546,15 @@ fn show_section_body(
     password_draft: &mut String,
     build: Build<'_>,
     tp_updates: &mut updates::TpUpdatesState,
-    working_agents: usize,
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
     lan_view: LanConnectionView<'_>,
     paseo_skills_host: Option<&str>,
     bug_view: super::bug_reports::SettingsView<'_>,
+    daemon_control_state: &mut daemon_control::DaemonControlState,
+    working_agents: usize,
+    active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -590,8 +607,12 @@ fn show_section_body(
                 url_draft,
                 password_draft,
                 lan_view,
+                active_section,
                 action,
             );
+        }
+        SettingsSection::LocalDaemon => {
+            daemon_control::show(ui, p, daemon_control_state, working_agents);
         }
         SettingsSection::Doctor => doctor::show(ui, p),
         SettingsSection::Updates => {
@@ -1475,7 +1496,7 @@ fn show_chat_section(
         );
         row_rule(ui, p);
         let title = "Overview card";
-        let detail = "Show changes, context, tasks and subagents beside the chat in wide windows.";
+        let detail = "Show changes, context, tasks and subagents beside or over the chat.";
         setting_row(ui, p, title, detail, |ui| {
             changed |= toggle_switch(ui, p, &mut config.show_overview, title);
         });
@@ -2031,10 +2052,12 @@ fn show_connection_section(
     url_draft: &mut String,
     password_draft: &mut String,
     lan_view: LanConnectionView<'_>,
+    active_section: &mut SettingsSection,
     action: &mut SettingsAction,
 ) {
     section_heading(ui, p, "Daemon", "Connect this window to a Paseo daemon.");
     let (tone, status) = connection;
+    let is_local = crate::local_diff::is_local_daemon(lan_view.current_daemon_url);
     card(ui, p, |ui| {
         let (title, color) = match tone {
             ConnectionTone::Connected => ("Connected", p.dot_success),
@@ -2053,7 +2076,16 @@ fn show_connection_section(
                 detail.push_str(" · relay off");
             }
         }
-        status_row(ui, p, (title, &detail, color), |_| {});
+        status_row(ui, p, (title, &detail, color), |ui| {
+            if is_local
+                && TextButton::new(ButtonKind::Secondary, "Local daemon (tp)")
+                    .icon(Icon::SquareTerminal)
+                    .show(ui, p)
+                    .clicked()
+            {
+                *active_section = SettingsSection::LocalDaemon;
+            }
+        });
         row_rule(ui, p);
 
         let width = ui.available_width();
@@ -2705,7 +2737,7 @@ mod tests {
         assert_eq!(config.settings_level, Standard);
         let simple: Vec<_> = SettingsSection::visible(Simple).collect();
         let standard: Vec<_> = SettingsSection::visible(Standard).collect();
-        assert!(simple.contains(&Connection) && simple.contains(&Budgets));
+        assert!(simple.contains(&Connection) && simple.contains(&LocalDaemon) && simple.contains(&Budgets));
         assert!(!simple.contains(&Sidebar) && standard.contains(&Sidebar));
         assert!(!standard.contains(&Doctor));
         assert!(simple.iter().all(|item| standard.contains(item)));

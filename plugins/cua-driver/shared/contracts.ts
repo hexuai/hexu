@@ -1,0 +1,244 @@
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+import { z } from "zod";
+
+export const cuaTargets = [
+  "off",
+  "auto",
+  "this-computer",
+  "private-desktop",
+] as const;
+export const cuaTargetSchema = z.enum(cuaTargets);
+export type CuaTarget = z.infer<typeof cuaTargetSchema>;
+
+export const effectiveTargetSchema = z.enum([
+  "off",
+  "this-computer",
+  "private-desktop",
+  "unavailable",
+]);
+export type EffectiveTarget = z.infer<typeof effectiveTargetSchema>;
+
+export const targetScopeSchema = z.enum(["agent", "workspace", "global"]);
+export type TargetScope = z.infer<typeof targetScopeSchema>;
+
+export const permissionModeSchema = z.enum([
+  "standard",
+  "bounded",
+  "unrestricted",
+]);
+export type PermissionMode = z.infer<typeof permissionModeSchema>;
+
+export const cursorReducedMotionSchema = z.enum(["auto", "on", "off"]);
+export type CursorReducedMotion = z.infer<typeof cursorReducedMotionSchema>;
+
+export const privateDesktopIsolationSchema = z.enum(["shared", "per-agent"]);
+export type PrivateDesktopIsolation = z.infer<typeof privateDesktopIsolationSchema>;
+
+export const privateDesktopRuntimePreferenceSchema = z.enum([
+  "auto",
+  "podman",
+  "docker",
+]);
+export type PrivateDesktopRuntimePreference = z.infer<
+  typeof privateDesktopRuntimePreferenceSchema
+>;
+
+export const workspaceShareModeSchema = z.enum(["off", "ro", "rw"]);
+export type WorkspaceShareMode = z.infer<typeof workspaceShareModeSchema>;
+
+export const cuaConfigSchema = z.object({
+  defaultTarget: cuaTargetSchema,
+  localControlEnabled: z.boolean(),
+  permissionMode: permissionModeSchema,
+  cursorOverlay: z.boolean(),
+  cursorTheme: z.string().nullable(),
+  cursorReducedMotion: cursorReducedMotionSchema,
+  privateDesktopIsolation: privateDesktopIsolationSchema,
+  privateDesktopShareWorkspace: workspaceShareModeSchema,
+  privateDesktopRuntime: privateDesktopRuntimePreferenceSchema,
+  privateDesktopImage: z.string().min(1),
+  customBinaryPath: z.string().nullable(),
+  customSocketPath: z.string().nullable(),
+});
+export type CuaConfig = z.infer<typeof cuaConfigSchema>;
+
+export const doctorProbeSchema = z.object({
+  label: z.string(),
+  status: z.enum(["ok", "warn", "error"]),
+  message: z.string(),
+  detail: z.string().optional(),
+});
+export type DoctorProbe = z.infer<typeof doctorProbeSchema>;
+
+export const permissionGrantSchema = z.enum([
+  "granted",
+  "denied",
+  "unknown",
+  "not-required",
+]);
+export type PermissionGrant = z.infer<typeof permissionGrantSchema>;
+
+export const permissionStatusSchema = z.object({
+  platform: z.string(),
+  accessibility: permissionGrantSchema,
+  screenRecording: permissionGrantSchema,
+  displayServer: z.string().nullable(),
+  summary: z.string(),
+  actionHint: z.string().nullable(),
+});
+export type PermissionStatus = z.infer<typeof permissionStatusSchema>;
+
+export const localDriverStatusSchema = z.object({
+  available: z.boolean(),
+  binaryPath: z.string().nullable(),
+  binarySource: z.string().nullable(),
+  version: z.string().nullable(),
+  features: z.record(z.string(), z.boolean()),
+  socketPath: z.string(),
+  usingCustomSocket: z.boolean(),
+  running: z.boolean(),
+  managedPid: z.number().int().nullable(),
+  doctorOk: z.boolean().nullable(),
+  probes: z.array(doctorProbeSchema),
+  permissions: permissionStatusSchema,
+  lastCheckedAt: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type LocalDriverStatus = z.infer<typeof localDriverStatusSchema>;
+
+export const privateDesktopStateSchema = z.enum([
+  "not-installed",
+  "runtime-stopped",
+  "image-missing",
+  "stopped",
+  "running",
+  "error",
+]);
+export type PrivateDesktopState = z.infer<typeof privateDesktopStateSchema>;
+
+export const privateDesktopStatusSchema = z.object({
+  runtime: z.enum(["podman", "docker"]).nullable(),
+  runtimeAvailable: z.boolean(),
+  runtimeReady: z.boolean(),
+  image: z.string(),
+  imageReady: z.boolean(),
+  containerName: z.string(),
+  state: privateDesktopStateSchema,
+  isolation: privateDesktopIsolationSchema,
+  workspaceShare: workspaceShareModeSchema,
+  error: z.string().nullable(),
+  setupHint: z.string().nullable(),
+});
+export type PrivateDesktopStatus = z.infer<typeof privateDesktopStatusSchema>;
+
+export const takeoverStateSchema = z.object({
+  paused: z.boolean(),
+  pausedAt: z.string().nullable(),
+  pausedBy: z.string().nullable(),
+});
+export type TakeoverState = z.infer<typeof takeoverStateSchema>;
+
+export const targetResolutionSchema = z.object({
+  requested: cuaTargetSchema,
+  source: targetScopeSchema,
+  agentOverride: cuaTargetSchema.nullable(),
+  workspaceDefault: cuaTargetSchema.nullable(),
+  globalDefault: cuaTargetSchema,
+  effective: effectiveTargetSchema,
+  ready: z.boolean(),
+  reason: z.string().nullable(),
+});
+export type TargetResolution = z.infer<typeof targetResolutionSchema>;
+
+export const cuaStatusSchema = z.object({
+  agentId: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  config: cuaConfigSchema,
+  resolution: targetResolutionSchema,
+  local: localDriverStatusSchema,
+  privateDesktop: privateDesktopStatusSchema,
+  takeover: takeoverStateSchema,
+  hints: z.array(z.string()),
+  updatedAt: z.string(),
+});
+export type CuaStatus = z.infer<typeof cuaStatusSchema>;
+
+export const controlActions = [
+  "start_local",
+  "stop_local",
+  "start_private",
+  "stop_private",
+  "reset_private",
+  "take_control",
+  "release_control",
+  "refresh_diagnostics",
+] as const;
+export const controlActionSchema = z.enum(controlActions);
+export type ControlAction = z.infer<typeof controlActionSchema>;
+
+const scopeQuerySchema = z.object({
+  workspaceId: z.string().min(1).optional(),
+  agentId: z.string().min(1).optional(),
+});
+
+export const watchCua = defineSubscription({
+  name: "watch",
+  input: scopeQuerySchema,
+  event: cuaStatusSchema,
+});
+
+export const getStatus = defineRpc({
+  name: "get_status",
+  input: scopeQuerySchema.extend({
+    refresh: z.boolean().optional(),
+  }),
+  output: cuaStatusSchema,
+});
+
+export const setTarget = defineRpc({
+  name: "set_target",
+  input: scopeQuerySchema.extend({
+    scope: targetScopeSchema,
+    target: cuaTargetSchema.nullable(),
+  }),
+  output: cuaStatusSchema,
+});
+
+export const setConfig = defineRpc({
+  name: "set_config",
+  input: scopeQuerySchema.extend({
+    patch: cuaConfigSchema.partial(),
+  }),
+  output: cuaStatusSchema,
+});
+
+export const controlCua = defineRpc({
+  name: "control",
+  input: scopeQuerySchema.extend({
+    action: controlActionSchema,
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    message: z.string().nullable(),
+    status: cuaStatusSchema,
+  }),
+});
+
+export const capturePreview = defineRpc({
+  name: "capture_preview",
+  input: scopeQuerySchema.extend({
+    target: z.enum(["auto", "this-computer", "private-desktop"]).optional(),
+    maxDimension: z.number().int().min(160).max(2560).optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    target: z.enum(["this-computer", "private-desktop"]).nullable(),
+    mime: z.string().nullable(),
+    base64: z.string().nullable(),
+    width: z.number().int().nullable(),
+    height: z.number().int().nullable(),
+    capturedAt: z.string().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+export type PreviewResult = z.infer<typeof capturePreview.output>;

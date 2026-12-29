@@ -196,10 +196,13 @@ struct Row {
 }
 
 fn paint_sidebar(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Parts, selected: bool, area: Rect) {
+    let [purple, red] = ["acme-web", "api"].map(crate::theme::identity_color);
     let left = area.left() + 11.0;
     let right = area.right() - 9.0;
     let mut y = area.top() + ui_row(26.0) * 0.5 + 1.0;
-    text(painter, left, y, 60.0, "Paseo", Weight::SemiBold, p.foreground);
+    painter.rect_filled(Rect::from_center_size(Pos2::new(left + 5.0, y), Vec2::splat(11.0)), 3, purple);
+    painter.text(Pos2::new(left + 5.0, y), Align2::CENTER_CENTER, "A", ui_font(Weight::SemiBold, 7.5), Color32::WHITE);
+    text(painter, left + 14.0, y, (right - 16.0 - (left + 14.0)).max(24.0), "Dark mode", Weight::SemiBold, p.foreground);
     icon(painter, Icon::Search, Pos2::new(right - 5.0, y), 10.0, p.foreground_muted);
     y = area.top() + ui_row(28.0);
     let nav = scaled("nav", d.density.sidebar_nav_row_height());
@@ -212,7 +215,6 @@ fn paint_sidebar(painter: &Painter, p: &Palette, d: &AppConfig, parts: &Parts, s
     }
     y += scaled("section", d.density.sidebar_section_gap() + 6.0);
 
-    let [purple, red] = ["acme-web", "api"].map(crate::theme::identity_color);
     let row = |part, level, mark, name, detail, age| Row { part, level, mark, name, detail, age, cpu: None, selected: false };
     let idle = Mark::Dot(p.dot_idle);
     let rows = [

@@ -20,6 +20,49 @@ In sections dated 2026-12-28 and 2026-12-29, the host is, unless stated otherwis
 
 ---
 
+## Daemon latency with a large heap
+
+A full garbage collection used to stop the daemon for as long as it took to mark the whole heap. On Linux,
+patch `35` marks heaps above 32 MB in a forked copy, and the daemon frees memory in slices of about 0.5 ms.
+
+2026-12-29, 4-core `sortie` VM, `scripts/porffor-latency.mjs`: 2,000 agents, 12 streaming turns, 12 clients. For the
+test, the worker also held 800 MB of live objects and allocated 20 MB/s. Three alternating runs of 60 s, ping round trip:
+
+| | Before | After |
+| --- | ---: | ---: |
+| Longest | 733, 730, 845 ms | 35, 42, 43 ms |
+| Pings over 50 ms | 2, 6, 2 | 0, 0, 0 |
+| p99 | 10.4, 13.7, 10.1 ms | 12.4, 12.8, 11.0 ms |
+| p95 | 3.7, 4.3, 3.7 ms | 4.8, 4.3, 4.5 ms |
+| Pings over 2 ms | 9.8, 9.3, 9.1% | 11.6, 11.3, 11.6% |
+| Worker CPU, share of a core | 27, 24, 28% | 30, 30, 30% |
+
+Pings over 2 ms remain. Collections of new objects run more often, because the nursery is 8 MB instead of up to
+32 MB. The snapshot itself stops the daemon while the kernel copies its page tables: about 25 ms per GB of memory on a
+Ryzen 9 9950X.
+
+A daemon in daily use, at 0.9 to 1.2 GB, had a median event-loop p99 of 178 to 246 ms before the patch. The effect of
+the patch there has not been measured.
+
+`make porffor-gc-pause-check` checks that no reachable object is lost during background collections. In its two parts,
+the longest timer delay fell from 57 to 15 ms and from 85 to 16 ms; p99 rose from 0.8 to 4.3 ms and from 2.1 to 6.5 ms.
+
+### Child processes
+
+libuv looks up the function that sets a child's working directory with `dlsym`, which fails in a static program. Each
+such child then started with `fork`. [libuv-spawn-chdir.patch](../../native/static/libuv-spawn-chdir.patch) links the
+function, so `posix_spawn` is used. Starting `sh` in another directory from a process of 1,000 MB fell from 38.4 to
+1.5 ms on average (50 starts). libuv's process, signal and pipe tests give the same results with and without it.
+
+### Rejected
+
+- **Nursery of 2 or 4 MB:** at 1 GB, 257 to 263 and 134 to 137 of about 2,000 rounds were over 2 ms, against 73 to 74 with 8 MB.
+- **Skipping clean cards 64 at a time:** 932 against 955 ms, within the spread.
+- **Huge pages, merged after each collection:** the fork of 512 MB fell from 6.4 to 0.3 ms on Linux 7.4, but one merge
+  took 13 ms. On Linux 6.12 at least 47% of the merges failed, and one took 44 ms.
+
+---
+
 ## Drawing without VSync
 
 2026-12-29, `release`, 2322×1528 at 120 Hz in headless

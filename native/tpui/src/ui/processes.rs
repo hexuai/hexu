@@ -2,7 +2,7 @@
 
 mod details;
 
-pub(crate) use details::{command_line, show_process_details};
+pub(crate) use details::{command_line, show_process_details, show_process_details_with_parent};
 
 use crate::clipboard::write_clipboard_text;
 use crate::cpu_limit::{self, CpuLimit, DEFAULT_PERCENT, Group};

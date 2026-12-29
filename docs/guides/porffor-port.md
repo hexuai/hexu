@@ -430,6 +430,13 @@ Static programs cannot load libraries, so patch `32` lets `node:ffi` call the fu
 `node:ffi` function there. Porffor's synchronous `node:sqlite` uses that SQLite on Linux and the system's
 elsewhere.
 
+libuv is patched for the same reason: without
+[libuv-spawn-chdir.patch](../../native/static/libuv-spawn-chdir.patch), child processes with a working directory start
+with `fork`.
+
+Patch `35` marks large heaps in a forked child on Linux; macOS and Windows still stop for it.
+[Figures and limits](../performance/performance.md#daemon-latency-with-a-large-heap).
+
 ## Record and replay
 
 Use the same Paseo commit and lockfile for the Node baseline and

@@ -242,6 +242,7 @@ pub enum ExplorerTab {
     Processes,
     Board,
     Sortie,
+    Cua,
 }
 
 #[derive(Clone, Debug)]
@@ -2790,6 +2791,7 @@ pub struct AppState {
     /// Checkouts with an in-flight `checkout_status_request`.
     checkout_status_requested: HashSet<String>,
     pub board: crate::board::Board,
+    pub cua: crate::cua::CuaState,
     pub terminal_dock: TerminalDock,
     pub terminal_tabs: TerminalTabs,
     pub quick_terminal: crate::ui::quick_terminal::QuickTerminal,
@@ -2805,6 +2807,7 @@ pub struct AppState {
     pub(crate) setup: Option<Box<crate::ui::setup::Wizard>>,
     pub settings_url_draft: String,
     pub settings_password_draft: String,
+    pub daemon_control: crate::ui::settings::daemon_control::DaemonControlState,
 
     pub toast: Option<(String, Instant)>,
     pub frame_stats: FrameStats,
@@ -2955,6 +2958,10 @@ pub struct AppState {
     pub browser: BrowserUiState,
     /// Last workspace id pushed to the WebSocket client for browser automation fallback.
     last_reported_browser_workspace: Option<String>,
+    /// Last OS window title emitted via `ViewportCommand::Title`, for change-only updates.
+    pub(crate) last_window_title: String,
+    /// Reusable scratch buffer for formatting the window title without per-frame allocations.
+    pub(crate) window_title_buf: String,
 }
 
 /// What `paseo-yolo` answers about itself.
@@ -3126,6 +3133,7 @@ impl AppState {
             checkout_statuses: HashMap::new(),
             checkout_status_requested: HashSet::new(),
             board: Default::default(),
+            cua: Default::default(),
             terminal_dock: TerminalDock::default(),
             terminal_tabs: TerminalTabs::default(),
             quick_terminal: Default::default(),
@@ -3135,6 +3143,7 @@ impl AppState {
             command_center: CommandCenterState::default(),
             add_project: AddProjectState::default(),
             creating: false,
+            daemon_control: crate::ui::settings::daemon_control::DaemonControlState::default(),
             arena: crate::arena::Arena::default(),
             spydr: crate::spydr::Spydr::default(),
             bug_reports: crate::bug_reports::BugReports::default(),
@@ -3241,6 +3250,8 @@ impl AppState {
             wayland_dnd_hovering: false,
             browser: BrowserUiState::default(),
             last_reported_browser_workspace: None,
+            last_window_title: crate::ui::APP_TITLE.to_owned(),
+            window_title_buf: String::new(),
         }
     }
 
@@ -4744,6 +4755,7 @@ impl AppState {
     pub fn open_view(&mut self, view: ActiveView) {
         self.active_view = view;
         self.enforce_active_view_enabled();
+        self.changes.pane(crate::pane::Pane::Sidebar);
         let (plugin_id, method, input) = match self.active_view {
             ActiveView::Spydr => {
                 self.spydr.view.pending_workspace.clone_from(&self.selected_workspace_id);
@@ -5526,6 +5538,7 @@ impl AppState {
                     self.explorer.diff_subscribed = None;
                     self.checkout_status_requested.clear();
                     self.board.disconnect();
+                    self.cua.disconnect();
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -5547,6 +5560,11 @@ impl AppState {
                     }
                 }
                 DaemonEvent::BoardFeed { watch, result } => self.board.receive(watch, result),
+                DaemonEvent::CuaStatus { watch, result } => {
+                    self.cua.receive(watch, result);
+                    self.changes.pane(crate::pane::Pane::Explorer);
+                    self.changes.pane(crate::pane::Pane::Composer);
+                }
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
                     method,
@@ -5555,6 +5573,10 @@ impl AppState {
                 } => {
                     if plugin_id == crate::board::PLUGIN && method == "post" {
                         self.board.answered(call, output);
+                    } else if plugin_id == crate::cua::PLUGIN {
+                        self.cua.answered(&method, call, output);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                        self.changes.pane(crate::pane::Pane::Composer);
                     } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
                         if let Err(reason) = output {
                             self.cleanup.error =
@@ -7968,6 +7990,7 @@ impl AppState {
     pub fn select_workspace(&mut self, workspace_id: String) {
         self.selected_workspace_id = Some(workspace_id.clone());
         self.active_view = ActiveView::Conversation;
+        self.changes.pane(crate::pane::Pane::Sidebar);
         self.warm_workspace_timelines(&workspace_id);
         let target = self.agent_for_workspace(&workspace_id);
         if let Some(agent_id) = target {
@@ -8941,6 +8964,7 @@ impl AppState {
         self.gallery = Default::default();
         self.plugin_catalog.clear();
         self.board = Default::default();
+        self.cua = Default::default();
         self.plugin_logs.clear();
         self.daemon_config = None;
         self.daemon_drafts = Default::default();
@@ -10245,6 +10269,7 @@ impl AppState {
         self.active_view = ActiveView::Conversation;
         self.viewing_provider_subagent = None;
         self.selected_agent_id = Some(agent_id.clone());
+        self.changes.pane(crate::pane::Pane::Sidebar);
         self.ensure_provider_subagents_listed(&agent_id);
         self.follow_queue();
         self.dismiss_alert(&agent_id);
@@ -10677,6 +10702,15 @@ impl AppState {
                 }
             }
             ExplorerTab::Board => self.board.refresh |= force,
+            ExplorerTab::Cua => {
+                if force {
+                    self.cua.refresh = true;
+                    if self.cua_available() {
+                        let cmd = self.cua.control("refresh_diagnostics");
+                        self.send_cmd(cmd);
+                    }
+                }
+            }
             ExplorerTab::Processes => {
                 if force {
                     if self.sees_processes() {
