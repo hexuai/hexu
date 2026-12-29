@@ -112,14 +112,14 @@ impl OnGpu {
 }
 
 impl Texture {
-    fn id(&self) -> TextureId {
+    pub fn id(&self) -> TextureId {
         match self {
             Self::Egui(texture) => texture.id(),
             Self::Gpu(texture) => texture.id,
         }
     }
 
-    fn height(&self) -> f32 {
+    pub fn height(&self) -> f32 {
         match self {
             Self::Egui(texture) => texture.resolution()[1] as f32,
             Self::Gpu(texture) => texture.height as f32,
@@ -141,8 +141,15 @@ pub(super) fn image(limit: u32) -> Option<ColorImage> {
     ))
 }
 
+/// How many fields the grid has that carries the sky, in each direction.
+pub(super) const STEPS: usize = 32;
+
+/// The radius of the corners of the view.
+pub(super) fn corner(view: Rect) -> f32 {
+    crate::ui::CARD_RADIUS.min(view.width().min(view.height()) * 0.5)
+}
+
 pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &Texture) {
-    const STEPS: usize = 32;
     if !view.is_positive() {
         return;
     }
@@ -151,7 +158,7 @@ pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &Tex
     let (pitch_sin, pitch_cos) = pitch.sin_cos();
     let middle = camera.middle(view);
     let focal = focal(view);
-    let radius = crate::ui::CARD_RADIUS.min(view.width().min(view.height()) * 0.5);
+    let radius = corner(view);
     let half_texel = 0.5 / texture.height();
 
     let vertex = |column: usize, row: usize| {
