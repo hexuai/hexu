@@ -1750,6 +1750,17 @@ mod tests {
             spydr.open_host("ws://a", 0);
             spydr
         };
+        // Tries again like the app does, but sooner.
+        let reopen = |spydr: &mut Spydr| {
+            for tries in 0..500 {
+                spydr.open_host("ws://a", tries * LOCK_INTERVAL);
+                if !spydr.is_elsewhere() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the lock stays taken");
+        };
         let mut first = open();
         let root = first.submit(&draft("root"), place());
         first.advance();
@@ -1758,19 +1769,26 @@ mod tests {
         let key = first.saved.calls[0].key.clone();
 
         assert!(open().is_elsewhere(), "two windows must not drive one run");
+        // A process that another test starts just now has a copy of the lock until it runs its program.
+        let copy = first.lock.as_ref().unwrap().try_clone().unwrap();
         drop(first);
         let mut second = open();
+        assert!(second.is_elsewhere());
+        drop(copy);
+        reopen(&mut second);
         assert_eq!(second.status(root), Status::Decomposing);
         assert_eq!((&second.saved.calls[0].key, &second.saved.calls[0].stage), (&key, &Stage::Queued { not_before: 0 }));
 
         second.open_host("ws://b", 0);
         assert!(second.tasks().is_empty(), "another daemon has its own runs");
-        second.open_host("ws://a", 0);
+        reopen(&mut second);
         assert_eq!(second.tasks().len(), 1);
         drop(second);
 
         std::fs::write(dir.join(file_name("ws://a", "json")), "{").unwrap();
-        assert!(open().tasks().is_empty());
+        let mut third = open();
+        reopen(&mut third);
+        assert!(third.tasks().is_empty());
         assert!(dir.join(file_name("ws://a", "json.broken")).exists(), "an unreadable file is kept");
         std::fs::remove_dir_all(dir).unwrap();
     }
