@@ -1409,7 +1409,7 @@ fn show_sidebar_section(
             ui,
             p,
             "Names",
-            "Branch shows the title of a workspace without one.",
+            "A workspace without a branch shows its title.",
             |ui| {
                 let choices = WorkspaceNames::ALL.map(|c| (c, c.label()));
                 if let Some(next) = segmented_control(ui, p, &choices, config.workspace_names) {
