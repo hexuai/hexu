@@ -335,6 +335,7 @@ impl PaseoApp {
 
     fn save_session(&mut self) {
         AppConfig::flush_saves();
+        self.state.spydr.save();
         if let Some(session) = &mut self.session {
             session.save(&self.ctx, &self.state);
         }

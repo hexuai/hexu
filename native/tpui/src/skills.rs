@@ -1333,6 +1333,28 @@ fn link_directory(target: &Path, path: &Path) -> io::Result<()> {
     ));
 }
 
+/// Swaps what two paths name, in one step.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exchange(one: &Path, other: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let one = std::ffi::CString::new(one.as_os_str().as_bytes())?;
+    let other = std::ffi::CString::new(other.as_os_str().as_bytes())?;
+    // SAFETY: both are NUL-terminated strings that outlive the call.
+    #[cfg(target_os = "linux")]
+    let done = unsafe {
+        libc::renameat2(libc::AT_FDCWD, one.as_ptr(), libc::AT_FDCWD, other.as_ptr(), libc::RENAME_EXCHANGE)
+    };
+    // SAFETY: as above.
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(one.as_ptr(), other.as_ptr(), libc::RENAME_SWAP) };
+    if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn exchange(_one: &Path, _other: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 fn consolidate(copy: &Consolidation) -> io::Result<()> {
     if !can_consolidate(copy) {
         return Err(io::Error::other(
@@ -1349,9 +1371,15 @@ fn consolidate(copy: &Consolidation) -> io::Result<()> {
     ));
     fs::create_dir(&staging)?;
     let backup = staging.join("original");
-    if let Err(error) = fs::rename(&copy.path, &backup) {
-        let _ = fs::remove_dir(&staging);
-        return Err(error);
+    // The link and the folder trade places, so that the skill is never missing. Not every system and
+    // file system can do that.
+    let swapped = link_directory(&copy.target, &backup).and_then(|()| exchange(&copy.path, &backup)).is_ok();
+    if !swapped {
+        let _ = fs::remove_file(&backup);
+        if let Err(error) = fs::rename(&copy.path, &backup) {
+            let _ = fs::remove_dir(&staging);
+            return Err(error);
+        }
     }
     let result = (|| {
         let staged = Consolidation {
@@ -1363,9 +1391,14 @@ fn consolidate(copy: &Consolidation) -> io::Result<()> {
                 "The folders changed during consolidation.",
             ));
         }
-        link_directory(&copy.target, &copy.path)
+        if swapped { Ok(()) } else { link_directory(&copy.target, &copy.path) }
     })();
     if let Err(error) = result {
+        if swapped && exchange(&copy.path, &backup).is_ok() {
+            let _ = fs::remove_file(&backup);
+            let _ = fs::remove_dir(&staging);
+            return Err(error);
+        }
         if fs::symlink_metadata(&copy.path).is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
             && fs::rename(&backup, &copy.path).is_ok()
         {
@@ -3282,6 +3315,21 @@ mod tests {
                 .any(|candidate| candidate.path.starts_with(&root))
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_and_a_link_trade_places() {
+        let root = std::env::temp_dir().join(format!("tpui-exchange-{}", std::process::id()));
+        let (folder, link) = (root.join("folder"), root.join("link"));
+        fs::create_dir_all(&folder).unwrap();
+        link_directory(Path::new("/target"), &link).unwrap();
+        exchange(&folder, &link).unwrap();
+        assert_eq!(fs::read_link(&folder).unwrap(), Path::new("/target"));
+        assert!(fs::symlink_metadata(&link).unwrap().is_dir());
+        assert!(exchange(&folder, &root.join("missing")).is_err());
+        assert!(fs::read_link(&folder).is_ok());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
