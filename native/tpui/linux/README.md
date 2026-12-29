@@ -25,6 +25,8 @@ What differs from other builds:
 - Resources lists processes through a second TPUI outside the sandbox. Where that cannot run, for
   example on a system without glibc, it shows what the daemon reports instead.
 - The priority of a process cannot be changed.
+- If the daemon has a `/tmp`, `/var/tmp` or `~/.cache` of its own, **Scratch files** lists the
+  computer's folder instead.
 - After `flatpak update`, the running window stays on the old version until you restart it.
 
 ## The `tpui` command

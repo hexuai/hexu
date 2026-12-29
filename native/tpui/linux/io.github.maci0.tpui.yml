@@ -13,9 +13,10 @@ finish-args:
   - --socket=fallback-x11
   - --socket=pulseaudio
   - --device=dri
-  # Projects can be anywhere, and agents leave files in /tmp.
+  # Projects can be anywhere, and agents leave files in /tmp and /var/tmp.
   - --filesystem=host
   - --filesystem=/tmp
+  - --filesystem=/var/tmp
   - --filesystem=xdg-run/systemd:ro
   - --talk-name=org.freedesktop.Notifications
   # Runs git, systemctl, a browser and the process list on the computer itself (src/host.rs).
