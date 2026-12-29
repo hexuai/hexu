@@ -1713,6 +1713,17 @@ pub fn project_location(entry: &AgentEntry) -> (String, String) {
     (scope, normalize_folder_path(dir))
 }
 
+pub(crate) fn agent_meta(state: &AppState, entry: &AgentEntry) -> String {
+    let provider = &entry.snapshot.provider;
+    let mut meta = provider_name_cow(&state.providers, provider).into_owned();
+    if let Some(model) = entry.snapshot.model.as_deref().filter(|id| !id.is_empty()) {
+        meta.push_str(" · ");
+        meta.push_str(model_name(&state.providers, provider, model));
+    }
+    truncate_in_place(&mut meta, MAX_META_CHARS);
+    meta
+}
+
 fn build_agent_row(
     state: &AppState,
     entry: &AgentEntry,
@@ -1721,19 +1732,11 @@ fn build_agent_row(
     guide_depth: u8,
     is_subagent: bool,
 ) -> SidebarRow {
-    let provider = &entry.snapshot.provider;
-    let mut meta = provider_name_cow(&state.providers, provider).into_owned();
-    if let Some(model) = entry.snapshot.model.as_deref().filter(|id| !id.is_empty()) {
-        meta.push_str(" · ");
-        meta.push_str(model_name(&state.providers, provider, model));
-    }
-    truncate_in_place(&mut meta, MAX_META_CHARS);
-
     SidebarRow {
         kind: SidebarRowKind::Agent {
             agent_id: entry.snapshot.id.clone(),
             title: entry.snapshot.display_title().to_owned(),
-            meta,
+            meta: agent_meta(state, entry),
             identity_color: identity_color(&entry.project_label),
             identity_initial: identity_initial(&entry.project_label),
             pinned,
