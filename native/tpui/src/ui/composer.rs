@@ -2166,21 +2166,7 @@ fn usage_window_display_label(window: &UsageWindow, grouped: bool) -> String {
     }
 }
 
-/// Remaining fraction (`0.0..=1.0`), ring stroke colour, and label colour for a `% left` readout.
-fn remaining_quota_style(p: &Palette, remaining_percent: f64) -> (f32, Color32, Color32) {
-    let clamped = remaining_percent.clamp(0.0, 100.0);
-    if clamped <= 0.5 {
-        (0.0, p.foreground_extra_muted, Tone::Warning.color(p))
-    } else if clamped <= 10.0 {
-        ((clamped / 100.0) as f32, Tone::Danger.fill(p), Tone::Danger.color(p))
-    } else if clamped <= 25.0 {
-        ((clamped / 100.0) as f32, Tone::Warning.fill(p), Tone::Warning.color(p))
-    } else {
-        ((clamped / 100.0) as f32, Tone::Success.fill(p), p.foreground_muted)
-    }
-}
-
-/// Paints the Antigravity-style usage breakdown (grouped limits, reset times, `% left`, rings).
+/// Paints the Antigravity-style usage breakdown (grouped limits, reset times, and usage rings).
 /// Returns whether the user clicked the refresh button.
 fn show_usage_panel(
     ui: &mut Ui,
@@ -2272,7 +2258,7 @@ fn show_usage_panel(
             if wi > 0 {
                 ui.add_space(4.0);
             }
-            let remaining = (100.0 - window.used_percent).clamp(0.0, 100.0);
+            let used = window.used_percent.clamp(0.0, 100.0);
             let reset = window
                 .resets_at
                 .as_deref()
@@ -2280,8 +2266,9 @@ fn show_usage_panel(
             let row_h = ui_row(if reset.is_some() { 34.0 } else { 20.0 });
             let (row, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
             let top_y = row.top() + ui_row(10.0);
-            let (frac, ring_color, pct_color) = remaining_quota_style(p, remaining);
-            let pct_text = format!("{remaining:.0}% left");
+            let (frac, ring_color) = quota_gauge(p, used);
+            let pct_color = usage_tone(used).map_or(p.foreground_muted, |tone| tone.color(p));
+            let pct_text = format!("{used:.0}% used");
             let ring_r = 6.5;
             let ring_center = Pos2::new(row.right() - ring_r - 1.5, top_y);
             paint_quota_ring(ui, p, ring_center, ring_r, 2.0, frac, ring_color);
@@ -3326,12 +3313,9 @@ mod tests {
         );
 
         let p = crate::theme::Palette::for_theme(crate::theme::ThemeKind::Antigravity);
-        let (frac0, _, pct0) = remaining_quota_style(&p, 0.0);
-        assert_eq!(frac0, 0.0);
-        assert_eq!(pct0, Tone::Warning.color(&p));
-        let (frac67, ring67, pct67) = remaining_quota_style(&p, 67.0);
-        assert!((frac67 - 0.67).abs() < 0.01);
-        assert_eq!(ring67, Tone::Success.fill(&p));
-        assert_eq!(pct67, p.foreground_muted);
+        assert_eq!(quota_gauge(&p, 0.0), (0.0, p.meter()));
+        assert_eq!(quota_gauge(&p, 75.0), (0.75, Tone::Warning.fill(&p)));
+        assert_eq!(quota_gauge(&p, 92.0), (0.92, Tone::Danger.fill(&p)));
+        assert_eq!(quota_gauge(&p, 100.0), (1.0, Tone::Danger.fill(&p)));
     }
 }
