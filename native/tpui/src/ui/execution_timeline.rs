@@ -1413,11 +1413,8 @@ fn show_compact_row(
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     crate::render_cache::record_widget(&response);
     let hot = response.hovered() || response.has_focus();
-    let glow = motion::hover(response.id, hot);
+    paint_hover(ui, p, response.id, rect, CornerRadius::same(5), hot);
     let painter = ui.painter();
-    if glow > 0.01 {
-        painter.rect_filled(rect, CornerRadius::same(5), hover_fill(p).gamma_multiply(glow));
-    }
 
     let offset = event
         .at_ms
