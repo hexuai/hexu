@@ -1027,7 +1027,9 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
     );
     let slide = (slide != Vec2::ZERO).then(|| egui::emath::TSTransform::from_translation(slide));
     let page_from = motion::mark(ui);
-    if state.active_view != ActiveView::Browser {
+    let keeps_browser_screencast = state.active_view == ActiveView::Browser
+        || (state.active_view == ActiveView::Conversation && state.is_split_showing_browser());
+    if !keeps_browser_screencast {
         state.sync_browser_screencast(false);
     }
     if state.active_view != ActiveView::Arena {
@@ -1071,23 +1073,26 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             let page = ui.available_rect_before_wrap();
             let column = composer::composer_column(ui, state).with_min_y(0.0).with_max_y(0.0);
             let page_fill = if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface0 };
-            let composer = egui::Panel::bottom("paseo_composer_panel")
-                .frame(egui::Frame::new().fill(if p.win2k { win2k::FACE } else { page_fill }))
-                .show_separator_line(false)
-                .show(ui, |ui| {
-                    pane::show(ui, Pane::Composer, ui.max_rect(), |ui| {
-                        composer::show_composer(ui, state);
-                        0.0
-                    })
-                });
-            let rect = composer.response.rect;
-            // The panel was laid out with the previous height.
-            let id = egui::Id::unique("composer_height");
-            let height = rect.height();
-            if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0.0), height)) != height {
-                ui.ctx().request_discard("the composer changed its height");
+            let show_composer = !state.is_split() || state.split_has_agent_pane();
+            if show_composer {
+                let composer = egui::Panel::bottom("paseo_composer_panel")
+                    .frame(egui::Frame::new().fill(if p.win2k { win2k::FACE } else { page_fill }))
+                    .show_separator_line(false)
+                    .show(ui, |ui| {
+                        pane::show(ui, Pane::Composer, ui.max_rect(), |ui| {
+                            composer::show_composer(ui, state);
+                            0.0
+                        })
+                    });
+                let rect = composer.response.rect;
+                // The panel was laid out with the previous height.
+                let id = egui::Id::unique("composer_height");
+                let height = rect.height();
+                if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0.0), height)) != height {
+                    ui.ctx().request_discard("the composer changed its height");
+                }
+                toast_anchor.y = rect.top() - 12.0;
             }
-            toast_anchor.y = rect.top() - 12.0;
 
             let bp_builtin = state.use_builtin_better_paseo();
             let bp = &state.config.better_paseo;
@@ -1553,8 +1558,11 @@ fn show_tab_rail(
 
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
+    let can_split = (state.active_view == ActiveView::Conversation
+        && (state.selected_agent_id.is_some() || state.is_split()))
+        || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser);
     // A narrow bar has room for these or for the tabs of terminals.
-    if in_conversation && bar.width() >= ui_row(470.0) {
+    if can_split && bar.width() >= ui_row(470.0) {
         right -= 30.0;
         let split_v = IconButton::new(Icon::Rows2, "Split down")
             .shortcut("Ctrl+Shift+\\");
@@ -2257,7 +2265,10 @@ fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
     });
     if !state.command_center.open && ctx.memory(|m| m.top_modal_layer().is_none()) {
         for (button, by) in [(egui::PointerButton::Extra1, -1), (egui::PointerButton::Extra2, 1)] {
-            if state.active_view != ActiveView::Browser && ctx.input(|i| i.pointer.button_pressed(button)) {
+            if state.active_view != ActiveView::Browser
+                && !state.active_split_is_browser()
+                && ctx.input(|i| i.pointer.button_pressed(button))
+            {
                 state.step_workspace(by);
             }
         }
@@ -2404,7 +2415,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             if i.consume_key(Modifiers::ALT, Key::Escape) {
                 state.switcher = None;
             }
-        } else if state.active_view != ActiveView::Browser && !state.command_center.open && (editing || !asks_questions) {
+        } else if state.active_view != ActiveView::Browser
+            && !state.active_split_is_browser()
+            && !state.command_center.open
+            && (editing || !asks_questions)
+        {
             // On a Mac, Option and an arrow move by a word.
             let modifiers = if cfg!(target_os = "macos") { Modifiers::MAC_CMD | Modifiers::CTRL } else { Modifiers::ALT };
             if i.consume_key(modifiers, Key::ArrowLeft) {

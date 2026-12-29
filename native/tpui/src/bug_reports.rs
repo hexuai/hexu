@@ -1217,6 +1217,11 @@ impl BugReports {
         self.loose(&self.agent(settings, providers)?, settings, features)
     }
 
+    /// Whether `agent` belongs to a bug report run managed from the Bug Reports view.
+    pub fn owns(&self, agent: &str) -> bool {
+        self.saved.cases.iter().filter_map(|case| case.run.as_ref()).any(|run| run.agent == agent)
+    }
+
     /// Whether `agent` is one that works on a bug in a sandbox. What it asks for is for a person to
     /// decide.
     pub fn is_kept_in(&self, agent: &str) -> bool {

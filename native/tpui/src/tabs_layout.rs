@@ -397,12 +397,99 @@ impl SplitDropZone {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+/// Content displayed inside a single split pane.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum PaneContent {
+    Agent {
+        id: String,
+    },
+    Terminal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "workspaceId")]
+        workspace_id: Option<String>,
+    },
+    Browser {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    Cua {
+        #[serde(default, skip_serializing_if = "Option::is_none", alias = "workspaceId")]
+        workspace_id: Option<String>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl PaneContent {
+    pub fn agent(id: impl Into<String>) -> Self {
+        Self::Agent { id: id.into() }
+    }
+
+    pub fn terminal(id: Option<String>, workspace_id: Option<String>) -> Self {
+        Self::Terminal { id, workspace_id }
+    }
+
+    pub fn browser(id: Option<String>) -> Self {
+        Self::Browser { id }
+    }
+
+    pub fn cua(workspace_id: Option<String>) -> Self {
+        Self::Cua { workspace_id }
+    }
+
+    pub fn agent_id(&self) -> Option<&str> {
+        match self {
+            Self::Agent { id } => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn terminal_id(&self) -> Option<&str> {
+        match self {
+            Self::Terminal { id, .. } => id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn browser_id(&self) -> Option<&str> {
+        match self {
+            Self::Browser { id } => id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn is_agent(&self) -> bool {
+        matches!(self, Self::Agent { .. })
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Terminal { .. })
+    }
+
+    pub fn is_browser(&self) -> bool {
+        matches!(self, Self::Browser { .. })
+    }
+
+    pub fn is_cua(&self) -> bool {
+        matches!(self, Self::Cua { .. })
+    }
+
+    /// Normalizes unknown future variants to `None`.
+    pub fn normalize(self) -> Option<Self> {
+        match self {
+            Self::Unknown => None,
+            other => Some(other),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum SplitNode {
     Leaf {
         pane_id: u64,
-        agent_id: Option<String>,
+        content: Option<PaneContent>,
     },
     Split {
         axis: SplitAxis,
@@ -410,6 +497,83 @@ pub enum SplitNode {
         first: Box<SplitNode>,
         second: Box<SplitNode>,
     },
+}
+
+/// Wire format for [`SplitNode`], preserving backwards compatibility with legacy `agent_id` leaves.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum SplitNodeWire {
+    Leaf {
+        #[serde(alias = "paneId")]
+        pane_id: u64,
+        #[serde(default, alias = "agentId")]
+        agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<PaneContent>,
+    },
+    Split {
+        axis: SplitAxis,
+        ratio: f32,
+        first: Box<SplitNode>,
+        second: Box<SplitNode>,
+    },
+}
+
+impl Serialize for SplitNode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wire = match self {
+            Self::Leaf { pane_id, content } => SplitNodeWire::Leaf {
+                pane_id: *pane_id,
+                agent_id: content.as_ref().and_then(|c| c.agent_id().map(ToOwned::to_owned)),
+                content: content.clone(),
+            },
+            Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => SplitNodeWire::Split {
+                axis: *axis,
+                ratio: *ratio,
+                first: first.clone(),
+                second: second.clone(),
+            },
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SplitNode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SplitNodeWire::deserialize(deserializer)?;
+        Ok(match wire {
+            SplitNodeWire::Leaf {
+                pane_id,
+                agent_id,
+                content,
+            } => {
+                let normalized = match content {
+                    Some(c) => c.normalize(),
+                    None => agent_id.map(PaneContent::agent),
+                };
+                Self::Leaf {
+                    pane_id,
+                    content: normalized,
+                }
+            }
+            SplitNodeWire::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            },
+        })
+    }
 }
 
 impl SplitNode {
@@ -430,14 +594,32 @@ impl SplitNode {
         }
     }
 
+    pub fn collect_contents(&self, out: &mut Vec<PaneContent>) {
+        match self {
+            Self::Leaf { content: Some(c), .. } => {
+                if !out.contains(c) {
+                    out.push(c.clone());
+                }
+            }
+            Self::Leaf { content: None, .. } => {}
+            Self::Split { first, second, .. } => {
+                first.collect_contents(out);
+                second.collect_contents(out);
+            }
+        }
+    }
+
     pub fn collect_agents(&self, out: &mut Vec<String>) {
         match self {
-            Self::Leaf { agent_id: Some(id), .. } => {
+            Self::Leaf {
+                content: Some(PaneContent::Agent { id }),
+                ..
+            } => {
                 if !out.contains(id) {
                     out.push(id.clone());
                 }
             }
-            Self::Leaf { agent_id: None, .. } => {}
+            Self::Leaf { .. } => {}
             Self::Split { first, second, .. } => {
                 first.collect_agents(out);
                 second.collect_agents(out);
@@ -445,40 +627,111 @@ impl SplitNode {
         }
     }
 
-    pub fn pane_for_agent(&self, agent_id: &str) -> Option<u64> {
+    pub fn collect_terminals(&self, out: &mut Vec<String>) {
+        match self {
+            Self::Leaf {
+                content: Some(PaneContent::Terminal { id: Some(id), .. }),
+                ..
+            } => {
+                if !out.contains(id) {
+                    out.push(id.clone());
+                }
+            }
+            Self::Leaf { .. } => {}
+            Self::Split { first, second, .. } => {
+                first.collect_terminals(out);
+                second.collect_terminals(out);
+            }
+        }
+    }
+
+    pub fn collect_browsers(&self, out: &mut Vec<String>) {
+        match self {
+            Self::Leaf {
+                content: Some(PaneContent::Browser { id: Some(id) }),
+                ..
+            } => {
+                if !out.contains(id) {
+                    out.push(id.clone());
+                }
+            }
+            Self::Leaf { .. } => {}
+            Self::Split { first, second, .. } => {
+                first.collect_browsers(out);
+                second.collect_browsers(out);
+            }
+        }
+    }
+
+    pub fn pane_matching(&self, pred: &impl Fn(&PaneContent) -> bool) -> Option<u64> {
         match self {
             Self::Leaf {
                 pane_id,
-                agent_id: Some(id),
-            } if id == agent_id => Some(*pane_id),
+                content: Some(c),
+            } if pred(c) => Some(*pane_id),
             Self::Leaf { .. } => None,
             Self::Split { first, second, .. } => first
-                .pane_for_agent(agent_id)
-                .or_else(|| second.pane_for_agent(agent_id)),
+                .pane_matching(pred)
+                .or_else(|| second.pane_matching(pred)),
+        }
+    }
+
+    pub fn pane_for_agent(&self, agent_id: &str) -> Option<u64> {
+        self.pane_matching(&|c| c.agent_id() == Some(agent_id))
+    }
+
+    pub fn pane_for_terminal(&self, terminal_id: &str) -> Option<u64> {
+        self.pane_matching(&|c| c.terminal_id() == Some(terminal_id))
+    }
+
+    pub fn pane_for_browser(&self, browser_id: &str) -> Option<u64> {
+        self.pane_matching(&|c| c.browser_id() == Some(browser_id))
+    }
+
+    pub fn pane_for_cua(&self) -> Option<u64> {
+        self.pane_matching(&PaneContent::is_cua)
+    }
+
+    pub fn pane_for_content(&self, target: &PaneContent) -> Option<u64> {
+        match target {
+            PaneContent::Agent { id } => self.pane_for_agent(id),
+            PaneContent::Terminal { id: Some(id), .. } => self.pane_for_terminal(id),
+            PaneContent::Browser { id: Some(id) } => self.pane_for_browser(id),
+            PaneContent::Cua { .. } => self.pane_for_cua(),
+            _ => self.pane_matching(&|c| c == target),
+        }
+    }
+
+    pub fn content_of_pane(&self, target: u64) -> Option<&PaneContent> {
+        match self {
+            Self::Leaf { pane_id, content } if *pane_id == target => content.as_ref(),
+            Self::Leaf { .. } => None,
+            Self::Split { first, second, .. } => first
+                .content_of_pane(target)
+                .or_else(|| second.content_of_pane(target)),
         }
     }
 
     pub fn agent_of_pane(&self, target: u64) -> Option<&str> {
-        match self {
-            Self::Leaf { pane_id, agent_id } if *pane_id == target => agent_id.as_deref(),
-            Self::Leaf { .. } => None,
-            Self::Split { first, second, .. } => first
-                .agent_of_pane(target)
-                .or_else(|| second.agent_of_pane(target)),
-        }
+        self.content_of_pane(target).and_then(PaneContent::agent_id)
     }
 
-    pub fn set_pane_agent(&mut self, target: u64, next: Option<String>) -> bool {
+    pub fn set_pane_content(&mut self, target: u64, next: Option<PaneContent>) -> bool {
         match self {
-            Self::Leaf { pane_id, agent_id } if *pane_id == target => {
-                *agent_id = next;
+            Self::Leaf { pane_id, content } if *pane_id == target => {
+                *content = next.and_then(PaneContent::normalize);
                 true
             }
             Self::Leaf { .. } => false,
             Self::Split { first, second, .. } => {
-                first.set_pane_agent(target, next.clone()) || second.set_pane_agent(target, next)
+                first.set_pane_content(target, next.clone())
+                    || second.set_pane_content(target, next)
             }
         }
+    }
+
+    pub fn set_pane_agent(&mut self, target: u64, next: Option<String>) -> bool {
+        self.set_pane_content(target, next.map(PaneContent::agent))
     }
 
     fn split_pane_at(
@@ -487,17 +740,17 @@ impl SplitNode {
         axis: SplitAxis,
         insert_first: bool,
         new_pane_id: u64,
-        new_agent: Option<String>,
+        new_content: Option<PaneContent>,
     ) -> bool {
         match self {
-            Self::Leaf { pane_id, agent_id } if *pane_id == target => {
+            Self::Leaf { pane_id, content } if *pane_id == target => {
                 let existing = Self::Leaf {
                     pane_id: *pane_id,
-                    agent_id: agent_id.take(),
+                    content: content.take(),
                 };
                 let added = Self::Leaf {
                     pane_id: new_pane_id,
-                    agent_id: new_agent,
+                    content: new_content.and_then(PaneContent::normalize),
                 };
                 let (first, second) = if insert_first {
                     (added, existing)
@@ -514,8 +767,8 @@ impl SplitNode {
             }
             Self::Leaf { .. } => false,
             Self::Split { first, second, .. } => {
-                first.split_pane_at(target, axis, insert_first, new_pane_id, new_agent.clone())
-                    || second.split_pane_at(target, axis, insert_first, new_pane_id, new_agent)
+                first.split_pane_at(target, axis, insert_first, new_pane_id, new_content.clone())
+                    || second.split_pane_at(target, axis, insert_first, new_pane_id, new_content)
             }
         }
     }
@@ -562,20 +815,20 @@ impl SplitNode {
         if a == b {
             return;
         }
-        let agent_a = self.agent_of_pane(a).map(ToOwned::to_owned);
-        let agent_b = self.agent_of_pane(b).map(ToOwned::to_owned);
-        self.set_pane_agent(a, agent_b);
-        self.set_pane_agent(b, agent_a);
+        let content_a = self.content_of_pane(a).cloned();
+        let content_b = self.content_of_pane(b).cloned();
+        self.set_pane_content(a, content_b);
+        self.set_pane_content(b, content_a);
     }
 
     fn prune_agents(self, keep: &impl Fn(&str) -> bool) -> Option<Self> {
         match self {
             Self::Leaf {
                 pane_id,
-                agent_id: Some(ref id),
+                content: Some(PaneContent::Agent { ref id }),
             } if !keep(id) => Some(Self::Leaf {
                 pane_id,
-                agent_id: None,
+                content: None,
             }),
             leaf @ Self::Leaf { .. } => Some(leaf),
             Self::Split {
@@ -627,18 +880,18 @@ impl SplitPreset {
     }
 }
 
-fn build_chain(agents: &[String], axis: SplitAxis, next_id: &mut u64) -> SplitNode {
-    if agents.len() == 1 {
+fn build_chain_contents(contents: &[PaneContent], axis: SplitAxis, next_id: &mut u64) -> SplitNode {
+    if contents.len() == 1 {
         let pane_id = *next_id;
         *next_id += 1;
         return SplitNode::Leaf {
             pane_id,
-            agent_id: Some(agents[0].clone()),
+            content: contents[0].clone().normalize(),
         };
     }
-    let ratio = (1.0 / agents.len() as f32).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
-    let first = build_chain(&agents[..1], axis, next_id);
-    let second = build_chain(&agents[1..], axis, next_id);
+    let ratio = (1.0 / contents.len() as f32).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+    let first = build_chain_contents(&contents[..1], axis, next_id);
+    let second = build_chain_contents(&contents[1..], axis, next_id);
     SplitNode::Split {
         axis,
         ratio,
@@ -656,9 +909,9 @@ pub struct SplitLayout {
 }
 
 impl SplitLayout {
-    pub fn new_split(
-        first_agent: Option<String>,
-        second_agent: Option<String>,
+    pub fn new_split_content(
+        first_content: Option<PaneContent>,
+        second_content: Option<PaneContent>,
         axis: SplitAxis,
     ) -> Self {
         Self {
@@ -667,15 +920,43 @@ impl SplitLayout {
                 ratio: 0.5,
                 first: Box::new(SplitNode::Leaf {
                     pane_id: 1,
-                    agent_id: first_agent,
+                    content: first_content.and_then(PaneContent::normalize),
                 }),
                 second: Box::new(SplitNode::Leaf {
                     pane_id: 2,
-                    agent_id: second_agent,
+                    content: second_content.and_then(PaneContent::normalize),
                 }),
             },
             active_pane: 2,
             next_pane_id: 3,
+        }
+    }
+
+    pub fn new_split(
+        first_agent: Option<String>,
+        second_agent: Option<String>,
+        axis: SplitAxis,
+    ) -> Self {
+        Self::new_split_content(
+            first_agent.map(PaneContent::agent),
+            second_agent.map(PaneContent::agent),
+            axis,
+        )
+    }
+
+    /// Creates a two-pane split placing `dropped_content` on `zone` relative to `existing_content`.
+    pub fn new_split_content_at(
+        existing_content: Option<PaneContent>,
+        dropped_content: Option<PaneContent>,
+        zone: SplitDropZone,
+    ) -> Self {
+        let axis = zone.axis().unwrap_or(SplitAxis::Horizontal);
+        if zone.insert_first() {
+            let mut layout = Self::new_split_content(dropped_content, existing_content, axis);
+            layout.active_pane = 1;
+            layout
+        } else {
+            Self::new_split_content(existing_content, dropped_content, axis)
         }
     }
 
@@ -685,47 +966,31 @@ impl SplitLayout {
         dropped_agent: Option<String>,
         zone: SplitDropZone,
     ) -> Self {
-        let axis = zone.axis().unwrap_or(SplitAxis::Horizontal);
-        if zone.insert_first() {
-            let mut layout = Self::new_split(dropped_agent, existing_agent, axis);
-            layout.active_pane = 1;
-            layout
-        } else {
-            Self::new_split(existing_agent, dropped_agent, axis)
-        }
+        Self::new_split_content_at(
+            existing_agent.map(PaneContent::agent),
+            dropped_agent.map(PaneContent::agent),
+            zone,
+        )
     }
 
-    /// Builds an evenly divided split layout for two or more agents along `axis`.
-    pub fn from_agents(agents: &[String], axis: SplitAxis) -> Option<Self> {
-        if agents.len() < 2 {
+    /// Builds an evenly divided split layout for two or more pane contents along `axis`.
+    pub fn from_contents(contents: &[PaneContent], axis: SplitAxis) -> Option<Self> {
+        if contents.len() < 2 {
             return None;
         }
-        fn build(agents: &[String], axis: SplitAxis, next_id: &mut u64) -> SplitNode {
-            if agents.len() == 1 {
-                let pane_id = *next_id;
-                *next_id += 1;
-                return SplitNode::Leaf {
-                    pane_id,
-                    agent_id: Some(agents[0].clone()),
-                };
-            }
-            let ratio = 1.0 / agents.len() as f32;
-            let first = build(&agents[..1], axis, next_id);
-            let second = build(&agents[1..], axis, next_id);
-            SplitNode::Split {
-                axis,
-                ratio: ratio.clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO),
-                first: Box::new(first),
-                second: Box::new(second),
-            }
-        }
         let mut next_id = 1u64;
-        let root = build(agents, axis, &mut next_id);
+        let root = build_chain_contents(contents, axis, &mut next_id);
         Some(Self {
             root,
             active_pane: 1,
             next_pane_id: next_id,
         })
+    }
+
+    /// Builds an evenly divided split layout for two or more agents along `axis`.
+    pub fn from_agents(agents: &[String], axis: SplitAxis) -> Option<Self> {
+        let contents: Vec<PaneContent> = agents.iter().cloned().map(PaneContent::agent).collect();
+        Self::from_contents(&contents, axis)
     }
 
     pub fn pane_ids(&self) -> Vec<u64> {
@@ -734,14 +999,76 @@ impl SplitLayout {
         ids
     }
 
+    pub fn visible_contents(&self) -> Vec<PaneContent> {
+        let mut out = Vec::new();
+        self.root.collect_contents(&mut out);
+        out
+    }
+
     pub fn visible_agents(&self) -> Vec<String> {
         let mut out = Vec::new();
         self.root.collect_agents(&mut out);
         out
     }
 
+    pub fn visible_terminals(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.root.collect_terminals(&mut out);
+        out
+    }
+
+    pub fn visible_browsers(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.root.collect_browsers(&mut out);
+        out
+    }
+
+    pub fn has_agent_pane(&self) -> bool {
+        self.root.pane_matching(&PaneContent::is_agent).is_some()
+    }
+
+    pub fn has_terminal(&self) -> bool {
+        self.root.pane_matching(&PaneContent::is_terminal).is_some()
+    }
+
+    pub fn has_browser(&self) -> bool {
+        self.root.pane_matching(&PaneContent::is_browser).is_some()
+    }
+
+    pub fn has_cua(&self) -> bool {
+        self.root.pane_for_cua().is_some()
+    }
+
+    pub fn has_non_agent(&self) -> bool {
+        self.root.pane_matching(&|c| !c.is_agent()).is_some()
+    }
+
     pub fn pane_for_agent(&self, agent_id: &str) -> Option<u64> {
         self.root.pane_for_agent(agent_id)
+    }
+
+    pub fn pane_for_terminal(&self, terminal_id: &str) -> Option<u64> {
+        self.root.pane_for_terminal(terminal_id)
+    }
+
+    pub fn pane_for_browser(&self, browser_id: &str) -> Option<u64> {
+        self.root.pane_for_browser(browser_id)
+    }
+
+    pub fn pane_for_cua(&self) -> Option<u64> {
+        self.root.pane_for_cua()
+    }
+
+    pub fn pane_for_content(&self, content: &PaneContent) -> Option<u64> {
+        self.root.pane_for_content(content)
+    }
+
+    pub fn content_of_pane(&self, pane_id: u64) -> Option<&PaneContent> {
+        self.root.content_of_pane(pane_id)
+    }
+
+    pub fn active_content(&self) -> Option<&PaneContent> {
+        self.content_of_pane(self.active_pane)
     }
 
     pub fn agent_of_pane(&self, pane_id: u64) -> Option<&str> {
@@ -752,16 +1079,53 @@ impl SplitLayout {
         self.agent_of_pane(self.active_pane)
     }
 
+    pub fn split_pane_content(
+        &mut self,
+        target_pane: u64,
+        axis: SplitAxis,
+        new_content: Option<PaneContent>,
+    ) -> Option<u64> {
+        let new_id = self.next_pane_id;
+        if self
+            .root
+            .split_pane_at(target_pane, axis, false, new_id, new_content)
+        {
+            self.next_pane_id += 1;
+            self.active_pane = new_id;
+            Some(new_id)
+        } else {
+            None
+        }
+    }
+
     pub fn split_pane(
         &mut self,
         target_pane: u64,
         axis: SplitAxis,
         new_agent: Option<String>,
     ) -> Option<u64> {
+        self.split_pane_content(target_pane, axis, new_agent.map(PaneContent::agent))
+    }
+
+    /// Splits `target_pane` on `zone` (or replaces its content when `zone == Center`).
+    pub fn split_pane_content_at(
+        &mut self,
+        target_pane: u64,
+        zone: SplitDropZone,
+        new_content: Option<PaneContent>,
+    ) -> Option<u64> {
+        if zone == SplitDropZone::Center {
+            if self.root.set_pane_content(target_pane, new_content) {
+                self.active_pane = target_pane;
+                return Some(target_pane);
+            }
+            return None;
+        }
+        let axis = zone.axis()?;
         let new_id = self.next_pane_id;
         if self
             .root
-            .split_pane_at(target_pane, axis, false, new_id, new_agent)
+            .split_pane_at(target_pane, axis, zone.insert_first(), new_id, new_content)
         {
             self.next_pane_id += 1;
             self.active_pane = new_id;
@@ -778,25 +1142,7 @@ impl SplitLayout {
         zone: SplitDropZone,
         new_agent: Option<String>,
     ) -> Option<u64> {
-        if zone == SplitDropZone::Center {
-            if self.root.set_pane_agent(target_pane, new_agent) {
-                self.active_pane = target_pane;
-                return Some(target_pane);
-            }
-            return None;
-        }
-        let axis = zone.axis()?;
-        let new_id = self.next_pane_id;
-        if self
-            .root
-            .split_pane_at(target_pane, axis, zone.insert_first(), new_id, new_agent)
-        {
-            self.next_pane_id += 1;
-            self.active_pane = new_id;
-            Some(new_id)
-        } else {
-            None
-        }
+        self.split_pane_content_at(target_pane, zone, new_agent.map(PaneContent::agent))
     }
 
     /// Moves `source_pane` to `zone` of `target_pane` (swapping on `Center`).
@@ -816,10 +1162,10 @@ impl SplitLayout {
         let Some(axis) = zone.axis() else {
             return false;
         };
-        let source_agent = self.agent_of_pane(source_pane).map(ToOwned::to_owned);
+        let source_content = self.content_of_pane(source_pane).cloned();
         let placeholder = SplitNode::Leaf {
             pane_id: 0,
-            agent_id: None,
+            content: None,
         };
         let old_root = std::mem::replace(&mut self.root, placeholder);
         let Some(mut remaining) = old_root.remove_pane(source_pane) else {
@@ -830,7 +1176,7 @@ impl SplitLayout {
             axis,
             zone.insert_first(),
             source_pane,
-            source_agent,
+            source_content,
         ) {
             self.root = remaining;
             return false;
@@ -840,15 +1186,15 @@ impl SplitLayout {
         true
     }
 
-    /// Closes `target_pane`. Returns `Some(remaining_agent)` when fewer than 2 panes remain
-    /// (signaling the caller to exit split mode and keep that agent), or `None` when split mode
+    /// Closes `target_pane`. Returns `Some(remaining_content)` when fewer than 2 panes remain
+    /// (signaling the caller to exit split mode and keep that content), or `None` when split mode
     /// continues with `>= 2` panes.
-    pub fn close_pane(&mut self, target_pane: u64) -> Option<Option<String>> {
+    pub fn close_pane_content(&mut self, target_pane: u64) -> Option<Option<PaneContent>> {
         let order = self.pane_ids();
         let old_pos = order.iter().position(|&id| id == target_pane);
         let placeholder = SplitNode::Leaf {
             pane_id: 0,
-            agent_id: None,
+            content: None,
         };
         let old_root = std::mem::replace(&mut self.root, placeholder);
         let Some(new_root) = old_root.remove_pane(target_pane) else {
@@ -857,7 +1203,7 @@ impl SplitLayout {
         self.root = new_root;
         if self.root.leaf_count() < 2 {
             let remaining = match &self.root {
-                SplitNode::Leaf { agent_id, .. } => agent_id.clone(),
+                SplitNode::Leaf { content, .. } => content.clone(),
                 SplitNode::Split { .. } => None,
             };
             return Some(remaining);
@@ -872,31 +1218,58 @@ impl SplitLayout {
         None
     }
 
+    /// Closes `target_pane`, returning the remaining agent ID if split mode ended.
+    pub fn close_pane(&mut self, target_pane: u64) -> Option<Option<String>> {
+        self.close_pane_content(target_pane)
+            .map(|rem| rem.and_then(|c| c.agent_id().map(ToOwned::to_owned)))
+    }
+
+    pub fn set_pane_content(&mut self, pane_id: u64, content: Option<PaneContent>) {
+        self.root.set_pane_content(pane_id, content);
+    }
+
     pub fn set_pane_agent(&mut self, pane_id: u64, agent_id: Option<String>) {
         self.root.set_pane_agent(pane_id, agent_id);
     }
 
-    /// Moves the focus off a pane without an agent while another has one, since the message box
-    /// needs somebody to write to.
+    /// Moves focus off an empty pane while another pane has content.
     pub fn settle_focus(&mut self, selected: Option<&str>) {
-        if self.active_agent().is_some() {
+        if self.active_content().is_some() {
             return;
         }
         let shown = selected.and_then(|id| self.pane_for_agent(id));
-        let first = || self.visible_agents().first().and_then(|id| self.pane_for_agent(id));
+        let first = || {
+            self.pane_ids()
+                .into_iter()
+                .find(|id| self.content_of_pane(*id).is_some())
+        };
         if let Some(pane) = shown.or_else(first) {
             self.active_pane = pane;
         }
     }
 
-    /// Places `agent_id` in waiting empty pane, else focused pane.
+    /// Places `agent_id` in a waiting empty pane, else the active pane if it shows an agent,
+    /// else an existing agent pane, else the active pane.
     pub fn show_agent(&mut self, agent_id: &str) {
         let ids = self.pane_ids();
-        let empty = |id: &u64| self.agent_of_pane(*id).is_none();
-        let waiting = Some(self.active_pane).filter(empty);
-        let waiting = waiting.or_else(|| ids.into_iter().find(empty));
-        self.active_pane = waiting.unwrap_or(self.active_pane);
-        self.set_pane_agent(self.active_pane, Some(agent_id.to_owned()));
+        let empty = |id: &u64| self.content_of_pane(*id).is_none();
+        let waiting = Some(self.active_pane)
+            .filter(empty)
+            .or_else(|| ids.iter().copied().find(empty));
+        let target = waiting
+            .or_else(|| {
+                self.active_content()
+                    .is_some_and(PaneContent::is_agent)
+                    .then_some(self.active_pane)
+            })
+            .or_else(|| {
+                ids.iter()
+                    .copied()
+                    .find(|id| self.content_of_pane(*id).is_some_and(PaneContent::is_agent))
+            })
+            .unwrap_or(self.active_pane);
+        self.active_pane = target;
+        self.set_pane_agent(target, Some(agent_id.to_owned()));
     }
 
     pub fn set_ratio_at_path(&mut self, path: &[bool], ratio: f32) {
@@ -941,22 +1314,22 @@ impl SplitLayout {
     }
 
     /// Builds a structured split layout according to a visual `SplitPreset`.
-    pub fn from_preset(agents: &[String], preset: SplitPreset) -> Option<Self> {
-        if agents.len() < 2 {
+    pub fn from_preset_contents(contents: &[PaneContent], preset: SplitPreset) -> Option<Self> {
+        if contents.len() < 2 {
             return None;
         }
         match preset {
-            SplitPreset::SideBySide => Self::from_agents(agents, SplitAxis::Horizontal),
-            SplitPreset::Stacked => Self::from_agents(agents, SplitAxis::Vertical),
+            SplitPreset::SideBySide => Self::from_contents(contents, SplitAxis::Horizontal),
+            SplitPreset::Stacked => Self::from_contents(contents, SplitAxis::Vertical),
             SplitPreset::FocusLeft => {
                 let mut next_id = 1u64;
                 let first = SplitNode::Leaf {
                     pane_id: next_id,
-                    agent_id: Some(agents[0].clone()),
+                    content: contents[0].clone().normalize(),
                 };
                 next_id += 1;
-                let rest = &agents[1..];
-                let second = build_chain(rest, SplitAxis::Vertical, &mut next_id);
+                let rest = &contents[1..];
+                let second = build_chain_contents(rest, SplitAxis::Vertical, &mut next_id);
                 Some(Self {
                     root: SplitNode::Split {
                         axis: SplitAxis::Horizontal,
@@ -969,13 +1342,14 @@ impl SplitLayout {
                 })
             }
             SplitPreset::Grid2x2 => {
-                if agents.len() == 2 {
-                    return Self::from_agents(agents, SplitAxis::Horizontal);
+                if contents.len() == 2 {
+                    return Self::from_contents(contents, SplitAxis::Horizontal);
                 }
                 let mut next_id = 1u64;
-                let mid = agents.len().div_ceil(2);
-                let top = build_chain(&agents[..mid], SplitAxis::Horizontal, &mut next_id);
-                let bottom = build_chain(&agents[mid..], SplitAxis::Horizontal, &mut next_id);
+                let mid = contents.len().div_ceil(2);
+                let top = build_chain_contents(&contents[..mid], SplitAxis::Horizontal, &mut next_id);
+                let bottom =
+                    build_chain_contents(&contents[mid..], SplitAxis::Horizontal, &mut next_id);
                 Some(Self {
                     root: SplitNode::Split {
                         axis: SplitAxis::Vertical,
@@ -990,6 +1364,12 @@ impl SplitLayout {
         }
     }
 
+    /// Builds a structured split layout according to a visual `SplitPreset` for agent IDs.
+    pub fn from_preset(agents: &[String], preset: SplitPreset) -> Option<Self> {
+        let contents: Vec<PaneContent> = agents.iter().cloned().map(PaneContent::agent).collect();
+        Self::from_preset_contents(&contents, preset)
+    }
+
     pub fn swap_with_next(&mut self, pane_id: u64) {
         let ids = self.pane_ids();
         if ids.len() < 2 {
@@ -1001,7 +1381,7 @@ impl SplitLayout {
         }
     }
 
-    pub fn focus_step(&mut self, delta: isize) -> Option<String> {
+    pub fn focus_step_content(&mut self, delta: isize) -> Option<PaneContent> {
         let ids = self.pane_ids();
         if ids.is_empty() {
             return None;
@@ -1009,15 +1389,20 @@ impl SplitLayout {
         let cur = ids.iter().position(|&id| id == self.active_pane).unwrap_or(0);
         let next = (cur as isize + delta).rem_euclid(ids.len() as isize) as usize;
         self.active_pane = ids[next];
-        self.active_agent().map(ToOwned::to_owned)
+        self.active_content().cloned()
     }
 
-    /// Removes panes whose agent was closed/archived if `close_missing` is true, or clears
-    /// missing agent slots. Returns `true` if at least 2 panes remain.
+    pub fn focus_step(&mut self, delta: isize) -> Option<String> {
+        self.focus_step_content(delta)
+            .and_then(|c| c.agent_id().map(ToOwned::to_owned))
+    }
+
+    /// Clears missing agent slots while preserving Terminal, Browser, and CUA panes.
+    /// Returns `true` if at least 2 panes remain.
     pub fn prune(&mut self, exists: impl Fn(&str) -> bool) -> bool {
         let placeholder = SplitNode::Leaf {
             pane_id: 0,
-            agent_id: None,
+            content: None,
         };
         let old = std::mem::replace(&mut self.root, placeholder);
         match old.prune_agents(&exists) {
@@ -1359,5 +1744,138 @@ mod tests {
         } else {
             panic!("expected root split");
         }
+    }
+
+    #[test]
+    fn legacy_split_layout_json_deserializes_with_zero_data_loss() {
+        // Legacy format emitted by previous versions (snake_case fields inside enum struct variants).
+        let legacy = r#"{
+            "root": {
+                "kind": "split",
+                "axis": "horizontal",
+                "ratio": 0.45,
+                "first": { "kind": "leaf", "pane_id": 1, "agent_id": "ag-1" },
+                "second": {
+                    "kind": "split",
+                    "axis": "vertical",
+                    "ratio": 0.6,
+                    "first": { "kind": "leaf", "pane_id": 2, "agent_id": "ag-2" },
+                    "second": { "kind": "leaf", "pane_id": 3, "agent_id": null }
+                }
+            },
+            "activePane": 2,
+            "nextPaneId": 4
+        }"#;
+        let layout: SplitLayout = serde_json::from_str(legacy).unwrap();
+        assert_eq!(layout.active_pane, 2);
+        assert_eq!(layout.next_pane_id, 4);
+        assert_eq!(layout.agent_of_pane(1), Some("ag-1"));
+        assert_eq!(layout.agent_of_pane(2), Some("ag-2"));
+        assert_eq!(layout.content_of_pane(3), None);
+        assert_eq!(layout.visible_agents(), vec!["ag-1", "ag-2"]);
+
+        // Also accept camelCase aliases if present.
+        let camel_legacy = r#"{
+            "root": {
+                "kind": "split",
+                "axis": "horizontal",
+                "ratio": 0.5,
+                "first": { "kind": "leaf", "paneId": 1, "agentId": "ag-1" },
+                "second": { "kind": "leaf", "paneId": 2, "agentId": null }
+            },
+            "activePane": 1,
+            "nextPaneId": 3
+        }"#;
+        let camel_layout: SplitLayout = serde_json::from_str(camel_legacy).unwrap();
+        assert_eq!(camel_layout.agent_of_pane(1), Some("ag-1"));
+        assert_eq!(camel_layout.content_of_pane(2), None);
+    }
+
+    #[test]
+    fn unified_pane_content_round_trips_and_tolerates_unknown_variants() {
+        let contents = vec![
+            PaneContent::agent("ag-1"),
+            PaneContent::terminal(Some("term-1".into()), Some("ws-1".into())),
+            PaneContent::browser(Some("br-1".into())),
+            PaneContent::cua(Some("ws-1".into())),
+        ];
+        let layout = SplitLayout::from_preset_contents(&contents, SplitPreset::Grid2x2).unwrap();
+        let encoded = serde_json::to_string(&layout).unwrap();
+        // Agent leaf still emits agent_id for backwards compatibility with older binaries.
+        assert!(encoded.contains(r#""agent_id":"ag-1""#));
+        let restored: SplitLayout = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored, layout);
+        assert_eq!(restored.visible_agents(), vec!["ag-1"]);
+        assert_eq!(restored.visible_terminals(), vec!["term-1"]);
+        assert_eq!(restored.visible_browsers(), vec!["br-1"]);
+        assert!(restored.has_cua());
+
+        // Forward compatibility: unknown future pane content normalizes to empty slot.
+        let future = r#"{
+            "root": {
+                "kind": "split",
+                "axis": "horizontal",
+                "ratio": 0.5,
+                "first": { "kind": "leaf", "pane_id": 1, "content": { "type": "terminal", "id": "t1" } },
+                "second": { "kind": "leaf", "pane_id": 2, "content": { "type": "futureWidget", "x": 42 } }
+            },
+            "activePane": 1,
+            "nextPaneId": 3
+        }"#;
+        let parsed: SplitLayout = serde_json::from_str(future).unwrap();
+        assert_eq!(parsed.content_of_pane(1), Some(&PaneContent::terminal(Some("t1".into()), None)));
+        assert_eq!(parsed.content_of_pane(2), None);
+    }
+
+    #[test]
+    fn mixed_split_layout_supports_focus_swap_prune_show_agent_and_close() {
+        let term = PaneContent::terminal(Some("term-1".into()), Some("ws-1".into()));
+        let browser = PaneContent::browser(Some("br-1".into()));
+        let cua = PaneContent::cua(Some("ws-1".into()));
+        let mut layout = SplitLayout::new_split_content_at(
+            Some(PaneContent::agent("ag-1")),
+            Some(term.clone()),
+            SplitDropZone::Right,
+        );
+        assert_eq!(layout.active_pane, 2);
+        assert_eq!(layout.active_content(), Some(&term));
+
+        // settle_focus keeps focus on non-agent panes.
+        layout.settle_focus(Some("ag-1"));
+        assert_eq!(layout.active_pane, 2);
+
+        // show_agent replaces the existing agent pane instead of clobbering the focused terminal.
+        layout.show_agent("ag-2");
+        assert_eq!(layout.agent_of_pane(1), Some("ag-2"));
+        assert_eq!(layout.content_of_pane(2), Some(&term));
+        assert_eq!(layout.active_pane, 1);
+
+        // Split terminal pane on bottom with browser, then top of browser with CUA.
+        let p3 = layout
+            .split_pane_content_at(2, SplitDropZone::Bottom, Some(browser.clone()))
+            .unwrap();
+        let p4 = layout
+            .split_pane_content_at(p3, SplitDropZone::Top, Some(cua.clone()))
+            .unwrap();
+        assert_eq!(layout.pane_for_terminal("term-1"), Some(2));
+        assert_eq!(layout.pane_for_browser("br-1"), Some(p3));
+        assert_eq!(layout.pane_for_cua(), Some(p4));
+
+        // Swap CUA pane with agent pane via Center drop.
+        assert!(layout.move_pane(p4, 1, SplitDropZone::Center));
+        assert_eq!(layout.content_of_pane(1), Some(&cua));
+        assert_eq!(layout.agent_of_pane(p4), Some("ag-2"));
+
+        // Prune clears missing agent slot but keeps terminal, browser, and CUA intact.
+        assert!(layout.prune(|id| id == "other"));
+        assert_eq!(layout.content_of_pane(p4), None);
+        assert_eq!(layout.content_of_pane(2), Some(&term));
+        assert_eq!(layout.content_of_pane(p3), Some(&browser));
+        assert_eq!(layout.content_of_pane(1), Some(&cua));
+
+        // Closing down to one pane returns the remaining non-agent content.
+        assert!(layout.close_pane_content(p4).is_none());
+        assert!(layout.close_pane_content(p3).is_none());
+        assert_eq!(layout.close_pane_content(1), Some(Some(term)));
     }
 }

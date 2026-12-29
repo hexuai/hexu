@@ -23,10 +23,12 @@ use crate::icons::{FileIcon, Icon};
 use crate::markdown::line_height;
 use crate::protocol::DiffScope;
 use crate::session::kept_scroll;
-use crate::state::{AppState, ConnectionState, ExplorerTab};
+use crate::state::{ActiveView, AppState, ConnectionState, ExplorerTab};
+use crate::tabs_layout::{PaneContent, SplitAxis};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::disk::show_disk_tab;
 use crate::ui::sidebar::BAR_HEIGHT;
+use crate::ui::tab_drag;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
@@ -106,6 +108,23 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             ui.ctx().request_repaint();
         }
         TabAction::Refresh => state.refresh_explorer_for_selected(),
+        TabAction::SplitCua(axis) => {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            state.open_content_in_split(content, axis);
+        }
+        TabAction::OpenCuaInSplit => {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            state.open_content_in_split(content, SplitAxis::Horizontal);
+        }
+        TabAction::MoveCuaToPane(pane_id) => {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            state.set_split_pane_content(pane_id, content);
+        }
+        TabAction::ShowOnlyCua => {
+            let content = PaneContent::cua(state.selected_workspace_id.clone());
+            state.unsplit_to_content(Some(content));
+        }
+        TabAction::CloseCuaPane(pane_id) => state.close_split_pane(pane_id),
         TabAction::None => {}
     }
     state.sync_board(true);
@@ -134,7 +153,38 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ExplorerTab::Subagents => subagents::show(ui, state, p),
         ExplorerTab::Board => board::show(ui, state, p),
         ExplorerTab::Sortie => sortie::show(ui, state, p),
-        ExplorerTab::Cua => crate::ui::cua::show(ui, state, p),
+        ExplorerTab::Cua => {
+            if state.active_view == ActiveView::Conversation
+                && let Some(pane_id) = state
+                    .split_layout
+                    .as_ref()
+                    .and_then(|layout| layout.pane_for_cua())
+            {
+                let focus_clicked = empty_state(
+                    ui,
+                    p,
+                    Icon::Monitor,
+                    "CUA is open in a split pane",
+                    "Use the split pane to view and control CUA, or bring it back here.",
+                    Some(TextButton::new(ButtonKind::Primary, "Focus split pane")),
+                );
+                let move_here = ui
+                    .vertical_centered(|ui| {
+                        ui.add_space(8.0);
+                        TextButton::new(ButtonKind::Secondary, "Show here instead")
+                            .show(ui, p)
+                            .clicked()
+                    })
+                    .inner;
+                if focus_clicked {
+                    state.focus_split_pane(pane_id);
+                } else if move_here {
+                    state.close_split_pane(pane_id);
+                }
+            } else {
+                crate::ui::cua::show(ui, state, p);
+            }
+        }
     }
 }
 
@@ -156,6 +206,11 @@ enum TabAction {
     None,
     Switch,
     Refresh,
+    SplitCua(SplitAxis),
+    OpenCuaInSplit,
+    MoveCuaToPane(u64),
+    ShowOnlyCua,
+    CloseCuaPane(u64),
 }
 
 /// Draws the tab bar. Returns whether the user switched tabs or requested a manual refresh.
@@ -222,7 +277,78 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
                     button
                 }
             };
-            if response.clicked() && !active {
+            if tab == ExplorerTab::Cua && state.cua_available() {
+                if response.is_pointer_button_down_on()
+                    && ui.input(|i| i.pointer.primary_pressed())
+                    && let Some(pos) =
+                        ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+                {
+                    let content = PaneContent::cua(state.selected_workspace_id.clone());
+                    tab_drag::begin_content_press(
+                        ui.ctx(),
+                        state,
+                        content,
+                        pos,
+                        pos - response.rect.min,
+                    );
+                }
+                let cua_pane = state
+                    .split_layout
+                    .as_ref()
+                    .and_then(|layout| layout.pane_for_cua());
+                let other_panes: Vec<(u64, String)> = state
+                    .split_layout
+                    .as_ref()
+                    .map(|layout| {
+                        layout
+                            .pane_ids()
+                            .into_iter()
+                            .enumerate()
+                            .filter(|(_, pid)| Some(*pid) != cua_pane)
+                            .map(|(i, pid)| (pid, format!("pane {}", i + 1)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                context_menu(&response, |ui| {
+                    let row = |ui: &mut Ui, icon: Icon, label: &str| {
+                        menu_row(
+                            ui,
+                            p,
+                            MenuRow {
+                                icon: Some(icon),
+                                label,
+                                ..Default::default()
+                            },
+                        )
+                        .clicked()
+                    };
+                    if row(ui, Icon::Columns2, "Split right") {
+                        action = TabAction::SplitCua(SplitAxis::Horizontal);
+                    }
+                    if row(ui, Icon::Rows2, "Split down") {
+                        action = TabAction::SplitCua(SplitAxis::Vertical);
+                    }
+                    if cua_pane.is_none() && row(ui, Icon::LayoutGrid, "Open in split") {
+                        action = TabAction::OpenCuaInSplit;
+                    }
+                    for (pane_id, pane_label) in &other_panes {
+                        let label = format!("Move to {pane_label}");
+                        if row(ui, Icon::ArrowLeftRight, &label) {
+                            action = TabAction::MoveCuaToPane(*pane_id);
+                        }
+                    }
+                    if let Some(pane_id) = cua_pane {
+                        menu_separator(ui, p);
+                        if row(ui, Icon::SquareMinus, "Show only this pane") {
+                            action = TabAction::ShowOnlyCua;
+                        }
+                        if row(ui, Icon::X, "Close pane") {
+                            action = TabAction::CloseCuaPane(pane_id);
+                        }
+                    }
+                });
+            }
+            if response.clicked() && !active && !tab_drag::is_active(ui.ctx()) {
                 state.explorer.active_tab = tab;
                 action = TabAction::Switch;
             }

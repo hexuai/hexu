@@ -6,11 +6,13 @@ import hashlib
 import http.server
 import json
 import os
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -300,6 +302,163 @@ def check_bundled_plugins(folder: Path, paseo_home: Path, tp: str, base_env: dic
     assert run("remove").returncode == 0
 
 
+def check_status(folder: Path, tp: str, base_env: dict[str, str]) -> None:
+    """Checks rich tp status output across stopped, healthy, and unresponsive daemon states."""
+    folder.mkdir(parents=True, exist_ok=True)
+    paseo_home = folder / "home"
+    paseo_home.mkdir(parents=True, exist_ok=True)
+    state_file = folder / "mock-daemon-status.json"
+    env = {**base_env, "PASEO_HOME": str(paseo_home)}
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [tp, *args],
+            check=False,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    # Install a mock release whose paseo-tp returns the JSON stored in state_file.
+    program = folder / "paseo-tp-status-test"
+    program.write_text(
+        "#!/bin/sh\n"
+        'case "$1" in --unpack=*) ;; *) exit 1 ;; esac\n'
+        'mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1\n'
+        f"cat <<'EOF' > paseo-tp\n"
+        "#!/bin/sh\n"
+        f'cat "{state_file}"\n'
+        "EOF\n"
+        "chmod 755 paseo-tp\n"
+        'printf \'{"version":"0.23.0"}\' > package.json\n',
+        encoding="utf-8",
+    )
+    digest = hashlib.sha256(program.read_bytes()).hexdigest()
+    Path(f"{program}.sha256").write_text(f"{digest}  {program.name}\n", encoding="utf-8")
+    assert run("install", str(program)).returncode == 0
+
+    # 1. Stopped daemon
+    state_file.write_text(json.dumps({"pid": None, "listen": None}), encoding="utf-8")
+    stopped_res = run("status")
+    assert stopped_res.returncode == 0, stopped_res
+    stopped = json.loads(stopped_res.stdout)
+    assert stopped["tag"] == f"local:{program.name}"
+    assert stopped["version"] == "0.23.0"
+    assert stopped["home"] == str(paseo_home)
+    assert stopped["daemon"]["running"] is False
+    assert stopped["daemon"]["status"] == "stopped"
+    assert stopped["daemon"]["pid"] is None
+    assert stopped["daemon"]["uptime_seconds"] is None
+    stopped_text = run("-o", "text", "status")
+    assert stopped_text.returncode == 0 and "daemon: stopped" in stopped_text.stdout, stopped_text
+
+    # 2. Running healthy daemon with local /api/health endpoint
+    class HealthHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/api/health":
+                body = b'{"status":"ok","timestamp":"2026-12-29T18:00:00.000Z"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    health_server = HTTPServer(("127.0.0.1", 0), HealthHandler)
+    threading.Thread(target=health_server.serve_forever, daemon=True).start()
+    sleeper = subprocess.Popen(["sleep", "30"])
+    try:
+        listen_ok = f"127.0.0.1:{health_server.server_port}"
+        state_file.write_text(
+            json.dumps(
+                {
+                    "pid": sleeper.pid,
+                    "listen": listen_ok,
+                    "startedAt": "2026-12-29T15:30:00.000Z",
+                    "daemonVersion": "0.23.0",
+                    "serverId": "srv_check",
+                    "hostname": "checkhost",
+                    "connectedDaemon": "reachable",
+                    "providers": [{"provider": "claude", "available": True}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        healthy_res = run("status")
+        assert healthy_res.returncode == 0, healthy_res
+        healthy = json.loads(healthy_res.stdout)
+        d = healthy["daemon"]
+        assert d["running"] is True and d["pid"] == sleeper.pid and d["listen"] == listen_ok, d
+        assert d["status"] == "healthy", d
+        assert isinstance(d["uptime_seconds"], int) and d["uptime_seconds"] >= 0, d
+        assert isinstance(d["started_at"], str) and d["started_at"].endswith("Z"), d
+        assert isinstance(d["health_latency_ms"], int) and d["health_latency_ms"] >= 0, d
+        assert d["providers_available"] == 1 and d["providers_total"] == 1, d
+        if sys.platform == "linux":
+            assert isinstance(d["rss_bytes"], int) and d["rss_bytes"] > 0, d
+            assert isinstance(d["executable"], str) and len(d["executable"]) > 0, d
+        healthy_text = run("-o", "text", "status")
+        assert healthy_text.returncode == 0, healthy_text
+        assert "daemon: running (healthy" in healthy_text.stdout, healthy_text.stdout
+        assert "uptime:" in healthy_text.stdout, healthy_text.stdout
+
+        # 3. Running unresponsive daemon (stalled socket must time out quickly without hanging)
+        stalled = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        stalled.bind(("127.0.0.1", 0))
+        stalled.listen(1)
+        stalled_port = stalled.getsockname()[1]
+        accepted: list[socket.socket] = []
+
+        def accept_and_hold() -> None:
+            try:
+                conn, _ = stalled.accept()
+                accepted.append(conn)
+                time.sleep(2)
+            except OSError:
+                pass
+
+        threading.Thread(target=accept_and_hold, daemon=True).start()
+        try:
+            state_file.write_text(
+                json.dumps(
+                    {
+                        "pid": sleeper.pid,
+                        "listen": f"127.0.0.1:{stalled_port}",
+                        "connectedDaemon": "unreachable",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            t0 = time.monotonic()
+            unresp_res = run("status")
+            elapsed = time.monotonic() - t0
+            assert unresp_res.returncode == 0, unresp_res
+            assert elapsed < 3.0, f"tp status hung on unresponsive daemon ({elapsed:.2f}s)"
+            unresp = json.loads(unresp_res.stdout)
+            assert unresp["daemon"]["running"] is True, unresp
+            assert unresp["daemon"]["status"] == "unresponsive", unresp
+            assert unresp["daemon"]["health_error"], unresp
+            unresp_text = run("-o", "text", "status")
+            assert "daemon: running (unresponsive" in unresp_text.stdout, unresp_text.stdout
+        finally:
+            for conn in accepted:
+                conn.close()
+            stalled.close()
+    finally:
+        sleeper.terminate()
+        sleeper.wait(timeout=5)
+        health_server.shutdown()
+
+    assert run("remove").returncode == 0
+
+
 def main() -> None:
     tp = str(Path(sys.argv[1]).resolve())
     if not tp.endswith(".exe"):
@@ -545,6 +704,7 @@ def main() -> None:
         if os.name == "posix":
             check_transcribe(Path(root) / "transcribe", run)
             check_bundled_plugins(Path(root) / "bundled-plugins", Path(root) / "plugins-home", tp, env)
+            check_status(Path(root) / "status-check", tp, env)
     print("tp-check: passed")
 
 

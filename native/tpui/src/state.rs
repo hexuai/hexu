@@ -1,7 +1,8 @@
 use crate::agent_data::AgentData;
 use crate::ask::{Ask, RenameTarget};
 use crate::client::{
-    ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, PluginNews, TimelinePage, UiCommand, shown_address,
+    ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, PluginNews, TerminalSlot,
+    TimelinePage, UiCommand, shown_address,
 };
 use crate::clipboard::PastedImage;
 use crate::compaction;
@@ -37,7 +38,7 @@ use crate::session::{forget, recall};
 use crate::sidebar_tree::SidebarTree;
 use crate::subagents::Subagents;
 use crate::tabs_layout::{
-    BroadcastState, SplitAxis, SplitDropZone, SplitLayout, SplitPreset, TabGroupColor,
+    BroadcastState, PaneContent, SplitAxis, SplitDropZone, SplitLayout, SplitPreset, TabGroupColor,
     TabGroupsState,
 };
 use crate::theme::{Palette, ThemeKind};
@@ -230,6 +231,29 @@ pub struct RemoteResourcesState {
     pub last_requested: Option<Instant>,
     pub unsupported: Option<String>,
     pub received_any: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DaemonDbCompactReply {
+    pub mode: String,
+    pub wal_truncated: bool,
+    pub wal_busy: bool,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub wal_before_bytes: u64,
+    pub wal_after_bytes: u64,
+    pub free_before_bytes: u64,
+    pub free_after_bytes: u64,
+    pub duration_ms: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DaemonDbCompactState {
+    pub in_flight: bool,
+    pub mode: Option<crate::ask::DatabaseCompactMode>,
+    pub seq: u64,
+    pub last_result: Option<Result<DaemonDbCompactReply, String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2246,14 +2270,19 @@ pub struct BrowserUiState {
     pub selected_tab_id: Option<String>,
     pub url_draft: String,
     pub url_synced_for: Option<(String, String)>,
+    /// Per-split-pane URL bar draft and `(browser_id, url)` sync key.
+    pub pane_url_drafts: HashMap<u64, (String, Option<(String, String)>)>,
     pub binary_path: Option<String>,
     pub engine_running: bool,
     pub error: Option<String>,
     pub registered_host_label: Option<String>,
     pub textures: HashMap<String, egui::TextureHandle>,
-    pub last_viewport_size: Option<(String, u32, u32, f32)>,
-    pub screencast_target: Option<String>,
+    pub last_viewport_sizes: HashMap<(Option<u64>, String), (u32, u32, f32)>,
+    pub screencast_targets: Vec<String>,
     pub focus_url_bar: bool,
+    pub focus_url_bar_pane: Option<u64>,
+    /// Split pane waiting for a newly opened browser tab to be assigned to it.
+    pub pending_split_pane: Option<u64>,
     /// The answer typed for the `prompt` of a page, with the ID of its tab.
     pub prompt_draft: Option<(String, String)>,
 }
@@ -2851,6 +2880,11 @@ pub struct AppState {
     pub board: crate::board::Board,
     pub cua: crate::cua::CuaState,
     pub terminal_dock: TerminalDock,
+    /// Per-split-pane terminal docks keyed by `pane_id`.
+    pub split_terminal_docks: HashMap<u64, TerminalDock>,
+    /// Split pane waiting for a newly created terminal to be assigned to it.
+    pub pending_terminal_pane: Option<u64>,
+    next_terminal_generation: u64,
     pub terminal_tabs: TerminalTabs,
     pub quick_terminal: crate::ui::quick_terminal::QuickTerminal,
     pub workspace_panels: BTreeMap<String, WorkspacePanel>,
@@ -2890,6 +2924,9 @@ pub struct AppState {
     pub stopping_work: HashSet<String>,
     /// The background work that has to stop before the tab of an agent closes, by agent.
     pub closing_tabs: HashMap<String, HashSet<String>>,
+    /// Closed tabs whose running agent was cancelled on close; cleared once the agent stops so
+    /// in-flight running updates do not immediately reopen the tab.
+    pub(crate) cancelling_closed_tabs: HashSet<String>,
     /// Agents with a desktop notification.
     pub alerted: HashSet<String>,
     pub presence: crate::answers::PresenceReport,
@@ -2963,6 +3000,7 @@ pub struct AppState {
     pub scratch: Scratch,
     pub fs_stats: FsMonitor,
     pub remote_resources: RemoteResourcesState,
+    pub daemon_db_compact: DaemonDbCompactState,
     pub process_page: ProcessPage,
     pub skills: crate::skills::Library,
     pub compacting: compaction::Compacting,
@@ -3199,6 +3237,9 @@ impl AppState {
             board: Default::default(),
             cua: Default::default(),
             terminal_dock: TerminalDock::default(),
+            split_terminal_docks: HashMap::new(),
+            pending_terminal_pane: None,
+            next_terminal_generation: 0,
             terminal_tabs: TerminalTabs::default(),
             quick_terminal: Default::default(),
             workspace_panels: BTreeMap::new(),
@@ -3229,6 +3270,7 @@ impl AppState {
             background_work: HashMap::new(),
             stopping_work: HashSet::new(),
             closing_tabs: HashMap::new(),
+            cancelling_closed_tabs: HashSet::new(),
             alerted: HashSet::new(),
             presence: crate::answers::PresenceReport::default(),
             plugin_events: Vec::new(),
@@ -3283,6 +3325,7 @@ impl AppState {
             scratch: Scratch::default(),
             fs_stats: FsMonitor::default(),
             remote_resources: RemoteResourcesState::default(),
+            daemon_db_compact: DaemonDbCompactState::default(),
             process_page: ProcessPage::default(),
             skills: crate::skills::Library::default(),
             compacting: compaction::Compacting::default(),
@@ -3373,14 +3416,23 @@ impl AppState {
     /// Keeps Chromium screencasting active only while the embedded Browser tab is visible.
     pub fn sync_browser_screencast(&mut self, visible: bool) {
         let desired = if visible {
-            self.browser.selected_tab_id.clone()
+            self.browser.selected_tab_id.clone().into_iter().collect()
         } else {
-            None
+            Vec::new()
         };
-        if self.browser.screencast_target != desired {
-            self.browser.screencast_target = desired.clone();
+        self.sync_browser_screencasts(desired);
+    }
+
+    /// Keeps Chromium screencasting active for every visible browser tab (single view or split panes).
+    pub fn sync_browser_screencasts(&mut self, mut desired: Vec<String>) {
+        desired.sort();
+        desired.dedup();
+        if self.browser.screencast_targets != desired {
+            self.browser.screencast_targets = desired.clone();
             if let Some(ref handle) = self.browser.handle {
-                handle.send(crate::browser::BrowserCommand::SetScreencast { browser_id: desired });
+                handle.send(crate::browser::BrowserCommand::SetScreencasts {
+                    browser_ids: desired,
+                });
             }
         }
     }
@@ -3406,6 +3458,8 @@ impl AppState {
         for ev in events {
             match ev {
                 crate::browser::BrowserEvent::TabsChanged(mut tabs) => {
+                    let prev_ids: HashSet<String> =
+                        self.browser.tabs.iter().map(|t| t.browser_id.clone()).collect();
                     let closing = &mut self.browser.closing;
                     closing.retain(|id| tabs.iter().any(|tab| tab.browser_id == *id));
                     tabs.retain(|tab| !closing.contains(&tab.browser_id));
@@ -3419,7 +3473,28 @@ impl AppState {
                         .or_else(|| tabs.last().map(|t| t.browser_id.clone()));
                     let live: HashSet<&str> = tabs.iter().map(|t| t.browser_id.as_str()).collect();
                     self.browser.textures.retain(|k, _| live.contains(k.as_str()));
+                    self.browser
+                        .last_viewport_sizes
+                        .retain(|(_, id), _| live.contains(id.as_str()));
+                    if let Some(pane_id) = self.browser.pending_split_pane {
+                        if let Some(new_tab) =
+                            tabs.iter().rev().find(|t| !prev_ids.contains(&t.browser_id))
+                        {
+                            self.browser.pending_split_pane = None;
+                            let bid = new_tab.browser_id.clone();
+                            if let Some(layout) = &mut self.split_layout
+                                && layout.pane_ids().contains(&pane_id)
+                            {
+                                layout.set_pane_content(pane_id, Some(PaneContent::browser(Some(bid))));
+                                layout.active_pane = pane_id;
+                            }
+                        }
+                    }
                     self.browser.tabs = tabs;
+                    if self.is_split_showing_browser() {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Tabs);
+                    }
                 }
                 crate::browser::BrowserEvent::TabActivated(id) => {
                     if self.browser.tabs.iter().any(|tab| tab.browser_id == id) {
@@ -3433,6 +3508,9 @@ impl AppState {
                 crate::browser::BrowserEvent::Frame(frame) => {
                     if self.browser.closing.contains(&frame.browser_id) {
                         continue;
+                    }
+                    if self.is_split_showing_browser() {
+                        self.changes.pane(crate::pane::Pane::Conversation);
                     }
                     let image = egui::ColorImage::from_rgba_unmultiplied(
                         [frame.width, frame.height],
@@ -5591,6 +5669,11 @@ impl AppState {
                     self.alias_not_saved("the connection dropped. Check the list once it is back.");
                     self.terminal_dock.observing = None;
                     self.terminal_dock.ready = false;
+                    for dock in self.split_terminal_docks.values_mut() {
+                        dock.observing = None;
+                        dock.ready = false;
+                    }
+                    self.pending_terminal_pane = None;
                     self.terminal_tabs.creating = false;
                     self.terminal_tabs.listed = false;
                     self.quick_terminal.disconnect();
@@ -5630,6 +5713,9 @@ impl AppState {
                     self.cua.receive(watch, result);
                     self.changes.pane(crate::pane::Pane::Explorer);
                     self.changes.pane(crate::pane::Pane::Composer);
+                    if self.is_split_showing_cua() {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                    }
                 }
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
@@ -5643,6 +5729,9 @@ impl AppState {
                         self.cua.answered(&method, call, output);
                         self.changes.pane(crate::pane::Pane::Explorer);
                         self.changes.pane(crate::pane::Pane::Composer);
+                        if self.is_split_showing_cua() {
+                            self.changes.pane(crate::pane::Pane::Conversation);
+                        }
                     } else if plugin_id == "paseo-cleanup" && call == Self::CLEANUP_RELOAD {
                         if let Err(reason) = output {
                             self.cleanup.error =
@@ -6030,6 +6119,7 @@ impl AppState {
                                 self.graph.add_archived([entry]);
                             }
                             self.staged_switches.remove(&id);
+                            self.cancelling_closed_tabs.remove(&id);
                             self.yolo_approved.retain(|(aid, _)| aid != &id);
                         }
                     } else if let Some(entry) = self.agents.get_mut(&delta.id) {
@@ -6088,6 +6178,7 @@ impl AppState {
                                 let entry = self.agent_entry(snap, existing_proj);
                                 self.graph.add_archived([entry]);
                                 self.staged_switches.remove(&id);
+                                self.cancelling_closed_tabs.remove(&id);
                                 self.yolo_approved.retain(|(aid, _)| aid != &id);
                             }
                         } else {
@@ -6158,6 +6249,7 @@ impl AppState {
                     } else {
                         self.agents.remove(&id);
                         self.staged_switches.remove(&id);
+                        self.cancelling_closed_tabs.remove(&id);
                         self.yolo_approved.retain(|(aid, _)| aid != &id);
                         self.forget_tab(&id);
                         self.timelines.remove(&id);
@@ -6382,6 +6474,9 @@ impl AppState {
                     self.provider_subagents.insert(parent_agent_id.clone(), active);
                     self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
                     self.sidebar_tree.mark_dirty();
+                    if self.sync_closed_tab_activity(&parent_agent_id) {
+                        self.subscribe_timelines();
+                    }
                     let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
                     self.changes.listed(&parent_agent_id, ws.as_deref());
                     if self.is_agent_visible_or_open(&parent_agent_id) {
@@ -6421,6 +6516,9 @@ impl AppState {
                     }
                     self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
                     self.sidebar_tree.mark_dirty();
+                    if self.sync_closed_tab_activity(&parent_id) {
+                        self.subscribe_timelines();
+                    }
                     let ws = self.agents.get(&parent_id).and_then(|a| a.snapshot.workspace_id.clone());
                     self.changes.listed(&parent_id, ws.as_deref());
                     if self.is_agent_visible_or_open(&parent_id) {
@@ -6747,12 +6845,29 @@ impl AppState {
                             Ok(terminal) => {
                                 if quick.is_none() {
                                     self.terminal_tabs.selected = Some(terminal.id.clone());
+                                    if let Some(pane_id) = self.pending_terminal_pane.take()
+                                        && let Some(layout) = &mut self.split_layout
+                                        && layout.pane_ids().contains(&pane_id)
+                                    {
+                                        layout.set_pane_content(
+                                            pane_id,
+                                            Some(PaneContent::terminal(
+                                                Some(terminal.id.clone()),
+                                                self.terminal_tabs.workspace.clone(),
+                                            )),
+                                        );
+                                        layout.active_pane = pane_id;
+                                        self.active_view = ActiveView::Conversation;
+                                    }
                                 }
                                 if !self.terminal_tabs.entries.iter().any(|t| t.id == terminal.id) {
                                     self.terminal_tabs.entries.push(terminal);
                                 }
                             }
-                            Err(error) if quick.is_none() => self.terminal_tabs.error = Some(error),
+                            Err(error) if quick.is_none() => {
+                                self.pending_terminal_pane = None;
+                                self.terminal_tabs.error = Some(error);
+                            }
                             Err(error) if error == "terminal_id_in_use" => {
                                 self.send_cmd(UiCommand::ListTerminals { cwd: Some(cwd) });
                             }
@@ -6769,9 +6884,11 @@ impl AppState {
                 }
                 DaemonEvent::TerminalFrame { generation, frame } => self.apply_terminal_frame(generation, frame),
                 DaemonEvent::TerminalEnded { generation, error } => {
-                    let quick = generation == self.quick_terminal.dock.generation;
-                    let dock = self.dock_mut(quick);
-                    if generation == dock.generation {
+                    let slot = self.slot_for_terminal_generation(generation);
+                    if let Some(slot) = slot {
+                        let quick = slot == TerminalSlot::Quick;
+                        let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+                        let dock = self.dock_for_slot_mut(slot);
                         #[cfg(tpui_ghostty)]
                         if !dock.ready {
                             // Nothing arrived, so the error takes the place of the empty screen.
@@ -6780,12 +6897,17 @@ impl AppState {
                         dock.ready = false;
                         let id = dock.observing.clone();
                         match error {
-                            Some(error) if !quick || error != "Terminal not found" => dock.error = Some(error),
+                            Some(error) if !quick || error != "Terminal not found" => {
+                                dock.error = Some(error);
+                            }
                             _ => {
                                 if let Some(id) = id {
                                     self.remove_terminal_tab(&id);
                                 }
                             }
+                        }
+                        if is_split {
+                            self.changes.pane(crate::pane::Pane::Conversation);
                         }
                     }
                 }
@@ -7105,6 +7227,7 @@ impl AppState {
         }
         if agents_dirty {
             self.rebuild_sorted_agents();
+            self.reopen_working_tabs();
             workspaces_dirty = true;
             if self.use_builtin_cleanup()
                 && !self.cleanup_initial_scanned
@@ -7179,6 +7302,7 @@ impl AppState {
         if self.closed_tabs.len() > MAX_CLOSED_TABS {
             self.closed_tabs.retain(|id| self.agents.contains_key(id));
         }
+        self.reopen_working_tabs();
         // The agent snapshot can arrive before the workspace snapshot.
         self.tab_order.retain(|_, ids| {
             ids.retain(|id| self.agents.contains_key(id));
@@ -7752,6 +7876,7 @@ impl AppState {
                 self.graph.add_archived([entry]);
             }
             self.staged_switches.remove(&id);
+            self.cancelling_closed_tabs.remove(&id);
             self.yolo_approved.retain(|(aid, _)| aid != &id);
             self.close_tab(&id);
             self.closed_tabs.remove(&id);
@@ -8701,6 +8826,8 @@ impl AppState {
         proj: Option<ProjectPlacement>,
     ) -> Result<(), (AgentSnapshot, Option<ProjectPlacement>)> {
         if snap.archived_at.is_some()
+            || self.closed_tabs.contains(&snap.id)
+            || self.cancelling_closed_tabs.contains(&snap.id)
             || self.sorted_agent_ids.len() != self.agents.len()
             || (self.use_builtin_cleanup() && !self.cleanup_initial_scanned)
             || (self.selected_workspace_id.is_none() && self.selected_agent_id.is_some())
@@ -9225,8 +9352,13 @@ impl AppState {
         self.tab_order.clear();
         self.closed_tabs.clear();
         self.closing_tabs.clear();
+        self.cancelling_closed_tabs.clear();
         self.tab_groups = TabGroupsState::default();
         self.split_layout = None;
+        self.split_terminal_docks.clear();
+        self.pending_terminal_pane = None;
+        self.browser.pane_url_drafts.clear();
+        self.browser.pending_split_pane = None;
         self.broadcast.clear();
         self.last_connected_hostname = None;
         self.selected_agent_id = None;
@@ -9431,45 +9563,137 @@ impl AppState {
     pub fn reopen_tabs(&mut self, workspace_id: String) {
         for id in self.workspace_agents(&workspace_id) {
             self.closed_tabs.remove(&id);
+            self.cancelling_closed_tabs.remove(&id);
         }
         self.select_workspace(workspace_id);
     }
 
-    /// Closes every visible tab in the current strip except `keep_id`.
-    pub fn close_other_tabs(&mut self, keep_id: &str) {
-        let to_close: Vec<String> = self
-            .displayed_workspace_tabs()
-            .into_iter()
-            .filter(|id| id != keep_id)
+    pub(crate) fn active_provider_subagents(&self, parent_id: &str) -> usize {
+        self.provider_subagents_of(parent_id)
+            .iter()
+            .filter(|desc| !desc.is_archived() && desc.agent_status() == AgentStatus::Running)
+            .count()
+    }
+
+    pub(crate) fn agent_is_actively_working(&self, agent_id: &str) -> bool {
+        let Some(agent) = self.agents.get(agent_id).map(|a| &a.snapshot) else {
+            return false;
+        };
+        agent.is_running()
+            || agent.has_pending_permissions()
+            || agent.background_tasks() > 0
+            || self.active_provider_subagents(agent_id) > 0
+    }
+
+    pub(crate) fn tab_has_active_work(&self, agent_id: &str) -> bool {
+        self.agent_is_actively_working(agent_id) || self.unfinished_below(agent_id) > 0
+    }
+
+    fn is_panel_managed_agent(&self, agent_id: &str) -> bool {
+        self.spydr.owns(agent_id) || self.bug_reports.owns(agent_id)
+    }
+
+    /// Reopens a closed top-level tab whenever its agent is actively working so running work never
+    /// continues unseen. Returns `true` when the tab was reopened.
+    pub(crate) fn sync_closed_tab_activity(&mut self, agent_id: &str) -> bool {
+        if !self.tab_has_active_work(agent_id) {
+            self.cancelling_closed_tabs.remove(agent_id);
+            return false;
+        }
+        if self.cancelling_closed_tabs.contains(agent_id)
+            || !self.closed_tabs.contains(agent_id)
+            || self.is_panel_managed_agent(agent_id)
+            || self.subagents.owner(agent_id).is_some()
+        {
+            return false;
+        }
+        self.closed_tabs.remove(agent_id);
+        if !self.open_tabs.contains(&agent_id.to_owned()) {
+            self.open_tabs.push(agent_id.to_owned());
+        }
+        self.changes.pane(crate::pane::Pane::Tabs);
+        self.changes.pane(crate::pane::Pane::Sidebar);
+        true
+    }
+
+    fn reopen_working_tabs(&mut self) {
+        if self.closed_tabs.is_empty() && self.cancelling_closed_tabs.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = self
+            .closed_tabs
+            .iter()
+            .chain(self.cancelling_closed_tabs.iter())
+            .cloned()
             .collect();
+        let mut reopened = false;
+        for id in ids {
+            reopened |= self.sync_closed_tab_activity(&id);
+        }
+        if reopened {
+            self.subscribe_timelines();
+        }
+    }
+
+    /// Closes every idle visible tab in the current strip except `keep_id`. Running tabs stay open.
+    pub fn close_other_tabs(&mut self, keep_id: &str) {
+        let mut to_close = Vec::new();
+        let mut skipped = 0usize;
+        for id in self.displayed_workspace_tabs() {
+            if id == keep_id {
+                continue;
+            }
+            if self.tab_has_active_work(&id) {
+                skipped += 1;
+            } else {
+                to_close.push(id);
+            }
+        }
         for id in to_close {
             self.drop_tab(&id);
         }
         if self.agents.contains_key(keep_id) {
             self.select_agent(keep_id.to_owned());
         }
+        if skipped > 0 {
+            self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
+        }
         self.subscribe_timelines();
     }
 
-    /// Closes every visible tab to the right of `anchor_id`.
+    /// Closes every idle visible tab to the right of `anchor_id`. Running tabs stay open.
     pub fn close_tabs_to_right(&mut self, anchor_id: &str) {
         let tabs = self.tab_groups.visual_tabs(&self.displayed_workspace_tabs());
         let Some(pos) = tabs.iter().position(|t| t == anchor_id) else {
             return;
         };
-        let to_close = &tabs[pos + 1..];
+        let mut to_close = Vec::new();
+        let mut skipped = 0usize;
+        for id in &tabs[pos + 1..] {
+            if self.tab_has_active_work(id) {
+                skipped += 1;
+            } else {
+                to_close.push(id.clone());
+            }
+        }
         if to_close.is_empty() {
+            if skipped > 0 {
+                self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
+            }
             return;
         }
         let closing_selected = self
             .selected_agent_id
             .as_deref()
             .is_some_and(|sel| to_close.iter().any(|id| id == sel));
-        for id in to_close {
+        for id in &to_close {
             self.drop_tab(id);
         }
         if closing_selected && self.agents.contains_key(anchor_id) {
             self.select_agent(anchor_id.to_owned());
+        }
+        if skipped > 0 {
+            self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
         }
         self.subscribe_timelines();
     }
@@ -9559,6 +9783,155 @@ impl AppState {
         self.set_workspace_tab_order(new_visual_order);
     }
 
+    /// Returns the `PaneContent` currently shown in the single-pane main area.
+    pub fn current_view_content(&self) -> Option<PaneContent> {
+        match self.active_view {
+            ActiveView::Terminal => Some(PaneContent::terminal(
+                self.terminal_tabs.selected.clone(),
+                self.terminal_tabs.workspace.clone().or_else(|| self.selected_workspace_id.clone()),
+            )),
+            ActiveView::Browser => Some(PaneContent::browser(
+                self.browser.selected_tab_id.clone(),
+            )),
+            ActiveView::Conversation => self
+                .selected_agent_id
+                .clone()
+                .filter(|id| self.agents.contains_key(id))
+                .map(PaneContent::agent),
+            _ => self
+                .selected_agent_id
+                .clone()
+                .filter(|id| self.agents.contains_key(id))
+                .map(PaneContent::agent),
+        }
+    }
+
+    fn is_valid_pane_content(&self, content: &PaneContent) -> bool {
+        match content {
+            PaneContent::Agent { id } => self.agents.contains_key(id),
+            PaneContent::Terminal { .. } => true,
+            PaneContent::Browser { .. } => true,
+            PaneContent::Cua { .. } => self.cua_available(),
+            PaneContent::Unknown => false,
+        }
+    }
+
+    fn ensure_content_loaded_for_pane(&mut self, content: &PaneContent) {
+        match content {
+            PaneContent::Agent { id } => self.ensure_agent_loaded_for_pane(id),
+            PaneContent::Terminal { .. } => self.sync_terminal_tabs(),
+            PaneContent::Browser { .. } => {
+                if let Some(handle) = &self.browser.handle {
+                    handle.send(crate::browser::BrowserCommand::EnsureStarted);
+                }
+            }
+            PaneContent::Cua { .. } => self.sync_cua(self.show_right_explorer && !self.focus_mode),
+            PaneContent::Unknown => {}
+        }
+    }
+
+    /// Activates `content` as the standalone view (after exiting split mode or dropping on Center).
+    fn open_single_content(&mut self, content: PaneContent) {
+        match content {
+            PaneContent::Agent { id } => {
+                if self.agents.contains_key(&id) {
+                    self.select_agent(id);
+                }
+            }
+            PaneContent::Terminal { id, .. } => {
+                self.quick_terminal.hide();
+                if let Some(tid) = id {
+                    self.terminal_tabs.selected = Some(tid);
+                }
+                self.open_terminal_tabs();
+            }
+            PaneContent::Browser { id } => {
+                self.open_browser_view();
+                if let Some(bid) = id {
+                    self.browser.selected_tab_id = Some(bid.clone());
+                    if let Some(ref handle) = self.browser.handle {
+                        handle.send(crate::browser::BrowserCommand::SelectTab { browser_id: bid });
+                    }
+                }
+            }
+            PaneContent::Cua { .. } => {
+                self.active_view = ActiveView::Conversation;
+                self.open_cua_explorer();
+            }
+            PaneContent::Unknown => {}
+        }
+    }
+
+    /// Drops any `PaneContent` (Agent, Terminal, Browser, or CUA) into a split drop `zone` of
+    /// `target_pane` (or the active view when `None`).
+    pub fn drop_content_into_split(
+        &mut self,
+        content: PaneContent,
+        target_pane: Option<u64>,
+        zone: SplitDropZone,
+    ) {
+        if !self.is_valid_pane_content(&content) {
+            return;
+        }
+        if let Some(pane_id) = target_pane
+            && self.split_layout.is_some()
+        {
+            self.active_view = ActiveView::Conversation;
+            let shown_in = self
+                .split_layout
+                .as_ref()
+                .and_then(|layout| layout.pane_for_content(&content));
+            if let Some(source) = shown_in.filter(|source| *source != pane_id) {
+                self.drop_pane_into_split(source, pane_id, zone);
+                return;
+            }
+            if zone == SplitDropZone::Center {
+                self.set_split_pane_content(pane_id, content);
+                return;
+            }
+            let left_behind = shown_in.and_then(|_| self.next_unshown_tab().map(PaneContent::agent));
+            if let Some(layout) = &mut self.split_layout {
+                layout.split_pane_content_at(pane_id, zone, Some(content.clone()));
+                if left_behind.is_some() {
+                    layout.set_pane_content(pane_id, left_behind.clone());
+                }
+            }
+            if let Some(ref behind) = left_behind {
+                self.ensure_content_loaded_for_pane(behind);
+            }
+            self.ensure_content_loaded_for_pane(&content);
+            self.sync_selection_to_active_pane();
+            self.subscribe_timelines();
+            self.changes.everything();
+            return;
+        }
+        if zone == SplitDropZone::Center {
+            self.open_single_content(content);
+            return;
+        }
+        let mut existing = self.current_view_content();
+        if existing.is_none() {
+            self.open_single_content(content);
+            return;
+        }
+        if existing.as_ref() == Some(&content) {
+            existing = self.next_unshown_tab().map(PaneContent::agent).or(existing);
+        }
+        self.active_view = ActiveView::Conversation;
+        self.split_layout = Some(SplitLayout::new_split_content_at(
+            existing.clone(),
+            Some(content.clone()),
+            zone,
+        ));
+        if let Some(ref ex) = existing {
+            self.ensure_content_loaded_for_pane(ex);
+        }
+        self.ensure_content_loaded_for_pane(&content);
+        self.sync_selection_to_active_pane();
+        self.subscribe_timelines();
+        self.changes.everything();
+    }
+
     /// Drops `agent_id` into a split drop `zone` of `target_pane` (or the active view when `None`).
     /// An agent that has a pane moves, and what it leaves behind shows the next open tab.
     pub fn drop_tab_into_split(
@@ -9567,61 +9940,7 @@ impl AppState {
         target_pane: Option<u64>,
         zone: SplitDropZone,
     ) {
-        if !self.agents.contains_key(&agent_id) {
-            return;
-        }
-        if let Some(pane_id) = target_pane
-            && self.split_layout.is_some()
-        {
-            self.active_view = ActiveView::Conversation;
-            let shown_in = self.split_layout.as_ref().and_then(|layout| layout.pane_for_agent(&agent_id));
-            if let Some(source) = shown_in.filter(|source| *source != pane_id) {
-                self.drop_pane_into_split(source, pane_id, zone);
-                return;
-            }
-            if zone == SplitDropZone::Center {
-                self.set_split_pane_agent(pane_id, agent_id);
-                return;
-            }
-            let left_behind = shown_in.and_then(|_| self.next_unshown_tab());
-            if let Some(layout) = &mut self.split_layout {
-                layout.split_pane_at(pane_id, zone, Some(agent_id.clone()));
-                if left_behind.is_some() {
-                    layout.set_pane_agent(pane_id, left_behind.clone());
-                }
-            }
-            if let Some(id) = left_behind {
-                self.ensure_agent_loaded_for_pane(&id);
-            }
-            self.ensure_agent_loaded_for_pane(&agent_id);
-            self.sync_selection_to_active_pane();
-            self.subscribe_timelines();
-            return;
-        }
-        if zone == SplitDropZone::Center {
-            self.select_agent(agent_id);
-            return;
-        }
-        let mut existing = self.selected_agent_id.clone().filter(|id| self.agents.contains_key(id));
-        if existing.is_none() {
-            self.select_agent(agent_id);
-            return;
-        }
-        if existing.as_ref() == Some(&agent_id) {
-            existing = self.next_unshown_tab().or(existing);
-        }
-        self.active_view = ActiveView::Conversation;
-        self.split_layout = Some(SplitLayout::new_split_at(
-            existing.clone(),
-            Some(agent_id.clone()),
-            zone,
-        ));
-        if let Some(id) = existing {
-            self.ensure_agent_loaded_for_pane(&id);
-        }
-        self.ensure_agent_loaded_for_pane(&agent_id);
-        self.sync_selection_to_active_pane();
-        self.subscribe_timelines();
+        self.drop_content_into_split(PaneContent::agent(agent_id), target_pane, zone);
     }
 
     /// Moves `source_pane` to `zone` of `target_pane` in the active split layout.
@@ -9703,8 +10022,16 @@ impl AppState {
             .map(|g| g.members.clone())
             .unwrap_or_default();
         self.tab_groups.ungroup(group_id);
+        let mut skipped = 0usize;
         for id in members {
-            self.close_tab(&id);
+            if self.tab_has_active_work(&id) {
+                skipped += 1;
+            } else {
+                self.close_tab(&id);
+            }
+        }
+        if skipped > 0 {
+            self.show_toast(format!("Kept {} open", plural(skipped, "running tab")));
         }
     }
 
@@ -9795,6 +10122,57 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub fn split_visible_contents(&self) -> Vec<PaneContent> {
+        self.split_layout
+            .as_ref()
+            .map(SplitLayout::visible_contents)
+            .unwrap_or_default()
+    }
+
+    pub fn split_has_agent_pane(&self) -> bool {
+        self.split_layout
+            .as_ref()
+            .is_some_and(|layout| {
+                layout.has_agent_pane()
+                    || (self.selected_agent_id.is_some()
+                        && layout.pane_ids().into_iter().any(|id| layout.content_of_pane(id).is_none()))
+            })
+    }
+
+    pub fn is_split_showing_terminal(&self) -> bool {
+        self.split_layout.as_ref().is_some_and(SplitLayout::has_terminal)
+    }
+
+    pub fn is_split_showing_browser(&self) -> bool {
+        self.split_layout.as_ref().is_some_and(SplitLayout::has_browser)
+    }
+
+    pub fn is_split_showing_cua(&self) -> bool {
+        self.split_layout.as_ref().is_some_and(SplitLayout::has_cua)
+    }
+
+    pub fn split_cua_workspace_id(&self) -> Option<&str> {
+        let layout = self.split_layout.as_ref()?;
+        let pane_id = layout.pane_for_cua()?;
+        match layout.content_of_pane(pane_id)? {
+            PaneContent::Cua { workspace_id } => workspace_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn is_split_showing_non_agent(&self) -> bool {
+        self.split_layout.as_ref().is_some_and(SplitLayout::has_non_agent)
+    }
+
+    pub fn active_split_is_browser(&self) -> bool {
+        self.active_view == ActiveView::Conversation
+            && self
+                .split_layout
+                .as_ref()
+                .and_then(SplitLayout::active_content)
+                .is_some_and(PaneContent::is_browser)
+    }
+
     /// Picks the next open tab not already shown on screen, to populate a newly opened split pane.
     fn next_unshown_tab(&self) -> Option<String> {
         let shown: HashSet<String> = if let Some(layout) = &self.split_layout {
@@ -9819,6 +10197,7 @@ impl AppState {
 
     fn ensure_agent_loaded_for_pane(&mut self, agent_id: &str) {
         self.closed_tabs.remove(agent_id);
+        self.cancelling_closed_tabs.remove(agent_id);
         if !self.open_tabs.contains(&agent_id.to_owned()) {
             self.open_tabs.push(agent_id.to_owned());
         }
@@ -9834,57 +10213,102 @@ impl AppState {
         }
     }
 
-    /// Splits the active conversation pane along `axis` with `target_agent` (or the next unshown tab).
-    pub fn split_active(&mut self, axis: SplitAxis, target_agent: Option<String>) {
+    /// Splits the active pane or single view along `axis` with `target` (or the next unshown tab).
+    pub fn split_active_content(&mut self, axis: SplitAxis, target: Option<PaneContent>) {
+        let first_before = self.current_view_content();
+        let second = target
+            .filter(|c| self.is_valid_pane_content(c))
+            .or_else(|| self.next_unshown_tab().map(PaneContent::agent));
         self.active_view = ActiveView::Conversation;
-        let second = target_agent
-            .filter(|id| self.agents.contains_key(id))
-            .or_else(|| self.next_unshown_tab());
         if let Some(layout) = &mut self.split_layout {
             let active = layout.active_pane;
-            layout.split_pane(active, axis, second.clone());
+            layout.split_pane_content(active, axis, second.clone());
         } else {
-            let first = self.selected_agent_id.clone();
-            self.split_layout = Some(SplitLayout::new_split(first, second.clone(), axis));
+            self.split_layout = Some(SplitLayout::new_split_content(
+                first_before.clone(),
+                second.clone(),
+                axis,
+            ));
+            if let Some(ref first) = first_before {
+                self.ensure_content_loaded_for_pane(first);
+            }
         }
-        if let Some(id) = second {
-            self.ensure_agent_loaded_for_pane(&id);
+        if let Some(ref content) = second {
+            self.ensure_content_loaded_for_pane(content);
             self.sync_selection_to_active_pane();
         }
         self.subscribe_timelines();
+        self.changes.everything();
+    }
+
+    /// Splits the active conversation pane along `axis` with `target_agent` (or the next unshown tab).
+    pub fn split_active(&mut self, axis: SplitAxis, target_agent: Option<String>) {
+        self.split_active_content(axis, target_agent.map(PaneContent::agent));
+    }
+
+    /// Opens `content` in a split beside the current view, focusing it if already shown in a pane.
+    pub fn open_content_in_split(&mut self, content: PaneContent, axis: SplitAxis) {
+        if !self.is_valid_pane_content(&content) {
+            return;
+        }
+        if let Some(pane_id) = self
+            .split_layout
+            .as_ref()
+            .and_then(|layout| layout.pane_for_content(&content))
+        {
+            self.active_view = ActiveView::Conversation;
+            self.focus_split_pane(pane_id);
+            return;
+        }
+        if self.split_layout.is_none() && self.current_view_content().as_ref() == Some(&content) {
+            self.split_active_content(axis, None);
+        } else {
+            self.split_active_content(axis, Some(content));
+        }
+    }
+
+    /// Splits a specific pane `pane_id` along `axis` with `target` content.
+    pub fn split_pane_with_content(
+        &mut self,
+        pane_id: u64,
+        axis: SplitAxis,
+        target: Option<PaneContent>,
+    ) {
+        self.active_view = ActiveView::Conversation;
+        let second = target
+            .filter(|c| self.is_valid_pane_content(c))
+            .or_else(|| self.next_unshown_tab().map(PaneContent::agent));
+        if let Some(layout) = &mut self.split_layout {
+            layout.split_pane_content(pane_id, axis, second.clone());
+            if let Some(ref content) = second {
+                self.ensure_content_loaded_for_pane(content);
+            }
+            self.sync_selection_to_active_pane();
+            self.subscribe_timelines();
+            self.changes.everything();
+        } else {
+            self.split_active_content(axis, second);
+        }
     }
 
     /// Splits a specific pane `pane_id` along `axis`.
     pub fn split_pane(&mut self, pane_id: u64, axis: SplitAxis, target_agent: Option<String>) {
-        self.active_view = ActiveView::Conversation;
-        let second = target_agent
-            .filter(|id| self.agents.contains_key(id))
-            .or_else(|| self.next_unshown_tab());
-        if let Some(layout) = &mut self.split_layout {
-            layout.split_pane(pane_id, axis, second.clone());
-            if let Some(id) = second {
-                self.ensure_agent_loaded_for_pane(&id);
-            }
-            self.sync_selection_to_active_pane();
-            self.subscribe_timelines();
-        } else {
-            self.split_active(axis, second);
-        }
+        self.split_pane_with_content(pane_id, axis, target_agent.map(PaneContent::agent));
     }
 
-    /// Opens two or more agents together in a structured `SplitPreset` layout.
-    pub fn apply_split_preset(&mut self, agents: Vec<String>, preset: SplitPreset) {
+    /// Opens two or more pane contents together in a structured `SplitPreset` layout.
+    pub fn apply_split_preset_contents(&mut self, contents: Vec<PaneContent>, preset: SplitPreset) {
         let mut valid = Vec::new();
-        for id in agents {
-            if self.agents.contains_key(&id) && !valid.contains(&id) {
-                valid.push(id);
+        for c in contents {
+            if self.is_valid_pane_content(&c) && !valid.contains(&c) {
+                valid.push(c);
             }
         }
         if valid.len() < 2 {
-            // Pull additional open tabs so the preset always has enough panes to arrange.
             for id in self.visual_workspace_tabs() {
-                if self.agents.contains_key(&id) && !valid.contains(&id) {
-                    valid.push(id);
+                let candidate = PaneContent::agent(id);
+                if self.is_valid_pane_content(&candidate) && !valid.contains(&candidate) {
+                    valid.push(candidate);
                     if valid.len() >= 2 {
                         break;
                     }
@@ -9895,16 +10319,23 @@ impl AppState {
             self.show_toast("Need at least two open tabs for a split layout");
             return;
         }
-        let Some(layout) = SplitLayout::from_preset(&valid, preset) else {
+        let Some(layout) = SplitLayout::from_preset_contents(&valid, preset) else {
             return;
         };
         self.active_view = ActiveView::Conversation;
         self.split_layout = Some(layout);
-        for id in &valid {
-            self.ensure_agent_loaded_for_pane(id);
+        for content in &valid {
+            self.ensure_content_loaded_for_pane(content);
         }
         self.sync_selection_to_active_pane();
         self.subscribe_timelines();
+        self.changes.everything();
+    }
+
+    /// Opens two or more agents together in a structured `SplitPreset` layout.
+    pub fn apply_split_preset(&mut self, agents: Vec<String>, preset: SplitPreset) {
+        let contents = agents.into_iter().map(PaneContent::agent).collect();
+        self.apply_split_preset_contents(contents, preset);
     }
 
     /// Equalizes every divider ratio in the current split layout.
@@ -9938,16 +10369,18 @@ impl AppState {
         self.subscribe_timelines();
     }
 
-    /// Focuses `pane_id` in the active split layout and points the composer at its agent.
+    /// Focuses `pane_id` in the active split layout and points the composer at its agent (if any).
     pub fn focus_split_pane(&mut self, pane_id: u64) {
         let Some(layout) = &mut self.split_layout else {
             return;
         };
-        if layout.active_pane == pane_id || layout.agent_of_pane(pane_id).is_none() {
+        if layout.active_pane == pane_id || layout.content_of_pane(pane_id).is_none() {
             return;
         }
         layout.active_pane = pane_id;
         self.sync_selection_to_active_pane();
+        self.changes.pane(crate::pane::Pane::Conversation);
+        self.changes.pane(crate::pane::Pane::Tabs);
     }
 
     /// Cycles focus across split panes by `delta` (+1 or -1).
@@ -9955,52 +10388,142 @@ impl AppState {
         let Some(layout) = &mut self.split_layout else {
             return;
         };
-        layout.focus_step(delta);
+        layout.focus_step_content(delta);
         self.sync_selection_to_active_pane();
+        self.changes.pane(crate::pane::Pane::Conversation);
+        self.changes.pane(crate::pane::Pane::Tabs);
     }
 
-    /// Assigns `agent_id` to a specific split pane and focuses it.
-    pub fn set_split_pane_agent(&mut self, pane_id: u64, agent_id: String) {
-        if !self.agents.contains_key(&agent_id) {
+    /// Assigns `content` (Agent, Terminal, Browser, or CUA) to a specific split pane and focuses it.
+    pub fn set_split_pane_content(&mut self, pane_id: u64, content: PaneContent) {
+        if !self.is_valid_pane_content(&content) {
             return;
         }
+        self.active_view = ActiveView::Conversation;
         if let Some(layout) = &mut self.split_layout {
-            layout.set_pane_agent(pane_id, Some(agent_id.clone()));
+            layout.set_pane_content(pane_id, Some(content.clone()));
             layout.active_pane = pane_id;
         }
-        self.ensure_agent_loaded_for_pane(&agent_id);
+        self.ensure_content_loaded_for_pane(&content);
         self.sync_selection_to_active_pane();
+        self.subscribe_timelines();
+        self.changes.everything();
+    }
+
+    /// Starts a new terminal tab and assigns it to `pane_id` once the daemon creates it.
+    pub fn create_terminal_in_pane(&mut self, pane_id: u64) {
+        self.sync_terminal_tabs();
+        if !self.terminal_tabs.creating
+            && let Some(cwd) = self.terminal_tabs.cwd.clone()
+        {
+            self.quick_terminal.hide();
+            self.pending_terminal_pane = Some(pane_id);
+            self.terminal_tabs.creating = true;
+            self.terminal_tabs.error = None;
+            let workspace = self
+                .terminal_tabs
+                .workspace
+                .clone()
+                .filter(|id| self.workspaces.contains_key(id));
+            let colors = crate::protocol::TerminalColors::from(&self.palette);
+            self.send_cmd(UiCommand::CreateTerminal {
+                cwd,
+                workspace,
+                rows: 24,
+                cols: 80,
+                colors,
+                quick: None,
+            });
+        }
+    }
+
+    /// Opens a new blank browser tab and assigns it to `pane_id` once the browser engine reports it.
+    pub fn create_browser_in_pane(&mut self, pane_id: u64) {
+        if let Some(ref handle) = self.browser.handle {
+            let ws_id = self
+                .selected_workspace_id
+                .clone()
+                .unwrap_or_else(|| "default".to_owned());
+            self.browser.pending_split_pane = Some(pane_id);
+            self.browser.focus_url_bar_pane = Some(pane_id);
+            handle.send(crate::browser::BrowserCommand::EnsureStarted);
+            handle.send(crate::browser::BrowserCommand::OpenTab {
+                workspace_id: ws_id,
+                url: "about:blank".to_owned(),
+                activate: true,
+            });
+        }
+    }
+
+    /// Closes any split panes displaying `browser_id`, exiting split mode if fewer than 2 remain.
+    pub fn remove_browser_from_splits(&mut self, browser_id: &str) {
+        let Some(mut layout) = self.split_layout.take() else {
+            return;
+        };
+        let mut remaining_single = None;
+        let mut keep_split = true;
+        while let Some(pane_id) = layout.pane_for_browser(browser_id) {
+            if let Some(rem) = layout.close_pane_content(pane_id) {
+                keep_split = false;
+                remaining_single = rem;
+                break;
+            }
+        }
+        if keep_split {
+            self.split_layout = Some(layout);
+            self.sync_selection_to_active_pane();
+        } else if let Some(content) = remaining_single {
+            self.open_single_content(content);
+        }
         self.subscribe_timelines();
     }
 
     /// Closes a split pane, exiting split mode if fewer than two panes remain.
     pub fn close_split_pane(&mut self, pane_id: u64) {
+        if self.split_terminal_docks.contains_key(&pane_id) {
+            self.observe_terminal_slot(TerminalSlot::SplitPane(pane_id), None, 24, 80);
+            self.split_terminal_docks.remove(&pane_id);
+        }
+        self.browser.pane_url_drafts.remove(&pane_id);
         let Some(mut layout) = self.split_layout.take() else {
             return;
         };
-        if let Some(remaining) = layout.close_pane(pane_id) {
-            if let Some(id) = remaining.filter(|id| self.agents.contains_key(id)) {
-                self.select_agent(id);
+        if let Some(remaining) = layout.close_pane_content(pane_id) {
+            if let Some(content) = remaining {
+                self.open_single_content(content);
             }
         } else {
             self.split_layout = Some(layout);
             self.sync_selection_to_active_pane();
         }
         self.subscribe_timelines();
+        self.changes.everything();
+    }
+
+    /// Exits split mode, keeping the active pane's content (or `keep` if provided).
+    pub fn unsplit_to_content(&mut self, keep: Option<PaneContent>) {
+        let active = keep.or_else(|| {
+            self.split_layout
+                .as_ref()
+                .and_then(|l| l.active_content().cloned())
+        });
+        let pane_ids: Vec<u64> = self.split_terminal_docks.keys().copied().collect();
+        for pid in pane_ids {
+            self.observe_terminal_slot(TerminalSlot::SplitPane(pid), None, 24, 80);
+        }
+        self.split_terminal_docks.clear();
+        self.browser.pane_url_drafts.clear();
+        self.split_layout = None;
+        if let Some(content) = active {
+            self.open_single_content(content);
+        }
+        self.subscribe_timelines();
+        self.changes.everything();
     }
 
     /// Exits split mode, keeping the active pane's agent (or `keep_agent` if provided).
     pub fn unsplit_all(&mut self, keep_agent: Option<String>) {
-        let active = keep_agent.or_else(|| {
-            self.split_layout
-                .as_ref()
-                .and_then(|l| l.active_agent().map(ToOwned::to_owned))
-        });
-        self.split_layout = None;
-        if let Some(id) = active.filter(|id| self.agents.contains_key(id)) {
-            self.select_agent(id);
-        }
-        self.subscribe_timelines();
+        self.unsplit_to_content(keep_agent.map(PaneContent::agent));
     }
 
     /// Synchronizes `selected_agent_id` and drafts with the active pane of `split_layout`.
@@ -10559,6 +11082,7 @@ impl AppState {
     /// Selects an agent without waiting for the daemon. Each agent keeps its own draft.
     pub fn select_agent(&mut self, agent_id: String) {
         self.closed_tabs.remove(&agent_id);
+        self.cancelling_closed_tabs.remove(&agent_id);
         self.tab_groups.expand_for_tab(&agent_id);
         if let Some(layout) = &mut self.split_layout {
             if layout.active_agent() != Some(agent_id.as_str()) {
@@ -10654,6 +11178,11 @@ impl AppState {
         let workspace = self.selected_workspace_id.clone();
         if self.terminal_tabs.cwd != cwd || self.terminal_tabs.workspace != workspace {
             self.observe_terminal(false, None, 24, 80);
+            let split_ids: Vec<u64> = self.split_terminal_docks.keys().copied().collect();
+            for pid in split_ids {
+                self.observe_terminal_slot(TerminalSlot::SplitPane(pid), None, 24, 80);
+            }
+            self.split_terminal_docks.clear();
             self.quick_terminal.leave();
             if cwd.is_none() && self.terminal_tabs.listed {
                 self.send_cmd(UiCommand::WatchTerminals(None));
@@ -10672,6 +11201,36 @@ impl AppState {
         }
         if self.active_view != ActiveView::Terminal && self.terminal_dock.observing.is_some() {
             self.observe_terminal(false, None, 24, 80);
+        }
+        let active_split_terminal_panes: HashSet<u64> = if self.active_view == ActiveView::Conversation {
+            self.split_layout
+                .as_ref()
+                .map(|layout| {
+                    layout
+                        .pane_ids()
+                        .into_iter()
+                        .filter(|pid| layout.content_of_pane(*pid).is_some_and(PaneContent::is_terminal))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+        let stale_panes: Vec<u64> = self
+            .split_terminal_docks
+            .keys()
+            .copied()
+            .filter(|pid| !active_split_terminal_panes.contains(pid))
+            .collect();
+        for pid in stale_panes {
+            if self
+                .split_terminal_docks
+                .get(&pid)
+                .is_some_and(|d| d.observing.is_some())
+            {
+                self.observe_terminal_slot(TerminalSlot::SplitPane(pid), None, 24, 80);
+            }
+            self.split_terminal_docks.remove(&pid);
         }
         if !self.quick_terminal.is_visible() && self.quick_terminal.dock.observing.is_some() {
             self.observe_terminal(true, None, 24, 80);
@@ -10705,6 +11264,32 @@ impl AppState {
                 self.observe_terminal(quick, None, 24, 80);
             }
         }
+        let split_panes: Vec<u64> = self
+            .split_terminal_docks
+            .iter()
+            .filter_map(|(pid, dock)| (dock.observing.as_deref() == Some(id)).then_some(*pid))
+            .collect();
+        for pid in split_panes {
+            self.observe_terminal_slot(TerminalSlot::SplitPane(pid), None, 24, 80);
+            self.split_terminal_docks.remove(&pid);
+        }
+        if let Some(mut layout) = self.split_layout.take() {
+            let mut remaining_single = None;
+            let mut keep_split = true;
+            while let Some(pane_id) = layout.pane_for_terminal(id) {
+                if let Some(rem) = layout.close_pane_content(pane_id) {
+                    keep_split = false;
+                    remaining_single = rem;
+                    break;
+                }
+            }
+            if keep_split {
+                self.split_layout = Some(layout);
+                self.sync_selection_to_active_pane();
+            } else if let Some(content) = remaining_single {
+                self.open_single_content(content);
+            }
+        }
     }
 
     pub fn create_terminal_tab(&mut self) {
@@ -10725,7 +11310,11 @@ impl AppState {
 
     pub fn terminal_has_focus(&self, ctx: &egui::Context) -> bool {
         let has_focus = |dock: &TerminalDock| dock.focus.is_some_and(|id| ctx.memory(|memory| memory.has_focus(id)));
+        let split_focused = self.active_view == ActiveView::Conversation
+            && self.is_split()
+            && self.split_terminal_docks.values().any(has_focus);
         (self.active_view == ActiveView::Terminal && has_focus(&self.terminal_dock)
+            || split_focused
             || self.quick_terminal.open_id().is_some() && has_focus(&self.quick_terminal.dock))
             && !egui::Popup::is_any_open(ctx)
     }
@@ -10735,10 +11324,48 @@ impl AppState {
         if quick { &mut self.quick_terminal.dock } else { &mut self.terminal_dock }
     }
 
-    pub fn observe_terminal(&mut self, quick: bool, terminal_id: Option<String>, rows: u16, cols: u16) {
-        // No two docks have the same one, so it also tells whose output comes in.
-        let generation = self.terminal_dock.generation.max(self.quick_terminal.dock.generation).wrapping_add(1);
-        let dock = self.dock_mut(quick);
+    /// Returns the mutable `TerminalDock` for any terminal slot (Main, Quick, or SplitPane).
+    pub fn dock_for_slot_mut(&mut self, slot: TerminalSlot) -> &mut TerminalDock {
+        match slot {
+            TerminalSlot::Main => &mut self.terminal_dock,
+            TerminalSlot::Quick => &mut self.quick_terminal.dock,
+            TerminalSlot::SplitPane(pane_id) => self.split_terminal_docks.entry(pane_id).or_default(),
+        }
+    }
+
+    fn slot_for_terminal_generation(&self, generation: u64) -> Option<TerminalSlot> {
+        if generation == 0 {
+            return None;
+        }
+        if self.quick_terminal.dock.generation == generation {
+            return Some(TerminalSlot::Quick);
+        }
+        if self.terminal_dock.generation == generation {
+            return Some(TerminalSlot::Main);
+        }
+        self.split_terminal_docks
+            .iter()
+            .find_map(|(&pane_id, dock)| {
+                (dock.generation == generation).then_some(TerminalSlot::SplitPane(pane_id))
+            })
+    }
+
+    pub fn observe_terminal_slot(
+        &mut self,
+        slot: TerminalSlot,
+        terminal_id: Option<String>,
+        rows: u16,
+        cols: u16,
+    ) {
+        self.next_terminal_generation = self
+            .next_terminal_generation
+            .max(self.terminal_dock.generation)
+            .max(self.quick_terminal.dock.generation)
+            .wrapping_add(1)
+            .max(1);
+        let generation = self.next_terminal_generation;
+        let quick = slot == TerminalSlot::Quick;
+        let dock = self.dock_for_slot_mut(slot);
         let old = std::mem::take(dock);
         // The Quick Terminal comes down again with what it showed.
         let hides = quick && terminal_id.is_none();
@@ -10754,7 +11381,12 @@ impl AppState {
             shown: if hides { old.shown } else { terminal_id.clone() },
             ..TerminalDock::default()
         };
-        self.send_cmd(UiCommand::ObserveTerminal { quick, terminal_id, generation, rows, cols });
+        self.send_cmd(UiCommand::ObserveTerminal { slot, terminal_id, generation, rows, cols });
+    }
+
+    pub fn observe_terminal(&mut self, quick: bool, terminal_id: Option<String>, rows: u16, cols: u16) {
+        let slot = if quick { TerminalSlot::Quick } else { TerminalSlot::Main };
+        self.observe_terminal_slot(slot, terminal_id, rows, cols);
     }
 
     fn apply_terminal_frame(&mut self, generation: u64, frame: crate::protocol::TerminalFrame) {
@@ -10764,11 +11396,15 @@ impl AppState {
         #[cfg(tpui_ghostty)]
         {
             use crate::protocol::TerminalFrame::*;
-            let quick = generation == self.quick_terminal.dock.generation;
-            let dock = self.dock_mut(quick);
+            let Some(slot) = self.slot_for_terminal_generation(generation) else {
+                return;
+            };
+            let is_split = matches!(slot, TerminalSlot::SplitPane(_));
+            let dock = self.dock_for_slot_mut(slot);
             if generation != dock.generation {
                 return;
             }
+            let mut reply_cmd = None;
             match frame {
                 ReplayBegin { rows, cols } => {
                     dock.ready = false;
@@ -10812,7 +11448,7 @@ impl AppState {
                     if !reply.is_empty()
                         && let Some(terminal_id) = dock.observing.clone()
                     {
-                        self.send_cmd(UiCommand::SendTerminalInput {
+                        reply_cmd = Some(UiCommand::SendTerminalInput {
                             terminal_id,
                             data: reply,
                         });
@@ -10828,6 +11464,12 @@ impl AppState {
                     }
                     dock.ready = dock.grid.is_some();
                 }
+            }
+            if let Some(cmd) = reply_cmd {
+                self.send_cmd(cmd);
+            }
+            if is_split {
+                self.changes.pane(crate::pane::Pane::Conversation);
             }
         }
     }
@@ -11545,6 +12187,12 @@ impl AppState {
     fn accept_new_agent(&mut self, agent: AgentSnapshot, error: Option<String>) -> String {
         let id = agent.id.clone();
         self.agents.insert(id.clone(), self.agent_entry(agent, None));
+        self.closed_tabs.remove(&id);
+        self.cancelling_closed_tabs.remove(&id);
+        if !self.open_tabs.contains(&id) {
+            self.open_tabs.push(id.clone());
+            self.subscribe_timelines();
+        }
         if self.yolo_mode {
             self.auto_approve_agent_permissions(&id);
         }
@@ -15450,6 +16098,147 @@ mod tests {
         assert_eq!(state.workspace_tabs(), ["a1", "a2", "a3"]);
         state.select_agent("a2".into());
         assert_eq!(state.composer_text, "half a thought");
+    }
+
+    #[test]
+    fn bulk_tab_close_keeps_running_tabs_open() {
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.workspaces.insert(
+            "ws1".into(),
+            WorkspaceDescriptor { id: "ws1".into(), name: "w".into(), ..Default::default() },
+        );
+        for (i, (id, status)) in [("a1", "idle"), ("a2", "running"), ("a3", "idle")].into_iter().enumerate() {
+            state.agents.insert(
+                id.into(),
+                AgentEntry::from_snapshot(
+                    AgentSnapshot {
+                        id: id.into(),
+                        workspace_id: Some("ws1".into()),
+                        status: status.into(),
+                        created_at: Some(format!("2026-01-01T00:00:0{i}Z")),
+                        ..Default::default()
+                    },
+                    None,
+                ),
+            );
+        }
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+        state.select_agent("a1".into());
+
+        state.close_tabs_to_right("a1");
+        assert_eq!(state.workspace_tabs(), ["a1", "a2"]);
+        assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+
+        state.select_agent("a3".into());
+        state.close_other_tabs("a1");
+        assert_eq!(state.workspace_tabs(), ["a1", "a2"]);
+        assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+
+        let gid = state.create_tab_group(Some("a1".into()), None);
+        state.add_tab_to_group("a2", &gid);
+        state.close_tab_group(&gid);
+        assert_eq!(state.workspace_tabs(), ["a2"]);
+        assert_eq!(state.toast.as_ref().map(|t| t.0.as_str()), Some("Kept 1 running tab open"));
+    }
+
+    #[test]
+    fn closed_tab_reopens_when_agent_is_running_or_starts_running() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.workspaces.insert(
+            "ws".into(),
+            WorkspaceDescriptor { id: "ws".into(), name: "w".into(), ..Default::default() },
+        );
+        state.on_agents = OnAgents::RestoreView;
+        state.selected_workspace_id = Some("ws".into());
+        state.closed_tabs.insert("was-running".into());
+        state.closed_tabs.insert("wakes-up".into());
+        state.closed_tabs.insert("swarm".into());
+
+        let snap = |id: &str, status: &str| AgentSnapshot {
+            id: id.into(),
+            workspace_id: Some("ws".into()),
+            status: status.into(),
+            ..Default::default()
+        };
+        events
+            .send(DaemonEvent::AgentsSnapshot(vec![
+                (snap("was-running", "running"), None),
+                (snap("wakes-up", "idle"), None),
+                (snap("swarm", "idle"), None),
+            ]))
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.workspace_tabs(), ["was-running"]);
+        assert!(state.closed_tabs.contains("wakes-up"));
+        assert!(state.closed_tabs.contains("swarm"));
+
+        // An idle closed tab that later starts running reopens even on the fast upsert path.
+        events.send(DaemonEvent::AgentUpsert(snap("wakes-up", "running"), None)).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.closed_tabs.contains("wakes-up"));
+        assert!(state.workspace_tabs().iter().any(|id| id == "wakes-up"));
+
+        // An idle closed coordinator whose Antigravity swarm subagent starts running also reopens.
+        let sub: crate::protocol::ProviderSubagentDescriptor = serde_json::from_value(serde_json::json!({
+            "id": "worker-1",
+            "parentAgentId": "swarm",
+            "status": "running",
+            "title": "worker"
+        }))
+        .unwrap();
+        events.send(DaemonEvent::ProviderSubagentUpsert(sub)).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(!state.closed_tabs.contains("swarm"));
+        assert!(state.workspace_tabs().iter().any(|id| id == "swarm"));
+    }
+
+    #[test]
+    fn agent_created_after_leaving_page_still_opens_tab() {
+        let (cmd_tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        state.active_view = ActiveView::Conversation;
+        state.creating = true;
+        events
+            .send(DaemonEvent::AgentCreated {
+                agent: AgentSnapshot {
+                    id: "created-away".into(),
+                    workspace_id: Some("ws".into()),
+                    status: "running".into(),
+                    ..Default::default()
+                },
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.open_tabs.iter().any(|id| id == "created-away"));
+        assert!(!state.closed_tabs.contains("created-away"));
     }
 
     #[test]

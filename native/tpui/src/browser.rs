@@ -165,8 +165,8 @@ pub enum BrowserCommand {
         height: u32,
         dpr: f32,
     },
-    SetScreencast {
-        browser_id: Option<String>,
+    SetScreencasts {
+        browser_ids: Vec<String>,
     },
     Mouse {
         browser_id: String,
@@ -1283,7 +1283,7 @@ struct Engine {
     user_sessions: UserSessions,
     closing: watch::Sender<HashSet<String>>,
     active_browser_id: Option<String>,
-    screencast_browser_id: Option<String>,
+    screencast_browser_ids: HashSet<String>,
     last_error: Option<String>,
     event_tx: Sender<BrowserEvent>,
     egui_ctx: egui::Context,
@@ -1375,7 +1375,7 @@ impl Engine {
         self.session_to_browser.clear();
         self.user_sessions.lock().unwrap().clear();
         self.active_browser_id = None;
-        self.screencast_browser_id = None;
+        self.screencast_browser_ids.clear();
         self.last_error = Some(error);
         self.emit_tabs();
         self.emit_status();
@@ -1594,7 +1594,7 @@ impl Engine {
     async fn show_attached_tab(&mut self, browser_id: &str, activate: bool) {
         self.refresh_tab_metadata(browser_id).await;
         if activate {
-            self.set_screencast(Some(browser_id.to_owned())).await;
+            self.set_screencasts(vec![browser_id.to_owned()]).await;
         }
         self.emit_tabs();
         if activate {
@@ -1633,42 +1633,19 @@ impl Engine {
         if self.active_browser_id.as_deref() == Some(browser_id) {
             self.active_browser_id = self.tab_order.last().cloned();
         }
-        if self.screencast_browser_id.as_deref() == Some(browser_id) {
-            self.screencast_browser_id = None;
-        }
+        self.screencast_browser_ids.remove(browser_id);
         self.emit_tabs();
         Some(tab)
     }
 
-    async fn set_screencast(&mut self, target_browser_id: Option<String>) {
-        if self.screencast_browser_id == target_browser_id {
-            if let Some(ref bid) = target_browser_id
-                && self.tabs.get(bid).is_some_and(|t| t.screencast_active)
-            {
-                return;
-            }
-        }
-        if let Some(prev_id) = self.screencast_browser_id.take()
-            && let Some(prev) = self.tabs.get_mut(&prev_id)
-            && prev.screencast_active
-        {
-            let sid = prev.session_id.clone();
-            prev.screencast_active = false;
-            let _ = self
-                .cdp_call(Some(&sid), "Page.stopScreencast", json!({}))
-                .await;
-        }
-        let Some(next_id) = target_browser_id else {
-            return;
-        };
-        let Some(tab) = self.tabs.get_mut(&next_id) else {
+    async fn start_screencast_for(&mut self, browser_id: &str) {
+        let Some(tab) = self.tabs.get_mut(browser_id) else {
             return;
         };
         let sid = tab.session_id.clone();
         let w = (tab.width as f32 * tab.dpr).ceil() as u32;
         let h = (tab.height as f32 * tab.dpr).ceil() as u32;
         tab.screencast_active = true;
-        self.screencast_browser_id = Some(next_id);
         let _ = self
             .cdp_call(
                 Some(&sid),
@@ -1681,6 +1658,43 @@ impl Engine {
                 }),
             )
             .await;
+    }
+
+    async fn stop_screencast_for(&mut self, browser_id: &str) {
+        if let Some(prev) = self.tabs.get_mut(browser_id)
+            && prev.screencast_active
+        {
+            let sid = prev.session_id.clone();
+            prev.screencast_active = false;
+            let _ = self
+                .cdp_call(Some(&sid), "Page.stopScreencast", json!({}))
+                .await;
+        }
+    }
+
+    async fn set_screencasts(&mut self, targets: Vec<String>) {
+        let desired: HashSet<String> = targets.into_iter().collect();
+        let to_stop: Vec<String> = self
+            .screencast_browser_ids
+            .iter()
+            .filter(|id| !desired.contains(*id))
+            .cloned()
+            .collect();
+        for id in to_stop {
+            self.stop_screencast_for(&id).await;
+            self.screencast_browser_ids.remove(&id);
+        }
+        let mut active = HashSet::with_capacity(desired.len());
+        for id in desired {
+            let already = self.tabs.get(&id).is_some_and(|t| t.screencast_active);
+            if !already {
+                self.start_screencast_for(&id).await;
+            }
+            if self.tabs.get(&id).is_some_and(|t| t.screencast_active) {
+                active.insert(id);
+            }
+        }
+        self.screencast_browser_ids = active;
     }
 
     async fn refresh_tab_metadata(&mut self, browser_id: &str) {
@@ -1927,9 +1941,9 @@ impl Engine {
             tab.height = height;
             tab.dpr = dpr;
         }
-        if self.screencast_browser_id.as_deref() == Some(browser_id) {
-            self.set_screencast(None).await;
-            self.set_screencast(Some(browser_id.to_owned())).await;
+        if self.screencast_browser_ids.contains(browser_id) {
+            self.stop_screencast_for(browser_id).await;
+            self.start_screencast_for(browser_id).await;
         }
         self.emit_tabs();
         Ok(())
@@ -3399,7 +3413,7 @@ async fn browser_engine_loop(
         user_sessions: UserSessions::default(),
         closing,
         active_browser_id: None,
-        screencast_browser_id: None,
+        screencast_browser_ids: HashSet::new(),
         last_error: None,
         event_tx,
         egui_ctx,
@@ -3428,7 +3442,7 @@ async fn browser_engine_loop(
                     BrowserCommand::SelectTab { browser_id } => {
                         if engine.tabs.contains_key(&browser_id) {
                             engine.active_browser_id = Some(browser_id.clone());
-                            engine.set_screencast(Some(browser_id)).await;
+                            engine.set_screencasts(vec![browser_id]).await;
                             engine.emit_tabs();
                         }
                     }
@@ -3458,8 +3472,8 @@ async fn browser_engine_loop(
                             _ => drop(engine.resize_tab(&browser_id, width, height, dpr).await),
                         }
                     }
-                    BrowserCommand::SetScreencast { browser_id } => {
-                        engine.set_screencast(browser_id).await;
+                    BrowserCommand::SetScreencasts { browser_ids } => {
+                        engine.set_screencasts(browser_ids).await;
                     }
                     BrowserCommand::Mouse { browser_id, kind, x, y, button, clicks, modifiers, delta_x, delta_y } => {
                         let event_type = match kind {

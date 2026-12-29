@@ -57,6 +57,9 @@ enum Command {
     RemoveTabFromGroup,
     SplitHorizontal,
     SplitVertical,
+    SplitWithTerminal,
+    SplitWithBrowser,
+    SplitWithCua,
     CloseSplitPane,
     UnsplitAll,
     NextSplitPane,
@@ -282,7 +285,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 81] = [
+    const ALL: [Self; 84] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -295,6 +298,9 @@ impl Command {
         Self::RemoveTabFromGroup,
         Self::SplitHorizontal,
         Self::SplitVertical,
+        Self::SplitWithTerminal,
+        Self::SplitWithBrowser,
+        Self::SplitWithCua,
         Self::CloseSplitPane,
         Self::UnsplitAll,
         Self::NextSplitPane,
@@ -420,7 +426,18 @@ impl Command {
                 .selected_agent_id
                 .as_deref()
                 .is_some_and(|id| state.tab_groups.group_of(id).is_some()),
-            Self::SplitHorizontal | Self::SplitVertical => state.selected_agent_id.is_some(),
+            Self::SplitHorizontal | Self::SplitVertical => {
+                state.selected_agent_id.is_some()
+                    || state.is_split()
+                    || matches!(state.active_view, ActiveView::Terminal | ActiveView::Browser)
+            }
+            Self::SplitWithTerminal => {
+                cfg!(tpui_ghostty)
+                    && matches!(state.connection, crate::state::ConnectionState::Connected(_))
+                    && state.selected_directory().is_some()
+            }
+            Self::SplitWithBrowser => state.browser.handle.is_some(),
+            Self::SplitWithCua => state.cua_available(),
             Self::CloseSplitPane
             | Self::UnsplitAll
             | Self::NextSplitPane
@@ -475,6 +492,9 @@ impl Command {
             Self::RemoveTabFromGroup => "Remove current tab from group",
             Self::SplitHorizontal => "Split right",
             Self::SplitVertical => "Split down",
+            Self::SplitWithTerminal => "Split with terminal",
+            Self::SplitWithBrowser => "Split with browser",
+            Self::SplitWithCua => "Split with CUA computer use",
             Self::CloseSplitPane => "Close pane",
             Self::UnsplitAll => "Show only this pane",
             Self::NextSplitPane => "Next pane",
@@ -574,8 +594,11 @@ impl Command {
             Self::ReopenClosedTabs => "restore undo tab",
             Self::NewTabGroup => "tab group organize color folder chip",
             Self::RemoveTabFromGroup => "ungroup tab remove",
-            Self::SplitHorizontal => "split pane columns right left side by side tab",
-            Self::SplitVertical => "split pane rows down top bottom stacked tab",
+            Self::SplitHorizontal => "split pane columns right left side by side tab terminal browser cua",
+            Self::SplitVertical => "split pane rows down top bottom stacked tab terminal browser cua",
+            Self::SplitWithTerminal => "split pane terminal shell side by side",
+            Self::SplitWithBrowser => "split pane browser web preview side by side",
+            Self::SplitWithCua => "split pane cua computer use desktop side by side",
             Self::CloseSplitPane => "pane unsplit close",
             Self::UnsplitAll => "unsplit exit single pane maximize close split",
             Self::NextSplitPane => "pane switch cycle focus split",
@@ -669,6 +692,9 @@ impl Command {
             Self::RemoveTabFromGroup => Icon::Unlink,
             Self::SplitHorizontal => Icon::Columns2,
             Self::SplitVertical => Icon::Rows2,
+            Self::SplitWithTerminal => Icon::SquareTerminal,
+            Self::SplitWithBrowser => Icon::Globe,
+            Self::SplitWithCua => Icon::Monitor,
             Self::UnsplitAll => Icon::SquareMinus,
             Self::NextSplitPane => Icon::ArrowRight,
             Self::PrevSplitPane => Icon::ArrowLeft,
@@ -3680,6 +3706,23 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::SplitVertical => {
             state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        }
+        Command::SplitWithTerminal => {
+            let content = crate::tabs_layout::PaneContent::terminal(
+                state.terminal_tabs.selected.clone(),
+                state.terminal_tabs.workspace.clone(),
+            );
+            state.open_content_in_split(content, crate::tabs_layout::SplitAxis::Horizontal);
+        }
+        Command::SplitWithBrowser => {
+            let content =
+                crate::tabs_layout::PaneContent::browser(state.browser.selected_tab_id.clone());
+            state.open_content_in_split(content, crate::tabs_layout::SplitAxis::Horizontal);
+        }
+        Command::SplitWithCua => {
+            let content =
+                crate::tabs_layout::PaneContent::cua(state.selected_workspace_id.clone());
+            state.open_content_in_split(content, crate::tabs_layout::SplitAxis::Horizontal);
         }
         Command::CloseSplitPane => {
             if let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane) {
