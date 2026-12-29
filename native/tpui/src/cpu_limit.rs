@@ -25,6 +25,13 @@ pub struct Group {
     from_tp: bool,
 }
 
+#[cfg(target_os = "linux")]
+impl Group {
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CpuLimit {
     /// Where the daemon listens.
@@ -35,10 +42,22 @@ pub struct CpuLimit {
     pub group: Option<Group>,
 }
 
+/// Strips a delegated `/daemon` leaf so a `tp`-started scope is attributed to its parent unit.
+fn normalize_daemon_cgroup(path: &str) -> &str {
+    if let Some(parent) = path.strip_suffix("/daemon") {
+        let parent_unit = unit_name(parent);
+        if parent_unit.ends_with(".scope") || parent_unit.ends_with(".service") {
+            return parent;
+        }
+    }
+    path
+}
+
 /// The cgroup of a process and the cores it may use.
 pub fn read(proc: &Path, pid: u32) -> Option<(String, Option<f32>)> {
     let text = std::fs::read_to_string(proc.join(pid.to_string()).join("cgroup")).ok()?;
-    let path = text.lines().find_map(|line| line.strip_prefix("0::"))?.to_owned();
+    let raw = text.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let path = normalize_daemon_cgroup(raw).to_owned();
     let cores = cores_of(&path);
     Some((path, cores))
 }
@@ -277,6 +296,15 @@ mod tests {
         assert_eq!(group(service, shown), None);
         assert_eq!(group(service, "MainPID=0\nDescription=paseo.service\nControlGroup=\n"), None);
         assert!(find_group("/", |_| true).is_ok_and(|group| group.is_none()));
+        assert_eq!(
+            normalize_daemon_cgroup("/user.slice/user@1000.service/app.slice/run-r1.scope/daemon"),
+            "/user.slice/user@1000.service/app.slice/run-r1.scope"
+        );
+        assert_eq!(
+            normalize_daemon_cgroup("/user.slice/user@1000.service/app.slice/paseo.service/daemon"),
+            "/user.slice/user@1000.service/app.slice/paseo.service"
+        );
+        assert_eq!(normalize_daemon_cgroup("/turbopaseo-123/daemon"), "/turbopaseo-123/daemon");
     }
 
     #[cfg(unix)]

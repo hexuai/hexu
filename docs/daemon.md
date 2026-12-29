@@ -27,6 +27,18 @@ tp config unset workspace-sandbox      # disable
 - Active workspace cgroups/slices/jobs/PID files are tracked in `<PASEO_HOME>/workspace-sandboxes.json` (mode `0600`), so archiving a workspace after `tp restart` still terminates pre-restart terminals and double-forked/`setsid()` orphans without harming sibling workspaces.
 - `tp status` shows active workspace cgroup count and memory under `limits`; `tp doctor` flags `workspace-sandbox=cgroup` when the running daemon lacks a delegated `workspaces/` subtree.
 
+## Automatic disk I/O limits on Linux
+
+In **Resources → Auto I/O**, choose **Auto** to limit disk activity when Btrfs commits stall, metadata space runs low, or the kernel reports I/O pressure, writeback or busy disks. Pressure raises the limit's severity immediately. Three consecutive calmer samples lower it one step.
+
+| Setting | Read cap per disk | Write cap per disk |
+| --- | --- | --- |
+| Gentle | Unlimited | 150 MiB/s, 2,000 IOPS |
+| Heavy | 150 MiB/s, 2,000 IOPS | 40 MiB/s, 500 IOPS |
+| Strict | 50 MiB/s, 500 IOPS | 10 MiB/s, 150 IOPS |
+
+The control requires a local daemon with a dedicated systemd unit and a writable cgroup v2 `io.max`. It targets the populated `workspaces/` subtree when available, otherwise the daemon and its children. The menu shows the target and disks. Existing disk caps prevent activation. **Off** or a normal TPUI exit removes this session's limits.
+
 ## Temporary, scratch, and cache filesystems
 
 On Linux (especially Btrfs hosts), Paseo and its agents can use separate RAM-backed `tmpfs` or dedicated disk mounts (e.g. ext4/XFS loopback) for high-churn temp, scratch, and cache directories:

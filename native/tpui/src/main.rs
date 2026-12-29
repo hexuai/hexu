@@ -38,6 +38,8 @@ mod host_layout;
 mod icon_atlas;
 mod icon_data;
 mod icons;
+#[cfg(target_os = "linux")]
+mod io_throttle;
 mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
