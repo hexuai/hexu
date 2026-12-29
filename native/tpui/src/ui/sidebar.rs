@@ -589,19 +589,6 @@ fn show_attention(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill, a
     }
     state.inbox_open = inbox;
     state.working_open = working;
-    if !state.tools_open && state.config.builtin_plugin_uis.use_skills() {
-        let row = NavRow {
-            icon: Icon::Blocks,
-            label: "Skills",
-            figure: NavFigure::Count(state.skills.inventory.update_count()),
-            active: state.active_view == ActiveView::Skills,
-            hint: "Manage installed skills · Updates available",
-            indent: 0.0,
-        };
-        if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
-            state.open_view(ActiveView::Skills);
-        }
-    }
     if NavRow::fold("Tools", state.tools_open, 0).show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
         state.tools_open = !state.tools_open;
     }
