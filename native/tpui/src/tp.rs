@@ -3,10 +3,15 @@
 
 use crate::{cpu_limit, host, processes};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+/// Command shown when `tp` is not installed locally.
+pub const INSTALL_COMMAND: &str =
+    "curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh";
 
 /// How long `tp doctor` may take.
 const CHECK: Duration = Duration::from_secs(20);
@@ -94,26 +99,725 @@ fn typed_in(folder: &Path, home: &Path, words: &str) -> String {
     format!("TP_PREFIX=\"{folder}\" \"{folder}/bin/tp\" {words}")
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trouble {
     /// `tp` is not installed.
     Missing,
     Failed(String),
 }
 
+impl Trouble {
+    pub fn display_message(&self) -> &str {
+        match self {
+            Self::Missing => "tp is not installed on this computer.",
+            Self::Failed(message) => message,
+        }
+    }
+}
+
+/// Active resource limits enforced on a running local daemon (`tp status --json`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct DaemonLimits {
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub memory_used_bytes: Option<u64>,
+    #[serde(default)]
+    pub swap_bytes: Option<u64>,
+    #[serde(default)]
+    pub cpu_cores: Option<f64>,
+    #[serde(default)]
+    pub tasks: Option<u64>,
+    #[serde(default)]
+    pub process_memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub workspaces_active: Option<u64>,
+    #[serde(default)]
+    pub workspaces_memory_bytes: Option<u64>,
+}
+
+impl DaemonLimits {
+    /// Human-readable summary of enforced limits, matching `tp status` text output.
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(mem) = self.memory_bytes {
+            let used = format_size_bytes(self.memory_used_bytes.unwrap_or(0));
+            parts.push(format!("Memory {used} / {}", format_size_bytes(mem)));
+        }
+        if let Some(swap) = self.swap_bytes {
+            parts.push(format!("Swap {}", format_size_bytes(swap)));
+        }
+        if let Some(cores) = self.cpu_cores {
+            parts.push(format!("CPU {}", format_cores(cores)));
+        }
+        if let Some(tasks) = self.tasks {
+            parts.push(format!("{tasks} tasks"));
+        }
+        if let Some(active) = self.workspaces_active.filter(|&n| n > 0) {
+            let unit = if active == 1 { "workspace" } else { "workspaces" };
+            match self.workspaces_memory_bytes {
+                Some(mem) => parts.push(format!("{active} {unit} ({})", format_size_bytes(mem))),
+                None => parts.push(format!("{active} {unit}")),
+            }
+        }
+        let mut sections = Vec::new();
+        if let Some(proc_mem) = self.process_memory_bytes {
+            sections.push(format!("Per-process memory {}", format_size_bytes(proc_mem)));
+        }
+        if !parts.is_empty() {
+            let joined = parts.join(" · ");
+            if let Some(group) = self.group.as_deref().filter(|g| !g.is_empty()) {
+                sections.push(format!("{joined} ({group})"));
+            } else {
+                sections.push(joined);
+            }
+        }
+        if sections.is_empty() {
+            "No resource limits active".to_owned()
+        } else {
+            sections.join("; ")
+        }
+    }
+}
+
+/// Format bytes as a compact binary unit (`0`, `145 MB`, `16.0 GB`).
+pub fn format_size_bytes(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    if bytes == 0 {
+        return "0".to_owned();
+    }
+    let val = bytes as f64;
+    if val >= GIB {
+        format!("{:.1} GB", val / GIB)
+    } else {
+        format!("{} MB", (val / MIB).round() as u64)
+    }
+}
+
+fn format_cores(cores: f64) -> String {
+    let unit = if (cores - 1.0).abs() < 1e-6 { "core" } else { "cores" };
+    if (cores - cores.round()).abs() < 1e-6 {
+        format!("{} {unit}", cores.round() as u64)
+    } else {
+        format!("{cores:.1} {unit}")
+    }
+}
+
+/// Daemon status object returned inside `tp status --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct DaemonStatus {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub listen: Option<String>,
+    #[serde(default)]
+    pub limits: Option<DaemonLimits>,
+}
+
+/// Output of `tp status --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct StatusReport {
+    #[serde(default)]
+    pub tp_version: String,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub link: String,
+    #[serde(default)]
+    pub link_target: Option<String>,
+    #[serde(default)]
+    pub tpui: Option<String>,
+    #[serde(default)]
+    pub daemon: Option<DaemonStatus>,
+}
+
+impl StatusReport {
+    pub fn is_installed(&self) -> bool {
+        self.tag.is_some() || self.path.is_some()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.daemon.as_ref().is_some_and(|d| d.running || d.pid.is_some())
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.daemon.as_ref()?.pid
+    }
+
+    pub fn listen(&self) -> Option<&str> {
+        self.daemon.as_ref()?.listen.as_deref()
+    }
+}
+
+/// Output of `tp start --json`, `tp stop --json`, and `tp restart --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct LifecycleResult {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub listen: Option<String>,
+    #[serde(default)]
+    pub limits: Option<DaemonLimits>,
+    #[serde(default)]
+    pub home: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub changed: bool,
+}
+
+/// Output of `tp logs --lines N --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct LogsResult {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+/// One setting row from `tp config list --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct ConfigSetting {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub default: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+impl ConfigSetting {
+    pub fn is_default(&self) -> bool {
+        self.value == self.default
+    }
+
+    pub fn is_primary_limit(&self) -> bool {
+        matches!(self.name.as_str(), "memory" | "cpu" | "swap" | "tasks" | "sandbox")
+    }
+
+    pub fn is_mount(&self) -> bool {
+        self.name.ends_with("-mount")
+    }
+
+    pub fn apply_note(&self) -> &'static str {
+        if self.is_mount() {
+            "Mount changes take effect after stopping and starting the daemon."
+        } else if self.is_primary_limit() || self.name == "worktrees-root" {
+            "Changes apply on the next daemon start or restart."
+        } else {
+            "Saved to daemon configuration."
+        }
+    }
+}
+
+/// Output of `tp config list --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct ConfigList {
+    #[serde(default)]
+    pub items: Vec<ConfigSetting>,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// Output of `tp config set` / `tp config unset`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct ConfigChange {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub default: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub changed: bool,
+}
+
+/// One retained release from `tp releases --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct ReleaseEntry {
+    #[serde(default)]
+    pub directory: String,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub rollback: bool,
+}
+
+impl ReleaseEntry {
+    pub fn display_label(&self) -> &str {
+        self.tag.as_deref().filter(|t| !t.is_empty()).unwrap_or(&self.directory)
+    }
+}
+
+/// Output of `tp releases --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct ReleasesList {
+    #[serde(default)]
+    pub items: Vec<ReleaseEntry>,
+}
+
+impl ReleasesList {
+    pub fn rollback_target(&self) -> Option<&ReleaseEntry> {
+        self.items.iter().find(|item| item.rollback)
+    }
+}
+
+/// Output of `tp rollback --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct RollbackResult {
+    #[serde(default)]
+    pub directory: String,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub rollback: bool,
+    #[serde(default)]
+    pub changed: bool,
+}
+
+/// Summary counts from `tp migrate --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MigrateCounts {
+    #[serde(default)]
+    pub blockers: usize,
+    #[serde(default)]
+    pub warnings: usize,
+    #[serde(default)]
+    pub info: usize,
+    #[serde(default)]
+    pub fixable: usize,
+}
+
+/// One audit finding from `tp migrate --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MigrateFinding {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub severity: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub fixable: bool,
+    #[serde(default)]
+    pub action_id: Option<String>,
+    #[serde(default)]
+    pub manual_command: Option<String>,
+}
+
+/// Planned migration action from `tp migrate --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MigrateAction {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub finding_id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub backup_path: Option<String>,
+    #[serde(default)]
+    pub interrupts_daemon: bool,
+    #[serde(default)]
+    pub reversible: bool,
+}
+
+/// Applied or skipped action outcome from `tp migrate --fix --yes --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MigrateOutcome {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub backup_path: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// Output of `tp migrate --dry-run --json` and `tp migrate --fix --yes --json`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+pub struct MigrateReport {
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub home: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub fix_requested: bool,
+    #[serde(default)]
+    pub include_daemon: bool,
+    #[serde(default)]
+    pub install_service: bool,
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub counts: MigrateCounts,
+    #[serde(default)]
+    pub findings: Vec<MigrateFinding>,
+    #[serde(default)]
+    pub actions: Vec<MigrateAction>,
+    #[serde(default)]
+    pub applied: Vec<MigrateOutcome>,
+    #[serde(default)]
+    pub skipped: Vec<MigrateOutcome>,
+    #[serde(default)]
+    pub manual_steps: Vec<String>,
+}
+
+impl MigrateReport {
+    /// Non-daemon reversible actions that `tp migrate --fix --yes` can apply safely.
+    pub fn safe_fix_actions(&self) -> Vec<&MigrateAction> {
+        self.actions.iter().filter(|action| !action.interrupts_daemon).collect()
+    }
+}
+
+/// Runner for `tp` CLI subcommands. Defaults to auto-detected `tp` (`TP_PREFIX`, `~/.local`,
+/// `~/.local/turbopaseo`, or `PATH`); tests inject a fake executable via [`TpCli::with_program`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TpCli {
+    pub program: Option<PathBuf>,
+    pub prefix: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+}
+
+impl TpCli {
+    pub fn with_program(program: impl Into<PathBuf>) -> Self {
+        Self { program: Some(program.into()), prefix: None, home: None }
+    }
+
+    #[allow(dead_code)]
+    pub fn with_prefix(mut self, prefix: impl Into<PathBuf>) -> Self {
+        self.prefix = Some(prefix.into());
+        self
+    }
+
+    pub fn with_home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.home = Some(home.into());
+        self
+    }
+
+    /// Runs `tp doctor --json`.
+    pub fn doctor(&self) -> Result<(Report, String), Trouble> {
+        let mut args = vec!["doctor".to_owned(), "--json".to_owned()];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHECK, false)?;
+        let report = parse_json(&text, "tp doctor")?;
+        Ok((report, text))
+    }
+
+    /// Runs `tp status --json`.
+    pub fn status(&self) -> Result<StatusReport, Trouble> {
+        let mut args = vec!["status".to_owned(), "--json".to_owned()];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHECK, false)?;
+        parse_json(&text, "tp status")
+    }
+
+    /// Runs `tp start --json`.
+    pub fn start(&self) -> Result<LifecycleResult, Trouble> {
+        let mut args = vec!["start".to_owned(), "--json".to_owned()];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHANGE, true)?;
+        parse_json(&text, "tp start")
+    }
+
+    /// Runs `tp stop --json`. Callers MUST confirm with the user before invoking.
+    pub fn stop(&self) -> Result<LifecycleResult, Trouble> {
+        let mut args = vec!["stop".to_owned(), "--json".to_owned()];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHANGE, false)?;
+        parse_json(&text, "tp stop")
+    }
+
+    /// Runs `tp restart --json`. Callers MUST confirm with the user before invoking.
+    pub fn restart(&self) -> Result<LifecycleResult, Trouble> {
+        let mut args = vec!["restart".to_owned(), "--json".to_owned()];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHANGE, true)?;
+        parse_json(&text, "tp restart")
+    }
+
+    /// Runs `tp logs --lines N --json`.
+    pub fn logs(&self, lines: usize) -> Result<LogsResult, Trouble> {
+        let mut args = vec![
+            "logs".to_owned(),
+            "--lines".to_owned(),
+            lines.to_string(),
+            "--json".to_owned(),
+        ];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHECK, false)?;
+        parse_json(&text, "tp logs")
+    }
+
+    /// Runs `tp config list --json`.
+    pub fn config_list(&self) -> Result<ConfigList, Trouble> {
+        let mut args = vec!["config".to_owned(), "list".to_owned(), "--json".to_owned()];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHECK, false)?;
+        parse_json(&text, "tp config list")
+    }
+
+    /// Runs `tp config set <name> <value> --json`.
+    pub fn config_set(&self, name: &str, value: &str) -> Result<ConfigChange, Trouble> {
+        let mut args = vec![
+            "config".to_owned(),
+            "set".to_owned(),
+            name.to_owned(),
+            value.to_owned(),
+            "--json".to_owned(),
+        ];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHECK, false)?;
+        parse_json(&text, "tp config set")
+    }
+
+    /// Runs `tp config unset <name> --json`.
+    pub fn config_unset(&self, name: &str) -> Result<ConfigChange, Trouble> {
+        let mut args = vec![
+            "config".to_owned(),
+            "unset".to_owned(),
+            name.to_owned(),
+            "--json".to_owned(),
+        ];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHECK, false)?;
+        parse_json(&text, "tp config unset")
+    }
+
+    /// Runs `tp releases --json`.
+    pub fn releases(&self) -> Result<ReleasesList, Trouble> {
+        let args = ["releases".to_owned(), "--json".to_owned()];
+        let text = self.run_raw(&args, CHECK, false)?;
+        parse_json(&text, "tp releases")
+    }
+
+    /// Runs `tp rollback [tag] --json`. Callers MUST confirm with the user before invoking.
+    pub fn rollback(&self, tag: Option<&str>) -> Result<RollbackResult, Trouble> {
+        let mut args = vec!["rollback".to_owned()];
+        if let Some(tag) = tag.filter(|t| !t.trim().is_empty()) {
+            args.push(tag.to_owned());
+        }
+        args.push("--json".to_owned());
+        let text = self.run_raw(&args, CHANGE, false)?;
+        parse_json(&text, "tp rollback")
+    }
+
+    /// Runs `tp migrate --dry-run --json`.
+    pub fn migrate_check(&self) -> Result<MigrateReport, Trouble> {
+        let mut args = vec!["migrate".to_owned(), "--dry-run".to_owned(), "--json".to_owned()];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHECK, false)?;
+        parse_json(&text, "tp migrate")
+    }
+
+    /// Runs `tp migrate --fix --yes --json` (never passes `--include-daemon`).
+    /// Callers MUST confirm with the user before invoking.
+    pub fn migrate_fix(&self) -> Result<MigrateReport, Trouble> {
+        let mut args = vec![
+            "migrate".to_owned(),
+            "--fix".to_owned(),
+            "--yes".to_owned(),
+            "--json".to_owned(),
+        ];
+        self.push_home_arg(&mut args);
+        let text = self.run_raw(&args, CHANGE, false)?;
+        parse_json(&text, "tp migrate --fix")
+    }
+
+    fn push_home_arg(&self, args: &mut Vec<String>) {
+        if let Some(home) = &self.home {
+            args.push("--home".to_owned());
+            args.push(home.to_string_lossy().into_owned());
+        }
+    }
+
+    fn run_raw(&self, args: &[String], timeout: Duration, prefer_shell: bool) -> Result<String, Trouble> {
+        let (bin, prefix) = match &self.program {
+            Some(bin) => (bin.clone(), self.prefix.clone()),
+            None => {
+                // Under tests, never touch the host's real `tp` or live daemon.
+                if cfg!(test) {
+                    return Err(Trouble::Missing);
+                }
+                let (detected_bin, detected_prefix) = program();
+                (detected_bin, self.prefix.clone().or(detected_prefix))
+            }
+        };
+        let label = args.first().map_or("tp", String::as_str);
+        let mut command = if self.program.is_some() {
+            let mut cmd = Command::new(&bin);
+            if let Some(dir) = &prefix {
+                cmd.env("TP_PREFIX", dir);
+            }
+            cmd.args(args);
+            cmd
+        } else if prefer_shell && bin.is_file() {
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            in_shell_optional_env(bin.as_os_str(), prefix.as_deref(), &arg_refs)
+        } else {
+            let folder = prefix.map(|folder| folder.to_string_lossy().into_owned());
+            let envs = folder.as_deref().map(|folder| [("TP_PREFIX", folder)]);
+            let mut cmd = host::command(&bin, envs.as_ref().map_or(&[], |envs| &envs[..]));
+            cmd.args(args);
+            cmd
+        };
+        cpu_limit::run_within(&mut command, timeout).map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => Trouble::Missing,
+            _ => {
+                let raw = crate::state::error_text(&error);
+                let detail = error_detail(&raw);
+                Trouble::Failed(format!("tp {label} failed: {detail}"))
+            }
+        })
+    }
+}
+
+fn parse_json<T: DeserializeOwned>(text: &str, label: &str) -> Result<T, Trouble> {
+    let trimmed = text.trim();
+    if let Ok(parsed) = serde_json::from_str::<T>(trimmed) {
+        return Ok(parsed);
+    }
+    if let Some(last) = trimmed.lines().rev().find(|line| !line.trim().is_empty())
+        && let Ok(parsed) = serde_json::from_str::<T>(last.trim())
+    {
+        return Ok(parsed);
+    }
+    let error = serde_json::from_str::<T>(trimmed).err().unwrap();
+    Err(Trouble::Failed(format!("Could not read the {label} reply. {error}")))
+}
+
+/// Extracts `error.message` and optional `error.hint` from `tp`'s JSON error output.
+fn error_detail(text: &str) -> String {
+    let text = text.rsplit_once(STARTED).map_or(text, |(_, text)| text.trim());
+    if text.is_empty() {
+        return "tp ended without a message".to_owned();
+    }
+    let reply: Option<serde_json::Value> = text
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .and_then(|line| serde_json::from_str(line.trim()).ok());
+    if let Some(err) = reply.as_ref().and_then(|v| v.get("error"))
+        && let Some(message) = err.get("message").and_then(|m| m.as_str())
+    {
+        return match err.get("hint").and_then(|h| h.as_str()).filter(|h| !h.is_empty()) {
+            Some(hint) => format!("{message} ({hint})"),
+            None => message.to_owned(),
+        };
+    }
+    text.to_owned()
+}
+
 /// Runs `tp doctor`. Returns its report, and the text of it.
 pub fn doctor() -> Result<(Report, String), Trouble> {
-    let (program, folder) = program();
-    let folder = folder.map(|folder| folder.to_string_lossy().into_owned());
-    let envs = folder.as_deref().map(|folder| [("TP_PREFIX", folder)]);
-    let mut command = host::command(program, envs.as_ref().map_or(&[], |envs| &envs[..]));
-    let text = cpu_limit::run_within(command.args(["doctor", "--json"]), CHECK).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => Trouble::Missing,
-        _ => Trouble::Failed(format!("tp doctor failed. {}", crate::state::error_text(&error))),
-    })?;
-    let report = serde_json::from_str(&text)
-        .map_err(|error| Trouble::Failed(format!("Could not read the tp doctor report. {error}")))?;
-    Ok((report, text))
+    TpCli::default().doctor()
+}
+
+/// Runs `tp status --json`.
+#[allow(dead_code)]
+pub fn status() -> Result<StatusReport, Trouble> {
+    TpCli::default().status()
+}
+
+/// Runs `tp start --json`.
+#[allow(dead_code)]
+pub fn start() -> Result<LifecycleResult, Trouble> {
+    TpCli::default().start()
+}
+
+/// Runs `tp stop --json`. Callers MUST confirm with the user before invoking.
+#[allow(dead_code)]
+pub fn stop() -> Result<LifecycleResult, Trouble> {
+    TpCli::default().stop()
+}
+
+/// Runs `tp restart --json`. Callers MUST confirm with the user before invoking.
+#[allow(dead_code)]
+pub fn restart() -> Result<LifecycleResult, Trouble> {
+    TpCli::default().restart()
+}
+
+/// Runs `tp logs --lines N --json`.
+#[allow(dead_code)]
+pub fn logs(lines: usize) -> Result<LogsResult, Trouble> {
+    TpCli::default().logs(lines)
+}
+
+/// Runs `tp config list --json`.
+#[allow(dead_code)]
+pub fn config_list() -> Result<ConfigList, Trouble> {
+    TpCli::default().config_list()
+}
+
+/// Runs `tp config set <name> <value> --json`.
+#[allow(dead_code)]
+pub fn config_set(name: &str, value: &str) -> Result<ConfigChange, Trouble> {
+    TpCli::default().config_set(name, value)
+}
+
+/// Runs `tp config unset <name> --json`.
+#[allow(dead_code)]
+pub fn config_unset(name: &str) -> Result<ConfigChange, Trouble> {
+    TpCli::default().config_unset(name)
+}
+
+/// Runs `tp releases --json`.
+#[allow(dead_code)]
+pub fn releases() -> Result<ReleasesList, Trouble> {
+    TpCli::default().releases()
+}
+
+/// Runs `tp rollback [tag] --json`. Callers MUST confirm with the user before invoking.
+#[allow(dead_code)]
+pub fn rollback(tag: Option<&str>) -> Result<RollbackResult, Trouble> {
+    TpCli::default().rollback(tag)
+}
+
+/// Runs `tp migrate --dry-run --json`.
+#[allow(dead_code)]
+pub fn migrate_check() -> Result<MigrateReport, Trouble> {
+    TpCli::default().migrate_check()
+}
+
+/// Runs `tp migrate --fix --yes --json` (never passes `--include-daemon`).
+/// Callers MUST confirm with the user before invoking.
+#[allow(dead_code)]
+pub fn migrate_fix() -> Result<MigrateReport, Trouble> {
+    TpCli::default().migrate_fix()
 }
 
 /// The daemon of this computer and how it was started.
@@ -267,6 +971,29 @@ fn in_shell(program: &OsStr, set: &str, words: &[&str]) -> Command {
     command
 }
 
+/// Like [`in_shell`], with an optional `TP_PREFIX` override.
+fn in_shell_optional_env(program: &OsStr, prefix: Option<&Path>, words: &[&str]) -> Command {
+    if let Some(dir) = prefix {
+        let set = format!("TP_PREFIX={}", dir.to_string_lossy());
+        return in_shell(program, &set, words);
+    }
+    if cfg!(windows) {
+        let mut command = Command::new(program);
+        command.args(words);
+        return command;
+    }
+    let mut command = host::command(shell(), &[]);
+    let script = format!("echo {STARTED} >&2; {EXEC}");
+    command.args(["-ilc", &script]).arg(program).args(words);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe and only changes the new process.
+        unsafe { command.pre_exec(|| { libc::setsid(); Ok(()) }) };
+    }
+    command
+}
+
 /// Only switch a service to a launcher managed by tp. A rollback can pair the new name with the old binary.
 fn service_cli(prefix: &Path) -> Result<PathBuf, String> {
     let current = prefix.join("opt/turbopaseo/current");
@@ -412,5 +1139,223 @@ mod tests {
         let mut command = in_shell(OsStr::new("/bin/sh"), "TP_PREFIX=/my tools", &words);
         let text = cpu_limit::run_within(&mut command, CHECK).unwrap();
         assert_eq!(text.lines().last(), Some("/my tools two words $HOME \"x\""));
+    }
+
+    #[test]
+    fn parses_status_config_releases_and_migrate_json_with_missing_or_unknown_fields() {
+        let status: StatusReport = parse_json(
+            r#"{
+                "tp_version": "0.1.0",
+                "tag": "v0.23.0-tp-2",
+                "path": "/home/me/.local/opt/turbopaseo/paseo-0.23.0",
+                "link": "/home/me/.local/bin/paseo-tp",
+                "link_target": "/home/me/.local/opt/turbopaseo/current/paseo-tp",
+                "tpui": null,
+                "future_field": true,
+                "daemon": {
+                    "running": true,
+                    "pid": 4242,
+                    "listen": "127.0.0.1:6767",
+                    "limits": {
+                        "group": "turbopaseo-4242",
+                        "memory_bytes": 17179869184,
+                        "memory_used_bytes": 152043520,
+                        "swap_bytes": 0,
+                        "cpu_cores": 4.0,
+                        "tasks": 4096,
+                        "workspaces_active": 2,
+                        "workspaces_memory_bytes": 67108864,
+                        "extra_limit": 99
+                    }
+                }
+            }"#,
+            "tp status",
+        )
+        .unwrap();
+        assert!(status.is_installed());
+        assert!(status.is_running());
+        assert_eq!(status.pid(), Some(4242));
+        assert_eq!(status.listen(), Some("127.0.0.1:6767"));
+        let limits = status.daemon.as_ref().unwrap().limits.as_ref().unwrap();
+        let summary = limits.summary();
+        assert!(summary.contains("Memory 145 MB / 16.0 GB"), "{summary}");
+        assert!(summary.contains("Swap 0"), "{summary}");
+        assert!(summary.contains("CPU 4 cores"), "{summary}");
+        assert!(summary.contains("4096 tasks"), "{summary}");
+        assert!(summary.contains("2 workspaces (64 MB)"), "{summary}");
+
+        // Minimal / empty status payload still parses via defaults.
+        let minimal: StatusReport = parse_json(r#"{}"#, "tp status").unwrap();
+        assert!(!minimal.is_installed());
+        assert!(!minimal.is_running());
+
+        let config: ConfigList = parse_json(
+            r#"{
+                "items": [
+                    {"name": "memory", "value": "16G", "default": "80%", "description": "total memory", "extra": 1},
+                    {"name": "cpu", "value": "95%", "default": "95%", "description": "total cpu"}
+                ],
+                "path": "/home/me/.config/turbopaseo/config.json"
+            }"#,
+            "tp config list",
+        )
+        .unwrap();
+        assert_eq!(config.items.len(), 2);
+        assert!(!config.items[0].is_default());
+        assert!(config.items[1].is_default());
+
+        let releases: ReleasesList = parse_json(
+            r#"{
+                "items": [
+                    {"directory": "paseo-0.23.0-porffor-linux-x64", "tag": "v0.23.0-tp-2", "active": true, "rollback": false},
+                    {"directory": "paseo-0.22.4-porffor-linux-x64", "tag": null, "active": false, "rollback": true}
+                ],
+                "unknown": "ok"
+            }"#,
+            "tp releases",
+        )
+        .unwrap();
+        let target = releases.rollback_target().unwrap();
+        assert_eq!(target.display_label(), "paseo-0.22.4-porffor-linux-x64");
+
+        let migrate: MigrateReport = parse_json(
+            r#"{
+                "dry_run": true,
+                "counts": {"blockers": 0, "warnings": 1, "info": 0, "fixable": 1},
+                "findings": [
+                    {"id": "f1", "category": "links", "severity": "warning", "summary": "Broken symlink", "detail": "Re-link paseo-tp", "fixable": true, "action_id": "a1"}
+                ],
+                "actions": [
+                    {"id": "a1", "finding_id": "f1", "kind": "relink", "summary": "Fix symlink", "interrupts_daemon": false, "reversible": true},
+                    {"id": "a2", "finding_id": "f2", "kind": "daemon", "summary": "Restart daemon", "interrupts_daemon": true, "reversible": true}
+                ],
+                "extra_section": []
+            }"#,
+            "tp migrate",
+        )
+        .unwrap();
+        assert_eq!(migrate.counts.warnings, 1);
+        assert_eq!(migrate.safe_fix_actions().len(), 1);
+        assert_eq!(migrate.safe_fix_actions()[0].id, "a1");
+    }
+
+    #[test]
+    fn error_detail_reads_tp_json_error_and_hint() {
+        let stderr = "target: ~/.paseo\n{\"error\":{\"kind\":\"usage\",\"message\":\"bad value \\\"1M\\\"\",\"hint\":\"memory is at least 256M\"}}";
+        assert_eq!(error_detail(stderr), "bad value \"1M\" (memory is at least 256M)");
+    }
+
+    #[test]
+    fn default_cli_refuses_host_tp_under_tests() {
+        assert_eq!(status(), Err(Trouble::Missing));
+        assert_eq!(config_list(), Err(Trouble::Missing));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_tp_round_trip_covers_all_commands_and_errors() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "tpui-fake-tp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("tp");
+        let log_file = dir.join("invocations.log");
+        let body = format!(
+            r#"#!/bin/sh
+echo "$@" >> "{log}"
+case "$1" in
+  status)
+    printf '{{"tp_version":"0.2.0","tag":"v0.23.0-tp-2","path":"/opt/tp/cur","link":"/bin/paseo-tp","daemon":{{"running":true,"pid":777,"listen":"127.0.0.1:6767","limits":{{"group":"tp-777","memory_bytes":1073741824,"memory_used_bytes":104857600}}}}}}\n'
+    ;;
+  start)
+    printf '{{"running":true,"pid":888,"listen":"127.0.0.1:6767","home":"/tmp/home","endpoint":"127.0.0.1:6767","changed":true}}\n'
+    ;;
+  stop)
+    printf '{{"running":false,"pid":null,"listen":null,"home":"/tmp/home","endpoint":"127.0.0.1:6767","changed":true}}\n'
+    ;;
+  restart)
+    printf '{{"running":true,"pid":999,"listen":"127.0.0.1:6767","home":"/tmp/home","endpoint":"127.0.0.1:6767","changed":true}}\n'
+    ;;
+  logs)
+    printf '{{"path":"/tmp/home/daemon.log","text":"line 1\\nline 2\\n"}}\n'
+    ;;
+  config)
+    case "$2" in
+      list)
+        printf '%s\n' '{{"items":[{{"name":"memory","value":"80%","default":"80%","description":"memory cap"}}],"path":"/tmp/config.json"}}'
+        ;;
+      set)
+        if [ "$4" = "bad" ]; then
+          printf '%s\n' '{{"error":{{"kind":"usage","message":"bad value \"bad\"","hint":"use 16G or 80%"}}}}' >&2
+          exit 2
+        fi
+        printf '{{"name":"%s","value":"%s","default":"80%%","description":"memory cap","changed":true}}\n' "$3" "$4"
+        ;;
+      unset)
+        printf '{{"name":"%s","value":"80%%","default":"80%%","description":"memory cap","changed":true}}\n' "$3"
+        ;;
+    esac
+    ;;
+  releases)
+    printf '{{"items":[{{"directory":"rel-2","tag":"v2","active":true,"rollback":false}},{{"directory":"rel-1","tag":"v1","active":false,"rollback":true}}]}}\n'
+    ;;
+  rollback)
+    printf '{{"directory":"rel-1","tag":"v1","active":true,"rollback":false,"changed":true}}\n'
+    ;;
+  migrate)
+    printf '{{"dry_run":true,"changed":false,"counts":{{"blockers":0,"warnings":1,"info":0,"fixable":1}},"findings":[{{"id":"f1","category":"links","severity":"warning","summary":"stale link","detail":"relink","fixable":true,"action_id":"a1"}}],"actions":[{{"id":"a1","finding_id":"f1","kind":"relink","summary":"relink","interrupts_daemon":false,"reversible":true}}]}}\n'
+    ;;
+  *)
+    printf '{{"error":{{"kind":"usage","message":"unknown command"}}}}\n' >&2
+    exit 2
+    ;;
+esac
+"#,
+            log = log_file.display()
+        );
+        fs::write(&script, body).unwrap();
+        let mut perms = fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).unwrap();
+
+        let cli = TpCli::with_program(&script).with_home(dir.join("paseo-home"));
+
+        let st = cli.status().unwrap();
+        assert_eq!(st.pid(), Some(777));
+        assert_eq!(cli.start().unwrap().pid, Some(888));
+        assert!(!cli.stop().unwrap().running);
+        assert_eq!(cli.restart().unwrap().pid, Some(999));
+        let logs = cli.logs(50).unwrap();
+        assert_eq!(logs.text, "line 1\nline 2\n");
+        assert_eq!(cli.config_list().unwrap().items[0].name, "memory");
+        assert_eq!(cli.config_set("memory", "16G").unwrap().value, "16G");
+        let err = cli.config_set("memory", "bad").unwrap_err();
+        assert_eq!(
+            err,
+            Trouble::Failed("tp config failed: bad value \"bad\" (use 16G or 80%)".into())
+        );
+        assert_eq!(cli.config_unset("memory").unwrap().value, "80%");
+        assert_eq!(cli.releases().unwrap().rollback_target().unwrap().directory, "rel-1");
+        assert_eq!(cli.rollback(None).unwrap().directory, "rel-1");
+        assert_eq!(cli.migrate_check().unwrap().counts.fixable, 1);
+        assert!(cli.migrate_fix().is_ok());
+
+        let invocations = fs::read_to_string(&log_file).unwrap();
+        assert!(invocations.contains("logs --lines 50 --json"), "{invocations}");
+        assert!(invocations.contains("migrate --fix --yes --json"), "{invocations}");
+        assert!(!invocations.contains("--include-daemon"), "must never pass --include-daemon silently: {invocations}");
+
+        let missing = TpCli::with_program(dir.join("does-not-exist")).status();
+        assert_eq!(missing, Err(Trouble::Missing));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

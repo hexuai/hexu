@@ -2807,6 +2807,7 @@ pub struct AppState {
     pub(crate) setup: Option<Box<crate::ui::setup::Wizard>>,
     pub settings_url_draft: String,
     pub settings_password_draft: String,
+    pub daemon_control: crate::ui::settings::daemon_control::DaemonControlState,
 
     pub toast: Option<(String, Instant)>,
     pub frame_stats: FrameStats,
@@ -3138,6 +3139,7 @@ impl AppState {
             command_center: CommandCenterState::default(),
             add_project: AddProjectState::default(),
             creating: false,
+            daemon_control: crate::ui::settings::daemon_control::DaemonControlState::default(),
             arena: crate::arena::Arena::default(),
             spydr: crate::spydr::Spydr::default(),
             bug_reports: crate::bug_reports::BugReports::default(),

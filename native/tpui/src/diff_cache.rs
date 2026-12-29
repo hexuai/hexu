@@ -1749,6 +1749,83 @@ impl DiffTreeCache {
 // Explorer UI state per ID
 // ---------------------------------------------------------------------------
 
+/// Grouping mode for the Explorer Processes tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProcessGroupMode {
+    #[default]
+    ByAgent,
+    Tree,
+}
+
+impl ProcessGroupMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ByAgent => "By agent",
+            Self::Tree => "Tree",
+        }
+    }
+}
+
+/// Quick filter chips for the Explorer Processes tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProcessQuickFilter {
+    #[default]
+    All,
+    Active,
+    Ports,
+}
+
+impl ProcessQuickFilter {
+    pub const ALL: [Self; 3] = [Self::All, Self::Active, Self::Ports];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Active => "Active",
+            Self::Ports => "Ports",
+        }
+    }
+}
+
+/// Sort order for the Explorer Processes tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProcessSort {
+    #[default]
+    Cpu,
+    Ram,
+    Name,
+    Ports,
+}
+
+impl ProcessSort {
+    pub const ALL: [Self; 4] = [Self::Cpu, Self::Ram, Self::Name, Self::Ports];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::Ram => "RAM",
+            Self::Name => "Name",
+            Self::Ports => "Ports",
+        }
+    }
+}
+
+/// Default expand/collapse policy for the Explorer Processes tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ProcessFoldMode {
+    #[default]
+    Smart,
+    AllExpanded,
+    AllCollapsed,
+}
+
+/// Target currently waiting for second-step termination confirmation in the Explorer Processes tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessConfirmTarget {
+    Process { pid: u32, started: u64 },
+    Group { key: String },
+}
+
 #[derive(Default)]
 pub struct ExplorerViewState {
     pub changes_layout: ChangesLayout,
@@ -1780,12 +1857,32 @@ pub struct ExplorerViewState {
     pub file_filter_cache: FileFilterCache,
     pub preview_cache: FilePreviewCache,
     pub process_filter: String,
-    pub process_collapsed: BTreeSet<String>,
+    pub process_group_mode: ProcessGroupMode,
+    pub process_quick_filter: ProcessQuickFilter,
+    pub process_sort: ProcessSort,
+    pub process_fold_mode: ProcessFoldMode,
+    /// Keys whose expanded/collapsed state is flipped from the current `process_fold_mode` default.
+    pub process_toggled: BTreeSet<String>,
+    pub process_toggled_version: u64,
     pub process_inspected: Option<String>,
-    pub process_confirming: Option<(u32, u64)>,
+    pub process_confirming: Option<ProcessConfirmTarget>,
 }
 
 impl ExplorerViewState {
+    pub fn toggle_process_row(&mut self, key: String) {
+        if !self.process_toggled.remove(&key) {
+            self.process_toggled.insert(key);
+        }
+        self.process_toggled_version = self.process_toggled_version.wrapping_add(1);
+    }
+
+    pub fn set_process_fold_mode(&mut self, mode: ProcessFoldMode) {
+        self.process_fold_mode = mode;
+        if !self.process_toggled.is_empty() {
+            self.process_toggled.clear();
+            self.process_toggled_version = self.process_toggled_version.wrapping_add(1);
+        }
+    }
     /// Toggles `path` in `reviewed_files`, returning whether it is now reviewed.
     pub fn toggle_reviewed(&mut self, path: &str) -> bool {
         let now_reviewed = if self.reviewed_files.remove(path) {

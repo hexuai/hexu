@@ -1,4 +1,5 @@
 mod board;
+mod processes;
 mod sortie;
 
 use crate::flow;
@@ -15,29 +16,22 @@ use crate::diff_cache::{
 use crate::highlight::{append_line, is_ready};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::line_height;
-use crate::processes::{Owner, ProcessInfo};
 use crate::protocol::DiffScope;
 use crate::session::kept_scroll;
-use crate::state::{
-    ActiveView, AppState, ConnectionState, ExplorerTab, error_text, plural,
-};
+use crate::state::{AppState, ConnectionState, ExplorerTab};
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::disk::show_disk_tab;
-use crate::ui::processes::{
-    command_line, cpu_tone, end_button, format_cpu, format_memory, paint_command, paint_ports,
-    show_process_details,
-};
 use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, SelectStyle, TextButton,
     cached_no_wrap_galley, context_menu, copy_button, dialog_backdrop, diff_sign_width,
-    empty_state, hairline, has_open_menu, label_at, lines_tooltip, menu_row, menu_separator, muted,
-    neutral_fill, paint_cached_text, paint_disclosure, paint_file_icon, paint_hover, paint_icon, paint_meter,
+    empty_state, hairline, has_open_menu, label_at, menu_row, menu_separator, muted,
+    neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon, paint_meter,
     paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
-    pointer_in, row_galley_top, scroll_with_key, search_field, segmented_control, select,
-    selected_fill, show_with_end_fades, tooltip,
+    row_galley_top, scroll_with_key, search_field, segmented_control, select,
+    show_with_end_fades, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -45,8 +39,7 @@ use egui::{
     Rangef, Rect, Response, Sense, Stroke, TextFormat, Ui, UiBuilder, Vec2, text::LayoutJob,
 };
 use fastframe_fonts::Weight;
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -133,7 +126,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ExplorerTab::Files => show_files_tab(ui, state),
         ExplorerTab::Changes => show_changes_tab(ui, state),
         ExplorerTab::Disk => show_disk_tab(ui, state),
-        ExplorerTab::Processes => show_processes_tab(ui, state),
+        ExplorerTab::Processes => processes::show(ui, state),
         ExplorerTab::Board => board::show(ui, state, p),
         ExplorerTab::Sortie => sortie::show(ui, state, p),
         ExplorerTab::Cua => crate::ui::cua::show(ui, state, p),
@@ -3289,644 +3282,11 @@ impl DiffLayout<'_> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Processes (spawned by agents in the active workspace)
-// ---------------------------------------------------------------------------
-
-const PROCESS_ROW_HEIGHT: f32 = 30.0;
-const PROCESS_INDENT: f32 = 14.0;
-const PROCESS_FIRST_X: f32 = 14.0;
-/// Rows deeper than this are not moved further in.
-const PROCESS_LEVELS: u8 = 6;
-
-struct WorkspaceProcessNode {
-    info: ProcessInfo,
-    key: String,
-    total_cpu: f32,
-    total_memory: u64,
-    listening_ports: Vec<u16>,
-    children: Vec<Self>,
-}
-
-impl WorkspaceProcessNode {
-    fn new(info: ProcessInfo, children: Vec<Self>) -> Self {
-        let mut listening_ports = info.listening_ports.clone();
-        for child in &children {
-            listening_ports.extend_from_slice(&child.listening_ports);
-        }
-        listening_ports.sort_unstable();
-        listening_ports.dedup();
-        let total_cpu = info.cpu + children.iter().map(|c| c.total_cpu).sum::<f32>();
-        let total_memory = info.memory + children.iter().map(|c| c.total_memory).sum::<u64>();
-        let key = format!("{}:{}", info.pid, info.started);
-        Self {
-            info,
-            key,
-            total_cpu,
-            total_memory,
-            listening_ports,
-            children,
-        }
-    }
-
-    fn matches(&self, query: &str, state: &AppState) -> bool {
-        let port_query = query.strip_prefix(':').unwrap_or(query);
-        let port_match = port_query
-            .parse::<u16>()
-            .ok()
-            .is_some_and(|p| self.info.listening_ports.contains(&p));
-        if port_match
-            || self.info.name.to_lowercase().contains(query)
-            || self.info.args.to_lowercase().contains(query)
-            || self.info.pid.to_string() == query
-        {
-            return true;
-        }
-        process_agent_label(state, &self.info.owner)
-            .is_some_and(|label| label.to_lowercase().contains(query))
-    }
-
-    fn filter(mut self, query: &str, state: &AppState) -> Option<Self> {
-        if self.matches(query, state) {
-            return Some(self);
-        }
-        let children = std::mem::take(&mut self.children);
-        self.children = children
-            .into_iter()
-            .filter_map(|c| c.filter(query, state))
-            .collect();
-        (!self.children.is_empty()).then_some(self)
-    }
-
-    fn sort(&mut self) {
-        self.children.sort_by(Self::cmp_order);
-        for child in &mut self.children {
-            child.sort();
-        }
-    }
-
-    fn cmp_order(a: &Self, b: &Self) -> Ordering {
-        (b.total_cpu.round() as u32)
-            .cmp(&(a.total_cpu.round() as u32))
-            .then_with(|| b.total_memory.cmp(&a.total_memory))
-            .then_with(|| a.info.name.to_lowercase().cmp(&b.info.name.to_lowercase()))
-            .then_with(|| a.info.pid.cmp(&b.info.pid))
-    }
-
-    fn push_rows(
-        self,
-        depth: u8,
-        force_open: bool,
-        collapsed: &BTreeSet<String>,
-        out: &mut Vec<WorkspaceProcessRow>,
-    ) {
-        let has_children = !self.children.is_empty();
-        let open = has_children.then(|| force_open || !collapsed.contains(&self.key));
-        out.push(WorkspaceProcessRow {
-            info: self.info,
-            key: self.key,
-            depth,
-            total_cpu: self.total_cpu,
-            total_memory: self.total_memory,
-            listening_ports: self.listening_ports,
-            open,
-            has_children,
-        });
-        if open == Some(true) {
-            for child in self.children {
-                child.push_rows(depth.saturating_add(1), force_open, collapsed, out);
-            }
-        }
-    }
-}
-
-struct WorkspaceProcessRow {
-    info: ProcessInfo,
-    key: String,
-    depth: u8,
-    total_cpu: f32,
-    total_memory: u64,
-    listening_ports: Vec<u16>,
-    open: Option<bool>,
-    has_children: bool,
-}
-
-enum ProcessRowAction {
-    ToggleCollapse(String),
-    ToggleInspect(String),
-    Confirm(u32, u64),
-    End(u32, String),
-    CopyToast(String, String),
-    OpenResources,
-}
-
-fn process_agent_label(state: &AppState, owner: &Owner) -> Option<String> {
-    let Owner::Agent { id, .. } = owner else {
-        return None;
-    };
-    if let Some(entry) = state.agents.get(id) {
-        return Some(entry.snapshot.display_title().to_owned());
-    }
-    Some("Archived agent".to_owned())
-}
-
-fn build_workspace_process_rows(
-    state: &AppState,
-    spawned: &[&ProcessInfo],
-    query: &str,
-    collapsed: &BTreeSet<String>,
-) -> Vec<WorkspaceProcessRow> {
-    fn build_node(
-        process: &ProcessInfo,
-        children: &BTreeMap<u32, Vec<&ProcessInfo>>,
-        depth: usize,
-    ) -> WorkspaceProcessNode {
-        let below = children.get(&process.pid).filter(|_| depth < 64);
-        let nodes = below
-            .into_iter()
-            .flatten()
-            .map(|child| build_node(child, children, depth + 1))
-            .collect();
-        WorkspaceProcessNode::new(process.clone(), nodes)
-    }
-
-    let pids: HashSet<u32> = spawned.iter().map(|p| p.pid).collect();
-    let mut children: BTreeMap<u32, Vec<&ProcessInfo>> = BTreeMap::new();
-    let mut roots = Vec::new();
-    for &process in spawned {
-        if pids.contains(&process.parent) && process.parent != process.pid {
-            children.entry(process.parent).or_default().push(process);
-        } else {
-            roots.push(process);
-        }
-    }
-    let query = query.trim().to_lowercase();
-    let mut nodes: Vec<WorkspaceProcessNode> = roots
-        .into_iter()
-        .map(|p| build_node(p, &children, 0))
-        .collect();
-    if !query.is_empty() {
-        nodes = nodes
-            .into_iter()
-            .filter_map(|n| n.filter(&query, state))
-            .collect();
-    }
-    nodes.sort_by(WorkspaceProcessNode::cmp_order);
-    for node in &mut nodes {
-        node.sort();
-    }
-    let mut rows = Vec::new();
-    for node in nodes {
-        node.push_rows(0, !query.is_empty(), collapsed, &mut rows);
-    }
-    rows
-}
-
-fn show_processes_tab(ui: &mut Ui, state: &mut AppState) {
-    let p = state.palette;
-    if state.selected_workspace_id.is_none() && state.selected_agent_id.is_none() {
-        empty_state(
-            ui,
-            &p,
-            Icon::Cpu,
-            "No workspace open",
-            "Open a workspace to inspect processes spawned by its agents.",
-            None,
-        );
-        return;
-    }
-    if !state.has_resources_view() {
-        let hint = state
-            .remote_resources
-            .unsupported
-            .as_deref()
-            .unwrap_or("Process inspection is not available for this daemon.");
-        empty_state(ui, &p, Icon::Cpu, "Processes unavailable", hint, None);
-        return;
-    }
-    let has_sample = if state.sees_processes() {
-        state.processes.snapshot.cores > 0
-    } else {
-        state.remote_resources.received_any || !state.processes.snapshot.processes.is_empty()
-    };
-    if !has_sample {
-        ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
-        ui.vertical_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-            let time = ui.input(|i| i.time);
-            paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
-            ui.add_space(8.0);
-            ui.label(muted(&p, "Loading processes"));
-        });
-        return;
-    }
-
-    let mut action: Option<ProcessRowAction> = None;
-    let can_end = state.sees_processes();
-    let cores = state.processes.snapshot.cores.max(1);
-
-    let (spawned_count, total_cpu, total_memory, rows, is_filtered) = {
-        let spawned = state.workspace_spawned_processes();
-        let spawned_count = spawned.len();
-        let total_cpu: f32 = spawned.iter().map(|proc| proc.cpu).sum();
-        let total_memory: u64 = spawned.iter().map(|proc| proc.memory).sum();
-        let (rows, is_filtered) = with_explorer_state(view_id(), |view| {
-            sub_bar(ui, &p, sub_bar_height(), |ui| {
-                let width = ui.available_width();
-                search_field(
-                    ui,
-                    &p,
-                    "explorer_process_filter",
-                    &mut view.process_filter,
-                    "Filter processes",
-                    width,
-                );
-            });
-            let rows =
-                build_workspace_process_rows(state, &spawned, &view.process_filter, &view.process_collapsed);
-            (rows, !view.process_filter.trim().is_empty())
-        });
-        (spawned_count, total_cpu, total_memory, rows, is_filtered)
-    };
-
-    if spawned_count == 0 {
-        empty_state(
-            ui,
-            &p,
-            Icon::Cpu,
-            "No spawned processes",
-            "Processes started by agents in this workspace appear here.",
-            None,
-        );
-        return;
-    }
-
-    // Compact summary strip with shortcut to full Resources view.
-    let strip_h = ui_row(26.0);
-    let (strip_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), strip_h), Sense::hover());
-    let cy = strip_rect.center().y;
-    let count_text = if is_filtered {
-        format!("{} of {}", rows.len(), plural(spawned_count, "process"))
-    } else {
-        plural(spawned_count, "process")
-    };
-    let summary = format!(
-        "{count_text} \u{b7} {} CPU \u{b7} {}",
-        format_cpu(total_cpu),
-        format_memory(total_memory),
-    );
-    let btn_center = Pos2::new(strip_rect.right() - MARGIN - 12.0, cy);
-    paint_truncated_text(
-        ui.painter(),
-        strip_rect.left() + MARGIN + 4.0,
-        cy,
-        (btn_center.x - 16.0 - (strip_rect.left() + MARGIN + 4.0)).max(0.0),
-        &summary,
-        ui_font(Weight::Regular, 11.5),
-        p.foreground_muted,
-    );
-    if IconButton::new(Icon::ArrowRight, "Open Resources")
-        .small()
-        .show_at(ui, &p, btn_center, ui.scope_id().with("open_resources"))
-        .clicked()
-    {
-        action = Some(ProcessRowAction::OpenResources);
-    }
-    hairline(ui, &p);
-
-    if rows.is_empty() {
-        empty_state(ui, &p, Icon::Search, "No matching processes", "", None);
-        return;
-    }
-
-    let mut still_asking = false;
-    with_explorer_state(view_id(), |view| {
-        let confirming = view.process_confirming;
-        let inspected_key = view.process_inspected.clone();
-        let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-        let key = format!("processes/{}", state.explorer.current_cwd);
-        tab_scroll(ui, &key, area, |ui, area| {
-            area.show(ui, |ui| {
-                ui.add_space(4.0);
-                for (i, row) in rows.iter().enumerate() {
-                    let inspected = inspected_key.as_deref() == Some(row.key.as_str());
-                    let lines = process_lines(row, &rows[i + 1..], &p);
-                    if let Some(picked) = show_workspace_process_row(
-                        ui,
-                        state,
-                        &p,
-                        row,
-                        lines,
-                        inspected,
-                        confirming,
-                        can_end,
-                        cores,
-                        &mut still_asking,
-                    ) {
-                        action = Some(picked);
-                    }
-                    if inspected {
-                        show_inspected_process(ui, state, &p, &row.info);
-                    }
-                }
-                ui.add_space(8.0);
-            })
-        });
-        if !still_asking {
-            view.process_confirming = None;
-        }
-        if let Some(ref open_key) = view.process_inspected
-            && !rows.iter().any(|r| r.key == *open_key)
-        {
-            view.process_inspected = None;
-        }
-    });
-
-    match action {
-        Some(ProcessRowAction::ToggleCollapse(key)) => {
-            with_explorer_state(view_id(), |view| {
-                if !view.process_collapsed.remove(&key) {
-                    view.process_collapsed.insert(key);
-                }
-            });
-        }
-        Some(ProcessRowAction::ToggleInspect(key)) => {
-            with_explorer_state(view_id(), |view| {
-                if view.process_inspected.as_deref() == Some(key.as_str()) {
-                    view.process_inspected = None;
-                } else {
-                    view.process_inspected = Some(key);
-                }
-            });
-        }
-        Some(ProcessRowAction::Confirm(pid, started)) => {
-            with_explorer_state(view_id(), |view| {
-                view.process_confirming = Some((pid, started));
-            });
-        }
-        Some(ProcessRowAction::End(pid, name)) => {
-            with_explorer_state(view_id(), |view| {
-                view.process_confirming = None;
-            });
-            let message = match state.processes.end_tree(pid) {
-                Ok(()) => {
-                    state.changes.everything();
-                    format!("Ended {name}")
-                }
-                Err(error) => format!("Could not end {name}: {}", error_text(&error)),
-            };
-            state.show_toast(message);
-        }
-        Some(ProcessRowAction::CopyToast(text, msg)) => {
-            write_clipboard_text(ui.ctx(), &text);
-            state.show_toast(msg);
-        }
-        Some(ProcessRowAction::OpenResources) => {
-            state.active_view = ActiveView::Processes;
-            state.changes.everything();
-        }
-        None => {}
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn show_workspace_process_row(
-    ui: &mut Ui,
-    state: &AppState,
-    p: &Palette,
-    row: &WorkspaceProcessRow,
-    lines: u32,
-    inspected: bool,
-    confirming: Option<(u32, u64)>,
-    can_end: bool,
-    cores: usize,
-    still_asking: &mut bool,
-) -> Option<ProcessRowAction> {
-    let size = Vec2::new(ui.available_width(), ui_row(PROCESS_ROW_HEIGHT));
-    let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
-    if !ui.is_rect_visible(slot) {
-        return None;
-    }
-    let rect = slot.shrink2(Vec2::new(MARGIN, 0.0));
-    let id = ui.scope_id().with(&row.key);
-    let resp = ui.interact(rect, id, Sense::click());
-    let hovered = resp.has_focus() || pointer_in(ui, rect);
-    let menu_open = has_open_menu(ui, &resp);
-
-    // The details of an opened row continue below it.
-    let bottom = if inspected { 0 } else { 6 };
-    let radius = CornerRadius { nw: 6, ne: 6, sw: bottom, se: bottom };
-    if inspected {
-        ui.painter().rect_filled(rect, radius, selected_fill(p));
-    }
-    paint_hover(ui, p, resp.id, rect, radius, (hovered || menu_open) && !inspected);
-    let p = &p.when_selected(inspected);
-    flow::opens(&resp);
-
-    let cy = rect.center().y;
-    let vis_depth = row.depth.min(PROCESS_LEVELS);
-    let chevron_x = rect.left() + PROCESS_FIRST_X + f32::from(vis_depth) * PROCESS_INDENT;
-    if p.win2k {
-        let to = Some(chevron_x + if row.open.is_some() { -4.0 } else { 9.0 });
-        let at = Rect::from_center_size(Pos2::new(chevron_x, cy), Vec2::splat(9.0));
-        let y = rect.y_range();
-        crate::win2k::paint_tree_lines(ui.painter(), at, to, y, PROCESS_INDENT, vis_depth.into(), lines);
-    } else {
-        for level in 0..vis_depth {
-            let x = rect.left() + PROCESS_FIRST_X + f32::from(level) * PROCESS_INDENT;
-            paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
-        }
-    }
-
-    let mut action = None;
-    if let Some(open) = row.open {
-        let chevron_rect = Rect::from_center_size(Pos2::new(chevron_x, cy), Vec2::splat(20.0));
-        let chev_resp = ui.interact(chevron_rect, id.with("chev"), Sense::click());
-        let tint = if hovered || chev_resp.hovered() {
-            p.foreground
-        } else {
-            p.foreground_muted
-        };
-        paint_disclosure(ui, p, Pos2::new(chevron_x, cy), open, tint);
-        chev_resp.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::Role::DisclosureTriangle,
-                ui.is_enabled(),
-                open,
-                &row.info.name,
-            )
-        });
-        if chev_resp.clicked() {
-            action = Some(ProcessRowAction::ToggleCollapse(row.key.clone()));
-        }
-    }
-
-    let left = chevron_x + 12.0;
-    // The place of the button stays free, so that nothing moves under the pointer.
-    let mut right = rect.right() - if can_end { 32.0 } else { 8.0 };
-
-    // Two-step kill button on hover for local processes.
-    let proc_id = (row.info.pid, row.info.started);
-    let asked = can_end && hovered && confirming == Some(proc_id);
-    if can_end && hovered {
-        *still_asking |= asked;
-        if end_button(ui, p, rect, asked, row.has_children, id.with("end")) {
-            action = Some(if asked {
-                ProcessRowAction::End(row.info.pid, row.info.name.clone())
-            } else {
-                ProcessRowAction::Confirm(proc_id.0, proc_id.1)
-            });
-        }
-        if asked {
-            right = (rect.right() - 78.0).max(left);
-        }
-    }
-
-    // Metrics: subtree totals when collapsed, own metrics when expanded or leaf.
-    let collapsed = row.open == Some(false);
-    let shown_cpu = if collapsed { row.total_cpu } else { row.info.cpu };
-    let shown_mem = if collapsed { row.total_memory } else { row.info.memory };
-    let shown_ports = if collapsed {
-        row.listening_ports.as_slice()
-    } else {
-        row.info.listening_ports.as_slice()
-    };
-
-    if !asked {
-        let font = ui_font(Weight::Regular, 12.0);
-        // Paints a figure in a column as wide as `widest`, unless the name needs the room.
-        let mut figure = |widest: &str, text: String, color: Color32| {
-            let column = cached_no_wrap_galley(ui.painter(), widest, font.clone(), color).size().x;
-            if right - column - 6.0 > left + 60.0 {
-                let at = Pos2::new(right, cy);
-                paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, text, font.clone(), color);
-                right -= column.ceil() + 8.0;
-            }
-        };
-        figure("888 MB", format_memory(shown_mem), p.foreground_muted);
-        let idle = shown_cpu < 0.5;
-        let color = match cpu_tone(shown_cpu, cores) {
-            Some(tone) => tone.color(p),
-            None if idle => p.foreground_extra_muted,
-            None => p.foreground,
-        };
-        figure("888%", format_cpu(shown_cpu), color);
-    }
-
-    if right - left >= 110.0 {
-        right -= paint_ports(ui, p, shown_ports, left + 56.0..=right, cy);
-    }
-
-    let cut = paint_command(ui, p, left, cy, right, &row.info.name, row.info.args.trim());
-    if action.is_none() && resp.clicked() {
-        action = Some(ProcessRowAction::ToggleInspect(row.key.clone()));
-    }
-
-    let full_cmd = command_line(&row.info);
-    context_menu(&resp, |ui| {
-        if menu_row(
-            ui,
-            p,
-            MenuRow {
-                icon: Some(Icon::Copy),
-                label: "Copy command",
-                ..Default::default()
-            },
-        )
-        .clicked()
-        {
-            action = Some(ProcessRowAction::CopyToast(
-                full_cmd.clone(),
-                "Copied command line".to_owned(),
-            ));
-            ui.close();
-        }
-        if menu_row(
-            ui,
-            p,
-            MenuRow {
-                icon: Some(Icon::Copy),
-                label: "Copy PID",
-                ..Default::default()
-            },
-        )
-        .clicked()
-        {
-            action = Some(ProcessRowAction::CopyToast(
-                row.info.pid.to_string(),
-                format!("Copied PID {}", row.info.pid),
-            ));
-            ui.close();
-        }
-        if !shown_ports.is_empty() {
-            let ports_str = shown_ports
-                .iter()
-                .map(|port| format!(":{port}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            if menu_row(
-                ui,
-                p,
-                MenuRow {
-                    icon: Some(Icon::Copy),
-                    label: "Copy ports",
-                    ..Default::default()
-                },
-            )
-            .clicked()
-            {
-                action = Some(ProcessRowAction::CopyToast(
-                    ports_str,
-                    "Copied listening ports".to_owned(),
-                ));
-                ui.close();
-            }
-        }
-    });
-
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), inspected, &row.info.name)
-    });
-    if cut && !inspected {
-        let mut tip = vec![(full_cmd, true)];
-        if let Some(agent) = process_agent_label(state, &row.info.owner) {
-            tip.push((format!("PID {} \u{b7} {agent}", row.info.pid), false));
-        }
-        lines_tooltip(resp, p, &tip);
-    }
-    action
-}
-
-/// The lines of the tree that go on below a row. Only the Windows 2000 theme needs them.
-fn process_lines(row: &WorkspaceProcessRow, below: &[WorkspaceProcessRow], p: &Palette) -> u32 {
-    if !p.win2k {
-        return 0;
-    }
-    let level = |row: &WorkspaceProcessRow| row.depth.min(PROCESS_LEVELS).into();
-    crate::win2k::lines_below(level(row), below.iter().map(level))
-}
-
-/// The details of a process under its row.
-fn show_inspected_process(
-    ui: &mut Ui,
-    state: &AppState,
-    p: &Palette,
-    info: &ProcessInfo,
-) {
-    let slot = ui.available_rect_before_wrap();
-    let room = slot.shrink2(Vec2::new(MARGIN, 0.0));
-    let inset = PROCESS_FIRST_X + 12.0;
-    let radius = CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 };
-    let agent = process_agent_label(state, &info.owner);
-    let mut column = ui.new_child(UiBuilder::new().id_salt("details").max_rect(room));
-    let rect = show_process_details(&mut column, p, info, agent, inset, radius);
-    ui.advance_cursor_after_rect(rect.with_max_x(slot.right()));
-    ui.add_space(4.0);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diff_cache::{ProcessFoldMode, ProcessGroupMode, ProcessQuickFilter, ProcessSort};
+    use crate::processes::{Owner, ProcessInfo};
 
     #[test]
     fn gutter_digits_share_code_baselines_across_sizes_and_scales() {
@@ -4437,8 +3797,24 @@ mod tests {
         let pids: Vec<u32> = spawned.iter().map(|p| p.pid).collect();
         assert_eq!(pids, vec![21, 22, 30, 31]);
 
-        let rows = build_workspace_process_rows(&state, &spawned, "", &BTreeSet::new());
-        let order: Vec<(u32, u8)> = rows.iter().map(|r| (r.info.pid, r.depth)).collect();
+        let built = processes::build_workspace_process_list(
+            &state,
+            &spawned,
+            "",
+            ProcessQuickFilter::All,
+            ProcessSort::Cpu,
+            ProcessGroupMode::Tree,
+            ProcessFoldMode::Smart,
+            &BTreeSet::new(),
+        );
+        let order: Vec<(u32, u8)> = built
+            .rows
+            .iter()
+            .filter_map(|r| match &r.kind {
+                processes::WorkspaceProcessRowKind::Process { info, .. } => Some((info.pid, r.depth)),
+                _ => None,
+            })
+            .collect();
         // cargo subtree (42+80=122% CPU) comes first with rustc nested at depth 1.
         assert_eq!(order, vec![(21, 0), (22, 1), (30, 0), (31, 0)]);
     }

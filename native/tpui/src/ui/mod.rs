@@ -762,7 +762,13 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_detach_confirm_modal(&ctx, state);
     show_loss_question(&ctx, state);
     accounts::show_account_dialog(&ctx, state);
-    let is_covered = state.loss_question.is_some() || state.account_dialog.is_some() || state.yolo_confirm_open || state.detach_confirm_agent.is_some() || state.command_center.open || browser::is_dialog_open(state);
+    let is_covered = state.loss_question.is_some()
+        || state.account_dialog.is_some()
+        || state.yolo_confirm_open
+        || state.detach_confirm_agent.is_some()
+        || state.command_center.open
+        || state.daemon_control.has_modal()
+        || browser::is_dialog_open(state);
     bug_reports::show_question(&ctx, state, is_covered);
     bug_reports::show_stop_question(&ctx, state, is_covered);
     show_remove_host_confirm_modal(&ctx, state);
@@ -1198,6 +1204,11 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
     let bug_obstacle = crate::bug_reports::obstacle(state);
     let features = state.features();
+    let working_agents = state
+        .agents
+        .values()
+        .filter(|agent| !agent.snapshot.is_finished())
+        .count();
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -1242,6 +1253,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         },
         paseo_skills_host,
         bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
+        &mut state.daemon_control,
+        working_agents,
     );
     if let Some(action) = action.bug_report {
         state.bug_reports.act(action);

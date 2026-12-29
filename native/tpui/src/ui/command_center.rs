@@ -97,6 +97,12 @@ enum Command {
     Refresh,
     Settings,
     SetupWizard,
+    LocalDaemonControl,
+    LocalDaemonStart,
+    LocalDaemonStop,
+    LocalDaemonRestart,
+    LocalDaemonLogs,
+    LocalDaemonDoctor,
     ToggleHud,
     Stroll,
     ToggleVibeMode,
@@ -355,9 +361,15 @@ impl Command {
     ];
 
     /// Secondary system commands appended after primary commands.
-    const SYSTEM: [Self; 7] = [
+    const SYSTEM: [Self; 13] = [
         Self::Settings,
         Self::SetupWizard,
+        Self::LocalDaemonControl,
+        Self::LocalDaemonStart,
+        Self::LocalDaemonStop,
+        Self::LocalDaemonRestart,
+        Self::LocalDaemonLogs,
+        Self::LocalDaemonDoctor,
         Self::ToggleHud,
         Self::Stroll,
         Self::ToggleVibeMode,
@@ -528,6 +540,12 @@ impl Command {
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
             Self::SetupWizard => "Setup wizard",
+            Self::LocalDaemonControl => "Local daemon: Control panel (tp)",
+            Self::LocalDaemonStart => "Local daemon: Start",
+            Self::LocalDaemonStop => "Local daemon: Stop",
+            Self::LocalDaemonRestart => "Local daemon: Restart",
+            Self::LocalDaemonLogs => "Local daemon: View logs",
+            Self::LocalDaemonDoctor => "Local daemon: Doctor",
             Self::ToggleHud => "Toggle frame timing",
             Self::Stroll => "Go for a paseo",
             Self::ToggleVibeMode => "Vibe mode",
@@ -613,6 +631,12 @@ impl Command {
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
             Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate",
+            Self::LocalDaemonControl => "tp daemon control status limits config releases migrate",
+            Self::LocalDaemonStart => "tp start launch local daemon",
+            Self::LocalDaemonStop => "tp stop halt shutdown local daemon",
+            Self::LocalDaemonRestart => "tp restart reload reboot local daemon",
+            Self::LocalDaemonLogs => "tp logs tail output local daemon",
+            Self::LocalDaemonDoctor => "tp doctor diagnostics health check local daemon",
             Self::ToggleHud => "fps performance benchmark stats overlay",
             Self::Stroll => "walk promenade easter egg animation",
             Self::ToggleVibeMode => "vibe fullscreen voice music record sound ambient hands free",
@@ -692,6 +716,12 @@ impl Command {
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
             Self::SetupWizard => Icon::Sparkles,
+            Self::LocalDaemonControl => Icon::SquareTerminal,
+            Self::LocalDaemonStart => Icon::Play,
+            Self::LocalDaemonStop => Icon::CircleStop,
+            Self::LocalDaemonRestart => Icon::RefreshCw,
+            Self::LocalDaemonLogs => Icon::FileText,
+            Self::LocalDaemonDoctor => Icon::Activity,
             Self::ToggleHud => Icon::Gauge,
             Self::Stroll => Icon::Bot,
             Self::ToggleVibeMode => Icon::Disc3,
@@ -3795,6 +3825,38 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
         Command::SetupWizard => super::setup::open(state),
+        Command::LocalDaemonControl => {
+            crate::ui::settings::open_local_daemon_section();
+            state.active_view = ActiveView::Settings;
+            state.daemon_control.refresh_all(ctx);
+        }
+        Command::LocalDaemonStart => {
+            crate::ui::settings::open_local_daemon_section();
+            state.active_view = ActiveView::Settings;
+            state.daemon_control.request_start(ctx);
+        }
+        Command::LocalDaemonStop => {
+            crate::ui::settings::open_local_daemon_section();
+            state.active_view = ActiveView::Settings;
+            state.daemon_control
+                .ask_confirm(crate::ui::settings::daemon_control::ConfirmAction::Stop);
+        }
+        Command::LocalDaemonRestart => {
+            crate::ui::settings::open_local_daemon_section();
+            state.active_view = ActiveView::Settings;
+            state.daemon_control
+                .ask_confirm(crate::ui::settings::daemon_control::ConfirmAction::Restart);
+        }
+        Command::LocalDaemonLogs => {
+            crate::ui::settings::open_local_daemon_section();
+            state.active_view = ActiveView::Settings;
+            state.daemon_control.open_logs(ctx);
+        }
+        Command::LocalDaemonDoctor => {
+            crate::ui::settings::open_local_daemon_section();
+            state.active_view = ActiveView::Settings;
+            state.daemon_control.refresh_doctor(ctx);
+        }
         Command::Restart => state.restart_requested = true,
         Command::ToggleVibeMode => state.toggle_vibe_mode(ctx),
         Command::ToggleYoloMode => state.request_toggle_yolo_mode(),
@@ -4072,5 +4134,35 @@ mod tests {
             assert!(bottom <= 300.0, "font {font_size}: bottom {bottom} > 300");
             assert!(list_h >= row_h, "font {font_size}: list_h {list_h} < row_h {row_h}");
         }
+    }
+
+    #[test]
+    fn local_daemon_palette_commands_open_settings_and_require_confirmation_for_stop_and_restart() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+
+        let matches = matching_items(&state, "local daemon");
+        let cmds: Vec<Command> = matches
+            .into_iter()
+            .flat_map(|(_, items)| items)
+            .filter_map(|item| match item {
+                Item::Command(cmd) => Some(cmd),
+                _ => None,
+            })
+            .collect();
+        assert!(cmds.contains(&Command::LocalDaemonControl));
+        assert!(cmds.contains(&Command::LocalDaemonStart));
+        assert!(cmds.contains(&Command::LocalDaemonStop));
+        assert!(cmds.contains(&Command::LocalDaemonRestart));
+        assert!(cmds.contains(&Command::LocalDaemonLogs));
+        assert!(cmds.contains(&Command::LocalDaemonDoctor));
+
+        run(&ctx, &mut state, Item::Command(Command::LocalDaemonStop));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        assert!(state.daemon_control.has_modal(), "Stop from palette must ask confirmation");
+
+        state.daemon_control = Default::default();
+        run(&ctx, &mut state, Item::Command(Command::LocalDaemonRestart));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        assert!(state.daemon_control.has_modal(), "Restart from palette must ask confirmation");
     }
 }
