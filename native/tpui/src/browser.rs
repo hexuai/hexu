@@ -907,7 +907,8 @@ impl CdpClient {
             .take()
             .ok_or_else(|| "Browser process missing stderr pipe".to_owned())?;
 
-        let ws_url = tokio::time::timeout(Duration::from_secs(12), read_devtools_ws_url(stderr))
+        // The first start after a boot reads all of Chromium from the disk. One that ends is noticed at once.
+        let ws_url = tokio::time::timeout(Duration::from_secs(30), read_devtools_ws_url(stderr))
             .await
             .map_err(|_| "Timed out waiting for Chromium DevTools endpoint".to_owned())??;
 
