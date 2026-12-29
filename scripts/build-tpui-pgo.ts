@@ -32,10 +32,10 @@ function findLlvmProfdata(): string {
   }
   const sysroot = execFileSync("rustc", ["--print", "sysroot"], { encoding: "utf8" }).trim();
   const candidates = [
-    "/usr/bin/llvm-profdata",
     join(sysroot, "lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"),
     join(sysroot, "lib/rustlib/aarch64-apple-darwin/bin/llvm-profdata"),
     join(sysroot, "lib/rustlib/x86_64-apple-darwin/bin/llvm-profdata"),
+    "/usr/bin/llvm-profdata",
   ];
   for (const c of candidates) {
     if (existsSync(c)) return c;
