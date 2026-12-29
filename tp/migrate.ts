@@ -82,6 +82,7 @@ export interface MigrateReport {
   dry_run: boolean;
   fix_requested: boolean;
   include_daemon: boolean;
+  install_service: boolean;
   changed: boolean;
   counts: {
     blockers: number;
@@ -108,6 +109,7 @@ export interface MigrateOptions {
   yes: boolean;
   dryRun: boolean;
   includeDaemon: boolean;
+  installService?: boolean;
 }
 
 export interface MigrateContext {
@@ -123,6 +125,8 @@ export interface MigrateContext {
   tpConfigPath: string;
   systemPaths: {
     systemdSystemDirs: string[];
+    systemdUserVendorDirs: string[];
+    xdgAutostartSystemDirs: string[];
     launchdSystemDirs: string[];
     homebrewRoots: string[];
     nixProfileBins: string[];
@@ -134,6 +138,8 @@ export interface MigrateContext {
     dpkgStatus: string;
     rpmDbs: string[];
     systemdRuntime: string;
+    cgroupRoot: string;
+    mountsFile: string;
   };
   probeSystemPackages: boolean;
   runCommand: (cmd: string, args: string[]) => CommandResult;
@@ -154,6 +160,8 @@ export interface MigrateContext {
 const WIN_SHIM_MARKER = "REM turbopaseo";
 const UI_MARKER = "X-Turbopaseo-Managed=true";
 const BACKUP_SUFFIX = ".pre-tp-migrate.bak";
+const SYSTEMD_OVERRIDE_FILE = "zz-turbopaseo.conf";
+const PASEO_WORKER_NAMES = ["paseo-daemon", "paseo-worker", "paseo-terminal-worker", "paseo-speech-worker"];
 const HOME_DATA_MARKERS = ["paseo.db", "daemon.sqlite", "agents", "projects", "workspaces"];
 const SERVER_PLUGIN_ENTRIES = ["index.server.ts", "index.server.tsx", "index.server.js", "index.server.mjs"];
 const SHELL_RC_FILES = [".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", ".config/fish/config.fish"];
@@ -280,6 +288,8 @@ export function defaultMigrateContext(
     tpConfigPath: CONFIG,
     systemPaths: {
       systemdSystemDirs: ["/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"],
+      systemdUserVendorDirs: ["/etc/systemd/user", "/usr/lib/systemd/user", "/lib/systemd/user"],
+      xdgAutostartSystemDirs: ["/etc/xdg/autostart"],
       launchdSystemDirs: ["/Library/LaunchAgents", "/Library/LaunchDaemons"],
       homebrewRoots: ["/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"],
       nixProfileBins: [
@@ -309,6 +319,8 @@ export function defaultMigrateContext(
       dpkgStatus: "/var/lib/dpkg/status",
       rpmDbs: ["/var/lib/rpm", "/usr/lib/sysimage/rpm"],
       systemdRuntime: "/run/systemd/system",
+      cgroupRoot: "/sys/fs/cgroup",
+      mountsFile: "/proc/self/mountinfo",
     },
     probeSystemPackages: true,
     runCommand: defaultRunCommand,
@@ -865,6 +877,187 @@ function parseEffectiveSystemdExec(files: string[]): { file: string; value: stri
   return effective;
 }
 
+function renderSystemdDropIn(rewrittenExec: string): string {
+  return [
+    "# Written by tp migrate. Remove this file to revert to the vendor unit.",
+    "[Service]",
+    "ExecStart=",
+    `ExecStart=${rewrittenExec}`,
+    "",
+  ].join("\n");
+}
+
+function renderNewSystemdUserUnit(ctx: MigrateContext): string {
+  const execBin = systemdQuoteIfNeeded(targetSystemdExec(ctx));
+  const defaultHome = join(ctx.homeDir, ".paseo");
+  const homeArg = samePath(ctx.paseoHome, defaultHome, false)
+    ? "%h/.paseo"
+    : systemdQuoteIfNeeded(ctx.paseoHome);
+  return [
+    "# Created by tp migrate --install-service",
+    "[Unit]",
+    "Description=Paseo Daemon",
+    "After=network-online.target",
+    "Wants=network-online.target",
+    "",
+    "[Service]",
+    "Type=simple",
+    `ExecStart=${execBin} daemon run --home ${homeArg}`,
+    "Restart=on-failure",
+    "RestartSec=3",
+    "",
+    "[Install]",
+    "WantedBy=default.target",
+    "",
+  ].join("\n");
+}
+
+function parseAssertMountPoints(files: string[], homeDir: string): string[] {
+  const mounts: string[] = [];
+  for (const file of files) {
+    const text = read(file);
+    if (text === undefined) continue;
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+      const match = /^AssertPathIsMountPoint\s*=(.*)$/.exec(trimmed);
+      if (!match) continue;
+      let val = match[1].trim();
+      if (val === "") {
+        mounts.length = 0;
+        continue;
+      }
+      if (val.startsWith("!")) continue;
+      if (val.startsWith("|")) val = val.slice(1).trim();
+      const expanded = val.replace(/%h/g, homeDir);
+      if (expanded && !mounts.includes(expanded)) mounts.push(expanded);
+    }
+  }
+  return mounts;
+}
+
+function isPathMounted(targetPath: string, mountsFile: string): boolean {
+  const norm = safeRealpath(targetPath) ?? resolve(targetPath);
+  if (norm === "/") return true;
+  if (existsSync(mountsFile)) {
+    const text = read(mountsFile);
+    if (text) {
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        const fields = line.split(" ");
+        // /proc/self/mountinfo has mount point in field 4 (0-indexed)
+        if (fields.length >= 5) {
+          const mp = fields[4].replace(/\\040/g, " ");
+          if (mp === norm || mp === resolve(targetPath)) return true;
+        }
+      }
+      return false;
+    }
+  }
+  const info = safeStat(norm);
+  const parent = safeStat(dirname(norm));
+  if (!info || !parent) return false;
+  return info.dev !== parent.dev;
+}
+
+function isDesktopEntryHidden(content: string): boolean {
+  return /^\s*Hidden\s*=\s*true\s*$/im.test(content);
+}
+
+function disableDesktopEntryContent(content: string): string {
+  if (/^\s*Hidden\s*=.*$/im.test(content)) {
+    return content.replace(/^\s*Hidden\s*=.*$/im, "Hidden=true");
+  }
+  const sepNl = content.endsWith("\n") ? "" : "\n";
+  return `${content}${sepNl}Hidden=true\n`;
+}
+
+function desktopExecMatches(content: string, expectedBin: string): boolean {
+  const match = /^\s*Exec\s*=(.*)$/m.exec(content);
+  if (!match) return false;
+  const first = splitFirstToken(match[1].trim());
+  if (!first) return false;
+  return samePath(first.unquoted, expectedBin, false);
+}
+
+function findOldPaseoReferencesInText(text: string): string[] {
+  const hits: string[] = [];
+  const patterns = [
+    /[^\s"'`]*paseo-bun[^\s"'`]*/gi,
+    /[^\s"'`]*node_modules[\\/]@getpaseo[\\/]cli[^\s"'`]*/gi,
+    /[^\s"'`]*\.local[\\/]turbopaseo[\\/][^\s"'`]*/gi,
+    /(?:\/usr\/bin|\/usr\/local\/bin|\/opt\/homebrew\/bin|\/\.bun\/bin|\/\.nvm\/[^"'\s]+\/bin|\/\.volta\/bin|\/\.asdf\/shims|\/\.local\/share\/mise\/shims)\/paseo(?:\b|$)/g,
+  ];
+  for (const re of patterns) {
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      const val = m[0];
+      if (val.toLowerCase().includes("paseo-tp")) continue;
+      if (!hits.includes(val)) hits.push(val);
+    }
+  }
+  return hits;
+}
+
+function parseGlibcVersion(output: string): { major: number; minor: number } | null {
+  const firstLine = output.split("\n")[0] ?? "";
+  if (!/gnu libc|glibc/i.test(firstLine)) return null;
+  const match = /(\d+)\.(\d+)\s*$/.exec(firstLine.trim()) ?? /(\d+)\.(\d+)/.exec(firstLine);
+  if (!match) return null;
+  return { major: Number(match[1]), minor: Number(match[2]) };
+}
+
+function installGitHint(ctx: MigrateContext): string {
+  if (ctx.platform === "darwin") return "xcode-select --install";
+  if (isWin(ctx)) return "winget install Git.Git";
+  if (existsSync(ctx.systemPaths.pacmanDb)) return "sudo pacman -S git";
+  if (existsSync(ctx.systemPaths.dpkgStatus)) return "sudo apt install git";
+  if (ctx.systemPaths.rpmDbs.some((db) => existsSync(db))) return "sudo dnf install git";
+  return "install git using your system package manager";
+}
+
+function collectOrphanedPaseoProcesses(
+  ctx: MigrateContext,
+  livePid: number | null,
+  liveWorker: number | null,
+): Array<{ pid: number; cmdline: string }> {
+  if (ctx.platform !== "linux") return [];
+  const procRoot = ctx.systemPaths.procRoot;
+  if (!existsSync(procRoot)) return [];
+
+  const isDescendantOf = (pid: number, ancestor: number): boolean => {
+    let current = pid;
+    for (let depth = 0; depth < 16 && current > 1; depth++) {
+      if (current === ancestor) return true;
+      const status = read(join(procRoot, String(current), "status"));
+      const ppid = Number(/^PPid:\s+(\d+)/m.exec(status ?? "")?.[1] ?? 0);
+      if (!(ppid > 1) || ppid === current) break;
+      current = ppid;
+    }
+    return false;
+  };
+
+  const orphans: Array<{ pid: number; cmdline: string }> = [];
+  for (const entry of safeReaddir(procRoot)) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === process.pid || pid === livePid || pid === liveWorker) continue;
+    if (livePid !== null && isDescendantOf(pid, livePid)) continue;
+    const exe = ctx.processExecutableFn(pid);
+    const cmdline = ctx.processCmdlineFn(pid);
+    const exeBase = exe ? basename(exe).replace(/ \(deleted\)$/, "") : "";
+    const firstArg = cmdline ? basename(cmdline.split(/\s+/)[0] ?? "") : "";
+    const isPaseoWorker =
+      PASEO_WORKER_NAMES.includes(exeBase) ||
+      PASEO_WORKER_NAMES.includes(firstArg) ||
+      (cmdline !== null && /\bpaseo-(?:daemon|worker|terminal-worker|speech-worker)\b/.test(cmdline));
+    if (isPaseoWorker) {
+      orphans.push({ pid, cmdline: (cmdline ?? exe ?? exeBase).slice(0, 120) });
+    }
+  }
+  return orphans.sort((a, b) => a.pid - b.pid);
+}
+
 function xmlEscape(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -1048,15 +1241,16 @@ function backupAndReplaceLink(linkPath: string, targetBinary: string, ctx: Migra
   return backupPath;
 }
 
-function linkUiFiles(ctx: MigrateContext): void {
+function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): string | null {
   const opt = optDir(ctx);
   const bin = binDir(ctx);
   const uiTarget = join(opt, "current", "tpui");
   const uiLink = join(bin, "tpui");
   const uiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
-  if (!existsSync(uiTarget)) return;
+  if (!existsSync(uiTarget)) return null;
   mkdirSync(bin, { recursive: true });
   replaceLink(uiTarget, uiLink);
+  let backupPath: string | null = null;
   const desktopSrc = join(opt, "current", "tpui.desktop");
   if (existsSync(desktopSrc)) {
     const entry = readFileSync(desktopSrc, "utf8")
@@ -1067,8 +1261,13 @@ function linkUiFiles(ctx: MigrateContext): void {
     if (existing === undefined || existing.includes(UI_MARKER)) {
       mkdirSync(dirname(uiEntry), { recursive: true });
       replaceFile(uiEntry, entry);
+    } else if (backupUnmanagedDesktop) {
+      backupPath = nextBackupPath(uiEntry);
+      replaceFile(backupPath, existing);
+      replaceFile(uiEntry, entry);
     }
   }
+  return backupPath;
 }
 
 function installClangHint(ctx: MigrateContext): string {
@@ -1548,6 +1747,11 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     const uiInfo = safeLstat(uiLink);
     const uiForeign = uiInfo !== undefined && (uiTarget === undefined || !uiTarget.startsWith(opt + "/"));
     const desktopMissing = existsSync(join(opt, "current", "tpui.desktop")) && !existsSync(uiEntry);
+    const existingDesktop = read(uiEntry);
+    const desktopStale =
+      existsSync(join(opt, "current", "tpui.desktop")) &&
+      existingDesktop !== undefined &&
+      !desktopExecMatches(existingDesktop, uiLink);
     if (uiForeign) {
       const writable = isUserWritablePath(uiLink, ctx);
       const actionId = "links.backup_and_link_tpui";
@@ -1584,15 +1788,22 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
             }
           : undefined,
       );
-    } else if (uiTarget !== expectedUi || desktopMissing) {
-      const writable = isUserWritablePath(uiLink, ctx);
+    } else if (uiTarget !== expectedUi || desktopMissing || desktopStale) {
+      const writable = isUserWritablePath(uiLink, ctx) && isUserWritablePath(uiEntry, ctx);
       const actionId = "links.relink_tpui";
+      const needsDesktopBackup = desktopStale && existingDesktop !== undefined && !existingDesktop.includes(UI_MARKER);
+      const desktopBackupPreview = needsDesktopBackup ? nextBackupPath(uiEntry) : null;
       addFinding(
         {
           id: "links.stale_tpui",
           category: "links",
           severity: "warning",
-          summary: uiTarget !== expectedUi ? `${uiLink} is missing or stale` : `Desktop menu entry missing: ${uiEntry}`,
+          summary:
+            uiTarget !== expectedUi
+              ? `${uiLink} is missing or stale`
+              : desktopMissing
+                ? `Desktop menu entry missing: ${uiEntry}`
+                : `Desktop menu entry ${uiEntry} points outside ${uiLink}`,
           detail: "Relinking tpui updates bin/tpui and share/applications/tpui.desktop to the active release.",
           path: uiTarget !== expectedUi ? uiLink : uiEntry,
           source: "tp",
@@ -1606,13 +1817,18 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               finding_id: "links.stale_tpui",
               kind: "relink",
               summary: `Update ${uiLink} and desktop menu entry`,
-              path: uiLink,
-              backup_path: null,
+              path: uiTarget !== expectedUi ? uiLink : uiEntry,
+              backup_path: desktopBackupPreview,
               interrupts_daemon: false,
               reversible: true,
               apply: () => {
-                linkUiFiles(ctx);
-                return { backupPath: null, detail: "updated tpui link and desktop entry" };
+                const backupPath = linkUiFiles(ctx, true);
+                return {
+                  backupPath,
+                  detail: backupPath
+                    ? `backed up ${uiEntry} to ${backupPath} and updated tpui link and desktop entry`
+                    : "updated tpui link and desktop entry",
+                };
               },
             }
           : undefined,
@@ -2182,42 +2398,263 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     });
   }
 
+  // Stale Unix socket files when no daemon is running
+  if (!win && runningPid === null) {
+    const sockDirs: Array<{ dir: string; match: (name: string) => boolean }> = [
+      { dir: ctx.paseoHome, match: (name) => name === "daemon.sock" || /^paseo.*\.sock$/i.test(name) },
+    ];
+    const runtimeDir = ctx.env.XDG_RUNTIME_DIR?.trim();
+    if (runtimeDir && existsSync(runtimeDir)) {
+      sockDirs.push({ dir: runtimeDir, match: (name) => /^paseo.*\.sock$/i.test(name) });
+    }
+    for (const item of sockDirs) {
+      if (!existsSync(item.dir)) continue;
+      for (const entry of safeReaddir(item.dir).sort()) {
+        if (!item.match(entry)) continue;
+        const full = join(item.dir, entry);
+        const info = safeLstat(full);
+        if (!info || info.isDirectory()) continue;
+        const writable = isUserWritablePath(full, ctx);
+        const actionId = `daemon.remove_stale_socket_${entry.replace(/[^a-z0-9]/gi, "_")}`;
+        addFinding(
+          {
+            id: "daemon.stale_socket",
+            category: "daemon",
+            severity: "warning",
+            summary: `Stale Paseo socket file: ${full}`,
+            detail: `No daemon is running for ${ctx.paseoHome}, so this leftover socket file can be removed safely.`,
+            path: full,
+            source: "paseo-home",
+            fixable: writable,
+            action_id: writable ? actionId : null,
+            manual_command: writable ? null : `rm -f "${full}"`,
+          },
+          writable
+            ? {
+                id: actionId,
+                finding_id: "daemon.stale_socket",
+                kind: "remove_stale_socket",
+                summary: `Remove stale socket file ${full}`,
+                path: full,
+                backup_path: null,
+                interrupts_daemon: false,
+                reversible: false,
+                apply: () => {
+                  rmSync(full, { force: true });
+                  return { backupPath: null, detail: `removed stale socket ${full}` };
+                },
+              }
+            : undefined,
+        );
+      }
+    }
+  }
+
+  // Orphaned Paseo processes on Linux (/proc) — read-only warning, never killed automatically
+  if (ctx.platform === "linux") {
+    const orphans = collectOrphanedPaseoProcesses(ctx, runningPid, observed?.worker ?? null);
+    if (orphans.length > 0) {
+      const pidList = orphans.map((o) => o.pid).join(",");
+      const preview = orphans.map((o) => `PID ${o.pid} (${o.cmdline})`).join("; ");
+      addFinding({
+        id: "daemon.orphaned_processes",
+        category: "daemon",
+        severity: "warning",
+        summary: `Found ${orphans.length} orphaned Paseo process${orphans.length === 1 ? "" : "es"}: ${orphans.map((o) => `PID ${o.pid}`).join(", ")}`,
+        detail: `Processes not tracked by the live daemon PID lock: ${preview}. tp migrate never kills processes automatically.`,
+        path: ctx.systemPaths.procRoot,
+        source: "proc",
+        fixable: false,
+        action_id: null,
+        manual_command: `ps -fp ${pidList}`,
+      });
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 6. Service managers: systemd (Linux), launchd (macOS), Startup/Tasks (Windows)
   // -------------------------------------------------------------------------
   if (ctx.platform === "linux") {
     const userSystemdDir = join(ctx.xdgConfigHome, "systemd", "user");
-    const userUnitNames: string[] = [];
-    if (existsSync(userSystemdDir)) {
-      const unitSet = new Set<string>();
-      for (const entry of safeReaddir(userSystemdDir)) {
+    const liveSystemd = existsSync(ctx.systemPaths.systemdRuntime);
+
+    // Deduplicate vendor user unit dirs in precedence order (e.g. /etc/systemd/user > /usr/lib/systemd/user > /lib/systemd/user)
+    const vendorUserDirs: string[] = [];
+    const seenVendorDirs = new Set<string>();
+    for (const dir of ctx.systemPaths.systemdUserVendorDirs) {
+      if (!existsSync(dir)) continue;
+      const key = safeRealpath(dir) ?? resolve(dir);
+      if (seenVendorDirs.has(key)) continue;
+      seenVendorDirs.add(key);
+      vendorUserDirs.push(dir);
+    }
+
+    const unitSet = new Set<string>();
+    const scanUnitNames = (dir: string) => {
+      if (!existsSync(dir)) return;
+      for (const entry of safeReaddir(dir)) {
         if (/paseo.*\.service$/i.test(entry)) unitSet.add(entry);
         else if (/paseo.*\.service\.d$/i.test(entry)) unitSet.add(entry.slice(0, -2));
       }
-      for (const unit of Array.from(unitSet).sort()) {
-        const unitFile = join(userSystemdDir, unit);
-        const dropInDir = join(userSystemdDir, `${unit}.d`);
-        const filesToRead: string[] = [];
-        const unitInfo = safeLstat(unitFile);
-        if (unitInfo) {
-          // Skip masked units pointing to /dev/null
-          if (unitInfo.isSymbolicLink() && safeReadlink(unitFile) === "/dev/null") continue;
-          filesToRead.push(unitFile);
-        }
-        if (existsSync(dropInDir)) {
-          for (const conf of safeReaddir(dropInDir).sort()) {
-            if (conf.endsWith(".conf")) filesToRead.push(join(dropInDir, conf));
-          }
-        }
-        if (filesToRead.length === 0) continue;
-        userUnitNames.push(unit);
+    };
+    scanUnitNames(userSystemdDir);
+    for (const vDir of vendorUserDirs) scanUnitNames(vDir);
 
-        const effective = parseEffectiveSystemdExec(filesToRead);
-        const desiredExec = targetSystemdExec(ctx);
-        if (effective) {
-          const pointsToTp = isTargetSystemdExec(effective.value, ctx);
-          if (!pointsToTp) {
-            const rewrittenPreview = rewriteSystemdExecStart(effective.value, desiredExec);
+    const userUnitNames: string[] = [];
+    const unitStates = new Map<string, { enabled: string | null; active: string | null }>();
+    const desiredExec = targetSystemdExec(ctx);
+
+    for (const unit of Array.from(unitSet).sort()) {
+      const userUnitFile = join(userSystemdDir, unit);
+      const userUnitInfo = safeLstat(userUnitFile);
+      // Skip units masked to /dev/null in ~/.config/systemd/user/
+      if (userUnitInfo && userUnitInfo.isSymbolicLink() && safeReadlink(userUnitFile) === "/dev/null") {
+        continue;
+      }
+
+      // Resolve highest-precedence base unit file: user > /etc/systemd/user > /usr/lib/systemd/user > /lib/systemd/user
+      let baseUnitFile: string | null = null;
+      let isVendorBase = false;
+      let maskedInVendor = false;
+      if (userUnitInfo) {
+        baseUnitFile = userUnitFile;
+      } else {
+        for (const vDir of vendorUserDirs) {
+          const candidate = join(vDir, unit);
+          const info = safeLstat(candidate);
+          if (!info) continue;
+          if (info.isSymbolicLink() && safeReadlink(candidate) === "/dev/null") {
+            maskedInVendor = true;
+            break;
+          }
+          baseUnitFile = candidate;
+          isVendorBase = true;
+          break;
+        }
+      }
+      if (maskedInVendor) continue;
+
+      // Collect drop-ins across directories (lowest precedence to highest so higher overrides same-named .conf)
+      const dropInMap = new Map<string, string>();
+      const dirsLowToHigh = [...vendorUserDirs].reverse();
+      dirsLowToHigh.push(userSystemdDir);
+      for (const dir of dirsLowToHigh) {
+        const dropInDir = join(dir, `${unit}.d`);
+        if (!existsSync(dropInDir)) continue;
+        for (const conf of safeReaddir(dropInDir).sort()) {
+          if (conf.endsWith(".conf")) dropInMap.set(conf, join(dropInDir, conf));
+        }
+      }
+
+      const filesToRead: string[] = [];
+      if (baseUnitFile) filesToRead.push(baseUnitFile);
+      for (const confName of Array.from(dropInMap.keys()).sort()) {
+        filesToRead.push(dropInMap.get(confName)!);
+      }
+      if (filesToRead.length === 0) continue;
+      userUnitNames.push(unit);
+
+      const effective = parseEffectiveSystemdExec(filesToRead);
+      if (effective) {
+        const pointsToTp = isTargetSystemdExec(effective.value, ctx);
+        if (!pointsToTp) {
+          const rewrittenPreview = rewriteSystemdExecStart(effective.value, desiredExec);
+          const effectiveIsUserOwned = isUnder(userSystemdDir, effective.file);
+
+          if (!effectiveIsUserOwned && isVendorBase) {
+            // Vendor/package-installed user unit: NEVER edit /usr/lib, /lib, or /etc; write user drop-in zz-turbopaseo.conf!
+            const overridePath = join(userSystemdDir, `${unit}.d`, SYSTEMD_OVERRIDE_FILE);
+            const writable = isUserWritablePath(overridePath, ctx);
+            const canFix = writable && installedBinary !== undefined && rewrittenPreview !== null;
+            const actionId = `service.override_vendor_systemd_${unit.replace(/[^a-z0-9]/gi, "_")}`;
+            const existingOverride = safeLstat(overridePath) !== undefined;
+            const backupPreview = existingOverride ? nextBackupPath(overridePath) : null;
+            addFinding(
+              {
+                id: "service.stale_systemd_vendor_user",
+                category: "service",
+                severity: "blocker",
+                summary: `Vendor systemd user service ${unit} (${effective.file}) runs another Paseo installation`,
+                detail: `${effective.file} sets ExecStart=${effective.value}. Override it safely in ${overridePath} instead of editing vendor files.`,
+                path: effective.file,
+                source: "systemd-user-vendor",
+                fixable: canFix,
+                action_id: canFix ? actionId : null,
+                manual_command: canFix
+                  ? null
+                  : `create "${overridePath}" with [Service]\\nExecStart=\\nExecStart=${desiredExec} daemon run --home ${ctx.paseoHome}, then run: systemctl --user daemon-reload && systemctl --user restart ${unit}`,
+              },
+              canFix
+                ? {
+                    id: actionId,
+                    finding_id: "service.stale_systemd_vendor_user",
+                    kind: "override_systemd_vendor_user",
+                    summary: existingOverride
+                      ? `Back up ${overridePath} to ${backupPreview}, write drop-in overriding ${unit} to ${desiredExec}, and run systemctl --user daemon-reload`
+                      : `Create drop-in ${overridePath} overriding ${unit} to ${desiredExec} and run systemctl --user daemon-reload`,
+                    path: overridePath,
+                    backup_path: backupPreview,
+                    interrupts_daemon: false,
+                    reversible: true,
+                    apply: () => {
+                      const rewritten = rewriteSystemdExecStart(effective.value, desiredExec);
+                      if (!rewritten) fail("io", `could not rewrite ExecStart from ${effective.file}`);
+                      mkdirSync(dirname(overridePath), { recursive: true });
+                      let backupPath: string | null = null;
+                      if (safeLstat(overridePath)) {
+                        const prev = readFileSync(overridePath, "utf8");
+                        backupPath = nextBackupPath(overridePath);
+                        replaceFile(backupPath, prev);
+                      }
+                      replaceFile(overridePath, renderSystemdDropIn(rewritten));
+                      let reloadNote = `wrote ${overridePath}`;
+                      if (liveSystemd) {
+                        const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
+                        reloadNote =
+                          reload.status === 0
+                            ? `wrote ${overridePath} and ran systemctl --user daemon-reload`
+                            : `wrote ${overridePath} (systemctl --user daemon-reload unavailable; run it manually)`;
+                      }
+                      return { backupPath, detail: `${reloadNote}; restart with: systemctl --user restart ${unit}` };
+                    },
+                  }
+                : undefined,
+            );
+            if (!options.includeDaemon) {
+              addManual(`systemctl --user restart ${unit}`);
+            } else if (canFix && runningService === unit && !isAncestorOfSelf(runningPid ?? 0, ctx)) {
+              const restartActionId = `service.restart_systemd_${unit.replace(/[^a-z0-9]/gi, "_")}`;
+              addFinding(
+                {
+                  id: "service.restart_needed",
+                  category: "service",
+                  severity: "warning",
+                  summary: `systemd user service ${unit} needs restart after drop-in override`,
+                  detail: `Restarting ${unit} interrupts running agents and active turns.`,
+                  path: overridePath,
+                  source: "systemd-user",
+                  fixable: true,
+                  action_id: restartActionId,
+                  manual_command: null,
+                },
+                {
+                  id: restartActionId,
+                  finding_id: "service.restart_needed",
+                  kind: "restart_systemd_user",
+                  summary: `Restart systemd user service ${unit} (interrupts active agents)`,
+                  path: overridePath,
+                  backup_path: null,
+                  interrupts_daemon: true,
+                  reversible: false,
+                  apply: () => {
+                    const res = ctx.runCommand("systemctl", ["--user", "restart", "--", unit]);
+                    if (res.status !== 0) fail("daemon", `systemctl --user restart ${unit} failed: ${res.stderr.trim()}`);
+                    return { backupPath: null, detail: `restarted ${unit}` };
+                  },
+                },
+              );
+            }
+          } else {
             const writable = isUserWritablePath(effective.file, ctx);
             const canFix = writable && installedBinary !== undefined && rewrittenPreview !== null;
             const actionId = `service.update_systemd_${unit.replace(/[^a-z0-9]/gi, "_")}`;
@@ -2255,7 +2692,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                       replaceFile(backupPath, before);
                       replaceFile(effective.file, updated);
                       let reloadNote = "updated ExecStart";
-                      if (existsSync(ctx.systemPaths.systemdRuntime)) {
+                      if (liveSystemd) {
                         const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
                         reloadNote =
                           reload.status === 0
@@ -2304,59 +2741,254 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
             }
           }
         }
+      }
 
-        // Check NeedDaemonReload if systemd is live
-        if (existsSync(ctx.systemPaths.systemdRuntime) && ctx.probeSystemPackages) {
-          const show = ctx.runCommand("systemctl", ["--user", "show", "-p", "NeedDaemonReload", "--value", unit]);
-          if (show.status === 0 && show.stdout.trim() === "yes") {
-            const actionId = `service.daemon_reload_${unit.replace(/[^a-z0-9]/gi, "_")}`;
-            addFinding(
-              {
-                id: "service.need_daemon_reload",
-                category: "service",
-                severity: "warning",
-                summary: `systemd user unit ${unit} changed on disk and needs daemon-reload`,
-                detail: "systemd is still using the cached unit definition until daemon-reload runs.",
-                path: unitFile,
-                source: "systemd-user",
-                fixable: true,
-                action_id: actionId,
-                manual_command: null,
+      // Check AssertPathIsMountPoint= paths in unit and drop-ins
+      for (const mp of parseAssertMountPoints(filesToRead, ctx.homeDir)) {
+        if (!existsSync(mp)) {
+          addFinding({
+            id: "service.systemd_mount_missing",
+            category: "service",
+            severity: "warning",
+            summary: `${unit} requires mount point ${mp}, which does not exist`,
+            detail: `AssertPathIsMountPoint=${mp} will prevent ${unit} from starting until the directory exists and is mounted.`,
+            path: mp,
+            source: "systemd-user",
+            fixable: false,
+            action_id: null,
+            manual_command: `mount "${mp}" or update AssertPathIsMountPoint= in ${unit}`,
+          });
+        } else if (!isPathMounted(mp, ctx.systemPaths.mountsFile)) {
+          addFinding({
+            id: "service.systemd_mount_not_mounted",
+            category: "service",
+            severity: "warning",
+            summary: `${unit} requires mount point ${mp}, which is not currently mounted`,
+            detail: `AssertPathIsMountPoint=${mp} will prevent ${unit} from starting until the filesystem is mounted.`,
+            path: mp,
+            source: "systemd-user",
+            fixable: false,
+            action_id: null,
+            manual_command: `mount "${mp}"`,
+          });
+        }
+      }
+
+      // Check NeedDaemonReload, is-enabled, and is-active if systemd is live
+      if (liveSystemd && ctx.probeSystemPackages) {
+        const show = ctx.runCommand("systemctl", ["--user", "show", "-p", "NeedDaemonReload", "--value", unit]);
+        if (show.status === 0 && show.stdout.trim() === "yes") {
+          const actionId = `service.daemon_reload_${unit.replace(/[^a-z0-9]/gi, "_")}`;
+          addFinding(
+            {
+              id: "service.need_daemon_reload",
+              category: "service",
+              severity: "warning",
+              summary: `systemd user unit ${unit} changed on disk and needs daemon-reload`,
+              detail: "systemd is still using the cached unit definition until daemon-reload runs.",
+              path: baseUnitFile ?? userUnitFile,
+              source: "systemd-user",
+              fixable: true,
+              action_id: actionId,
+              manual_command: null,
+            },
+            {
+              id: actionId,
+              finding_id: "service.need_daemon_reload",
+              kind: "systemd_daemon_reload",
+              summary: "Run systemctl --user daemon-reload",
+              path: baseUnitFile ?? userUnitFile,
+              backup_path: null,
+              interrupts_daemon: false,
+              reversible: true,
+              apply: () => {
+                const res = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
+                if (res.status !== 0) fail("io", `systemctl --user daemon-reload failed: ${res.stderr.trim()}`);
+                return { backupPath: null, detail: "ran systemctl --user daemon-reload" };
               },
-              {
-                id: actionId,
-                finding_id: "service.need_daemon_reload",
-                kind: "systemd_daemon_reload",
-                summary: "Run systemctl --user daemon-reload",
-                path: unitFile,
-                backup_path: null,
-                interrupts_daemon: false,
-                reversible: true,
-                apply: () => {
-                  const res = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
-                  if (res.status !== 0) fail("io", `systemctl --user daemon-reload failed: ${res.stderr.trim()}`);
-                  return { backupPath: null, detail: "ran systemctl --user daemon-reload" };
-                },
-              },
-            );
-          }
+            },
+          );
+        }
+
+        const enabledRes = ctx.runCommand("systemctl", ["--user", "is-enabled", unit]);
+        const enabledState = enabledRes.stdout.trim().split("\n")[0]?.trim() || null;
+        const activeRes = ctx.runCommand("systemctl", ["--user", "is-active", unit]);
+        const activeState = activeRes.stdout.trim().split("\n")[0]?.trim() || null;
+        unitStates.set(unit, { enabled: enabledState, active: activeState });
+
+        if (activeState === "failed") {
+          addFinding({
+            id: "service.systemd_unit_failed",
+            category: "service",
+            severity: "warning",
+            summary: `systemd user service ${unit} is in a failed state`,
+            detail: `Inspect status and logs for ${unit} to see why it failed before restarting.`,
+            path: baseUnitFile ?? userUnitFile,
+            source: "systemd-user",
+            fixable: false,
+            action_id: null,
+            manual_command: `systemctl --user status ${unit} && journalctl --user -u ${unit} -n 50 --no-pager`,
+          });
         }
       }
     }
 
-    if (userUnitNames.length > 1) {
+    if (userUnitNames.length === 1) {
+      const onlyUnit = userUnitNames[0];
+      const st = unitStates.get(onlyUnit);
+      if (st?.enabled === "disabled") {
+        addFinding({
+          id: "service.systemd_unit_disabled",
+          category: "service",
+          severity: "info",
+          summary: `systemd user service ${onlyUnit} is disabled`,
+          detail: `${onlyUnit} exists but is not enabled, so it will not start automatically on login.`,
+          path: join(userSystemdDir, onlyUnit),
+          source: "systemd-user",
+          fixable: false,
+          action_id: null,
+          manual_command: `systemctl --user enable ${onlyUnit}`,
+        });
+      }
+    } else if (userUnitNames.length > 1) {
+      const described = userUnitNames.map((u) => {
+        const st = unitStates.get(u);
+        const tags = [st?.enabled, st?.active].filter((t): t is string => Boolean(t));
+        return tags.length > 0 ? `${u} (${tags.join(", ")})` : u;
+      });
+      const enabledNonPrimary = userUnitNames.find(
+        (u) => u !== "paseo.service" && unitStates.get(u)?.enabled === "enabled",
+      );
+      const disableTarget =
+        enabledNonPrimary ?? userUnitNames.find((u) => u.includes("bun")) ?? userUnitNames[1];
       addFinding({
         id: "service.conflicting_systemd_units",
         category: "service",
         severity: "blocker",
-        summary: `Multiple Paseo systemd user services found: ${userUnitNames.join(", ")}`,
+        summary: `Multiple Paseo systemd user services found: ${described.join(", ")}`,
         detail: "Running more than one Paseo service against the same home or port causes startup races and lock conflicts.",
         path: userSystemdDir,
         source: "systemd-user",
         fixable: false,
         action_id: null,
-        manual_command: `disable unused units, e.g.: systemctl --user disable --now ${userUnitNames.find((u) => u.includes("bun")) ?? userUnitNames[1]}`,
+        manual_command: `systemctl --user disable --now ${disableTarget}`,
       });
+    }
+
+    // Check systemd user linger when a Paseo user service exists
+    if (userUnitNames.length > 0 && liveSystemd && ctx.probeSystemPackages) {
+      const user = ctx.env.USER?.trim() || ctx.env.LOGNAME?.trim();
+      if (user) {
+        const lingerRes = ctx.runCommand("loginctl", ["show-user", user, "-p", "Linger", "--value"]);
+        if (lingerRes.status === 0 && lingerRes.stdout.trim().toLowerCase() === "no") {
+          addFinding({
+            id: "service.systemd_linger_disabled",
+            category: "service",
+            severity: "warning",
+            summary: `systemd user linger is disabled for ${user}`,
+            detail: `Without linger, systemd stops ${userUnitNames.join(", ")} when you log out.`,
+            path: null,
+            source: "loginctl",
+            fixable: false,
+            action_id: null,
+            manual_command: `loginctl enable-linger ${user}`,
+          });
+        }
+      }
+    }
+
+    // Offer opt-in user service creation when NO Paseo user systemd unit exists on a live user systemd host
+    if (userUnitNames.length === 0 && liveSystemd && ctx.probeSystemPackages) {
+      const userMgr = ctx.runCommand("systemctl", ["--user", "show-environment"]);
+      if (userMgr.status === 0) {
+        const newUnitPath = join(userSystemdDir, "paseo.service");
+        const alreadyExists = safeLstat(newUnitPath) !== undefined;
+        const canInstall =
+          Boolean(options.installService) &&
+          !alreadyExists &&
+          installedBinary !== undefined &&
+          isUserWritablePath(newUnitPath, ctx);
+        const actionId = "service.install_systemd_user";
+        addFinding(
+          {
+            id: "service.no_systemd_user_unit",
+            category: "service",
+            severity: "info",
+            summary: "No Paseo systemd user service (paseo.service) is installed",
+            detail: options.installService
+              ? `Will create and enable ${newUnitPath} pointing to ${desiredExec} (without starting it unless --include-daemon is passed and confirmed).`
+              : `Without a user service, the daemon will not auto-start on login (you can still run "tp start" manually, or pass --install-service to create and enable ${newUnitPath}).`,
+            path: newUnitPath,
+            source: "systemd-user",
+            fixable: canInstall,
+            action_id: canInstall ? actionId : null,
+            manual_command: canInstall ? null : "tp migrate --install-service --fix",
+          },
+          canInstall
+            ? {
+                id: actionId,
+                finding_id: "service.no_systemd_user_unit",
+                kind: "install_systemd_user",
+                summary: `Create ${newUnitPath} pointing to ${desiredExec}, reload systemd, and enable paseo.service`,
+                path: newUnitPath,
+                backup_path: null,
+                interrupts_daemon: false,
+                reversible: true,
+                apply: () => {
+                  if (safeLstat(newUnitPath)) {
+                    fail("conflict", `refusing to overwrite existing unit ${newUnitPath}`);
+                  }
+                  mkdirSync(userSystemdDir, { recursive: true });
+                  replaceFile(newUnitPath, renderNewSystemdUserUnit(ctx));
+                  const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
+                  if (reload.status !== 0) {
+                    fail("io", `systemctl --user daemon-reload failed: ${reload.stderr.trim()}`);
+                  }
+                  const enable = ctx.runCommand("systemctl", ["--user", "enable", "paseo.service"]);
+                  if (enable.status !== 0) {
+                    fail("io", `systemctl --user enable paseo.service failed: ${enable.stderr.trim()}`);
+                  }
+                  return {
+                    backupPath: null,
+                    detail: "created ~/.config/systemd/user/paseo.service, ran daemon-reload and enabled it (start with: systemctl --user start paseo.service)",
+                  };
+                },
+              }
+            : undefined,
+        );
+        if (canInstall && options.includeDaemon && runningPid === null) {
+          const startActionId = "service.start_systemd_user";
+          addFinding(
+            {
+              id: "service.start_new_systemd_user",
+              category: "service",
+              severity: "info",
+              summary: "Start newly installed paseo.service user unit",
+              detail: "Starts paseo.service via systemctl --user start paseo.service.",
+              path: newUnitPath,
+              source: "systemd-user",
+              fixable: true,
+              action_id: startActionId,
+              manual_command: null,
+            },
+            {
+              id: startActionId,
+              finding_id: "service.start_new_systemd_user",
+              kind: "start_systemd_user",
+              summary: "Start paseo.service via systemctl --user start paseo.service",
+              path: newUnitPath,
+              backup_path: null,
+              interrupts_daemon: true,
+              reversible: false,
+              apply: () => {
+                const res = ctx.runCommand("systemctl", ["--user", "start", "paseo.service"]);
+                if (res.status !== 0) fail("daemon", `systemctl --user start paseo.service failed: ${res.stderr.trim()}`);
+                return { backupPath: null, detail: "started paseo.service" };
+              },
+            },
+          );
+        }
+      }
     }
 
     // Warn when user has both a systemd user service and custom tp config resource limits
@@ -2383,6 +3015,80 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       }
     }
 
+    // XDG autostart entries (~/.config/autostart and /etc/xdg/autostart)
+    const userAutostartDir = join(ctx.xdgConfigHome, "autostart");
+    const hiddenAutostarts = new Set<string>();
+    if (existsSync(userAutostartDir)) {
+      for (const entry of safeReaddir(userAutostartDir).sort()) {
+        const lower = entry.toLowerCase();
+        if (!lower.includes("paseo") || lower.includes("tpui") || !lower.endsWith(".desktop")) continue;
+        const full = join(userAutostartDir, entry);
+        const content = read(full);
+        if (content === undefined) continue;
+        if (isDesktopEntryHidden(content)) {
+          hiddenAutostarts.add(entry);
+          continue;
+        }
+        const writable = isUserWritablePath(full, ctx);
+        const actionId = `service.disable_autostart_${entry.replace(/[^a-z0-9]/gi, "_")}`;
+        const backupPreview = nextBackupPath(full);
+        addFinding(
+          {
+            id: "service.xdg_autostart_paseo",
+            category: "service",
+            severity: "warning",
+            summary: `XDG autostart entry launches Paseo on login: ${full}`,
+            detail: "An older Paseo or Paseo Bun desktop autostart entry can start a competing daemon on port 6767 on login.",
+            path: full,
+            source: "xdg-autostart",
+            fixable: writable,
+            action_id: writable ? actionId : null,
+            manual_command: writable ? null : `add Hidden=true to "${full}"`,
+          },
+          writable
+            ? {
+                id: actionId,
+                finding_id: "service.xdg_autostart_paseo",
+                kind: "disable_xdg_autostart",
+                summary: `Back up ${full} to ${backupPreview} and disable it with Hidden=true`,
+                path: full,
+                backup_path: backupPreview,
+                interrupts_daemon: false,
+                reversible: true,
+                apply: () => {
+                  const before = readFileSync(full, "utf8");
+                  const backupPath = nextBackupPath(full);
+                  replaceFile(backupPath, before);
+                  replaceFile(full, disableDesktopEntryContent(before));
+                  return { backupPath, detail: `backed up to ${backupPath} and set Hidden=true` };
+                },
+              }
+            : undefined,
+        );
+      }
+    }
+    for (const sysAutoDir of ctx.systemPaths.xdgAutostartSystemDirs) {
+      if (!existsSync(sysAutoDir)) continue;
+      for (const entry of safeReaddir(sysAutoDir).sort()) {
+        const lower = entry.toLowerCase();
+        if (!lower.includes("paseo") || lower.includes("tpui") || !lower.endsWith(".desktop")) continue;
+        if (hiddenAutostarts.has(entry)) continue;
+        const full = join(sysAutoDir, entry);
+        addFinding({
+          id: "service.xdg_autostart_system",
+          category: "service",
+          severity: "warning",
+          summary: `System XDG autostart entry launches Paseo on login: ${full}`,
+          detail: "A system-wide Paseo autostart entry can start a competing daemon on login. Override it in ~/.config/autostart with Hidden=true.",
+          path: full,
+          source: "xdg-autostart-system",
+          fixable: false,
+          action_id: null,
+          manual_command: `mkdir -p "${userAutostartDir}" && printf '[Desktop Entry]\\nHidden=true\\n' > "${join(userAutostartDir, entry)}"`,
+        });
+      }
+    }
+
     // System-wide systemd units (read-only!)
     for (const sysDir of ctx.systemPaths.systemdSystemDirs) {
       if (!existsSync(sysDir)) continue;
@@ -2400,6 +3106,35 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
           fixable: false,
           action_id: null,
           manual_command: `sudo systemctl disable --now ${entry}`,
+        });
+      }
+    }
+  }
+
+  // User crontab check on Linux/macOS (read-only)
+  if (!win && ctx.probeSystemPackages && findOnPath("crontab", ctx)) {
+    const cron = ctx.runCommand("crontab", ["-l"]);
+    if (cron.status === 0 && cron.stdout.trim()) {
+      const matchingLines: string[] = [];
+      for (const line of cron.stdout.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        if (findOldPaseoReferencesInText(trimmed).length > 0) {
+          matchingLines.push(trimmed.slice(0, 100));
+        }
+      }
+      if (matchingLines.length > 0) {
+        addFinding({
+          id: "service.crontab_old_paseo",
+          category: "service",
+          severity: "warning",
+          summary: `User crontab references an older Paseo command (${matchingLines.length} line${matchingLines.length === 1 ? "" : "s"})`,
+          detail: `Matched crontab entries: ${matchingLines.slice(0, 3).join(" | ")}. Update them to invoke paseo-tp.`,
+          path: null,
+          source: "crontab",
+          fixable: false,
+          action_id: null,
+          manual_command: "crontab -e",
         });
       }
     }
@@ -2632,6 +3367,46 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
         );
       }
     }
+    // Check PASEO_HOME ownership & writability (including SQLite files)
+    if (!win && ctx.uid !== undefined && ctx.uid !== 0) {
+      const checkPaths = [
+        ctx.paseoHome,
+        configPath,
+        join(ctx.paseoHome, "daemon.db"),
+        join(ctx.paseoHome, "daemon.db-wal"),
+        join(ctx.paseoHome, "daemon.db-shm"),
+      ];
+      const badOwnership: string[] = [];
+      const badWritable: string[] = [];
+      for (const p of checkPaths) {
+        const info = safeStat(p);
+        if (!info) continue;
+        if (info.uid !== ctx.uid) {
+          badOwnership.push(`${p} (uid ${info.uid})`);
+        } else if ((info.mode & 0o200) === 0) {
+          badWritable.push(`${p} (mode 0${(info.mode & 0o777).toString(8)})`);
+        }
+      }
+      if (badOwnership.length > 0 || badWritable.length > 0) {
+        const problems = [...badOwnership, ...badWritable];
+        addFinding({
+          id: "home.ownership_or_permissions",
+          category: "home",
+          severity: "blocker",
+          summary: `PASEO_HOME has root-owned or unwritable path(s): ${problems.slice(0, 3).join(", ")}`,
+          detail: `Running Paseo under sudo or with restrictive permissions leaves files that the user daemon cannot update: ${problems.join(", ")}.`,
+          path: ctx.paseoHome,
+          source: "paseo-home",
+          fixable: false,
+          action_id: null,
+          manual_command:
+            badOwnership.length > 0
+              ? `sudo chown -R "$(id -un):$(id -gn)" "${ctx.paseoHome}"`
+              : `chmod -R u+rwX "${ctx.paseoHome}"`,
+        });
+      }
+    }
+
     const hasExistingData = HOME_DATA_MARKERS.some((marker) => existsSync(join(ctx.paseoHome, marker)));
     if (hasExistingData) {
       addFinding({
@@ -2647,6 +3422,66 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
         manual_command: null,
       });
     }
+  }
+
+  // Configured worktrees.root existence and writability check
+  if (parsedConfig) {
+    const wtObj = parsedConfig.worktrees as Record<string, unknown> | undefined;
+    if (wtObj && typeof wtObj === "object" && typeof wtObj.root === "string" && wtObj.root.trim().length > 0) {
+      const wtRoot = resolve(ctx.paseoHome, wtObj.root.trim());
+      if (!existsSync(wtRoot)) {
+        addFinding({
+          id: "home.worktrees_root_missing",
+          category: "home",
+          severity: "warning",
+          summary: `Configured worktrees.root does not exist: ${wtRoot}`,
+          detail: "Managed Git worktree creation will fail until this directory exists and is writable.",
+          path: wtRoot,
+          source: "paseo-home",
+          fixable: false,
+          action_id: null,
+          manual_command: `mkdir -p "${wtRoot}"`,
+        });
+      } else if (!win && ctx.uid !== undefined && ctx.uid !== 0) {
+        const wtInfo = safeStat(wtRoot);
+        if (wtInfo && (wtInfo.uid !== ctx.uid || (wtInfo.mode & 0o200) === 0)) {
+          const wrongOwner = wtInfo.uid !== ctx.uid;
+          addFinding({
+            id: "home.worktrees_root_unwritable",
+            category: "home",
+            severity: "warning",
+            summary: `Configured worktrees.root is not writable: ${wtRoot}`,
+            detail: wrongOwner
+              ? `${wtRoot} is owned by uid ${wtInfo.uid} instead of uid ${ctx.uid}.`
+              : `${wtRoot} has mode 0${(wtInfo.mode & 0o777).toString(8)} and is not writable by its owner.`,
+            path: wtRoot,
+            source: "paseo-home",
+            fixable: false,
+            action_id: null,
+            manual_command: wrongOwner
+              ? `sudo chown -R "$(id -un):$(id -gn)" "${wtRoot}"`
+              : `chmod u+rwx "${wtRoot}"`,
+          });
+        }
+      }
+    }
+  }
+
+  // Side-by-side legacy ~/.paseo-bun home directory
+  const paseoBunHome = join(ctx.homeDir, ".paseo-bun");
+  if (existsSync(paseoBunHome) && !samePath(ctx.paseoHome, paseoBunHome, win)) {
+    addFinding({
+      id: "home.legacy_paseo_bun_home",
+      category: "home",
+      severity: "info",
+      summary: `Separate Paseo Bun home directory exists: ${paseoBunHome}`,
+      detail: `TurboPaseo uses ${ctx.paseoHome} by default; projects, agents, and settings stored under ${paseoBunHome} are separate.`,
+      path: paseoBunHome,
+      source: "paseo-bun",
+      fixable: false,
+      action_id: null,
+      manual_command: null,
+    });
   }
 
   // External plugins needing clang on native daemon
@@ -2733,6 +3568,111 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       action_id: null,
       manual_command: "unset PASEO_DESKTOP_MANAGED",
     });
+  }
+
+  // Runtime prerequisites: git on PATH
+  if (!findOnPath("git", ctx)) {
+    addFinding({
+      id: "environment.missing_git",
+      category: "environment",
+      severity: "blocker",
+      summary: "git is not on PATH",
+      detail: "Paseo requires git for project repositories, diffs, and managed worktrees.",
+      path: null,
+      source: "env",
+      fixable: false,
+      action_id: null,
+      manual_command: installGitHint(ctx),
+    });
+  }
+
+  // Linux cgroup v2, sandbox tools (bwrap, socat), and glibc >= 2.28 for tpui
+  if (ctx.platform === "linux") {
+    const cgroupV2 = existsSync(join(ctx.systemPaths.cgroupRoot, "cgroup.controllers"));
+    const cgroupWritable = cgroupV2 && isUserWritablePath(ctx.systemPaths.cgroupRoot, ctx);
+    const hasSystemdCgroup = cgroupV2 && existsSync(ctx.systemPaths.systemdRuntime);
+    if (!hasSystemdCgroup && !cgroupWritable) {
+      addFinding({
+        id: "environment.cgroup_v2_unavailable",
+        category: "environment",
+        severity: "info",
+        summary: "Linux cgroup v2 daemon limits are unavailable",
+        detail: "Without systemd user scopes or a writable cgroup v2 hierarchy, tp start degrades to per-process ulimit instead of aggregate memory/CPU limits.",
+        path: ctx.systemPaths.cgroupRoot,
+        source: "cgroup",
+        fixable: false,
+        action_id: null,
+        manual_command: null,
+      });
+    }
+
+    const missingSandboxTools: string[] = [];
+    if (!findOnPath("bwrap", ctx)) missingSandboxTools.push("bwrap");
+    if (!findOnPath("socat", ctx)) missingSandboxTools.push("socat");
+    if (missingSandboxTools.length > 0) {
+      addFinding({
+        id: "environment.missing_sandbox_tools",
+        category: "environment",
+        severity: "info",
+        summary: `Optional Linux sandbox tool(s) not on PATH: ${missingSandboxTools.join(", ")}`,
+        detail: "Claude Code sandboxing, Bug Reports sandboxing, and tp mount options require bubblewrap (bwrap) and socat.",
+        path: null,
+        source: "env",
+        fixable: false,
+        action_id: null,
+        manual_command: null,
+      });
+    }
+
+    if (ctx.probeSystemPackages && (existsSync(join(opt, "current", "tpui")) || existsSync(uiLink))) {
+      let glibc = parseGlibcVersion(ctx.runCommand("ldd", ["--version"]).stdout);
+      if (!glibc) {
+        glibc = parseGlibcVersion(ctx.runCommand("getconf", ["GNU_LIBC_VERSION"]).stdout);
+      }
+      if (glibc && (glibc.major < 2 || (glibc.major === 2 && glibc.minor < 28))) {
+        addFinding({
+          id: "environment.glibc_too_old",
+          category: "environment",
+          severity: "blocker",
+          summary: `System glibc ${glibc.major}.${glibc.minor} is older than 2.28 required by tpui`,
+          detail: "tpui requires glibc 2.28 or newer on Linux. The static tp and paseo-tp binaries do not require glibc.",
+          path: existsSync(uiLink) ? uiLink : join(opt, "current", "tpui"),
+          source: "glibc",
+          fixable: false,
+          action_id: null,
+          manual_command: null,
+        });
+      }
+    }
+  }
+
+  // Hardcoded old Paseo paths in agent/editor MCP configs (read-only!)
+  const agentConfigPaths = [
+    join(ctx.homeDir, ".claude.json"),
+    join(ctx.homeDir, ".codex", "config.toml"),
+    join(ctx.xdgConfigHome, "opencode", "opencode.json"),
+    join(ctx.homeDir, ".cursor", "mcp.json"),
+  ];
+  for (const cfgPath of agentConfigPaths) {
+    const info = safeStat(cfgPath);
+    if (!info || !info.isFile() || info.size > 524_288) continue;
+    const text = read(cfgPath);
+    if (!text) continue;
+    const hits = findOldPaseoReferencesInText(text);
+    if (hits.length > 0) {
+      addFinding({
+        id: "environment.agent_config_old_paseo",
+        category: "environment",
+        severity: "warning",
+        summary: `Agent/editor config references an older Paseo path: ${cfgPath}`,
+        detail: `Found ${hits.slice(0, 3).join(", ")}. Update it to point at paseo-tp (tp migrate never edits agent/editor configs).`,
+        path: cfgPath,
+        source: "agent-config",
+        fixable: false,
+        action_id: null,
+        manual_command: `review and update Paseo path in "${cfgPath}"`,
+      });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -3042,6 +3982,7 @@ export async function runMigrate(ctx: MigrateContext, options: MigrateOptions): 
         dry_run: false,
         fix_requested: false,
         include_daemon: options.includeDaemon,
+        install_service: Boolean(options.installService),
         changed: false,
         counts: countFindings(findings),
         path_entries: pathEntries,
@@ -3128,6 +4069,7 @@ export async function runMigrate(ctx: MigrateContext, options: MigrateOptions): 
     dry_run: options.dryRun,
     fix_requested: options.fix,
     include_daemon: options.includeDaemon,
+    install_service: Boolean(options.installService),
     changed: applied.length > 0,
     counts: countFindings(findings),
     path_entries: pathEntries,
