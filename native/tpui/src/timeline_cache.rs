@@ -20,16 +20,14 @@ use crate::protocol::{
 use crate::session::state_dir;
 use crate::state::AgentTimeline;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use flate2::read::DeflateDecoder;
-use flate2::write::DeflateEncoder;
-use flate2::Compression;
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension as _, TransactionBehavior, params,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufWriter, Read as _, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -41,13 +39,11 @@ const KNOWN_TIMELINE_LAYOUT: i64 = 8;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
 /// Maximum conversations kept in `tpui`'s own persistent LRU cache.
 pub(crate) const MAX_CACHED_TIMELINES: i64 = 256;
-/// Prune the LRU table after every N writes.
-const PRUNE_EVERY_WRITES: usize = 16;
 /// Max queued persist requests flushed in a single SQLite transaction.
 const PERSIST_BATCH_MAX: usize = 32;
 /// Short debounce window so bursts of timeline loads coalesce into one SQLite transaction.
 const PERSIST_DEBOUNCE: Duration = Duration::from_millis(150);
-/// Cap persisted tail entries per agent to bound BLOB size and SQLite overflow-page writes.
+/// Cap persisted tail entries per agent to bound payload size and memory use.
 const MAX_CACHED_TAIL_ENTRIES: usize = 200;
 /// Larger SQLite page size for metadata pages.
 const CACHE_PAGE_SIZE: i64 = 16_384;
@@ -59,8 +55,16 @@ const CACHE_MMAP_SIZE: i64 = 64 * 1024 * 1024;
 const CACHE_SCHEMA_VERSION: i64 = 4;
 /// Minimum interval before touching `updated_ms` for an unchanged payload across restarts.
 const CACHE_TOUCH_INTERVAL_MS: i64 = 86_400_000;
-/// Compressed payload format version prefix byte (v3: zero-copy binary + raw deflate).
+/// Compressed payload format version prefix byte (v3: binary + raw deflate).
 const CACHE_FORMAT_VERSION: u8 = 3;
+/// Uncompressed payload format version prefix byte (v4: raw binary for tiny payloads).
+const CACHE_FORMAT_VERSION_RAW: u8 = 4;
+/// Skip deflate for payloads smaller than this threshold.
+const RAW_COMPRESS_THRESHOLD: usize = 256;
+/// Upper bound on decoded payload bytes to guard against corrupt streams.
+const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
+/// Max reusable codec buffer capacity retained between pages.
+const CODEC_RETAIN_CAP: usize = 256 * 1024;
 /// Cap individual large tool output/diff/content fields in cached previews (16 KiB).
 const MAX_CACHED_TOOL_FIELD_BYTES: usize = 16 * 1024;
 const TRUNCATED_SUFFIX: &str = "\n… (truncated in cache)";
@@ -776,48 +780,166 @@ fn blob_file_name(server_key: &str, agent_id: &str, blob_fp: BlobFingerprint) ->
     format!("{key_hash:016x}-{:016x}.bin", blob_fp.hash1)
 }
 
-fn write_blob_file(blobs_dir: &Path, file_name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(blobs_dir)?;
+fn write_blob_file(
+    blobs_dir: &Path,
+    blobs_dir_ready: &mut bool,
+    file_name: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    if !*blobs_dir_ready {
+        std::fs::create_dir_all(blobs_dir)?;
+        *blobs_dir_ready = true;
+    }
     let final_path = blobs_dir.join(file_name);
     let tmp_path = blobs_dir.join(format!("{file_name}.tmp"));
-    let write_res = (|| {
-        std::fs::write(&tmp_path, bytes)?;
+    let write_once = || -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
         }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        drop(file);
         std::fs::rename(&tmp_path, &final_path)
-    })();
-    if write_res.is_err() {
+    };
+    let res = match write_once() {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(blobs_dir)?;
+            *blobs_dir_ready = true;
+            write_once()
+        }
+        other => other,
+    };
+    if res.is_err() {
         let _ = std::fs::remove_file(&tmp_path);
     }
-    write_res
+    res
+}
+
+fn clone_capped_str(s: &str) -> String {
+    if s.len() <= MAX_CACHED_TOOL_FIELD_BYTES {
+        return s.to_owned();
+    }
+    let mut end = MAX_CACHED_TOOL_FIELD_BYTES;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + TRUNCATED_SUFFIX.len());
+    out.push_str(&s[..end]);
+    out.push_str(TRUNCATED_SUFFIX);
+    out
+}
+
+fn clone_opt_capped_str(s: &Option<String>) -> Option<String> {
+    s.as_deref().map(clone_capped_str)
+}
+
+fn tool_detail_has_oversized_field(d: &ToolCallDetail) -> bool {
+    let over = |s: &Option<String>| s.as_ref().is_some_and(|v| v.len() > MAX_CACHED_TOOL_FIELD_BYTES);
+    over(&d.output)
+        || over(&d.old_string)
+        || over(&d.new_string)
+        || over(&d.unified_diff)
+        || over(&d.content)
+        || over(&d.result)
+        || over(&d.text)
+        || d.input
+            .as_ref()
+            .is_some_and(|i| i.text.len() > MAX_CACHED_TOOL_FIELD_BYTES)
+}
+
+fn clone_entry_for_cache(e: &TimelineEntryPayload) -> TimelineEntryPayload {
+    if let TimelineItem::ToolCall {
+        call_id,
+        name,
+        mcp,
+        status,
+        error,
+        detail: Some(d),
+        metadata,
+    } = &e.item
+        && tool_detail_has_oversized_field(d)
+    {
+        return TimelineEntryPayload {
+            provider: e.provider.clone(),
+            item: TimelineItem::ToolCall {
+                call_id: call_id.clone(),
+                name: name.clone(),
+                mcp: mcp.clone(),
+                status: status.clone(),
+                error: error.clone(),
+                detail: Some(ToolCallDetail {
+                    kind: d.kind.clone(),
+                    command: d.command.clone(),
+                    output: clone_opt_capped_str(&d.output),
+                    exit_code: d.exit_code,
+                    file_path: d.file_path.clone(),
+                    path: d.path.clone(),
+                    old_string: clone_opt_capped_str(&d.old_string),
+                    new_string: clone_opt_capped_str(&d.new_string),
+                    unified_diff: clone_opt_capped_str(&d.unified_diff),
+                    content: clone_opt_capped_str(&d.content),
+                    result: clone_opt_capped_str(&d.result),
+                    query: d.query.clone(),
+                    pattern: d.pattern.clone(),
+                    url: d.url.clone(),
+                    text: clone_opt_capped_str(&d.text),
+                    summary: d.summary.clone(),
+                    label: d.label.clone(),
+                    description: d.description.clone(),
+                    sub_agent_type: d.sub_agent_type.clone(),
+                    child_session_id: d.child_session_id.clone(),
+                    branch_name: d.branch_name.clone(),
+                    icon: d.icon.clone(),
+                    input: d.input.as_ref().map(|i| ToolInput {
+                        text: clone_capped_str(&i.text),
+                        brief: i.brief.clone(),
+                    }),
+                }),
+                metadata: metadata.clone(),
+            },
+            turn_id: e.turn_id.clone(),
+            timestamp: e.timestamp.clone(),
+            seq_start: e.seq_start,
+            seq_end: e.seq_end,
+            turn_metrics: e.turn_metrics.clone(),
+        };
+    }
+    e.clone()
 }
 
 fn trim_page_for_cache(page: &TimelinePage) -> TimelinePage {
-    if page.entries.len() <= MAX_CACHED_TAIL_ENTRIES {
-        return page.clone();
-    }
-    let tail = &page.entries[page.entries.len() - MAX_CACHED_TAIL_ENTRIES..];
-    let epoch = page
-        .start
-        .as_ref()
-        .or(page.end.as_ref())
-        .map(|c| c.epoch.clone());
-    let start = match (epoch, tail.first()) {
-        (Some(epoch), Some(first)) => Some(TimelineCursor {
-            epoch,
-            seq: first.seq_start,
-        }),
-        _ => page.start.clone(),
+    let trimmed = page.entries.len() > MAX_CACHED_TAIL_ENTRIES;
+    let tail = if trimmed {
+        &page.entries[page.entries.len() - MAX_CACHED_TAIL_ENTRIES..]
+    } else {
+        page.entries.as_slice()
+    };
+    let start = if trimmed {
+        let epoch = page
+            .start
+            .as_ref()
+            .or(page.end.as_ref())
+            .map(|c| c.epoch.clone());
+        match (epoch, tail.first()) {
+            (Some(epoch), Some(first)) => Some(TimelineCursor {
+                epoch,
+                seq: first.seq_start,
+            }),
+            _ => page.start.clone(),
+        }
+    } else {
+        page.start.clone()
     };
     TimelinePage {
-        entries: tail.to_vec(),
+        entries: tail.iter().map(clone_entry_for_cache).collect(),
         is_older: false,
         start,
         end: page.end.clone(),
-        has_older: true,
+        has_older: page.has_older || trimmed,
     }
 }
 
@@ -838,6 +960,58 @@ fn remove_cache_db_files(path: &Path) {
     let _ = std::fs::remove_dir_all(cache_blobs_dir(path));
 }
 
+#[derive(Clone, Debug)]
+struct CatalogEntry {
+    updated_ms: i64,
+    payload_hash: [u8; 16],
+    blob_file: String,
+}
+
+fn load_catalog(
+    conn: &Connection,
+    blobs_dir: &Path,
+) -> rusqlite::Result<(HashMap<(String, String), CatalogEntry>, bool)> {
+    let mut existing_files = HashSet::new();
+    let dir_exists = match std::fs::read_dir(blobs_dir) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                existing_files.insert(entry.file_name().to_string_lossy().into_owned());
+            }
+            true
+        }
+        Err(_) => false,
+    };
+    let mut catalog = HashMap::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT server_key, agent_id, updated_ms, payload_hash, blob_file FROM cached_timelines",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, Vec<u8>>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (server_key, agent_id, updated_ms, hash_vec, blob_file) = row?;
+        if let Ok(payload_hash) = <[u8; 16]>::try_from(hash_vec.as_slice())
+            && existing_files.contains(&blob_file)
+        {
+            catalog.insert(
+                (server_key, agent_id),
+                CatalogEntry {
+                    updated_ms,
+                    payload_hash,
+                    blob_file,
+                },
+            );
+        }
+    }
+    Ok((catalog, dir_exists))
+}
+
 struct WorkerState {
     queries: Arc<Mutex<QueryStats>>,
     local_db_ready: Arc<AtomicBool>,
@@ -846,12 +1020,16 @@ struct WorkerState {
     /// Persistent `tpui` cache DB connection.
     cache_db: Option<Connection>,
     cache_db_failed: bool,
-    writes_since_prune: usize,
+    blobs_dir_ready: bool,
     dirty_wal: bool,
+    /// Full in-memory metadata catalog (at most `MAX_CACHED_TIMELINES` rows).
+    catalog: HashMap<(String, String), CatalogEntry>,
     /// Pre-encode page fingerprints known to be present on disk.
     persisted_page_fingerprints: HashMap<(String, String), BlobFingerprint>,
     /// Encoded blob fingerprints known to be present on disk.
     persisted_blob_fingerprints: HashMap<(String, String), BlobFingerprint>,
+    /// Reusable deflate/inflate states and scratch buffers.
+    codec: CodecBuffers,
     /// Read-only connection to the local daemon's `paseo.db`.
     daemon_db: Option<(PathBuf, Connection)>,
     daemon_db_incompatible: bool,
@@ -870,18 +1048,22 @@ impl WorkerState {
             stats: CacheStats::default(),
             cache_db: None,
             cache_db_failed: false,
-            writes_since_prune: 0,
+            blobs_dir_ready: false,
             dirty_wal: false,
+            catalog: HashMap::new(),
             persisted_page_fingerprints: HashMap::new(),
             persisted_blob_fingerprints: HashMap::new(),
+            codec: CodecBuffers::new(),
             daemon_db: None,
             daemon_db_incompatible: false,
         }
     }
 
-    fn clear_fingerprints(&mut self) {
+    fn clear_cache_state(&mut self) {
+        self.catalog.clear();
         self.persisted_page_fingerprints.clear();
         self.persisted_blob_fingerprints.clear();
+        self.blobs_dir_ready = false;
     }
 
     fn cache_blobs_dir(&self) -> Option<PathBuf> {
@@ -899,7 +1081,7 @@ impl WorkerState {
                             path.display()
                         );
                         remove_cache_db_files(&path);
-                        self.clear_fingerprints();
+                        self.clear_cache_state();
                         open_cache_db(&path)
                     }
                     Err(err) => Err(err),
@@ -907,6 +1089,37 @@ impl WorkerState {
                 match opened {
                     Ok(mut conn) => {
                         self.profile(&mut conn, "Timeline cache");
+                        let blobs_dir = cache_blobs_dir(&path);
+                        match load_catalog(&conn, &blobs_dir) {
+                            Ok((catalog, dir_exists)) => {
+                                self.catalog = catalog;
+                                self.blobs_dir_ready = dir_exists;
+                            }
+                            Err(err) if is_sqlite_corrupt(&err) => {
+                                drop(conn);
+                                remove_cache_db_files(&path);
+                                self.clear_cache_state();
+                                match open_cache_db(&path) {
+                                    Ok(mut fresh) => {
+                                        self.profile(&mut fresh, "Timeline cache");
+                                        self.cache_db = Some(fresh);
+                                        return self.cache_db.as_mut();
+                                    }
+                                    Err(err2) => {
+                                        log::warn!(
+                                            "timeline cache DB unavailable ({}): {err2}",
+                                            path.display()
+                                        );
+                                        self.cache_db_failed = true;
+                                        return None;
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                log::debug!("timeline cache catalog load skipped: {err}");
+                                self.clear_cache_state();
+                            }
+                        }
                         self.cache_db = Some(conn);
                     }
                     Err(err) => {
@@ -924,7 +1137,7 @@ impl WorkerState {
     fn handle_cache_db_error(&mut self, err: &rusqlite::Error) {
         if is_sqlite_corrupt(err) {
             self.cache_db = None;
-            self.clear_fingerprints();
+            self.clear_cache_state();
             self.dirty_wal = false;
             if let Some(path) = &self.paths.cache_db {
                 log::warn!(
@@ -1031,32 +1244,40 @@ impl WorkerState {
             self.stats.disk.unavailable += 1;
             return None;
         };
-        let Some(conn) = self.ensure_cache_db() else {
+        if self.ensure_cache_db().is_none() {
             self.stats.disk.unavailable += 1;
             return None;
+        }
+        let key = (req.server_key.clone(), req.agent_id.clone());
+        let Some(blob_file) = self.catalog.get(&key).map(|entry| entry.blob_file.clone()) else {
+            self.stats.disk.misses += 1;
+            return None;
         };
-        match read_cached_page(conn, &blobs_dir, &req.server_key, &req.agent_id) {
-            Ok(Some((page, blob_fp))) => {
-                let key = (req.server_key.clone(), req.agent_id.clone());
-                self.persisted_page_fingerprints
-                    .insert(key.clone(), raw_page_fingerprint(&page));
-                self.persisted_blob_fingerprints.insert(key, blob_fp);
-                self.stats.disk.hits += 1;
-                Some(page)
-            }
-            Ok(None) => {
-                let key = (req.server_key.clone(), req.agent_id.clone());
+        let bytes = match std::fs::read(blobs_dir.join(&blob_file)) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.catalog.remove(&key);
                 self.persisted_page_fingerprints.remove(&key);
                 self.persisted_blob_fingerprints.remove(&key);
                 self.stats.disk.misses += 1;
-                None
+                return None;
             }
             Err(err) => {
                 self.stats.disk.errors += 1;
-                log::debug!("timeline-cache.db read failed for {}: {err}", req.agent_id);
-                self.handle_cache_db_error(&err);
-                None
+                log::debug!("timeline blob read failed for {}: {err}", req.agent_id);
+                return None;
             }
+        };
+        let blob_fp = blob_fingerprint(&bytes);
+        if let Some(page) = self.codec.decode(&bytes) {
+            self.persisted_page_fingerprints
+                .insert(key.clone(), raw_page_fingerprint(&page));
+            self.persisted_blob_fingerprints.insert(key, blob_fp);
+            self.stats.disk.hits += 1;
+            Some(page)
+        } else {
+            self.stats.disk.errors += 1;
+            None
         }
     }
 
@@ -1068,146 +1289,142 @@ impl WorkerState {
         is_local: bool,
     ) {
         let local_backed = is_local && self.ensure_daemon_db(server_id, is_local).is_some();
-        // Pre-encode dedupe, then binary-encode before opening the SQLite write transaction.
-        let mut encoded = Vec::with_capacity(batch.len());
-        for req in batch {
-            if local_backed && req.server_key == active_server_key {
-                continue;
-            }
-            let key = (req.server_key, req.agent_id);
-            let page_fp = raw_page_fingerprint(&req.page);
-            if self.persisted_page_fingerprints.get(&key) == Some(&page_fp) {
-                continue;
-            }
-            let Some(blob) = encode_cached_page(&req.page) else {
-                self.stats.write_errors += 1;
-                continue;
-            };
-            let blob_fp = blob_fingerprint(&blob);
-            if self.persisted_blob_fingerprints.get(&key) == Some(&blob_fp) {
-                self.persisted_page_fingerprints.insert(key, page_fp);
-                continue;
-            }
-            encoded.push((key, blob, page_fp, blob_fp));
-        }
-        if encoded.is_empty() {
+        let filtered: Vec<PersistRequest> = batch
+            .into_iter()
+            .filter(|req| !(local_backed && req.server_key == active_server_key))
+            .collect();
+        if filtered.is_empty() {
             return;
         }
-        let encoded_len = encoded.len();
-        let writes_before = self.writes_since_prune;
         let Some(blobs_dir) = self.cache_blobs_dir() else {
-            self.stats.write_errors += encoded_len as u64;
+            self.stats.write_errors += filtered.len() as u64;
             return;
         };
-        let Some(conn) = self.ensure_cache_db() else {
-            self.stats.write_errors += encoded_len as u64;
+        if self.ensure_cache_db().is_none() {
+            self.stats.write_errors += filtered.len() as u64;
             return;
-        };
+        }
         let now_ms = now_millis_i64();
 
-        // Phase 1: Check tiny metadata table and write only changed flat blobs outside the write lock.
-        struct PreparedRow {
+        // Phase 1: Dedupe against in-memory catalog, encode with reusable buffers, and write only
+        // changed flat blobs outside the SQLite write lock (zero SQLite SELECT queries).
+        struct PreparedUpsert {
             key: (String, String),
             page_fp: BlobFingerprint,
             blob_fp: BlobFingerprint,
             payload_bytes: i64,
             blob_file: String,
         }
-        let mut to_upsert = Vec::with_capacity(encoded.len());
-        let mut unchanged_keys = Vec::new();
+        struct PreparedTouch {
+            key: (String, String),
+            page_fp: BlobFingerprint,
+            blob_fp: BlobFingerprint,
+        }
+        let mut to_upsert = Vec::new();
+        let mut to_touch = Vec::new();
         let mut newly_written_files = Vec::new();
         let mut replaced_old_files = Vec::new();
-        let mut io_errors = 0u64;
 
-        let inspect_res: rusqlite::Result<()> = (|| {
-            let mut lookup = conn.prepare_cached(
-                "SELECT payload_hash, updated_ms, blob_file
-                 FROM cached_timelines
-                 WHERE server_key = ?1 AND agent_id = ?2",
-            )?;
-            for (key, blob, page_fp, blob_fp) in encoded {
-                let hash = blob_fp.to_bytes();
-                let existing: Option<(Vec<u8>, i64, String)> = lookup
-                    .query_row(params![&key.0, &key.1], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                    .optional()?;
-                if let Some((old_hash, old_updated_ms, old_file)) = existing {
-                    if old_hash.as_slice() == hash.as_slice() && blobs_dir.join(&old_file).exists()
-                    {
-                        if now_ms - old_updated_ms < CACHE_TOUCH_INTERVAL_MS {
-                            unchanged_keys.push((key, page_fp, blob_fp));
-                            continue;
-                        }
-                        // Unchanged payload older than 24h: refresh metadata timestamp only.
-                        to_upsert.push(PreparedRow {
-                            key,
-                            page_fp,
-                            blob_fp,
-                            payload_bytes: blob.len() as i64,
-                            blob_file: old_file,
-                        });
-                        continue;
-                    }
-                    let new_file = blob_file_name(&key.0, &key.1, blob_fp);
-                    if let Err(err) = write_blob_file(&blobs_dir, &new_file, &blob) {
-                        io_errors += 1;
-                        log::debug!("timeline blob write failed for {}: {err}", key.1);
-                        continue;
-                    }
-                    newly_written_files.push(new_file.clone());
-                    if old_file != new_file {
-                        replaced_old_files.push(old_file);
-                    }
-                    to_upsert.push(PreparedRow {
-                        key,
-                        page_fp,
-                        blob_fp,
-                        payload_bytes: blob.len() as i64,
-                        blob_file: new_file,
-                    });
-                } else {
-                    let new_file = blob_file_name(&key.0, &key.1, blob_fp);
-                    if let Err(err) = write_blob_file(&blobs_dir, &new_file, &blob) {
-                        io_errors += 1;
-                        log::debug!("timeline blob write failed for {}: {err}", key.1);
-                        continue;
-                    }
-                    newly_written_files.push(new_file.clone());
-                    to_upsert.push(PreparedRow {
-                        key,
-                        page_fp,
-                        blob_fp,
-                        payload_bytes: blob.len() as i64,
-                        blob_file: new_file,
-                    });
+        for req in filtered {
+            let key = (req.server_key, req.agent_id);
+            let page_fp = raw_page_fingerprint(&req.page);
+            if self.persisted_page_fingerprints.get(&key) == Some(&page_fp) {
+                continue;
+            }
+            let Some(blob) = self.codec.encode(&req.page) else {
+                self.stats.write_errors += 1;
+                continue;
+            };
+            let blob_fp = blob_fingerprint(blob);
+            if self.persisted_blob_fingerprints.get(&key) == Some(&blob_fp) {
+                self.persisted_page_fingerprints.insert(key, page_fp);
+                continue;
+            }
+            let hash = blob_fp.to_bytes();
+            if let Some(existing) = self.catalog.get(&key)
+                && existing.payload_hash == hash
+            {
+                if now_ms - existing.updated_ms < CACHE_TOUCH_INTERVAL_MS {
+                    self.persisted_page_fingerprints.insert(key.clone(), page_fp);
+                    self.persisted_blob_fingerprints.insert(key, blob_fp);
+                    continue;
+                }
+                to_touch.push(PreparedTouch {
+                    key,
+                    page_fp,
+                    blob_fp,
+                });
+                continue;
+            }
+            let new_file = blob_file_name(&key.0, &key.1, blob_fp);
+            if let Err(err) = write_blob_file(&blobs_dir, &mut self.blobs_dir_ready, &new_file, blob)
+            {
+                self.stats.write_errors += 1;
+                log::debug!("timeline blob write failed for {}: {err}", key.1);
+                continue;
+            }
+            newly_written_files.push(new_file.clone());
+            if let Some(old) = self.catalog.get(&key)
+                && old.blob_file != new_file
+            {
+                replaced_old_files.push(old.blob_file.clone());
+            }
+            to_upsert.push(PreparedUpsert {
+                key,
+                page_fp,
+                blob_fp,
+                payload_bytes: blob.len() as i64,
+                blob_file: new_file,
+            });
+        }
+        self.codec.shrink_if_oversized();
+
+        if to_upsert.is_empty() && to_touch.is_empty() {
+            return;
+        }
+
+        // Compute exact LRU victims in memory only when projected count exceeds MAX_CACHED_TIMELINES.
+        let mut projected_victims: Vec<((String, String), String)> = Vec::new();
+        let new_keys_count = to_upsert
+            .iter()
+            .filter(|r| !self.catalog.contains_key(&r.key))
+            .count();
+        let projected_len = self.catalog.len() + new_keys_count;
+        let max_entries = MAX_CACHED_TIMELINES.max(0) as usize;
+        if projected_len > max_entries {
+            let mut candidates: Vec<(i64, (String, String), String)> =
+                Vec::with_capacity(projected_len);
+            let updated_keys: HashSet<&(String, String)> = to_upsert
+                .iter()
+                .map(|r| &r.key)
+                .chain(to_touch.iter().map(|t| &t.key))
+                .collect();
+            for (k, v) in &self.catalog {
+                if !updated_keys.contains(k) {
+                    candidates.push((v.updated_ms, k.clone(), v.blob_file.clone()));
                 }
             }
-            Ok(())
-        })();
-
-        if let Err(err) = inspect_res {
-            for file in &newly_written_files {
-                let _ = std::fs::remove_file(blobs_dir.join(file));
+            let excess = projected_len - max_entries;
+            if !candidates.is_empty() {
+                let take = excess.min(candidates.len());
+                if take < candidates.len() {
+                    candidates.select_nth_unstable_by_key(take, |c| c.0);
+                }
+                for (_, key, blob_file) in candidates.into_iter().take(take) {
+                    projected_victims.push((key, blob_file));
+                }
             }
-            self.stats.write_errors += encoded_len as u64;
-            log::debug!("timeline-cache.db lookup failed: {err}");
-            self.handle_cache_db_error(&err);
-            return;
-        }
-        if to_upsert.is_empty() {
-            self.stats.write_errors += io_errors;
-            for (key, page_fp, blob_fp) in unchanged_keys {
-                self.persisted_page_fingerprints.insert(key.clone(), page_fp);
-                self.persisted_blob_fingerprints.insert(key, blob_fp);
-            }
-            return;
         }
 
-        // Phase 2: Commit tiny inline metadata rows (+ LRU prune) in one transaction.
-        let upsert_len = to_upsert.len();
-        let tx_res: rusqlite::Result<(usize, bool, Vec<((String, String), String)>)> = (|| {
+        // Phase 2: Commit tiny inline metadata rows (+ exact victim deletes) in one transaction.
+        let write_attempts = to_upsert.len() + to_touch.len();
+        let Some(conn) = self.cache_db.as_mut() else {
+            return;
+        };
+        let tx_res: rusqlite::Result<usize> = (|| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut written = 0usize;
-            {
+            if !to_upsert.is_empty() {
                 let mut upsert = tx.prepare_cached(
                     "INSERT INTO cached_timelines
                          (server_key, agent_id, updated_ms, payload_hash, payload_bytes, blob_file)
@@ -1230,60 +1447,71 @@ impl WorkerState {
                     ])?;
                 }
             }
-            let prune = written > 0 && writes_before + written >= PRUNE_EVERY_WRITES;
-            let mut pruned = Vec::new();
-            if prune {
-                let mut del = tx.prepare_cached(
-                    "DELETE FROM cached_timelines
-                     WHERE (server_key, agent_id) IN (
-                         SELECT server_key, agent_id FROM cached_timelines
-                         ORDER BY updated_ms DESC
-                         LIMIT -1 OFFSET ?1
-                     )
-                     RETURNING server_key, agent_id, blob_file",
+            if !to_touch.is_empty() {
+                let mut touch = tx.prepare_cached(
+                    "UPDATE cached_timelines
+                     SET updated_ms = ?1
+                     WHERE server_key = ?2 AND agent_id = ?3",
                 )?;
-                let rows = del.query_map(params![MAX_CACHED_TIMELINES], |r| {
-                    Ok(((r.get::<_, String>(0)?, r.get::<_, String>(1)?), r.get::<_, String>(2)?))
-                })?;
-                for row in rows {
-                    pruned.push(row?);
+                for row in &to_touch {
+                    written += touch.execute(params![now_ms, &row.key.0, &row.key.1])?;
+                }
+            }
+            if !projected_victims.is_empty() {
+                let mut del = tx.prepare_cached(
+                    "DELETE FROM cached_timelines WHERE server_key = ?1 AND agent_id = ?2",
+                )?;
+                for (key, _) in &projected_victims {
+                    del.execute(params![&key.0, &key.1])?;
                 }
             }
             tx.commit()?;
-            Ok((written, prune, pruned))
+            Ok(written)
         })();
 
-        self.stats.write_errors += io_errors;
-        for (key, page_fp, blob_fp) in unchanged_keys {
-            self.persisted_page_fingerprints.insert(key.clone(), page_fp);
-            self.persisted_blob_fingerprints.insert(key, blob_fp);
-        }
         match tx_res {
-            Ok((written, prune, pruned)) => {
+            Ok(written) => {
                 for old_file in replaced_old_files {
                     let _ = std::fs::remove_file(blobs_dir.join(old_file));
                 }
                 for row in to_upsert {
+                    self.catalog.insert(
+                        row.key.clone(),
+                        CatalogEntry {
+                            updated_ms: now_ms,
+                            payload_hash: row.blob_fp.to_bytes(),
+                            blob_file: row.blob_file,
+                        },
+                    );
                     self.persisted_page_fingerprints
                         .insert(row.key.clone(), row.page_fp);
                     self.persisted_blob_fingerprints
                         .insert(row.key, row.blob_fp);
                 }
-                for (key, blob_file) in &pruned {
+                for row in to_touch {
+                    if let Some(entry) = self.catalog.get_mut(&row.key) {
+                        entry.updated_ms = now_ms;
+                    }
+                    self.persisted_page_fingerprints
+                        .insert(row.key.clone(), row.page_fp);
+                    self.persisted_blob_fingerprints
+                        .insert(row.key, row.blob_fp);
+                }
+                for (key, blob_file) in &projected_victims {
+                    self.catalog.remove(key);
                     self.persisted_page_fingerprints.remove(key);
                     self.persisted_blob_fingerprints.remove(key);
                     let _ = std::fs::remove_file(blobs_dir.join(blob_file));
                 }
                 self.stats.writes += written as u64;
-                self.stats.removed += pruned.len() as u64;
-                self.writes_since_prune = if prune { 0 } else { writes_before + written };
-                self.dirty_wal |= written > 0 || !pruned.is_empty();
+                self.stats.removed += projected_victims.len() as u64;
+                self.dirty_wal |= written > 0 || !projected_victims.is_empty();
             }
             Err(err) => {
                 for file in newly_written_files {
                     let _ = std::fs::remove_file(blobs_dir.join(file));
                 }
-                self.stats.write_errors += upsert_len as u64;
+                self.stats.write_errors += write_attempts as u64;
                 log::debug!("timeline-cache.db batch write failed: {err}");
                 self.handle_cache_db_error(&err);
             }
@@ -1295,28 +1523,30 @@ impl WorkerState {
         self.persisted_page_fingerprints.remove(&key);
         self.persisted_blob_fingerprints.remove(&key);
         let blobs_dir = self.cache_blobs_dir();
-        let Some(conn) = self.ensure_cache_db() else {
+        if self.ensure_cache_db().is_none() {
             self.stats.removal_errors += 1;
             return;
+        }
+        let Some(existing_file) = self.catalog.get(&key).map(|e| e.blob_file.clone()) else {
+            return;
         };
-        let removed: rusqlite::Result<Vec<String>> = (|| {
+        let Some(conn) = self.cache_db.as_mut() else {
+            return;
+        };
+        let removed = (|| {
             let mut stmt = conn.prepare_cached(
-                "DELETE FROM cached_timelines
-                 WHERE server_key = ?1 AND agent_id = ?2
-                 RETURNING blob_file",
+                "DELETE FROM cached_timelines WHERE server_key = ?1 AND agent_id = ?2",
             )?;
-            let rows = stmt.query_map(params![server_key, agent_id], |r| r.get::<_, String>(0))?;
-            rows.collect()
+            stmt.execute(params![server_key, agent_id])
         })();
         match removed {
-            Ok(files) => {
+            Ok(count) => {
+                self.catalog.remove(&key);
                 if let Some(dir) = blobs_dir {
-                    for file in &files {
-                        let _ = std::fs::remove_file(dir.join(file));
-                    }
+                    let _ = std::fs::remove_file(dir.join(existing_file));
                 }
-                self.stats.removed += files.len() as u64;
-                self.dirty_wal |= !files.is_empty();
+                self.stats.removed += count as u64;
+                self.dirty_wal |= count > 0;
             }
             Err(err) => {
                 self.stats.removal_errors += 1;
@@ -1695,33 +1925,6 @@ fn open_cache_db(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-fn read_cached_page(
-    conn: &Connection,
-    blobs_dir: &Path,
-    server_key: &str,
-    agent_id: &str,
-) -> rusqlite::Result<Option<(TimelinePage, BlobFingerprint)>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT blob_file FROM cached_timelines WHERE server_key = ?1 AND agent_id = ?2",
-    )?;
-    let blob_file: Option<String> = stmt
-        .query_row(params![server_key, agent_id], |r| r.get(0))
-        .optional()?;
-    let Some(file_name) = blob_file else {
-        return Ok(None);
-    };
-    let bytes = match std::fs::read(blobs_dir.join(file_name)) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => {
-            log::debug!("timeline blob read failed for {agent_id}: {err}");
-            return Ok(None);
-        }
-    };
-    let fp = blob_fingerprint(&bytes);
-    Ok(decode_cached_page(&bytes).map(|page| (page, fp)))
-}
-
 fn now_millis_i64() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1729,17 +1932,135 @@ fn now_millis_i64() -> i64 {
 }
 
 // ---------------------------------------------------------------------------
-// Zero-copy binary cache codec (v3: varint binary + flate2 raw deflate)
+// Zero-copy binary cache codec (v3: binary + reusable zlib-rs deflate, v4: raw)
 // ---------------------------------------------------------------------------
 
-struct BinWriter<W: std::io::Write>(W);
+struct CodecBuffers {
+    compressor: Compress,
+    decompressor: Decompress,
+    raw_buf: Vec<u8>,
+    out_buf: Vec<u8>,
+}
 
-impl<W: std::io::Write> BinWriter<W> {
-    fn write_u8(&mut self, v: u8) -> std::io::Result<()> {
-        self.0.write_all(&[v])
+impl CodecBuffers {
+    fn new() -> Self {
+        Self {
+            compressor: Compress::new(Compression::new(3), false),
+            decompressor: Decompress::new(false),
+            raw_buf: Vec::with_capacity(8 * 1024),
+            out_buf: Vec::with_capacity(4 * 1024),
+        }
     }
 
-    fn write_varuint(&mut self, mut v: u64) -> std::io::Result<()> {
+    fn shrink_if_oversized(&mut self) {
+        if self.raw_buf.capacity() > CODEC_RETAIN_CAP {
+            self.raw_buf.clear();
+            self.raw_buf.shrink_to(CODEC_RETAIN_CAP);
+        }
+        if self.out_buf.capacity() > CODEC_RETAIN_CAP {
+            self.out_buf.clear();
+            self.out_buf.shrink_to(CODEC_RETAIN_CAP);
+        }
+    }
+
+    fn encode(&mut self, page: &TimelinePage) -> Option<&[u8]> {
+        self.raw_buf.clear();
+        write_page_binary(page, &mut self.raw_buf).ok()?;
+        self.out_buf.clear();
+        if self.raw_buf.len() < RAW_COMPRESS_THRESHOLD {
+            self.out_buf.reserve(1 + self.raw_buf.len());
+            self.out_buf.push(CACHE_FORMAT_VERSION_RAW);
+            self.out_buf.extend_from_slice(&self.raw_buf);
+            return Some(self.out_buf.as_slice());
+        }
+        self.out_buf.push(CACHE_FORMAT_VERSION);
+        compress_raw(&mut self.compressor, &self.raw_buf, &mut self.out_buf)?;
+        Some(self.out_buf.as_slice())
+    }
+
+    fn decode(&mut self, bytes: &[u8]) -> Option<TimelinePage> {
+        let (&version, payload) = bytes.split_first()?;
+        let page = match version {
+            CACHE_FORMAT_VERSION_RAW => read_page_binary(payload),
+            CACHE_FORMAT_VERSION => {
+                self.raw_buf.clear();
+                decompress_raw(&mut self.decompressor, payload, &mut self.raw_buf)?;
+                read_page_binary(&self.raw_buf)
+            }
+            _ => None,
+        };
+        self.shrink_if_oversized();
+        page
+    }
+}
+
+fn compress_raw(compressor: &mut Compress, input: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    compressor.reset();
+    let mut read = 0usize;
+    loop {
+        if out.capacity() - out.len() < 1024 {
+            out.reserve(input.len().saturating_sub(read).max(4096));
+        }
+        let before_in = compressor.total_in() as usize;
+        let status = compressor
+            .compress_vec(&input[read..], out, FlushCompress::Finish)
+            .ok()?;
+        read = compressor.total_in() as usize;
+        match status {
+            Status::StreamEnd => return Some(()),
+            Status::Ok | Status::BufError => {
+                if read == before_in && out.capacity() - out.len() >= 1024 {
+                    out.reserve(out.capacity().max(4096));
+                }
+            }
+        }
+    }
+}
+
+fn decompress_raw(decompressor: &mut Decompress, input: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    decompressor.reset(false);
+    let mut read = 0usize;
+    loop {
+        if out.len() >= MAX_DECODED_BYTES {
+            return None;
+        }
+        if out.capacity() - out.len() < 4096 {
+            let grow = input
+                .len()
+                .saturating_sub(read)
+                .saturating_mul(3)
+                .clamp(4096, MAX_DECODED_BYTES - out.len());
+            out.reserve(grow);
+        }
+        let before_in = decompressor.total_in() as usize;
+        let before_out = out.len();
+        let status = decompressor
+            .decompress_vec(&input[read..], out, FlushDecompress::Finish)
+            .ok()?;
+        read = decompressor.total_in() as usize;
+        match status {
+            Status::StreamEnd => return Some(()),
+            Status::Ok | Status::BufError => {
+                if read == before_in && out.len() == before_out {
+                    if out.capacity() - out.len() < 4096 {
+                        out.reserve(4096);
+                    } else {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct BinWriter<'a>(&'a mut Vec<u8>);
+
+impl BinWriter<'_> {
+    fn write_u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+
+    fn write_varuint(&mut self, mut v: u64) {
         let mut buf = [0u8; 10];
         let mut i = 0;
         while v >= 0x80 {
@@ -1748,62 +2069,63 @@ impl<W: std::io::Write> BinWriter<W> {
             i += 1;
         }
         buf[i] = v as u8;
-        self.0.write_all(&buf[..=i])
+        self.0.extend_from_slice(&buf[..=i]);
     }
 
-    fn write_varint(&mut self, v: i64) -> std::io::Result<()> {
+    fn write_varint(&mut self, v: i64) {
         let zigzag = ((v << 1) ^ (v >> 63)) as u64;
-        self.write_varuint(zigzag)
+        self.write_varuint(zigzag);
     }
 
-    fn write_raw(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.0.write_all(bytes)
+    fn write_raw(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
     }
 
-    fn write_str(&mut self, s: &str) -> std::io::Result<()> {
-        self.write_varuint(s.len() as u64)?;
-        self.0.write_all(s.as_bytes())
+    fn write_str(&mut self, s: &str) {
+        self.write_varuint(s.len() as u64);
+        self.0.extend_from_slice(s.as_bytes());
     }
 
-    fn write_capped_str(&mut self, s: &str) -> std::io::Result<()> {
+    fn write_capped_str(&mut self, s: &str) {
         if s.len() <= MAX_CACHED_TOOL_FIELD_BYTES {
-            return self.write_str(s);
+            self.write_str(s);
+            return;
         }
         let mut end = MAX_CACHED_TOOL_FIELD_BYTES;
         while end > 0 && !s.is_char_boundary(end) {
             end -= 1;
         }
-        self.write_varuint((end + TRUNCATED_SUFFIX.len()) as u64)?;
-        self.write_raw(&s.as_bytes()[..end])?;
-        self.write_raw(TRUNCATED_SUFFIX.as_bytes())
+        self.write_varuint((end + TRUNCATED_SUFFIX.len()) as u64);
+        self.write_raw(&s.as_bytes()[..end]);
+        self.write_raw(TRUNCATED_SUFFIX.as_bytes());
     }
 
-    fn write_opt_str(&mut self, s: Option<&str>) -> std::io::Result<()> {
+    fn write_opt_str(&mut self, s: Option<&str>) {
         match s {
             Some(s) => {
-                self.write_u8(1)?;
-                self.write_str(s)
+                self.write_u8(1);
+                self.write_str(s);
             }
             None => self.write_u8(0),
         }
     }
 
-    fn write_opt_capped_str(&mut self, s: Option<&str>) -> std::io::Result<()> {
+    fn write_opt_capped_str(&mut self, s: Option<&str>) {
         match s {
             Some(s) => {
-                self.write_u8(1)?;
-                self.write_capped_str(s)
+                self.write_u8(1);
+                self.write_capped_str(s);
             }
             None => self.write_u8(0),
         }
     }
 
-    fn write_opt_cursor(&mut self, c: Option<&TimelineCursor>) -> std::io::Result<()> {
+    fn write_opt_cursor(&mut self, c: Option<&TimelineCursor>) {
         match c {
             Some(c) => {
-                self.write_u8(1)?;
-                self.write_str(&c.epoch)?;
-                self.write_varuint(c.seq)
+                self.write_u8(1);
+                self.write_str(&c.epoch);
+                self.write_varuint(c.seq);
             }
             None => self.write_u8(0),
         }
@@ -1812,17 +2134,21 @@ impl<W: std::io::Write> BinWriter<W> {
     fn write_json_value(&mut self, value: &Value) -> std::io::Result<()> {
         let json = serde_json::to_vec(value)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        self.write_varuint(json.len() as u64)?;
-        self.0.write_all(&json)
+        self.write_varuint(json.len() as u64);
+        self.0.extend_from_slice(&json);
+        Ok(())
     }
 
     fn write_opt_json(&mut self, value: Option<&Value>) -> std::io::Result<()> {
         match value {
             Some(v) => {
-                self.write_u8(1)?;
+                self.write_u8(1);
                 self.write_json_value(v)
             }
-            None => self.write_u8(0),
+            None => {
+                self.write_u8(0);
+                Ok(())
+            }
         }
     }
 }
@@ -1911,7 +2237,7 @@ impl<'a> BinReader<'a> {
     }
 }
 
-fn encode_cached_page(page: &TimelinePage) -> Option<Vec<u8>> {
+fn write_page_binary(page: &TimelinePage, out: &mut Vec<u8>) -> std::io::Result<()> {
     let trimmed = page.entries.len() > MAX_CACHED_TAIL_ENTRIES;
     let slice = if trimmed {
         &page.entries[page.entries.len() - MAX_CACHED_TAIL_ENTRIES..]
@@ -1931,29 +2257,23 @@ fn encode_cached_page(page: &TimelinePage) -> Option<Vec<u8>> {
         None
     };
 
-    let mut out = Vec::with_capacity(4096);
-    out.push(CACHE_FORMAT_VERSION);
-    let mut w = BinWriter(BufWriter::with_capacity(
-        16 * 1024,
-        DeflateEncoder::new(out, Compression::new(3)),
-    ));
-    w.write_u8(u8::from(page.has_older || trimmed)).ok()?;
-    w.write_opt_cursor(trimmed_start.as_ref().or(page.start.as_ref()))
-        .ok()?;
-    w.write_opt_cursor(page.end.as_ref()).ok()?;
-    w.write_varuint(slice.len() as u64).ok()?;
+    let mut w = BinWriter(out);
+    w.write_u8(u8::from(page.has_older || trimmed));
+    w.write_opt_cursor(trimmed_start.as_ref().or(page.start.as_ref()));
+    w.write_opt_cursor(page.end.as_ref());
+    w.write_varuint(slice.len() as u64);
 
     for e in slice {
-        w.write_str(&e.provider).ok()?;
-        w.write_opt_str(e.turn_id.as_deref()).ok()?;
-        w.write_str(&e.timestamp).ok()?;
-        w.write_varuint(e.seq_start).ok()?;
-        w.write_varuint(e.seq_end).ok()?;
-        w.write_varuint(e.turn_metrics.len() as u64).ok()?;
+        w.write_str(&e.provider);
+        w.write_opt_str(e.turn_id.as_deref());
+        w.write_str(&e.timestamp);
+        w.write_varuint(e.seq_start);
+        w.write_varuint(e.seq_end);
+        w.write_varuint(e.turn_metrics.len() as u64);
         for m in &e.turn_metrics {
-            w.write_str(&m.label).ok()?;
-            w.write_str(&m.value).ok()?;
-            w.write_opt_str(m.tone.as_deref()).ok()?;
+            w.write_str(&m.label);
+            w.write_str(&m.value);
+            w.write_opt_str(m.tone.as_deref());
         }
         match &e.item {
             TimelineItem::UserMessage {
@@ -1962,27 +2282,27 @@ fn encode_cached_page(page: &TimelinePage) -> Option<Vec<u8>> {
                 client_message_id,
                 images,
             } => {
-                w.write_u8(0).ok()?;
-                w.write_str(text).ok()?;
-                w.write_opt_str(message_id.as_deref()).ok()?;
-                w.write_opt_str(client_message_id.as_deref()).ok()?;
-                w.write_varuint(images.len() as u64).ok()?;
+                w.write_u8(0);
+                w.write_str(text);
+                w.write_opt_str(message_id.as_deref());
+                w.write_opt_str(client_message_id.as_deref());
+                w.write_varuint(images.len() as u64);
                 for img in images {
-                    w.write_str(&img.id).ok()?;
-                    w.write_str(&img.file_name).ok()?;
-                    w.write_str(&img.mime_type).ok()?;
-                    w.write_varuint(img.size).ok()?;
-                    w.write_str(&img.path).ok()?;
+                    w.write_str(&img.id);
+                    w.write_str(&img.file_name);
+                    w.write_str(&img.mime_type);
+                    w.write_varuint(img.size);
+                    w.write_str(&img.path);
                 }
             }
             TimelineItem::AssistantMessage { text, message_id } => {
-                w.write_u8(1).ok()?;
-                w.write_str(text).ok()?;
-                w.write_opt_str(message_id.as_deref()).ok()?;
+                w.write_u8(1);
+                w.write_str(text);
+                w.write_opt_str(message_id.as_deref());
             }
             TimelineItem::Reasoning { text } => {
-                w.write_u8(2).ok()?;
-                w.write_str(text).ok()?;
+                w.write_u8(2);
+                w.write_str(text);
             }
             TimelineItem::ToolCall {
                 call_id,
@@ -1993,92 +2313,92 @@ fn encode_cached_page(page: &TimelinePage) -> Option<Vec<u8>> {
                 detail,
                 metadata,
             } => {
-                w.write_u8(3).ok()?;
-                w.write_str(call_id).ok()?;
-                w.write_str(name).ok()?;
+                w.write_u8(3);
+                w.write_str(call_id);
+                w.write_str(name);
                 match mcp {
                     Some(m) => {
-                        w.write_u8(1).ok()?;
-                        w.write_str(&m.server).ok()?;
-                        w.write_str(&m.tool).ok()?;
+                        w.write_u8(1);
+                        w.write_str(&m.server);
+                        w.write_str(&m.tool);
                     }
-                    None => w.write_u8(0).ok()?,
+                    None => w.write_u8(0),
                 }
-                w.write_str(status).ok()?;
-                w.write_opt_json(error.as_ref()).ok()?;
+                w.write_str(status);
+                w.write_opt_json(error.as_ref())?;
                 match detail {
                     Some(d) => {
-                        w.write_u8(1).ok()?;
-                        w.write_str(&d.kind).ok()?;
-                        w.write_opt_str(d.command.as_deref()).ok()?;
-                        w.write_opt_capped_str(d.output.as_deref()).ok()?;
+                        w.write_u8(1);
+                        w.write_str(&d.kind);
+                        w.write_opt_str(d.command.as_deref());
+                        w.write_opt_capped_str(d.output.as_deref());
                         match d.exit_code {
                             Some(code) => {
-                                w.write_u8(1).ok()?;
-                                w.write_varint(code).ok()?;
+                                w.write_u8(1);
+                                w.write_varint(code);
                             }
-                            None => w.write_u8(0).ok()?,
+                            None => w.write_u8(0),
                         }
-                        w.write_opt_str(d.file_path.as_deref()).ok()?;
-                        w.write_opt_str(d.path.as_deref()).ok()?;
-                        w.write_opt_capped_str(d.old_string.as_deref()).ok()?;
-                        w.write_opt_capped_str(d.new_string.as_deref()).ok()?;
-                        w.write_opt_capped_str(d.unified_diff.as_deref()).ok()?;
-                        w.write_opt_capped_str(d.content.as_deref()).ok()?;
-                        w.write_opt_capped_str(d.result.as_deref()).ok()?;
-                        w.write_opt_str(d.query.as_deref()).ok()?;
-                        w.write_opt_str(d.pattern.as_deref()).ok()?;
-                        w.write_opt_str(d.url.as_deref()).ok()?;
-                        w.write_opt_capped_str(d.text.as_deref()).ok()?;
-                        w.write_opt_str(d.summary.as_deref()).ok()?;
-                        w.write_opt_str(d.label.as_deref()).ok()?;
-                        w.write_opt_str(d.description.as_deref()).ok()?;
-                        w.write_opt_str(d.sub_agent_type.as_deref()).ok()?;
-                        w.write_opt_str(d.child_session_id.as_deref()).ok()?;
-                        w.write_opt_str(d.branch_name.as_deref()).ok()?;
-                        w.write_opt_str(d.icon.as_deref()).ok()?;
+                        w.write_opt_str(d.file_path.as_deref());
+                        w.write_opt_str(d.path.as_deref());
+                        w.write_opt_capped_str(d.old_string.as_deref());
+                        w.write_opt_capped_str(d.new_string.as_deref());
+                        w.write_opt_capped_str(d.unified_diff.as_deref());
+                        w.write_opt_capped_str(d.content.as_deref());
+                        w.write_opt_capped_str(d.result.as_deref());
+                        w.write_opt_str(d.query.as_deref());
+                        w.write_opt_str(d.pattern.as_deref());
+                        w.write_opt_str(d.url.as_deref());
+                        w.write_opt_capped_str(d.text.as_deref());
+                        w.write_opt_str(d.summary.as_deref());
+                        w.write_opt_str(d.label.as_deref());
+                        w.write_opt_str(d.description.as_deref());
+                        w.write_opt_str(d.sub_agent_type.as_deref());
+                        w.write_opt_str(d.child_session_id.as_deref());
+                        w.write_opt_str(d.branch_name.as_deref());
+                        w.write_opt_str(d.icon.as_deref());
                         match &d.input {
                             Some(i) => {
-                                w.write_u8(1).ok()?;
-                                w.write_capped_str(&i.text).ok()?;
-                                w.write_str(&i.brief).ok()?;
+                                w.write_u8(1);
+                                w.write_capped_str(&i.text);
+                                w.write_str(&i.brief);
                             }
-                            None => w.write_u8(0).ok()?,
+                            None => w.write_u8(0),
                         }
                     }
-                    None => w.write_u8(0).ok()?,
+                    None => w.write_u8(0),
                 }
-                w.write_opt_json(metadata.as_ref()).ok()?;
+                w.write_opt_json(metadata.as_ref())?;
             }
             TimelineItem::Todo { items } => {
-                w.write_u8(4).ok()?;
-                w.write_varuint(items.len() as u64).ok()?;
+                w.write_u8(4);
+                w.write_varuint(items.len() as u64);
                 for i in items {
-                    w.write_str(&i.text).ok()?;
-                    w.write_u8(u8::from(i.completed)).ok()?;
-                    w.write_opt_str(i.status.as_deref()).ok()?;
+                    w.write_str(&i.text);
+                    w.write_u8(u8::from(i.completed));
+                    w.write_opt_str(i.status.as_deref());
                 }
             }
             TimelineItem::Error { message } => {
-                w.write_u8(5).ok()?;
-                w.write_str(message).ok()?;
+                w.write_u8(5);
+                w.write_str(message);
             }
             TimelineItem::Notification { level, message } => {
-                w.write_u8(6).ok()?;
-                w.write_str(level).ok()?;
-                w.write_str(message).ok()?;
+                w.write_u8(6);
+                w.write_str(level);
+                w.write_str(message);
             }
             TimelineItem::Compaction { status, .. } => {
-                w.write_u8(7).ok()?;
-                w.write_str(status).ok()?;
+                w.write_u8(7);
+                w.write_str(status);
             }
             TimelineItem::ProviderSwitch {
                 from_provider,
                 to_provider,
             } => {
-                w.write_u8(8).ok()?;
-                w.write_str(from_provider).ok()?;
-                w.write_str(to_provider).ok()?;
+                w.write_u8(8);
+                w.write_str(from_provider);
+                w.write_str(to_provider);
             }
             TimelineItem::Plugin {
                 id,
@@ -2086,27 +2406,30 @@ fn encode_cached_page(page: &TimelinePage) -> Option<Vec<u8>> {
                 kind,
                 data,
             } => {
-                w.write_u8(9).ok()?;
-                w.write_str(id).ok()?;
-                w.write_str(plugin_id).ok()?;
-                w.write_str(kind).ok()?;
-                w.write_json_value(data).ok()?;
+                w.write_u8(9);
+                w.write_str(id);
+                w.write_str(plugin_id);
+                w.write_str(kind);
+                w.write_json_value(data)?;
             }
-            TimelineItem::Other => w.write_u8(10).ok()?,
+            TimelineItem::Other => w.write_u8(10),
         }
     }
-    w.0.flush().ok()?;
-    w.0.into_inner().ok()?.finish().ok()
+    Ok(())
 }
 
+#[cfg(test)]
+fn encode_cached_page(page: &TimelinePage) -> Option<Vec<u8>> {
+    CodecBuffers::new().encode(page).map(<[u8]>::to_vec)
+}
+
+#[cfg(test)]
 fn decode_cached_page(bytes: &[u8]) -> Option<TimelinePage> {
-    if bytes.first().copied() != Some(CACHE_FORMAT_VERSION) {
-        return None;
-    }
-    let mut dec = DeflateDecoder::new(&bytes[1..]);
-    let mut raw = Vec::new();
-    dec.read_to_end(&mut raw).ok()?;
-    let mut r = BinReader::new(&raw);
+    CodecBuffers::new().decode(bytes)
+}
+
+fn read_page_binary(raw: &[u8]) -> Option<TimelinePage> {
+    let mut r = BinReader::new(raw);
 
     let has_older = r.read_u8()? != 0;
     let start = r.read_opt_cursor()?;
@@ -2988,7 +3311,21 @@ mod tests {
             }),
             has_older: false,
         };
+        let trimmed_tool = trim_page_for_cache(&tool_page);
+        match &trimmed_tool.entries[0].item {
+            TimelineItem::ToolCall {
+                detail: Some(detail),
+                ..
+            } => {
+                let out = detail.output.as_deref().expect("trimmed output");
+                assert!(out.ends_with(TRUNCATED_SUFFIX));
+                assert!(out.len() <= MAX_CACHED_TOOL_FIELD_BYTES + TRUNCATED_SUFFIX.len());
+            }
+            other => panic!("expected tool call, got {other:?}"),
+        }
+
         let encoded_tool = encode_cached_page(&tool_page).expect("encode tool");
+        assert_eq!(encoded_tool[0], CACHE_FORMAT_VERSION);
         let decoded_tool = decode_cached_page(&encoded_tool).expect("decode tool");
         match &decoded_tool.entries[0].item {
             TimelineItem::ToolCall {
@@ -3004,5 +3341,101 @@ mod tests {
             }
             other => panic!("expected tool call, got {other:?}"),
         }
+
+        // Tiny payloads skip deflate (v4 raw) and round-trip cleanly with reusable CodecBuffers.
+        let tiny = sample_page("hi", 1);
+        let mut codec = CodecBuffers::new();
+        let tiny_bytes = codec.encode(&tiny).expect("encode tiny").to_vec();
+        assert_eq!(tiny_bytes[0], CACHE_FORMAT_VERSION_RAW);
+        let decoded_tiny = codec.decode(&tiny_bytes).expect("decode tiny");
+        assert_eq!(decoded_tiny.entries.len(), 1);
+        let big_bytes = codec.encode(&tool_page).expect("encode big").to_vec();
+        assert_eq!(big_bytes[0], CACHE_FORMAT_VERSION);
+        let decoded_big = codec.decode(&big_bytes).expect("decode big");
+        assert_eq!(decoded_big.entries.len(), 1);
+    }
+
+    #[test]
+    fn in_memory_catalog_avoids_sqlite_selects_and_evicts_exact_lru_victims() {
+        let dir = TempDir::new("catalog-lru");
+        let cache_db = dir.0.join("timeline-cache.db");
+        let server = "wss://host".to_owned();
+        let paths = CachePaths {
+            cache_db: Some(cache_db.clone()),
+            daemon_db_override: None,
+            daemon_server_id_override: None,
+        };
+
+        let queries = Arc::new(Mutex::new(QueryStats::new()));
+        let mut state = WorkerState::new(
+            paths.clone(),
+            Arc::clone(&queries),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let batch: Vec<PersistRequest> = (0..(MAX_CACHED_TIMELINES as usize + 3))
+            .map(|i| PersistRequest {
+                server_key: server.clone(),
+                agent_id: format!("agent-{i:03}"),
+                page: sample_page(&format!("msg-{i}"), i as u64 + 1),
+            })
+            .collect();
+        // Write first 256 rows, then 3 more to trigger in-memory LRU eviction of 3 victims.
+        let (head, tail) = batch.split_at(MAX_CACHED_TIMELINES as usize);
+        state.persist_batch(head.to_vec(), &server, None, false);
+        assert_eq!(state.catalog.len(), MAX_CACHED_TIMELINES as usize);
+        assert_eq!(state.stats.removed, 0);
+
+        state.persist_batch(tail.to_vec(), &server, None, false);
+        assert_eq!(state.catalog.len(), MAX_CACHED_TIMELINES as usize);
+        assert_eq!(state.stats.removed, 3);
+        let blobs_dir = cache_blobs_dir(&cache_db);
+        let blob_files = std::fs::read_dir(&blobs_dir).unwrap().flatten().count();
+        assert_eq!(blob_files, MAX_CACHED_TIMELINES as usize);
+
+        // Evicting a non-existent key executes zero SQLite DELETEs.
+        let count_sql = |q: &Arc<Mutex<QueryStats>>, needle: &str| -> u64 {
+            q.lock()
+                .unwrap()
+                .iter()
+                .filter(|((src, sql), _)| *src == "Timeline cache" && sql.contains(needle))
+                .map(|(_, t)| t.calls)
+                .sum()
+        };
+        let deletes_before = count_sql(&queries, "DELETE FROM cached_timelines");
+        state.evict(&server, "never-existed");
+        assert_eq!(count_sql(&queries, "DELETE FROM cached_timelines"), deletes_before);
+
+        // Tier 2 reads and cold-restart unchanged persists use only the single startup catalog scan.
+        state.shutdown();
+        drop(state);
+
+        let queries2 = Arc::new(Mutex::new(QueryStats::new()));
+        let mut state2 = WorkerState::new(
+            paths,
+            Arc::clone(&queries2),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let hit = state2.load_page(
+            &LoadRequest {
+                server_key: server.clone(),
+                agent_id: format!("agent-{:03}", MAX_CACHED_TIMELINES + 2),
+                limit: 100,
+            },
+            None,
+            false,
+        );
+        assert!(hit.is_some());
+        let miss = state2.load_page(
+            &LoadRequest {
+                server_key: server.clone(),
+                agent_id: "missing-agent".into(),
+                limit: 100,
+            },
+            None,
+            false,
+        );
+        assert!(miss.is_none());
+        // Only the 1 initial full-catalog SELECT ran; reads and misses did 0 SQLite SELECTs.
+        assert_eq!(count_sql(&queries2, "SELECT "), 1);
     }
 }
