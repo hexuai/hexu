@@ -3,7 +3,7 @@
 use crate::bug_reports::github::{Link, LinkState, PullStatus};
 use crate::bug_reports::needs::{AgentChoice, Check};
 use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
-use crate::bug_reports::{Action, BugReports, Case, Consent, Level, Progress, Run, Settings, Stage, Step, obstacle};
+use crate::bug_reports::{Action, BugReports, Case, Consent, Lack, Level, Progress, Run, Settings, Stage, Step, obstacle};
 use crate::icons::{BrandIcon, Icon};
 use crate::protocol::ProviderSnapshotEntry;
 use crate::state::{AppState, format_duration_secs, home_relative, model_name, plural, provider_name, relative_time};
@@ -653,8 +653,10 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
     ui.add_space(16.0);
     card(ui, p, |ui| {
         let settings = &state.config.bug_reports;
+        let next = suggested(state, case);
         let stops = Step::ALL.map(|step| {
             let (color, is_filled) = step_look(p, case, step);
+            let is_next = next == Some(step) && !is_filled;
             let is_now = case.step == step && !matches!(case.stage, Stage::New | Stage::Done);
             let detail = match (case.progress(step), case.stage) {
                 (_, Stage::Busy | Stage::Working) if is_now => "Working",
@@ -663,11 +665,14 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
                 (_, Stage::Stopped) if is_now => "Stopped",
                 (Progress::Done, _) => "Done",
                 (Progress::Skipped, _) => "Skipped",
+                (_, Stage::Done | Stage::Stopped) if case.pull_link.is_none() => {
+                    state.bug_reports.lacks(case, step).map_or("Can begin", Lack::label)
+                }
                 (_, Stage::Done) => "Not done",
                 _ => consent_label(settings.consent(step)),
             };
             let is_moving = is_now && case.is_under_way();
-            Stop { step, color, is_filled, is_moving, detail, is_dim: !is_filled }
+            Stop { step, color: if is_next { p.accent } else { color }, is_filled, is_moving, detail, is_dim: !is_filled && !is_next }
         });
         show_track(ui, p, &stops);
     });
@@ -681,6 +686,12 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
     show_evidence(ui, p, state, case, todo);
     show_history(ui, p, state, case, todo);
     show_removal(ui, p, case, todo);
+}
+
+/// The step that the page puts first once nothing goes on by itself.
+fn suggested(state: &AppState, case: &Case) -> Option<Step> {
+    let next = state.bug_reports.next_steps(case).into_iter().next();
+    next.filter(|step| case.stage == Stage::Done && case.pull_link.is_none() && case.progress(*step) != Progress::Skipped)
 }
 
 /// The run of an agent that the daemon still knows.
@@ -711,13 +722,60 @@ fn kept_text(ui: &mut Ui, p: &Palette, id: &str, hint: &str) -> (String, egui::I
     (text, key)
 }
 
+/// Asks whether the agent should write a fix. Returns what the user wants it to keep in mind.
+fn show_fix_offer(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case) -> (String, egui::Id) {
+    heading(ui, p, "Have the agent write a fix?");
+    ui.add_space(4.0);
+    ui.label(muted(p, "It adds a test that fails without the fix, and runs the checks of the repository. Nothing is published yet."));
+    let repository = case.repository(&state.config.bug_reports);
+    let limit = if case.of_daemon {
+        format!(
+            "This crash is in the Paseo daemon. A fix can change what {repository} has of it, such as its native parts and its build. \
+             For a change in its paseo folder, which is a repository of its own, TPUI opens no pull request."
+        )
+    } else if case.triage.as_ref().is_some_and(|triage| !triage.fixable) {
+        "The diagnosis sees no simple fix, so the agent may come back without one.".to_owned()
+    } else {
+        String::new()
+    };
+    if !limit.is_empty() {
+        ui.add_space(8.0);
+        icon_line(ui, p, Icon::Info, Tone::Info.color(p), &limit);
+    }
+    ui.add_space(10.0);
+    kept_text(ui, p, &case.id, "Anything the agent should keep in mind (optional)")
+}
+
+/// The steps that cannot be taken yet, as buttons that cannot be used. Returns why.
+fn show_later(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case) -> Vec<Lack> {
+    let mut lacks = Vec::new();
+    for step in [Step::Fix, Step::Pull] {
+        let is_open = case.progress(step) != Progress::Done && case.pull_link.is_none();
+        let Some(lack) = state.bug_reports.lacks(case, step).filter(|lack| is_open && matches!(lack, Lack::Checkout | Lack::Fix)) else { continue };
+        ui.add_enabled_ui(false, |ui| {
+            TextButton::new(ButtonKind::Secondary, step.label()).icon(step_icon(step)).show(ui, p).on_disabled_hover_text(lack.reason());
+        });
+        lacks.push(lack);
+    }
+    lacks
+}
+
+fn show_lacks(ui: &mut Ui, p: &Palette, lacks: &[Lack]) {
+    for lack in lacks {
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(muted(p, format!("{}.", lack.reason()))).wrap());
+    }
+}
+
 /// What happens now, or what the user can do.
 fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut Vec<Do>) {
     let settings = &state.config.bug_reports;
     let reports = &state.bug_reports;
     let id = &case.id;
     let begin = |step: Step, wish: String| Do::Act(Action::Begin { id: case.id.clone(), step, wish });
-    if case.stage == Stage::Done && case.extra_steps().next().is_none() && case.pull_link.is_none() && case.note.is_empty() {
+    let review = |step: Step| Do::Act(Action::Review { id: case.id.clone(), step });
+    let next = reports.next_steps(case);
+    if case.stage == Stage::Done && next.is_empty() && case.pull_link.is_none() && case.note.is_empty() {
         return;
     }
     let problem = |step: Step| reports.problem(step, settings, state);
@@ -806,16 +864,12 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                 Step::Issue => {
                     heading(ui, p, "File this issue?");
                     ui.add_space(4.0);
-                    ui.label(muted(p, format!("It becomes public on {}. You can change the text.", settings.repository)));
+                    ui.label(muted(p, format!("It becomes public on {}. You can change the text.", case.repository(settings))));
                     ui.add_space(10.0);
                     show_draft(ui, p, case, step, todo);
                 }
                 Step::Fix => {
-                    heading(ui, p, "Have the agent write a fix?");
-                    ui.add_space(4.0);
-                    ui.label(muted(p, "It adds a test that fails without the fix, and runs the checks of the repository. Nothing is published yet."));
-                    ui.add_space(10.0);
-                    let (text, id) = kept_text(ui, p, id, "Anything the agent should keep in mind (optional)");
+                    let (text, id) = show_fix_offer(ui, p, state, case);
                     (wish, key) = (text, Some(id));
                 }
                 _ => {
@@ -864,17 +918,25 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
             icon_line(ui, p, Icon::CircleX, Tone::Danger.color(p), &case.note);
             show_problem(ui, p, problem(case.step).as_deref().filter(|problem| *problem != case.note), in_settings(case.step), todo);
             ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
+            let lacks = ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(problem(case.step).is_none(), |ui| {
                     if TextButton::new(ButtonKind::Primary, "Try again").icon(Icon::RotateCcw).show(ui, p).clicked() {
                         todo.push(Do::Act(Action::Retry(id.clone())));
                     }
                 });
+                for step in next.iter().copied().filter(|step| *step != case.step) {
+                    if TextButton::new(ButtonKind::Secondary, step.label()).icon(step_icon(step)).show(ui, p).clicked() {
+                        todo.push(review(step));
+                    }
+                }
+                let lacks = show_later(ui, p, state, case);
                 chat_button(ui, p, state, case, ButtonKind::Secondary, todo);
                 if case.step != Step::Cause && TextButton::new(ButtonKind::Ghost, "Start over").show(ui, p).clicked() {
                     todo.push(begin(Step::Cause, String::new()));
                 }
+                lacks
             });
+            show_lacks(ui, p, &lacks.inner);
         }
         Stage::Done => {
             let (icon, tone) = match standing(case).1 {
@@ -882,26 +944,62 @@ fn show_now(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
                 tone => (Icon::CircleCheck, tone),
             };
             icon_line(ui, p, icon, tone.color(p), &case.note);
-            let extra: Vec<Step> = case.extra_steps().filter(|step| case.pull_link.is_none() || *step != Step::Pull).collect();
             let is_known = case.triage.is_none() && case.is_crash;
-            if extra.is_empty() && !is_known && run_with_chat(state, case).is_none() {
+            let is_open = case.progress(Step::Fix) != Progress::Done && case.pull_link.is_none();
+            let lacks_checkout = is_open && reports.lacks(case, Step::Fix) == Some(Lack::Checkout);
+            if next.is_empty() && !is_known && !lacks_checkout && run_with_chat(state, case).is_none() {
                 return;
             }
+            let first = suggested(state, case);
+            let (mut wish, mut key) = (String::new(), None);
+            if let Some(step) = first {
+                ui.add_space(14.0);
+                hairline(ui, p);
+                ui.add_space(12.0);
+                if step == Step::Fix {
+                    let (text, id) = show_fix_offer(ui, p, state, case);
+                    (wish, key) = (text, Some(id));
+                } else {
+                    let is_issue = step == Step::Issue;
+                    heading(ui, p, if is_issue { "File an issue?" } else { "Open a pull request?" });
+                    ui.add_space(4.0);
+                    let what = if is_issue { "the text" } else { "the change and the text" };
+                    ui.label(muted(p, format!("You see {what} before anything becomes public on {}.", case.repository(settings))));
+                }
+                show_problem(ui, p, problem(step).as_deref(), in_settings(step), todo);
+            }
             ui.add_space(12.0);
-            ui.horizontal_wrapped(|ui| {
-                for step in extra {
-                    ui.add_enabled_ui(problem(step).is_none(), |ui| {
-                        if TextButton::new(ButtonKind::Secondary, step.label()).icon(step_icon(step)).show(ui, p).clicked() {
-                            // What is published is shown first.
-                            todo.push(if step == Step::Fix { begin(step, String::new()) } else { Do::Act(Action::Review { id: id.clone(), step }) });
+            let lacks = ui.horizontal_wrapped(|ui| {
+                for step in next {
+                    let is_first = first == Some(step);
+                    ui.add_enabled_ui(!is_first || problem(step).is_none(), |ui| {
+                        let kind = if is_first { ButtonKind::Primary } else { ButtonKind::Secondary };
+                        let resp = TextButton::new(kind, step.label()).icon(step_icon(step)).show(ui, p);
+                        // The button can appear under the pointer, so the second half of a double click is no answer.
+                        if !resp.clicked() || resp.double_clicked() {
+                            return;
                         }
+                        // What is published is shown first, and so is what a fix is about.
+                        todo.push(match key {
+                            Some(key) if is_first => {
+                                ui.data_mut(|data| data.remove::<String>(key));
+                                begin(step, std::mem::take(&mut wish))
+                            }
+                            _ => review(step),
+                        });
                     });
                 }
+                let lacks = show_later(ui, p, state, case);
                 if is_known && TextButton::new(ButtonKind::Secondary, "Analyze it anyway").icon(Icon::Search).show(ui, p).clicked() {
                     todo.push(Do::Act(Action::Anyway(id.clone())));
                 }
                 chat_button(ui, p, state, case, ButtonKind::Secondary, todo);
+                if lacks_checkout && TextButton::new(ButtonKind::Secondary, "Start over").icon(Icon::RotateCcw).show(ui, p).clicked() {
+                    todo.push(begin(Step::Cause, String::new()));
+                }
+                lacks
             });
+            show_lacks(ui, p, &lacks.inner);
         }
     });
     ui.add_space(16.0);

@@ -27,6 +27,10 @@ impl Case {
     pub const fn do_all(&mut self) {
         self.progress = [Progress::Done; 4];
     }
+
+    pub const fn set_progress(&mut self, step: Step, progress: Progress) {
+        self.progress[step as usize] = progress;
+    }
 }
 
 impl BugReports {
@@ -62,6 +66,11 @@ fn log(count: u32) -> CrashLog {
 fn triage(verdict: Verdict, confidence: Confidence) -> Outcome {
     let triage = Triage { verdict, confidence, title: "t".into(), cause: "c".into(), fixable: true, ..Triage::default() };
     Outcome::Triage(Ok((triage, Draft { title: "t".into(), body: "b".into(), removed: None })))
+}
+
+fn triage_without_fix() -> Outcome {
+    let Outcome::Triage(Ok((triage, draft))) = triage(Verdict::Bug, Confidence::High) else { unreachable!() };
+    Outcome::Triage(Ok((Triage { fixable: false, ..triage }, draft)))
 }
 
 fn fix(failed_before: bool, file: &str) -> Outcome {
@@ -142,6 +151,10 @@ impl App {
 
     fn case(&self) -> &Case {
         self.reports.case(ID).expect("the case")
+    }
+
+    fn next_steps(&self) -> Vec<Step> {
+        self.reports.next_steps(self.case())
     }
 
     fn at(&self) -> (Step, Stage) {
@@ -336,22 +349,40 @@ fn asks_anyway(app: &App) -> Option<&'static str> {
 }
 
 #[test]
-fn a_crash_of_the_daemon_ends_with_an_issue() {
-    let mut app = App::new(Level::FullAuto);
+fn a_crash_of_the_daemon_is_fixed_only_when_the_user_says_so() {
+    // Reports from before TPUI could go on have no simple fix.
+    for is_hard in [true, false] {
+        let mut app = App::new(Level::FullAuto);
+        let crash = CrashLog { kind: crash::Kind::Daemon, ..log(1) };
+        app.reports.take_crashes(vec![(ID.into(), crash)], &app.settings, &app.state, &app.ctx);
+        assert!(app.case().of_daemon);
+        app.answer(prepared());
+        app.agent("running");
+        app.answer(if is_hard { triage_without_fix() } else { triage(Verdict::Bug, Confidence::High) });
+        app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
+        assert!(app.case().history.iter().any(|event| event.text.starts_with("A bug in Paseo")));
+        if is_hard {
+            assert_eq!((app.at(), app.case().note.as_str()), ((Step::Issue, Stage::Done), "The issue is filed"));
+            assert_eq!(app.next_steps(), [Step::Fix]);
+        } else {
+            assert_eq!(app.at(), (Step::Fix, Stage::Ready));
+            assert!(app.case().note.contains("only when you say so"), "{}", app.case().note);
+        }
+        app.begin(Step::Fix);
+        assert_eq!(app.at(), (Step::Fix, Stage::Busy));
+        app.answer(Outcome::Asked(Ok(("fix it".into(), None))));
+        app.agent("running");
+        app.answer(fix(true, "native/pty/pty.c"));
+        assert_eq!(app.at(), (Step::Pull, Stage::Ready), "nothing is published before the user has seen it");
+        assert!(app.case().note.contains("Paseo daemon"), "{}", app.case().note);
+    }
+
+    let mut app = App::new(Level::Pull);
     let crash = CrashLog { kind: crash::Kind::Daemon, ..log(1) };
     app.reports.take_crashes(vec![(ID.into(), crash)], &app.settings, &app.state, &app.ctx);
-    assert!(app.case().of_daemon);
-    app.answer(prepared());
-    app.answer(triage(Verdict::Bug, Confidence::High));
-    app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
-    assert_eq!((app.at(), app.case().note.as_str()), ((Step::Issue, Stage::Done), "The issue is filed"));
-    assert_eq!(app.case().extra_steps().count(), 0, "TPUI cannot publish a fix there");
-    assert!(app.case().history.iter().any(|event| event.text.starts_with("A bug in Paseo")));
-
     // Another version of the daemon may have the change, and nothing here knows.
     let merged = |has_fix| Found { pull: Some(link(7, LinkState::Merged)), has_fix, ..Found::default() };
     for has_fix in [Some(true), Some(false), None] {
-        app.settings.set_level(Level::Pull);
         app.known(merged(has_fix));
         let case = app.reports.question().expect("the user is asked");
         assert!(case.of_daemon && case.note.contains("update of the Paseo daemon"), "{}", case.note);
@@ -492,7 +523,8 @@ fn what_is_no_bug_ends_after_the_cause() {
         app.start();
         app.answer(triage(verdict, Confidence::High));
         assert_eq!(app.case().stage, Stage::Done, "{verdict:?}");
-        assert_eq!(app.case().extra_steps().count(), 0);
+        assert_eq!(app.next_steps(), []);
+        assert_eq!(app.case().lacks(Step::Fix), Some(Lack::Bug));
     }
 }
 
@@ -502,9 +534,59 @@ fn a_level_ends_where_it_says_and_the_user_can_go_on() {
     app.start();
     app.answer(triage(Verdict::Bug, Confidence::High));
     assert_eq!(app.case().stage, Stage::Done);
-    assert_eq!(app.case().extra_steps().collect::<Vec<_>>(), [Step::Issue, Step::Fix]);
+    assert_eq!(app.next_steps(), [Step::Issue, Step::Fix]);
+    app.act(Action::Review { id: ID.into(), step: Step::Pull });
+    assert_eq!(app.case().stage, Stage::Done, "there is nothing to publish");
     app.act(Action::Review { id: ID.into(), step: Step::Issue });
     assert_eq!(app.at(), (Step::Issue, Stage::Ready));
+}
+
+#[test]
+fn a_bug_without_a_simple_fix_can_be_tried_and_is_not_published_by_itself() {
+    let mut app = App::new(Level::FullAuto);
+    app.crash(1);
+    app.answer(prepared());
+    app.agent("running");
+    app.answer(triage_without_fix());
+    app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
+    assert_eq!((app.at(), app.next_steps()), ((Step::Issue, Stage::Done), vec![Step::Fix]));
+    app.begin(Step::Fix);
+    app.answer(Outcome::Asked(Ok(("fix it".into(), None))));
+    app.agent("running");
+    app.answer(fix(true, "src/a.rs"));
+    assert_eq!(app.at(), (Step::Pull, Stage::Ready));
+    assert!(app.case().note.contains("no simple fix"), "{}", app.case().note);
+}
+
+#[test]
+fn a_fix_that_was_left_can_still_be_published() {
+    let mut app = App::new(Level::Pull);
+    app.settings.set_consent(Step::Pull, Consent::Off);
+    app.start();
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    app.act(Action::Skip(ID.into()));
+    app.begin(Step::Fix);
+    app.answer(Outcome::Asked(Ok(("fix it".into(), None))));
+    app.agent("running");
+    app.answer(fix(true, "src/a.rs"));
+    assert_eq!((app.at(), app.case().note.as_str()), ((Step::Fix, Stage::Done), "The fix is in the checkout"));
+    assert_eq!(app.next_steps(), [Step::Pull, Step::Issue], "what was skipped comes last");
+    app.act(Action::Review { id: ID.into(), step: Step::Pull });
+    assert_eq!(app.at(), (Step::Pull, Stage::Ready));
+}
+
+#[test]
+fn without_its_checkout_a_bug_gets_no_fix() {
+    let mut app = App::new(Level::Issue);
+    app.start();
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    app.act(Action::Skip(ID.into()));
+    assert_eq!(app.next_steps(), [Step::Fix, Step::Issue]);
+    app.answer(Outcome::Deleted(Ok(())));
+    assert_eq!((app.case().lacks(Step::Fix), app.next_steps()), (Some(Lack::Checkout), vec![Step::Issue]));
+    // Its folder for the results would be made wherever the app was started.
+    let desk = Desk { state: PathBuf::new(), settings: app.settings.clone(), rules: Rules::default(), saved: None, cancelled: Arc::default() };
+    assert_eq!(desk.ask_for_fix(app.case(), None, "").err().as_deref(), Some("The checkout was deleted"));
 }
 
 #[test]
@@ -518,6 +600,9 @@ fn a_test_crash_is_never_published() {
     app.answer(prepared());
     app.agent("running");
     app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.case().stage, Stage::Done);
+    assert_eq!((app.next_steps(), app.reports.lacks(app.case(), Step::Issue)), (Vec::new(), Some(Lack::Test)));
+    app.act(Action::Review { id: ID.into(), step: Step::Issue });
     assert_eq!(app.case().stage, Stage::Done);
     assert!(app.case().issue_link.is_none());
 }
