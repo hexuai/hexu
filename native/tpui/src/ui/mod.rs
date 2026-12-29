@@ -2334,8 +2334,12 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let mut next_attention = false;
     let mut palette_toggle: Option<CommandScope> = None;
     let mut close_palette = false;
+    let on_stroll = stroll::is_open(ctx);
+    // A page can ask a question of its own.
+    let has_dialog = !state.command_center.open && !on_stroll && ctx.memory(|m| m.top_modal_layer().is_some());
     // An open menu closes itself on Escape.
-    let covered = state.add_project.open
+    let covered = has_dialog
+        || state.add_project.open
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
@@ -2350,7 +2354,6 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || crate::markdown::is_file_preview_open(ctx)
         || crate::plugin_aot::is_dialog_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
-    let on_stroll = stroll::is_open(ctx);
     let overlay_open = covered
         || on_stroll
         || completions::is_open(ctx)
@@ -3123,6 +3126,23 @@ mod tests {
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert!(state.schedules.editor.is_none());
         assert_eq!(state.active_view, ActiveView::Schedules);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
+    fn escape_answers_the_question_of_a_page_and_keeps_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        settings::open_local_daemon_section();
+        state.active_view = ActiveView::Settings;
+        run_pass(&ctx, &mut state, Vec::new());
+        state.daemon_control.ask_confirm(settings::daemon_control::ConfirmAction::Stop);
+        run_pass(&ctx, &mut state, Vec::new());
+
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!state.daemon_control.has_modal());
+        assert_eq!(state.active_view, ActiveView::Settings);
+        run_pass(&ctx, &mut state, Vec::new());
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert_eq!(state.active_view, ActiveView::Conversation);
     }

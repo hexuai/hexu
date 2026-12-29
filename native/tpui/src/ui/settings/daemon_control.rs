@@ -1396,7 +1396,7 @@ fn show_confirm_dialog(
                 ui.add(
                     egui::Label::new(muted(
                         p,
-                        "Restarting switches to the active release and applies saved resource limits. Running agents will be interrupted while terminals stay alive.",
+                        "Restarting switches to the active release and applies saved resource limits. Terminals stay open.",
                     ))
                     .wrap(),
                 );
