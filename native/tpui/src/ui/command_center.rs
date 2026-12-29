@@ -503,7 +503,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
             Self::ExplorerTab(ExplorerTab::Processes) => "Explorer: workspace processes",
-            Self::ExplorerTab(ExplorerTab::Subagents) => "Explorer: subagents & swarm",
+            Self::ExplorerTab(ExplorerTab::Subagents) => "Explorer: subagents",
             Self::ExplorerTab(ExplorerTab::Board) => "Explorer: messaging board",
             Self::ExplorerTab(ExplorerTab::Sortie) => "Explorer: Sortie sessions",
             Self::ExplorerTab(ExplorerTab::Cua) => "Explorer: CUA computer use",

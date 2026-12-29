@@ -4,14 +4,18 @@ use crate::protocol::{AgentStatus, ProviderSubagentDescriptor};
 use crate::state::{AppState, plural, relative_time};
 use crate::subagents::{order_provider_subagents_tree, swarm_title_of};
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row};
+use crate::diff_highlight::active_diff_surface;
+use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, paint_archiving, state_color};
 use crate::ui::widgets::{
-    ButtonKind, IconButton, TextButton, empty_state, hairline, menu_separator, muted,
-    paint_cached_text, paint_hover, paint_status_indicator, paint_truncated_text, pointer_in,
-    single_line_summary, tooltip,
+    ButtonKind, IconButton, TextButton, cached_no_wrap_galley, empty_state, hairline, menu_separator, muted,
+    paint_cached_text, paint_hover, paint_selection, paint_status_indicator, paint_truncated_text, pointer_in,
+    selected_fill, single_line_summary, tooltip,
 };
-use egui::{Align, Align2, CornerRadius, Layout, Pos2, ScrollArea, Sense, Ui, Vec2, WidgetInfo};
+use egui::{Align, Align2, Color32, CornerRadius, Layout, Pos2, ScrollArea, Sense, Ui, Vec2, WidgetInfo};
 use fastframe_fonts::Weight;
+
+/// Room between the edge of a row and its content.
+const PAD: f32 = 8.0;
 
 enum PanelAction {
     Link(Link),
@@ -24,8 +28,8 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             ui,
             p,
             Icon::Bot,
-            "Subagents & swarm",
-            "Select an agent to inspect its subagents and swarm workers.",
+            "No agent selected",
+            "Select an agent to see its subagents and swarm workers.",
             None,
         );
         return;
@@ -55,15 +59,18 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
 
     sub_bar(ui, p, sub_bar_height(), |ui| {
         if viewing_subagent.is_some()
-            && TextButton::new(ButtonKind::Ghost, "Coordinator")
+            && TextButton::new(ButtonKind::Ghost, "Main agent")
                 .icon(Icon::ArrowLeft)
                 .show(ui, p)
                 .clicked()
         {
             action = Some(PanelAction::BackToCoordinator);
         } else {
+            if viewing_subagent.is_none() {
+                ui.add_space(PAD);
+            }
             ui.label(
-                egui::RichText::new(plural(total, "member"))
+                egui::RichText::new(plural(total, "subagent"))
                     .font(ui_font(Weight::Medium, 12.0))
                     .color(p.foreground_muted),
             );
@@ -93,25 +100,22 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(MARGIN as i8, 6))
                 .show(ui, |ui| {
+                    let has_both = !paseo_children.is_empty() && !provider_children.is_empty();
                     if !paseo_children.is_empty() {
-                        section_heading(ui, p, "Paseo subagents", paseo_children.len());
+                        if has_both {
+                            section_heading(ui, p, "Paseo subagents", paseo_children.len());
+                        }
                         for id in paseo_children.iter().rev() {
                             if let Some(link) = child_row(ui, state, p, id) {
                                 action = Some(PanelAction::Link(link));
                             }
                         }
                     }
-                    if !paseo_children.is_empty() && !provider_children.is_empty() {
+                    if has_both {
                         menu_separator(ui, p);
+                        section_heading(ui, p, "Internal subagents", provider_children.len());
                     }
                     if !provider_children.is_empty() {
-                        let has_swarm = provider_children.iter().any(ProviderSubagentDescriptor::is_swarm);
-                        let label = if has_swarm {
-                            "Swarm roster & internal subagents"
-                        } else {
-                            "Provider subagents"
-                        };
-                        section_heading(ui, p, label, provider_children.len());
                         for (depth, desc) in order_provider_subagents_tree(&provider_children) {
                             if let Some(link) = roster_member_row(
                                 ui,
@@ -182,7 +186,7 @@ fn show_swarm_banner(
         counts.push(format!("{failed} failed"));
     }
     egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(12, 8))
+        .inner_margin(egui::Margin::symmetric((MARGIN + PAD) as i8, 8))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.label(
@@ -201,7 +205,7 @@ fn section_heading(ui: &mut Ui, p: &Palette, label: &str, count: usize) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     paint_cached_text(
         ui.painter(),
-        Pos2::new(rect.left() + 4.0, rect.center().y),
+        Pos2::new(rect.left() + PAD, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         ui_font(Weight::Medium, 11.0),
@@ -209,7 +213,7 @@ fn section_heading(ui: &mut Ui, p: &Palette, label: &str, count: usize) {
     );
     paint_cached_text(
         ui.painter(),
-        Pos2::new(rect.right() - 4.0, rect.center().y),
+        Pos2::new(rect.right() - PAD, rect.center().y),
         Align2::RIGHT_CENTER,
         count.to_string(),
         ui_font(Weight::Regular, 11.0),
@@ -246,25 +250,29 @@ fn roster_member_row(
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, rect);
     if selected {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), p.surface_sidebar_selected);
+        paint_selection(ui.painter(), p, rect, 6, selected_fill(p));
     } else {
         paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hovered);
     }
+    let surface = active_diff_surface(ui, p);
+    let under = if selected { surface.blend(selected_fill(p)) } else { surface };
+    let p = &p.in_row_on(selected, under);
 
     let indent = (depth.min(4) as f32) * 14.0;
     let top_y = rect.top() + ui_row(13.0);
     let mark_at = Pos2::new(rect.left() + 14.0 + indent, top_y);
     paint_status_indicator(ui.painter(), mark_at, status, p, state.anim_time());
 
-    let mut right = rect.right() - 8.0;
+    let mut right = rect.right() - PAD;
     let mut archive = false;
     let can_archive = status != AgentStatus::Running;
-    if hovered && can_archive {
+    if state.is_archiving_subagent(&desc.id, Some(&desc.parent_agent_id)) {
+        right -= paint_archiving(ui, p, Pos2::new(right, top_y));
+    } else if hovered && can_archive {
         archive = IconButton::new(Icon::Archive, "Archive subagent")
             .small()
             .danger()
-            .show_at(ui, p, Pos2::new(right - 8.0, top_y), resp.id.with("archive"))
+            .show_at(ui, p, Pos2::new(right - 6.0, top_y), resp.id.with("archive"))
             .clicked();
         right -= 26.0;
     } else {
@@ -280,67 +288,47 @@ fn roster_member_row(
             );
             right -= painted.width() + 8.0;
         }
-        let state_color = match status {
-            AgentStatus::Running => p.dot_running,
-            AgentStatus::Failed => p.dot_danger,
-            AgentStatus::RateLimited => p.dot_rate_limit,
-            _ => p.foreground_muted,
-        };
         let painted = paint_cached_text(
             ui.painter(),
             Pos2::new(right, top_y),
             Align2::RIGHT_CENTER,
             state_label,
             ui_font(Weight::Medium, 11.0),
-            state_color,
+            state_color(p, status, under),
         );
         right -= painted.width() + 8.0;
     }
 
     let left = rect.left() + 28.0 + indent;
     let title = desc.display_title();
-    paint_truncated_text(
-        ui.painter(),
-        left,
-        top_y,
-        (right - left).max(0.0),
-        title,
-        ui_font(if selected { Weight::Medium } else { Weight::Regular }, 13.0),
-        p.foreground,
-    );
+    let title_font = ui_font(if selected { Weight::Medium } else { Weight::Regular }, 13.0);
+    let title_room = (right - left).max(0.0);
+    paint_truncated_text(ui.painter(), left, top_y, title_room, title, title_font.clone(), p.foreground);
+    let small = ui_font(Weight::Regular, 11.0);
+    let room = (rect.right() - PAD - left).max(0.0);
     let meta_y = top_y + ui_row(16.0);
-    paint_truncated_text(
-        ui.painter(),
-        left,
-        meta_y,
-        (rect.right() - 8.0 - left).max(0.0),
-        model_or_provider.as_ref(),
-        ui_font(Weight::Regular, 11.0),
-        p.foreground_extra_muted,
-    );
+    let color = p.foreground_extra_muted;
+    paint_truncated_text(ui.painter(), left, meta_y, room, &model_or_provider, small.clone(), color);
     if let Some(preview) = preview.as_deref() {
         let preview_y = meta_y + ui_row(15.0);
-        paint_truncated_text(
-            ui.painter(),
-            left,
-            preview_y,
-            (rect.right() - 8.0 - left).max(0.0),
-            preview,
-            ui_font(Weight::Regular, 11.0),
-            p.foreground_muted,
-        );
+        paint_truncated_text(ui.painter(), left, preview_y, room, preview, small.clone(), p.foreground_muted);
     }
 
-    let resp = match desc
-        .subtitle
-        .as_deref()
-        .or(desc.description.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(tip) => tooltip(resp, p, tip, None),
-        None => resp,
-    };
+    let mut resp = resp;
+    if resp.contains_pointer() {
+        let is_cut = |text: &str, font, room| {
+            cached_no_wrap_galley(ui.painter(), text, font, Color32::PLACEHOLDER).size().x > room
+        };
+        // What the row has no room for.
+        let title = is_cut(title, title_font, title_room).then_some(title);
+        let text = desc.description.as_deref().map(str::trim);
+        let text = text.filter(|text| preview.as_deref().is_some_and(|p| p != *text || is_cut(p, small, room)));
+        let subtitle = desc.subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty() && !desc.is_swarm());
+        let tip: Vec<&str> = [title, subtitle, text].into_iter().flatten().collect();
+        if !tip.is_empty() {
+            resp = tooltip(resp, p, &tip.join("\n"), None);
+        }
+    }
     let spoken = format!("{title}, {state_label}, {model_or_provider}");
     resp.widget_info(|| WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &spoken));
     if archive {

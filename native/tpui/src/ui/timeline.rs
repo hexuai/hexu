@@ -25,6 +25,7 @@ use crate::ui::find;
 use crate::ui::fit;
 use crate::ui::question::{short_title, show_question};
 use crate::ui::settings;
+use crate::ui::subagents::state_color;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
@@ -3940,12 +3941,7 @@ pub(super) fn show_linked_subagents(
                                 Some(model) => format!("{} · {}", desc.state_label(), model),
                                 None => desc.state_label().to_owned(),
                             };
-                            let meta_color = match desc.agent_status() {
-                                AgentStatus::Running => p.dot_running,
-                                AgentStatus::Failed => p.dot_danger,
-                                AgentStatus::RateLimited => p.dot_rate_limit,
-                                _ => p.foreground_muted,
-                            };
+                            let meta_color = state_color(p, desc.agent_status(), p.surface1);
                             ui.label(
                                 egui::RichText::new(meta)
                                     .font(ui_font(Weight::Regular, 12.0))
@@ -5425,13 +5421,13 @@ mod tests {
         assert_eq!(tool_icon("subagent", None), Icon::Bot);
         assert_eq!(tool_icon("delegate_to_agent", None), Icon::Bot);
         assert_eq!(tool_icon("run_workflow", None), Icon::Bot);
-        assert_eq!(tool_icon("post_message", None), Icon::MessageSquare);
-        assert_eq!(tool_icon("Board post", None), Icon::MessageSquare);
-        assert_eq!(tool_icon("Read board", None), Icon::MessageSquare);
         assert_eq!(tool_icon("swarm", None), Icon::Bot);
         assert_eq!(tool_icon("SendMessage", None), Icon::MessageSquare);
         assert_eq!(tool_icon("send_input", None), Icon::MessageSquare);
         assert_eq!(tool_icon("send_message", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("post_message", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("Board post", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("Read board", None), Icon::MessageSquare);
         assert_eq!(tool_icon("wait_agent", None), Icon::Clock);
         assert_eq!(tool_icon("close_agent", None), Icon::CircleStop);
         assert_eq!(tool_icon("TaskStop", None), Icon::CircleStop);

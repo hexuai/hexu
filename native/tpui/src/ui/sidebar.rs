@@ -23,6 +23,7 @@ use crate::ui::help;
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
+use crate::ui::subagents::state_color;
 use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu,
@@ -2814,6 +2815,7 @@ fn draw_provider_subagent_row(
         && state.viewing_provider_subagent.as_ref().is_some_and(|(parent, sub)| {
             parent == parent_agent_id && sub == subagent_id
         });
+    let under = if selected { p.surface_sidebar_selected } else { p.surface_sidebar };
     let p = &p.in_row(selected);
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
@@ -2847,19 +2849,13 @@ fn draw_provider_subagent_row(
             archived = true;
         }
     } else if !two_line {
-        let state_color = match status {
-            AgentStatus::Running => p.dot_running,
-            AgentStatus::Failed => p.dot_danger,
-            AgentStatus::RateLimited => p.dot_rate_limit,
-            _ => p.foreground_extra_muted,
-        };
         let painted = paint_cached_text(
             ui.painter(),
             Pos2::new(right, title_y),
             Align2::RIGHT_CENTER,
             state_label,
             ui_font(Weight::Regular, 11.0),
-            state_color,
+            state_color(p, status, under),
         );
         right -= painted.width() + 8.0;
     }
@@ -2880,12 +2876,6 @@ fn draw_provider_subagent_row(
         title_color,
     );
     if two_line {
-        let meta_color = match status {
-            AgentStatus::Running => p.dot_running,
-            AgentStatus::Failed => p.dot_danger,
-            AgentStatus::RateLimited => p.dot_rate_limit,
-            _ => p.foreground_extra_muted,
-        };
         fit::paint_text(
             ui.painter(),
             left,
@@ -2893,7 +2883,7 @@ fn draw_provider_subagent_row(
             (slot.right() - TRAILING_X - left).max(0.0),
             meta,
             ui_font(Weight::Regular, 11.0),
-            meta_color,
+            state_color(p, status, under),
         );
     }
     resp.widget_info(|| {
