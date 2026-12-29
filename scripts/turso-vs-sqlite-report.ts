@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Aggregates all Turso vs SQLite benchmark, Paseo test-suite, concurrency, interop,
- * and 1 -> 100B scaling measurements into docs/turso-vs-sqlite.{json,html}.
+ * and 1 -> 100B scaling measurements into docs/performance/benchmarks/turso-vs-sqlite.{json,html}.
  *
  * Usage:
  *   bun scripts/turso-vs-sqlite-report.ts
@@ -11,8 +11,8 @@ import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const SCRATCH = path.join(ROOT, ".scratch/turso-bench");
-const OUT_JSON = path.join(ROOT, "docs/turso-vs-sqlite.json");
-const OUT_HTML = path.join(ROOT, "docs/turso-vs-sqlite.html");
+const OUT_JSON = path.join(ROOT, "docs/performance/benchmarks/turso-vs-sqlite.json");
+const OUT_HTML = path.join(ROOT, "docs/performance/benchmarks/turso-vs-sqlite.html");
 
 const DECADES = [
   1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000,

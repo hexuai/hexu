@@ -200,7 +200,7 @@ Verified quiet-host `v0.22.4-7` vs `v0.22.4-3` and Node `v24.22.3` (alternating 
   `preparePorfforTerminalWorkerRuntime`, content-addressed write skip in `opencode/bridge`,
   and earlier background terminal-worker launch overlapped with daemon keypair loading.
 
-[performance.md](performance.md#paseo-v0224-8) has the quiet-host comparison of `v0.22.4-8` with
+[performance.md](../performance/performance.md#paseo-v0224-8) has the quiet-host comparison of `v0.22.4-8` with
 `v0.22.4-3` and Node `v24.22.3`, the 12-decade sweeps and the physical floor.
 
 Isolated release verification passed all checks: archive + `tp-linux-x64` SHA-256 and
@@ -459,11 +459,11 @@ beside the daemon. To package a local browser build, run Paseo's
 `npm run build:daemon-web-ui` and set `PORFFOR_WEB_UI_DIR` to the resulting
 `packages/server/dist/server/web-ui` directory.
 
-Linux programs are static. [static-libs.sh](../scripts/static-libs.sh) builds their libraries from
-[pinned sources](../native/static/sources.sha256), and Zig links them with musl. The speech worker
+Linux programs are static. [static-libs.sh](../../scripts/static-libs.sh) builds their libraries from
+[pinned sources](../../native/static/sources.sha256), and Zig links them with musl. The speech worker
 links glibc instead, because sherpa-onnx and ONNX Runtime publish their archives for nothing else.
 A static program cannot load a library, so patch `32` lets `node:ffi` call the functions that
-[native/static](../native/static) lists: SQLite, the PTY library and the speech library. A new
+[native/static](../../native/static) lists: SQLite, the PTY library and the speech library. A new
 `node:ffi` function has to be added there.
 
 Porffor's synchronous `node:sqlite` binding uses that SQLite on Linux and the system's library
@@ -474,7 +474,7 @@ database layer also passed a real migration, write, close, and reopen.
 ## Record and replay
 
 Use the same Paseo commit and dependency lockfile for the Node baseline and
-the Porffor build ([build instructions](../README.md#porffor-port)). Record with the
+the Porffor build ([build instructions](../../README.md#porffor-port)). Record with the
 built Node CLI and replay with the Porffor binary itself.
 
 ```sh

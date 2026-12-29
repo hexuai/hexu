@@ -36,7 +36,7 @@ const WORK_DIR = "/tmp/stt-bench-lab";
 const AUDIO_DIR = path.join(WORK_DIR, "audio");
 const WORKER_SCRIPT = path.join(ROOT, "scripts/stt-bench-worker.mjs");
 const RESULTS_JSON = path.join(WORK_DIR, "results.json");
-const REPORT_MD = path.join(ROOT, "docs/transcription-benchmark.md");
+const REPORT_MD = path.join(ROOT, "docs/research/transcription-benchmark.md");
 
 const JFK_REF =
   "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.";

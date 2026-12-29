@@ -153,10 +153,10 @@ def main():
             "profile": middle["profile"],
             "cases": frame_cases(middle),
         })
-    docs = SCALING["ROOT"] / "docs"
+    docs = SCALING["ROOT"] / "docs" / "performance" / "benchmarks"
     (docs / "tpui-pickers.json").write_text(json.dumps(report, separators=(",", ":")).replace('{"n"', '\n{"n"') + "\n")
     (docs / "tpui-pickers.html").write_text(SCALING["page"](report, measured_only=True))
-    print("wrote docs/tpui-pickers.json and docs/tpui-pickers.html")
+    print("wrote docs/performance/benchmarks/tpui-pickers.json and docs/performance/benchmarks/tpui-pickers.html")
 
 
 if __name__ == "__main__":

@@ -244,6 +244,6 @@
   <circle cx="1080.0" cy="461.0" r="3.2" fill="#3fb950"/>
   <text x="1020.5" y="396.5" text-anchor="end" class="tick mono" style="fill:#f85149">6.8M</text>
   <text x="1076.0" y="474.0" text-anchor="end" class="tick mono" style="fill:#3fb950">1.3M</text>
-  <text x="24" y="606" class="foot">Source: docs/tpui-perf.json (Ryzen 9 9950X, Linux 7.4.0-6-cachyos, bench-fast --features bench). Interactive 22-workload report: docs/tpui-perf.html.</text>
+  <text x="24" y="606" class="foot">Source: docs/performance/benchmarks/tpui-perf.json (Ryzen 9 9950X, Linux 7.4.0-6-cachyos, bench-fast --features bench). Interactive 22-workload report: docs/performance/benchmarks/tpui-perf.html.</text>
 
 </svg>

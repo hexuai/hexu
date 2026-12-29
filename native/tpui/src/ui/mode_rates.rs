@@ -1,4 +1,4 @@
-//! Picker hints. Rates are scoped to a billing route. Sources and refresh steps in docs/model-usage.md.
+//! Picker hints. Rates are scoped to a billing route. Sources and refresh steps in docs/guides/model-usage.md.
 mod catalog;
 mod factory;
 

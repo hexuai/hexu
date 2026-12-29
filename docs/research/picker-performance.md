@@ -1,6 +1,6 @@
 # Desktop pickers and web turn timing
 
-[Interactive charts](tpui-pickers.html) · [Measurements and sample ranges](tpui-pickers.json)
+[Interactive charts](../performance/benchmarks/tpui-pickers.html) · [Measurements and sample ranges](../performance/benchmarks/tpui-pickers.json)
 
 ## Scope and acceptance
 
@@ -38,13 +38,13 @@ Mentions cleared >=10% at 100 agents; empty split at 1,000. At 10K: final CPU ra
 
 ## Profiles
 
-User-instruction sampling active only during perf-counter windows; widths estimate instructions/frame from period and op count. Differentials use baseline widths to keep removed work visible. Reverse views and folded stacks live in [picker-profiles/](picker-profiles/).
+User-instruction sampling active only during perf-counter windows; widths estimate instructions/frame from period and op count. Differentials use baseline widths to keep removed work visible. Reverse views and folded stacks live in [picker-profiles/](../performance/benchmarks/picker-profiles/).
 
 | Frame | Before | After | Differential | Period | Samples before -> after |
 |---|---|---|---|---:|---:|
-| Empty split | [SVG](picker-profiles/split_empty-before.svg) | [SVG](picker-profiles/split_empty-after.svg) | [SVG](picker-profiles/split_empty-diff-before.svg) | 1,000,003 | 13,920 -> 36 |
-| Bare mention | [SVG](picker-profiles/mention-before.svg) | [SVG](picker-profiles/mention-after.svg) | [SVG](picker-profiles/mention-diff-before.svg) | 50,009 | 2,355 -> 357 |
-| Partial mention | [SVG](picker-profiles/partial-before.svg) | [SVG](picker-profiles/partial-after.svg) | [SVG](picker-profiles/partial-diff-before.svg) | 50,009 | 2,209 -> 703 |
+| Empty split | [SVG](../performance/benchmarks/picker-profiles/split_empty-before.svg) | [SVG](../performance/benchmarks/picker-profiles/split_empty-after.svg) | [SVG](../performance/benchmarks/picker-profiles/split_empty-diff-before.svg) | 1,000,003 | 13,920 -> 36 |
+| Bare mention | [SVG](../performance/benchmarks/picker-profiles/mention-before.svg) | [SVG](../performance/benchmarks/picker-profiles/mention-after.svg) | [SVG](../performance/benchmarks/picker-profiles/mention-diff-before.svg) | 50,009 | 2,355 -> 357 |
+| Partial mention | [SVG](../performance/benchmarks/picker-profiles/partial-before.svg) | [SVG](../performance/benchmarks/picker-profiles/partial-after.svg) | [SVG](../performance/benchmarks/picker-profiles/partial-diff-before.svg) | 50,009 | 2,209 -> 703 |
 
 Empty split compares baseline vs `4e9458a` (filter + libc = 98.4% of baseline). Mentions compare baseline vs `58fedd2` (ranking = 958 and 984 baseline samples). Under 8 KiB DWARF stack windows, 14, 338, and 656 candidate samples lacked resolved frames (cannot rank remaining functions). No lost events; profiled separately from acceptance runs. `bpftrace` denied (no `CAP_DAC_READ_SEARCH`); kernel/scheduler/I/O/off-CPU stacks unmeasured.
 
@@ -78,7 +78,7 @@ done
 
 ## Verification and remaining costs
 
-[Desktop regression sweep](tpui-desktop-check.html) ([JSON](tpui-desktop-check.json)): 25 workloads, 130 baseline / 98 final points (forecast stopped some run-2 cases earlier); max increase at largest shared size: +4.4% (galley lookup, 431->450 ins). Separate `direct_10000` check: workspace updates, scroll, hover, long turns, palette typing, and Find stayed within 1% of baseline; Find cost 716-722 M ins/keystroke @ 10K rows in both builds (initial search lays out unmeasured rows; most Find stacks unresolved; changing offscreen height estimates affects scroll/search positioning and layout was under concurrent edits).
+[Desktop regression sweep](../performance/benchmarks/tpui-desktop-check.html) ([JSON](../performance/benchmarks/tpui-desktop-check.json)): 25 workloads, 130 baseline / 98 final points (forecast stopped some run-2 cases earlier); max increase at largest shared size: +4.4% (galley lookup, 431->450 ins). Separate `direct_10000` check: workspace updates, scroll, hover, long turns, palette typing, and Find stayed within 1% of baseline; Find cost 716-722 M ins/keystroke @ 10K rows in both builds (initial search lays out unmeasured rows; most Find stacks unresolved; changing offscreen height estimates affects scroll/search positioning and layout was under concurrent edits).
 
 ```sh
 python3 scripts/tpui-scale-report.py --output-stem tpui-desktop-check

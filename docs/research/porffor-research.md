@@ -58,7 +58,7 @@ Porffor's `bench/` programs, patched pin + clang, median CPU of 3 runs (shared h
 | `json_stringify` | 26 ms | 5 ms | 5 ms | 48 ms | 511 / 280 KB |
 | `string_methods` | 7 ms | 2 ms | 2 ms | 41 ms | 825 / 498 KB |
 
-`-O2` cut CPU 3.5–10× and halved size vs `-O0`; `-O3` added nothing (Node includes ~40 ms startup; [performance](performance.md) has Paseo numbers).
+`-O2` cut CPU 3.5–10× and halved size vs `-O0`; `-O3` added nothing (Node includes ~40 ms startup; [performance](../performance/performance.md) has Paseo numbers).
 
 ### Paseo v0.22.4 to C & moving to alpha 28
 
