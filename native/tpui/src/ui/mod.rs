@@ -378,7 +378,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
     show_loss_question(&ctx, state);
-    let is_covered = state.loss_question.is_some() || state.yolo_confirm_open || state.detach_confirm_agent.is_some() || state.command_center.open;
+    let is_covered = state.loss_question.is_some() || state.yolo_confirm_open || state.detach_confirm_agent.is_some() || state.command_center.open || browser::is_dialog_open(state);
     bug_reports::show_question(&ctx, state, is_covered);
     bug_reports::show_stop_question(&ctx, state, is_covered);
     crate::markdown::show_file_preview(
@@ -1554,6 +1554,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
         || bug_reports::is_question_open(state)
+        || browser::is_dialog_open(state)
         || (state.active_view == ActiveView::Settings && bug_reports::is_confirming(ctx))
         || (state.active_view == ActiveView::Skills && state.skills.pending.is_some())
         || explorer::is_diff_open(state)
@@ -2110,7 +2111,7 @@ mod tests {
         }
     }
 
-    fn run_pass(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) {
+    pub fn run_pass(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) {
         let mut out = ctx.run_ui(raw_input(events), |ui| render_app(ui, state));
         out.textures_delta.clear();
     }
@@ -2188,7 +2189,7 @@ mod tests {
         assert_eq!(state.selected_agent_id.as_deref(), Some("sidebar-source"));
     }
 
-    fn key_press(key: Key) -> Vec<egui::Event> {
+    pub fn key_press(key: Key) -> Vec<egui::Event> {
         vec![egui::Event::Key {
             key,
             physical_key: None,
