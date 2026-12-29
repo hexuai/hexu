@@ -326,9 +326,11 @@ pub fn provider_child_row(
     paint_status_indicator(ui.painter(), mark_at, desc.agent_status(), p, state.anim_time());
     let mut right = rect.right() - 8.0;
     let mut archive = false;
+    // The daemon refuses to archive one that is still running.
+    let can_archive = desc.agent_status() != AgentStatus::Running;
     if state.is_archiving_subagent(&desc.id, Some(&desc.parent_agent_id)) {
         right -= paint_archiving(ui, p, Pos2::new(right, cy));
-    } else if hovered {
+    } else if hovered && can_archive {
         archive = IconButton::new(Icon::Archive, "Archive")
             .small()
             .danger()
@@ -479,6 +481,46 @@ mod tests {
         let texts: Vec<_> = parts.iter().map(|(_, text)| text.as_str()).collect();
         assert_eq!(texts, ["1 needs input", "1 failed", "2 working"]);
         assert_eq!(busy_parts(&[NeedsInput, NeedsInput])[0].1, "2 need input");
+    }
+
+    #[test]
+    fn only_a_finished_provider_subagent_can_be_archived() {
+        for (status, archives) in [("running", false), ("completed", true), ("failed", true)] {
+            let (ctx, state) = test_ctx_and_state();
+            let p = state.palette;
+            let desc: ProviderSubagentDescriptor = serde_json::from_value(serde_json::json!({
+                "id": "sub-1", "parentAgentId": "parent-1", "title": "docs", "status": status,
+            }))
+            .unwrap();
+            let mut picked = None;
+            let mut frame = |events: Vec<egui::Event>| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+                    events,
+                    ..Default::default()
+                };
+                let mut right = Pos2::ZERO;
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let top = ui.cursor().min;
+                    right = Pos2::new(ui.max_rect().right() - 14.0, top.y + MENU_ROW_HEIGHT * 0.5);
+                    picked = provider_child_row(ui, &state, &p, &desc).or(picked.take());
+                });
+                out.textures_delta.clear();
+                right
+            };
+            let at = frame(Vec::new());
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(at)]);
+            frame(vec![button(true)]);
+            frame(vec![button(false)]);
+            assert_eq!(matches!(picked, Some(Link::ArchiveProvider { .. })), archives, "{status}");
+            assert_eq!(matches!(picked, Some(Link::OpenProvider { .. })), !archives, "{status}");
+        }
     }
 
     #[test]
