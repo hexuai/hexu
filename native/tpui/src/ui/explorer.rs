@@ -1112,6 +1112,7 @@ fn show_changes_header_or_turn_edits(ui: &mut Ui, state: &mut AppState) -> bool 
         font_size: state.config.content_font_size,
         code_font_size: state.config.code_font_size,
         wrap: true,
+        raw: false,
     };
     egui::ScrollArea::vertical().id_salt((key, id)).show(ui, |ui| {
         egui::Frame::new().inner_margin(10).show(ui, |ui| {
