@@ -1464,7 +1464,7 @@ fn show_sidebar_section(
         let nested_subtitle = if config.builtin_plugin_uis.use_nested_workspaces() {
             "Places a project inside the one that contains it."
         } else {
-            "Nested workspaces are off in the plugin settings."
+            "Nested projects are off in the plugin settings."
         };
         setting_row(
             ui,
