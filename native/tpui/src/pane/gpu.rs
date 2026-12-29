@@ -36,6 +36,11 @@ pub fn render_state() -> Option<RenderState> {
     GPU.with_borrow(|gpu| gpu.as_ref().map(|gpu| gpu.render.clone()))
 }
 
+/// What a shader needs to draw with a texture. `None` while the renderer does not have it.
+pub fn texture_binding(id: TextureId) -> Option<wgpu::BindGroup> {
+    GPU.with_borrow(|gpu| Some(gpu.as_ref()?.render.renderer.read().texture(&id)?.bind_group.clone()))
+}
+
 pub fn is_used() -> bool {
     GPU.with_borrow(Option::is_some)
 }

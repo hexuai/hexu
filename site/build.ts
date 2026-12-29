@@ -1,0 +1,246 @@
+// Builds the GitHub Pages site into builds/site: `bun site/build.ts`, then `bun site/build.ts serve` to look at it.
+//
+// Pictures and guides are found by file name anywhere below docs/, so they can move between folders.
+// The build fails when a guide, heading or picture is missing. Benchmark numbers come from README.md
+// and downloads from the latest GitHub release.
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join, relative } from "node:path";
+
+const REPO = "maci0/turbopaseo";
+const GITHUB = `https://github.com/${REPO}`;
+const ROOT = join(import.meta.dir, "..");
+const OUT = join(ROOT, "builds/site");
+
+export type Release = { tag_name: string; assets: { name: string; size: number; browser_download_url: string }[] };
+
+const escapeHtml = (text: string) =>
+  text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
+
+const docFiles = readdirSync(join(ROOT, "docs"), { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile())
+  .map((entry) => join(entry.parentPath, entry.name));
+
+function findDoc(name: string): string | undefined {
+  const found = docFiles.filter((file) => basename(file) === name);
+  if (found.length > 1) throw new Error(`docs/ has more than one ${name}: ${found.join(", ")}`);
+  return found[0];
+}
+
+/** The anchors GitHub gives to the headings of a Markdown file. */
+export function anchors(markdown: string): Set<string> {
+  const seen = new Set<string>();
+  for (const [, heading] of markdown.replace(/^```.*?^```/gms, "").matchAll(/^#{1,6} +(.+)$/gm)) {
+    const text = heading.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim().toLowerCase();
+    const slug = text.replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
+    let unique = slug;
+    for (let n = 1; seen.has(unique); n++) unique = `${slug}-${n}`;
+    seen.add(unique);
+  }
+  return seen;
+}
+
+/** The GitHub address of `guide.md#heading`. README.md is the one of the repository. */
+export function docUrl(target: string): string {
+  const [name, anchor] = target.split("#");
+  const file = name === "README.md" ? join(ROOT, name) : findDoc(name);
+  if (!file) throw new Error(`docs/ has no ${name}`);
+  if (anchor && !anchors(readFileSync(file, "utf8")).has(anchor)) throw new Error(`${name} has no heading #${anchor}`);
+  return `${GITHUB}/blob/main/${relative(ROOT, file).replaceAll("\\", "/")}${anchor ? `#${anchor}` : ""}`;
+}
+
+function findPicture(name: string): string | undefined {
+  return findDoc(`${name}.webp`) ?? findDoc(`${name}.png`);
+}
+
+/** Writes the picture in full and smaller widths and returns what an `<img>` needs to choose one. */
+async function picture(name: string): Promise<{ full: string; srcset: string; width: number; height: number }> {
+  const file = findPicture(name);
+  if (!file) throw new Error(`docs/ has no picture ${name}`);
+  const data = await Bun.file(file).arrayBuffer();
+  const { width, height } = await new Bun.Image(data).metadata();
+  const sizes = [640, 1000, width].filter((size, i, all) => size <= width && all.indexOf(size) === i);
+  for (const size of sizes) {
+    await Bun.write(join(OUT, `images/${name}-${size}.webp`), await new Bun.Image(data).resize(size).webp({ quality: 84 }).bytes());
+  }
+  const url = (size: number) => `images/${name}-${size}.webp`;
+  return { full: url(width), srcset: sizes.map((size) => `${url(size)} ${size}w`).join(", "), width, height };
+}
+
+/** `{{shot name | alt | sizes}}`: a picture that opens in full size. */
+async function shot(name: string, alt: string, sizes: string): Promise<string> {
+  const { full, srcset, width, height } = await picture(name);
+  return `<a class="shot" href="${full}"><img src="${full}" srcset="${srcset}" sizes="${sizes}" width="${width}" height="${height}" alt="${escapeHtml(alt)}" loading="lazy" decoding="async"></a>`;
+}
+
+/** The hero picture in the colors of the visitor's system. */
+async function hero(alt: string): Promise<string> {
+  const [dark, light] = [await picture("tpui-hero-dark"), await picture("tpui-hero-light")];
+  const sizes = "(min-width: 1280px) 1200px, 94vw";
+  return `<picture><source media="(prefers-color-scheme: dark)" srcset="${dark.srcset}" sizes="${sizes}"><img src="${light.full}" srcset="${light.srcset}" sizes="${sizes}" width="${light.width}" height="${light.height}" alt="${escapeHtml(alt)}" fetchpriority="high"></picture>`;
+}
+
+const STACKS = ["Node + Electron", "Node + TPUI", "Native + TPUI"];
+
+/** The medians table of README.md as bar charts. */
+export function benchmarks(readme: string): string {
+  if (!readme.includes(`| Metric | ${STACKS.join(" | ")} |`)) throw new Error("The columns of the medians table in README.md changed");
+  const metrics = [
+    { row: "UI ready and connected", title: "UI ready and connected", part: 0 },
+    { row: "Cold start including daemon", title: "Cold start including the daemon", part: 0 },
+    { row: "Combined memory (RSS / PSS)", title: "Combined memory (PSS)", part: 1 },
+  ];
+  return metrics
+    .map(({ row, title, part }) => {
+      const line = readme.split("\n").find((text) => text.startsWith(`| ${row} |`));
+      if (!line) throw new Error(`README.md has no medians for ${row}`);
+      const cells = line.split("|").slice(2, 5).map((cell) => cell.trim());
+      const unit = cells[0].split(" ").at(-1);
+      const values = cells.map((cell) => cell.replace(` ${unit}`, "").split(" / ")[part]);
+      const numbers = values.map((value) => Number(value.replaceAll(",", "")));
+      if (numbers.length !== 3 || numbers.some((n) => !(n > 0))) throw new Error(`Cannot read the medians for ${row}: ${line}`);
+      const rows = numbers.map((n, i) => {
+        const width = ((100 * n) / Math.max(...numbers)).toFixed(1);
+        return `<tr><th scope="row">${STACKS[i]}</th><td><svg class="bar" viewBox="0 0 100 1" preserveAspectRatio="none" aria-hidden="true"><rect width="${width}" height="1"/></svg></td><td class="value">${values[i]} ${unit}</td></tr>`;
+      });
+      return `<table class="bars"><caption>${title}</caption><tbody>${rows.join("")}</tbody></table>`;
+    })
+    .join("\n");
+}
+
+const DOWNLOADS = [
+  {
+    system: "Linux x64",
+    files: [
+      ["tpui-linux-x64.AppImage", "TPUI AppImage"],
+      ["tpui-linux-x64.flatpak", "TPUI Flatpak"],
+      ["tpui-linux-x64", "TPUI program"],
+      ["tp-linux-x64", "tp, installs the daemon and TPUI"],
+    ],
+    note: "TPUI needs glibc 2.28 or newer, Vulkan or OpenGL, and Wayland or X11.",
+  },
+  {
+    system: "macOS",
+    files: [
+      ["tpui-macos.dmg", "TPUI disk image, Apple silicon and Intel"],
+      ["tp-darwin-arm64", "tp for Apple silicon"],
+      ["tp-darwin-x64", "tp for Intel"],
+    ],
+    note: "TPUI needs macOS 13 or newer. It is not notarized: allow it in System Settings, Privacy & Security after the first start fails.",
+  },
+  {
+    system: "Windows x64",
+    files: [
+      ["tpui-windows-x64.exe", "TPUI program"],
+      ["tp-windows-x64.exe", "tp, rename it to tp.exe and run tp install"],
+    ],
+    note: "TPUI needs Windows 10 or newer. It is not signed: choose More info, then Run anyway. Keep it in a folder you may write to, so it can update itself.",
+  },
+];
+
+/** Links for the files in the release. Files that it lacks are named without a link. */
+export function downloads(release: Release): string {
+  const tag = escapeHtml(release.tag_name);
+  const columns = DOWNLOADS.map(({ system, files, note }) => {
+    const items = files.map(([name, label]) => {
+      const asset = release.assets.find((a) => a.name === name);
+      if (!asset) return `<li class="missing"><span>${name}</span><small>${label}. Not in ${tag}.</small></li>`;
+      if (!asset.browser_download_url.startsWith(`${GITHUB}/releases/download/`)) throw new Error(`Unexpected address of ${name}`);
+      return `<li><a href="${escapeHtml(asset.browser_download_url)}">${name}</a><small>${label}. ${(asset.size / 1e6).toFixed(1)} MB</small></li>`;
+    });
+    return `<div><h4>${system}</h4><ul>${items.join("")}</ul><p>${escapeHtml(note)}</p></div>`;
+  });
+  const alone = release.assets.some((a) => /^tpui-(linux|macos|windows)/.test(a.name) && !a.name.endsWith(".sha256"));
+  const gap = alone
+    ? ""
+    : `<p class="gap">${tag} has no separate TPUI files. On Linux x64 the installer includes TPUI. On macOS and Windows, <a href="${docUrl("tpui.md#install-or-build")}">build it from source</a> or watch the <a href="${GITHUB}/releases">releases</a>.</p>`;
+  return `${gap}<div class="systems">${columns.join("")}</div>`;
+}
+
+/** One of the glass themes. It says so while docs/ has no picture of it. */
+async function glass(name: string, title: string, text: string): Promise<string> {
+  const file = findPicture(`tpui-${name}`);
+  const about = file
+    ? `<p>${text}</p><p>Start it with <code>tpui --theme ${name}</code>.</p>`
+    : `<p>This theme is in development. Its screenshot appears here when the theme is part of TPUI.</p>`;
+  const image = file ? await shot(`tpui-${name}`, `TPUI in the ${title} theme`, "(min-width: 1000px) 780px, 94vw") : "";
+  return `<article class="look ${name}${file ? "" : " pending"}"><div class="wrap"><div class="dialog"><h3>${title}</h3><div class="body">${about}</div></div>${image}</div></article>`;
+}
+
+/** Numbers that index.html quotes, with the file that has to contain them. */
+const QUOTED: [string, string][] = [
+  ["README.md", "43.25–43.31 ms on native versus 436.7–438.8 ms on Node"],
+  ["README.md", "Node handled more concurrent `fetchAgents` requests and had lower median `checkoutStatus` latency"],
+  ["README.md", "Medians from three alternating rounds with a 1200×800 window and software rendering under Xvfb"],
+  ["performance-tpui.md", "503.7 MB / 1,132.3 MB"],
+  ["performance-tpui.md", "98.2 MB / 379.7 MB"],
+];
+
+async function latestRelease(): Promise<Release> {
+  const token = process.env.GITHUB_TOKEN;
+  const response = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+    headers: { Accept: "application/vnd.github+json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error(`GitHub answered ${response.status} for the latest release`);
+  return (await response.json()) as Release;
+}
+
+async function replaceAsync(text: string, pattern: RegExp, make: (...groups: string[]) => string | Promise<string>) {
+  const parts = await Promise.all([...text.matchAll(pattern)].map(([, ...groups]) => make(...groups.map((g) => g.trim()))));
+  return text.replace(pattern, () => parts.shift() ?? "");
+}
+
+export async function build(release: Release): Promise<void> {
+  const readme = readFileSync(join(ROOT, "README.md"), "utf8");
+  for (const [name, text] of QUOTED) {
+    const file = name === "README.md" ? join(ROOT, name) : findDoc(name);
+    if (!file || !readFileSync(file, "utf8").includes(text)) throw new Error(`${name} no longer says "${text}". Update site/index.html`);
+  }
+  const versions = readme.match(/Paseo (v[\d.]+) and TurboPaseo (v[\w.-]+) on a four-core Linux VM/);
+  if (!versions) throw new Error("README.md no longer names the measured versions");
+
+  rmSync(OUT, { recursive: true, force: true });
+  mkdirSync(join(OUT, "images"), { recursive: true });
+  cpSync(join(import.meta.dir, "assets"), join(OUT, "assets"), { recursive: true });
+
+  let html = readFileSync(join(import.meta.dir, "index.html"), "utf8");
+  html = await replaceAsync(html, /\{\{shot ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g, shot);
+  html = await replaceAsync(html, /\{\{glass ([^|}]+)\|([^|}]+)\|([^|}]+)\}\}/g, glass);
+  html = await replaceAsync(html, /\{\{hero ([^}]+)\}\}/g, hero);
+  html = await replaceAsync(html, /"doc:([^"]+)"/g, (target) => `"${docUrl(target)}"`);
+  html = html
+    .replace("{{benchmarks}}", () => benchmarks(readme))
+    .replace("{{downloads}}", () => downloads(release))
+    .replaceAll("{{release}}", escapeHtml(release.tag_name))
+    .replaceAll("{{measured-paseo}}", versions[1])
+    .replaceAll("{{measured-tp}}", versions[2]);
+  const left = html.match(/\{\{[^}]*\}\}|"doc:[^"]*"/);
+  if (left) throw new Error(`index.html has an unknown placeholder: ${left[0]}`);
+  writeFileSync(join(OUT, "index.html"), html);
+
+  const logo = findDoc("logo.png");
+  const card = findPicture("tpui-hero-dark");
+  if (!logo || !card) throw new Error("docs/ has no logo.png or tpui-hero-dark");
+  await Bun.write(join(OUT, "images/logo.png"), await new Bun.Image(await Bun.file(logo).arrayBuffer()).resize(96).png().bytes());
+  await Bun.write(join(OUT, "images/card.jpg"), await new Bun.Image(await Bun.file(card).arrayBuffer()).resize(1200).jpeg({ quality: 85 }).bytes());
+}
+
+if (import.meta.main) {
+  if (process.argv[2] === "serve") {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: Number(process.env.PORT ?? 8080),
+      async fetch(request) {
+        // The path below which GitHub Pages serves the site.
+        const path = new URL(request.url).pathname;
+        if (!path.startsWith("/turbopaseo/")) return Response.redirect("/turbopaseo/");
+        const file = Bun.file(join(OUT, path.slice("/turbopaseo/".length) || "index.html"));
+        return (await file.exists()) ? new Response(file) : new Response("Not found", { status: 404 });
+      },
+    });
+    console.log(`http://127.0.0.1:${server.port}/turbopaseo/`);
+  } else {
+    await build(await latestRelease());
+    console.log(`Built ${relative(process.cwd(), OUT)}`);
+  }
+}

@@ -85,6 +85,17 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=IOKit");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
     }
+    println!("cargo:rerun-if-changed=src/glibc.c");
+    let is_target = |key: &str, value: &str| env::var(key).as_deref() == Ok(value);
+    if is_target("CARGO_CFG_TARGET_OS", "linux") && is_target("CARGO_CFG_TARGET_ENV", "gnu") {
+        // Before libghostty-vt, and without what would drop the symbol versions or call itself.
+        cc::Build::new()
+            .file("src/glibc.c")
+            .flag("-fno-builtin")
+            .flag("-fno-lto")
+            .compile("tpui_glibc");
+        println!("cargo:rustc-link-lib=dylib=m");
+    }
     let Some(prefix) = env::var_os("TPUI_GHOSTTY_PREFIX").map(PathBuf::from).or_else(built_here) else {
         println!("cargo:warning=no terminals in this build, since libghostty-vt is missing: run `make tpui-ghostty`");
         return;

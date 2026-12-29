@@ -17,6 +17,7 @@ struct Window {
     images: Vec<TextureId>,
     /// Visible filled rectangles from the last frame.
     rects: Vec<Rect>,
+    shapes: Vec<ClippedShape>,
     delay: Duration,
     /// The colors of the filled rectangles under the texts of the last frame.
     fills: Vec<Color32>,
@@ -29,8 +30,8 @@ impl Window {
         let mut state = AppState::new(url, None, theme, text, None, config);
         state.selected_agent_id = Some("agent".into());
         let (panes, changes) = Default::default();
-        let (texts, images, rects, fills) = Default::default();
-        Self { ctx, state, panes, changes, time: 0.0, texts, images, rects, delay: Duration::ZERO, fills }
+        let (texts, images, rects, shapes, fills) = Default::default();
+        Self { ctx, state, panes, changes, time: 0.0, texts, images, rects, shapes, delay: Duration::ZERO, fills }
     }
 
     fn frame(&mut self, events: Vec<Event>, mut body: impl FnMut(&mut Ui)) {
@@ -67,6 +68,7 @@ impl Window {
             })
             .collect();
         self.images = out.shapes.iter().map(|s| s.shape.texture_id()).filter(|id| *id != TextureId::default()).collect();
+        self.shapes = out.shapes;
     }
 
     /// Paints until nothing is new to the window.
@@ -799,6 +801,113 @@ fn a_row_stays_kept_across_fractional_scale_scroll_rounding() {
     }
 }
 
+/// How the parts below look. A change of one field has to show.
+#[derive(Clone, Copy)]
+struct Painted {
+    text: &'static str,
+    size: f32,
+    color: Color32,
+    fallback: Color32,
+    at: Pos2,
+    corner: f32,
+    mesh: Color32,
+    clip: Rect,
+    row: &'static str,
+    row_height: f32,
+    moves: bool,
+}
+
+const PAINTED: Painted = Painted {
+    text: "own",
+    size: 14.0,
+    color: Color32::WHITE,
+    fallback: Color32::WHITE,
+    at: pos2(20.0, 120.0),
+    corner: 4.0,
+    mesh: Color32::RED,
+    clip: VIEW,
+    row: "row",
+    row_height: 30.0,
+    moves: false,
+};
+
+fn paint_panel(ui: &mut Ui, look: Painted) {
+    show(ui, Pane::Conversation, VIEW, |ui| {
+        text_row(ui, row_part("row in a picture"), look.row_height, &Cell::new(0), look.row);
+        let painter = ui.painter().with_clip_rect(look.clip);
+        // Laid out anew each time, as texts are that were not shown for a while.
+        let job = egui::text::LayoutJob::simple_singleline(look.text.into(), egui::FontId::proportional(look.size), look.color);
+        let galley = Arc::new((*painter.layout_job(job)).clone());
+        painter.galley(look.at, galley, look.fallback);
+        painter.rect_filled(Rect::from_min_size(look.at, vec2(30.0, 10.0)), look.corner, Color32::BLUE);
+        let mut mesh = egui::Mesh::default();
+        mesh.add_colored_rect(Rect::from_min_size(look.at, vec2(5.0, 5.0)), look.mesh);
+        painter.add(Shape::Vec(vec![Shape::mesh(mesh)]));
+        if look.moves {
+            moving(&painter, Rect::from_min_size(look.at, vec2(5.0, 5.0)), 0.0, move |painter, _| {
+                painter.circle_filled(look.at, 2.0, Color32::GREEN);
+            });
+        }
+        0.0
+    });
+}
+
+#[test]
+fn a_part_that_looks_as_before_a_click_takes_its_picture_over() {
+    let mut window = Window::new();
+    window.settle(|ui| paint_panel(ui, PAINTED));
+    window.frame(vec![Event::PointerMoved(pos2(300.0, 200.0))], |ui| paint_panel(ui, PAINTED));
+    let before = window.shapes.clone();
+    let click = |pressed| Event::PointerButton {
+        pos: pos2(300.0, 200.0),
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    window.frame(vec![click(true)], |ui| paint_panel(ui, PAINTED));
+    window.frame(vec![click(false)], |ui| paint_panel(ui, PAINTED));
+    assert!(KEPT.with_borrow(|kept| kept.is_empty()), "a click keeps nothing");
+    take_counts();
+    window.frame(Vec::new(), |ui| paint_panel(ui, PAINTED));
+    let counts = take_counts();
+    assert_eq!(counts.get("Conversation painted"), Some(&1));
+    assert_eq!(counts.get("pictures taken over"), Some(&2), "the row and the panel");
+    assert!(window.shapes == before);
+}
+
+#[test]
+fn a_part_is_never_shown_with_the_picture_of_another_look() {
+    type Change = fn(&mut Painted);
+    let looks: [(&str, Change, u32); 11] = [
+        ("text", |l| l.text = "new", 1),
+        ("size", |l| l.size = 15.0, 1),
+        ("color", |l| l.color = Color32::RED, 1),
+        ("fallback", |l| (l.color, l.fallback) = (Color32::PLACEHOLDER, Color32::RED), 1),
+        ("place", |l| l.at.x += 1.0, 1),
+        ("corner", |l| l.corner = 5.0, 1),
+        ("mesh", |l| l.mesh = Color32::GREEN, 1),
+        ("clip", |l| l.clip = Rect::from_min_size(Pos2::ZERO, vec2(30.0, 300.0)), 1),
+        ("row", |l| l.row = "wor", 0),
+        ("height of a row", |l| l.row_height = 31.0, 1),
+        ("something that moves", |l| l.moves = true, 1),
+    ];
+    for (what, change, taken) in looks {
+        let mut look = PAINTED;
+        change(&mut look);
+        let mut window = Window::new();
+        window.settle(|ui| paint_panel(ui, PAINTED));
+        take_counts();
+        changed();
+        window.frame(Vec::new(), |ui| paint_panel(ui, look));
+        assert_eq!(take_counts().get("pictures taken over").copied().unwrap_or(0), taken, "with another {what}");
+        let after = std::mem::take(&mut window.shapes);
+        MADE.take();
+        changed();
+        window.frame(Vec::new(), |ui| paint_panel(ui, look));
+        assert!(window.shapes == after, "with another {what}");
+    }
+}
+
 #[test]
 fn wake_panes_marks_only_target_pane_dirty() {
     let mut window = Window::new();
@@ -918,4 +1027,164 @@ fn floating_scrollbar_does_not_flicker_after_retained_frames_and_collapses_on_ex
     assert_eq!(window.delay, Duration::ZERO, "leaving scrollbar requests settle frame");
     window.frame(Vec::new(), body);
     assert!((bar_width(&window) - 2.0).abs() < 0.1, "bar collapses after pointer leaves");
+}
+
+#[test]
+fn a_picture_is_made_again_for_another_scale_atlas_or_place_to_store() {
+    let ctx = Window::new().ctx;
+    let around = Surroundings {
+        clip: VIEW,
+        down: 0.0,
+        scale: 1.0,
+        atlas: (0, [64, 64]),
+        options: ctx.tessellation_options(|options| *options),
+    };
+    let picture = Rc::new(Picture { pieces: Vec::new(), folded: OnceCell::new() });
+    let made = Made { pass: 0, shapes: vec![nothing()], parts: Vec::new(), around, picture };
+    let is_same = |around: Surroundings| made.is_from(&[nothing()], &[], &around);
+    assert!(is_same(around));
+    assert!(!is_same(Surroundings { clip: VIEW.expand(1.0), ..around }));
+    assert!(!is_same(Surroundings { down: 8.0, ..around }));
+    assert!(!is_same(Surroundings { scale: 1.25, ..around }));
+    assert!(!is_same(Surroundings { atlas: (1, [64, 64]), ..around }));
+    assert!(!is_same(Surroundings { atlas: (0, [64, 128]), ..around }));
+    let options = egui::epaint::TessellationOptions { feathering: !around.options.feathering, ..around.options };
+    assert!(!is_same(Surroundings { options, ..around }));
+    let moved = ClippedShape { transform_after_tessellation: TSTransform::from_translation(vec2(1.0, 0.0)), ..nothing() };
+    assert!(!made.is_from(&[moved], &[], &around));
+}
+
+#[test]
+fn texts_are_the_same_only_when_nothing_about_them_differs() {
+    let window = Window::new();
+    let mut galleys = Vec::new();
+    let mut out = window.ctx.run_ui(RawInput::default(), |ui| {
+        let lay_out = |text: &str| ui.painter().layout_no_wrap(text.into(), egui::FontId::default(), Color32::WHITE);
+        galleys = ["one", "two"].map(lay_out).into();
+    });
+    out.textures_delta.clear();
+    let text = TextShape::new(pos2(1.0, 2.0), Arc::clone(&galleys[0]), Color32::WHITE);
+    let is_same = |other: TextShape| is_same_shape(&Shape::Text(text.clone()), &Shape::Text(other));
+    assert!(is_same(text.clone()));
+    assert!(is_same(TextShape { galley: Arc::new((*galleys[0]).clone()), ..text.clone() }));
+    for (what, other) in [
+        ("galley", TextShape { galley: Arc::clone(&galleys[1]), ..text.clone() }),
+        ("pos", TextShape { pos: pos2(1.0, 3.0), ..text.clone() }),
+        ("underline", TextShape { underline: egui::Stroke::new(1.0, Color32::RED), ..text.clone() }),
+        ("fallback color", TextShape { fallback_color: Color32::RED, ..text.clone() }),
+        ("color", TextShape { override_text_color: Some(Color32::RED), ..text.clone() }),
+        ("opacity", TextShape { opacity_factor: 0.5, ..text.clone() }),
+        ("angle", TextShape { angle: 0.5, ..text.clone() }),
+    ] {
+        assert!(!is_same(other), "another {what}");
+    }
+}
+
+#[test]
+fn a_repeated_pass_paints_only_the_part_that_asked_for_it() {
+    let mut window = Window::new();
+    let (painted, asks) = ([Cell::new(0), Cell::new(0)], Cell::new(""));
+    let ask = |ui: &Ui, who: &str| {
+        if asks.get() == who && ui.ctx().current_pass_index() == 0 {
+            ui.ctx().request_discard("a test");
+        }
+    };
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |_| {
+            painted[0].set(painted[0].get() + 1);
+            0.0
+        });
+        show(ui, Pane::Conversation, VIEW, |ui| {
+            painted[1].set(painted[1].get() + 1);
+            row(ui, row_part("asks"), |ui| {
+                ask(ui, "a row");
+                0.0
+            });
+            0.0
+        });
+        ask(ui, "the window");
+    };
+    window.settle(body);
+    for (who, events, expected) in [
+        ("nobody", Vec::new(), [1, 1]),
+        ("a row", Vec::new(), [1, 2]),
+        ("the window", Vec::new(), [2, 2]),
+        ("a row", vec![Event::Copy], [2, 2]),
+    ] {
+        asks.set(who);
+        painted.iter().for_each(|count| count.set(0));
+        changed();
+        window.frame(events, body);
+        assert_eq!(painted.each_ref().map(Cell::get), expected, "{who} asked");
+        asks.set("");
+        window.settle(body);
+    }
+}
+
+#[test]
+fn a_picture_that_is_taken_over_goes_on_with_the_newest_that_moves() {
+    let mut window = Window::new();
+    let look = Cell::new("first");
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            row(ui, row_part("spins"), |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(100.0, 20.0), Sense::hover());
+                let text = look.get();
+                moving(ui.painter(), rect, 0.0, move |painter, _| {
+                    painter.text(rect.min, egui::Align2::LEFT_TOP, text, egui::FontId::default(), Color32::WHITE);
+                });
+                write(ui, rect.left_bottom(), "still");
+                1.0
+            });
+            0.0
+        });
+    };
+    window.settle(body);
+    look.set("second");
+    take_counts();
+    changed();
+    window.frame(Vec::new(), body);
+    let counts = take_counts();
+    assert_eq!(counts.get("pictures taken over"), Some(&2), "the row and the panel");
+    window.frame(Vec::new(), body);
+    assert_eq!(take_counts().get("Sidebar painted"), None, "it is kept");
+    assert!(window.top_of("second").is_some() && window.top_of("first").is_none());
+    assert!(window.top_of("still").is_some());
+}
+
+#[test]
+fn a_fading_fill_takes_over_only_the_picture_of_the_same_one() {
+    let mut window = Window::new();
+    let (since, color) = (Cell::new(0.0), Cell::new(Color32::RED));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            row(ui, row_part("fades"), |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(100.0, 20.0), Sense::hover());
+                fading(ui.painter(), rect, CornerRadius::ZERO, color.get(), since.get());
+                write(ui, rect.min, "row");
+                1.0
+            });
+            0.0
+        });
+    };
+    motion::tick(0.0, true);
+    window.settle(body);
+    let mut frame = |ago, fill| {
+        // Nothing is stored when every frame has to paint everything.
+        window.frame(Vec::new(), body);
+        since.set(motion::now() - ago);
+        color.set(fill);
+        take_counts();
+        changed();
+        window.frame(Vec::new(), body);
+        (take_counts().get("pictures taken over").copied().unwrap_or(0), window.fills.first().copied())
+    };
+    let (_, first) = frame(0.0, Color32::RED);
+    assert!(first.is_some_and(|fill| fill.r() > 0));
+    assert_eq!(frame(0.0, Color32::RED), (2, first), "the row and the panel");
+    let (taken, blue) = frame(0.0, Color32::BLUE);
+    assert!(taken == 0 && blue.is_some_and(|fill| fill.b() > 0), "another color");
+    // Pictures are made without one that is over.
+    assert_eq!(frame(1.0, Color32::RED), (0, None), "it is over");
+    assert_eq!(frame(0.0, Color32::RED), (0, first), "the pointer left again");
 }

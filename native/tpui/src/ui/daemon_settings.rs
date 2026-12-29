@@ -1,7 +1,9 @@
 //! How the daemon runs agents. These settings apply to every window and phone connected to it.
 
 use crate::icons::{BrandIcon, Icon};
-use crate::protocol::{DaemonConfig, ProviderSnapshotEntry, WorkspaceSandboxSettings, browser_tools_patch};
+use crate::protocol::{
+    DaemonConfig, ProviderConfigField, ProviderSnapshotEntry, WorkspaceSandboxSettings, browser_tools_patch,
+};
 use crate::state::{plural, provider_entry_name};
 use crate::theme::Palette;
 use crate::ui::settings::{field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with};
@@ -622,6 +624,118 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>, level: crate::conf
                     entry.enabled = Some(on);
                     rows.patch = Some(json!({ "providers": { entry.provider.as_str(): { "enabled": on } } }));
                 }
+                if on
+                    && let Some(settings) = entry.instance_settings.as_mut()
+                {
+                    let mut updated: Option<(String, Value)> = None;
+                    let fields = settings.fields.clone();
+                    for field in &fields {
+                        match field {
+                            ProviderConfigField::Select {
+                                key,
+                                label,
+                                description,
+                                default,
+                                options,
+                                visible_when,
+                            } => {
+                                if !settings.is_visible(visible_when.as_ref()) || options.is_empty() {
+                                    continue;
+                                }
+                                let current = settings
+                                    .values
+                                    .get(key)
+                                    .and_then(Value::as_str)
+                                    .or(default.as_deref())
+                                    .or_else(|| options.first().map(|opt| opt.value.as_str()))
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                let current_label = options
+                                    .iter()
+                                    .find(|opt| opt.value == current)
+                                    .map_or(current.as_str(), |opt| opt.label.as_str())
+                                    .to_owned();
+                                let hint = description.as_deref().unwrap_or("");
+                                let mut picked: Option<String> = None;
+                                rows.ui.add_space(6.0);
+                                let sub_row = rows.ui.available_rect_before_wrap();
+                                let indented = egui::UiBuilder::new()
+                                    .max_rect(sub_row.with_min_x(sub_row.left() + ICON_COLUMN));
+                                rows.ui.scope_builder(indented, |ui| {
+                                    setting_row(ui, rows.p, label, hint, |ui| {
+                                        let id = format!("provider_setting_{}_{}", entry.provider, key);
+                                        let style = SelectStyle { width: Some(210.0), ..Default::default() };
+                                        select(ui, rows.p, &id, &current_label, style, |ui| {
+                                            for opt in options {
+                                                if menu_row(
+                                                    ui,
+                                                    rows.p,
+                                                    MenuRow {
+                                                        label: &opt.label,
+                                                        detail: opt.description.as_deref().unwrap_or(""),
+                                                        selected: opt.value == current,
+                                                        ..Default::default()
+                                                    },
+                                                )
+                                                .clicked()
+                                                {
+                                                    picked = Some(opt.value.clone());
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+                                if let Some(next_value) = picked
+                                    && next_value != current
+                                {
+                                    updated = Some((key.clone(), Value::String(next_value)));
+                                }
+                            }
+                            ProviderConfigField::Toggle {
+                                key,
+                                label,
+                                description,
+                                default,
+                                visible_when,
+                            } => {
+                                if !settings.is_visible(visible_when.as_ref()) {
+                                    continue;
+                                }
+                                let mut checked = settings
+                                    .values
+                                    .get(key)
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or_else(|| default.unwrap_or(false));
+                                let hint = description.as_deref().unwrap_or("");
+                                let mut changed = false;
+                                rows.ui.add_space(6.0);
+                                let sub_row = rows.ui.available_rect_before_wrap();
+                                let indented = egui::UiBuilder::new()
+                                    .max_rect(sub_row.with_min_x(sub_row.left() + ICON_COLUMN));
+                                rows.ui.scope_builder(indented, |ui| {
+                                    setting_row(ui, rows.p, label, hint, |ui| {
+                                        changed = toggle_switch(ui, rows.p, &mut checked, label);
+                                    });
+                                });
+                                if changed {
+                                    updated = Some((key.clone(), Value::Bool(checked)));
+                                }
+                            }
+                            ProviderConfigField::Unknown => {}
+                        }
+                    }
+                    if let Some((key, value)) = updated {
+                        settings.values.insert(key, value);
+                        rows.patch = Some(json!({
+                            "providers": {
+                                entry.provider.as_str(): {
+                                    "instanceSettings": Value::Object(settings.values.clone()),
+                                }
+                            }
+                        }));
+                    }
+                }
             }
         });
         patch = patch.or(changed);
@@ -962,5 +1076,134 @@ mod tests {
         let failed = provider_note(&entry(true, "error", Some("No login\nat x.js")));
         assert_eq!(failed.0, "No login");
         assert!(failed.1.is_some());
+    }
+
+    #[test]
+    fn provider_instance_settings_deserialize_unknown_fields_and_render_select_patch() {
+        let entry: ProviderSnapshotEntry = serde_json::from_value(json!({
+            "provider": "antigravity",
+            "label": "Antigravity",
+            "enabled": true,
+            "status": "ready",
+            "instanceSettings": {
+                "fields": [
+                    {
+                        "type": "select",
+                        "key": "queuedMessages",
+                        "label": "Queued messages",
+                        "description": "How Antigravity handles messages sent while a turn is running.",
+                        "default": "queue",
+                        "options": [
+                            { "value": "queue", "label": "Queue", "description": "Wait until the current turn finishes." },
+                            { "value": "send-immediately", "label": "Send immediately", "description": "Deliver after the active step." }
+                        ]
+                    },
+                    {
+                        "type": "toggle",
+                        "key": "extraFlag",
+                        "label": "Extra flag",
+                        "default": false
+                    },
+                    {
+                        "type": "directory",
+                        "key": "home",
+                        "label": "Config folder"
+                    },
+                    {
+                        "type": "futureWidget",
+                        "key": "unknown",
+                        "label": "Unknown"
+                    }
+                ],
+                "values": {
+                    "preservedKey": "keep-me"
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(entry.instance_settings.as_ref().unwrap().fields.len(), 4);
+
+        let mut page = Page::new(Some(DaemonConfig::default()));
+        page.providers = vec![entry];
+        page.pass(Vec::new());
+        assert!(page.shows("Queue"), "default select label should render");
+        assert!(page.shows("Extra flag"), "toggle field should render");
+
+        page.click("Extra flag");
+        assert_eq!(
+            page.patches,
+            [json!({
+                "providers": {
+                    "antigravity": {
+                        "instanceSettings": {
+                            "preservedKey": "keep-me",
+                            "extraFlag": true
+                        }
+                    }
+                }
+            })]
+        );
+
+        // Open the select menu and pick "Send immediately".
+        page.click("Queue");
+        page.pass(Vec::new());
+        page.click("Send immediately");
+        assert_eq!(
+            page.patches.last(),
+            Some(&json!({
+                "providers": {
+                    "antigravity": {
+                        "instanceSettings": {
+                            "preservedKey": "keep-me",
+                            "extraFlag": true,
+                            "queuedMessages": "send-immediately"
+                        }
+                    }
+                }
+            })),
+            "controls={:?}",
+            page.controls
+        );
+        assert!(page.shows("Send immediately"));
+    }
+
+    #[test]
+    fn provider_instance_settings_respect_visible_when_and_disabled_provider() {
+        let entry: ProviderSnapshotEntry = serde_json::from_value(json!({
+            "provider": "claude",
+            "label": "Claude",
+            "enabled": true,
+            "instanceSettings": {
+                "fields": [
+                    {
+                        "type": "toggle",
+                        "key": "shareStaticConfig",
+                        "label": "Share instructions",
+                        "default": false,
+                        "visibleWhen": { "key": "configDir", "equals": { "mode": "managed" } }
+                    }
+                ],
+                "values": {}
+            }
+        }))
+        .unwrap();
+
+        let mut page = Page::new(Some(DaemonConfig::default()));
+        page.providers = vec![entry];
+        page.pass(Vec::new());
+        assert!(!page.shows("Share instructions"), "hidden when condition is unmet");
+
+        page.providers[0]
+            .instance_settings
+            .as_mut()
+            .unwrap()
+            .values
+            .insert("configDir".into(), json!({ "mode": "managed" }));
+        page.pass(Vec::new());
+        assert!(page.shows("Share instructions"), "shown once condition matches");
+
+        page.providers[0].enabled = Some(false);
+        page.pass(Vec::new());
+        assert!(!page.shows("Share instructions"), "hidden when provider is disabled");
     }
 }

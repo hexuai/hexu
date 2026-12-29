@@ -3,6 +3,7 @@
 //! them. The same picture turns between 3D and 2D, and the time line replays how it came about.
 
 pub(in crate::ui) mod atlas;
+pub(in crate::ui) mod gpu;
 mod skybox;
 
 use crate::agent_graph::{
@@ -21,10 +22,11 @@ use crate::ui::widgets::{
 };
 use atlas::{BALL, CIRCLE, Canvas, NEBULAE, Planet, RAYS, Wrap, light, surface_of};
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, Galley, Key, Mesh, Modifiers, Painter, PointerButton, Pos2, Rect,
-    Sense, Shape, Stroke, TextureHandle, TextureId, Ui, Vec2, WidgetInfo,
+    Align2, Color32, CornerRadius, Galley, Key, Mesh, Modifiers, Painter, PointerButton, Pos2, Rect,
+    Sense, Shape, Stroke, TextureId, Ui, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
+use gpu::{LinkLook, Picture, Press};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
@@ -51,6 +53,8 @@ const LISTED: usize = 6;
 const RAISED: f32 = 0.09;
 /// From this size on the screen a planet shows its surface.
 const DETAIL: f32 = 7.0;
+/// How fast the dust turns, in radians a second.
+const DUST_SPEED: f64 = 0.006;
 /// How long the pointer rests on an agent before it lights up, and how long it stays lit after that.
 const DWELL: f64 = 0.12;
 const LINGER: f64 = 0.25;
@@ -163,13 +167,47 @@ impl Lens {
         Some(Seen { at: self.middle + Vec2::new(x, -up) * scale, scale, depth })
     }
 
-    /// Cosine and sine of the points of a context ring between two shares of it.
-    fn turns(&self, from: f32, to: f32, steps: u16) -> impl Iterator<Item = (f32, f32)> + use<> {
-        let ends = self.front + from * TAU..=self.front + to * TAU;
+    /// The part of a context ring between two shares of it.
+    fn sweep(&self, from: f32, to: f32, steps: u16) -> Sweep {
+        Sweep { start: self.front + from * TAU, end: self.front + to * TAU, steps }
+    }
+
+    /// Whether the camera sees every point within `radius` of `at`.
+    fn clears(&self, at: Vec3, radius: f32) -> bool {
+        self.see(at).is_some_and(|seen| {
+            self.dist + (seen.depth - radius) * self.rise >= self.dist * 0.06 + 4.0
+        })
+    }
+}
+
+/// A part of a circle on the disc, between two angles.
+struct Sweep {
+    start: f32,
+    end: f32,
+    steps: u16,
+}
+
+impl Sweep {
+    /// Cosine and sine of its points.
+    fn points(&self) -> impl Iterator<Item = (f32, f32)> + use<> {
+        let (ends, steps) = (self.start..=self.end, self.steps);
         (0..=steps).map(move |step| {
             let turn = egui::lerp(ends.clone(), f32::from(step) / f32::from(steps));
             (turn.cos(), turn.sin())
         })
+    }
+}
+
+/// The way of a link: from one end to the other, pulled towards the point between them.
+struct Curve {
+    from: Vec3,
+    middle: Vec3,
+    to: Vec3,
+}
+
+impl Curve {
+    fn at(&self, way: f32) -> Vec3 {
+        self.from.lerp(self.middle, way).lerp(self.middle.lerp(self.to, way), way)
     }
 }
 
@@ -202,13 +240,8 @@ static DUST: LazyLock<Vec<Dust>> = LazyLock::new(|| {
         .collect()
 });
 
-/// Cosine and sine of the points of a whole circle.
-static ROUND: LazyLock<[(f32, f32); 73]> = LazyLock::new(|| {
-    std::array::from_fn(|step| {
-        let turn = egui::lerp(0.0..=TAU, step as f32 / 72.0);
-        (turn.cos(), turn.sin())
-    })
-});
+const WHOLE: Sweep = Sweep { start: 0.0, end: TAU, steps: 72 };
+static ROUND: LazyLock<Vec<(f32, f32)>> = LazyLock::new(|| WHOLE.points().collect());
 
 /// The bars of the time line, kept while they look the same.
 #[derive(Default)]
@@ -260,6 +293,9 @@ fn smooth(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// What the thread that prepares the graph hands over: its atlas, the sky, and what draws them.
+type Drawn = (skybox::Loaded, Option<skybox::Loaded>, Option<Press>);
+
 /// How the user looks at the graph.
 pub struct View {
     now: Camera,
@@ -288,10 +324,13 @@ pub struct View {
     rect: Rect,
     /// Where the card was, so that the picture below it does not react.
     card: Rect,
-    texture: Option<TextureHandle>,
+    texture: Option<skybox::Texture>,
     skybox: Option<skybox::Texture>,
-    drawing: Option<JoinHandle<(ColorImage, Option<skybox::Loaded>)>>,
-    /// The last picture, whose memory the next one takes.
+    drawing: Option<JoinHandle<Drawn>>,
+    /// Draws the picture on the GPU, if it can.
+    press: Option<Arc<Press>>,
+    /// The last two. The next one takes the memory of the older, as the newer may still be drawn.
+    pictures: [Arc<Picture>; 2],
     mesh: Arc<Mesh>,
     /// How the surface lies on each planet, by body.
     wraps: Vec<Wrap>,
@@ -322,6 +361,8 @@ impl Default for View {
             texture: None,
             skybox: None,
             drawing: None,
+            press: None,
+            pictures: Default::default(),
             mesh: Arc::default(),
             wraps: Vec::new(),
             bars: Bars::default(),
@@ -352,18 +393,23 @@ impl View {
                     let thread = std::thread::Builder::new().name("paseo-graph".into());
                     let limit = ctx.input(|input| input.max_texture_side) as u32;
                     let render = crate::pane::render_state();
-                    let sky = move || skybox::image(limit).map(|map| skybox::Loaded::new(map, render.as_ref()));
-                    let draw = move || (atlas::draw(), sky());
+                    let draw = move || {
+                        let render = render.as_ref();
+                        let sky = skybox::image(limit).map(|map| skybox::Loaded::new(map, true, render));
+                        let press = render.and_then(|render| Press::new(render, &DUST));
+                        (skybox::Loaded::new(atlas::draw(), false, render), sky, press)
+                    };
                     self.drawing = thread.spawn(draw.clone()).ok();
                     self.drawing.is_none().then(draw)
                 }
             };
-            if let Some((atlas, sky)) = images {
-                self.texture = Some(ctx.load_texture("agent-graph", atlas, egui::TextureOptions::LINEAR));
-                self.skybox = sky.map(|map| map.texture(ctx));
+            if let Some((atlas, sky, press)) = images {
+                self.press = press.map(Arc::new);
+                self.texture = Some(atlas.texture(ctx, "agent-graph"));
+                self.skybox = sky.map(|map| map.texture(ctx, "agent-graph-skybox"));
             }
         }
-        self.texture.as_ref().map(TextureHandle::id)
+        self.texture.as_ref().map(skybox::Texture::id)
     }
 
     /// Whether the pictures it draws with are there.
@@ -544,22 +590,41 @@ impl Scene<'_> {
 
         let painter = ui.painter().clone();
         painter.rect_filled(self.view, crate::ui::CARD_RADIUS, SKY);
-        if let Some(sky) = &self.graph.view.skybox {
+        let gpu = texture.and_then(|atlas| self.gpu(&painter, atlas));
+        if let Some(sky) = self.graph.view.skybox.as_ref().filter(|_| gpu.is_none()) {
             skybox::paint(&painter, self.view, self.graph.view.now, sky);
         }
         if let Some(texture) = texture {
-            let mut canvas = Canvas::over(texture, std::mem::take(&mut self.graph.view.mesh));
+            let mut canvas = if gpu.is_some() {
+                let mut picture = Picture::over(std::mem::take(&mut self.graph.view.pictures[0]));
+                let sky = self.graph.view.skybox.as_ref().map_or(1.0, skybox::Texture::height);
+                picture.look(&self.lens, self.view, self.graph.galaxy.radius(), angle(turn, DUST_SPEED), sky);
+                Canvas::for_gpu(picture)
+            } else {
+                Canvas::over(texture, std::mem::take(&mut self.graph.view.mesh))
+            };
             let mut wraps = std::mem::take(&mut self.graph.view.wraps);
             wraps.resize_with(self.graph.galaxy.bodies.len(), Wrap::default);
             self.draw_sky(&mut canvas, turn);
             self.draw_links(&mut canvas, &shown, turn);
-            let halves = [0.0, 0.5].map(|from| self.lens.turns(from, from + 0.5, 28).collect());
+            let halves = [0.0, 0.5].map(|from| {
+                let sweep = self.lens.sweep(from, from + 0.5, 28);
+                let points = sweep.points().collect();
+                (sweep, points)
+            });
             for body in &shown {
                 self.draw_body(&mut canvas, &halves, &mut wraps[body.body], body, Some(body.body) == selected, turn);
             }
             self.graph.view.wraps = wraps;
-            self.graph.view.mesh = Arc::new(canvas.mesh);
-            painter.add(Shape::Mesh(self.graph.view.mesh.clone()));
+            if let Some((picture, (press, textures))) = canvas.picture.zip(gpu) {
+                let picture = Arc::new(picture.finish());
+                self.graph.view.pictures.swap(0, 1);
+                self.graph.view.pictures[1] = Arc::clone(&picture);
+                gpu::paint(&painter, self.view, press, picture, textures);
+            } else {
+                self.graph.view.mesh = Arc::new(canvas.mesh);
+                painter.add(Shape::Mesh(self.graph.view.mesh.clone()));
+            }
         }
         let mut discs = Vec::with_capacity(shown.len() + 1);
         discs.extend(shown.iter().map(|s| {
@@ -624,6 +689,13 @@ impl Scene<'_> {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         open
+    }
+
+    /// What draws the picture on the GPU. `None` when egui has to draw it, for example because it fades.
+    fn gpu(&self, painter: &egui::Painter, atlas: TextureId) -> Option<(Arc<Press>, gpu::Textures)> {
+        let view = &self.graph.view;
+        let press = view.press.clone().filter(|_| painter.opacity() >= 1.0)?;
+        Some((press, gpu::Textures::find(atlas, view.skybox.as_ref().map(skybox::Texture::id))?))
     }
 
     /// Fades the lights towards `focus` and what it has to do with. Returns whether they still change.
@@ -776,8 +848,10 @@ impl Scene<'_> {
             canvas.glow(view.center(), wide * 0.85, light(Color32::from_rgb(22, 30, 58), 0.9));
         }
         let reach = galaxy.radius();
-        for dust in DUST.iter() {
-            let turn = dust.turn - angle(t, 0.006);
+        // The shader has its own dust.
+        let dust = if canvas.picture.is_none() { DUST.as_slice() } else { &[] };
+        for dust in dust {
+            let turn = dust.turn - angle(t, DUST_SPEED);
             let at = Vec3::new(turn.cos() * dust.way * reach, dust.lift, turn.sin() * dust.way * reach);
             if let Some(seen) = self.lens.see(at).filter(|seen| view.contains(seen.at)) {
                 canvas.glow(seen.at, (seen.scale * dust.size).clamp(1.6, 16.0), dust.color);
@@ -799,7 +873,7 @@ impl Scene<'_> {
                 let half = Vec2::new(size * big, size * big * tall);
                 canvas.sprite(cell, seen.at, half, turn * if big > 1.5 { 1.0 } else { -1.0 }, light(system.color, strength));
             }
-            self.orbit(canvas, system.at, system.radius, ROUND.iter().copied(), (1.1, light(system.color, 0.2)));
+            self.orbit(canvas, system.at, system.radius, &WHOLE, ROUND.iter().copied(), (1.1, light(system.color, 0.2)));
         }
         if let Some(seen) = self.lens.see(Vec3::default()) {
             let size = 15.0 * seen.scale;
@@ -811,16 +885,28 @@ impl Scene<'_> {
         }
     }
 
-    /// Draws a line through points of a circle on the disc, given by their cosine and sine.
-    fn orbit(&self, canvas: &mut Canvas, center: Vec3, radius: f32, turns: impl Iterator<Item = (f32, f32)>, (width, color): (f32, Color32)) {
-        canvas.line(turns.filter_map(|(cos, sin)| {
+    /// Draws a part of a circle on the disc. `points` are those of `sweep`.
+    fn orbit(
+        &self,
+        canvas: &mut Canvas,
+        center: Vec3,
+        radius: f32,
+        sweep: &Sweep,
+        points: impl Iterator<Item = (f32, f32)>,
+        (width, color): (f32, Color32),
+    ) {
+        if let Some(picture) = canvas.picture.as_mut().filter(|_| self.lens.clears(center, radius)) {
+            picture.ring(center, radius, sweep, width, color);
+            return;
+        }
+        canvas.line(points.filter_map(|(cos, sin)| {
             let at = center + Vec3::new(cos * radius, 0.0, sin * radius);
             Some((self.lens.see(at)?.at, width, color))
         }));
     }
 
     /// A link rises above the disc in 3D and bends right to keep both directions apart.
-    fn link_curve(&self, link: &Link) -> impl Fn(f32) -> Vec3 + use<> {
+    fn link_curve(&self, link: &Link) -> Curve {
         let galaxy = &self.graph.galaxy;
         let from = link.from.map_or(Vec3::default(), |at| galaxy.bodies[at].at);
         let to = galaxy.bodies[link.to].at;
@@ -832,8 +918,7 @@ impl Scene<'_> {
         };
         let lift = Vec3::new(-gap.z * bend, far * rise, gap.x * bend);
         // Twice the lift, because the curve reaches half of what pulls it.
-        let middle = from.lerp(to, 0.5) + lift * 2.0;
-        move |way| from.lerp(middle, way).lerp(middle.lerp(to, way), way)
+        Curve { from, middle: from.lerp(to, 0.5) + lift * 2.0, to }
     }
 
     fn draw_links(
@@ -887,7 +972,7 @@ impl Scene<'_> {
                 LinkKind::Wrote => 1.0 + 0.42 * (count as f32).log2(),
             };
             let curve = self.link_curve(link);
-            let seen = |way: f32| project(curve(way));
+            let seen = |way: f32| project(curve.at(way));
             let (Some(a), Some(b)) = (seen(0.0), seen(1.0)) else {
                 continue;
             };
@@ -895,7 +980,20 @@ impl Scene<'_> {
                 continue;
             }
             let steps = ((a.at.distance(b.at) / 16.0) as u16).clamp(5, 26);
-            let base = if link.kind == LinkKind::Started { 0.30 } else { 0.42 };
+            let base = if link.kind == LinkKind::Started { 0.30 } else { gpu::WROTE };
+            // Small lights show which way messages went.
+            let has_lights = link.kind == LinkKind::Wrote
+                && (link.from.is_some() || is_lit)
+                && self.graph.view.time.is_none();
+            let lights = if has_lights { (1.0 + (count as f32).log2()).min(f32::from(gpu::MOST_LIGHTS)) as u16 } else { 0 };
+            // Neither another agent nor one more message moves the lights that are there.
+            let own = chance(from.map_or(0, |from| from.seed.rotate_left(16)) ^ to.seed);
+            let phase = (t * 0.16).fract() as f32 + own;
+            if let Some(picture) = canvas.picture.as_mut().filter(|_| project(curve.middle).is_some()) {
+                let look = LinkLook { colors: [start, end], width, strength: strength * base, steps, lights, phase };
+                picture.link(&curve, &look);
+                continue;
+            }
             canvas.line((0..=steps).filter_map(|step| {
                 let way = f32::from(step) / f32::from(steps);
                 let seen = seen(way)?;
@@ -903,19 +1001,13 @@ impl Scene<'_> {
                 let wide = width * (seen.scale * 0.9).clamp(0.6, 1.8);
                 Some((seen.at, wide, light(tint, strength * base * (0.55 + 0.65 * way))))
             }));
-            // Small lights show which way messages went.
-            if link.kind == LinkKind::Wrote && (link.from.is_some() || is_lit) && self.graph.view.time.is_none() {
-                let lights = (1.0 + (count as f32).log2()).min(5.0) as u16;
-                // Neither another agent nor one more message moves the lights that are there.
-                let own = chance(from.map_or(0, |from| from.seed.rotate_left(16)) ^ to.seed);
-                for i in 0..lights {
-                    let way = ((t * 0.16).fract() as f32 + own + f32::from(i) * 0.618_034).fract();
-                    if let Some(seen) = seen(way) {
-                        let fade = (PI * way).sin().sqrt();
-                        let tint = start.lerp_to_gamma(end, way).lerp_to_gamma(Color32::WHITE, 0.4);
-                        let size = (3.2 * width.sqrt() * seen.scale).clamp(2.6, 11.0);
-                        canvas.glow(seen.at, size, light(tint, strength * fade * 1.1));
-                    }
+            for i in 0..lights {
+                let way = (phase + f32::from(i) * 0.618_034).fract();
+                if let Some(seen) = seen(way) {
+                    let fade = (PI * way).sin().sqrt();
+                    let tint = start.lerp_to_gamma(end, way).lerp_to_gamma(Color32::WHITE, 0.4);
+                    let size = (3.2 * width.sqrt() * seen.scale).clamp(2.6, 11.0);
+                    canvas.glow(seen.at, size, light(tint, strength * fade * 1.1));
                 }
             }
         }
@@ -927,11 +1019,11 @@ impl Scene<'_> {
             let head = smooth(flight.way.min(1.0));
             canvas.line((0..=12_u16).filter_map(|i| {
                 let part = f32::from(i) / 12.0;
-                let seen = project(curve((head - 0.24 * (1.0 - part)).max(0.0)))?;
+                let seen = project(curve.at((head - 0.24 * (1.0 - part)).max(0.0)))?;
                 let wide = (0.6 + 3.2 * part) * seen.scale.clamp(0.6, 2.0);
                 Some((seen.at, wide, light(color, presence * part * part)))
             }));
-            if let Some(seen) = project(curve(head)) {
+            if let Some(seen) = project(curve.at(head)) {
                 let size = seen.scale.clamp(0.7, 2.2);
                 canvas.glow(seen.at, 20.0 * size, light(color, presence * 0.9));
                 canvas.glow(seen.at, 7.0 * size, light(Color32::WHITE, presence));
@@ -943,7 +1035,7 @@ impl Scene<'_> {
     fn draw_body(
         &self,
         canvas: &mut Canvas,
-        halves: &[Vec<(f32, f32)>; 2],
+        halves: &[(Sweep, Vec<(f32, f32)>); 2],
         wrap: &mut Wrap,
         shown: &Shown,
         is_selected: bool,
@@ -982,17 +1074,18 @@ impl Scene<'_> {
                 return;
             };
             let tint = color.lerp_to_gamma(Color32::WHITE, 0.45);
-            let half = halves[usize::from(from > 0.0)].iter().copied();
-            self.orbit(canvas, body.at, ring_radius, half, (ring_width * 0.7, light(tint, ring_clear * 0.16)));
+            let (sweep, points) = &halves[usize::from(from > 0.0)];
+            let points = points.iter().copied();
+            self.orbit(canvas, body.at, ring_radius, sweep, points, (ring_width * 0.7, light(tint, ring_clear * 0.16)));
             let to = used.clamp(from, from + 0.5);
             if to > from {
-                let turns = self.lens.turns(from, to, 28);
-                self.orbit(canvas, body.at, ring_radius, turns, (ring_width, light(tint, ring_clear * 0.95)));
+                let sweep = self.lens.sweep(from, to, 28);
+                self.orbit(canvas, body.at, ring_radius, &sweep, sweep.points(), (ring_width, light(tint, ring_clear * 0.95)));
             }
             // A short bright piece where the context compacts.
             if let Some(at) = body.compacts.filter(|at| (from..from + 0.5).contains(at)) {
-                let turns = self.lens.turns(at - 0.008, at + 0.008, 4);
-                self.orbit(canvas, body.at, ring_radius, turns, (ring_width * 2.2, light(Color32::WHITE, ring_clear)));
+                let sweep = self.lens.sweep(at - 0.008, at + 0.008, 4);
+                self.orbit(canvas, body.at, ring_radius, &sweep, sweep.points(), (ring_width * 2.2, light(Color32::WHITE, ring_clear)));
             }
         };
         half_ring(canvas, 0.5);
@@ -2005,6 +2098,9 @@ mod tests {
     use crate::config::AppConfig;
     use crate::protocol::AgentSnapshot;
     use crate::state::{ActiveView, AgentEntry};
+    use eframe::egui_wgpu::{self, RenderState};
+    use eframe::wgpu;
+    use std::time::Instant;
 
     #[test]
     fn graph_name_keeps_its_full_width_at_the_edge() {
@@ -2719,5 +2815,171 @@ mod tests {
             let controls = switch[0].left() - 10.0 - 4.0 - 5.0 * 32.0;
             assert!(!title.is_empty() && title.iter().all(|title| title.right() <= controls), "{width}: {title:?} {controls}");
         }
+    }
+
+    /// A GPU of this computer, or its software driver, with the renderer that windows have.
+    fn render_state() -> Option<RenderState> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::PRIMARY;
+        let instance = wgpu::Instance::new(descriptor);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let adapter = runtime.block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        let (device, queue) = runtime.block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let target_format = wgpu::TextureFormat::Rgba8Unorm;
+        let renderer = egui_wgpu::Renderer::new(&device, target_format, egui_wgpu::RendererOptions::default());
+        let renderer = Arc::new(egui::mutex::RwLock::new(renderer));
+        Some(RenderState { adapter, available_adapters: Vec::new(), instance, device, queue, target_format, renderer })
+    }
+
+    impl App {
+        /// The pixels of a frame, which moves nothing but the time by `step`.
+        fn picture(&mut self, render: &RenderState, step: f64) -> Vec<u8> {
+            self.time += step;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                time: Some(self.time),
+                ..Default::default()
+            };
+            let state = &mut self.state;
+            let mut out = self.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            let RenderState { device, queue, renderer, .. } = render;
+            let mut renderer = renderer.write();
+            for (id, deltas) in out.textures_delta.set.drain() {
+                for delta in deltas {
+                    renderer.update_texture(device, queue, id, &delta);
+                }
+            }
+            let jobs = self.ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
+            let [width, height] = [self.size.x as u32, self.size.y as u32];
+            let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [width, height], pixels_per_point: out.pixels_per_point };
+            let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+            let target = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: render.target_format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let extra = renderer.update_buffers(device, queue, &mut encoder, &jobs, &screen);
+            let view = target.create_view(&Default::default());
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    ..Default::default()
+                })
+                .forget_lifetime();
+            renderer.render(&mut pass, &jobs, &screen);
+            drop(pass);
+            let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let pixels = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(row * height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+            encoder.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &pixels, layout }, extent);
+            queue.submit(extra.into_iter().chain([encoder.finish()]));
+            for id in out.textures_delta.free.drain() {
+                renderer.free_texture(&id);
+            }
+            pixels.slice(..).map_async(wgpu::MapMode::Read, |done| done.expect("the picture"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU");
+            let bytes = pixels.slice(..).get_mapped_range().expect("the picture");
+            bytes.chunks_exact(row as usize).flat_map(|line| &line[..width as usize * 4]).copied().collect()
+        }
+    }
+
+    #[test]
+    fn the_shader_draws_what_egui_would_draw() {
+        let Some(render) = render_state() else {
+            // CI installs a software driver for Vulkan.
+            assert!(std::env::var_os("CI").is_none(), "no driver for Vulkan");
+            eprintln!("did not run: no driver for Vulkan");
+            return;
+        };
+        crate::pane::use_gpu(Some(render.clone()));
+        let mut app = App::new();
+        let agents: Vec<_> = (0..40).map(|i| (format!("n{i}"), i)).collect();
+        for (id, i) in &agents {
+            let snapshot = AgentSnapshot {
+                id: id.clone(),
+                title: Some(format!("Agent {id}")),
+                provider: ["claude", "codex", "copilot", "opencode", "gemini"][i % 5].into(),
+                cwd: format!("/work/{}", i % 7),
+                status: "idle".into(),
+                created_at: Some("2026-01-01T00:00:00Z".into()),
+                updated_at: Some("2026-01-02T00:00:00Z".into()),
+                ..Default::default()
+            };
+            app.state.agents.insert(id.clone(), AgentEntry::from_snapshot(snapshot, None));
+            let talk = |from| Talk { from, at: 1_767_250_000 + *i as i64, text: "ping".into() };
+            let talks = vec![talk(Speaker::You), talk(Speaker::Agent(format!("n{}", (i * 7 + 3) % 40)))];
+            let read = HistoryRead { entries: 900 * (*i as u64 % 23), talks, ..Default::default() };
+            app.state.graph.learn(id.clone(), Some(read));
+        }
+        app.state.rebuild_sorted_agents();
+        app.state.open_view(ActiveView::AgentGraph);
+        let began = Instant::now();
+        while app.state.graph.view.press.is_none() {
+            assert!(began.elapsed() < Duration::from_secs(120), "no shader");
+            app.picture(&render, 0.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for _ in 0..160 {
+            app.picture(&render, 0.1);
+        }
+        let press = app.state.graph.view.press.clone();
+        let statuses = [AgentStatus::NeedsInput, AgentStatus::Failed, AgentStatus::Unread, AgentStatus::Idle];
+        // Each changes what the frame before it showed.
+        type Change = fn(&mut View);
+        let scenes: [(&str, Change); 6] = [
+            ("around", |_| {}),
+            ("near", |view| (view.now.dist, view.now.yaw) = (170.0, 2.1)),
+            ("inside", |view| (view.now.dist, view.now.target) = (60.0, Vec3::new(140.0, 0.0, 30.0))),
+            ("flat", |view| (view.now.dist, view.now.target, view.now.flat, view.is_flat) = (900.0, Vec3::default(), 1.0, true)),
+            ("lit", |view| (view.lit, view.dim) = (Some("n3".into()), 1.0)),
+            ("chosen", |view| (view.selected, view.now.flat, view.is_flat) = (Some("n5".into()), 0.0, false)),
+        ];
+        for (name, change) in scenes {
+            change(&mut app.state.graph.view);
+            app.state.graph.view.goal = app.state.graph.view.now;
+            app.state.graph.view.moved = true;
+            for (i, body) in app.state.graph.galaxy.bodies.iter_mut().enumerate() {
+                (body.heat, body.tasks) = (f32::from(u8::from(i % 4 == 0)) * 0.8, i % 6);
+                (body.context, body.compacts) = (Some(i as f32 / 41.0), Some(0.83));
+                (body.shock, body.archived) = (if i % 9 == 0 { 0.6 } else { 0.0 }, i % 11 == 0);
+                body.status = statuses[i % 4];
+            }
+            app.state.graph.view.press.clone_from(&press);
+            let ours = app.picture(&render, 0.0);
+            assert!(!app.state.graph.view.pictures[1].is_empty(), "{name} was drawn by the shader");
+            app.state.graph.view.press = None;
+            let theirs = app.picture(&render, 0.0);
+            let far = ours.iter().zip(&theirs).map(|(a, b)| a.abs_diff(*b));
+            let (most, sum) = far.clone().fold((0, 0_u64), |(most, sum), n| (most.max(n), sum + u64::from(n)));
+            let off = far.filter(|n| *n > 3).count();
+            let mean = sum as f64 / ours.len() as f64;
+            eprintln!("{name}: mean {mean:.4}, most {most}, {off} of {} values are off by more than 3", ours.len());
+            if let Some(folder) = std::env::var_os("TPUI_SHOTS") {
+                for (kind, pixels) in [("ours", &ours), ("theirs", &theirs)] {
+                    let path = std::path::Path::new(&folder).join(format!("{name}-{kind}.png"));
+                    let [width, height] = [app.size.x as u32, app.size.y as u32];
+                    image::save_buffer(path, pixels, width, height, image::ColorType::Rgba8).unwrap();
+                }
+            }
+            assert!(ours.iter().any(|value| *value > 200), "{name} is dark");
+            assert!(mean < 0.02 && off < ours.len() / 10_000, "{name} differs");
+        }
+        crate::pane::use_gpu(None);
     }
 }

@@ -312,6 +312,30 @@ mod tests {
         }
     }
 
+    /// Texts share what `vendor/epaint` keeps for a face and a script.
+    #[test]
+    fn a_text_is_laid_out_the_same_after_others_as_alone() {
+        let context = || {
+            let ctx = Context::default();
+            let mut fonts = FontDefinitions::default();
+            add_to(&mut fonts, INCLUDED);
+            ctx.set_fonts(fonts);
+            pass(&ctx);
+            ctx
+        };
+        let shared = context();
+        let fonts = [FontId::proportional(13.0), face(13.0, false, false), face(13.0, true, true)];
+        for text in ["office AVATAR", "Отправить", "Γειά σου", "e\u{301}te 1/2", "office AVATAR", "שלום", "To -> it"] {
+            for font in &fonts {
+                let [after, alone] = [&shared, &context()].map(|ctx| {
+                    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE));
+                    galley.rows[0].glyphs.iter().map(|glyph| (glyph.pos, glyph.advance_width)).collect::<Vec<_>>()
+                });
+                assert_eq!(after, alone, "{text} in {font:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_font_without_other_faces_replaces_all_of_the_one_before() {
         let ctx = Context::default();
