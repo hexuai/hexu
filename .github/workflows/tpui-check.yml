@@ -43,4 +43,15 @@ jobs:
       - name: Run unit tests on Linux
         if: runner.os == 'Linux'
         working-directory: native/tpui
-        run: cargo test --locked -- --skip a_real_process_is_found_and_ended
+        run: |
+          # Ubuntu 24.04 requires an AppArmor profile for Chrome to create its sandbox.
+          sudo cp -a /opt/google/chrome /opt/tpui-ci-chrome
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile tpui-ci-chrome /opt/tpui-ci-chrome/chrome flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          export PASEO_BROWSER_BIN=/opt/tpui-ci-chrome/chrome
+          cargo test --locked -- --skip a_real_process_is_found_and_ended
