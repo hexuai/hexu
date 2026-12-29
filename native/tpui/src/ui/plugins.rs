@@ -585,6 +585,7 @@ fn board_agent_row(
 // Subscriptions
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, PartialEq, Eq)]
 enum AccountAction {
     SetDefault,
     SetEnabled(bool),
@@ -817,6 +818,9 @@ fn account_card(
                     usage_row(ui, p, window, account.disabled, label_w);
                 }
             }
+            if account.status == "signed_out" {
+                ui.label(muted(p, "In Paseo Subscriptions, choose More actions → Sign in again."));
+            }
             if !account.disabled
                 && let Some(picked) = account_buttons(ui, p, account)
             {
@@ -851,7 +855,7 @@ fn account_title(ui: &mut Ui, p: &Palette, account: &SubscriptionAccount) {
     }
     if let Some(until) = &account.limited_until {
         let text = match time_until(until) {
-            Some(left) => format!("Limited for {left}"),
+            Some(left) => format!("Available in {left}"),
             None => "Limited".to_owned(),
         };
         badge(ui, p, Tone::Danger, &text);
@@ -994,23 +998,46 @@ fn window_elapsed_fraction(window: &UsageWindow, now_secs: i64) -> Option<f32> {
     Some(((span - remaining) as f64 / span as f64).clamp(0.0, 1.0) as f32)
 }
 
-fn account_buttons(
-    ui: &mut Ui,
-    p: &Palette,
-    account: &SubscriptionAccount,
-) -> Option<AccountAction> {
+fn account_actions(account: &SubscriptionAccount) -> Vec<(&'static str, AccountAction)> {
     let is_next = account.next_agent_until.is_some();
+    let signed_out = account.status == "signed_out";
     let mut buttons = Vec::new();
     if account.limited_until.is_some() {
         buttons.push(("Clear limit", AccountAction::ClearLimit));
     }
-    if !account.is_default {
+    if !signed_out && !account.is_default {
         buttons.push(("Make default", AccountAction::SetDefault));
     }
     if is_next {
-        buttons.push(("Cancel next agent", AccountAction::SetNext(false)));
-    } else {
+        buttons.push(("Clear next agent", AccountAction::SetNext(false)));
+    } else if !signed_out {
         buttons.push(("Use for next agent", AccountAction::SetNext(true)));
+    }
+    buttons
+}
+
+#[cfg(test)]
+#[test]
+fn signed_out_accounts_can_clear_but_cannot_be_selected() {
+    let mut account: SubscriptionAccount = serde_json::from_value(serde_json::json!({
+        "id": "work", "family": "claude", "status": "signed_out"
+    })).unwrap();
+    assert!(account_actions(&account).is_empty());
+    account.next_agent_until = Some("later".into());
+    assert_eq!(account_actions(&account), [("Clear next agent", AccountAction::SetNext(false))]);
+    account.status = "limited".into();
+    account.limited_until = Some("later".into());
+    assert_eq!(account_actions(&account), [
+        ("Clear limit", AccountAction::ClearLimit),
+        ("Make default", AccountAction::SetDefault),
+        ("Clear next agent", AccountAction::SetNext(false)),
+    ]);
+}
+
+fn account_buttons(ui: &mut Ui, p: &Palette, account: &SubscriptionAccount) -> Option<AccountAction> {
+    let buttons = account_actions(account);
+    if buttons.is_empty() {
+        return None;
     }
     ui.add_space(10.0);
     let mut picked = None;
