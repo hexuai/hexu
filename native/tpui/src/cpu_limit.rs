@@ -99,7 +99,8 @@ fn run(command: &mut Command) -> io::Result<String> {
     run_within(command, TIMEOUT)
 }
 
-/// What a command prints, which must fit in a pipe. Its error output is the error if it fails.
+/// What a command prints, which must fit in a pipe. If it fails, the error is its error output, or how
+/// it ended if it has none.
 pub fn run_within(command: &mut Command, time: Duration) -> io::Result<String> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
@@ -116,7 +117,8 @@ pub fn run_within(command: &mut Command, time: Duration) -> io::Result<String> {
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+    let error = String::from_utf8_lossy(&output.stderr);
+    Err(io::Error::other(if error.trim().is_empty() { output.status.to_string() } else { error.trim().to_owned() }))
 }
 
 /// A share of all cores as cores.

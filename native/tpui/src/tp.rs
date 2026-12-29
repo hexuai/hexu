@@ -195,6 +195,9 @@ fn wait_until_ready() -> Result<(), String> {
 /// What `tp` says went wrong. It writes notes, and the error as JSON on the last line.
 fn message_of(text: &str) -> String {
     let text = text.rsplit_once(STARTED).map_or(text, |(_, text)| text.trim());
+    if text.is_empty() {
+        return "tp ended without a message".to_owned();
+    }
     let reply: Option<serde_json::Value> = text.lines().last().and_then(|line| serde_json::from_str(line).ok());
     let message = reply.as_ref().and_then(|reply| reply["error"]["message"].as_str());
     message.unwrap_or(text).to_owned()
@@ -296,6 +299,9 @@ mod tests {
         let mut command = in_shell(OsStr::new("/bin/sh"), "TP_PREFIX=/tools", &words);
         let error = cpu_limit::run_within(&mut command, CHECK).unwrap_err().to_string();
         assert_eq!(message_of(&error), "the port is in use");
+        let mut command = in_shell(OsStr::new("/bin/sh"), "TP_PREFIX=/tools", &["-c", "exit 3"]);
+        let error = cpu_limit::run_within(&mut command, CHECK).unwrap_err().to_string();
+        assert_eq!(message_of(&error), "tp ended without a message");
         assert_eq!(message_of(&format!("bash: no job control in this shell\n{STARTED}\nno such file")), "no such file");
     }
 
