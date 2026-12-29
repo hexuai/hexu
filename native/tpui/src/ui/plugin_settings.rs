@@ -158,7 +158,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     },
     BuiltinUi {
         id: crate::spydr::PLUGIN_ID,
-        name: "spydr",
+        name: "Spydr",
         summary: "Sidebar page that splits a task into a tree and has agents do it.",
         adds: &[(Place::Page, "Page with the tree of a task")],
         page: Some(ActiveView::Spydr),

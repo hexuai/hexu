@@ -195,7 +195,7 @@ impl Page<'_> {
         let spydr = &self.state.spydr;
         if spydr.is_elsewhere() {
             let detail = "It shows here once that window is closed.";
-            empty_state(ui, &self.menu, Icon::Lock, "Another window runs spydr for this daemon", detail, None);
+            empty_state(ui, &self.menu, Icon::Lock, "Another window runs Spydr for this daemon", detail, None);
             return None;
         }
         let tasks = spydr.tasks();
@@ -431,7 +431,7 @@ impl Page<'_> {
             if TextButton::new(ButtonKind::Primary, new).icon(Icon::Plus).show(ui, &p).clicked() {
                 self.view.screen = Screen::New;
             }
-            if self.icon_button(Icon::Settings, "spydr settings").show(ui, &p).clicked() {
+            if self.icon_button(Icon::Settings, "Spydr settings").show(ui, &p).clicked() {
                 self.view.screen = Screen::Settings;
             }
             let is_open = activity && self.view.selected.is_none();
@@ -991,7 +991,7 @@ impl Page<'_> {
             let headline = egui::RichText::new("What should be done?").font(ui_font(Weight::SemiBold, 28.0)).color(INK);
             ui.label(headline);
             ui.add_space(2.0);
-            let text = "spydr splits it into a web of smaller tasks, and agents bring the results back together.";
+            let text = "Spydr splits it into a web of smaller tasks, and agents bring the results back together.";
             let right = ui.available_width() - 110.0;
             ui.scope(|ui| {
                 ui.set_max_width(right.max(180.0));
@@ -1189,7 +1189,7 @@ impl Page<'_> {
         let mut settings = state.spydr.settings().clone();
         choose_provider(&mut settings.model, &state.providers);
         page(ui, "spydr_settings", PAGE_WIDTH, |ui| {
-            page_header(ui, &p, "spydr settings", "They apply to running tasks too, from the next step on.", |ui| {
+            page_header(ui, &p, "Spydr settings", "They apply to running tasks too, from the next step on.", |ui| {
                 if TextButton::new(ButtonKind::Secondary, "Done").show(ui, &p).clicked() {
                     self.view.screen = Screen::Run;
                 }
@@ -1668,14 +1668,14 @@ mod tests {
         if find(&app.settle(), "Agent arena").is_none() {
             app.click("Tools");
         }
-        app.click("spydr");
+        app.click("Spydr");
         assert_eq!(app.state.active_view, ActiveView::Spydr);
 
         app.state.config.builtin_plugin_uis.set_builtin_for(crate::spydr::PLUGIN_ID, false);
         app.state.enforce_active_view_enabled();
         let texts = app.settle();
         assert_ne!(app.state.active_view, ActiveView::Spydr, "its page closes with it");
-        assert!(find(&texts, "Agent arena").is_some() && find(&texts, "spydr").is_none(), "{texts:?}");
+        assert!(find(&texts, "Agent arena").is_some() && find(&texts, "Spydr").is_none(), "{texts:?}");
     }
 
     #[test]

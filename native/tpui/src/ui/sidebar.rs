@@ -577,7 +577,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     row(ui, Icon::Waypoints, "Agent graph", count(0), ActiveView::AgentGraph);
     row(ui, Icon::Swords, "Agent arena", count(0), ActiveView::Arena);
     if state.config.builtin_plugin_uis.use_spydr() {
-        row(ui, Icon::GitFork, "spydr", count(state.spydr.awaiting()), ActiveView::Spydr);
+        row(ui, Icon::GitFork, "Spydr", count(state.spydr.awaiting()), ActiveView::Spydr);
     }
     let resource_figure = if state.sees_processes() {
         NavFigure::Cpu {

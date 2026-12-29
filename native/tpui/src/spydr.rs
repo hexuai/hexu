@@ -776,12 +776,12 @@ impl Spydr {
                 if self.saved.settings.approve_root {
                     self.set_status(id, Status::AwaitingApproval);
                     self.note(id, What::Offered, "");
-                    let text = "Read the result in spydr and approve or reject it.";
+                    let text = "Read the result in Spydr and approve or reject it.";
                     self.notices.push((format!("{title} is ready"), text.to_owned()));
                 } else {
                     self.set_status(id, Status::Closed);
                     self.note(id, What::Closed, "");
-                    self.notices.push((format!("{title} is done"), "The result is in spydr.".to_owned()));
+                    self.notices.push((format!("{title} is done"), "The result is in Spydr.".to_owned()));
                 }
             }
             Status::Reviewing if !is_busy => self.call(id, Role::Reviewer, 0),
@@ -860,7 +860,7 @@ impl Spydr {
             };
             let choice = self.saved.settings.model_for(call.role);
             let title = &self.saved.tasks[&call.task].title;
-            let title = single_line_summary(&format!("spydr {}: {title}", call.role.label().to_lowercase()), 80);
+            let title = single_line_summary(&format!("Spydr {}: {title}", call.role.label().to_lowercase()), 80);
             self.outbox.push(UiCommand::ArenaCreate {
                 request_id: format!("{CREATE}{}", call.key),
                 params: CreateAgentParams {
@@ -1223,7 +1223,7 @@ impl Spydr {
             .and_then(|json| write_private(dir, &file_name(host, "json"), &json));
         self.save_error = written.err().map(|err| err.to_string());
         if let Some(err) = &self.save_error {
-            log::warn!("could not save the spydr runs to {}: {err}", dir.display());
+            log::warn!("could not save the Spydr runs to {}: {err}", dir.display());
         }
     }
 }
@@ -1823,7 +1823,7 @@ mod tests {
         };
         let id = params.agent_id.unwrap();
         assert_eq!((params.cwd.as_str(), params.workspace_id.as_deref()), ("/repo", Some("ws")));
-        assert_eq!(params.title.as_deref(), Some("spydr worker: root"));
+        assert_eq!(params.title.as_deref(), Some("Spydr worker: root"));
 
         let agent = |status: &str| serde_json::from_value(json!({ "id": id, "status": status })).unwrap();
         let created = DaemonEvent::ArenaCreated { request_id, agent: Some(agent("running")), error: None };

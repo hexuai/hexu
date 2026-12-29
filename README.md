@@ -371,7 +371,7 @@ longer lists them, and the 2,000 that were active last are shown.
 
 ![Agents as planets and stars, joined by the messages between them](docs/tpui-graph.png)
 
-**spydr** takes a task that is too large for one agent. In **Tools → spydr**, describe it and choose
+**Spydr** takes a task that is too large for one agent. In **Tools → Spydr**, describe it and choose
 a workspace. An agent decides whether to split it and into which subtasks, which can be split again,
 and workers do the parts. Another agent reviews each result and can send it back with notes. The
 results of the subtasks are merged into that of their parent, and you approve the last one. The run
@@ -384,7 +384,7 @@ beside the web while a run goes on. All agents work in the folder of the workspa
 permissions, and each can incur provider charges. Several workers on one task are told to reply
 without changing files. New agents start only while TPUI is open, and an interrupted run continues
 when you open it again. Chats of finished agents are archived unless **Keep chats** is on. Turn
-spydr off in **Settings → Plugins**.
+Spydr off in **Settings → Plugins**.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](docs/tpui-spydr.png)
 
