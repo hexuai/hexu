@@ -740,7 +740,7 @@ fn show_status_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
         if let Some((tone, message)) = &state.lifecycle_notice {
             ui.add_space(10.0);
             let icon = match tone {
-                Tone::Danger => Icon::TriangleAlert,
+                Tone::Danger => Icon::CircleAlert,
                 Tone::Success => Icon::CircleCheck,
                 _ => Icon::Info,
             };
@@ -785,7 +785,7 @@ fn show_config_card(ui: &mut Ui, p: &Palette, state: &mut DaemonControlState) {
                 return;
             }
             Some(Err(trouble)) => {
-                notice(ui, p, Icon::TriangleAlert, Tone::Danger, trouble.display_message());
+                notice(ui, p, Icon::CircleAlert, Tone::Danger, trouble.display_message());
                 return;
             }
             Some(Ok(list)) => list.items.clone(),
@@ -975,7 +975,7 @@ fn show_config_row(
 
     if let Some(err) = state.config_errors.get(&setting.name) {
         ui.add_space(6.0);
-        notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+        notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
     }
 }
 
@@ -1051,7 +1051,7 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
                         ui.label(muted(p, "Click Refresh to load daemon logs."));
                     }
                     Some(Err(trouble)) => {
-                        notice(ui, p, Icon::TriangleAlert, Tone::Danger, trouble.display_message());
+                        notice(ui, p, Icon::CircleAlert, Tone::Danger, trouble.display_message());
                     }
                     Some(Ok(logs)) if logs.text.trim().is_empty() => {
                         ui.label(muted(p, "The daemon log is empty."));

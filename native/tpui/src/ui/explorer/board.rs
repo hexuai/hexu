@@ -295,7 +295,7 @@ fn composer(ui: &mut Ui, p: &Palette, workspace: &str, draft: &mut Draft) -> boo
     let pending = draft.pending.is_some();
     ui.spacing_mut().item_spacing = Vec2::splat(6.0);
     if let Some(reason) = &draft.error {
-        notice(ui, p, Icon::TriangleAlert, Tone::Danger, reason);
+        notice(ui, p, Icon::CircleAlert, Tone::Danger, reason);
     }
     let length = draft.text.trim().encode_utf16().count();
     if length > LONGEST_POST - 500 {

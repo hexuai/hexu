@@ -800,7 +800,7 @@ fn show_file_details(
             Err(message) => {
                 egui::Frame::new()
                     .inner_margin(Margin::same(12))
-                    .show(ui, |ui| notice(ui, p, Icon::CircleAlert, Tone::Warning, &message));
+                    .show(ui, |ui| notice(ui, p, Icon::TriangleAlert, Tone::Warning, &message));
             }
         }
         return event;

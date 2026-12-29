@@ -215,7 +215,7 @@ impl Page<'_> {
     fn show_save_error(&self, ui: &mut Ui, p: &Palette) {
         if let Some(error) = &self.spydr().save_error {
             let text = format!("The runs could not be saved and will be lost when the window closes: {error}");
-            notice(ui, p, Icon::TriangleAlert, Tone::Danger, &text);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, &text);
             ui.add_space(12.0);
         }
     }
@@ -652,7 +652,7 @@ impl Page<'_> {
         match (task.status, at_work) {
             (Status::AwaitingApproval, _) => say(Icon::Star, Group::NeedsYou, "Needs your approval"),
             (Status::Closed, _) => say(Icon::CircleCheck, Group::Done, "Done"),
-            (Status::Failed, _) => say(Icon::TriangleAlert, Group::Failed, "Failed"),
+            (Status::Failed, _) => say(Icon::CircleX, Group::Failed, "Failed"),
             (_, Some(call)) => {
                 let (icon, text) = match call.role {
                     Role::Decomposer => (Icon::GitFork, "Deciding on a split"),
@@ -778,7 +778,7 @@ impl Page<'_> {
 
         if !task.error.is_empty() {
             ui.add_space(12.0);
-            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, &task.error);
+            notice(ui, &p, Icon::CircleAlert, Tone::Danger, &task.error);
         }
         if let Some(chat) = task.failed_chat.as_ref().filter(|chat| state.agents.contains_key(*chat)) {
             ui.add_space(8.0);
@@ -1346,7 +1346,7 @@ fn tell(look: &Look, event: &Event) -> (Icon, Color32, String) {
         What::Again => (Icon::RotateCcw, look.asks, format!("New attempt. {text}")),
         What::Offered => (Icon::Star, look.asks, "Needs your approval".to_owned()),
         What::Closed => (Icon::CircleCheck, look.done, "Done".to_owned()),
-        What::Failed => (Icon::TriangleAlert, look.failed, text.clone()),
+        What::Failed => (Icon::CircleX, look.failed, text.clone()),
         What::Retried => (Icon::RotateCcw, look.p.foreground_muted, "Tried again".to_owned()),
     }
 }

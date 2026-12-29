@@ -1172,7 +1172,7 @@ pub fn show_aliases_screen(ui: &mut Ui, state: &mut AppState) {
         ui.add_space(20.0);
 
         if let Some(error) = &state.aliases.load_error {
-            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, &format!("Could not load the aliases: {error}"));
+            notice(ui, &p, Icon::CircleAlert, Tone::Danger, &format!("Could not load the aliases: {error}"));
             ui.add_space(8.0);
             reload = TextButton::new(ButtonKind::Secondary, "Try again").show(ui, &p).clicked();
             ui.add_space(16.0);
@@ -1575,7 +1575,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
             });
         });
         if let Some(error) = &cleanup.error {
-            notice(ui, &p, Icon::TriangleAlert, Tone::Danger, error);
+            notice(ui, &p, Icon::CircleAlert, Tone::Danger, error);
             ui.add_space(16.0);
         }
         if let Some(message) = &cleanup.last_message {

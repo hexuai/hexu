@@ -1362,7 +1362,7 @@ fn render_error_banner(ui: &mut Ui, p: &Palette, error: &str) {
             ui.set_width(ui.available_width());
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
             let cy = rect.center().y;
-            paint_icon(ui, Icon::TriangleAlert, pos2(rect.left() + 8.0, cy), 14.0, p.status_danger);
+            paint_icon(ui, Icon::CircleAlert, pos2(rect.left() + 8.0, cy), 14.0, p.status_danger);
             paint_truncated_text(
                 ui.painter(),
                 rect.left() + 24.0,

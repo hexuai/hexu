@@ -364,12 +364,12 @@ fn show_failures(ui: &mut Ui, state: &AppState, p: &Palette, import: &SessionImp
     }
     for (provider, reason) in import.failures().take(NAMED_FAILURES) {
         let name = provider_name(&state.providers, provider);
-        notice(ui, p, Icon::CircleAlert, Tone::Warning, &format!("Could not read the sessions of {name}: {reason}"));
+        notice(ui, p, Icon::TriangleAlert, Tone::Warning, &format!("Could not read the sessions of {name}: {reason}"));
         ui.add_space(6.0);
     }
     if count > NAMED_FAILURES {
         let more = format!("{} could not be read either.", plural(count - NAMED_FAILURES, "more provider"));
-        icon_line(ui, p, Icon::CircleAlert, Tone::Warning.color(p), &more);
+        icon_line(ui, p, Icon::TriangleAlert, Tone::Warning.color(p), &more);
         ui.add_space(6.0);
     }
     ui.add_space(6.0);

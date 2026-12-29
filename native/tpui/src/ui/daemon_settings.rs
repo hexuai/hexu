@@ -394,7 +394,7 @@ fn show_workspace_sandbox_section(
 
         if let Some(err) = draft.as_ref().and_then(|d| d.error.as_deref()) {
             rows.ui.add_space(12.0);
-            notice(rows.ui, rows.p, Icon::TriangleAlert, Tone::Danger, err);
+            notice(rows.ui, rows.p, Icon::CircleAlert, Tone::Danger, err);
         }
 
         if draft.is_some() {

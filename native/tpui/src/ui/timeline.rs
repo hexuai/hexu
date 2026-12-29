@@ -2122,7 +2122,7 @@ fn show_working(
     let cy = rect.center().y;
     let icon_pos = Pos2::new(rect.left() + ICON_X, cy);
     if is_quiet {
-        paint_icon(ui, Icon::CircleAlert, icon_pos, 15.0, p.status_warning);
+        paint_icon(ui, Icon::TriangleAlert, icon_pos, 15.0, p.status_warning);
     } else {
         paint_spinner(ui.painter(), icon_pos, 5.5, p.dot_running, ctx.anim_time);
     }

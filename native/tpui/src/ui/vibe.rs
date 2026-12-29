@@ -1289,7 +1289,7 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
     }
 
     let icon = match &phase {
-        DictationPhase::Error(_) => Icon::TriangleAlert,
+        DictationPhase::Error(_) => Icon::CircleAlert,
         DictationPhase::Transcribing => Icon::Ellipsis,
         _ => Icon::MicVocal,
     };

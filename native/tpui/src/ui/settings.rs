@@ -2244,7 +2244,7 @@ fn show_connection_section(
             );
             if let Some(err) = lan_view.state.error.as_deref() {
                 ui.add_space(8.0);
-                crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+                crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
             }
             ui.add_space(16.0);
             let submit_enter = pin_resp.lost_focus()
@@ -2294,7 +2294,7 @@ fn show_connection_section(
             });
         } else if let Some(err) = lan_view.state.error.as_deref() {
             row_rule(ui, p);
-            crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+            crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
         }
     });
 
@@ -2382,7 +2382,7 @@ fn show_connection_section(
             });
             if let Some(err) = lan_view.state.relay_errors.get(&host.id) {
                 ui.add_space(4.0);
-                crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+                crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
                 ui.add_space(4.0);
             }
         }
@@ -2433,7 +2433,7 @@ fn show_connection_section(
         );
         if let Some(err) = lan_view.state.manual_error.as_deref() {
             ui.add_space(8.0);
-            crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+            crate::ui::widgets::notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
         }
         ui.add_space(16.0);
         if TextButton::new(ButtonKind::Secondary, "Add remote")

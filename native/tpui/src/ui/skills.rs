@@ -86,7 +86,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             ui.add_space(8.0);
         }
         for warning in &library.inventory.warnings {
-            notice(ui, &p, Icon::CircleAlert, Tone::Warning, warning);
+            notice(ui, &p, Icon::TriangleAlert, Tone::Warning, warning);
             ui.add_space(8.0);
         }
         if library.filter == Filter::Usage {
@@ -110,7 +110,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             notice(
                 ui,
                 &p,
-                Icon::CircleAlert,
+                Icon::TriangleAlert,
                 Tone::Warning,
                 &format!(
                     "Couldn't verify {}.",

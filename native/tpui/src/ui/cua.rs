@@ -86,7 +86,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                         }
 
                         if let Some(err) = state.cua.action_error.clone() {
-                            notice(ui, p, Icon::TriangleAlert, Tone::Danger, &err);
+                            notice(ui, p, Icon::CircleAlert, Tone::Danger, &err);
                         } else if let Some(msg) = state.cua.notice.clone() {
                             notice(ui, p, Icon::Info, Tone::Info, &msg);
                         }
@@ -476,7 +476,7 @@ fn show_private_desktop_card(
             show_hint(ui, p, hint);
         }
         if let Some(err) = &status.private_desktop.error {
-            notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+            notice(ui, p, Icon::CircleAlert, Tone::Danger, err);
         }
 
         option_row(ui, p, "Isolation", |ui| {
