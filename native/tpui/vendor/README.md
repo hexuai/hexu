@@ -6,7 +6,8 @@
   one (`pane.rs` does it in every frame), and `Context::map_request_repaint_callback`, which lets `frame_pacer.rs`
   pace continuous repaint delays without replacing `eframe`'s callback.
 - `epaint` keeps the plan that `harfrust` shapes a script in a face with, up to 32 for a face. It made one
-  for each text, a third of what a new text costs. Its glyph atlas starts 128 pixels high instead of 32.
+  for each text, a third of what a new text costs. Its glyph atlas starts 128 pixels high instead of 32. The
+  background of a text leaves out the space that a row wraps at.
 - `egui` records what a kept panel asked about the pointer while it was painted
   ([`PointerReads`](egui/src/pointer_reads.rs)): widgets, areas and cursors. `pane.rs` paints the panel again
   only when one of these answers changes.

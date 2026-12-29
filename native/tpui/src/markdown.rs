@@ -318,9 +318,6 @@ impl CachedJob {
         job.wrap.break_anywhere = false;
 
         let mut galley = ui.painter().layout_job(job);
-        if let Some(job) = without_fill_at_wraps(&galley) {
-            galley = ui.painter().layout_job(job);
-        }
         align_filled_rows(&mut galley);
         self.galley_key = Some(gkey);
         self.galley = Some(Arc::clone(&galley));
@@ -1924,54 +1921,6 @@ fn align_filled_rows(galley: &mut Arc<Galley>) {
     }
 }
 
-/// The job of `galley` with no fill behind the space that a row of inline code wraps at, or `None`
-/// when there is no such space.
-fn without_fill_at_wraps(galley: &Galley) -> Option<LayoutJob> {
-    let filled = |format: &TextFormat| format.background != Color32::TRANSPARENT;
-    if !galley.job.sections.iter().any(|s| filled(&s.format)) {
-        return None;
-    }
-    let mut job: Option<LayoutJob> = None;
-    let mut bytes = galley.job.text.char_indices().map(|(at, _)| ByteIndex(at));
-    let (_, rows) = galley.rows.split_last()?;
-    for row in rows {
-        let last = row.char_count_including_newline().0.checked_sub(1);
-        let Some(at) = last.and_then(|last| bytes.nth(last)) else {
-            continue;
-        };
-        if row.glyphs.last().is_none_or(|glyph| glyph.chr != ' ') {
-            continue;
-        }
-        let job = job.get_or_insert_with(|| (*galley.job).clone());
-        let Some(i) = job.sections.iter().position(|s| s.byte_range.contains(&at)) else {
-            continue;
-        };
-        let code = job.sections[i].clone();
-        if !filled(&code.format) {
-            continue;
-        }
-        let after = ByteIndex(at.0 + 1);
-        let part = |range: Range<ByteIndex>, format: TextFormat| LayoutSection {
-            byte_range: range,
-            format,
-            ..code.clone()
-        };
-        let space = TextFormat {
-            background: Color32::TRANSPARENT,
-            background_margin: Margin::ZERO,
-            ..code.format.clone()
-        };
-        let parts = [
-            part(code.byte_range.start..at, code.format.clone()),
-            part(at..after, space),
-            part(after..code.byte_range.end, code.format.clone()),
-        ];
-        let parts = parts.into_iter().filter(|s| !s.byte_range.is_empty());
-        job.sections.splice(i..=i, parts);
-    }
-    job
-}
-
 /// The font of inline code in text of `size`.
 fn inline_code_font(size: f32) -> FontId {
     FontId::monospace((size * 0.86 * 2.0).round() * 0.5)
@@ -2844,21 +2793,32 @@ mod tests {
     #[test]
     fn inline_code_has_no_fill_behind_the_space_it_wraps_at() {
         let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
         let output = ctx.run_ui(Default::default(), |ui| {
-            let spans = [InlineSpan::Code("aaaa bbbb cccc".to_owned())];
+            let spans = [
+                InlineSpan::Text("See ".to_owned()),
+                InlineSpan::Code("bun run bench --filter renderer --iterations 200 -v".to_owned()),
+                InlineSpan::Text(" now.".to_owned()),
+            ];
             let p = Palette::for_theme(crate::theme::ThemeKind::Light);
-            let mut job = build_inline_job(&spans, &p, 14.0, Weight::Regular, p.foreground);
-            job.wrap.max_width = 70.0;
-            let wrapped = ui.painter().layout_job(job);
-            let job = without_fill_at_wraps(&wrapped).unwrap();
-            let galley = ui.painter().layout_job(job);
-            let texts = |galley: &Galley| galley.rows.iter().map(|row| row.text()).collect::<Vec<_>>();
-            assert_eq!(texts(&wrapped), texts(&galley));
-            assert!(galley.rows.len() > 1);
-            for (before, row) in wrapped.rows.iter().zip(&galley.rows).take(1) {
-                assert!(row.visuals.mesh_bounds.right() < before.visuals.mesh_bounds.right());
+            let plain = build_inline_job(&spans, &p, 14.0, Weight::Regular, p.foreground);
+            let margin = plain.sections[1].format.background_margin.rightf();
+            assert!(margin > 0.0);
+            let mut wraps = 0;
+            for width in 60..=400 {
+                let mut job = plain.clone();
+                job.wrap.max_width = width as f32;
+                let galley = ui.painter().layout_job(job);
+                let (last, rows) = galley.rows.split_last().expect("rows");
+                assert!(last.text().ends_with("now."));
+                for row in rows.iter().filter(|row| row.glyphs.len() > 1 && row.text() != "See " && row.text().ends_with(' ')) {
+                    let shown = &row.glyphs[row.glyphs.len() - 2];
+                    let end = row.visuals.mesh_bounds.right();
+                    assert!((end - shown.max_x() - margin).abs() <= 1.0, "{width}: {:?} ends at {end}", row.text());
+                    wraps += 1;
+                }
             }
-            assert!(without_fill_at_wraps(&galley).is_none_or(|job| job == *galley.job));
+            assert!(wraps > 100, "{wraps}");
         });
         output.drop_without_applying_deltas();
     }
