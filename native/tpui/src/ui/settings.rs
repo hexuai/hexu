@@ -743,7 +743,7 @@ fn show_typography_section(
     p: &Palette,
     action: &mut SettingsAction,
 ) {
-    section_heading(ui, p, "Text size", "Interface, conversation and code scale separately.");
+    section_heading(ui, p, "Text size", "Interface, conversation, code and terminals scale separately.");
     let mut changed = false;
     card(ui, p, |ui| {
         changed |= font_size_row(
@@ -780,7 +780,7 @@ fn show_typography_section(
             ui,
             p,
             "Terminal",
-            "Terminals, including the quick one.",
+            "Terminals, including the quick terminal.",
             &mut config.terminal_font_size,
             CODE_FONT_RANGE,
             DEFAULT_TERMINAL_FONT_SIZE,
