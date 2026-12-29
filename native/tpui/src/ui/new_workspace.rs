@@ -1,7 +1,7 @@
 use crate::client::UiCommand;
 use crate::config::WorkspaceIsolation;
 use crate::icons::{BrandIcon, Icon};
-use crate::plugins::{SubscriptionAccount, expand_draft_alias};
+use crate::plugins::{DaybreakState, SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
@@ -12,7 +12,7 @@ use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
     DISC, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
-    composer_column, composer_frame, composer_text_well, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
+    composer_column, composer_frame, composer_text_well, daybreak_pill, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
     set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
     show_model_usage_submenu, show_subscription_usage_card, space_below_composer, take_send_key,
     usage_tone,
@@ -847,6 +847,9 @@ pub(super) fn provider_menu(ui: &mut Ui, p: &Palette, providers: &[ProviderSnaps
 fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let use_subscriptions = state.use_builtin_subscriptions();
     let refreshing_usage = state.subscriptions_refreshing;
+    // The daemon decides whether the login may use it once the chat has started.
+    let request = |requested| DaybreakState { requested, blocked: None, pending: false, error: None };
+    let daybreak = state.offers_daybreak_for_draft().then(|| state.new_workspace.daybreak.unwrap_or(true));
     let AppState { providers, new_workspace: draft, subscriptions, .. } = state;
     let entry = providers.iter().find(|e| e.provider == draft.provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -914,6 +917,18 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             tint: used.and_then(usage_tone).map(|tone| tone.color(p)),
             gauge: used.map(|pct| quota_gauge(p, pct)),
         });
+        pills.len() - 1
+    });
+    let daybreak_at = daybreak.map(|is_on| {
+        let text = if is_on { "Daybreak if allowed" } else { "Daybreak off" };
+        let tip = if is_on {
+            "The new Codex chat uses Daybreak if its login allows it (click to turn off)"
+        } else {
+            "The new Codex chat does not use Daybreak (click to turn on)"
+        };
+        let mut switch = pill(Icon::Sunrise, None, text.to_owned(), tip.to_owned());
+        switch.tint = is_on.then_some(p.accent_bright);
+        pills.push(switch);
         pills.len() - 1
     });
     let widths = fit_account_pills(ui, &mut pills, account_at.filter(|_| used.is_some()));
@@ -1005,6 +1020,11 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             }
         });
     }
+    if let (Some(i), Some(is_on)) = (daybreak_at, daybreak)
+        && daybreak_pill(ui, p, &pills[i], widths[i], request(is_on)).clicked()
+    {
+        draft.daybreak = Some(!is_on);
+    }
     if let Some(model) = picked_model {
         draft.model = model;
         draft.thinking_option_id = None;
@@ -1020,6 +1040,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
         draft.model = None;
         draft.thinking_option_id = None;
         draft.subscription_account_id = None;
+        draft.daybreak = None;
     }
     if refresh_usage {
         state.refresh_subscriptions_usage();

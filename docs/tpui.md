@@ -333,6 +333,11 @@ six on. An alias is in the list once the plugin stored it. If saving fails, or t
 in another app meanwhile, your text stays in the form with the reason. In a chat,
 `/alias add <name> <text>`, `/alias remove <name>` and `/alias list` do the same.
 
+With `paseo-daybreak`, the New workspace page has the **Daybreak** switch for Codex, also when the
+plugin is set to **Plugin UI**. Other message box items of compiled plugins are only in chats.
+`nested-workspaces` changes only the web page of Paseo, so with either UI this app nests the projects
+in its own sidebar.
+
 **Settings → Plugins** lists the plugins of the daemon, failed ones first with their error. The
 drawing beside each plugin shows which parts of the window it adds to. Click a row to list them,
 choose which UI the app shows, open the plugin's page, read its log, or restart or remove it.

@@ -2038,6 +2038,8 @@ pub struct NewWorkspaceDraft {
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
     pub subscription_account_id: Option<String>,
+    /// The Daybreak switch of a Codex draft, once it was used.
+    pub daybreak: Option<bool>,
     pub prompt: String,
     #[serde(skip)]
     pub branches: DaemonSearch<BranchItem>,
@@ -3361,6 +3363,16 @@ impl AppState {
         let command = from_command.then(|| std::mem::take(&mut self.composer_text));
         self.ask(Ask::Daybreak { agent_id: agent_id.to_owned(), value, command });
         self.show_toast(if value { "Turning Daybreak on" } else { "Turning Daybreak off" });
+    }
+
+    /// Whether the New workspace page has the Daybreak switch. It is there with the interface of
+    /// the plugin too, as compiled items of a message box know only the agent on screen.
+    pub fn offers_daybreak_for_draft(&self) -> bool {
+        let draft = &self.new_workspace;
+        if draft.provider != "codex" || !self.has_plugin("paseo-daybreak") {
+            return false;
+        }
+        self.use_builtin_daybreak() || self.lists_compiled("paseo-daybreak")
     }
 
     pub fn use_builtin_nested_workspaces(&self) -> bool {
@@ -11135,6 +11147,7 @@ impl AppState {
                             .any(|a| a.id == *id && a.family == *family && !a.disabled)
                     })
         });
+        let daybreak = self.new_workspace.daybreak.filter(|_| self.offers_daybreak_for_draft());
         let initial_prompt = Some(prompt.clone()).filter(|prompt| !prompt.is_empty());
         let client_message_id = self.new_message_id();
         self.new_workspace_sent_prompt = Some((prompt, client_message_id.clone()));
@@ -11146,6 +11159,7 @@ impl AppState {
             mode_id: self.new_workspace.mode_id.clone(),
             thinking_option_id: self.new_workspace.thinking_option_id.clone(),
             subscription_account_id,
+            daybreak,
             initial_prompt,
             client_message_id: Some(client_message_id),
             images: self.new_workspace_images.iter()
@@ -15336,6 +15350,42 @@ mod tests {
         };
         assert_eq!(second.subscription_account_id, None);
         assert_eq!(second.workspace_id.as_deref(), Some("wks_existing"));
+    }
+
+    #[test]
+    fn a_codex_draft_sends_the_daybreak_switch_only_after_it_was_used() {
+        let ctx = egui::Context::default();
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://elsewhere.invalid/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        // Another computer, so its login files are not looked at.
+        let info = ServerInfo { hostname: "elsewhere.invalid".into(), ..Default::default() };
+        state.connection = ConnectionState::Connected(info);
+        let plugin = json!({ "id": "paseo-daybreak", "name": "Daybreak", "path": "/p", "enabled": true, "status": "running" });
+        state.plugins = vec![serde_json::from_value(plugin).unwrap()];
+        let mut created = |state: &mut AppState, provider: &str, daybreak| {
+            state.creating = false;
+            state.new_workspace =
+                NewWorkspaceDraft { provider: provider.into(), cwd: "/repo".into(), daybreak, prompt: "hi".into(), ..Default::default() };
+            state.create_new_agent(&ctx);
+            loop {
+                if let UiCommand::CreateWorkspace(made) = sent.try_recv().expect("a workspace") {
+                    return made.agent.expect("an agent").daybreak;
+                }
+            }
+        };
+        assert_eq!(created(&mut state, "codex", None), None);
+        assert_eq!(created(&mut state, "codex", Some(false)), Some(false));
+        assert_eq!(created(&mut state, "claude", Some(false)), None);
+        state.plugins.clear();
+        assert_eq!(created(&mut state, "codex", Some(false)), None);
     }
 
     #[test]
