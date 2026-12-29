@@ -645,7 +645,7 @@ fn render_pane_header(
     }
     paint_hairline(ui, p, rect.with_min_y(rect.bottom() - 1.0));
     if is_active {
-        let accent = group_color.unwrap_or(p.accent);
+        let accent = group_color.unwrap_or(p.accent_text());
         let line = rect.with_min_y(rect.bottom() - 2.0);
         ui.painter().rect_filled(line, CornerRadius::ZERO, accent);
     }

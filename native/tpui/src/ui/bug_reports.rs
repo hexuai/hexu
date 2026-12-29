@@ -308,7 +308,7 @@ fn show_row(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut 
     paint_hover(ui, p, resp.id, rect, CornerRadius::ZERO, resp.hovered() || resp.has_focus());
     let icon_at = Pos2::new(rect.left() + 22.0, rect.center().y);
     if case.is_under_way() {
-        paint_spinner(ui.painter(), icon_at, 6.0, p.accent, ui.input(|i| i.time));
+        paint_spinner(ui.painter(), icon_at, 6.0, p.accent_text(), ui.input(|i| i.time));
     } else {
         let icon = if case.is_crash { Icon::TriangleAlert } else { Icon::Bug };
         paint_icon(ui, icon, icon_at, 16.0, standing(case).1.color(p));
@@ -341,7 +341,7 @@ fn step_look(p: &Palette, case: &Case, step: Step) -> (Color32, bool) {
     let is_now = case.step == step && !matches!(case.stage, Stage::New | Stage::Done);
     match (case.progress(step), case.stage) {
         (_, Stage::Stopped) if is_now => (Tone::Danger.color(p), true),
-        _ if is_now => (p.accent, true),
+        _ if is_now => (p.accent_text(), true),
         (Progress::Done, _) => (Tone::Success.color(p), true),
         _ => (p.foreground_extra_muted, false),
     }
@@ -372,7 +372,7 @@ fn show_flow(ui: &mut Ui, p: &Palette, state: &AppState, todo: &mut Vec<Do>) {
             let consent = settings.consent(step);
             let color = match consent {
                 Consent::Off => p.foreground_extra_muted,
-                Consent::Ask => p.accent,
+                Consent::Ask => p.accent_text(),
                 Consent::Automatic => Tone::Success.color(p),
             };
             Stop { step, color, is_filled: false, is_moving: false, detail: consent_label(consent), is_dim: consent == Consent::Off }
@@ -660,7 +660,7 @@ fn show_case(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mut
                 _ => consent_label(settings.consent(step)),
             };
             let is_moving = is_now && case.is_under_way();
-            Stop { step, color: if is_next { p.accent } else { color }, is_filled, is_moving, detail, is_dim: !is_filled && !is_next }
+            Stop { step, color: if is_next { p.accent_text() } else { color }, is_filled, is_moving, detail, is_dim: !is_filled && !is_next }
         });
         show_track(ui, p, &stops);
     });
@@ -1464,8 +1464,8 @@ fn show_history(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &
             if at + 1 < count {
                 ui.painter().vline(dot.x, (dot.y + 6.0)..=(rect.bottom() + ui_row(14.0) - 6.0), Stroke::new(1.0, p.border_accent));
             }
-            ui.painter().circle_filled(dot, 3.0, if at == 0 { p.accent } else { p.foreground_extra_muted });
-            let color = if resp.hovered() && !event.url.is_empty() { p.accent } else { p.foreground };
+            ui.painter().circle_filled(dot, 3.0, if at == 0 { p.accent_text() } else { p.foreground_extra_muted });
+            let color = if resp.hovered() && !event.url.is_empty() { p.accent_text() } else { p.foreground };
             let top = dot.y - galley.rows.first().map_or(8.0, |row| row.height() * 0.5);
             ui.painter().galley_with_override_text_color(Pos2::new(rect.left() + 24.0, top), galley, color);
             let time = relative_time(event.at, state.frame_now_secs);

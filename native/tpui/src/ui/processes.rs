@@ -1848,7 +1848,7 @@ fn show_database_summary_only(
     }
     let selected = *selection == Some(tile.label);
     let border = if selected {
-        Stroke::new(2.0, p.accent)
+        Stroke::new(2.0, p.accent_text())
     } else if response.hovered() || response.has_focus() {
         Stroke::new(1.0, p.border_accent)
     } else {
@@ -1861,7 +1861,7 @@ fn show_database_summary_only(
         if selected { Icon::ChevronDown } else { Icon::ChevronRight },
         Pos2::new(response.rect.right() - 18.0, response.rect.top() + ui_row(20.0)),
         14.0,
-        if selected { p.accent } else { p.foreground_muted },
+        if selected { p.accent_text() } else { p.foreground_muted },
     );
     if !scrubbing
         && let Some(tip) = &tile.tooltip
@@ -2330,7 +2330,7 @@ fn show_summary(
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, tile.label)
         });
         let border = if selected {
-            Stroke::new(2.0, p.accent)
+            Stroke::new(2.0, p.accent_text())
         } else if response.hovered() || response.has_focus() {
             Stroke::new(1.0, p.border_accent)
         } else {
@@ -2352,7 +2352,7 @@ fn show_summary(
             ),
             14.0,
             if selected {
-                p.accent
+                p.accent_text()
             } else {
                 p.foreground_muted
             },
@@ -4391,7 +4391,7 @@ mod tests {
                     matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == heading)
                 }));
                 assert!(output.shapes.iter().any(|shape| {
-                    matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke == Stroke::new(2.0, p.accent))
+                    matches!(&shape.shape, egui::Shape::Rect(rect) if rect.stroke == Stroke::new(2.0, p.accent_text()))
                 }));
             }
             output.drop_without_applying_deltas();

@@ -2319,7 +2319,7 @@ fn show_workspace_row(
         ui.painter().rect_stroke(
             rect,
             radius,
-            Stroke::new(1.5, p.accent),
+            Stroke::new(1.0, p.border_focus),
             egui::StrokeKind::Inside,
         );
     }

@@ -1358,7 +1358,7 @@ fn scroll_to_bottom_button(
     painter.rect_filled(rect.shrink(1.0), radius, hover_fill(p).gamma_multiply(glow));
     let arrow = Pos2::new(rect.left() + 17.0, center.y);
     let progress = (1.0 - below / scroll_range.max(1.0)).clamp(0.0, 1.0);
-    let ring = if unseen { tint } else { p.accent };
+    let ring = if unseen { tint } else { p.accent_text() };
     // The Windows 2000 theme has a scroll bar that says the same.
     if !p.win2k {
         painter.circle_stroke(arrow, 9.5, Stroke::new(1.5, ring.gamma_multiply(0.22)));

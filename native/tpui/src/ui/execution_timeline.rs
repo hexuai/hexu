@@ -503,7 +503,7 @@ pub(super) fn show(
                         let painter = ui.painter();
                         painter.line_segment(
                             [pos2(cx, ruler.bottom()), pos2(cx, rows_bottom)],
-                            Stroke::new(1.0, p.accent.gamma_multiply(0.65)),
+                            Stroke::new(1.0, p.accent_text().gamma_multiply(0.65)),
                         );
                         let label = format!("+{}", duration(at_ms));
                         let font = ui_mono(10.0);
@@ -779,11 +779,8 @@ fn toggle_chip(
     let glow = motion::hover(resp.id, hot);
 
     let (fill, stroke, text_color) = if active {
-        (
-            tint.gamma_multiply(if p.dark { 0.22 } else { 0.15 }),
-            tint.gamma_multiply(0.55),
-            tint,
-        )
+        let fill = tint.gamma_multiply(if p.dark { 0.22 } else { 0.15 });
+        (fill, tint.gamma_multiply(0.55), p.status_text(tint, p.surface1.blend(fill)))
     } else {
         (
             p.surface2.blend(hover_fill(p).gamma_multiply(glow)),
