@@ -17,7 +17,7 @@ use crate::ui::settings::{
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, IconButton, TextButton, Tone, card, confirm_removal, copy_button, hairline, muted,
     paint_cached_text, paint_hover, paint_icon, paint_truncated_text, pointer_in, search_field,
-    segmented_control, single_line_summary, titled_block, elided_galley, toggle_switch, tooltip, wrapped_galley,
+    elided_galley, segmented_control, single_line_summary, titled_block, toggle_switch, tooltip, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, Id, Layout, Pos2, Rect, Role, Sense, Stroke, StrokeKind,

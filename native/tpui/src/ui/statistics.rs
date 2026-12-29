@@ -769,7 +769,7 @@ fn show_calendar(
     // A narrow window has no room for a year.
     let span = if weeks == WEEKS { "12 months".to_owned() } else { plural(weeks as u64, "week") };
     ui.label(
-        RichText::new(format!("The last {span}, whatever range is chosen. The counts cover all time."))
+        RichText::new(format!("Always the last {span}. The counts cover all time."))
             .font(ui_font(Weight::Regular, 12.0))
             .color(p.foreground_muted),
     );

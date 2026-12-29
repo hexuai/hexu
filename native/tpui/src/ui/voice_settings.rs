@@ -46,7 +46,7 @@ const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     },
     RecommendedSetup {
         scenario: "Fastest English (GPU)",
-        summary: "Parakeet v2 (GGUF) · English, no errors in the noise test down to -5 dB, ~245× real time.",
+        summary: "Parakeet v2 (GGUF) · English, no errors in the noise test down to −5 dB, ~245× real time.",
         model_id: "gguf-parakeet-tdt-0.6b-v2-q8",
         device: "gpu",
     },
