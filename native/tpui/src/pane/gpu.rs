@@ -3,7 +3,7 @@
 use eframe::egui_wgpu::{self, RenderState};
 use eframe::wgpu;
 use egui::epaint::{Primitive, Vertex};
-use egui::{ClippedPrimitive, PaintCallbackInfo, Pos2, Rect, TextureId, Vec2};
+use egui::{ClippedPrimitive, PaintCallbackInfo, Pos2, Rect, TextureHandle, TextureId, Vec2};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -49,10 +49,22 @@ pub fn replaced_textures() -> Vec<TextureId> {
         }
         let (kept, mut others): (Vec<_>, Vec<_>) = std::mem::take(&mut gpu.textures).into_iter().partition(is_same);
         gpu.textures = kept;
-        // Kept triangles hold on to a texture that was freed.
+        // One that is gone was freed after the last triangles that use it, see [`hold`].
         others.retain(|(id, _)| renderer.texture(id).is_some());
         others.into_iter().map(|(id, _)| id).collect()
     })
+}
+
+/// Keeps egui from freeing a texture. That destroys it, even while a bind group still points to it, and
+/// drawing with it then ends the program. `None` when it is gone already.
+pub fn hold(ctx: &egui::Context, id: TextureId) -> Option<TextureHandle> {
+    let textures = ctx.tex_manager();
+    {
+        let mut textures = textures.write();
+        textures.meta(id)?;
+        textures.retain(id);
+    }
+    Some(TextureHandle::new(textures, id))
 }
 
 struct Chunk {
@@ -97,6 +109,8 @@ pub struct Baked {
     /// Where the vertices and the indices start, and the sizes of their ranges.
     at: [(u32, u32); 2],
     draws: Vec<Draw>,
+    /// The textures of `draws`, which must not be freed before.
+    _textures: Vec<TextureHandle>,
     /// What was copied to the GPU, for [`fold`].
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
@@ -202,7 +216,14 @@ impl<B: Clone + PartialEq> Batches<B> {
 }
 
 impl Batches {
-    fn upload(self, gpu: &mut Gpu) -> Arc<Baked> {
+    /// `None` when a texture is gone.
+    fn upload(self, ctx: &egui::Context, gpu: &mut Gpu) -> Option<Arc<Baked>> {
+        let mut textures: Vec<TextureHandle> = Vec::new();
+        for batch in &self.all {
+            if textures.iter().all(|held| held.id() != batch.texture) {
+                textures.push(hold(ctx, batch.texture)?);
+            }
+        }
         let mut indices = Vec::with_capacity(self.all.iter().map(|batch| batch.indices.len()).sum());
         let mut draws = Vec::with_capacity(self.all.len());
         for Batch { clip, texture, bind_group, indices: own, bounds, .. } in self.all {
@@ -227,13 +248,13 @@ impl Batches {
         let start = u64::from(at[0].0) * size_of::<Vertex>() as u64;
         queue.write_buffer(&chunk.vertices, start, bytemuck::cast_slice(&self.vertices));
         queue.write_buffer(&chunk.indices, u64::from(at[1].0) * 4, bytemuck::cast_slice(&indices));
-        Arc::new(Baked { chunk, at, draws, vertices: self.vertices, indices })
+        Some(Arc::new(Baked { chunk, at, draws, _textures: textures, vertices: self.vertices, indices }))
     }
 }
 
 /// Puts what `groups` draw within `clip` into one group, which takes fewer draws. `None` when they
 /// take few already.
-pub fn fold(groups: &[Group], clip: Rect, scale: f32) -> Option<Group> {
+pub fn fold(ctx: &egui::Context, groups: &[Group], clip: Rect, scale: f32) -> Option<Group> {
     let count: usize = groups.iter().map(|group| group.draws.len()).sum();
     if count <= FEW {
         return None;
@@ -271,7 +292,7 @@ pub fn fold(groups: &[Group], clip: Rect, scale: f32) -> Option<Group> {
                 batches.add(0, cut, area, (draw.texture, &draw.bind_group), indices.iter().map(|i| i + first));
             }
         }
-        let baked = batches.upload(gpu);
+        let baked = batches.upload(ctx, gpu)?;
         let draws = 0..baked.draws.len();
         Some(Group { baked, draws, by: Vec2::ZERO, clip })
     })
@@ -294,8 +315,14 @@ pub fn fit(area: Rect, [clip, wide]: [Rect; 2], height: f32, scale: f32) -> (Rec
 }
 
 /// Copies the triangles of `runs` to the GPU, `down` from where they are, to be cut off at `clip`.
-/// `None` when a texture is not there yet.
-pub fn upload(runs: &[Vec<ClippedPrimitive>], clip: Rect, down: f32, scale: f32) -> Option<Vec<Option<Group>>> {
+/// `None` when a texture is not there yet, or gone.
+pub fn upload(
+    ctx: &egui::Context,
+    runs: &[Vec<ClippedPrimitive>],
+    clip: Rect,
+    down: f32,
+    scale: f32,
+) -> Option<Vec<Option<Group>>> {
     GPU.with_borrow_mut(|gpu| {
         let gpu = gpu.as_mut()?;
         let meshes = || {
@@ -341,7 +368,7 @@ pub fn upload(runs: &[Vec<ClippedPrimitive>], clip: Rect, down: f32, scale: f32)
             ranges.push(start..batches.all.len());
         }
         drop(renderer);
-        let baked = batches.upload(gpu);
+        let baked = batches.upload(ctx, gpu)?;
         let group = |draws: Range<usize>| {
             (!draws.is_empty()).then(|| Group { baked: Arc::clone(&baked), draws, by: -down, clip })
         };

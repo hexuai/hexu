@@ -167,6 +167,9 @@ stayed at 267.6 MB.
 - Panels and rows stay on the GPU until something they show changes. [`pane.rs`](../native/tpui/src/pane.rs)
   lists the reasons. `state.rs` notes what a daemon event changes: an update of another agent repaints its
   sidebar row and the tabs, new text of the shown agent its last rows.
+- What is kept holds a counted reference to its textures. egui frees the sizes of an SVG that nothing asked
+  for in the last frames once it has several, and `egui-wgpu` destroys a freed texture even while a bind
+  group points to it. Drawing with one ends the program.
 - Triangles are ordered by texture and clip rectangle where they do not overlap. An idle frame went from
   313 to about 70 draw calls.
 - Spinners that look the same share one tessellated arc per frame.

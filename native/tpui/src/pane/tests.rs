@@ -13,6 +13,8 @@ struct Window {
     time: f64,
     /// The texts of the last frame, and where they were.
     texts: Vec<(String, Pos2)>,
+    /// The textures of its images.
+    images: Vec<TextureId>,
     delay: Duration,
 }
 
@@ -23,7 +25,8 @@ impl Window {
         let mut state = AppState::new(url, None, theme, text, None, config);
         state.selected_agent_id = Some("agent".into());
         let (panes, changes) = Default::default();
-        Self { ctx, state, panes, changes, time: 0.0, texts: Vec::new(), delay: Duration::ZERO }
+        let (texts, images) = Default::default();
+        Self { ctx, state, panes, changes, time: 0.0, texts, images, delay: Duration::ZERO }
     }
 
     fn frame(&mut self, events: Vec<Event>, mut body: impl FnMut(&mut Ui)) {
@@ -48,6 +51,7 @@ impl Window {
             _ => None,
         };
         self.texts = out.shapes.iter().filter_map(text).collect();
+        self.images = out.shapes.iter().map(|s| s.shape.texture_id()).filter(|id| *id != TextureId::default()).collect();
     }
 
     /// Paints until nothing is new to the window.
@@ -543,4 +547,46 @@ fn a_part_that_is_gone_is_forgotten() {
         window.frame(Vec::new(), body);
     }
     assert_eq!(kept(), 2);
+}
+
+#[test]
+fn an_image_in_a_kept_part_is_not_freed() {
+    const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4"/></svg>"#;
+    let mut window = Window::new();
+    egui_extras::install_image_loaders(&window.ctx);
+    let (painted, is_kept_shown, is_other_shown) = (Cell::new(0), Cell::new(true), Cell::new(false));
+    let icon = |ui: &Ui, size: f32| {
+        let image = egui::Image::from_bytes("bytes://project.svg", ICON);
+        image.paint_at(ui, Rect::from_min_size(pos2(10.0, 10.0), Vec2::splat(size)));
+    };
+    let body = |ui: &mut Ui| {
+        if is_kept_shown.get() {
+            show(ui, Pane::Sidebar, VIEW, |ui| {
+                painted.set(painted.get() + 1);
+                icon(ui, 14.0);
+                0.0
+            });
+        }
+        if is_other_shown.get() {
+            icon(ui, 16.0);
+        }
+    };
+    let is_there = |window: &Window, id: TextureId| window.ctx.tex_manager().read().meta(id).is_some();
+    window.settle(body);
+    let [small] = window.images[..] else { panic!("one image is shown: {:?}", window.images) };
+
+    // egui frees each size of an SVG that nothing asked for in the last frames, once there are several.
+    is_other_shown.set(true);
+    painted.set(0);
+    for _ in 0..2 {
+        window.settle(body);
+    }
+    assert_eq!((painted.get(), window.images.len()), (0, 2));
+    assert!(window.images.contains(&small) && is_there(&window, small), "the kept part shows a texture that is gone");
+
+    is_kept_shown.set(false);
+    for _ in 0..2 * SWEEP {
+        window.frame(Vec::new(), body);
+    }
+    assert!(!is_there(&window, small), "a part that is gone still holds its texture");
 }
