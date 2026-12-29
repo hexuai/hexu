@@ -1221,9 +1221,15 @@ mod tests {
         before.add_project.repos.query = "example/repo".into();
         before.add_project.location = "/projects".into();
         remember("open/1", true);
+        before.arena.open_in_workspace(Some("w"));
+        let arena = before.arena.session_mut(Some("w"));
+        arena.choices[2] = crate::arena::ModelChoice { provider: "claude".into(), model: Some("opus".into()) };
+        arena.sound_enabled = true;
+        arena.remember_setup();
         let mut keeper = SessionKeeper::new(dir.0.clone(), WindowView::default());
         keeper.save(&ctx, &before);
         forget("open/1");
+        forget(crate::arena::SETUP_KEY);
 
         let mut after = state();
         let saved = Session::load(&dir.0);
@@ -1254,6 +1260,9 @@ mod tests {
         assert!(after.add_project.repos.is_pending());
         assert_eq!(after.on_agents, OnAgents::RestoreView);
         assert_eq!(recall("open/1"), Some(true));
+        let [arena, restored] = [&before, &after].map(|state| state.arena.session(Some("w")));
+        assert!(after.arena.is_pinned_to("w") && restored.sound_enabled);
+        assert_eq!(restored.choices, arena.choices);
 
         // The file of a removed image goes with it.
         after.pasted_images.clear();
