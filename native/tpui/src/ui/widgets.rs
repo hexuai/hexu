@@ -2904,7 +2904,7 @@ pub fn middle_elided_galley(
         };
         let glyphs = &row.glyphs;
         let tail_width = |i: usize| glyphs.last().unwrap().max_x() - glyphs[i].pos.x;
-        let tail_start = text.rfind(['/', '\\']).map_or(0, |i| i + 1);
+        let tail_start = text.rfind(['/', '\\']).unwrap_or(0);
         let mut tail = indices.partition_point(|&i| i < tail_start);
         if tail == 0 || tail == indices.len() || tail_width(tail) > budget {
             tail = (0..indices.len())
