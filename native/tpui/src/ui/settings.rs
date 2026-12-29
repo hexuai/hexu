@@ -491,7 +491,7 @@ fn show_appearance_section(
     }
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     section_gap(ui);
-    section_heading(ui, p, "Motion", "Everything answers in the same frame either way.");
+    section_heading(ui, p, "Motion", "Clicks and keys act at once, with or without motion.");
     card(ui, p, |ui| {
         let title = "Animate the interface";
         let detail = "Pages, rows and menus glide into place, and a light circles the message box of a busy agent.";
