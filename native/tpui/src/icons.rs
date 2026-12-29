@@ -81,6 +81,8 @@ fastframe_icons::icons! {
         ImageOff => "lucide/image-off",
         Import => "lucide/import",
         Info => "lucide/info",
+        /// The mark of an issue on GitHub.
+        Issue => "lucide/circle-dot",
         KeyRound => "lucide/key-round",
         LayoutGrid => "lucide/layout-grid",
         Leaf => "lucide/leaf",

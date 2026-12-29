@@ -82,7 +82,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         ui.add_space(16.0);
 
         if let Some(message) = &library.inventory.notice {
-            notice(ui, &p, Icon::CircleDot, Tone::Neutral, message);
+            notice(ui, &p, Icon::Info, Tone::Neutral, message);
             ui.add_space(8.0);
         }
         for warning in &library.inventory.warnings {

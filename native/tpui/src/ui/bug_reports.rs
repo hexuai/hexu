@@ -41,7 +41,7 @@ enum Do {
 const fn step_icon(step: Step) -> Icon {
     match step {
         Step::Cause => Icon::Search,
-        Step::Issue => Icon::CircleDot,
+        Step::Issue => Icon::Issue,
         Step::Fix => Icon::Wrench,
         Step::Pull => Icon::GitPullRequest,
     }
@@ -1150,7 +1150,7 @@ fn show_links(ui: &mut Ui, p: &Palette, state: &AppState, case: &Case, todo: &mu
         let mut shown = false;
         if let Some(issue) = &case.issue_link {
             let (icon, tone) = match issue.state {
-                LinkState::Open => (Icon::CircleDot, Tone::Success),
+                LinkState::Open => (Icon::Issue, Tone::Success),
                 _ => (Icon::CircleCheck, Tone::Neutral),
             };
             show_link(ui, p, issue, "Issue", state_text(issue.state), (icon, tone), todo);
@@ -1599,7 +1599,7 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
             ui.add_space(4.0);
         }
         if let Some(issue) = &case.issue_link {
-            icon_line(ui, &p, Icon::CircleDot, Tone::Info.color(&p), &format!("Issue #{} is about this crash. Nobody has opened a pull request yet.", issue.number));
+            icon_line(ui, &p, Icon::Issue, Tone::Info.color(&p), &format!("Issue #{} is about this crash. Nobody has opened a pull request yet.", issue.number));
             ui.add_space(4.0);
         }
         match (&problem, &agent) {
