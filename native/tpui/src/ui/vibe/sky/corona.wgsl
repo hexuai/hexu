@@ -71,7 +71,8 @@ fn fragment(v: Vertex) -> @location(0) vec4f {
     let pull = s.lens.z * edgeFade * edgeFade * min(3.6, 3969. / (square + 256.));
     let p = v.point - delta * (pull * inverseSqrt(1. + pull*pull));
     let r = length(p);
-    if r < .996 || abs(p.y) > 1.16 { return vec4f(0.); }
+    // It has faded out completely at 1.1, see the end.
+    if r < .996 || abs(p.y) >= 1.1 { return vec4f(0.); }
 
     let t = s.clock.x;
     let spin = s.clock.y;
@@ -99,14 +100,16 @@ fn fragment(v: Vertex) -> @location(0) vec4f {
     color += s.outer.rgb * (rays * rays * .19 + .13 * cloud) * exp2(-h * 2.8) * side;
 
     // A pressure wave rolls out from the record, pulling a second, finer ridge behind it.
-    let wave = burst * (1.2 + 1.6 * burst);
-    let d = h - wave + (.5 - gas) * (.014 + .074 * burst);
-    let front = exp2(-abs(d) * 66.) + .45 * exp2(-abs(d) * 7.);
-    let echo = exp2(-abs(d + .14 * wave) * 150.);
-    let wake = exp2(-abs(d + .09) * 8.) * rays * rays;
     let power = smoothstep(0., .09, burst) * (1. - smoothstep(.32, .94, burst));
     let hot = mix(s.inner.rgb, vec3f(1., .9, .74), .55);
-    color += power * (hot * front + hue * (.75 * echo + wake)) * (.3 + .9 * side) * (.35 + gas);
+    if power > 0. {
+        let wave = burst * (1.2 + 1.6 * burst);
+        let d = h - wave + (.5 - gas) * (.014 + .074 * burst);
+        let front = exp2(-abs(d) * 66.) + .45 * exp2(-abs(d) * 7.);
+        let echo = exp2(-abs(d + .14 * wave) * 150.);
+        let wake = exp2(-abs(d + .09) * 8.) * rays * rays;
+        color += power * (hot * front + hue * (.75 * echo + wake)) * (.3 + .9 * side) * (.35 + gas);
+    }
 
     // Parallel planes above and below the lens stretch into the distance.
     let ray = rotate(p, .24 - .13*sin(t*.23));

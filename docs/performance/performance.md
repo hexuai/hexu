@@ -473,6 +473,63 @@ ways on a software renderer: the mean difference is 0.0003 to 0.0012 of 255 step
 million values are off by more than 3. Links 7% wider, glows 4% larger or 4% dimmer each make it fail. It
 needs a Vulkan driver and says so when there is none.
 
+## Sky of Vibe Mode
+
+2026-12-29, on `c03a6e3`, Ryzen 9 9950X with an RX 7900 at load 7 to 14. Both are `release` builds with the
+`bench` feature. The window is 3840×2160 at 120 Hz in headless KWin, with 320 agents. The builds ran in the
+order before, after, after, before, twice: four runs of 9 s each. The table has the lowest and highest value
+of the four runs.
+
+| Per frame | Before | After |
+| --- | ---: | ---: |
+| UI thread, p50 (ms) | 0.35–0.42 | 0.11–0.16 |
+| UI thread, p95 (ms) | 0.45–0.70 | 0.16–0.42 |
+| UI thread, p99 (ms) | 0.59–1.13 | 0.18–0.53 |
+| Drawing thread, p50 / p95 / p99 (ms) | 0.15–0.31 / 0.22–0.48 / 0.46–0.82 | 0.09–0.15 / 0.13–0.33 / 0.16–0.45 |
+| Instructions of the UI thread, p50 / p95 / p99 (M) | 3.85 / 4.36 / 4.38 | 0.95 / 1.13 / 1.13 |
+| Cycles of the UI thread, p50 (M) | 1.65–2.29 | 0.49–0.83 |
+| Cycles of the UI thread, p95 (M) | 2.46–3.85 | 0.76–2.28 |
+| GPU time per refresh (ms) | 0.70–0.76 | 0.62–0.65 |
+| Allocations | 394 | 404 |
+
+The UI thread's time covers layout, tessellation and handover. The drawing thread uploads, encodes and
+presents. GPU time is that of the whole process, from `fdinfo`.
+
+Before, the UI thread wrote 22,000 to 31,000 vertices per frame for stars, rails, currents, rocks and the
+record, and copying them was most of the drawing thread's upload. Now
+[`sky.wgsl`](../../native/tpui/src/ui/vibe/sky/sky.wgsl) works them out from lists that stay on the GPU. A
+frame uploads 816 bytes of numbers for them and draws them in five instanced draws with one pipeline. Flares,
+the needle and the lens stay a mesh of fewer than 1,000 vertices.
+
+[`corona.wgsl`](../../native/tpui/src/ui/vibe/sky/corona.wgsl) skips the pressure wave when it has no power,
+and stops at the edge where its light is zero.
+
+The CPU still draws the whole sky with OpenGL, and on wgpu until the shader has compiled on its thread.
+
+Idle, sidebar, scrolling, typing, agent graph and Settings ran in one more set of four runs. Their
+instructions differ by at most 1% at p50 except for scrolling (1.37 to 1.42 M in both builds). Differences in
+their times are within the spread of one build.
+
+### Left out, from estimates
+
+- Drawing all rectangles with one shader that computes their distance to the edge. Tessellating them costs
+  about 340,000 cycles (0.06 ms) per frame in Settings and 195,000 (0.04 ms) on the task board, which is the
+  most it could save. Rectangles alternate with text, so it needs a pipeline switch at each change or one
+  shader for both. It would also change the pixels of rounded corners. Tessellation is about 12% of the UI
+  thread's time over all pages, and layout most of the rest.
+- Arena and Spydr have at most about 150 painted items. They were measured idle only, not during a fight or a
+  run.
+
+### Checks
+
+- `--bench-digest` gives the same 1,345 hashes. It has no GPU, so it covers the CPU drawing.
+- A test draws six skies both ways on Mesa's software driver. In five, the worst difference is 1 to 2 of 255
+  steps. After 4,000 s of play the mean is 0.0075 and 370 of 4.1 million values are off by more than 3. The
+  test fails with a changed star phase, no lens, a stronger sheen, other ink on light themes or a changed
+  choice of rocks. It also fails when the CPU writes 1,000 vertices or more.
+- Pictures of the window in dark and light, with wgpu and OpenGL, look the same as before. The corona is
+  drawn with wgpu only, as before.
+
 ## Sidebar with one-row projects and bundles
 
 2026-12-29, 4-core Xeon VM, `bench-fast`, `8ba5b39` and the change in turn, two runs each. CPU time from
