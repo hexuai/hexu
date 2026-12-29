@@ -22,6 +22,11 @@ The script installs `tp`, which installs the latest
 `opt/turbopaseo/paseo-<version>-porffor-<host>/`, linked as `bin/paseo-tp` (`bin/paseo-tp.cmd` on Windows) and `bin/paseo`. Linux x64 also gets
 [tpui](tpui.md) as `bin/tpui` with a desktop menu entry.
 
+On macOS 13 or newer, the script also installs TPUI. It replaces `TPUI.app` in `~/Applications` or
+`/Applications`, or adds it to `~/Applications` if neither has it. If the latest release has no macOS
+files, the script takes the newest older release that has them. Without any release with TPUI, it
+installs `tp` and the daemon and exits with an error. `tp remove` leaves `TPUI.app` in place.
+
 | File | Contents | Needs on Linux |
 |---|---|---|
 | `tp-<host>` | installs, updates and configures Paseo; starts and stops its daemon | nothing (static) |

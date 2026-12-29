@@ -6,7 +6,7 @@ TPUI is a native Rust rewrite of the Paseo desktop interface (`egui`/`wgpu`, no 
 
 ## Install or build
 
-On Linux x64, [`tp`](daemon.md#installation) installs TPUI with the native daemon. Linux needs Vulkan or OpenGL, and Wayland or X11. For TPUI alone, pick a [release](https://github.com/maci0/turbopaseo/releases):
+On Linux x64 and macOS, the [install script](daemon.md#installation) installs TPUI with the native daemon. Linux needs Vulkan or OpenGL, and Wayland or X11. For TPUI alone, pick a [release](https://github.com/maci0/turbopaseo/releases):
 
 - `tpui-linux-x64` and `tpui-linux-x64.AppImage` need glibc 2.28 or newer. Make the file executable and run it.
 - `tpui-linux-x64.flatpak`: `flatpak install --user <file>`, then
