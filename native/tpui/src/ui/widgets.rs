@@ -982,6 +982,7 @@ pub fn lines_tooltip(resp: Response, p: &Palette, lines: &[(String, bool)]) -> R
 
 /// A keyboard shortcut in a bordered cap.
 pub fn key_cap(ui: &mut Ui, p: &Palette, keys: &str) {
+    let p = &p.on_own_surface();
     let galley = cached_no_wrap_galley(
         ui.painter(),
         keys,

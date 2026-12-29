@@ -488,7 +488,7 @@ fn attention_row(
     };
     // One colour is readable on both kinds of row, except where the selection is dark.
     let on_selection = selected || !p.win2k;
-    let fill = if on_selection { super::widgets::selected_fill(p) } else { Color32::TRANSPARENT };
+    let fill = if on_selection { super::widgets::selected_fill(p) } else { egui::Color32::TRANSPARENT };
     let text_color = p.status_text(color, p.surface_sidebar.blend(fill));
     let tag = paint_cached_text(painter, Pos2::new(right, bottom), Align2::RIGHT_CENTER,
         count.as_deref().unwrap_or(label), ui_font(Weight::Medium, 11.0), text_color);
@@ -2775,7 +2775,7 @@ mod tests {
             let p = Palette::for_theme(theme);
             state.palette = p;
             state.selected_agent_id = open.then(|| "agent-0".to_owned());
-            let fill = if open { super::super::widgets::selected_fill(&p) } else { Color32::TRANSPARENT };
+            let fill = if open { super::super::widgets::selected_fill(&p) } else { egui::Color32::TRANSPARENT };
             let under = p.surface_sidebar.blend(fill);
             for (status, label) in [
                 (AgentStatus::NeedsInput, "Reply"),

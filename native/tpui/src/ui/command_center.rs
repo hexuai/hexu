@@ -3686,7 +3686,11 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::Open(page) => state.open_view(page.view()),
         Command::TerminalTabs => state.open_terminal_tabs(),
-        Command::ToggleQuickTerminal => super::quick_terminal::toggle(ctx, state),
+        Command::ToggleQuickTerminal => {
+            // The field of the palette is gone by the time the shell gives the keys back.
+            ctx.memory_mut(|memory| memory.request_focus(super::composer::composer_id()));
+            super::quick_terminal::toggle(ctx, state);
+        }
         Command::BrowserTabs => state.open_browser_view(),
         Command::ExplorerTab(ExplorerTab::Sortie) => {
             state.open_view(ActiveView::Conversation);
