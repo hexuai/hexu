@@ -35,6 +35,9 @@ use std::ops::RangeInclusive;
 
 const NAV_WIDTH: f32 = 184.0;
 const NAV_ROW_HEIGHT: f32 = 32.0;
+const NAV_ROW_GAP: f32 = 2.0;
+/// Least space above and below the names on the left while the page scrolls.
+const NAV_MARGIN: f32 = 24.0;
 const NAV_GAP: f32 = 32.0;
 /// Below this column width the section list moves above the settings.
 const STACK_WIDTH: f32 = 620.0;
@@ -237,10 +240,20 @@ pub fn show_settings_screen(
             return;
         }
         let area = ui.available_rect_before_wrap();
-        let nav = Rect::from_min_size(area.min, Vec2::new(NAV_WIDTH, area.height()));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(nav), |ui| {
-            show_left_nav(ui, &mut section, &p);
-        });
+        let nav = Rect::from_min_size(area.min, Vec2::new(NAV_WIDTH, nav_height()));
+        ui.expand_to_include_rect(nav);
+        let view = ui.clip_rect();
+        let top = nav_top(nav, view);
+        crate::flow::keep_still(nav.x_range());
+        let shown = section;
+        let mut column = ui.new_child(egui::UiBuilder::new().max_rect(nav.translate(Vec2::new(0.0, top - nav.top()))));
+        show_left_nav(&mut column, &mut section, &p);
+        if section != shown && top > nav.top() {
+            // The new section starts beside the first name, not in the middle.
+            let start = nav.top() - NAV_MARGIN + ui.spacing().item_spacing.y;
+            let start = Rect::from_min_size(Pos2::new(nav.left(), start), Vec2::splat(1.0));
+            ui.scroll_to_rect_animation(start, Some(Align::Min), egui::style::ScrollAnimation::none());
+        }
         // The first heading stands level with the first name on the left.
         let heading_h = ui.fonts_mut(|f| f.row_height(&heading_font()));
         let down = ((ui_row(NAV_ROW_HEIGHT) - heading_h) * 0.5).round();
@@ -277,8 +290,20 @@ pub fn show_settings_screen(
     action
 }
 
+fn nav_height() -> f32 {
+    let rows = SettingsSection::ALL.len() as f32;
+    rows * ui_row(NAV_ROW_HEIGHT) + (rows - 1.0) * NAV_ROW_GAP
+}
+
+/// Where the names on the left start: at their place in the page, or at the top of the window once
+/// that has scrolled away and all of them fit.
+fn nav_top(place: Rect, view: Rect) -> f32 {
+    let fits = place.height() + 2.0 * NAV_MARGIN <= view.height();
+    if fits { place.top().max(view.top() + NAV_MARGIN) } else { place.top() }
+}
+
 fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
-    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().item_spacing.y = NAV_ROW_GAP;
     let pill = Pill::new(ui, egui::Id::unique("settings_pill"));
     for item in SettingsSection::ALL {
         let selected = *active == item;
@@ -1706,4 +1731,18 @@ pub(super) fn setting_row_with(
         paint_truncated_text(ui.painter(), rect.left(), line, max_width, subtitle, font, color);
     }
     rect.with_max_x(text_right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_section_names_stay_in_view_when_they_fit() {
+        let names = |top: f32| Rect::from_min_size(Pos2::new(0.0, top), Vec2::new(NAV_WIDTH, 400.0));
+        let window = |height: f32| Rect::from_min_size(Pos2::new(0.0, 40.0), Vec2::new(900.0, height));
+        assert_eq!(nav_top(names(120.0), window(700.0)), 120.0);
+        assert_eq!(nav_top(names(-300.0), window(700.0)), 40.0 + NAV_MARGIN);
+        assert_eq!(nav_top(names(-300.0), window(420.0)), -300.0);
+    }
 }

@@ -167,7 +167,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "quick-terminal",
         name: "Quick Terminal",
-        summary: "Ctrl+` opens the workspace shell and docks it again. Outside of text fields ` is enough.",
+        summary: "Ctrl+` opens and docks the workspace shell. Outside text fields, ` is enough.",
         adds: &[(Place::Curtain, "Shell of the workspace")],
         page: None,
         standalone: true,

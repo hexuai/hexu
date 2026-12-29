@@ -10,7 +10,7 @@ use egui::emath::TSTransform;
 use egui::epaint::ClippedShape;
 use egui::layers::ShapeIdx;
 use egui::scroll_area::ScrollAreaOutput;
-use egui::{Color32, Id, IdMap, LayerId, Order, Rect, Response, Shape, Ui, Vec2};
+use egui::{Color32, Id, IdMap, LayerId, Order, Rangef, Rect, Response, Shape, Ui, Vec2};
 use std::cell::RefCell;
 use std::ops::Range;
 
@@ -45,6 +45,8 @@ struct Flow {
     trails: IdMap<Trail>,
     drawers: IdMap<Drawer>,
     clicked: Option<Clicked>,
+    /// The column of the current list that stays where it is, see [`keep_still`].
+    still: Option<Rangef>,
     /// Whether a click or a key can open or close something now.
     armed: bool,
     /// The page as it was then, and the pass that painted it.
@@ -199,7 +201,14 @@ impl Flow {
 
 impl List {
     /// Starts a fold when the content changed its height under a header that was clicked.
-    fn fold(&mut self, clicked: &mut Option<Clicked>, before: &mut Vec<ClippedShape>, grown: f32, now: f64) {
+    fn fold(
+        &mut self,
+        clicked: &mut Option<Clicked>,
+        before: &mut Vec<ClippedShape>,
+        still: Option<Rangef>,
+        grown: f32,
+        now: f64,
+    ) {
         let Some(header) = clicked.as_ref().map(|c| c.header) else {
             return;
         };
@@ -215,6 +224,9 @@ impl List {
             .filter(|s| page.contains_rect(s.clip_rect) && !is_scroll_bar(s, self.view))
             .filter(|s| {
                 let bounds = bounds(s);
+                if is_within(still, bounds) {
+                    return false;
+                }
                 // The card around a part that closes belongs to it.
                 let card = grown < 0.0 && bounds.top() >= header.top() - 1.0 && bounds.bottom() > header.bottom() + 1.0;
                 bounds.top() >= header.bottom() - 0.5 || (card && matches!(s.shape, Shape::Rect(_)))
@@ -442,6 +454,7 @@ pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
     FLOW.with_borrow_mut(|f| {
         let (pass, since) = (f.pass, f.since());
         let fresh = |old: &List| !on || old.seen < since || old.view.width() != view.width();
+        let still = f.still.take();
         let Some(list) = f.lists.get_mut(&id).filter(|old| !fresh(old)) else {
             let (drift, next, fold) = (Slack::default(), 0.0, None);
             let start = view.top() - offset;
@@ -449,7 +462,7 @@ pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
             return;
         };
         list.view = view;
-        list.fold(&mut f.clicked, &mut f.page, content - list.content, now);
+        list.fold(&mut f.clicked, &mut f.page, still, content - list.content, now);
         list.drift.push(std::mem::take(&mut list.next), now);
         let drift = list.drift.left(now, 0.3);
         let start = view.top() - list.offset;
@@ -459,7 +472,8 @@ pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
             list.fold = None;
         }
         if drift != 0.0 || left != 0.0 {
-            let shown = Shown { view, start, drift, left, fold: list.fold.as_ref(), page: ui.clip_rect() };
+            let fold = list.fold.as_ref();
+            let shown = Shown { view, start, drift, left, fold, still, page: ui.clip_rect() };
             shown.apply(ui, from);
         }
 
@@ -474,6 +488,16 @@ pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
         }
         (list.seen, list.content, list.offset) = (pass, content, offset);
     });
+}
+
+/// Keeps what is drawn in the column `x` of the list that is being shown where it is, while the
+/// rest makes way for a part that opens or closes.
+pub fn keep_still(x: Rangef) {
+    FLOW.with_borrow_mut(|f| f.still = Some(x));
+}
+
+fn is_within(column: Option<Rangef>, bounds: Rect) -> bool {
+    column.is_some_and(|x| bounds.left() >= x.min - 1.0 && bounds.right() <= x.max + 1.0)
 }
 
 /// How far what belongs at `place` in a list is from it for now, and where it is cut off.
@@ -503,6 +527,7 @@ struct Shown<'a> {
     drift: f32,
     left: f32,
     fold: Option<&'a Fold>,
+    still: Option<Rangef>,
     /// What the scroll bars are cut off at.
     page: Rect,
 }
@@ -554,6 +579,9 @@ impl Shown<'_> {
 
     fn place(&self, shape: &mut ClippedShape) {
         if matches!(shape.shape, Shape::Noop) || (shape.clip_rect == self.page && is_scroll_bar(shape, self.view)) {
+            return;
+        }
+        if self.still.is_some() && is_within(self.still, bounds(shape)) {
             return;
         }
         let mut dy = self.drift;
@@ -855,6 +883,7 @@ pub fn end_pass(ctx: &egui::Context, skip: LayerId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::Pos2;
 
     const FRAME: f64 = 1.0 / 120.0;
 
@@ -904,6 +933,45 @@ mod tests {
             left
         };
         assert!((run(0.1) - run(0.005)).abs() < 0.05);
+    }
+
+    #[test]
+    fn a_still_column_does_not_make_way_for_a_part_that_opens() {
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        let at = |x: f32| ClippedShape {
+            clip_rect: view,
+            shape: Shape::rect_filled(
+                Rect::from_min_size(Pos2::new(x, 200.0), Vec2::new(50.0, 20.0)),
+                0.0,
+                Color32::RED,
+            ),
+            transform_after_tessellation: TSTransform::IDENTITY,
+        };
+        let header = Rect::from_min_size(Pos2::new(200.0, 80.0), Vec2::new(300.0, 20.0));
+        let mut list = List {
+            seen: 1,
+            view,
+            content: 400.0,
+            offset: 0.0,
+            start: 0.0,
+            drift: Slack::default(),
+            next: 0.0,
+            fold: None,
+        };
+        let still = Some(Rangef::new(0.0, 180.0));
+        let mut before = vec![at(10.0), at(200.0)];
+        list.fold(&mut Some(Clicked { header, at: 1.0 }), &mut before, still, 60.0, 1.0);
+        let fold = list.fold.as_ref().expect("fold");
+        assert_eq!(fold.old.len(), 1);
+        let shown = Shown { view, start: 0.0, drift: 0.0, left: 40.0, fold: Some(fold), still, page: view };
+        // What makes way is drawn from the old picture instead.
+        let stays = |x: f32| {
+            let mut shape = at(x);
+            shown.place(&mut shape);
+            shape.clip_rect == view && shape.transform_after_tessellation == TSTransform::IDENTITY
+        };
+        assert!(stays(10.0));
+        assert!(!stays(200.0));
     }
 
     #[test]
