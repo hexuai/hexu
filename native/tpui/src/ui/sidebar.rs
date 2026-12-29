@@ -2996,6 +2996,8 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     };
     let mut switch_to = None;
     let mut open_settings = false;
+    let mut open_local_daemon = false;
+    let is_local = crate::local_diff::is_local_daemon(&state.daemon_url);
     let style = SelectStyle {
         icon: Some(Icon::Server),
         tooltip: &tip,
@@ -3020,6 +3022,14 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
             }
         }
         menu_separator(ui, p);
+        if is_local {
+            let daemon_row = MenuRow {
+                icon: Some(Icon::SquareTerminal),
+                label: "Local daemon (tp)",
+                ..Default::default()
+            };
+            open_local_daemon = menu_row(ui, p, daemon_row).clicked();
+        }
         let row = MenuRow {
             icon: Some(Icon::Plug),
             label: "Connection settings",
@@ -3027,7 +3037,10 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
         };
         open_settings = menu_row(ui, p, row).clicked();
     });
-    if open_settings {
+    if open_local_daemon {
+        settings::open_local_daemon_section();
+        state.active_view = ActiveView::Settings;
+    } else if open_settings {
         settings::open_connection_section();
         state.active_view = ActiveView::Settings;
     }

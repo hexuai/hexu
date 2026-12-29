@@ -59,6 +59,23 @@ If no daemon is running, start one. Then open TPUI.
 This connects a local build to port 6767; use `tpui` if it is on your PATH, and another WebSocket URL for another
 host or port. `tpui` restores each daemon's tabs, tab groups and splits when you switch back.
 
+### Local daemon control
+
+Open **Settings → Local daemon** to manage a local TurboPaseo daemon through [`tp`](daemon.md#commands).
+When TPUI targets a local daemon, you can also open it from the host switcher in the sidebar footer,
+from **Settings → Connection**, or from the command palette (**Ctrl+K** → **Local daemon**).
+
+- **Status and lifecycle:** inspect running state, PID, listen address, release tag, and active Linux
+  cgroup limits, and run **Start**, **Restart**, or **Stop**. **Stop** and **Restart** ask for
+  confirmation first and warn when agents are working.
+- **Resource limits and `tp` config:** view and edit `tp config` settings such as `memory`, `cpu`,
+  `swap`, `tasks`, `sandbox`, and mounts, or reset a setting to its default. Launcher limit changes
+  take effect on the next daemon start or restart; mount changes require stopping and starting the
+  daemon.
+- **Logs and diagnostics:** view and copy recent `tp logs`, run `tp doctor`, run `tp migrate --dry-run`
+  (and optionally apply safe, reversible fixes after confirmation without passing `--include-daemon`),
+  and inspect retained releases or confirm a `tp rollback`.
+
 ## Terminals and browser tabs
 
 **+** in the workspace tab bar opens a libghostty-vt terminal or an embedded browser tab.
