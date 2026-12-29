@@ -66,7 +66,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         };
         page_header(ui, &p, "Sweep", &subtitle, |_| {});
         let Some((id, touched)) = &next else {
-            empty_state(ui, &p, Icon::Check, "Nothing to sweep", "Pinned workspaces never come here.", None);
+            empty_state(ui, &p, Icon::CircleCheck, "Nothing to sweep", "Pinned workspaces never come here.", None);
             return;
         };
         card(ui, &p, |ui| show_workspace(ui, state, &p, id, *touched));
