@@ -112,6 +112,7 @@ pub fn command(program: impl AsRef<OsStr>, envs: &[(&str, &str)]) -> Command {
     if !is_flatpak() {
         let mut command = Command::new(program);
         command.envs(envs.iter().copied());
+        without_console(&mut command);
         return command;
     }
     let mut command = Command::new("flatpak-spawn");
@@ -120,6 +121,18 @@ pub fn command(program: impl AsRef<OsStr>, envs: &[(&str, &str)]) -> Command {
     command.args(envs.iter().map(|(name, value)| format!("--env={name}={value}")));
     command.arg(program);
     command
+}
+
+/// Keeps Windows from opening a console window for a program of the command line. A release build of
+/// tpui has none that the program could share.
+pub fn without_console(command: &mut Command) {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        command,
+        windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+    );
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 /// `command` as the computer runs it, with its folder, arguments and variables. The variables show up

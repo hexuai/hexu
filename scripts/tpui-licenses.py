@@ -17,7 +17,8 @@ def texts(folder: Path) -> list[Path]:
 
 def main() -> None:
     command = ["cargo", "metadata", "--locked", "--format-version", "1"]
-    command += ["--filter-platform", "x86_64-unknown-linux-gnu"]
+    system = "pc-windows-msvc" if sys.platform == "win32" else "unknown-linux-gnu"
+    command += ["--filter-platform", f"x86_64-{system}"]
     packages = json.loads(
         subprocess.run(command, cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
     )["packages"]

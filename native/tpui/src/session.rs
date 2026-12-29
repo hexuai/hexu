@@ -752,7 +752,9 @@ pub fn state_dir() -> Option<PathBuf> {
         let path = PathBuf::from(std::env::var_os(name)?);
         path.is_absolute().then_some(path)
     };
-    let base = absolute("XDG_STATE_HOME").or_else(|| Some(absolute("HOME")?.join(".local/state")));
+    // Windows does not set `HOME`.
+    let home = || std::env::home_dir().filter(|home| home.is_absolute());
+    let base = absolute("XDG_STATE_HOME").or_else(|| Some(home()?.join(".local/state")));
     Some(base?.join("tpui"))
 }
 

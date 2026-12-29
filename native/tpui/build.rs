@@ -3,7 +3,16 @@ use std::{env, path::PathBuf, process::Command};
 /// Where `make tpui-ghostty` puts the library.
 fn built_here() -> Option<PathBuf> {
     let prefix = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR")?).join("../../builds/ghostty-vt");
-    prefix.join("lib/libghostty-vt.a").exists().then_some(prefix)
+    prefix.join("lib").join(terminal_library().1).exists().then_some(prefix)
+}
+
+/// The name of the static libghostty-vt for the linker, and its file.
+fn terminal_library() -> (&'static str, &'static str) {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        ("ghostty-vt-static", "ghostty-vt-static.lib")
+    } else {
+        ("ghostty-vt", "libghostty-vt.a")
+    }
 }
 
 /// What only release builds carry, from files that the Makefile names.
@@ -45,8 +54,25 @@ fn revision() -> String {
     if is_dirty { format!("{commit}-dirty") } else { commit }
 }
 
+/// A double click on a release build for Windows opens no console. The attribute for this cannot be in
+/// `main.rs`, since the app of macOS includes that file.
+fn hide_console() {
+    let of_target = |name: &str| env::var(name).unwrap_or_default();
+    if of_target("CARGO_CFG_TARGET_OS") != "windows" || of_target("PROFILE") != "release" {
+        return;
+    }
+    let arguments: &[&str] = match of_target("CARGO_CFG_TARGET_ENV").as_str() {
+        "msvc" => &["/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup"],
+        _ => &["-mwindows"],
+    };
+    for argument in arguments {
+        println!("cargo:rustc-link-arg-bins={argument}");
+    }
+}
+
 fn main() {
     pack_files();
+    hide_console();
     println!("cargo:rustc-env=TPUI_REVISION={}", revision());
     println!("cargo:rustc-check-cfg=cfg(tpui_ghostty)");
     println!("cargo:rerun-if-env-changed=TPUI_GHOSTTY_PREFIX");
@@ -66,9 +92,10 @@ fn main() {
     let lib = prefix.join("lib");
     cc::Build::new()
         .include(prefix.join("include"))
+        .define("GHOSTTY_STATIC", None)
         .file("../ghostty/tpui.c")
         .compile("tpui_ghostty_bridge");
     println!("cargo:rustc-link-search=native={}", lib.display());
-    println!("cargo:rustc-link-lib=static=ghostty-vt");
+    println!("cargo:rustc-link-lib=static={}", terminal_library().0);
     println!("cargo:rustc-cfg=tpui_ghostty");
 }

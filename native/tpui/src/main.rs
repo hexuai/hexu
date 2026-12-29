@@ -1115,6 +1115,8 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    #[cfg(windows)]
+    update::wait_for_previous();
     startup_perf::init_at_main();
     env_logger::init();
     #[cfg(tpui_keyboard_libraries)]

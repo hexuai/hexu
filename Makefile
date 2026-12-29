@@ -132,6 +132,7 @@ help:
 	@echo "make tpui-appimage    it as an AppImage in $(DIST_DIR) (needs mksquashfs)"
 	@echo "make tpui-flatpak     it as a Flatpak bundle in $(DIST_DIR) (needs flatpak-builder)"
 	@echo "make tpui-dmg         it as a macOS disk image in $(DIST_DIR) (on a Mac)"
+	@echo "make tpui-exe         it as one program in $(DIST_DIR) (on Windows, with Visual Studio)"
 	@echo "make tpui-wire-check  its wire format against the paseo submodule"
 	@echo "make tp-check         build tp and check its options, output and errors"
 	@echo "make porffor-compiler fetch, patch and prepare the pinned Porffor compiler"
@@ -498,7 +499,7 @@ TPUI_GHOSTTY_DIR ?= ghostty-vt
 TPUI_GHOSTTY_PREFIX ?= $(BUILD_DIR)/$(TPUI_GHOSTTY_DIR)
 # On Linux, `zig cc` links the client against a glibc of 2018, so that one build runs on every
 # common distribution.
-TPUI_ZIG_TARGET ?= $(if $(filter Linux,$(UNAME_S)),$(HOST_TARGET).2.28)
+TPUI_ZIG_TARGET ?= $(if $(filter Linux,$(UNAME_S)),$(HOST_TARGET).2.28)$(if $(EXE),x86_64-windows-msvc)
 ifeq ($(UNAME_S),Linux)
   TPUI_RUST_TARGET := $(subst -linux-,-unknown-linux-,$(HOST_TARGET))
   TPUI_ZIG_CC := $(ROOT)/scripts/zig-cc.sh
@@ -506,12 +507,17 @@ ifeq ($(UNAME_S),Linux)
     CC_$(subst -,_,$(TPUI_RUST_TARGET))="$(TPUI_ZIG_CC)" \
     CARGO_TARGET_$(shell echo "$(TPUI_RUST_TARGET)" | tr a-z- A-Z_)_LINKER="$(TPUI_ZIG_CC)"
   TPUI_CARGO_TARGET := --target $(TPUI_RUST_TARGET)
+else ifneq ($(EXE),)
+  # Not every Windows has the C runtime of Visual Studio, so the program contains it.
+  TPUI_RUST_TARGET := x86_64-pc-windows-msvc
+  TPUI_CARGO_ENV := CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
+  TPUI_CARGO_TARGET := --target $(TPUI_RUST_TARGET)
 endif
 
-.PHONY: tpui-ghostty tpui tpui-check tpui-wire-check tpui-tree tpui-appimage tpui-flatpak tpui-dmg
+.PHONY: tpui-ghostty tpui tpui-check tpui-wire-check tpui-tree tpui-appimage tpui-flatpak tpui-dmg tpui-exe
 # Named by what it was built from, so that another revision or target replaces it.
 TPUI_GHOSTTY_BUILT := $(TPUI_GHOSTTY_PREFIX)/.built-$(TPUI_GHOSTTY_REVISION)-$(or $(TPUI_ZIG_TARGET),native)
-tpui-ghostty: $(if $(filter file,$(origin TPUI_GHOSTTY_PREFIX)),$(TPUI_GHOSTTY_BUILT),$(TPUI_GHOSTTY_PREFIX)/lib/libghostty-vt.a)
+tpui-ghostty: $(if $(filter file,$(origin TPUI_GHOSTTY_PREFIX)),$(TPUI_GHOSTTY_BUILT),$(TPUI_GHOSTTY_PREFIX)/lib/$(if $(EXE),ghostty-vt-static.lib,libghostty-vt.a))
 
 $(TPUI_GHOSTTY_SOURCE)/.ready:
 	mkdir -p "$(TPUI_GHOSTTY_SOURCE)"
@@ -555,7 +561,7 @@ tpui: tpui-ghostty $(addsuffix /.ready,$(TPUI_PARTS))
 	rm "$(BUILD_DIR)/tpui/tpui-licenses.new"
 	cd "$(ROOT)/native/tpui" && TPUI_GHOSTTY_PREFIX="$(TPUI_GHOSTTY_PREFIX)" CARGO_TARGET_DIR="$(TPUI_TARGET)" $(TPUI_CARGO_ENV) \
 	  TPUI_LICENSES="$(BUILD_DIR)/tpui/tpui-licenses.txt" $(TPUI_BUILD)
-	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
+	cp "$(TPUI_TARGET)/$(TPUI_RUST_TARGET)/release/tpui$(EXE)" "$(ROOT)/native/tpui/assets/tpui.desktop" "$(BUILD_DIR)/tpui/"
 	cp "$(ROOT)/native/tpui/assets/icons/512x512/tpui.png" "$(BUILD_DIR)/tpui/"
 
 tpui-check: tpui-ghostty
@@ -613,7 +619,7 @@ tpui-flatpak: tpui-tree
 	  "$(BUILD_DIR)/flatpak/repo" "$(TPUI_PACKAGE).flatpak" io.github.maci0.tpui stable
 	$(call sha256_beside,$(TPUI_PACKAGE).flatpak)
 
-# One app for both kinds of Mac.
+# One app for both kinds of Mac. `hdiutil` fails now and then while something else reads the new disk.
 tpui-dmg: TPUI_PACKAGE = $(DIST_DIR)/tpui-macos
 tpui-dmg:
 	@mkdir -p "$(DIST_DIR)"
@@ -621,8 +627,18 @@ tpui-dmg:
 	@set -eu; stage=$$(mktemp -d); trap 'rm -rf "$$stage"' EXIT; \
 	  cp -R "$(TPUI_TARGET)/release/TPUI.app" "$$stage/"; \
 	  ln -s /Applications "$$stage/Applications"; \
-	  hdiutil create -quiet -ov -volname TurboPaseo -srcfolder "$$stage" -format ULFO "$(TPUI_PACKAGE).dmg"
+	  for try in 1 2 3; do \
+	    hdiutil create -ov -volname TurboPaseo -srcfolder "$$stage" -format ULFO "$(TPUI_PACKAGE).dmg" && break; \
+	    test $$try -lt 3; sleep 5; \
+	  done
 	$(call sha256_beside,$(TPUI_PACKAGE).dmg)
+
+tpui-exe: tpui
+	@test -n "$(EXE)" || { echo "the .exe is made on Windows only"; exit 1; }
+	@mkdir -p "$(DIST_DIR)"
+	cp "$(BUILD_DIR)/tpui/tpui.exe" "$(TPUI_PACKAGE).exe"
+	cp "$(BUILD_DIR)/tpui/tpui-licenses.txt" "$(TPUI_PACKAGE)-licenses.txt"
+	$(call sha256_beside,$(TPUI_PACKAGE).exe)
 
 # A release has one file for each program: tp, paseo-tp and, on Linux, tpui.
 dist: porffor-dist

@@ -9,6 +9,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Set for the process that takes over: `update` for a new build, `restart` for the same one.
 const TAKEOVER_ENV: &str = "TPUI_TAKEOVER";
+/// The process that this one takes over from. Windows cannot replace a process by another one.
+#[cfg(windows)]
+const PREVIOUS_ENV: &str = "TPUI_PREVIOUS";
+/// How long the previous process may take to end.
+#[cfg(windows)]
+const PREVIOUS_TIMEOUT: Duration = Duration::from_secs(10);
 
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How long the new build may take to answer `--version`.
@@ -71,10 +77,38 @@ pub fn takeover() -> Option<bool> {
     std::env::var_os(TAKEOVER_ENV).map(|reason| reason == "update")
 }
 
+/// Waits until the process that this one takes over from has ended, because it locks files of the
+/// session until then. Call it before other threads start.
+#[cfg(windows)]
+pub fn wait_for_previous() {
+    let Some(id) = std::env::var(PREVIOUS_ENV).ok().and_then(|id| id.parse().ok()) else { return };
+    // SAFETY: no other thread runs yet. Programs started later would wait for an unrelated process.
+    unsafe { std::env::remove_var(PREVIOUS_ENV) };
+    wait_for_end(id, PREVIOUS_TIMEOUT);
+}
+
+/// Returns whether the process `id` has ended within `timeout`.
+#[cfg(windows)]
+fn wait_for_end(id: u32, timeout: Duration) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: the handle is checked, used only here and closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, id);
+        if process.is_null() {
+            return true;
+        }
+        let waited = WaitForSingleObject(process, u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1));
+        CloseHandle(process);
+        waited == WAIT_OBJECT_0
+    }
+}
+
 /// The file this process runs, even when another one took its path since.
 fn running_file() -> PathBuf {
+    // In Wine this file exists too, and is Wine.
     let running = PathBuf::from("/proc/self/exe");
-    if running.exists() {
+    if cfg!(target_os = "linux") && running.exists() {
         running
     } else {
         std::env::current_exe().unwrap_or_default()
@@ -109,12 +143,8 @@ pub struct Updater {
 }
 
 impl Updater {
-    /// Returns `None` where the running executable cannot be found or replaced in place. `download`
-    /// looks for new releases.
+    /// Returns `None` where the running executable cannot be found. `download` looks for new releases.
     pub fn spawn(download: bool, ctx: &egui::Context) -> Option<Self> {
-        if !cfg!(unix) {
-            return None;
-        }
         // An AppImage runs from a mount that stays as it is, and its file is what gets replaced.
         let (exe, running) = match crate::host::appimage() {
             Some(file) => (file.clone(), Stamp::of(&file)?),
@@ -191,8 +221,11 @@ impl Updater {
         };
         #[cfg(unix)]
         return std::os::unix::process::CommandExt::exec(&mut command);
-        #[cfg(not(unix))]
-        io::ErrorKind::Unsupported.into()
+        #[cfg(windows)]
+        match command.env(PREVIOUS_ENV, std::process::id().to_string()).spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(err) => err,
+        }
     }
 }
 
@@ -278,6 +311,24 @@ mod tests {
         assert_eq!(watch.observe(Some(stamp(3))), Some(stamp(3)));
         assert_eq!(watch.observe(Some(stamp(1))), None);
         assert_eq!(watch.observe(Some(stamp(1))), None);
+    }
+
+    #[test]
+    fn the_running_build_is_not_a_new_one() {
+        let exe = std::env::current_exe().expect("the tests");
+        assert_eq!(Stamp::of(&running_file()), Stamp::of(&exe));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_takeover_waits_for_the_end_of_the_previous_process() {
+        let mut command = Command::new("cmd.exe");
+        let mut previous = command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("cmd.exe starts");
+        assert!(!wait_for_end(previous.id(), Duration::from_millis(50)));
+        drop(previous.stdin.take()); // ends it
+        assert!(wait_for_end(previous.id(), PROBE_TIMEOUT));
+        previous.wait().expect("it ended");
+        assert!(wait_for_end(previous.id(), Duration::ZERO));
     }
 
     #[cfg(unix)]

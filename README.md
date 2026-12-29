@@ -244,8 +244,11 @@ Rust 1.98 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and
   `flatpak run io.github.maci0.tpui`. [What differs](native/tpui/linux/README.md#flatpak) in it.
 - `tpui-macos.dmg` is for Apple silicon and Intel with macOS 13 or newer. The app is not
   notarized: after the first start fails, allow it in **System Settings → Privacy & Security**.
+- `tpui-windows-x64.exe` is for 64-bit Windows 10 or newer and needs no installation. It is not
+  signed: if Windows holds back the first start, choose **More info → Run anyway**. Keep it in a
+  folder that you may write to, not in `Program Files`, or it cannot update itself.
 
-These three, and a `tpui-linux-x64` that you downloaded yourself, update themselves. They ask GitHub
+These four, and a `tpui-linux-x64` that you downloaded yourself, update themselves. They ask GitHub
 for a newer release 10 seconds after they start and then every 6 hours, compare the download with its
 SHA-256 sum, install it and restart once you pause. **Settings → Updates** turns off each step. What
 `tp` installed waits for `tp update`, and a build of your own never replaces itself.

@@ -50,7 +50,7 @@ fn failed<E: Display>(what: impl Display) -> impl FnOnce(E) -> String {
 #[derive(Clone, Debug)]
 enum Package {
     /// One executable file, and its name in a release.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     File { path: PathBuf, asset: &'static str },
     #[cfg(target_os = "linux")]
     Flatpak,
@@ -80,7 +80,12 @@ impl Package {
         bundle.extension().is_some_and(|name| name == "app").then(|| Self::App(bundle.to_owned()))
     }
 
-    #[cfg(not(any(all(target_os = "linux", target_arch = "x86_64"), target_os = "macos")))]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn of_this_process() -> Option<Self> {
+        Some(Self::File { path: std::env::current_exe().ok()?, asset: "tpui-windows-x64.exe" })
+    }
+
+    #[cfg(not(any(all(any(target_os = "linux", windows), target_arch = "x86_64"), target_os = "macos")))]
     const fn of_this_process() -> Option<Self> {
         None
     }
@@ -146,7 +151,46 @@ fn replace(old: &Path, new: &Path) -> Result<()> {
     let mode = std::fs::metadata(old).map_err(failed(old.display()))?.permissions();
     std::fs::set_permissions(new, mode).map_err(failed(new.display()))?;
     crate::update::probe(new).map_err(failed("the download does not start"))?;
-    std::fs::rename(new, old).map_err(failed(old.display()))
+    swap(old, new).map_err(failed(old.display()))
+}
+
+#[cfg(not(windows))]
+fn swap(old: &Path, new: &Path) -> std::io::Result<()> {
+    std::fs::rename(new, old)
+}
+
+/// Windows renames the file of a running program, but does not replace or delete it.
+#[cfg(windows)]
+fn swap(old: &Path, new: &Path) -> std::io::Result<()> {
+    let free = set_aside(old).find(|file| !file.exists() || std::fs::remove_file(file).is_ok());
+    let aside = free.ok_or_else(|| std::io::Error::other("too many old versions still run"))?;
+    rename_scanned(old, &aside)?;
+    rename_scanned(new, old).inspect_err(|_| {
+        if let Err(error) = rename_scanned(&aside, old) {
+            log::error!("{} is now {}: {error}", old.display(), aside.display());
+        }
+    })
+}
+
+/// The names that replaced builds of `program` get. Each window that still runs one keeps its name.
+#[cfg(windows)]
+fn set_aside(program: &Path) -> impl Iterator<Item = PathBuf> {
+    let name = program.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    (0..10).map(move |count| program.with_file_name(format!(".{name}.{count}.old")))
+}
+
+/// Renames a file that a virus scanner may have open for a moment, since it is new or just ran.
+#[cfg(windows)]
+fn rename_scanned(from: &Path, to: &Path) -> std::io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Takes the app out of the disk image of the release `tag` and swaps it with `bundle`.
@@ -321,6 +365,11 @@ impl Releases {
             crate::perf::make_thread_idle();
             let mut wait = FIRST_CHECK;
             while woken.recv_timeout(wait) != Err(RecvTimeoutError::Disconnected) {
+                #[cfg(windows)]
+                if let Package::File { path, .. } = &package {
+                    // Those that still run stay.
+                    set_aside(path).for_each(|file| drop(std::fs::remove_file(file)));
+                }
                 wait = INTERVAL;
                 if !on.load(Ordering::Relaxed) {
                     continue;
@@ -354,6 +403,47 @@ impl Releases {
         while let Ok(note) = self.notes.try_recv() {
             self.note = note;
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_running_program_is_replaced_and_removed_later() {
+        let folder = std::env::temp_dir().join(format!("tpui-releases-running-{}", std::process::id()));
+        std::fs::create_dir(&folder).expect("a folder");
+        let (program, new) = (folder.join("app.exe"), folder.join("new.exe"));
+        let shell = std::env::var_os("ComSpec").expect("Windows names its shell");
+        std::fs::copy(shell, &program).expect("a program");
+        let start = || {
+            let mut command = Command::new(&program);
+            command.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().expect("the program starts")
+        };
+        let olds = || set_aside(&program).filter(|file| file.exists()).count();
+        // The second update finds the first old build still running.
+        let mut running = Vec::new();
+        for count in 1..=2 {
+            running.push(start());
+            assert!(std::fs::remove_file(&program).is_err(), "a running program cannot be deleted");
+            std::fs::copy(&program, &new).expect("a new build");
+            replace(&program, &new).expect("replaced");
+            assert!(program.exists() && !new.exists());
+            assert_eq!(olds(), count);
+        }
+        assert!(running.iter_mut().all(|child| child.try_wait().expect("a status").is_none()));
+        // Without a new build the old one comes back.
+        assert!(swap(&program, &new).is_err());
+        assert!(program.exists());
+        for mut child in running {
+            drop(child.stdin.take());
+            child.wait().expect("it ends");
+        }
+        std::fs::copy(&program, &new).expect("a new build");
+        replace(&program, &new).expect("replaced");
+        assert_eq!(olds(), 2, "the names are used again");
+        std::fs::remove_dir_all(&folder).expect("nothing is in use");
     }
 }
 
