@@ -39,7 +39,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 /// How far beyond the view a [`row`] is painted, so that a tall one can scroll this far.
@@ -211,8 +211,10 @@ thread_local! {
     static OWNER: Cell<Option<Id>> = const { Cell::new(None) };
     /// The shortest delay of the frames that the part asked for.
     static ASKED: Cell<Option<Duration>> = const { Cell::new(None) };
-    /// The widgets that the pointer is over, and textures that were replaced.
+    /// The widgets that the pointer is over, those it was over in the last frame, and textures that
+    /// were replaced.
     static HITS: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
+    static LAST_HITS: RefCell<Vec<Id>> = const { RefCell::new(Vec::new()) };
     static REPLACED: RefCell<Vec<TextureId>> = const { RefCell::new(Vec::new()) };
     /// See [`Changes::rows`].
     static ROWS: RefCell<Vec<(String, usize)>> = const { RefCell::new(Vec::new()) };
@@ -220,6 +222,8 @@ thread_local! {
     static LISTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static UI_THREAD: Cell<bool> = const { Cell::new(false) };
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    /// Targeted pane bits passed from [`wake_panes`] into the context's repaint observer.
+    static WAKE_BITS: Cell<u8> = const { Cell::new(0) };
     /// See [`changed`].
     #[cfg(any(test, feature = "bench"))]
     static CHANGED: Cell<bool> = const { Cell::new(false) };
@@ -230,12 +234,14 @@ thread_local! {
     static WINDOW: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Notes who asks for frames. Sets `work_done` when a thread does, because of what it finished.
-/// Replaces the repaint observer of `ctx`.
-fn observe(ctx: &egui::Context, work_done: Arc<AtomicBool>) {
+/// Installs repaint observer setting `work_done` or `wake_bits` on background-thread wakeups.
+fn observe(ctx: &egui::Context, work_done: Arc<AtomicBool>, wake_bits: Arc<AtomicU8>) {
     ctx.set_repaint_observer(move |request| {
         if !UI_THREAD.get() {
-            if !QUIET.get() {
+            let bits = WAKE_BITS.get();
+            if bits != 0 {
+                wake_bits.fetch_or(bits, Relaxed);
+            } else if !QUIET.get() {
                 work_done.store(true, Relaxed);
             }
         } else if OWNER.get().is_some() {
@@ -260,6 +266,14 @@ pub fn wake_for_events(ctx: &egui::Context) {
     // Without a delay egui adds a second frame.
     ctx.request_repaint_after(Duration::from_nanos(1));
     QUIET.set(false);
+}
+
+/// Requests a frame and marks only `panes` dirty without invalidating unrelated panels.
+pub fn wake_panes(ctx: &egui::Context, panes: &[Pane]) {
+    let bits = panes.iter().fold(0u8, |mask, pane| mask | pane.bit());
+    WAKE_BITS.set(bits);
+    ctx.request_repaint_after(Duration::from_nanos(1));
+    WAKE_BITS.set(0);
 }
 
 /// Whether nothing is kept in this frame.
@@ -411,6 +425,7 @@ struct Look {
     at_it: bool,
     modifiers: egui::Modifiers,
     dark: bool,
+    glass: bool,
     colors: [Color32; 4],
     /// Times are at most this old where a part does not tell that it shows one.
     minute: i64,
@@ -422,6 +437,8 @@ pub struct Panes {
     window: u64,
     /// A thread finished something since the last frame.
     work_done: Arc<AtomicBool>,
+    /// Targeted panes dirtied by [`wake_panes`] since the last frame.
+    wake_bits: Arc<AtomicU8>,
     look: Option<Look>,
     /// Something happened in the last frame that a part painted before it may not show yet.
     settles: bool,
@@ -445,7 +462,7 @@ impl Panes {
         static WINDOWS: AtomicU64 = AtomicU64::new(1);
         if self.look.is_none() {
             self.window = WINDOWS.fetch_add(1, Relaxed);
-            observe(ctx, Arc::clone(&self.work_done));
+            observe(ctx, Arc::clone(&self.work_done), Arc::clone(&self.wake_bits));
         }
         if WINDOW.replace(self.window) != self.window {
             KEPT.take();
@@ -486,6 +503,7 @@ impl Panes {
                 at_it: i.focused,
                 modifiers: egui::Modifiers { shift: i.modifiers.shift && !writes, ..i.modifiers },
                 dark: p.dark,
+                glass: p.glass.is_some(),
                 colors: [p.surface0, p.surface_sidebar, p.foreground, p.accent_bright],
                 minute: state.frame_now_secs / 60,
             };
@@ -509,6 +527,7 @@ impl Panes {
         let busy = busy || IS_OFF.get();
         let plain = discrete || busy;
         let Changes { all: had_events, panes: mut stale, rows, listed } = changes;
+        stale |= self.wake_bits.swap(0, Relaxed);
         if rows.iter().any(|(agent, _)| state.shows_conversation(agent)) {
             stale |= Pane::Conversation.bit();
         }
@@ -545,7 +564,7 @@ impl Panes {
             },
             hits_changed: HITS.with_borrow(|last| *last != hits),
         };
-        HITS.set(hits);
+        LAST_HITS.set(HITS.replace(hits));
         FRAME.set(frame);
         if frame.pass.is_multiple_of(SWEEP) {
             sweep(frame.pass);
@@ -704,7 +723,12 @@ impl Kept {
     fn check(&self, f: &Frame, part: &Part, clip: Rect) -> Result<(), &'static str> {
         let place = part.place;
         let by = place.min - self.place.min;
-        let is_whole = |v: f32| ((v * f.scale) - (v * f.scale).round()).abs() < 0.01;
+        // `ScrollArea` rounds via `round_to_pixels(scale).round_ui()` (1/64 pt quantization).
+        // Scales where `1/scale` is not a multiple of 1/64 pt (e.g. 1.25x, 1.5x, 1.75x) can
+        // drift up to `scale / 64` px between valid pixel-aligned offsets.
+        let has_grid_drift = (64.0 / f.scale).fract().abs() > 1e-4;
+        let tol = if has_grid_drift { (f.scale / 64.0 + 0.005).max(0.01) } else { 0.01 };
+        let is_whole = |v: f32| ((v * f.scale) - (v * f.scale).round()).abs() < tol;
         if f.all {
             return Err("everything");
         }
@@ -1092,13 +1116,27 @@ impl Recording {
         widgets.sort_by_key(|w| !is_active(w));
         let inside = f.pointer.is_some_and(|pos| area.intersect(clip).contains(pos));
         let is_hit = |w: &WidgetRect| HITS.with_borrow(|hits| hits.contains(&w.id));
+        // `ScrollArea` keeps `scroll_bar_interaction` set for one frame after hover leaves;
+        // repaint once more so floating bars collapse immediately instead of sticking wide.
+        let bar_left = f.hits_changed
+            && LAST_HITS.with_borrow(|last| {
+                widgets.iter().any(|w| {
+                    w.sense.senses_click()
+                        && w.sense.senses_drag()
+                        && !is_hit(w)
+                        && last.contains(&w.id)
+                })
+            });
+        if bar_left {
+            ctx.request_repaint();
+        }
         let cursor = ctx.output(|o| o.cursor_icon);
         let ime = ctx.output_mut(|o| {
             let own = o.ime;
             o.ime = own.or(around.ime);
             own.map(|ime| IMEOutput { should_interrupt_composition: false, ..ime })
         });
-        let live = moves || floats != floating;
+        let live = moves || floats != floating || bar_left;
         let part = Rc::new(Kept {
             pane,
             parent: self.owner,

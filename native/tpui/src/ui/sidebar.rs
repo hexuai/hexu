@@ -176,7 +176,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 show_list(ui, state, tree, &p, &pill, &mut actions);
             }
         });
-        pill.paint(ui, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
+        pill.paint_styled(ui, &p, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
         state.load_hovered(ui.ctx(), actions.hovered.take());
         let open = actions.open_agent.is_some() || actions.open_workspace.is_some() || actions.beside.is_some();
         apply_actions(ui.ctx(), state, tree, actions);
@@ -204,7 +204,11 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(p.surface_sidebar)
+                    .fill(if p.glass.is_some() {
+                        egui::Color32::TRANSPARENT
+                    } else {
+                        p.surface_sidebar
+                    })
                     .inner_margin(egui::Margin {
                         right: 1,
                         ..egui::Margin::ZERO
@@ -2646,7 +2650,8 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     };
     select(ui, p, "sidebar_host_switcher", &label, style, |ui| {
         for host in &state.config.hosts {
-            let current = host.is_at(&state.daemon_url);
+            let current = host.is_at(&state.daemon_url)
+                || host.relay_url.as_deref() == Some(state.daemon_url.as_str());
             let row = MenuRow {
                 icon: Some(Icon::Server),
                 label: &host.label,
@@ -2671,8 +2676,9 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
         state.active_view = ActiveView::Settings;
     }
     if let Some(host) = switch_to {
-        state.connect_to(host.ws_url, host.password);
-        state.show_toast(format!("Switching to {}", host.label));
+        let name = host.label.clone();
+        state.connect_to_saved_host(&host);
+        state.show_toast(format!("Switching to {name}"));
     }
 }
 
@@ -2688,7 +2694,7 @@ mod tests {
             ws_url: "ws://127.0.0.1:6767/ws".into(),
             password: None,
             is_relay,
-            status: String::new(),
+            ..SavedHost::default()
         };
         assert_eq!(host_detail(&host("Local daemon", false), Some("devbox")), "devbox");
         assert_eq!(host_detail(&host("devbox", false), Some("devbox")), "");

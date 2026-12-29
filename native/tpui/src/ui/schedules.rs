@@ -1011,20 +1011,26 @@ fn show_target(ui: &mut Ui, state: &AppState, p: &Palette, draft: &mut ScheduleD
         let icon = Icon::for_provider(&draft.provider);
         let brand = BrandIcon::for_provider(&draft.provider);
         select(ui, p, "schedule_provider", &provider_label, style(icon, brand), |ui| {
-            for provider in usable_providers(state) {
-                let label = provider_name(&state.providers, provider);
-                let brand = BrandIcon::for_provider(provider);
-                let row = MenuRow {
-                    icon: brand.is_none().then(|| Icon::for_provider(provider)),
-                    brand,
-                    label: &label,
-                    selected: provider == draft.provider,
-                    ..Default::default()
-                };
-                if menu_row(ui, p, row).clicked() {
-                    provider.clone_into(&mut draft.provider);
-                }
-            }
+            crate::ui::new_workspace::show_cloud_separated(
+                ui,
+                p,
+                usable_providers(state),
+                |provider| crate::state::is_cloud_provider(provider),
+                |ui, provider| {
+                    let label = provider_name(&state.providers, provider);
+                    let brand = BrandIcon::for_provider(provider);
+                    let row = MenuRow {
+                        icon: brand.is_none().then(|| Icon::for_provider(provider)),
+                        brand,
+                        label: &label,
+                        selected: provider == draft.provider,
+                        ..Default::default()
+                    };
+                    if menu_row(ui, p, row).clicked() {
+                        provider.clone_into(&mut draft.provider);
+                    }
+                },
+            );
         });
     });
 }

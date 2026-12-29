@@ -1,6 +1,7 @@
 //! The page of spydr: a run as a web of tasks with what happens in it, the details of one task, the
 //! form for a new run, and the settings.
 
+mod benchmarks;
 mod look;
 mod web;
 
@@ -1511,6 +1512,63 @@ fn quota_ok(subscriptions: &crate::plugins::SubscriptionsStateView, provider: &s
     (found && !unknown).then_some(false)
 }
 
+fn ranked_presets(ui: &mut Ui, p: &Palette, providers: &[&ProviderSnapshotEntry], set: &mut Settings) {
+    let mut terminal = Vec::new();
+    let mut work = Vec::new();
+    for provider in providers {
+        for model in provider.models.iter().flatten() {
+            if model.is_selectable == Some(false) || model.id.is_empty() {
+                continue;
+            }
+            let [worker, other] = benchmarks::candidates(&provider.provider, &model.id, &model.label);
+            terminal.extend(worker);
+            work.extend(other);
+        }
+    }
+    if terminal.is_empty() && work.is_empty() {
+        ui.label(muted(p, "No selectable models match the Artificial Analysis snapshot."));
+        return;
+    }
+    for (title, button, value) in [("Highest quality", "Apply quality", false), ("Best value", "Apply value", true)] {
+        let worker = benchmarks::pick(&terminal, value.then_some(10.0));
+        let other = benchmarks::pick(&work, value.then_some(100.0));
+        if (worker.is_none() && !terminal.is_empty()) || (other.is_none() && !work.is_empty()) {
+            ui.label(muted(p, "No priced model meets the quality threshold for Best value."));
+            continue;
+        }
+        let Some(default) = other.or(worker) else { continue };
+        let describe = |m: benchmarks::Candidate<'_>, unit: &str| {
+            let price = if m.cost.is_finite() { format!("${:.2}/task", m.cost) } else { "unpriced".into() };
+            format!("{} / {} ({:.0}{unit}, {price})", m.provider, m.id, m.score)
+        };
+        let summary = match (worker, other) {
+            (Some(w), Some(o)) => format!("Worker — {}. Other roles — {}.", describe(w, "%"), describe(o, " Elo")),
+            (Some(w), None) => format!("All roles — {} based on terminal work only.", describe(w, "%")),
+            _ => format!("All roles — {} based on GDPval only.", describe(default, " Elo")),
+        };
+        setting_row(ui, p, title, &summary, |ui| {
+            if TextButton::new(ButtonKind::Secondary, button).show(ui, p).clicked() {
+                let choice = |m: benchmarks::Candidate<'_>| ModelChoice {
+                    provider: m.provider.into(),
+                    model: Some(m.id.into()),
+                };
+                set.model = choice(default);
+                set.role_models = Default::default();
+                set.role_models[Role::Worker as usize] = worker.map(choice).filter(|m| *m != set.model);
+            }
+        });
+        row_rule(ui, p);
+    }
+    ui.label(muted(p, "Artificial Analysis · 29 Dec 2026. Best value picks the lowest cost within 10 percentage points of the best worker score or 100 Elo for other roles. Benchmark costs may differ from your bill."));
+    ui.horizontal_wrapped(|ui| {
+        for (label, url) in [("Terminal-Bench 4.1", benchmarks::TERMINAL), ("GDPval-AA 2.1", benchmarks::GDPVAL)] {
+            if ui.link(label).clicked() && !cfg!(test) {
+                crate::browser::request_open_in_paseo_browser(ui.ctx(), url.into());
+            }
+        }
+    });
+}
+
 fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings) {
     let providers = &state.providers;
     let mut confirmed = Vec::new();
@@ -1532,6 +1590,7 @@ fn model_presets(ui: &mut Ui, p: &Palette, state: &AppState, set: &mut Settings)
             "Presets use providers with reported quota remaining."
         };
         ui.label(muted(p, note));
+        ranked_presets(ui, p, eligible, set);
         row_rule(ui, p);
         provider_presets(ui, p, providers, eligible, set);
     }
@@ -2065,6 +2124,36 @@ mod tests {
         subs.accounts[1].limited_until = None;
         subs.accounts[1].usage = None;
         assert_eq!(quota_ok(&subs, "agent"), None);
+    }
+
+    #[test]
+    fn ranked_presets_use_selectable_models_for_each_job() {
+        use crate::protocol::AgentModelDefinition;
+        let mut app = App::new(vec2(1280.0, 3600.0));
+        let model = |id: &str, selectable| AgentModelDefinition {
+            id: id.into(),
+            is_selectable: Some(selectable),
+            ..Default::default()
+        };
+        app.state.providers = vec![ProviderSnapshotEntry {
+            provider: "test".into(),
+            models: Some(vec![
+                model("claude-opus-5-6", true),
+                model("claude-opus-5-5", true),
+                model("gpt-6.3-astra", true),
+                model("kimi-k3.1-pro", false),
+            ]),
+            ..Default::default()
+        }];
+        app.state.spydr.view.screen = Screen::Settings;
+        app.click("Apply quality");
+        let settings = app.state.spydr.settings();
+        assert_eq!(settings.model_for(Role::Worker).model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(settings.model_for(Role::Reviewer).model.as_deref(), Some("claude-opus-5-5"));
+        app.click("Apply value");
+        let settings = app.state.spydr.settings();
+        assert_eq!(settings.model_for(Role::Worker).model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(settings.model_for(Role::Synthesizer).model.as_deref(), Some("claude-opus-5-6"));
     }
 
     #[test]

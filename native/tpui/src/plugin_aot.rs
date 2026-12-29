@@ -130,6 +130,8 @@ pub struct AotPluginTheme {
     #[serde(default)]
     pub appearance: String,
     #[serde(default)]
+    pub glass: bool,
+    #[serde(default)]
     pub colors: std::collections::BTreeMap<String, String>,
 }
 

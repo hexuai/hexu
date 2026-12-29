@@ -277,6 +277,20 @@ pub struct ProcessInfo {
     pub open_fds: u32,
 }
 
+/// Per-workspace cgroup telemetry (Linux cgroup v2, local or remote).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceCgroupStat {
+    pub name: String,
+    pub workspace_id: Option<String>,
+    pub memory_bytes: u64,
+    pub memory_max_bytes: Option<u64>,
+    pub swap_bytes: u64,
+    pub pids_current: u64,
+    pub pids_max: Option<u64>,
+    pub cpu_usage_usec: u64,
+    pub oom_kills: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProcessSnapshot {
     pub processes: Vec<ProcessInfo>,
@@ -295,6 +309,9 @@ pub struct ProcessSnapshot {
     pub inotify_watches: u64,
     /// One for each process of a daemon that listens on a port. Only Linux has them.
     pub cpu_limits: Vec<CpuLimit>,
+    /// The cgroup of each contained workspace, on Linux.
+    #[serde(default)]
+    pub workspace_cgroups: Vec<WorkspaceCgroupStat>,
 }
 
 /// Processes of one agent with the same command that have run for long.
@@ -832,6 +849,10 @@ impl Sampler {
         }
         self.open_files = open_files;
         processes.sort_by_key(|p| p.pid);
+        #[cfg(target_os = "linux")]
+        let workspace_cgroups = collect_linux_workspace_cgroups(&self.root, &processes);
+        #[cfg(not(target_os = "linux"))]
+        let workspace_cgroups = Vec::new();
         ProcessSnapshot {
             processes,
             cores: self.cores,
@@ -842,8 +863,99 @@ impl Sampler {
             inotify_instances: total_inotify_instances,
             inotify_watches: total_inotify_watches,
             cpu_limits: Vec::new(),
+            workspace_cgroups,
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn collect_linux_workspace_cgroups(
+    proc_root: &Path,
+    processes: &[ProcessInfo],
+) -> Vec<WorkspaceCgroupStat> {
+    let mut ws_roots: Vec<PathBuf> = Vec::new();
+    for p in processes {
+        if !matches!(p.owner, Owner::Paseo) {
+            continue;
+        }
+        let Ok(cg_text) = std::fs::read_to_string(proc_root.join(p.pid.to_string()).join("cgroup"))
+        else {
+            continue;
+        };
+        let Some(rel) = cg_text
+            .lines()
+            .find_map(|line| line.strip_prefix("0::"))
+            .map(str::trim)
+        else {
+            continue;
+        };
+        if let Some(parent) = rel.strip_suffix("/daemon") {
+            let candidate = Path::new("/sys/fs/cgroup")
+                .join(parent.trim_start_matches('/'))
+                .join("workspaces");
+            if candidate.is_dir() && !ws_roots.contains(&candidate) {
+                ws_roots.push(candidate);
+            }
+        }
+    }
+    let parse_opt = |text: Option<String>| -> Option<u64> {
+        let t = text?;
+        let trimmed = t.trim();
+        if trimmed.is_empty() || trimmed == "max" {
+            None
+        } else {
+            trimmed.parse::<u64>().ok()
+        }
+    };
+    let mut stats = Vec::new();
+    for root in ws_roots {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("ws_") {
+                continue;
+            }
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let read_file = |f: &str| std::fs::read_to_string(dir.join(f)).ok();
+            let mem_cur = read_file("memory.current");
+            let pids_cur = read_file("pids.current");
+            if mem_cur.is_none() && pids_cur.is_none() {
+                continue;
+            }
+            let cpu_usage_usec = read_file("cpu.stat")
+                .and_then(|s| {
+                    s.lines()
+                        .find_map(|l| l.strip_prefix("usage_usec "))
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                })
+                .unwrap_or(0);
+            let oom_kills = read_file("memory.events")
+                .and_then(|s| {
+                    s.lines()
+                        .find_map(|l| l.strip_prefix("oom_kill "))
+                        .and_then(|v| v.trim().parse::<u64>().ok())
+                })
+                .unwrap_or(0);
+            stats.push(WorkspaceCgroupStat {
+                name,
+                workspace_id: None,
+                memory_bytes: parse_opt(mem_cur).unwrap_or(0),
+                memory_max_bytes: parse_opt(read_file("memory.max")),
+                swap_bytes: parse_opt(read_file("memory.swap.current")).unwrap_or(0),
+                pids_current: parse_opt(pids_cur).unwrap_or(0),
+                pids_max: parse_opt(read_file("pids.max")),
+                cpu_usage_usec,
+                oom_kills,
+            });
+        }
+    }
+    stats.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes).then_with(|| a.name.cmp(&b.name)));
+    stats
 }
 
 /// Parses `/proc/net/tcp` and `/proc/net/tcp6` for `LISTEN` (`0A`) sockets -> `inode -> port`.

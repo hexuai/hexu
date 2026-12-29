@@ -788,6 +788,32 @@ impl CachedMarkdown {
         self.source.push_str(delta);
     }
 
+    /// True if this document contains any standalone inline image blocks.
+    pub fn has_image_blocks(&self) -> bool {
+        if self.parsed_len == self.source.len() {
+            self.blocks.iter().any(|b| matches!(b.kind, BlockKind::Image { .. }))
+        } else {
+            self.source.contains("![")
+        }
+    }
+
+    /// Number of standalone inline image blocks in this document.
+    pub fn image_block_count(&self) -> usize {
+        if self.parsed_len == self.source.len() {
+            self.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Image { .. })).count()
+        } else {
+            self.source.matches("![").count()
+        }
+    }
+
+    /// Sources of parsed standalone inline image blocks in this document.
+    pub fn image_sources(&self) -> impl Iterator<Item = &str> {
+        self.blocks.iter().filter_map(|b| match &b.kind {
+            BlockKind::Image { src, .. } => Some(src.as_str()),
+            _ => None,
+        })
+    }
+
     /// Adds a block parsed from another format. The document must not have markdown source.
     pub fn push_block(&mut self, kind: BlockKind, quoted: bool) {
         let indent = if matches!(kind, BlockKind::ListItem { .. }) {

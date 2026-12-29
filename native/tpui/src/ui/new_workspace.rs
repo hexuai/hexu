@@ -5,7 +5,8 @@ use crate::plugins::{SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
-    AppState, WorkspacePlacement, home_relative, provider_label, provider_name, relative_time,
+    AppState, WorkspacePlacement, home_relative, is_cloud_provider, provider_label, provider_name,
+    relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
@@ -21,7 +22,7 @@ use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark,
     SelectStyle, TextButton, menu_filter,
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
-    message_editor, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
+    message_editor_for_chat, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
     paint_path, paint_truncated_text, search_field,
     segmented_control, select, single_line_summary, text_field, tooltip,
 };
@@ -710,12 +711,25 @@ fn show_message(ui: &mut Ui, state: &mut AppState, p: &Palette, id: egui::Id) {
         let area = egui::ScrollArea::vertical().max_height(max_height);
         kept_scroll(ui, "new_agent_composer", area, |ui, area| {
             area.show(ui, |ui| {
+                let next_image_id = state.next_pasted_image_id;
                 let text = &mut state.new_workspace.prompt;
                 let to_end = std::mem::take(&mut state.cursor_to_end);
                 if to_end {
                     set_cursor_to_end(ui.ctx(), id, text);
                 }
-                let field = message_editor(ui, p, text, id, font, "Message the agent", 2);
+                let (field, images) = message_editor_for_chat(
+                    ui,
+                    p,
+                    text,
+                    id,
+                    font,
+                    "Message the agent",
+                    2,
+                    next_image_id,
+                );
+                if !images.is_empty() {
+                    state.paste_images(images);
+                }
                 if to_end {
                     field.scroll_to_me(Some(Align::BOTTOM));
                 }
@@ -761,6 +775,29 @@ pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, m
     ]
 }
 
+/// Renders `entries` with normal providers first and cloud providers below a separator.
+pub(super) fn show_cloud_separated<T>(
+    ui: &mut Ui,
+    p: &Palette,
+    entries: impl IntoIterator<Item = T>,
+    is_cloud: impl Fn(&T) -> bool,
+    mut show: impl FnMut(&mut Ui, T),
+) -> usize {
+    let (cloud, local): (Vec<_>, Vec<_>) = entries.into_iter().partition(is_cloud);
+    let count = local.len() + cloud.len();
+    let separated = !cloud.is_empty() && !local.is_empty();
+    for entry in local {
+        show(ui, entry);
+    }
+    if separated {
+        menu_separator(ui, p);
+    }
+    for entry in cloud {
+        show(ui, entry);
+    }
+    count
+}
+
 /// The rows of a provider select. Returns the provider that was picked in place of `selected`.
 pub(super) fn provider_menu(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], selected: &str) -> Option<String> {
     let mut picked = None;
@@ -785,23 +822,17 @@ pub(super) fn provider_menu(ui: &mut Ui, p: &Palette, providers: &[ProviderSnaps
         }
         return picked;
     }
-    let (cloud, local): (Vec<_>, Vec<_>) = providers
-        .iter()
-        .filter(|entry| entry.enabled != Some(false))
-        .partition(|entry| entry.provider.ends_with("-cloud"));
-    if cloud.is_empty() && local.is_empty() {
+    let count = show_cloud_separated(
+        ui,
+        p,
+        providers.iter().filter(|entry| entry.enabled != Some(false)),
+        |entry| is_cloud_provider(&entry.provider),
+        |ui, entry| {
+            provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), entry.error.is_none());
+        },
+    );
+    if count == 0 {
         menu_message(ui, p, "No enabled providers");
-        return None;
-    }
-    let separated = !cloud.is_empty() && !local.is_empty();
-    for entry in local {
-        provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), entry.error.is_none());
-    }
-    if separated {
-        menu_separator(ui, p);
-    }
-    for entry in cloud {
-        provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), entry.error.is_none());
     }
     picked
 }

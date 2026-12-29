@@ -19,6 +19,7 @@ pub mod find;
 mod fit;
 pub mod frame_stats;
 pub mod fs_stats;
+pub mod glass;
 pub mod help;
 pub mod home;
 pub mod new_workspace;
@@ -284,6 +285,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         crate::startup_perf::mark("ui_before_sidebar");
     }
     let ground = ui.painter().add(egui::Shape::Noop);
+    if let Some(g) = state.palette.glass {
+        let window = ui.ctx().viewport_rect();
+        let shape = glass::shell_backdrop_shape(&ctx, window, g, input_snap.pointer_pos, motion::is_on());
+        ui.painter().set(ground, shape);
+    }
     let sidebar_open = !phone && state.show_left_sidebar && !state.focus_mode;
     if !state.command_center.open && (!state.show_left_sidebar || (!phone && state.focus_mode)) {
         state.restore_theme_preview(&ctx);
@@ -309,7 +315,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
 
     let p = state.palette;
     let center = egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(p.surface_sidebar))
+        .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }))
         .show(ui, |ui| {
             let spacing = ui.spacing().item_spacing;
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -345,7 +351,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             if shown != card {
                 painter.set_clip_rect(window);
             }
-            painter.rect_filled(shown, CARD_RADIUS, p.surface0);
+            if let Some(g) = p.glass {
+                glass::paint_frosted_card_bg(&painter, shown, CARD_RADIUS, &p, g);
+            } else {
+                painter.rect_filled(shown, CARD_RADIUS, p.surface0);
+            }
             let page_from = motion::mark(ui);
             let mut page = card;
             // The message boxes and the graph leave room for the frame counter themselves.
@@ -366,9 +376,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 crate::startup_perf::mark("ui_after_active_view");
             }
             if shown != card {
+                // Anchor panels/tabs to card edge, page to center.
+                if p.glass.is_none() {
                 // The panels and tabs stay with the edge of the card that they are next to, and the
                 // page with its middle.
-                painter.set(ground, egui::Shape::rect_filled(window, 0.0, p.surface_sidebar));
+                    painter.set(ground, egui::Shape::rect_filled(window, 0.0, p.surface_sidebar));
+                }
                 let left = across(shown.left() - card.left());
                 let right = across(shown.right() - card.right());
                 let middle = across(shown.center().x - card.center().x);
@@ -378,7 +391,19 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
                 motion::shift_range(ui, rail_from, tabs_from, right, window);
                 motion::shift_range(ui, tabs_from, rail_to, left, window);
             }
-            paint_card_edge(&painter, shown, p.surface_sidebar, p.border);
+            if let Some(g) = p.glass {
+                glass::paint_card_edge(
+                    &painter,
+                    window,
+                    shown,
+                    CARD_RADIUS,
+                    g,
+                    input_snap.pointer_pos,
+                    motion::is_on(),
+                );
+            } else {
+                paint_card_edge(&painter, shown, p.surface_sidebar, p.border);
+            }
             quick_terminal::show(ui.ctx(), state, card, shown);
             toast_anchor
         });
@@ -396,6 +421,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let is_covered = state.loss_question.is_some() || state.yolo_confirm_open || state.detach_confirm_agent.is_some() || state.command_center.open || browser::is_dialog_open(state);
     bug_reports::show_question(&ctx, state, is_covered);
     bug_reports::show_stop_question(&ctx, state, is_covered);
+    show_remove_host_confirm_modal(&ctx, state);
+    show_lan_pairing_incoming_modal(&ctx, state);
     crate::markdown::show_file_preview(
         &ctx,
         &p,
@@ -627,8 +654,9 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             let details = (to.0 > from.0).then_some(from..to);
             let page = ui.available_rect_before_wrap();
             let column = composer::composer_column(ui, state).with_min_y(0.0).with_max_y(0.0);
+            let page_fill = if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface0 };
             let composer = egui::Panel::bottom("paseo_composer_panel")
-                .frame(egui::Frame::new().fill(p.surface0))
+                .frame(egui::Frame::new().fill(page_fill))
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     pane::show(ui, Pane::Composer, ui.max_rect(), |ui| {
@@ -664,7 +692,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
                 quote_actions: bp_builtin && bp.use_quote_actions(),
             };
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(p.surface0))
+                .frame(egui::Frame::new().fill(page_fill))
                 .show(ui, |ui| {
                     let from = motion::mark(ui);
                     if !state.is_split() {
@@ -805,6 +833,15 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             aot_statuses: &aot_statuses,
             aot_themes: &aot_themes,
         },
+        settings::LanConnectionView {
+            supported: features.lan_pairing,
+            current_daemon_url: &state.daemon_url,
+            relay_status: state
+                .daemon_status
+                .as_ref()
+                .and_then(|st| st.relay.as_ref()),
+            state: &mut state.lan,
+        },
         paseo_skills_host,
         bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
     );
@@ -906,6 +943,51 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if let Some((url, password)) = action.reconnect {
         state.connect_to(url, password);
         state.show_toast("Reconnecting");
+    }
+    if let Some(host) = action.connect_host {
+        let name = host.label.clone();
+        state.connect_to_saved_host(&host);
+        state.show_toast(format!("Switching to {name}"));
+    }
+    if let Some(lan_action) = action.lan_action {
+        match lan_action {
+            settings::LanSettingsAction::RefreshDiscovery => {
+                state.send_cmd(UiCommand::LanDiscoveryRefresh);
+            }
+            settings::LanSettingsAction::StartPairing {
+                discovery_id,
+                include_relay,
+            } => {
+                state.send_cmd(UiCommand::LanPairingStart {
+                    discovery_id,
+                    include_relay,
+                });
+            }
+            settings::LanSettingsAction::SubmitPin {
+                pairing_id,
+                pin,
+                include_relay,
+            } => {
+                state.send_cmd(UiCommand::LanPairingSubmitPin {
+                    pairing_id,
+                    pin,
+                    include_relay,
+                });
+            }
+            settings::LanSettingsAction::CancelPairing { pairing_id } => {
+                state.send_cmd(UiCommand::LanPairingCancel { pairing_id });
+            }
+            settings::LanSettingsAction::AddRelayToRemote { host_id } => {
+                if let Some(host) = state.config.hosts.iter().find(|h| h.id == host_id).cloned() {
+                    state.send_cmd(UiCommand::AddRelayToRemote {
+                        host_id: host.id,
+                        target_url: host.ws_url,
+                        password: host.password,
+                        expected_server_id: host.server_id,
+                    });
+                }
+            }
+        }
     }
 }
 
@@ -1298,6 +1380,133 @@ fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
+/// Confirms removing a saved remote host before deleting it from local settings.
+fn show_remove_host_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
+    let Some((host_id, label)) = state.lan.confirm_remove_host.clone() else {
+        return;
+    };
+    let p = state.palette;
+    let title = format!("Remove “{label}”?");
+    let content = |ui: &mut egui::Ui| {
+        ui.add(
+            egui::Label::new(muted(
+                &p,
+                "This removes the saved remote from this window’s list. You can pair it again anytime.",
+            ))
+            .wrap(),
+        );
+    };
+    let confirm = TextButton::new(ButtonKind::Danger, "Remove");
+    if let Some(answer) = confirm_dialog(ctx, &p, "remove_saved_host", 400.0, &title, content, confirm) {
+        state.lan.confirm_remove_host = None;
+        if answer {
+            if state.config.remove_saved_host(&host_id) {
+                state.config.save();
+                state.show_toast(format!("Removed {label}"));
+            }
+        }
+    }
+}
+
+/// Displays an incoming LAN pairing PIN when another daemon on the network asks to pair.
+fn show_lan_pairing_incoming_modal(ctx: &egui::Context, state: &mut AppState) {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    state.lan.incoming.retain(|req| {
+        crate::state::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)
+    });
+    let Some(req) = state.lan.incoming.first().cloned() else {
+        return;
+    };
+    let remaining_secs = crate::state::parse_iso_secs(&req.expires_at)
+        .map(|exp| (exp - now_secs).max(0))
+        .unwrap_or(120);
+    ctx.request_repaint_after(std::time::Duration::from_secs(1));
+
+    let p = state.palette;
+    let mut deny_clicked = false;
+    let area = egui::Area::new(egui::Id::unique("lan_pairing_incoming_modal"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO);
+    area.show(ctx, |ui| {
+        egui::Frame::NONE
+            .fill(p.surface1)
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(20))
+            .show(ui, |ui| {
+                ui.set_width(400.0);
+                ui.spacing_mut().item_spacing.y = 10.0;
+                ui.label(
+                    egui::RichText::new("Pairing request")
+                        .font(ui_font(Weight::SemiBold, 15.0))
+                        .color(p.foreground),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "{} ({}) wants to pair with this daemon.",
+                            req.requester_label, req.requester_address
+                        ))
+                        .font(ui_font(Weight::Regular, 13.0))
+                        .color(p.foreground),
+                    )
+                    .wrap(),
+                );
+                ui.label(muted(
+                    &p,
+                    &format!("Requester key: {}", req.requester_fingerprint),
+                ));
+                if req.include_relay {
+                    notice(
+                        ui,
+                        &p,
+                        Icon::Info,
+                        Tone::Info,
+                        "This device also requested encrypted Paseo relay access.",
+                    );
+                }
+                egui::Frame::NONE
+                    .fill(p.surface0)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(16, 12))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(muted(&p, "Enter this PIN on the other device"));
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(&req.pin)
+                                    .font(egui::FontId::monospace(28.0))
+                                    .color(p.foreground),
+                            );
+                        });
+                    });
+                let mins = remaining_secs / 60;
+                let secs = remaining_secs % 60;
+                ui.label(muted(
+                    &p,
+                    &format!(
+                        "Expires in {mins}:{secs:02}. Never share this PIN with a device you do not recognize."
+                    ),
+                ));
+                ui.horizontal(|ui| {
+                    deny_clicked = TextButton::new(ButtonKind::Danger, "Deny")
+                        .show(ui, &p)
+                        .clicked();
+                });
+            });
+    });
+
+    if deny_clicked {
+        let pid = req.pairing_id.clone();
+        state.lan.incoming.retain(|item| item.pairing_id != pid);
+        state.send_cmd(UiCommand::LanPairingCancel { pairing_id: pid });
+        state.show_toast("Pairing request denied");
+    }
+}
+
 /// Warns the user before enabling YOLO mode.
 fn show_yolo_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
     if !state.yolo_confirm_open {
@@ -1365,14 +1574,7 @@ fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: f64) {
 
     if !matches!(state.space_hold, Some(SpaceHold::Held { .. })) {
         let pending = state.space_hold.take();
-        let field = match state.active_view {
-            ActiveView::Conversation => composer::composer_id(),
-            ActiveView::NewWorkspace => new_workspace::prompt_id(),
-            _ => return,
-        };
-        if !can_paste_image_to_chat(ctx, state) {
-            return;
-        }
+        let Some(field) = chat_input_field(ctx, state) else { return };
         if !ctx.memory(|m| m.has_focus(field)) || state.vibe.active || state.setup.is_some()
             || state.dictation.is_active()
             || ctx.input(|i| i.events.iter().any(|event| match event {
@@ -1431,12 +1633,12 @@ fn is_paste_command(modifiers: Modifiers, key: Key) -> bool {
         || (cfg!(target_os = "windows") && modifiers.shift && key == Key::Insert)
 }
 
-fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
+fn chat_input_field(ctx: &egui::Context, state: &AppState) -> Option<egui::Id> {
     let field = match state.active_view {
         ActiveView::Conversation if state.selected_agent_id.is_some() => composer::composer_id(),
         ActiveView::NewWorkspace if !state.creating => new_workspace::prompt_id(),
         ActiveView::BugReports if state.bug_reports.form.open => bug_reports::report_field(),
-        _ => return false,
+        _ => return None,
     };
     if state.command_center.open
         || state.add_project.open
@@ -1452,8 +1654,13 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
         || stroll::is_open(ctx)
         || egui::Popup::is_any_open(ctx)
     {
-        return false;
+        return None;
     }
+    Some(field)
+}
+
+fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
+    let Some(field) = chat_input_field(ctx, state) else { return false };
     ctx.memory(|m| m.focused() == Some(field)) || !ctx.text_edit_focused()
 }
 
@@ -2083,7 +2290,7 @@ fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
         .fixed_pos(anchor)
         .show(ctx, |ui| {
             ui.set_opacity(opacity);
-            egui::Frame::new()
+            let toast = egui::Frame::new()
                 .fill(p.surface2)
                 .stroke(Stroke::new(1.0, p.surface2.blend(p.border_accent)))
                 .corner_radius(CornerRadius::same(8))
@@ -2103,6 +2310,9 @@ fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
                         undo = TextButton::new(ButtonKind::Secondary, "Undo").show(ui, &p).clicked();
                     });
                 });
+            if let Some(g) = p.glass {
+                glass::paint_glass_overlay_chrome(ui.painter(), toast.response.rect, 8.0, g, 0.9);
+            }
         });
     if undo && let Some(workspace_id) = state.toast_undo.take() {
         state.undo_archive(workspace_id);
@@ -2914,7 +3124,8 @@ mod tests {
         state.show_right_explorer = false;
         let choose = |label: &str, state: &mut AppState| {
             let (shapes, _) = shapes_and_page(state, &ctx);
-            let pos = shapes.iter().find_map(|shape| match &shape.shape {
+            // The last one: "Standard" is also a level of the settings, further up.
+            let pos = shapes.iter().rev().find_map(|shape| match &shape.shape {
                 egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
                 _ => None,
             }).unwrap_or_else(|| panic!("missing {label}"));

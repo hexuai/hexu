@@ -20,6 +20,7 @@ mod connection;
 mod cpu_limit;
 mod crash;
 mod daemon_socket;
+mod device_auth;
 mod dictation;
 mod diff_cache;
 mod diff_stream;
@@ -289,6 +290,7 @@ impl PaseoApp {
         pane::use_gpu(cc.wgpu_render_state.clone());
         state.frame_stats.gpu = cc.wgpu_render_state.as_ref().map(|render| {
             ui::vibe::set_target_format(&cc.egui_ctx, render.target_format);
+            ui::glass::set_target_format(&cc.egui_ctx, render.target_format);
             let card = render.adapter.get_info();
             format!("{}, {:?}", card.name, card.backend)
         });
@@ -733,8 +735,8 @@ fn run_daemon_smoke_test(url: String, password: Option<String>) {
     }
 }
 
-/// Runs a headless UI frame-time microbenchmark (measuring raw CPU throughput before VSync cap).
-fn run_headless_bench() {
+/// Headless UI frame-time microbenchmark (raw CPU before VSync).
+fn run_headless_bench(bench_theme: ThemeKind) {
     let ctx = egui::Context::default();
     egui_extras::install_image_loaders(&ctx);
     fastframe_icons::install::<Icon>(&ctx);
@@ -747,12 +749,12 @@ fn run_headless_bench() {
     let text_rendering = fastframe_text::detect();
     text_rendering.apply_to(&mut fonts);
     ctx.set_fonts(fonts);
-    theme::apply_theme(&ctx, ThemeKind::PaseoDark, &text_rendering);
+    theme::apply_theme(&ctx, bench_theme, &text_rendering);
 
     let mut state = AppState::new(
         "ws://127.0.0.1:6767/ws".into(),
         None,
-        ThemeKind::PaseoDark,
+        bench_theme,
         text_rendering,
         None,
         AppConfig::default(),
@@ -870,7 +872,7 @@ fn run_headless_bench() {
     let mut heavy = AppState::new(
         "ws://127.0.0.1:6767/ws".into(),
         None,
-        ThemeKind::PaseoDark,
+        bench_theme,
         text_rendering,
         None,
         AppConfig::default(),
@@ -1155,7 +1157,7 @@ fn main() -> eframe::Result {
     let theme = args.theme.unwrap_or(config.theme);
 
     if args.bench {
-        run_headless_bench();
+        run_headless_bench(args.theme.unwrap_or(ThemeKind::PaseoDark));
         return Ok(());
     }
     if let Some(only) = args.bench_scale {

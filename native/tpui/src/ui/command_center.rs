@@ -1896,7 +1896,13 @@ fn matching_sections_with_hint(
     let mut themes: Vec<ScoredItem> = Vec::new();
     if include_themes {
         for kind in ThemeKind::ALL {
-            let tone = if kind.is_dark() { "dark theme" } else { "light theme" };
+            let tone = if kind == ThemeKind::LiquidGlass {
+                "dark theme vista aero liquid glass"
+            } else if kind.is_dark() {
+                "dark theme"
+            } else {
+                "light theme"
+            };
             if let Some(score) = matcher.candidate_words(kind.name(), &[tone]) {
                 themes.push(ScoredItem {
                     row: RowRef::Owned(Item::Theme(kind)),
@@ -2094,7 +2100,9 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     if !state.command_center.open {
         return;
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if !egui::Popup::is_any_open(ctx)
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+    {
         state.close_command_center(ctx);
         return;
     }
@@ -2238,8 +2246,13 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(p.surface1)
+            let fill = if p.glass.is_some() {
+                Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 236)
+            } else {
+                p.surface1
+            };
+            let frame = egui::Frame::new()
+                .fill(fill)
                 .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
                 .corner_radius(CornerRadius::same(12))
                 .shadow(ui.visuals().window_shadow)
@@ -2280,6 +2293,9 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
                     hairline(ui, &p);
                     show_footer(ui, &p, footer_h, enter_hint, footer_context.as_deref());
                 });
+            if let Some(g) = p.glass {
+                super::glass::paint_glass_overlay_chrome(ui.painter(), frame.response.rect, 12.0, g, 0.92);
+            }
         });
 
     if let Some(next_scope) = clicked_scope {
@@ -2618,7 +2634,7 @@ fn show_scope_bar(
         }
         x = pill_rect.right() + 5.0;
     }
-    pill.paint(ui, 6, selected_fill(p));
+    pill.paint_styled(ui, p, 6, selected_fill(p));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2819,7 +2835,7 @@ fn show_sections(
         y = items_bottom;
         base_index = section_end_idx;
     }
-    pill.paint(ui, 6, selected_fill(p));
+    pill.paint_styled(ui, p, 6, selected_fill(p));
 }
 
 /// Paints `text` on one truncated line with fuzzy-matched character indices highlighted in accent.

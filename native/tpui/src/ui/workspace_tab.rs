@@ -120,7 +120,9 @@ impl Rail {
             return shown.inner;
         }
         let hidden = shown.state.clamped_offset().x;
-        fade_ends(ui, shown.inner_rect, hidden, self.tabs.iter().copied(), palette.surface_sidebar);
+        if palette.glass.is_none() {
+            fade_ends(ui, shown.inner_rect, hidden, self.tabs.iter().copied(), palette.surface_sidebar);
+        }
         let center = Pos2::new(end - CONTROL / 2.0, cy);
         let picked = show_menu(ui, palette, id_salt, center, &tabs);
         shown.inner.or(picked.map(|i| (i, Action::Select)))
@@ -192,7 +194,16 @@ impl Tab<'_> {
         let hot = self.selected || lit;
         let fill = if self.selected { palette.surface_sidebar_selected } else { hover_fill(palette) };
         if hot {
-            ui.painter().rect_filled(rect, radius, fill);
+            if let Some(g) = palette.glass {
+                let style = if self.selected {
+                    super::glass::GlassStyle::Pill
+                } else {
+                    super::glass::GlassStyle::Hover
+                };
+                super::glass::paint_glass_control(ui.painter(), rect, 6.0, palette, g, style, fill, 1.0);
+            } else {
+                ui.painter().rect_filled(rect, radius, fill);
+            }
         }
 
         let color = if hot { palette.foreground } else { palette.foreground_muted };

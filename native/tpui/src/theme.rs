@@ -41,12 +41,6 @@ pub fn packed_rgb(color: Color32) -> u32 {
     u32::from_be_bytes([0, r, g, b])
 }
 
-impl From<&Palette> for crate::protocol::TerminalColors {
-    fn from(p: &Palette) -> Self {
-        Self { foreground: packed_rgb(p.foreground), background: packed_rgb(p.surface0) }
-    }
-}
-
 pub fn ui_font(weight: Weight, size: f32) -> FontId {
     weight.font_id(ui_px(size))
 }
@@ -75,11 +69,13 @@ pub enum ThemeKind {
     Antigravity,
     AntigravityLight,
     Afterburner,
+    #[serde(alias = "liquid-glass", alias = "vista", alias = "aero", alias = "glass", alias = "vista-aero")]
+    LiquidGlass,
 }
 
 impl ThemeKind {
-    /// The 9 official Paseo theme options in `THEME_OPTIONS` order, then the added ones.
-    pub const ALL: [Self; 12] = [
+    /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
+    pub const ALL: [Self; 13] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -92,6 +88,7 @@ impl ThemeKind {
         Self::Antigravity,
         Self::AntigravityLight,
         Self::Afterburner,
+        Self::LiquidGlass,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -108,6 +105,7 @@ impl ThemeKind {
             Self::Antigravity => "Antigravity",
             Self::AntigravityLight => "Antigravity Light",
             Self::Afterburner => "Afterburner",
+            Self::LiquidGlass => "Liquid Glass",
         }
     }
 
@@ -124,7 +122,8 @@ impl ThemeKind {
             Self::PureBlack => Self::Antigravity,
             Self::Antigravity => Self::AntigravityLight,
             Self::AntigravityLight => Self::Afterburner,
-            Self::Afterburner => Self::Light,
+            Self::Afterburner => Self::LiquidGlass,
+            Self::LiquidGlass => Self::Light,
         }
     }
 
@@ -142,6 +141,9 @@ impl ThemeKind {
             "antigravity" => Some(Self::Antigravity),
             "antigravity-light" | "antigravitylight" => Some(Self::AntigravityLight),
             "afterburner" => Some(Self::Afterburner),
+            "liquid-glass" | "liquidglass" | "liquid glass" | "vista" | "aero" | "vista-aero" | "glass" | "frutiger-aero" => {
+                Some(Self::LiquidGlass)
+            }
             _ => None,
         }
     }
@@ -161,6 +163,7 @@ impl ThemeKind {
             Self::Antigravity => Color32::from_rgb(0x2F, 0x71, 0xE3),
             Self::AntigravityLight => Color32::from_rgb(0xD5, 0xE3, 0xF5),
             Self::Afterburner => Color32::from_rgb(0xFF, 0xAE, 0x42),
+            Self::LiquidGlass => Color32::from_rgb(0x4C, 0xC8, 0xF0),
         }
     }
 
@@ -191,11 +194,64 @@ const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(premul(r, a), premul(g, a), premul(b, a), a)
 }
 
+/// Translucent frosted/glossy glass material tokens (Vista Aero / Liquid Glass).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GlassMaterial {
+    /// Deep base color of the shell aurora backdrop.
+    pub aurora_base: Color32,
+    /// Primary mid-tone aurora curtain hue.
+    pub aurora_teal: Color32,
+    /// Luminous glacier-cyan specular accent hue.
+    pub aurora_cyan: Color32,
+    /// Vista-inspired emerald-aqua secondary aurora ribbon.
+    pub aurora_emerald: Color32,
+    /// Upper specular gloss cap peak (top of gel/glass controls).
+    pub sheen_top: Color32,
+    /// Midline gloss dropoff before the lower liquid-glass depth.
+    pub sheen_mid: Color32,
+    /// Crisp Fresnel top specular edge catch-light.
+    pub rim_top: Color32,
+    /// Soft refractive aqua caustic bounce along bottom edges.
+    pub rim_bottom: Color32,
+    /// Outer bevel shadow ring separating glass from bright aurora.
+    pub bevel_outer: Color32,
+    /// Cool top translucent frost wash for cards/overlays.
+    pub tint_top: Color32,
+    /// Deep bottom frost wash for vertical lens depth.
+    pub tint_bottom: Color32,
+    /// Luminous accent glow for active/primary glass controls.
+    pub glow_accent: Color32,
+    /// Opacity (`0..=255`) of the frosted content card over the aurora backdrop.
+    pub card_alpha: u8,
+}
+
+impl GlassMaterial {
+    pub const fn vista_liquid() -> Self {
+        Self {
+            aurora_base: Color32::from_rgb(0x07, 0x13, 0x21),
+            aurora_teal: Color32::from_rgb(0x0F, 0x7C, 0x9E),
+            aurora_cyan: Color32::from_rgb(0x3C, 0xD6, 0xF6),
+            aurora_emerald: Color32::from_rgb(0x1F, 0xD1, 0xA5),
+            sheen_top: rgba_translucent(0xEE, 0xFA, 0xFF, 72),
+            sheen_mid: rgba_translucent(0xBE, 0xEA, 0xFF, 18),
+            rim_top: rgba_translucent(0xE8, 0xF8, 0xFF, 172),
+            rim_bottom: rgba_translucent(0x6E, 0xDC, 0xFF, 76),
+            bevel_outer: rgba_translucent(0x03, 0x0B, 0x16, 152),
+            tint_top: rgba_translucent(0x88, 0xD4, 0xFF, 28),
+            tint_bottom: rgba_translucent(0x06, 0x14, 0x24, 52),
+            glow_accent: Color32::from_rgb(0x4C, 0xD2, 0xFF),
+            card_alpha: 224,
+        }
+    }
+}
+
 /// Complete semantic color palette matching Paseo's `src/styles/theme.ts` and `derive-colors.ts`.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
     pub swatch: Color32,
+    /// Optional translucent frosted/glossy glass material finish.
+    pub glass: Option<GlassMaterial>,
     // Surfaces
     pub surface0: Color32,
     pub surface_sidebar: Color32,
@@ -294,6 +350,7 @@ impl Palette {
             ThemeKind::Antigravity => Self::antigravity(),
             ThemeKind::AntigravityLight => Self::antigravity_light(),
             ThemeKind::Afterburner => Self::afterburner(),
+            ThemeKind::LiquidGlass => Self::liquid_glass(),
         }
     }
 
@@ -370,6 +427,23 @@ impl Palette {
         }
         if contrast(p.surface3, p.surface1) < 1.1 {
             p.surface3 = toward_text(p.surface1, 0.12);
+        }
+        if theme.glass {
+            let mut g = GlassMaterial::vista_liquid();
+            if let Some(c) = pick(&["auroraBase"]) {
+                g.aurora_base = c;
+            }
+            if let Some(c) = pick(&["auroraTeal"]) {
+                g.aurora_teal = c;
+            }
+            if let Some(c) = pick(&["auroraCyan"]) {
+                g.aurora_cyan = c;
+            }
+            if let Some(c) = pick(&["auroraEmerald"]) {
+                g.aurora_emerald = c;
+            }
+            g.glow_accent = p.accent_bright;
+            p.glass = Some(g);
         }
         p
     }
@@ -452,6 +526,7 @@ impl Palette {
         Self {
             dark: true,
             swatch: ThemeKind::PaseoDark.swatch(),
+            glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
             surface_sidebar: Color32::from_rgb(0x14, 0x17, 0x16),
             surface1: Color32::from_rgb(0x1E, 0x21, 0x20),
@@ -580,6 +655,50 @@ impl Palette {
         p.status_danger = Color32::from_rgb(0xFF, 0x87, 0x91);
         p.diff_add_text = p.status_success;
         p.diff_del_text = p.status_danger;
+        p
+    }
+
+    /// Liquid Glass: frosted sapphire & aurora glass inspired by Vista Aero and Liquid Glass.
+    const fn liquid_glass() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::LiquidGlass.swatch();
+        p.glass = Some(GlassMaterial::vista_liquid());
+        p.surface_sidebar = Color32::from_rgb(0x09, 0x15, 0x24);
+        p.surface0 = Color32::from_rgb(0x0C, 0x19, 0x29);
+        p.surface1 = Color32::from_rgb(0x12, 0x23, 0x37);
+        p.surface2 = Color32::from_rgb(0x19, 0x2F, 0x47);
+        p.surface3 = Color32::from_rgb(0x27, 0x44, 0x62);
+        p.surface4 = Color32::from_rgb(0x3B, 0x5B, 0x7A);
+        p.surface_hover = Color32::from_rgb(0x17, 0x2D, 0x45);
+        p.surface_selected = Color32::from_rgb(0x1E, 0x3B, 0x59);
+        p.surface_sidebar_hover = Color32::from_rgb(0x13, 0x28, 0x3E);
+        p.surface_sidebar_selected = Color32::from_rgb(0x1B, 0x39, 0x56);
+        p.border = rgba_translucent(0xC8, 0xEC, 0xFF, 44);
+        p.border_accent = rgba_translucent(0xD8, 0xF3, 0xFF, 82);
+        p.border_focus = rgba_translucent(0x7C, 0xDC, 0xFF, 200);
+        p.tree_guide = rgba_translucent(0xC8, 0xEC, 0xFF, 48);
+        p.foreground = Color32::from_rgb(0xF2, 0xF9, 0xFF);
+        p.foreground_muted = Color32::from_rgb(0xB4, 0xD1, 0xE6);
+        p.foreground_extra_muted = Color32::from_rgb(0x8D, 0xB2, 0xCC);
+        p.accent = Color32::from_rgb(0x14, 0x6C, 0xB8);
+        p.accent_hover = Color32::from_rgb(0x1A, 0x79, 0xCA);
+        p.accent_bright = Color32::from_rgb(0x74, 0xDB, 0xFF);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0xD4, 0x4E, 0x5C);
+        p.status_success = Color32::from_rgb(0x5A, 0xE0, 0xA8);
+        p.status_danger = Color32::from_rgb(0xFF, 0x85, 0x92);
+        p.status_warning = Color32::from_rgb(0xFF, 0xD2, 0x6A);
+        p.status_merged = Color32::from_rgb(0xB8, 0xA0, 0xFF);
+        p.dot_running = Color32::from_rgb(0x66, 0xD8, 0xFF);
+        p.dot_rate_limit = Color32::from_rgb(0xB8, 0x98, 0xFF);
+        p.dot_warning = Color32::from_rgb(0xFF, 0xC8, 0x4A);
+        p.dot_danger = Color32::from_rgb(0xFF, 0x72, 0x80);
+        p.dot_success = Color32::from_rgb(0x3E, 0xDB, 0x96);
+        p.dot_idle = Color32::from_rgb(0x6A, 0x8C, 0xAB);
+        p.diff_add_text = Color32::from_rgb(0x5A, 0xE8, 0xAC);
+        p.diff_del_text = Color32::from_rgb(0xFF, 0x88, 0x94);
+        p.diff_add_bg = rgba_translucent(0x28, 0xD8, 0x90, 34);
+        p.diff_del_bg = rgba_translucent(0xFF, 0x68, 0x78, 30);
         p
     }
 
@@ -754,6 +873,7 @@ impl Palette {
         Self {
             dark: false,
             swatch: ThemeKind::Light.swatch(),
+            glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             surface_sidebar: Color32::from_rgb(0xF4, 0xF4, 0xF5),
             surface1: Color32::from_rgb(0xFA, 0xFA, 0xFA),
@@ -873,15 +993,29 @@ pub fn apply_palette(
         v.faint_bg_color = p.surface1;
         v.override_text_color = Some(p.foreground);
 
-        // Solid, so what lies under a menu's edge does not show through.
-        v.window_stroke = Stroke::new(1.0, p.surface1.blend(p.border));
-        v.window_corner_radius = CornerRadius::same(8);
-        v.menu_corner_radius = CornerRadius::same(8);
+        // Opaque so content behind menu edges doesn't bleed through.
+        let glass = p.glass.is_some();
+        v.window_stroke = Stroke::new(
+            1.0,
+            if let Some(g) = p.glass {
+                p.surface1.blend(g.rim_top.gamma_multiply(0.75))
+            } else {
+                p.surface1.blend(p.border)
+            },
+        );
+        v.window_corner_radius = CornerRadius::same(if glass { 10 } else { 8 });
+        v.menu_corner_radius = CornerRadius::same(if glass { 10 } else { 8 });
         let shadow = egui::Shadow {
-            offset: [0, 6],
-            blur: 20,
-            spread: 0,
-            color: Color32::from_black_alpha(if p.dark { 110 } else { 36 }),
+            offset: [0, if glass { 10 } else { 6 }],
+            blur: if glass { 28 } else { 20 },
+            spread: if glass { 1 } else { 0 },
+            color: Color32::from_black_alpha(if glass {
+                150
+            } else if p.dark {
+                110
+            } else {
+                36
+            }),
         };
         v.window_shadow = shadow;
         v.popup_shadow = shadow;
@@ -949,8 +1083,9 @@ pub fn apply_palette(
         style.interaction.tooltip_delay = 0.25;
         // Only text worth copying opts in, so a selection leaves out times and headings.
         style.interaction.selectable_labels = false;
-        // Menus, tooltips and dialogs are opaque in the frame that opens them.
-        style.animation_time = 0.001;
+        // Overlays open opaque on frame 0; zero also prevents delayed_highlight
+        // from resetting hovered scrollbars to 0 after retained frames.
+        style.animation_time = 0.0;
     });
     apply_calm(ctx);
 }
@@ -1061,6 +1196,31 @@ mod tests {
     }
 
     #[test]
+    fn liquid_glass_actions_links_and_material_are_valid() {
+        let p = Palette::for_theme(ThemeKind::LiquidGlass);
+        assert!(p.glass.is_some());
+        for fill in [p.accent, p.accent_hover] {
+            assert!(contrast(p.accent_foreground, fill) >= 4.5);
+        }
+        for surface in [p.surface0, p.surface1, p.surface_selected, p.surface_sidebar] {
+            assert!(contrast(p.accent_bright, surface) >= 4.5);
+            assert!(contrast(surface.blend(p.border_focus), surface) >= 3.0);
+        }
+        for alias in ["liquid-glass", "LiquidGlass", "vista", "aero", "glass"] {
+            assert_eq!(ThemeKind::from_name(alias), Some(ThemeKind::LiquidGlass), "{alias}");
+        }
+        for kind in ThemeKind::ALL {
+            assert_eq!(Palette::for_theme(kind).glass.is_some(), kind == ThemeKind::LiquidGlass);
+        }
+        let plugin = crate::plugin_aot::AotPluginTheme {
+            appearance: "dark".into(),
+            glass: true,
+            ..Default::default()
+        };
+        assert!(Palette::from_plugin_theme(&plugin).glass.is_some());
+    }
+
+    #[test]
     fn text_is_readable_in_every_theme() {
         for kind in ThemeKind::ALL {
             let p = Palette::for_theme(kind);
@@ -1140,5 +1300,12 @@ mod tests {
                 assert!(ratio >= 4.5, "{kind:?}: {ratio}");
             }
         }
+    }
+}
+
+impl From<&Palette> for crate::protocol::TerminalColors {
+    fn from(p: &Palette) -> Self {
+        let packed = packed_rgb;
+        Self { foreground: packed(p.foreground), background: packed(p.surface0) }
     }
 }

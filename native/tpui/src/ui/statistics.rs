@@ -1250,7 +1250,7 @@ fn show_notes(
             .to_owned(),
     );
     notes.push(
-        "Grok and Cursor keep no token counts on this computer, and other agents are not read yet."
+        "Grok Build and Cursor keep no token counts on this computer, and other agents are not read yet."
             .to_owned(),
     );
     card(ui, &p, |ui| {

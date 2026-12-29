@@ -310,7 +310,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
     let panel = egui::Panel::left(id)
         .default_size(240.0)
         .show_separator_line(false)
-        .frame(egui::Frame::new().fill(p.surface_sidebar).inner_margin(margin));
+        .frame(egui::Frame::new().fill(if p.glass.is_some() { Color32::TRANSPARENT } else { p.surface_sidebar }).inner_margin(margin));
     FitPanel { id, panel, widths: Rangef::new(160.0, 440.0) }
         .show(ui, |ui| {
             let panel_rect = ui.max_rect();
@@ -557,7 +557,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
                             }
                         }
                     }
-                    pill.paint(ui, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
+                    pill.paint_styled(ui, &p, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
                 });
 
             if let Some((drag_rect, clip_rect, drag_id, is_active, in_split, in_broadcast, group_color)) =
@@ -945,7 +945,7 @@ pub fn show_tabs(
                         }
                     }
                 }
-                pill.paint(ui, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
+                pill.paint_styled(ui, &p, 6, p.surface_sidebar.blend(p.surface_sidebar_selected));
                 if let Some((_, c, x0, x1, y)) = active_span.take() {
                     group_spans.push((c, x0, x1, y));
                 }
@@ -1021,7 +1021,9 @@ pub fn show_tabs(
         StripSlot::GroupChip { width, .. } => *width,
         StripSlot::Tab { tab_idx, .. } => tab_widths[*tab_idx],
     };
-    fade_ends(ui, view, hidden_left, slots.iter().map(width_of), shell);
+    if p.glass.is_none() {
+        fade_ends(ui, view, hidden_left, slots.iter().map(width_of), shell);
+    }
     if arrows {
         let mut x = -hidden_left;
         let (mut before, mut after) = (Vec::new(), Vec::new());
@@ -2783,8 +2785,21 @@ fn show_tab(
     }
     let glow = if tab.in_broadcast && !active { 0.0 } else { glow };
     if glow > 0.0 {
-        let fill = hover_fill(p).gamma_multiply(glow);
-        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        if let Some(g) = p.glass {
+            super::glass::paint_glass_control(
+                ui.painter(),
+                rect,
+                6.0,
+                p,
+                g,
+                super::glass::GlassStyle::Hover,
+                hover_fill(p),
+                glow,
+            );
+        } else {
+            let fill = hover_fill(p).gamma_multiply(glow);
+            ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+        }
     }
     let fill = p.surface_sidebar.blend(if active {
         p.surface_sidebar_selected

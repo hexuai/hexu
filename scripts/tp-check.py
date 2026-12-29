@@ -227,7 +227,7 @@ def main() -> None:
         assert data("config", "set", "tmp-mount", "tmpfs")["value"] == "tmpfs"
         assert data("config", "set", "tmp-mount", "/mnt/paseo tmp")["value"] == "/mnt/paseo tmp"
         assert data("config", "unset", "tmp-mount")["value"] == "none"
-        for name in ("cache-mount", "var-tmp-mount"):
+        for name in ("cache-mount", "var-tmp-mount", "scratch-mount", "npm-mount"):
             assert data("config", "get", name)["value"] == "none"
             fails("usage", "config", "set", name, "relative/path")
             assert data("config", "set", name, "/mnt/paseo tmp")["value"] == "/mnt/paseo tmp"
@@ -245,6 +245,57 @@ def main() -> None:
             json.dumps({"worktrees": {"root": "/mnt/paseo xfs/worktrees"}}), encoding="utf-8"
         )
         assert data("config", "get", "worktrees-root")["value"] == "/mnt/paseo xfs/worktrees"
+        assert (
+            fails("usage", "config", "workspace-sandbox", "auto")["hint"]
+            == "did you mean: tp config set workspace-sandbox auto"
+        )
+        for name in (
+            "workspace-sandbox",
+            "workspace-memory",
+            "workspace-swap",
+            "workspace-cpu",
+            "workspace-tasks",
+        ):
+            assert data("config", "get", name)["value"] == "none"
+        fails("usage", "config", "set", "workspace-sandbox", "bogus")
+        fails("usage", "config", "set", "workspace-memory", "4M")
+        fails("usage", "config", "set", "workspace-memory", "101%")
+        fails("usage", "config", "set", "workspace-swap", "-1G")
+        fails("usage", "config", "set", "workspace-cpu", "0%")
+        fails("usage", "config", "set", "workspace-cpu", "0.05")
+        fails("usage", "config", "set", "workspace-tasks", "8")
+        fails("usage", "config", "set", "workspace-tasks", "abc")
+        (home / "config.json").write_text(
+            json.dumps(
+                {
+                    "daemon": {
+                        "workspaceSandbox": {
+                            "mode": "cgroup",
+                            "memory": "2G",
+                            "swap": "0",
+                            "cpu": "50%",
+                            "tasks": 256,
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert data("config", "get", "workspace-sandbox")["value"] == "cgroup"
+        assert data("config", "get", "workspace-memory")["value"] == "2G"
+        assert data("config", "get", "workspace-swap")["value"] == "0"
+        assert data("config", "get", "workspace-cpu")["value"] == "50%"
+        assert data("config", "get", "workspace-tasks")["value"] == "256"
+        cfg_names = {item["name"] for item in data("config")["items"]}
+        assert {
+            "workspace-sandbox",
+            "workspace-memory",
+            "workspace-swap",
+            "workspace-cpu",
+            "workspace-tasks",
+        } <= cfg_names
+        (Path(root) / "turbopaseo" / "config.json").write_text("{")
+        fails("parse", "config")
         assert os.listdir(Path(root) / "turbopaseo") == ["config.json"], "a draft stays"
         (Path(root) / "turbopaseo" / "config.json").write_text("{")
         fails("parse", "config")

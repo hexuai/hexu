@@ -595,6 +595,12 @@ fn draw_kept(groups: &[Group], away: Vec2, info: &PaintCallbackInfo, page: Pixel
         let by = (group.by + away) * scale;
         let outer = pixels(group.clip.translate(away), scale);
         let [dx, dy] = [by.x.round() as i32, by.y.round() as i32];
+        // Whole-pixel scroll steps drift by up to 1/64 point, as `round_ui` rounds to that.
+        let view = if (by.x - dx as f32).abs() < 0.1 && (by.y - dy as f32).abs() < 0.1 {
+            Vec2::new(dx as f32, dy as f32)
+        } else {
+            by
+        };
         let baked = &group.baked;
         let shift = |r: Pixels| [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
         let outer = overlap(outer, page);
@@ -608,9 +614,9 @@ fn draw_kept(groups: &[Group], away: Vec2, info: &PaintCallbackInfo, page: Pixel
                 pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
                 pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
-            if viewport != Some(by) {
-                viewport = Some(by);
-                pass.set_viewport(by.x, by.y, width as f32, height as f32, 0.0, 1.0);
+            if viewport != Some(view) {
+                viewport = Some(view);
+                pass.set_viewport(view.x, view.y, width as f32, height as f32, 0.0, 1.0);
             }
             if bound != Some(&draw.bind_group) {
                 bound = Some(&draw.bind_group);

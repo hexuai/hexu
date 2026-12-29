@@ -25,7 +25,8 @@ import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
 import { flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
-import { CONFIG, DAEMON_SETTINGS, MOUNTS, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
+import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
+import type { DaemonSettingName } from "./settings.ts";
 import { VERSION } from "./version.ts";
 
 // Not api.github.com, which allows 60 anonymous requests an hour per address. Overridable so a
@@ -482,6 +483,14 @@ function doctor(home: string, flags: string[]): void {
   if (listener === "unverified") issues.push("could not confirm all listeners on the port belong to this daemon");
   if (observed?.connection === "unreachable") issues.push("the daemon endpoint is unreachable");
   if (pid !== null && daemon?.listen === null) issues.push("the daemon has not published a ready endpoint");
+  if (
+    process.platform === "linux" &&
+    pid !== null &&
+    config.workspaceSandbox?.mode === "cgroup" &&
+    daemon?.limits?.workspaces_active === null
+  ) {
+    issues.push("workspace-sandbox is set to cgroup, but the running daemon has no delegated workspaces cgroup; run tp restart");
+  }
   const tag = binary === undefined ? null : installedTag() ?? null;
   result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, listener, issues }, [
     `prefix: ${PREFIX}`, `release: ${tag ?? currentRelease() ?? "none"}`, `home: ${home}`,
@@ -511,22 +520,40 @@ function status(home: string[]): void {
   else if (!daemon?.running) note("start the daemon with: tp start");
 }
 
-type DaemonSettingName = keyof typeof DAEMON_SETTINGS;
-
 function daemonSetting(name: DaemonSettingName, directory: string) {
-  const { useUgit, worktreesRoot, configError } = daemonConfig(directory);
+  const { useUgit, worktreesRoot, workspaceSandbox, configError } = daemonConfig(directory);
   if (configError) fail("parse", configError);
   const { path, ...setting } = DAEMON_SETTINGS[name];
-  const configured = name === "ugit"
-    ? (typeof useUgit === "boolean" ? String(useUgit) : undefined)
-    : (typeof worktreesRoot === "string" ? worktreesRoot.trim() : undefined);
+  let configured: string | undefined;
+  if (name === "ugit") {
+    configured = typeof useUgit === "boolean" ? String(useUgit) : undefined;
+  } else if (name === "worktrees-root") {
+    configured = typeof worktreesRoot === "string" ? worktreesRoot.trim() : undefined;
+  } else if (name === "workspace-sandbox") {
+    configured = typeof workspaceSandbox?.mode === "string" ? workspaceSandbox.mode.trim() : undefined;
+  } else if (name === "workspace-memory") {
+    configured = typeof workspaceSandbox?.memory === "string" ? workspaceSandbox.memory.trim() : undefined;
+  } else if (name === "workspace-swap") {
+    configured = typeof workspaceSandbox?.swap === "string" ? workspaceSandbox.swap.trim() : undefined;
+  } else if (name === "workspace-cpu") {
+    configured = typeof workspaceSandbox?.cpu === "string" ? workspaceSandbox.cpu.trim() : undefined;
+  } else if (name === "workspace-tasks") {
+    configured = typeof workspaceSandbox?.tasks === "number" ? String(workspaceSandbox.tasks) : undefined;
+  }
   return { ...setting, value: configured || setting.default };
 }
 
 function saveDaemonSetting(name: DaemonSettingName, value: string, home: string[]): void {
   const setting = DAEMON_SETTINGS[name];
   const args = value === setting.default ? ["unset", setting.path] : ["set", setting.path, value];
-  if (args[0] === "set" && name === "worktrees-root") args.push("--string");
+  const stringSettings: DaemonSettingName[] = [
+    "worktrees-root",
+    "workspace-sandbox",
+    "workspace-memory",
+    "workspace-swap",
+    "workspace-cpu",
+  ];
+  if (args[0] === "set" && stringSettings.includes(name)) args.push("--string");
   const run = spawnSync(installedPaseo() ?? "paseo", ["daemon", "config", ...args, ...home, "--json"],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   if (run.status !== 0) {
@@ -644,7 +671,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const items = [...Object.keys(SETTINGS).map((name) => settingRow(name, saved)), ...Object.keys(DAEMON_SETTINGS).map((name) => daemonSetting(name as DaemonSettingName, directory))];
       const text = items.map((item) => {
         const value = item.value === item.default ? `${item.value} (default)` : item.value;
-        return `${item.name.padEnd(8)} ${value.padEnd(15)} ${item.description}`;
+        return `${item.name.padEnd(18)} ${value.padEnd(15)} ${item.description}`;
       });
       result({ items, path: CONFIG }, text.join("\n"));
       note("\nchange a setting with tp config set");
@@ -659,13 +686,7 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         const setting = name as DaemonSettingName;
         const row = daemonSetting(setting, directory);
         if (command === "config get") return result(row, row.value);
-        const value = command === "config set" ? args.value!.trim() : row.default;
-        if (setting === "ugit" && !["auto", "true", "false"].includes(value)) {
-          fail("usage", "ugit expects true, false, or auto");
-        }
-        if (setting === "worktrees-root" && (!value || value.includes("\0"))) {
-          fail("usage", "worktrees-root expects a directory path or auto");
-        }
+        const value = command === "config set" ? normalizeDaemonSetting(setting, args.value!) : row.default;
         const changed = value !== row.value;
         if (changed) saveDaemonSetting(setting, value, home);
         return result({ ...row, value, changed }, `${name}: ${value}`);
