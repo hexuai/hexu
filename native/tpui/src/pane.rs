@@ -33,7 +33,7 @@ use egui::{
     Color32, CursorIcon, Event, Id, IdMap, LayerId, Painter, Pos2, Rect, Sense, Shape, TextureHandle,
     TextureId, Ui, UiBuilder, Vec2, Vec2b, WidgetRect, pos2,
 };
-pub use gpu::use_gpu;
+pub use gpu::{render_state, use_gpu};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
