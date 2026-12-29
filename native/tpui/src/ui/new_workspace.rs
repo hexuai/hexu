@@ -923,7 +923,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let text = |i: usize| if widths[i] > 0.0 { pills[i].text.as_ref() } else { "" };
 
     let mut picked_model = None;
-    let model_style = style(1, model_menu_width(ui, models, true));
+    let model_style = style(1, model_menu_width(ui, &draft.provider, models, true));
     let mut picked_provider = None;
     let mut picked_thinking: Option<Option<String>> = None;
     let mut picked_account: Option<Option<String>> = None;
@@ -933,14 +933,15 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     });
     select(ui, p, "new_ws_model", text(1), model_style, |ui| {
         let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
-        picked_model = model_menu(ui, p, models, draft.model.as_deref(), true, below);
+        picked_model = model_menu(ui, p, &draft.provider, models, draft.model.as_deref(), true, below);
         if let Some(active) = active_sub {
             refresh_usage |=
                 show_model_usage_submenu(ui, p, "new_ws_model_usage", active, refreshing_usage);
         }
     });
     if let Some(i) = thinking_at {
-        select(ui, p, "new_ws_thinking", text(i), style(i, 220.0), |ui| {
+        let thinking_style = style(i, super::widgets::thinking_menu_width());
+        select(ui, p, "new_ws_thinking", text(i), thinking_style, |ui| {
             let row = MenuRow {
                 icon: Some(Icon::Undo2),
                 label: "Default",
@@ -950,11 +951,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             if menu_row(ui, p, row).clicked() {
                 picked_thinking = Some(None);
             }
-            for option in thinking_options {
-                let row = super::widgets::thinking_menu_row(option, draft.thinking_option_id.as_deref());
-                if menu_row(ui, p, row).clicked() {
-                    picked_thinking = Some(Some(option.id.clone()));
-                }
+            let id = selected_model.map_or("", |m| m.id.as_str());
+            let selected = draft.thinking_option_id.as_deref();
+            if let Some(choice) = super::widgets::thinking_menu(ui, p, thinking_options, selected, &draft.provider, id) {
+                picked_thinking = Some(Some(choice));
             }
         });
     }

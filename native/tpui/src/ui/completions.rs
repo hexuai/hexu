@@ -348,7 +348,7 @@ impl Completions<'_> {
         let Some(token) = token.filter(|_| !view.closed) else {
             return false;
         };
-        let offers = self.offers(state, &token);
+        let mut offers = self.offers(state, &token);
         if offers.is_empty() {
             return false;
         }
@@ -362,10 +362,21 @@ impl Completions<'_> {
         let keys = EventFilter { tab: true, escape: true, horizontal_arrows: true, vertical_arrows: true };
         ui.memory_mut(|m| m.set_focus_lock_filter(field, keys));
 
-        let provider = match self.agent_id {
-            Some(id) => state.agents.get(id).map_or("", |a| a.snapshot.provider.as_str()),
-            None => &state.new_workspace.provider,
+        let (provider, model) = match self.agent_id {
+            Some(id) => state.agents.get(id).map_or(("", None), |a| {
+                (a.snapshot.provider.as_str(), a.snapshot.model.as_deref())
+            }),
+            None => (state.new_workspace.provider.as_str(), state.new_workspace.model.as_deref()),
         };
+        if !token.mention {
+            let model = model.or_else(|| {
+                let entry = state.providers.iter().find(|entry| entry.provider == provider)?;
+                entry.models.as_ref()?.iter().find(|m| m.is_default == Some(true)).map(|m| m.id.as_str())
+            });
+            for offer in &mut offers {
+                add_command_usage(offer, provider, model.unwrap_or_default());
+            }
+        }
         let name = provider_name_cow(&state.providers, provider);
         let picked = show_list(ui, p, &offers, selected, scroll, anchor, provider, &name);
         if let Some(at) = picked {
@@ -383,6 +394,16 @@ fn complete_with(ctx: &egui::Context, field: Id, draft: &mut String, token: &Tok
     draft.replace_range(token.range.clone(), insert);
     let end = token.range.start + insert.len() + separator.map_or(0, char::len_utf8);
     crate::ui::composer::set_cursor(ctx, field, draft[..end].chars().count());
+}
+
+fn add_command_usage(offer: &mut Offer, provider: &str, model: &str) {
+    if offer.kind != OfferKind::Provider {
+        return;
+    }
+    let hint = super::mode_rates::command(provider, model, &offer.label);
+    if !hint.is_empty() {
+        offer.detail = if offer.detail.is_empty() { hint.to_owned() } else { format!("{hint} · {}", offer.detail) };
+    }
 }
 
 fn show_list(
@@ -534,6 +555,17 @@ fn show_footer(ui: &mut Ui, p: &Palette, bar: Rect, status: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_hint_only_changes_provider_command_display() {
+        for kind in [OfferKind::Provider, OfferKind::Plugin, OfferKind::Alias] {
+            let mut offer = command_offer(kind, "fast", "", "Toggle");
+            let insert = offer.insert.clone();
+            add_command_usage(&mut offer, "codex", "gpt-6.3-astra");
+            assert_eq!(offer.insert, insert);
+            assert_eq!(offer.detail, if kind == OfferKind::Provider { "2× · Toggle" } else { "Toggle" });
+        }
+    }
 
     fn names(query: &str, all: &[&str]) -> Vec<String> {
         let all = all.iter().map(|name| SlashCommand { name: (*name).to_owned(), ..Default::default() });

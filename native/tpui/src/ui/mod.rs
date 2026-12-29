@@ -22,6 +22,7 @@ pub mod fs_stats;
 pub mod glass;
 pub mod help;
 pub mod home;
+mod mode_rates;
 pub mod new_workspace;
 pub mod overview;
 mod plugin_settings;
