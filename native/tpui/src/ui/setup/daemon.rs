@@ -9,7 +9,7 @@ use crate::tp::{self, Local, Trouble};
 use crate::ui::settings::{setting_row, setting_row_with};
 use crate::ui::widgets::{
     ButtonKind, TextButton, Tone, badge, card, confirm_dialog, copy_button, field_fill, muted, paint_hairline,
-     paint_icon, paint_truncated_text, wrapped_galley,
+    paint_icon, paint_truncated_text, wrapped_galley,
 };
 use egui::{CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -55,6 +55,7 @@ pub(super) struct Daemon {
     /// Whether this window shows a daemon of this computer that is surely not TurboPaseo.
     shows_paseo: bool,
     choice: Option<Choice>,
+    was_open: bool,
     /// The daemon to change to once the user agrees.
     asks: Option<Choice>,
     change: Option<(Choice, Change)>,
@@ -118,12 +119,14 @@ impl Daemon {
     }
 
     /// Whether there is something to decide: an earlier Paseo left data, and this window shows the
-    /// daemon of this computer.
+    /// daemon of this computer. That stays so once the step was open.
     pub(super) fn matters(&self, state: &AppState) -> bool {
         let is_found = self.survey.as_ref().is_some_and(|survey| matches!(survey.home.get(), Some(Some(_))));
-        let is_new = self.runs() == Some(Choice::TurboPaseo) && state.agents.is_empty() && state.workspaces.is_empty();
-        // It is asked again after a change, and the step must not go away meanwhile.
-        (is_found || self.is_changing()) && !is_new && crate::local_diff::is_local_daemon(&state.daemon_url)
+        // TurboPaseo leaves the same data, so a new installation of it looks like an earlier Paseo.
+        let is_switched = matches!(self.local(), Some(Ok(local)) if local.is_switched);
+        let is_empty = state.agents.is_empty() && state.workspaces.is_empty();
+        let is_new = self.runs() == Some(Choice::TurboPaseo) && is_empty && !is_switched;
+        self.was_open || is_found && !is_new && crate::local_diff::is_local_daemon(&state.daemon_url)
     }
 
     pub(super) fn is_changing(&self) -> bool {
@@ -180,6 +183,7 @@ impl Daemon {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, p: &Palette, state: &AppState) {
+        self.was_open = true;
         self.has_offer = false;
         let chosen = self.chosen();
         if let Some(choice) = compare(ui, p, chosen, self.runs()) {
@@ -473,4 +477,38 @@ fn compare(ui: &mut Ui, p: &Palette, chosen: Choice, runs: Option<Choice>) -> Op
     let table = ui.interact(rect.with_min_y(rect.top() + head), ui.scope_id().with("facts"), Sense::hover());
     table.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, words()));
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tp::Report;
+
+    /// The step on a computer with data of Paseo, where TurboPaseo runs.
+    fn with_turbopaseo(is_switched: bool) -> Daemon {
+        let report = Report {
+            prefix: "/home/me/.local".into(),
+            executable: Some("/home/me/.local/opt/turbopaseo/v1/tp".into()),
+            daemon: Some(tp::Daemon { pid: Some(7), listen: None }),
+            ..Default::default()
+        };
+        let survey = Survey::default();
+        let _ = survey.home.set(Some("/home/me/.paseo".into()));
+        let _ = survey.local.set(Ok(Local { report, service: Some("paseo.service".into()), is_switched }));
+        Daemon { survey: Some(Arc::new(survey)), ..Default::default() }
+    }
+
+    #[test]
+    fn a_new_installation_is_not_asked_about_paseo() {
+        let (_ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.daemon_url = "ws://127.0.0.1:6767/ws".into();
+        state.agents.clear();
+        state.workspaces.clear();
+        let mut daemon = with_turbopaseo(false);
+        assert_eq!(daemon.runs(), Some(Choice::TurboPaseo));
+        assert!(!daemon.matters(&state));
+        daemon.was_open = true;
+        assert!(daemon.matters(&state), "the step went away after a change");
+        assert!(with_turbopaseo(true).matters(&state), "there is no way back to Paseo");
+    }
 }
