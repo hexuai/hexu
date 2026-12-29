@@ -2,13 +2,14 @@
 //! changes, the context used, the tasks and the subagents of the agent on screen.
 
 use crate::compaction;
+use crate::config::ContentWidthPreset;
 use crate::icons::Icon;
 use crate::protocol::{AgentProgress, AgentSnapshot, AgentUsage};
 use crate::state::{
     ActiveView, AppState, ExplorerTab, format_compact_count, format_duration_secs, relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::composer::{changed_lines, latest_todos, usage_tone};
+use crate::ui::composer::{changed_lines, column_width, latest_todos, usage_tone};
 use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row};
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
@@ -28,12 +29,11 @@ const LISTED: usize = 6;
 
 /// Whether a card fits beside a conversation in a view `width` wide without covering it.
 pub fn fits(state: &AppState, width: f32) -> bool {
-    fits_beside(state.config.content_width.max_width_px(), width)
+    fits_beside(state.config.content_width, width)
 }
 
-/// A column without a limit fills the view.
-fn fits_beside(column: Option<f32>, width: f32) -> bool {
-    column.is_some_and(|column| (width - column) * 0.5 >= WIDTH + 2.0 * MARGIN)
+fn fits_beside(preset: ContentWidthPreset, width: f32) -> bool {
+    (width - column_width(preset, width)) * 0.5 >= WIDTH + 2.0 * MARGIN
 }
 
 /// Whether the card is on screen in a view `width` wide.
@@ -369,9 +369,9 @@ mod tests {
 
     #[test]
     fn the_card_never_covers_the_conversation() {
-        assert!(!fits_beside(Some(820.0), 1411.0));
-        assert!(fits_beside(Some(820.0), 1412.0));
-        assert!(!fits_beside(None, 4000.0));
+        assert!(!fits_beside(ContentWidthPreset::Default, 1477.0));
+        assert!(fits_beside(ContentWidthPreset::Default, 1478.0));
+        assert!(!fits_beside(ContentWidthPreset::Full, 4000.0));
     }
 
     #[test]

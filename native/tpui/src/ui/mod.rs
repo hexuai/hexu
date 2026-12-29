@@ -606,11 +606,8 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
             let bp_builtin = state.use_builtin_better_paseo();
             let bp = &state.config.better_paseo;
             let opts = TimelineOpts {
-                content_width: state
-                    .config
-                    .content_width
-                    .max_width_px()
-                    .unwrap_or(10_000.0),
+                content_width: state.config.content_width,
+                user_bubble_percent: state.config.user_bubble_percent,
                 content_font_size: state.config.content_font_size,
                 code_font_size: state.config.code_font_size,
                 auto_expand_reasoning: state.config.auto_expand_reasoning,

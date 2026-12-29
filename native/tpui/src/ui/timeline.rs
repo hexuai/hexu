@@ -1,4 +1,4 @@
-use crate::config::{AgentStepsLevel, ChatDisplay};
+use crate::config::{AgentStepsLevel, ChatDisplay, ContentWidthPreset};
 use crate::flow;
 use crate::motion;
 use crate::pane::{self, Pane, Part};
@@ -19,7 +19,7 @@ use crate::ui::better_paseo::{
     BlockDetailsTarget, WorkFilter, format_cost, format_tokens, insert_quote_into_composer,
     resolve_tool_icon, thinking_name, tool_copy_text,
 };
-use crate::ui::composer::SIDE_MARGIN;
+use crate::ui::composer::column_width;
 use crate::ui::execution_timeline;
 use crate::ui::find;
 use crate::ui::fit;
@@ -65,7 +65,8 @@ const MAX_DETAIL_LINES: usize = 400;
 
 #[derive(Clone, Copy, Debug)]
 pub struct TimelineOpts {
-    pub content_width: f32,
+    pub content_width: ContentWidthPreset,
+    pub user_bubble_percent: u8,
     pub content_font_size: f32,
     pub code_font_size: f32,
     pub auto_expand_reasoning: bool,
@@ -649,10 +650,7 @@ pub fn show_timeline_for(
     }
 
     let avail_w = ui.available_width();
-    let content_w = (avail_w - 2.0 * SIDE_MARGIN)
-        .max(200.0)
-        .min(opts.content_width)
-        .floor();
+    let content_w = column_width(opts.content_width, avail_w);
     let side_pad = ((avail_w - content_w) * 0.5).floor();
     let (toggled, wanted_top, first) = (Cell::new(false), Cell::new(None), Cell::new(None));
     let list = egui::Id::unique(("timeline_flow", pane_id, &agent_id));
@@ -1030,10 +1028,7 @@ fn show_provider_subagent_timeline(
         .or_else(|| state.agents.get(parent_id).map(|a| a.snapshot.provider.clone()));
 
     let avail_w = ui.available_width();
-    let content_w = (avail_w - 2.0 * SIDE_MARGIN)
-        .max(200.0)
-        .min(opts.content_width)
-        .floor();
+    let content_w = column_width(opts.content_width, avail_w);
     let side_pad = ((avail_w - content_w) * 0.5).floor();
 
     let about = desc.as_ref().and_then(|d| d.subtitle.as_deref().or(d.description.as_deref()));
@@ -1760,13 +1755,14 @@ fn estimated_row_height(
     };
     match &rows[i].kind {
         TimelineRowKind::User { text, images, .. } => {
-            let body = if text.is_empty() { 0.0 } else { estimate_text(text, 0.80) };
+            let bubble_w = user_bubble_width(avail_w, opts.user_bubble_percent);
+            let body = if text.is_empty() { 0.0 } else { estimate_text(text, bubble_w / avail_w.max(1.0)) };
             let img_h = if images.is_empty() {
                 0.0
             } else if images.len() == 1 {
                 160.0 + if text.is_empty() { 0.0 } else { 8.0 }
             } else {
-                let per_row = ((avail_w * 0.80) / 140.0).floor().max(1.0) as usize;
+                let per_row = (bubble_w / 140.0).floor().max(1.0) as usize;
                 let img_rows = images.len().div_ceil(per_row);
                 img_rows as f32 * 96.0 + if text.is_empty() { 0.0 } else { 8.0 }
             };
@@ -2286,6 +2282,13 @@ fn cached_attached_files(
     parsed
 }
 
+/// The widest the bubble of a user message gets in a conversation `column` wide.
+fn user_bubble_width(column: f32, percent: u8) -> f32 {
+    /// Keeps the text readable where the share of a narrow column is only a few words wide.
+    const LEAST: f32 = 320.0;
+    (column * f32::from(percent) / 100.0).max(LEAST).min(column)
+}
+
 fn show_user_message(
     ui: &mut Ui,
     row_id: u64,
@@ -2310,7 +2313,7 @@ fn show_user_message(
         .fill(if markdown { p.surface1 } else { p.surface2 })
         .stroke(Stroke::new(1.0, p.border));
     let margins = frame.total_margin().sum().x;
-    let max_text = ((column * 0.82).clamp(120.0, 640.0).min(column) - margins).max(1.0);
+    let max_text = (user_bubble_width(column, ctx.opts.user_bubble_percent) - margins).max(1.0);
     let style = ctx.md_style();
     let parsed = markdown.then(|| cached_markdown(ui, ui.scope_id().with(row_id), text));
     let mut parsed = parsed
@@ -4608,6 +4611,15 @@ mod tests {
     }
 
     #[test]
+    fn a_user_bubble_takes_its_share_of_the_column() {
+        assert_eq!(user_bubble_width(1000.0, 60), 600.0);
+        assert_eq!(user_bubble_width(2000.0, 60), 1200.0);
+        assert_eq!(user_bubble_width(1000.0, 100), 1000.0);
+        assert_eq!(user_bubble_width(400.0, 60), 320.0);
+        assert_eq!(user_bubble_width(240.0, 60), 240.0);
+    }
+
+    #[test]
     fn agent_steps_hide_what_their_level_leaves_out() {
         let call = tool_row("read").kind;
         let todo = TimelineRowKind::Todo { items: Vec::new() };
@@ -4622,7 +4634,8 @@ mod tests {
     #[test]
     fn text_below_the_steps_of_a_turn_gets_the_gap_of_a_message() {
         let mut opts = TimelineOpts {
-            content_width: 820.0,
+            content_width: ContentWidthPreset::Default,
+            user_bubble_percent: 60,
             content_font_size: 15.0,
             code_font_size: 12.0,
             auto_expand_reasoning: false,
@@ -4869,7 +4882,8 @@ mod tests {
         let p = Palette::for_theme(crate::theme::ThemeKind::Light);
         let agents = HashMap::new();
         let opts = TimelineOpts {
-            content_width: 480.0,
+            content_width: ContentWidthPreset::Default,
+            user_bubble_percent: 60,
             content_font_size: 14.0,
             code_font_size: 12.0,
             auto_expand_reasoning: false,

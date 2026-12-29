@@ -1545,7 +1545,8 @@ fn show_stream(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors) {
     let is_builtin = state.use_builtin_better_paseo();
     let extras = &state.config.better_paseo;
     let opts = TimelineOpts {
-        content_width: state.config.content_width.max_width_px().unwrap_or(880.0).min(920.0),
+        content_width: state.config.content_width,
+        user_bubble_percent: state.config.user_bubble_percent,
         content_font_size: state.config.content_font_size + 1.0,
         code_font_size: state.config.code_font_size,
         auto_expand_reasoning: false,

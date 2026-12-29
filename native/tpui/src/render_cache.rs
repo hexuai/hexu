@@ -1087,7 +1087,8 @@ pub fn compute_frame_key(
     h = hash_u64(
         h,
         u64::from(state.config.code_font_size.to_bits())
-            | ((state.config.content_width as u64) << 32),
+            | ((state.config.content_width as u64) << 32)
+            | (u64::from(state.config.user_bubble_percent) << 40),
     );
 
     // Selection & connection
@@ -2366,6 +2367,10 @@ mod tests {
             state.config.builtin_plugin_uis.set_builtin_for(id, true);
             assert_eq!(k0, compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state), "{id}");
         }
+        // Width of the user's messages
+        state.config.user_bubble_percent += 5;
+        let k_bubble = compute_frame_key(1, screen, 1.0f32.to_bits(), 0, &state);
+        assert_ne!(k0, k_bubble);
     }
 
     #[test]
