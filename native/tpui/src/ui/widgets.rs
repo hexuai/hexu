@@ -2338,7 +2338,7 @@ pub fn select(
             // Less the frame's margin and stroke.
             ui.set_width(menu_width - 10.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.spacing_mut().scroll.floating = false;
+            let menu_style = ui.style().clone();
             // Less the gap, the frame and some space at the edge of the window.
             let [above, below] = [rect.top() - screen.top(), screen.bottom() - rect.bottom()].map(|room| room - 22.0);
             // Without a height of its own the menu would keep the one that it opened with.
@@ -2347,13 +2347,35 @@ pub fn select(
                 content(ui);
             } else {
                 ui.set_max_height(above.max(below).min(360.0));
-                egui::ScrollArea::vertical().show(ui, content);
+                menu_scroll_bar(ui, p);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_style(menu_style);
+                    content(ui)
+                });
             }
         });
     if open {
         resp
     } else {
         tooltip(resp, p, style.tooltip, None)
+    }
+}
+
+/// Gives the scroll bar of a menu room of its own, as a floating one would cover check marks.
+fn menu_scroll_bar(ui: &mut Ui, p: &Palette) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating = false;
+    if p.win2k {
+        return;
+    }
+    scroll.foreground_color = false;
+    scroll.bar_width = 6.0;
+    scroll.bar_inner_margin = 3.0;
+    let visuals = ui.visuals_mut();
+    visuals.extreme_bg_color = Color32::TRANSPARENT;
+    let widgets = &mut visuals.widgets;
+    for (state, opacity) in [(&mut widgets.inactive, 0.3), (&mut widgets.hovered, 0.4), (&mut widgets.active, 0.5)] {
+        state.bg_fill = state.fg_stroke.color.gamma_multiply(opacity);
     }
 }
 
@@ -2978,11 +3000,7 @@ pub fn model_menu(
         area = area.vertical_scroll_offset(0.0);
     }
     ui.scope(|ui| {
-        let scroll = &mut ui.spacing_mut().scroll;
-        scroll.floating = false;
-        scroll.bar_width = 6.0;
-        scroll.bar_inner_margin = 3.0;
-        ui.visuals_mut().extreme_bg_color = Color32::TRANSPARENT;
+        menu_scroll_bar(ui, p);
         area.show_rows(ui, row_h, found.len(), |ui, shown| {
             for entry in &found[shown] {
                 if let Some(i) = *entry {
@@ -4746,6 +4764,7 @@ mod tests {
                         Some((text.visual_bounding_rect(), item.clip_rect))
                     }
                     _ => None,
+            // Slim and see-through, as the floating ones of pages.
                 });
                 let (rect, clip) = shown.unwrap_or_else(|| panic!("{case}: no {wanted}"));
                 assert!(screen.intersect(clip).contains_rect(rect), "{case}: {wanted} is cut off");
@@ -4754,7 +4773,7 @@ mod tests {
             let bars: Vec<_> = shapes
                 .iter()
                 .filter_map(|item| match &item.shape {
-                    egui::Shape::Rect(bar) if bar.fill.a() > 0 && bar.rect.width() < 9.0 => Some(bar.rect),
+                    egui::Shape::Rect(bar) if (1..160).contains(&bar.fill.a()) && bar.rect.width() < 9.0 => Some(bar.rect),
                     _ => None,
                 })
                 .filter(|bar| bar.height() > 9.0)
