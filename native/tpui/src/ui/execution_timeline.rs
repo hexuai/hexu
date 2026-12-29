@@ -962,11 +962,7 @@ fn paint_ruler_header(
     if total_ms > 0 {
         for (i, frac) in [0.0_f32, 0.25, 0.5, 0.75, 1.0].into_iter().enumerate() {
             let ms = (frac as f64 * total_ms as f64).round() as i64;
-            let txt = if i == 0 {
-                "0 ms".to_owned()
-            } else {
-                duration(ms)
-            };
+            let txt = if i == 0 { "0".to_owned() } else { duration(ms) };
             let anchor = if i == 0 {
                 Align2::LEFT_CENTER
             } else if i == 4 {
@@ -988,7 +984,7 @@ fn paint_ruler_header(
             painter,
             pos2(track_left, cy),
             Align2::LEFT_CENTER,
-            "DURATION",
+            "Duration",
             ui_font(Weight::Medium, 10.0),
             p.foreground_extra_muted,
         );
