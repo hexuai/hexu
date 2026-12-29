@@ -70,7 +70,7 @@ pub(super) fn show(ui: &mut Ui, p: &Palette, state: &mut AppState, computer: &Co
         let place = if is_cloud {
             "The provider receives your audio and may charge for it."
         } else {
-            "Your voice is only processed on that computer."
+            "Your voice stays on that computer."
         };
         ui.label(muted(p, format!("These settings save at once on {host}, even if you discard the rest. {place}")));
     } else {
@@ -180,7 +180,7 @@ fn show_model(
         };
         setting_row(ui, p, "No model", &detail, |ui| {
             let picks = best.is_some() && !is_locked;
-            if picks && TextButton::new(ButtonKind::Primary, "Pick the best").show(ui, p).clicked() {
+            if picks && TextButton::new(ButtonKind::Secondary, "Pick the best").show(ui, p).clicked() {
                 apply_best(config, &models.models, computer, out);
             }
         });
@@ -203,7 +203,7 @@ fn show_model(
         }
         status => {
             let label = if status == "failed" { "Retry" } else { "Download" };
-            if TextButton::new(ButtonKind::Primary, label).show(ui, p).clicked() {
+            if TextButton::new(ButtonKind::Secondary, label).show(ui, p).clicked() {
                 out.action = Some(VoiceAction::DownloadModel(model.id.clone()));
             }
         }
@@ -308,6 +308,31 @@ mod tests {
         let mut locked = with("local");
         locked.env_overrides.insert("features.dictation.stt.model".into(), "PASEO_DICTATION_LOCAL_STT_MODEL".into());
         assert_eq!(turned_on(locked, &catalog()), (only_switch, None));
+    }
+
+    #[test]
+    fn the_model_in_use_offers_its_download() {
+        let texts = |status: &str| {
+            let mut config = DaemonConfig { features: Some(SpeechFeatures::default()), ..DaemonConfig::default() };
+            config.features.as_mut().unwrap().dictation.stt.provider = "local".into();
+            let mut models = voice_settings::VoiceModelsState { models: catalog(), loaded: true, ..Default::default() };
+            models.models[0].status = status.into();
+            let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let computer = computer("en", false);
+                show_model(ui, &state.palette, &mut config, &models, &computer, &mut VoiceOutcome::default());
+            });
+            out.textures_delta.clear();
+            let text = |shape: egui::epaint::ClippedShape| match shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            };
+            out.shapes.into_iter().filter_map(text).collect::<Vec<_>>()
+        };
+        for (status, shown) in [("not_installed", "Download"), ("failed", "Retry"), ("installed", "Ready")] {
+            let texts = texts(status);
+            assert!(texts.iter().any(|text| text == shown), "{status}: {texts:?}");
+        }
     }
 
     #[test]

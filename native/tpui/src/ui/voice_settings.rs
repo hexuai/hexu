@@ -1838,7 +1838,7 @@ mod tests {
     }
 
     #[test]
-    fn setup_wizard_shows_selected_download_without_voice_mode() {
+    fn setup_has_the_dictation_settings_without_deletion_and_voice_mode() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut config = sample_config();
@@ -1859,8 +1859,7 @@ mod tests {
         let update = output.platform_output.accesskit_update.take().unwrap();
         let labels: Vec<_> = update.nodes.iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
-        assert!(labels.contains(&"Download"), "{labels:?}");
-        assert!(!labels.contains(&"Delete") && !labels.contains(&"Voice mode"));
+        assert!(labels.contains(&"OpenAI") && !labels.contains(&"Delete") && !labels.contains(&"Voice mode"), "{labels:?}");
         output.drop_without_applying_deltas();
     }
 

@@ -94,16 +94,15 @@ const COLUMN: f32 = 680.0;
 /// The room between the column and the preview, and to the edge of the window.
 const GAP: f32 = 24.0;
 
-/// How far the column moves to the left so that the preview fits on its right in a window `avail`
-/// wide, and how wide the preview is then. `None` where it has to be above the options.
+/// How far the column moves to the left so that it and the preview on its right are in the middle of a
+/// window `avail` wide, and how wide the preview is. `None` where it has to be above the options.
 fn beside(avail: f32) -> Option<(f32, f32)> {
     let free = avail - COLUMN - 3.0 * GAP;
-    if free < 288.0 {
+    if free < 420.0 {
         return None;
     }
-    let width = free.min(380.0).floor();
-    let margin = (avail - COLUMN) * 0.5;
-    Some(((width + 2.0 * GAP - margin).max(0.0).ceil(), width))
+    let width = free.min(520.0).floor();
+    Some((((width + GAP) * 0.5).round(), width))
 }
 
 impl Wizard {
@@ -212,7 +211,7 @@ impl Wizard {
             section_heading(ui, p, title, &hint);
             top = ui.cursor().top();
             if let Some(scene) = scene.filter(|_| place.is_none()) {
-                let size = Vec2::new(ui.available_width(), ui_row(preview::HEIGHT));
+                let size = Vec2::new(ui.available_width(), ui_row(preview::HEIGHT_ABOVE));
                 let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                 preview::show(ui, p, &self.palette(ui.ctx(), state), &self.draft, scene, rect);
                 ui.add_space(14.0);
@@ -711,14 +710,14 @@ mod tests {
 
     #[test]
     fn the_preview_has_room_beside_the_column_or_goes_above_the_options() {
-        assert_eq!(beside(1000.0), None);
-        for avail in [1040.0, 1200.0, 1440.0, 2560.0] {
+        assert_eq!(beside(1100.0), None);
+        for avail in [1180.0, 1300.0, 1440.0, 2560.0] {
             let (shift, width) = beside(avail).unwrap();
             let left = (avail - COLUMN) * 0.5 - shift;
+            let right = avail - (left + COLUMN + GAP + width);
             assert!(left >= GAP - 1.0, "the column leaves a window {avail} wide: {left}");
-            assert!(left + COLUMN + GAP + width <= avail - GAP + 1.0, "the preview leaves a window {avail} wide");
+            assert!((left - right).abs() <= 1.0, "not in the middle of a window {avail} wide: {left} and {right}");
         }
-        assert_eq!(beside(2560.0).unwrap().0, 0.0, "the column stays in the middle of a wide window");
     }
 
     /// The texts of the preview with `change` applied to the default settings.
@@ -728,7 +727,7 @@ mod tests {
         (draft.sidebar_show_agents, draft.list_subagents, draft.show_cpu_use) = (false, false, false);
         (draft.show_overview, draft.auto_expand_reasoning) = (false, false);
         change(&mut draft);
-        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(360.0, 252.0));
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(460.0, preview::HEIGHT));
         let mut out = ctx.run_ui(Default::default(), |ui| {
             preview::show(ui, &state.palette, &state.palette, &draft, scene, rect);
         });
@@ -749,7 +748,7 @@ mod tests {
             (|d| (d.sidebar_show_agents, d.list_subagents) = (true, true), Scene::Conversation, "Check contrast"),
             (|d| d.show_cpu_use = true, Scene::Conversation, "120%"),
             (|d| d.show_overview = true, Scene::Conversation, "Overview"),
-            (|d| d.auto_expand_reasoning = true, Scene::Messages, "one switch can change them."),
+            (|d| d.auto_expand_reasoning = true, Scene::Messages, "All colors are in one file, so one switch can change them."),
             (|d| d.density = DensityPreset::Comfortable, Scene::Conversation, "dark-mode"),
         ];
         for (change, scene, text) in options {
@@ -758,6 +757,6 @@ mod tests {
         }
         assert!(!has(|d| d.list_subagents = true, Scene::Conversation, "Check contrast"), "subagents need agents");
         assert!(has(|d| d.set_alert_mode(AlertMode::NeedsInput), Scene::Messages, "Rate limiting has a question"));
-        assert!(!has(|d| d.set_alert_mode(AlertMode::Quiet), Scene::Messages, "Add dark mode is done"));
+        assert!(!has(|d| d.set_alert_mode(AlertMode::Quiet), Scene::Messages, "Redesign is done"));
     }
 }
