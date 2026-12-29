@@ -10,9 +10,9 @@ use crate::state::{AppState, format_duration_secs, home_relative, model_name, pl
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, confirm_dialog, confirm_removal, copy_button,
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, checkbox, confirm_dialog, confirm_removal, copy_button,
     dialog_backdrop, dialog_buttons, empty_state, growing_field, hairline, icon_line, lines_tooltip, menu_message, menu_row, muted,
-    notice, page, page_header, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_path, paint_spinner,
+    notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_path, paint_spinner,
     paint_truncated_text,
     segmented_control, select, single_line_summary, text_field, toggle_switch, tooltip, wrapped_galley,
 };
@@ -1425,21 +1425,6 @@ pub fn show_question(ctx: &egui::Context, state: &mut AppState, is_covered: bool
     }
     state.changes.everything();
     ctx.request_repaint();
-}
-
-/// A box to tick with its text, both to be clicked.
-fn checkbox(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) {
-    let galley = wrapped_galley(ui, label, ui_font(Weight::Regular, 13.0), p.foreground, ui.available_width() - 24.0);
-    let size = Vec2::new(galley.size().x + 26.0, ui_row(24.0));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    if resp.clicked() {
-        *value = !*value;
-    }
-    paint_hover(ui, p, resp.id, rect.expand2(Vec2::new(4.0, 0.0)), CornerRadius::same(5), resp.hovered() || resp.has_focus());
-    paint_checkbox(ui, p, Pos2::new(rect.left() + 9.0, rect.center().y), *value);
-    ui.painter().galley(Pos2::new(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5), galley, p.foreground);
-    let checked = *value;
-    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), checked, label));
 }
 
 // ---------------------------------------------------------------------------

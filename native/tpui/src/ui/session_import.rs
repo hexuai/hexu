@@ -8,7 +8,7 @@ use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::settings::open_agents_section;
 use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, cached_no_wrap_galley, empty_state,
+    ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, cached_no_wrap_galley, checkbox, empty_state,
     icon_line, key_hints, lines_tooltip, muted, notice, page, page_header, paint_brand_icon,
     paint_cached_text, paint_checkbox, paint_hairline, paint_hover, paint_icon, paint_spinner,
     paint_path, paint_truncated_text, row_galley_top, search_field, segmented_control, selected_fill, truncated_galley,
@@ -39,6 +39,7 @@ enum Action {
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
+    state.session_import.with_temporary = state.config.import_temporary;
     state.follow_session_import(ui.ctx());
     // Put back below. Nothing in between answers a request.
     let mut import = std::mem::take(&mut state.session_import);
@@ -93,6 +94,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             ui.label(muted(&p, text));
         }
     });
+    if import.with_temporary != state.config.import_temporary {
+        state.config.import_temporary = import.with_temporary;
+        state.config.save();
+    }
     state.session_import = import;
     match action {
         Some(Action::Import(sessions)) => state.import_sessions(sessions),
@@ -259,28 +264,45 @@ fn show_filters(ui: &mut Ui, state: &AppState, p: &Palette, import: &mut Session
     }
     ui.add_space(10.0);
     // One provider needs no choice, unless it is the chosen one and has to be let go.
-    if import.counts().len() < 2 && import.provider.is_none() {
+    let has_choice = import.counts().len() > 1 || import.provider.is_some();
+    let has_temporary = import.temporary() > 0 && !import.only_here;
+    if !has_choice && !has_temporary {
         return;
     }
     let mut chosen = import.provider.clone();
+    let mut with_temporary = import.with_temporary;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         let all = import.counts().iter().map(|(_, count)| count).sum();
-        if chip(ui, p, None, "All", all, chosen.is_none()) {
+        if has_choice && chip(ui, p, None, "All", all, chosen.is_none()) {
             chosen = None;
         }
         // One that the search does not find any more stays as long as it is chosen.
         let gone = import.provider.iter().filter(|only| import.counts().iter().all(|(id, _)| id != *only));
         let counts = import.counts().iter().map(|(id, count)| (id, *count)).chain(gone.map(|id| (id, 0)));
-        for (id, count) in counts {
+        for (id, count) in counts.filter(|_| has_choice) {
             let is_chosen = import.provider.as_ref() == Some(id);
             if chip(ui, p, Some(id), &provider_name_cow(&state.providers, id), count, is_chosen) {
                 chosen = (!is_chosen).then(|| id.clone());
             }
         }
+        if has_temporary {
+            let label = format!("Temporary folders ({})", import.temporary());
+            let text = cached_no_wrap_galley(ui.painter(), &label, ui_font(Weight::Regular, 13.0), p.foreground);
+            if ui.available_width() < text.size().x + 32.0 {
+                ui.end_row();
+            } else {
+                ui.add_space(6.0);
+            }
+            checkbox(ui, p, &mut with_temporary, &label);
+        }
     });
     if chosen != import.provider {
         import.provider = chosen;
+        import.cursor = None;
+    }
+    if with_temporary != import.with_temporary {
+        import.with_temporary = with_temporary;
         import.cursor = None;
     }
     ui.add_space(10.0);
@@ -366,7 +388,9 @@ fn show_nothing(ui: &mut Ui, state: &AppState, p: &Palette, import: &SessionImpo
         return false;
     }
     let already = in_paseo(import);
-    let (title, detail) = if !import.query.trim().is_empty() || import.provider.is_some() {
+    let (title, detail) = if import.hides_temporary() && import.temporary() > 0 && import.provider.is_none() {
+        ("Only sessions in temporary folders", "Tick the box above to list them.")
+    } else if !import.query.trim().is_empty() || import.provider.is_some() {
         ("No matching sessions", "Try other words, or look at all agents and folders.")
     } else if import.only_here {
         ("No sessions of this workspace", already.as_deref().unwrap_or("Sessions of other folders are under All folders."))
@@ -492,9 +516,9 @@ fn show_row(
     let left = rect.left() + TEXT_LEFT;
     let (upper, lower) = (middle - ui_row(9.5), middle + ui_row(9.5));
     let font = ui_font(Weight::Medium, 13.0);
-    let mut is_cut = false;
+    let (is_hovered, mut is_cut) = (response.hovered(), false);
     let mut write = |at: Pos2, room: f32, text: &str, font: FontId, color: Color32| {
-        is_cut |= !text.is_empty() && (room <= 8.0 || truncated_galley(ui.painter(), text, font.clone(), color, room).elided);
+        is_cut |= is_hovered && !text.is_empty() && (room <= 8.0 || truncated_galley(ui.painter(), text, font.clone(), color, room).elided);
         paint_truncated_text(ui.painter(), at.x, at.y, room, text, font, color)
     };
     write(Pos2::new(left, upper), right - left, &session.title, font, p.foreground);
@@ -509,7 +533,7 @@ fn show_row(
             paint_path(ui.painter(), left, lower, room, &session.folder, small.clone(), p.foreground_muted);
         let from = left + width + 10.0;
         write(Pos2::new(from, lower), right - from, &session.preview, small, p.foreground_extra_muted);
-        is_cut |= is_folder_cut;
+        is_cut |= is_hovered && is_folder_cut;
     }
     response.widget_info(|| {
         let provider = provider_name_cow(&state.providers, &session.provider);
@@ -517,7 +541,7 @@ fn show_row(
         WidgetInfo::selected(Role::CheckBox, ui.is_enabled() && can_tick, is_ticked, name)
     });
     let clicked = response.clicked();
-    if is_cut && response.hovered() {
+    if is_cut {
         let mut lines = vec![(session.title.clone(), false)];
         if !session.preview.is_empty() {
             lines.push((session.preview.clone(), false));
@@ -691,6 +715,22 @@ mod tests {
         };
         assert_eq!(texts_over("Session long"), 2);
         assert_eq!(texts_over("Session short"), 1);
+    }
+
+    #[test]
+    fn the_box_lists_sessions_of_temporary_folders_and_is_remembered() {
+        let mut page = Page::new(0);
+        let mut script = entry("claude", "script", 9);
+        script["cwd"] = "/tmp/run-1".into();
+        answer(&mut page.state, "claude", &[script]);
+        let shows = |page: &mut Page, text: &str| page.frame(Vec::new()).iter().any(|(shown, _)| shown == text);
+        assert!(shows(&mut page, "Only sessions in temporary folders"));
+        assert!(!shows(&mut page, "Session script"));
+        page.click("Temporary folders (1)");
+        assert!(shows(&mut page, "Session script"));
+        assert!(page.state.config.import_temporary);
+        page.click("Temporary folders (1)");
+        assert!(!shows(&mut page, "Session script"));
     }
 
     #[test]

@@ -877,6 +877,9 @@ pub struct AppConfig {
     /// Marks workspaces and projects whose processes keep the processor busy.
     #[serde(default = "default_true")]
     pub show_cpu_use: bool,
+    /// Lists sessions to import that ran in a folder for temporary files.
+    #[serde(default)]
+    pub import_temporary: bool,
     /// The last choice on the New workspace page.
     #[serde(default)]
     pub new_workspace_isolation: WorkspaceIsolation,
@@ -986,6 +989,7 @@ impl Default for AppConfig {
             tabs_on_left: false,
             list_subagents: false,
             show_cpu_use: true,
+            import_temporary: false,
             new_workspace_isolation: WorkspaceIsolation::default(),
             project_location: String::new(),
             send_shortcut: SendShortcut::Enter,

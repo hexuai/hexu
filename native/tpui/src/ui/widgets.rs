@@ -1036,6 +1036,21 @@ pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
     }
 }
 
+/// A box to tick with its text, both to be clicked.
+pub fn checkbox(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) {
+    let galley = wrapped_galley(ui, label, ui_font(Weight::Regular, 13.0), p.foreground, ui.available_width() - 24.0);
+    let size = Vec2::new(galley.size().x + 26.0, ui_row(24.0));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *value = !*value;
+    }
+    paint_hover(ui, p, resp.id, rect.expand2(Vec2::new(4.0, 0.0)), CornerRadius::same(5), resp.hovered() || resp.has_focus());
+    paint_checkbox(ui, p, Pos2::new(rect.left() + 9.0, rect.center().y), *value);
+    ui.painter().galley(Pos2::new(rect.left() + 24.0, rect.center().y - galley.size().y * 0.5), galley, p.foreground);
+    let checked = *value;
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), checked, label));
+}
+
 /// A small tinted label.
 pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     let fill = tone.badge_fill(p);

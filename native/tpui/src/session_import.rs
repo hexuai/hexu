@@ -34,6 +34,8 @@ pub struct Session {
     /// The last message, unless it is the title.
     pub preview: String,
     pub at: Option<i64>,
+    /// It ran in a folder for temporary files, as the runs of scripts and tests do.
+    is_temporary: bool,
     /// What a search looks through, in lower case.
     text: String,
 }
@@ -66,6 +68,7 @@ impl From<Entry> for Session {
             key: format!("{}\0{}", entry.provider_id, entry.provider_handle_id),
             folder: home_relative(Path::new(&entry.cwd)),
             at: parse_iso_secs(&entry.last_activity_at),
+            is_temporary: is_temporary(&entry.cwd),
             provider: entry.provider_id,
             handle: entry.provider_handle_id,
             cwd: entry.cwd,
@@ -74,6 +77,21 @@ impl From<Entry> for Session {
             text,
         }
     }
+}
+
+/// Whether a folder of the daemon's host, which may run another system, is for temporary files.
+fn is_temporary(folder: &str) -> bool {
+    const FOLDERS: [&str; 7] =
+        ["/tmp", "/var/tmp", "/dev/shm", "/var/folders", "/private/tmp", "/private/var/tmp", "/private/var/folders"];
+    const ON_A_DRIVE: [&str; 3] = ["/temp", "/tmp", "/windows/temp"];
+    let is_in = |path: &str, folder: &&str| {
+        path.strip_prefix(*folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    if folder.as_bytes().get(1) != Some(&b':') {
+        return FOLDERS.iter().any(|temporary| is_in(folder, temporary));
+    }
+    let path = folder[2..].replace('\\', "/").to_lowercase();
+    ON_A_DRIVE.iter().any(|temporary| is_in(&path, temporary)) || format!("{path}/").contains("/appdata/local/temp/")
 }
 
 /// What the lists were asked for.
@@ -135,6 +153,8 @@ pub struct SessionImport {
     pub query: String,
     /// Only sessions of the open workspace's folder.
     pub only_here: bool,
+    /// Also sessions that ran in folders for temporary files.
+    pub with_temporary: bool,
     /// The only provider whose sessions are listed.
     pub provider: Option<String>,
     /// The place in `rows` that the arrow keys move.
@@ -153,10 +173,12 @@ pub struct SessionImport {
     jobs: HashMap<String, Job>,
     waiting: VecDeque<Arc<Session>>,
     running: Option<(Arc<Session>, Instant)>,
-    /// What `rows` and `counts` were made for: the provider and the text. `None` if a list changed.
-    arranged: Option<(Option<String>, String)>,
+    /// What `rows` and the counts were made for: the provider, the text, and whether temporary folders
+    /// are left out. `None` if a list changed.
+    arranged: Option<(Option<String>, String, bool)>,
     rows: Vec<Arc<Session>>,
     counts: Vec<(String, usize)>,
+    temporary: usize,
 }
 
 impl SessionImport {
@@ -168,6 +190,31 @@ impl SessionImport {
     /// How many sessions of each provider the search finds, most first.
     pub fn counts(&self) -> &[(String, usize)] {
         &self.counts
+    }
+
+    /// How many sessions the search finds in folders for temporary files, listed or not.
+    pub fn temporary(&self) -> usize {
+        self.temporary
+    }
+
+    /// Whether sessions in folders for temporary files are left out. Someone who works in one and
+    /// asks for its sessions gets them.
+    pub fn hides_temporary(&self) -> bool {
+        !self.with_temporary && !self.only_here
+    }
+
+    /// Asks for more if so many sessions are left out that little is listed.
+    fn fill_up(&mut self) {
+        let sessions = || self.listings.iter().flat_map(|listing| &listing.sessions);
+        let listed = sessions().filter(|session| !session.is_temporary).count();
+        if self.hides_temporary()
+            && listed < LIMITS[0] as usize
+            && sessions().any(|session| session.is_temporary)
+            && self.has_more()
+            && !self.is_loading()
+        {
+            self.show_more();
+        }
     }
 
     pub fn job(&self, session: &Session) -> Option<&Job> {
@@ -265,7 +312,11 @@ impl SessionImport {
     /// Makes `rows` and `counts` again if anything they show changed.
     pub fn arrange(&mut self) {
         let query = self.query.trim();
-        if self.arranged.as_ref().is_some_and(|(provider, text)| *provider == self.provider && text == query) {
+        let hides = self.hides_temporary();
+        let is_same = |(provider, text, hid): &(Option<String>, String, bool)| {
+            *provider == self.provider && text == query && *hid == hides
+        };
+        if self.arranged.as_ref().is_some_and(is_same) {
             return;
         }
         // The daemon searches the same texts, so this never hides what it found.
@@ -273,10 +324,15 @@ impl SessionImport {
         let finds = |session: &&Arc<Session>| text.is_empty() || session.text.contains(&text);
         self.counts.clear();
         self.rows.clear();
+        self.temporary = 0;
         for listing in &self.listings {
-            let found = listing.sessions.iter().filter(finds);
             let before = self.rows.len();
-            self.rows.extend(found.cloned());
+            for session in listing.sessions.iter().filter(finds) {
+                self.temporary += usize::from(session.is_temporary);
+                if !(hides && session.is_temporary) {
+                    self.rows.push(session.clone());
+                }
+            }
             let count = self.rows.len() - before;
             if count > 0 {
                 self.counts.push((listing.provider.clone(), count));
@@ -288,7 +344,7 @@ impl SessionImport {
         self.counts.sort_by(|(a, more), (b, less)| less.cmp(more).then_with(|| a.cmp(b)));
         self.rows.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.key.cmp(&b.key)));
         self.cursor = self.cursor.filter(|at| *at < self.rows.len());
-        self.arranged = Some((self.provider.clone(), query.to_owned()));
+        self.arranged = Some((self.provider.clone(), query.to_owned(), hides));
     }
 }
 
@@ -321,6 +377,7 @@ impl AppState {
         let searches = self.features().import_session_search;
         let here = self.selected_directory().filter(|_| self.session_import.only_here).map(str::to_owned);
         let import = &mut self.session_import;
+        import.fill_up();
         let wanted = Search {
             cwd: here,
             query: if searches { import.query.trim().to_owned() } else { String::new() },
@@ -643,6 +700,74 @@ pub mod tests {
         assert_eq!(titles(&mut state).len(), 25, "the first page stays while the next one loads");
         answer(&mut state, "claude", &many(30));
         assert!(!state.session_import.has_more());
+    }
+
+    #[test]
+    fn folders_for_temporary_files_are_known_on_every_system() {
+        for folder in [
+            "/tmp", "/tmp/run-1", "/var/tmp/x", "/dev/shm/x", "/private/tmp/x", "/var/folders/ab/cd/T/x",
+            "C:\\Users\\dev\\AppData\\Local\\Temp\\x", "c:/users/dev/appdata/local/temp", "D:\\Temp\\x", "C:\\Windows\\Temp",
+        ] {
+            assert!(is_temporary(folder), "{folder}");
+        }
+        for folder in ["", "/", "/tmpfiles", "/home/dev/tmp", "/work/app", "C:\\work\\temp", "C:\\Templates", "C:", "é:"] {
+            assert!(!is_temporary(folder), "{folder}");
+        }
+    }
+
+    #[test]
+    fn temporary_folders_are_listed_on_request_only() {
+        let (mut state, _sent) = connected(&["claude", "codex"]);
+        follow(&mut state);
+        let mut script = entry("claude", "script", 5);
+        script["cwd"] = "/tmp/run-1".into();
+        answer(&mut state, "claude", &[entry("claude", "work", 1), script.clone()]);
+        script["providerId"] = "codex".into();
+        answer(&mut state, "codex", &[script]);
+        assert_eq!(titles(&mut state), ["Session work"]);
+        assert_eq!(state.session_import.counts(), [("claude".to_owned(), 1)]);
+        assert_eq!(state.session_import.temporary(), 2);
+        state.session_import.with_temporary = true;
+        assert_eq!(titles(&mut state).len(), 3);
+        assert_eq!(state.session_import.temporary(), 2);
+        // In the workspace of such a folder they are what the user asked for.
+        state.session_import.with_temporary = false;
+        assert_eq!(titles(&mut state).len(), 1);
+        state.session_import.only_here = true;
+        assert_eq!(titles(&mut state).len(), 3);
+    }
+
+    #[test]
+    fn older_sessions_fill_the_place_of_the_ones_left_out() {
+        let (mut state, mut sent) = connected(&["claude"]);
+        let limits = |sent: &mut UnboundedReceiver<UiCommand>| -> Vec<u32> {
+            let limit = |ask| match ask {
+                Ask::ImportableSessions { limit, .. } => limit,
+                _ => 0,
+            };
+            asks(sent).into_iter().map(limit).collect()
+        };
+        let page = |count: u32, folder: &str| -> Vec<Value> {
+            let one = |n: u32| {
+                let mut entry = entry("claude", &n.to_string(), 59 - n % 60);
+                entry["cwd"] = folder.into();
+                entry
+            };
+            (0..count).map(one).collect()
+        };
+        follow(&mut state);
+        assert_eq!(limits(&mut sent), [25]);
+        answer(&mut state, "claude", &page(25, "/tmp/x"));
+        follow(&mut state);
+        assert_eq!(limits(&mut sent), [75]);
+        follow(&mut state);
+        assert!(limits(&mut sent).is_empty(), "it waits for the answer");
+        let mut mixed = page(75, "/tmp/x");
+        mixed[..30].clone_from_slice(&page(30, "/work/app"));
+        answer(&mut state, "claude", &mixed);
+        follow(&mut state);
+        assert!(limits(&mut sent).is_empty(), "enough is listed");
+        assert_eq!(titles(&mut state).len(), 30);
     }
 
     #[test]
