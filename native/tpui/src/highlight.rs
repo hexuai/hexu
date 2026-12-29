@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::str::FromStr;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use syntect::highlighting::{
     Color, HighlightState, Highlighter, RangedHighlightIterator, ScopeSelectors, StyleModifier,
     Theme, ThemeItem, ThemeSettings,
@@ -18,6 +18,8 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 const MAX_LINE: usize = 2_000;
 /// Lines a grammar is prepared with.
 const SAMPLE_LINES: usize = 200;
+/// How much code the tokens are kept of, in bytes. Up to twice as much while newer code replaces it.
+const KEPT_CODE: usize = 1 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Token {
@@ -261,6 +263,12 @@ pub fn prepare(lang: &str, code: &str, waiting: Option<&egui::Context>) -> bool 
     false
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many lines this thread looked for tokens in.
+    pub static LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A token and the bytes of its line that it covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -298,6 +306,8 @@ impl LineHighlighter {
         if line.len() > MAX_LINE {
             return Vec::new();
         }
+        #[cfg(test)]
+        LINES.set(LINES.get() + 1);
         self.line.clear();
         self.line.push_str(line);
         self.line.push('\n');
@@ -331,6 +341,84 @@ impl LineHighlighter {
         }
         spans
     }
+}
+
+/// The tokens of the lines of a code block, from its first one on.
+#[derive(Clone, Debug, Default)]
+pub struct Tokens {
+    spans: Vec<Span>,
+    /// Where the spans of each line end.
+    ends: Vec<usize>,
+}
+
+impl Tokens {
+    pub fn push(&mut self, spans: Vec<Span>) {
+        self.spans.extend(spans);
+        self.ends.push(self.spans.len());
+    }
+
+    /// How many lines it holds.
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// The tokens of line `at`, counted from 0.
+    pub fn line(&self, at: usize) -> &[Span] {
+        let start = at.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.spans[start..self.ends[at]]
+    }
+}
+
+/// The tokens of code by grammar and text.
+type Found = HashMap<&'static str, HashMap<Box<str>, Arc<Tokens>>>;
+
+/// Drops what was not asked for since `KEPT_CODE` of other code came.
+#[derive(Default)]
+struct Store {
+    new: Found,
+    old: Found,
+    bytes: usize,
+}
+
+impl Store {
+    fn get(&mut self, grammar: &'static str, code: &str) -> Option<Arc<Tokens>> {
+        if let Some(tokens) = self.new.get(grammar).and_then(|all| all.get(code)) {
+            return Some(Arc::clone(tokens));
+        }
+        let (code, tokens) = self.old.get_mut(grammar)?.remove_entry(code)?;
+        self.put(grammar, code, Arc::clone(&tokens));
+        Some(tokens)
+    }
+
+    fn put(&mut self, grammar: &'static str, code: Box<str>, tokens: Arc<Tokens>) {
+        self.bytes += code.len();
+        if self.bytes > KEPT_CODE {
+            self.bytes = code.len();
+            self.old = std::mem::take(&mut self.new);
+        }
+        self.new.entry(grammar).or_default().insert(code, tokens);
+    }
+}
+
+fn store() -> MutexGuard<'static, Store> {
+    static STORE: LazyLock<Mutex<Store>> = LazyLock::new(Mutex::default);
+    STORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The tokens of `code`, from before if it was seen lately. `None` without a grammar for `lang`.
+pub fn tokens(lang: &str, code: &str) -> Option<Arc<Tokens>> {
+    let grammar = find_syntax(lang)?.name.as_str();
+    if let Some(tokens) = store().get(grammar, code) {
+        return Some(tokens);
+    }
+    let mut highlighter = LineHighlighter::new(lang)?;
+    let mut tokens = Tokens::default();
+    for line in code.split('\n') {
+        tokens.push(highlighter.next_line(line));
+    }
+    let tokens = Arc::new(tokens);
+    store().put(grammar, code.into(), Arc::clone(&tokens));
+    Some(tokens)
 }
 
 /// Adds the words of a plain `range` that are spelled like the name of a type.
@@ -399,6 +487,38 @@ mod tests {
             .into_iter()
             .find(|(text, _)| text.contains(word))
             .map_or(Token::Plain, |(_, token)| token)
+    }
+
+    #[test]
+    fn tokens_of_a_block_are_those_of_its_lines_and_are_found_once() {
+        let code = "/* one\n two */\n\nfn next(cart: &Cart) -> bool { true }\n\"open\n text\"";
+        for (lang, code) in [("rust", code.to_owned()), ("py", code.to_owned()), ("rust", format!("{code}\n"))] {
+            let mut highlighter = LineHighlighter::new(lang).expect("a grammar");
+            let lines: Vec<_> = code.split('\n').map(|line| highlighter.next_line(line)).collect();
+            LINES.set(0);
+            let found = super::tokens(lang, &code).expect("a grammar");
+            assert_eq!(LINES.get(), lines.len(), "each text and grammar has its own tokens");
+            for (at, line) in lines.iter().enumerate() {
+                assert_eq!(found.line(at), line, "{lang} line {at}");
+            }
+            assert!(Arc::ptr_eq(&found, &super::tokens(lang, &code).unwrap()));
+            assert_eq!(LINES.get(), lines.len());
+        }
+        assert!(super::tokens("no such language", "a").is_none());
+    }
+
+    #[test]
+    fn the_store_drops_code_that_is_no_longer_shown() {
+        let mut store = Store::default();
+        let code = |i: usize| format!("{}{i}", " ".repeat(KEPT_CODE / 4));
+        for i in 0..40 {
+            store.put("Rust", code(i).into(), Arc::default());
+            assert!(store.get("Rust", &code(0)).is_some(), "code in use stays, after {i}");
+            let held: usize = [&store.new, &store.old].iter().flat_map(|all| all.values()).map(HashMap::len).sum();
+            assert!(held <= 9, "{held} blocks after {i}");
+        }
+        assert!(store.get("Rust", &code(20)).is_none());
+        assert!(store.get("Python", &code(0)).is_none());
     }
 
     #[test]

@@ -1695,6 +1695,7 @@ fn worker_loop(
         match work {
             WorkItem::Urgent(req) => {
                 if let Some(page) = state.load_page(&req, server_id.as_deref(), is_local) {
+                    page.prepare_code();
                     let timeline = AgentTimeline::build_prepared(&req.agent_id, page);
                     let _ = tx.send(CachedTimelineHit {
                         server_key: req.server_key,

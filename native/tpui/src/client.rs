@@ -362,6 +362,16 @@ pub struct TimelinePage {
     pub has_older: bool,
 }
 
+impl TimelinePage {
+    /// Colours the code in it, so that the first frame that shows it does not have to.
+    pub fn prepare_code(&self) {
+        crate::markdown::prepare_code(self.entries.iter().rev().filter_map(|entry| match &entry.item {
+            TimelineItem::AssistantMessage { text, .. } | TimelineItem::Reasoning { text, .. } => Some(text.as_str()),
+            _ => None,
+        }));
+    }
+}
+
 /// An entry that arrived as the agent wrote it.
 #[derive(Clone, Debug)]
 pub struct LiveItem {
@@ -2738,6 +2748,9 @@ fn emit_timeline_result(
     agent_id: String,
     result: Result<TimelinePage, String>,
 ) {
+    if let Ok(page) = &result {
+        page.prepare_code();
+    }
     let event = if let Some(request_id) = request_id.filter(|id| id.starts_with("arenaread-")) {
         DaemonEvent::ArenaRead { request_id: request_id.to_owned(), result }
     } else {
@@ -4156,6 +4169,7 @@ fn handle_inbound_session_value(
                 end,
                 has_older: flag("hasOlder"),
             };
+            page.prepare_code();
             emit(
                 tx,
                 ctx,
