@@ -459,6 +459,26 @@ fn a_panel_is_kept_under_a_resting_pointer() {
     assert_eq!(painted.get(), 0);
 }
 
+/// The surface around a button must not lie on top of it once the panel is kept.
+#[test]
+fn a_panel_is_kept_while_the_pointer_moves_over_a_button() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            ui.add_sized([200.0, 40.0], egui::Button::new("Button"));
+            0.0
+        });
+    };
+    window.settle(body);
+    window.frame(vec![Event::PointerMoved(pos2(20.0, 20.0))], body);
+    window.settle(body);
+    painted.set(0);
+    (21..60).for_each(|x| window.frame(vec![Event::PointerMoved(pos2(x as f32, 20.0))], body));
+    assert_eq!(painted.get(), 0);
+}
+
 #[test]
 fn a_list_comes_to_rest_where_the_wheel_moved_it() {
     let mut window = Window::new();

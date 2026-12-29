@@ -712,9 +712,10 @@ struct Kept {
     answer: f32,
     /// See [`Part::key`].
     key: u64,
+    /// In the order of painting, which tells egui what lies on top.
     widgets: Vec<WidgetRect>,
-    /// How many of `widgets` react to more than the pointer over them. They come first.
-    active: usize,
+    /// Those of `widgets` that react to more than the pointer over them.
+    active: Vec<WidgetRect>,
     zones: Vec<(Rect, bool)>,
     scrubs: Vec<Rect>,
     wheels: Vec<(Rect, Vec2b)>,
@@ -897,13 +898,13 @@ impl Kept {
             // Only then are the widgets that show a tooltip under the pointer.
             ctx.request_repaint();
         }
-        let shown = if inside { self.widgets.len() } else { self.active };
+        let shown = if inside { &self.widgets } else { &self.active };
         let in_view = |w: &WidgetRect| {
             let rect = w.interact_rect.translate(by);
             let sense = if w.enabled { w.sense } else { Sense::hover() };
             rect.intersects(clip).then_some((rect, w.id, sense))
         };
-        ui.interact_many(self.widgets[..shown].iter().filter_map(in_view));
+        ui.interact_many(shown.iter().filter_map(in_view));
         if let Some(cursor) = self.cursor
             && inside
         {
@@ -1260,7 +1261,7 @@ impl Recording {
                 return;
             }
         };
-        let mut widgets: Vec<WidgetRect> = ctx.viewport(|v| {
+        let widgets: Vec<WidgetRect> = ctx.viewport(|v| {
             let all = v.this_pass.widgets.get_layer(layer).take(last).skip(first);
             all.filter(|w| w.interact_rect.is_positive()).copied().collect()
         });
@@ -1271,7 +1272,6 @@ impl Recording {
             }
         }
         let is_active = |w: &WidgetRect| w.sense.interactive() || w.sense.is_focusable();
-        widgets.sort_by_key(|w| !is_active(w));
         let inside = f.pointer.is_some_and(|pos| area.intersect(clip).contains(pos));
         let is_hit = |w: &WidgetRect| HITS.with_borrow(|hits| hits.contains(&w.id));
         // `ScrollArea` keeps `scroll_bar_interaction` set for one frame after hover leaves;
@@ -1310,7 +1310,7 @@ impl Recording {
             area,
             answer,
             key,
-            active: widgets.iter().take_while(|w| is_active(w)).count(),
+            active: widgets.iter().copied().filter(is_active).collect(),
             hot: inside || widgets.iter().any(is_hit),
             entered: Cell::new(inside),
             widgets,
