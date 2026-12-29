@@ -1012,7 +1012,7 @@ pub struct FilePreviewCache {
     highlighted: usize,
 }
 
-/// The extension of a file. A name without one, such as `Makefile`, stands for its own language.
+/// File extension (extensionless names like `Makefile` act as their own language).
 pub fn language_of(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit('.').next().unwrap_or(name)
@@ -1202,7 +1202,7 @@ fn cmp_ascii_ignore_case(a: &str, b: &str) -> std::cmp::Ordering {
     a.len().cmp(&b.len())
 }
 
-/// Formats a byte count into a compact human-readable label (`420 B`, `3.2 KB`, `1.4 MB`).
+/// Compact byte size (`420 B`, `3.2 KB`, `1.4 MB`).
 pub fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
@@ -1726,7 +1726,7 @@ impl DiffTreeCache {
         !self.folder_paths.is_empty() && self.folder_paths.iter().all(|p| collapsed.contains(p))
     }
 
-    /// Returns `dir_path` and every folder nested under it in the current tree.
+    /// `dir_path` and all nested folders in current tree.
     pub fn subtree_folders<'a>(&'a self, dir_path: &'a str) -> impl Iterator<Item = &'a str> {
         self.folder_paths.iter().map(String::as_str).filter(move |p| {
             *p == dir_path
@@ -1755,7 +1755,7 @@ pub struct ExplorerViewState {
     pub changes_filter: String,
     /// Whether the Changes tree filter bar is toggled open.
     pub changes_filter_open: bool,
-    /// Focus the Changes filter input on the next frame (e.g. after pressing `/`).
+    /// Focus Changes filter input next frame (e.g. on `/`).
     pub focus_changes_filter: bool,
     /// Active status filter chip in the Changes tree.
     pub changes_status_filter: DiffStatusFilter,
@@ -1789,7 +1789,7 @@ impl ExplorerViewState {
         now_reviewed
     }
 
-    /// The folded ones among `files`, and those that are still to be folded.
+    /// Folded files among `files` and those still to fold.
     pub fn folded_paths(&self, files: &[ParsedDiffFile]) -> BTreeSet<String> {
         let folded = files
             .iter()

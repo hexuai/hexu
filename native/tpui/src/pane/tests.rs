@@ -15,6 +15,8 @@ struct Window {
     texts: Vec<(String, Pos2)>,
     /// The textures of its images.
     images: Vec<TextureId>,
+    /// Visible filled rectangles from the last frame.
+    rects: Vec<Rect>,
     delay: Duration,
     /// The colors of the filled rectangles under the texts of the last frame.
     fills: Vec<Color32>,
@@ -27,8 +29,8 @@ impl Window {
         let mut state = AppState::new(url, None, theme, text, None, config);
         state.selected_agent_id = Some("agent".into());
         let (panes, changes) = Default::default();
-        let (texts, images, fills) = Default::default();
-        Self { ctx, state, panes, changes, time: 0.0, texts, images, delay: Duration::ZERO, fills }
+        let (texts, images, rects, fills) = Default::default();
+        Self { ctx, state, panes, changes, time: 0.0, texts, images, rects, delay: Duration::ZERO, fills }
     }
 
     fn frame(&mut self, events: Vec<Event>, mut body: impl FnMut(&mut Ui)) {
@@ -56,6 +58,14 @@ impl Window {
         let fill = |s: &ClippedShape| if let Shape::Rect(rect) = &s.shape { Some(rect.fill) } else { None };
         let texts = out.shapes.iter().rposition(|s| matches!(s.shape, Shape::Text(_))).unwrap_or(0);
         self.fills = out.shapes[..texts].iter().filter_map(fill).collect();
+        self.rects = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Rect(r) if r.fill.a() > 0 => Some(s.transform_after_tessellation.mul_rect(r.rect)),
+                _ => None,
+            })
+            .collect();
         self.images = out.shapes.iter().map(|s| s.shape.texture_id()).filter(|id| *id != TextureId::default()).collect();
     }
 
@@ -758,4 +768,154 @@ fn a_scrolled_conversation_keeps_its_card_and_its_turn_rail() {
     assert_eq!(painted(30.0, 0), 0);
     assert_eq!(painted(1200.0, 0), 1, "another turn is the active one");
     assert_eq!(painted(1200.0, Pane::Conversation.bit()), 2, "the agent did something");
+}
+
+#[test]
+fn a_row_stays_kept_across_fractional_scale_scroll_rounding() {
+    use egui::emath::GuiRounding as _;
+    for scale in [1.25_f32, 1.5, 1.75] {
+        let mut window = Window::new();
+        window.ctx.set_pixels_per_point(scale);
+        let (painted, y_pos) = (Cell::new(0), Cell::new(100.0_f32));
+        let body = |ui: &mut Ui| {
+            show(ui, Pane::Conversation, VIEW, |ui| {
+                stays_live();
+                ui.add_space(y_pos.get());
+                text_row(ui, row_part("frac"), 50.0, &painted, "row");
+                0.0
+            });
+        };
+        window.settle(body);
+        painted.set(0);
+        for px in 1..=12 {
+            y_pos.set((100.0 - px as f32 / scale).round_to_pixels(scale).round_ui());
+            window.frame(Vec::new(), body);
+        }
+        assert_eq!(painted.get(), 0, "scale {scale} should not repaint pixel-aligned scroll steps");
+        // A true half-pixel offset must still repaint to stay sharp.
+        y_pos.set(100.0 - 12.5 / scale);
+        window.frame(Vec::new(), body);
+        assert_eq!(painted.get(), 1, "scale {scale} must repaint on half-pixel shift");
+    }
+}
+
+#[test]
+fn wake_panes_marks_only_target_pane_dirty() {
+    let mut window = Window::new();
+    let (sidebar, conversation) = (Cell::new(0), Cell::new(0));
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW.with_max_x(150.0), |_| {
+            sidebar.set(sidebar.get() + 1);
+            0.0
+        });
+        show(ui, Pane::Conversation, VIEW.with_min_x(150.0), |_| {
+            conversation.set(conversation.get() + 1);
+            0.0
+        });
+    };
+    window.settle(body);
+    sidebar.set(0);
+    conversation.set(0);
+    let ctx = window.ctx.clone();
+    std::thread::spawn(move || wake_panes(&ctx, &[Pane::Conversation]))
+        .join()
+        .expect("wake thread");
+    window.frame(Vec::new(), body);
+    assert_eq!(sidebar.get(), 0, "unrelated panel stays retained");
+    assert_eq!(conversation.get(), 1, "target panel repaints");
+}
+
+#[test]
+fn liquid_glass_controls_stay_retained_and_material_switch_invalidates_panes() {
+    let mut window = Window::new();
+    window.state.palette = crate::theme::Palette::for_theme(crate::theme::ThemeKind::LiquidGlass);
+    let painted = Cell::new(0);
+    let paint_panel = |p: crate::theme::Palette| {
+        let painted = &painted;
+        move |ui: &mut Ui| {
+            show(ui, Pane::Sidebar, VIEW, |ui| {
+                painted.set(painted.get() + 1);
+                let _ = widgets::TextButton::new(widgets::ButtonKind::Primary, "Send").show(ui, &p);
+                let mut flag = true;
+                let _ = widgets::toggle_switch(ui, &p, &mut flag, "Glass");
+                widgets::paint_meter(
+                    ui,
+                    &p,
+                    Rect::from_min_size(pos2(10.0, 80.0), vec2(120.0, 8.0)),
+                    0.65,
+                    p.accent_bright,
+                );
+                0.0
+            });
+        }
+    };
+
+    let glass_p = window.state.palette;
+    window.settle(paint_panel(glass_p));
+    painted.set(0);
+    // Steady frames MUST retain all Liquid Glass meshes without repainting.
+    window.frame(Vec::new(), paint_panel(glass_p));
+    assert_eq!(painted.get(), 0, "Liquid Glass controls must remain retained");
+
+    // Switching from glass to flat (even if surface colors matched) invalidates Look.
+    let mut flat_same_colors = glass_p;
+    flat_same_colors.glass = None;
+    window.state.palette = flat_same_colors;
+    window.frame(Vec::new(), paint_panel(flat_same_colors));
+    assert_eq!(painted.get(), 1, "toggling glass material must invalidate retained panes");
+}
+
+#[test]
+fn floating_scrollbar_does_not_flicker_after_retained_frames_and_collapses_on_exit() {
+    let mut window = Window::new();
+    crate::theme::apply_theme_resolved(
+        &window.ctx,
+        crate::theme::ThemeKind::PaseoDark,
+        true,
+        &Default::default(),
+    );
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("retained_bar")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.allocate_exact_size(vec2(100.0, 2000.0), Sense::hover());
+                });
+            0.0
+        });
+    };
+    let bar_width = |w: &Window| -> f32 {
+        w.rects
+            .iter()
+            .filter(|r| r.right() > VIEW.right() - 16.0 && r.height() > 20.0 && r.width() <= 14.0)
+            .map(Rect::width)
+            .last()
+            .expect("floating scrollbar handle")
+    };
+
+    window.settle(body);
+    assert!((bar_width(&window) - 2.0).abs() < 0.1, "idle bar is thin");
+
+    // Hover the left edge of the expanded scrollbar (`VIEW.right() - 3.0 - 10.0 = 387.0`).
+    let on_edge = pos2(VIEW.right() - 13.0, 120.0);
+    window.frame(vec![Event::PointerMoved(on_edge)], body);
+    assert!((bar_width(&window) - 10.0).abs() < 0.1, "hovered bar expands on first frame");
+
+    // Retain the pane for several frames while unrelated frames tick `cumulative_frame_nr`.
+    for _ in 0..4 {
+        window.frame(Vec::new(), body);
+        assert!((bar_width(&window) - 10.0).abs() < 0.1);
+    }
+
+    // Repainting the retained pane while still hovered must NOT flash back to 2 px.
+    window.changes.pane(Pane::Sidebar);
+    window.frame(Vec::new(), body);
+    assert!((bar_width(&window) - 10.0).abs() < 0.1, "hovered bar must stay expanded on repaint");
+
+    // Leaving the scrollbar must schedule a follow-up frame and collapse back to 2 px.
+    window.frame(vec![Event::PointerMoved(pos2(VIEW.right() - 20.0, 120.0))], body);
+    assert_eq!(window.delay, Duration::ZERO, "leaving scrollbar requests settle frame");
+    window.frame(Vec::new(), body);
+    assert!((bar_width(&window) - 2.0).abs() < 0.1, "bar collapses after pointer leaves");
 }

@@ -1,7 +1,7 @@
 use crate::agent_data::AgentData;
-use crate::ask::Ask;
+use crate::ask::{Ask, RenameTarget};
 use crate::client::{
-    ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand, shown_address,
+    ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, PluginNews, TimelinePage, UiCommand, shown_address,
 };
 use crate::clipboard::PastedImage;
 use crate::compaction;
@@ -23,11 +23,13 @@ use crate::plugins::{
 };
 use crate::processes::{Owner, ProcessMonitor};
 use crate::protocol::{
-    AgentMetric, AgentPermissionRequest, AgentSnapshot, AgentStatus, BranchItem, CreateAgentParams,
-    CreateWorkspaceParams, DaemonConfig, DaemonStatus, FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, ProjectDescriptor, ProjectPlacement, ProviderSnapshotEntry,
-    ProviderSubagentDescriptor, ScheduleRun, ScheduleSummary, ScheduleTarget, ServerInfo,
-    SwitchProviderParams, TerminalInfo, TimelineCursor, TimelineItem, TodoItem, ToolCallDetail,
-    UploadedImage, WorkspaceDescriptor, WorkspaceSource, WorktreeAction,
+    AgentMetric, AgentPermissionRequest, AgentSnapshot, AgentStatus, BranchItem, CheckoutStatus,
+    CreateAgentParams, CreateWorkspaceParams, DaemonConfig, DaemonStatus, DiffCompare, DiffScope,
+    FileEntry, GithubRepoItem, ParsedDiffFile, PermissionAnswer, ProjectDescriptor,
+    ProjectPlacement, ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun,
+    ScheduleSummary, ScheduleTarget, ServerInfo, SwitchProviderParams, TerminalInfo,
+    TimelineCursor, TimelineEntryPayload, TimelineItem, TodoItem, ToolCallDetail, UploadedImage,
+    WorkspaceDescriptor, WorkspaceSource, WorktreeAction,
 };
 use crate::scratch::Scratch;
 use crate::search::DaemonSearch;
@@ -45,7 +47,7 @@ use crate::ui::widgets::{SUMMARY_LENGTH, single_line_summary};
 use crate::units::Units;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -206,9 +208,9 @@ pub struct ScheduleDraft {
     pub id: Option<String>,
     pub name: String,
     pub prompt: String,
-    /// A cron expression or English for one. Empty keeps the cadence of an interval schedule.
+    /// Cron expression or English (empty preserves interval cadence).
     pub when: String,
-    /// The buttons' choice. While it is not custom, `when` is not used.
+    /// Preset button choice (`when` unused unless custom).
     pub picked: crate::cron::Picked,
     /// Shows the cron expression and the time zone.
     pub details: bool,
@@ -238,6 +240,7 @@ pub enum ExplorerTab {
     Changes,
     Disk,
     Processes,
+    Board,
 }
 
 #[derive(Clone, Debug)]
@@ -264,20 +267,25 @@ impl AgentEntry {
         query.split_whitespace().all(|word| self.title_lower.contains(word))
     }
 
-    pub fn from_snapshot(snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> Self {
-        let project_label = project
-            .as_ref()
-            .and_then(|p| p.effective_name().map(ToOwned::to_owned))
-            .unwrap_or_else(|| snapshot.project_name().to_owned());
+    fn search_text(snapshot: &AgentSnapshot, project_label: &str) -> String {
         let mut title_lower = String::with_capacity(
             snapshot.display_title().len() + project_label.len() + snapshot.provider.len() + 2,
         );
         title_lower.push_str(snapshot.display_title());
         title_lower.push(' ');
-        title_lower.push_str(&project_label);
+        title_lower.push_str(project_label);
         title_lower.push(' ');
         title_lower.push_str(&snapshot.provider);
         title_lower.make_ascii_lowercase();
+        title_lower
+    }
+
+    pub fn from_snapshot(snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> Self {
+        let project_label = project
+            .as_ref()
+            .and_then(|p| p.effective_name().map(ToOwned::to_owned))
+            .unwrap_or_else(|| snapshot.project_name().to_owned());
+        let title_lower = Self::search_text(&snapshot, &project_label);
         let updated_secs = snapshot
             .updated_at
             .as_deref()
@@ -548,13 +556,13 @@ pub struct TimelineRow {
     pub turn_metrics: Vec<AgentMetric>,
 }
 
-/// Whether text of message `next` goes on with that of `shown`. Not all providers tell the id.
+/// True if `next` continues `shown` (not all providers supply message IDs).
 fn continues(shown: Option<&str>, next: Option<&str>) -> bool {
     next.is_none() || next == shown
 }
 
 impl TimelineRow {
-    /// Whether it was sent from here and the daemon has not put it in the history.
+    /// True if sent locally and unconfirmed in history.
     const fn is_sent(&self) -> bool {
         matches!(self.kind, TimelineRowKind::User { sent: Some(_), .. })
     }
@@ -575,7 +583,7 @@ impl TimelineRow {
     }
 }
 
-/// How many entries of a history are loaded at once.
+/// History page size.
 const TIMELINE_PAGE: u32 = 100;
 /// How many round trips are kept.
 pub const RTT_HISTORY: usize = 24;
@@ -584,7 +592,7 @@ pub const RTT_HISTORY: usize = 24;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Reading {
     pub row: u64,
-    /// How far below the top of the view the row began.
+    /// Row top offset from viewport top.
     pub top: f32,
     /// How many rows were loaded.
     pub rows: usize,
@@ -600,7 +608,7 @@ pub fn open_key(row_id: u64) -> String {
     format!("open/{row_id:016x}")
 }
 
-/// A scroll back to a [`Reading`] that has not settled.
+/// Pending scroll restoration to a [`Reading`].
 #[derive(Clone, Debug)]
 pub struct Restoring {
     pub reading: Reading,
@@ -746,7 +754,7 @@ impl AgentTimeline {
             .rposition(|row| matches!(row.kind, TimelineRowKind::User { .. }))
     }
 
-    /// Whether the user's last message is the command to compact the context.
+    /// True if last user message is the compact command.
     fn asked_to_compact(&self) -> bool {
         self.last_user_index(self.rows.len()).is_some_and(|index| {
             matches!(&self.rows[index].kind, TimelineRowKind::User { text, .. } if text.trim_start().starts_with("/compact"))
@@ -782,7 +790,7 @@ impl AgentTimeline {
     }
 
     fn failed(&mut self, reason: String) {
-        // A page above the rows can be asked for again by scrolling there.
+        // Scrolling up can request the older page again.
         if !std::mem::take(&mut self.fetching_older) {
             self.fetching = false;
             self.fetching_since = None;
@@ -1687,7 +1695,7 @@ fn plugin_marker(plugin_id: &str, kind: &str, data: &serde_json::Value) -> Timel
     }
 }
 
-/// What a plan is called in the timeline, by what became of it.
+/// Timeline label for a plan by outcome.
 fn plan_label(status: &str, metadata: Option<&serde_json::Value>) -> &'static str {
     match metadata.and_then(|metadata| metadata.get("approved")?.as_bool()) {
         _ if status == "canceled" => "Canceled plan",
@@ -1780,7 +1788,7 @@ fn server_label(server: &str) -> &str {
     }
 }
 
-/// The readable part of a tool call's error, which providers send as text or as an object.
+/// Extracts readable text from string or object tool-call errors.
 fn tool_error_text(error: &serde_json::Value) -> String {
     if let serde_json::Value::String(text) = error {
         return text.clone();
@@ -1804,7 +1812,7 @@ pub fn capitalize(text: &str) -> String {
     })
 }
 
-/// A provider's display name, for text written before the daemon's provider list is known.
+/// Fallback provider display name before daemon provider list arrives.
 pub fn provider_label_cow(id: &str) -> std::borrow::Cow<'static, str> {
     use std::borrow::Cow;
     match id {
@@ -1815,8 +1823,15 @@ pub fn provider_label_cow(id: &str) -> std::borrow::Cow<'static, str> {
         "gemini" => Cow::Borrowed("Gemini"),
         "antigravity" => Cow::Borrowed("Antigravity"),
         "muse" => Cow::Borrowed("Muse Code"),
+        "grok" => Cow::Borrowed("Grok Build"),
+        "grok-cloud" => Cow::Borrowed("Grok Build Cloud"),
         _ => Cow::Owned(capitalize(id)),
     }
+}
+
+/// Whether `id` is a cloud provider listed below local providers in menus.
+pub fn is_cloud_provider(id: &str) -> bool {
+    id.ends_with("-cloud")
 }
 
 pub fn provider_label(id: &str) -> String {
@@ -1891,10 +1906,17 @@ fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// A count with its noun, such as "1 file" or "2 files".
 pub fn plural(count: usize, noun: &str) -> String {
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+    if count == 1 {
+        return format!("1 {noun}");
+    }
+    match noun.strip_suffix('y') {
+        Some(stem) if !stem.ends_with(['a', 'e', 'o', 'u']) => format!("{count} {stem}ies"),
+        _ if noun.ends_with(['s', 'x']) || noun.ends_with("ch") || noun.ends_with("sh") => format!("{count} {noun}es"),
+        _ => format!("{count} {noun}s"),
+    }
 }
 
-/// What an error says, without the code that the system's own ones end in.
+/// Strips trailing OS error code from error message.
 pub fn error_text(error: &impl std::fmt::Display) -> String {
     let mut text = error.to_string();
     if let Some(at) = text.rfind(" (os error ") {
@@ -1917,21 +1939,33 @@ pub fn home_relative(path: &std::path::Path) -> String {
     path.display().to_string()
 }
 
+/// Provider display name from a daemon label or ID fallback, normalizing old Grok labels.
+pub fn provider_entry_name<'a>(id: &str, label: Option<&'a str>) -> std::borrow::Cow<'a, str> {
+    if let Some(label) = label.filter(|label| !label.is_empty()) {
+        if id == "grok"
+            && (label.eq_ignore_ascii_case("grok") || label.eq_ignore_ascii_case("grok cli"))
+        {
+            return std::borrow::Cow::Borrowed("Grok Build");
+        }
+        if id == "grok-cloud" && label.eq_ignore_ascii_case("grok cloud") {
+            return std::borrow::Cow::Borrowed("Grok Build Cloud");
+        }
+        return std::borrow::Cow::Borrowed(label);
+    }
+    provider_label_cow(id)
+}
+
 /// The name the daemon reports for a provider, or one derived from its id, without allocating
 /// for built-in providers when the daemon provides no custom label.
 pub fn provider_name_cow<'a>(
     providers: &'a [ProviderSnapshotEntry],
     id: &str,
 ) -> std::borrow::Cow<'a, str> {
-    if let Some(label) = providers
+    let label = providers
         .iter()
         .find(|e| e.provider == id)
-        .and_then(|e| e.label.as_deref())
-        .filter(|label| !label.is_empty())
-    {
-        return std::borrow::Cow::Borrowed(label);
-    }
-    provider_label_cow(id)
+        .and_then(|e| e.label.as_deref());
+    provider_entry_name(id, label)
 }
 
 /// The name the daemon reports for a provider, or one derived from its id.
@@ -1939,7 +1973,7 @@ pub fn provider_name(providers: &[ProviderSnapshotEntry], id: &str) -> String {
     provider_name_cow(providers, id).into_owned()
 }
 
-/// The name of a model in its provider's list, or the last part of its id.
+/// Provider model display name or trailing ID segment.
 pub fn model_name<'a>(
     providers: &'a [ProviderSnapshotEntry],
     provider: &str,
@@ -1967,12 +2001,14 @@ pub struct StagedProviderSwitch {
     pub model: Option<String>,
     pub mode_id: Option<String>,
     pub thinking_option_id: Option<String>,
+    pub provider_options: serde_json::Map<String, serde_json::Value>,
 }
 
 struct UnansweredEntry {
     agent_id: String,
     draft: ComposerDraft,
     provider_switch: Option<StagedProviderSwitch>,
+    previous_status: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1991,7 +2027,7 @@ pub struct NewWorkspaceDraft {
     pub project_id: Option<String>,
     pub placement: WorkspacePlacement,
     pub worktree_action: WorktreeAction,
-    /// The branch a new worktree starts from or checks out.
+    /// Base/checkout branch for new worktree.
     pub ref_name: Option<String>,
     pub branch_name: String,
     pub title: String,
@@ -2033,7 +2069,7 @@ pub enum AddProjectTab {
 #[derive(Clone, Debug, Default)]
 pub struct AddProjectState {
     pub open: bool,
-    /// Puts the cursor in the first field of the tab.
+    /// Focuses the first input in the tab.
     pub focus: bool,
     pub tab: AddProjectTab,
     pub folders: DaemonSearch<String>,
@@ -2068,14 +2104,18 @@ pub struct ExplorerState {
     pub diff_loaded: bool,
     /// Monotonic counter bumped whenever `diff_files` changes for O(1) cache validation.
     pub diff_version: u64,
-    /// Active `(cwd, ignore_whitespace)` subscription known to be live on the daemon.
-    pub diff_subscribed: Option<(String, bool)>,
+    /// Selected comparison scope (`All` matches `workspace.diff_stat`).
+    pub diff_scope: DiffScope,
+    /// Active comparison endpoints for `diff_files` (drops late frames from prior scopes).
+    pub diff_compare: Option<DiffCompare>,
+    /// Live daemon `(cwd, compare, ignore_whitespace)` diff subscription.
+    pub diff_subscribed: Option<(String, DiffCompare, bool)>,
     /// Whether the daemon has answered for the current diff epoch.
     pub daemon_diff_answered: bool,
     /// Monotonic epoch incremented on cwd / whitespace / forced refresh to reject stale local reads.
     pub diff_epoch: u64,
-    /// Small LRU cache of recent `(cwd, ignore_whitespace)` diffs for instant workspace switching.
-    pub diff_lru: Vec<(String, bool, Vec<ParsedDiffFile>)>,
+    /// Recent `(cwd, compare, ignore_whitespace)` diff LRU for instant switching.
+    pub diff_lru: Vec<(String, DiffCompare, bool, Vec<ParsedDiffFile>)>,
 }
 
 /// UI state for the embedded Paseo Browser tab and MCP browser host.
@@ -2107,6 +2147,17 @@ impl ExplorerState {
         self.current_cwd.is_empty() || self.current_cwd == cwd
     }
 
+    /// True if a diff reply still matches active workspace and comparison endpoints.
+    fn takes_diff_answer(&self, cwd: &str, compare: &DiffCompare) -> bool {
+        if !self.takes_answer_for(cwd) {
+            return false;
+        }
+        match &self.diff_compare {
+            Some(active) => active == compare,
+            None => self.diff_epoch == 0,
+        }
+    }
+
     pub fn rebuild_diff_index(&mut self) {
         self.diff_index.clear();
         self.diff_index.reserve(self.diff_files.len());
@@ -2117,22 +2168,33 @@ impl ExplorerState {
     }
 
     fn save_diff_lru(&mut self, ignore_whitespace: bool) {
+        let Some(compare) = self.diff_compare.clone() else {
+            return;
+        };
         if self.current_cwd.is_empty() || !self.diff_loaded || self.diff_error.is_some() {
             return;
         }
-        self.diff_lru
-            .retain(|(c, ws, _)| !(c == &self.current_cwd && *ws == ignore_whitespace));
-        self.diff_lru
-            .insert(0, (self.current_cwd.clone(), ignore_whitespace, self.diff_files.clone()));
-        self.diff_lru.truncate(4);
+        self.diff_lru.retain(|(c, cmp, ws, _)| {
+            !(c == &self.current_cwd && cmp == &compare && *ws == ignore_whitespace)
+        });
+        self.diff_lru.insert(
+            0,
+            (self.current_cwd.clone(), compare, ignore_whitespace, self.diff_files.clone()),
+        );
+        self.diff_lru.truncate(6);
     }
 
-    fn take_diff_lru(&mut self, cwd: &str, ignore_whitespace: bool) -> Option<Vec<ParsedDiffFile>> {
+    fn take_diff_lru(
+        &mut self,
+        cwd: &str,
+        compare: &DiffCompare,
+        ignore_whitespace: bool,
+    ) -> Option<Vec<ParsedDiffFile>> {
         let pos = self
             .diff_lru
             .iter()
-            .position(|(c, ws, _)| c == cwd && *ws == ignore_whitespace)?;
-        Some(self.diff_lru.remove(pos).2)
+            .position(|(c, cmp, ws, _)| c == cwd && cmp == compare && *ws == ignore_whitespace)?;
+        Some(self.diff_lru.remove(pos).3)
     }
 }
 
@@ -2220,7 +2282,7 @@ pub struct CommandCenterState {
     pub typed_at: Option<f64>,
     pub selected_index: usize,
     pub just_opened: bool,
-    /// The last frame was in the files scope, which asks for the files when it is entered.
+    /// Previous frame was in files scope (triggers file fetch on entry).
     pub lists_files: bool,
     pub conversation_search: crate::ui::command_center::ConversationSearch,
     pub scope: CommandScope,
@@ -2289,7 +2351,7 @@ impl Default for AotFeed {
     }
 }
 
-/// Shows a change of status at the marks of the agent.
+/// Animates status change on agent indicators.
 fn note_status(agent: &AgentSnapshot, before: AgentStatus) {
     let workspace = agent.workspace_id.as_deref();
     crate::motion::status_changed(&agent.id, workspace, before, agent.agent_status());
@@ -2341,8 +2403,8 @@ fn observed_skill_read(item: &TimelineItem) -> Option<(&std::path::Path, &str, O
 }
 
 
-fn note_quota_stop(agent: &mut AgentSnapshot, item: &TimelineItem, timestamp: &str) -> bool {
-    let notice_at = match item {
+fn timeline_item_quota_stop_at<'a>(item: &'a TimelineItem, timestamp: &'a str) -> Option<&'a str> {
+    match item {
         TimelineItem::Plugin { plugin_id, kind, data, .. }
             if plugin_id == "paseo-subscriptions" && kind == "zerosub-switch" =>
         {
@@ -2362,7 +2424,33 @@ fn note_quota_stop(agent: &mut AgentSnapshot, item: &TimelineItem, timestamp: &s
             crate::protocol::is_rate_limit_notice(text).then_some(timestamp)
         }
         _ => None,
-    };
+    }
+}
+
+fn timeline_item_clears_quota_stop(item: &TimelineItem) -> bool {
+    match item {
+        TimelineItem::UserMessage { .. }
+        | TimelineItem::ToolCall { .. }
+        | TimelineItem::Error { .. } => true,
+        TimelineItem::AssistantMessage { text, .. } => !text.trim().is_empty(),
+        _ => false,
+    }
+}
+
+fn timeline_ended_with_quota_stop(entries: &[TimelineEntryPayload]) -> bool {
+    for row in entries.iter().rev() {
+        if timeline_item_quota_stop_at(&row.item, &row.timestamp).is_some() {
+            return true;
+        }
+        if timeline_item_clears_quota_stop(&row.item) {
+            return false;
+        }
+    }
+    false
+}
+
+fn note_quota_stop(agent: &mut AgentSnapshot, item: &TimelineItem, timestamp: &str) -> bool {
+    let notice_at = timeline_item_quota_stop_at(item, timestamp);
     let Some(at) = notice_at.and_then(|at| at.parse::<jiff::Timestamp>().ok()) else {
         return false;
     };
@@ -2383,6 +2471,8 @@ pub struct WorkspacePanel {
     tab: ExplorerTab,
     path: String,
     preview: Option<String>,
+    #[serde(default)]
+    diff_scope: DiffScope,
 }
 
 #[derive(Default)]
@@ -2433,6 +2523,51 @@ pub struct TerminalDock {
     pub kitty_storage_gen: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct LanPairingState {
+    pub discovery_enabled: bool,
+    pub self_fingerprint: Option<String>,
+    pub peers: Vec<crate::protocol::LanDiscoveredPeer>,
+    pub incoming: Vec<crate::protocol::LanPairingIncoming>,
+    pub starting_discovery_id: Option<String>,
+    pub active_outbound: Option<crate::protocol::LanPairingStarted>,
+    pub pin_draft: String,
+    pub include_relay: bool,
+    pub submitting_pin: bool,
+    pub error: Option<String>,
+    pub adding_relay_hosts: HashSet<String>,
+    pub relay_errors: HashMap<String, String>,
+    pub manual_label: String,
+    pub manual_url: String,
+    pub manual_password: String,
+    pub manual_error: Option<String>,
+    pub confirm_remove_host: Option<(String, String)>,
+}
+
+impl Default for LanPairingState {
+    fn default() -> Self {
+        Self {
+            discovery_enabled: false,
+            self_fingerprint: None,
+            peers: Vec::new(),
+            incoming: Vec::new(),
+            starting_discovery_id: None,
+            active_outbound: None,
+            pin_draft: String::new(),
+            include_relay: true,
+            submitting_pin: false,
+            error: None,
+            adding_relay_hosts: HashSet::new(),
+            relay_errors: HashMap::new(),
+            manual_label: String::new(),
+            manual_url: String::new(),
+            manual_password: String::new(),
+            manual_error: None,
+            confirm_remove_host: None,
+        }
+    }
+}
+
 pub struct AppState {
     pub arena: crate::arena::Arena,
     pub spydr: crate::spydr::Spydr,
@@ -2445,12 +2580,16 @@ pub struct AppState {
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
     pub rtt_ms: Option<u32>,
-    /// The latest round trips to this host in milliseconds, oldest first.
+    /// Recent RTT samples (ms), oldest first.
     pub rtt_history: VecDeque<u32>,
     pub daemon_status: Option<DaemonStatus>,
+    /// LAN discovery, PIN pairing, and remote relay management state.
+    pub lan: LanPairingState,
+    /// Relay fallback `(relay_url, password)` tried once if direct LAN connect fails.
+    pub pending_relay_fallback: Option<(String, Option<String>)>,
     /// `None` until the daemon has answered.
     pub daemon_config: Option<DaemonConfig>,
-    /// What is typed in the settings of the daemon and not saved yet.
+    /// Unsaved daemon settings draft.
     pub daemon_drafts: crate::ui::daemon_settings::Drafts,
     /// Local speech model catalog and polling state for Settings → Voice.
     pub voice_models: crate::ui::voice_settings::VoiceModelsState,
@@ -2491,10 +2630,12 @@ pub struct AppState {
     /// Last active agent tab per workspace.
     pub active_agent_by_workspace: HashMap<String, String>,
     pub agents: HashMap<String, AgentEntry>,
+    /// Submitted names kept until the daemon accepts them, for retry on failure.
+    pub rename_drafts: HashMap<RenameTarget, String>,
     budget_notices: crate::budgets::BudgetNotices,
     /// Every agent, in the order of the sidebar.
     pub sorted_agent_ids: Vec<String>,
-    /// The agents that lists show: all of them, or without the subagents.
+    /// Agents visible in lists (with or without subagents).
     pub listed_agent_ids: Vec<String>,
     pub agents_version: u64,
     non_idle_agent_count: usize,
@@ -2509,6 +2650,8 @@ pub struct AppState {
     pub provider_subagents: HashMap<String, Vec<ProviderSubagentDescriptor>>,
     pub provider_subagent_timelines: HashMap<(String, String), AgentTimeline>,
     provider_subagent_listed: HashSet<String>,
+    provider_subagent_rate_limit_checked: HashMap<(String, String), String>,
+    provider_subagent_rate_limited: HashSet<(String, String)>,
     pub viewing_provider_subagent: Option<(String, String)>,
     pub pinned_ids: HashSet<String>,
     pub sidebar_grouping: SidebarGrouping,
@@ -2556,9 +2699,9 @@ pub struct AppState {
     pub drafts: HashMap<String, ComposerDraft>,
     /// Per-agent messages sent during this session, for Up/Down history recall.
     pub sent_history: HashMap<String, Vec<String>>,
-    /// Index into the current agent's input history while navigating with Up/Down.
+    /// Current Up/Down history index for active agent.
     pub history_cursor: Option<usize>,
-    /// Draft saved when the user starts navigating Up through history.
+    /// Draft stashed before Up-arrow history navigation.
     pub history_saved_draft: String,
     pub next_pasted_image_id: u64,
     pub focus_composer: bool,
@@ -2578,6 +2721,11 @@ pub struct AppState {
     pub focus_mode: bool,
 
     pub explorer: ExplorerState,
+    /// Latest daemon git checkout status keyed by workspace `cwd`.
+    pub checkout_statuses: HashMap<String, CheckoutStatus>,
+    /// Checkouts with an in-flight `checkout_status_request`.
+    checkout_status_requested: HashSet<String>,
+    pub board: crate::board::Board,
     pub terminal_dock: TerminalDock,
     pub terminal_tabs: TerminalTabs,
     pub quick_terminal: crate::ui::quick_terminal::QuickTerminal,
@@ -2601,7 +2749,7 @@ pub struct AppState {
     /// Cached wall-clock Unix seconds for the current frame.
     pub frame_now_secs: i64,
     pub client_msg_seq: u64,
-    /// The agent and draft of each message the daemon has not answered, by message ID.
+    /// Unanswered sent messages `(agent, draft)` by message ID.
     unanswered: HashMap<String, UnansweredEntry>,
     pub find: crate::ui::find::Find,
     /// The messages that wait for the agent on screen.
@@ -2624,7 +2772,7 @@ pub struct AppState {
     pub detach_confirm_agent: Option<String>,
     pub loss_question: Option<crate::loss::LossQuestion>,
     pending_detaches: HashSet<String>,
-    /// What was archived last, when, and how many of them in a row.
+    /// Last archived item, timestamp, and streak count.
     pending_archives: HashSet<ArchiveTarget>,
     archive_confirmed: usize,
     archive_failed: usize,
@@ -2657,6 +2805,10 @@ pub struct AppState {
     aot_calls: BTreeMap<u64, String>,
     /// Answers for the next run of each plugin.
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
+    /// What the compiled plugins listen to on this connection.
+    aot_subs: BTreeSet<(String, u64)>,
+    /// Those of `aot_subs` that broke off. They start again once the daemon lists its plugins.
+    aot_subs_lost: BTreeSet<(String, u64)>,
     /// The plugin theme, the theme and the system appearance that the colours were made from.
     applied_theme: Option<(Option<String>, ThemeKind, bool)>,
     /// A theme that is applied once a whole frame is drawn in the one before.
@@ -2683,9 +2835,9 @@ pub struct AppState {
     pub process_page: ProcessPage,
     pub skills: crate::skills::Library,
     pub compacting: compaction::Compacting,
-    /// CPU use, in percent of one core, of the agents that keep the processor busy.
+    /// Per-agent CPU % (of one core) for busy agents.
     pub busy_agents: HashMap<String, f32>,
-    /// CPU use, in percent of one core, rolled up per workspace.
+    /// Per-workspace CPU % (of one core).
     pub busy_workspaces: HashMap<String, f32>,
     /// CPU use, in percent of one core, of everything on the Resources page. Zero when it is low.
     pub busy_total: f32,
@@ -2707,9 +2859,9 @@ pub struct AppState {
     pub yolo_audit_log: VecDeque<YoloAuditEntry>,
     /// Total permission requests auto-approved by YOLO mode on the current host.
     pub yolo_total_approved: usize,
+    pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
-    pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// The agents as a record that plays their work.
     pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
@@ -2783,6 +2935,8 @@ impl AppState {
             rtt_ms: None,
             rtt_history: VecDeque::new(),
             daemon_status: None,
+            lan: LanPairingState::default(),
+            pending_relay_fallback: None,
             daemon_config: None,
             daemon_drafts: Default::default(),
             voice_models: Default::default(),
@@ -2813,6 +2967,7 @@ impl AppState {
             selected_workspace_id: None,
             active_agent_by_workspace: HashMap::new(),
             agents: HashMap::new(),
+            rename_drafts: HashMap::new(),
             budget_notices: Default::default(),
             sorted_agent_ids: Vec::new(),
             listed_agent_ids: Vec::new(),
@@ -2827,6 +2982,8 @@ impl AppState {
             provider_subagents: HashMap::new(),
             provider_subagent_timelines: HashMap::new(),
             provider_subagent_listed: HashSet::new(),
+            provider_subagent_rate_limit_checked: HashMap::new(),
+            provider_subagent_rate_limited: HashSet::new(),
             viewing_provider_subagent: None,
             pinned_ids: HashSet::new(),
             sidebar_grouping: SidebarGrouping::ByProject,
@@ -2881,6 +3038,9 @@ impl AppState {
             right_explorer_width: 340.0,
             focus_mode: false,
             explorer: ExplorerState::default(),
+            checkout_statuses: HashMap::new(),
+            checkout_status_requested: HashSet::new(),
+            board: Default::default(),
             terminal_dock: TerminalDock::default(),
             terminal_tabs: TerminalTabs::default(),
             quick_terminal: Default::default(),
@@ -2941,6 +3101,8 @@ impl AppState {
             aot_feed: AotFeed::default(),
             aot_calls: BTreeMap::new(),
             aot_answers: BTreeMap::new(),
+            aot_subs: BTreeSet::new(),
+            aot_subs_lost: BTreeSet::new(),
             applied_theme: None,
             next_look: None,
             plugin_rpc_cache: BTreeMap::new(),
@@ -3143,7 +3305,7 @@ impl AppState {
         self.config.builtin_plugin_uis.use_aliases()
     }
 
-    /// A plugin alias normally sends to an agent. Expand it locally until the agent exists.
+    /// Expands plugin aliases locally until an agent exists to receive them.
     pub fn use_draft_aliases(&self) -> bool {
         self.use_builtin_aliases()
             || (self.lists_compiled("paseo-alias") && self.has_plugin("paseo-alias"))
@@ -3231,7 +3393,7 @@ impl AppState {
         }
     }
 
-    /// The name of a plugin, or its ID until the daemon has listed it.
+    /// Plugin name, or its ID until the daemon lists it.
     pub fn plugin_name<'a>(&'a self, id: &'a str) -> &'a str {
         self.plugins
             .iter()
@@ -3478,7 +3640,7 @@ impl AppState {
         self.aot_plugins.run_now(plugin_id, input.into(), Some(event), ctx);
     }
 
-    /// Sends a compiled plugin's request, or refuses it when no daemon can answer.
+    /// Sends a compiled plugin's request, or rejects it when disconnected.
     fn ask_for_plugin(&mut self, plugin_id: &str, call: u64, request: UiCommand) {
         if matches!(self.connection, ConnectionState::Connected(_)) {
             self.aot_calls.insert(call, plugin_id.to_owned());
@@ -3495,6 +3657,53 @@ impl AppState {
             Err(error) => json!({ "call": call, "error": error }),
         };
         self.aot_answers.entry(plugin_id).or_default().push(answer);
+    }
+
+    /// Asks for what the compiled plugins newly listen to, and ends what they no longer do.
+    fn sync_aot_subscriptions(&mut self) {
+        if !self.features().plugin_subscriptions {
+            return;
+        }
+        let subs = || {
+            let shown = self.aot_plugins.loaded_outputs().filter(|(plugin_id, _)| self.lists_compiled(plugin_id));
+            shown.flat_map(|(plugin_id, out)| out.subscriptions.iter().map(move |sub| (plugin_id, sub)))
+        };
+        let is_open = |plugin_id: &str, id: u64| self.aot_subs.iter().any(|(plugin, sub)| *sub == id && plugin == plugin_id);
+        // Most frames change nothing.
+        if subs().count() == self.aot_subs.len() && subs().all(|(plugin_id, sub)| is_open(plugin_id, sub.id)) {
+            return;
+        }
+        for (plugin_id, sub) in subs().filter(|(plugin_id, sub)| !is_open(plugin_id, sub.id)) {
+            self.send_cmd(UiCommand::PluginRpcSubscribe {
+                plugin_id: plugin_id.to_owned(),
+                method: sub.name.clone(),
+                input: sub.input.clone(),
+                sub: sub.id,
+            });
+        }
+        let wanted: BTreeSet<(String, u64)> = subs().map(|(plugin_id, sub)| (plugin_id.to_owned(), sub.id)).collect();
+        for (plugin_id, sub) in self.aot_subs.difference(&wanted) {
+            self.send_cmd(UiCommand::PluginRpcRelease { plugin_id: plugin_id.clone(), sub: *sub });
+        }
+        self.aot_subs = wanted;
+    }
+
+    fn hear_for_plugin(&mut self, plugin_id: String, sub: u64, news: PluginNews) {
+        let key = (plugin_id, sub);
+        if !self.aot_subs.contains(&key) {
+            return;
+        }
+        let news = match news {
+            PluginNews::Live => json!({ "sub": sub, "kind": "live" }),
+            PluginNews::Event(event) => json!({ "sub": sub, "kind": "event", "event": event }),
+            PluginNews::Ended => json!({ "sub": sub, "kind": "closed" }),
+            PluginNews::Refused(error) => json!({ "sub": sub, "kind": "closed", "error": error }),
+            PluginNews::Lost => {
+                self.aot_subs_lost.insert(key);
+                return;
+            }
+        };
+        self.aot_answers.entry(key.0).or_default().push(news);
     }
 
     fn apply_aot_effects(
@@ -3572,6 +3781,19 @@ impl AppState {
                     let request = UiCommand::PluginReloadAgent { plugin_id: plugin_id.clone(), agent_id, call };
                     self.ask_for_plugin(&plugin_id, call, request);
                 }
+                crate::plugin_aot::PluginEffect::SendMessage { agent_id, text, call } => {
+                    let sent = if !matches!(self.connection, ConnectionState::Connected(_)) {
+                        Err("Paseo is not connected".to_owned())
+                    } else if !self.agents.contains_key(&agent_id) {
+                        Err("The agent is not open".to_owned())
+                    } else {
+                        let draft = ComposerDraft { text: text.clone(), images: Vec::new() };
+                        let behavior = self.config.send_behavior;
+                        self.dispatch_message_to_agent(agent_id, text, Vec::new(), draft, behavior);
+                        Ok(serde_json::Value::Null)
+                    };
+                    self.answer_plugin(plugin_id.to_owned(), call, sent);
+                }
             }
         }
     }
@@ -3611,12 +3833,13 @@ impl AppState {
         for (pid, effect) in self.aot_plugins.poll_runs() {
             self.apply_aot_effects(&pid, vec![effect], ctx);
         }
+        self.sync_aot_subscriptions();
         if self.aot_plugins.any_loaded() {
             self.feed_aot_plugins(ctx, had_events);
         }
     }
 
-    /// The plugin and screen of the compiled page on screen. The task board is the app's own.
+    /// Active compiled page's `(plugin, screen)` (task board is built-in).
     fn open_aot_screen_id(&self) -> Option<(&str, &str)> {
         let (plugin_id, screen_id) = self.selected_aot_screen.as_ref()?;
         if self.active_view != ActiveView::AotPlugin || plugin_id == "better-paseo" && screen_id == "tasks" {
@@ -3630,7 +3853,7 @@ impl AppState {
 
     /// Runs the compiled plugins once the app has changed.
     fn feed_aot_plugins(&mut self, ctx: &egui::Context, had_events: bool) {
-        /// The least time between two looks at the state of the app, which take a few milliseconds.
+        /// Minimum interval between state snapshots (each takes a few ms).
         const LEAST_WAIT: Duration = Duration::from_millis(250);
         // What the user just changed shows at once, and all else soon.
         let draft = self.active_view == ActiveView::NewWorkspace;
@@ -4185,7 +4408,7 @@ impl AppState {
         }
     }
 
-    /// Asks the daemon for everything again, or tries to reach it when it is not connected.
+    /// Refreshes all daemon state, or reconnects if disconnected.
     pub fn refresh(&mut self) {
         if matches!(self.connection, ConnectionState::Connected(_)) {
             self.send_cmd(UiCommand::RefreshAll);
@@ -4200,10 +4423,31 @@ impl AppState {
     /// Drops what the current daemon reported, remembers `url` and connects to it. The tabs, groups
     /// and splits of each daemon are kept for when it is shown again.
     pub fn connect_to(&mut self, url: String, password: Option<String>) {
+        self.pending_relay_fallback = None;
+        self.connect_to_inner(url, password);
+    }
+
+    /// Connects to a saved host, falling back to its configured relay URL if direct LAN is unreachable.
+    pub fn connect_to_saved_host(&mut self, host: &crate::config::SavedHost) {
+        self.pending_relay_fallback = host
+            .relay_url
+            .clone()
+            .filter(|relay| !relay.is_empty() && relay != &host.ws_url)
+            .map(|relay| (relay, host.password.clone()));
+        self.connect_to_inner(host.ws_url.clone(), host.password.clone());
+    }
+
+    fn connect_to_inner(&mut self, url: String, password: Option<String>) {
         self.keep_layout();
         let shown = self.selected_agent_id.clone();
         self.swap_draft(shown.as_deref(), None);
         self.clear_host_state();
+        self.lan.peers.clear();
+        self.lan.incoming.clear();
+        self.lan.starting_discovery_id = None;
+        self.lan.active_outbound = None;
+        self.lan.submitting_pin = false;
+        self.lan.self_fingerprint = None;
         self.daemon_url.clone_from(&url);
         self.restore_layout();
         let shown = self.selected_agent_id.clone();
@@ -4255,7 +4499,7 @@ impl AppState {
         self.statistics = statistics;
     }
 
-    /// Shows a screen and asks for the data it needs.
+    /// Opens a screen and requests its data.
     pub fn open_view(&mut self, view: ActiveView) {
         self.active_view = view;
         self.enforce_active_view_enabled();
@@ -4326,7 +4570,7 @@ impl AppState {
 
     pub fn refresh_schedules(&mut self) {
         self.schedules.loading = true;
-        // Counts from here, so that one that fails is not asked for again at once.
+        // Timestamp before request so failures aren't retried immediately.
         self.schedules.last_fetched = Some(Instant::now());
         self.send_cmd(UiCommand::ListSchedules);
     }
@@ -4567,12 +4811,19 @@ impl AppState {
         let shown = matches!(self.active_view, ActiveView::Processes | ActiveView::Cleanup)
             || self.config.show_cpu_use
             || self.vibe.tracks_resources()
-            || explorer_procs;
+            || explorer_procs
+            || self.processes.controls_io();
         let active = shown && self.sees_processes();
         self.processes.set_active(active, active && self.active_view == ActiveView::Processes, ctx);
 
         // Remote host Resources: poll on-demand while Resources screen or explorer Processes tab is open.
         if !self.sees_processes() {
+            #[cfg(target_os = "linux")]
+            if self.processes.controls_io()
+                && let Err(error) = self.processes.io_throttler.sample(None, &self.fs_stats.snapshot, ctx)
+            {
+                self.show_toast(error.to_string());
+            }
             let mut fs_stats = std::mem::take(&mut self.fs_stats);
             fs_stats.set_mode(SampleMode::Idle, self, ctx);
             self.fs_stats = fs_stats;
@@ -4612,7 +4863,8 @@ impl AppState {
             Some(ProcessView::Suggestions) => SampleMode::Slow,
             Some(ProcessView::Filesystem) => SampleMode::Live,
             Some(_) => SampleMode::Summary,
-            _ => SampleMode::Idle,
+            None if self.processes.controls_io() => SampleMode::Summary,
+            None => SampleMode::Idle,
         };
         let mut fs_stats = std::mem::take(&mut self.fs_stats);
         fs_stats.set_mode(fs_mode, self, ctx);
@@ -4620,6 +4872,13 @@ impl AppState {
         let prune_done = fs_stats.poll_prune();
         let gc_done = fs_stats.poll_gc();
         self.fs_stats = fs_stats;
+        #[cfg(target_os = "linux")]
+        if fs_changed && self.processes.controls_io() {
+            let group = self.cpu_limit().and_then(|limit| limit.group.clone());
+            if let Err(error) = self.processes.io_throttler.sample(group.as_ref(), &self.fs_stats.snapshot, ctx) {
+                self.show_toast(error.to_string());
+            }
+        }
         if let Some(res) = prune_done {
             let msg = if !res.errors.is_empty() {
                 format!("Pruned {}, {}", plural(res.pruned, "ghost worktree"), plural(res.errors.len(), "error"))
@@ -4878,9 +5137,13 @@ impl AppState {
                     } else {
                         self.remote_resources.in_flight = false;
                     }
+                    self.pending_relay_fallback = None;
                     self.last_connected_hostname = Some(info.hostname.clone());
                     let connected_server_id = (!info.server_id.is_empty()).then(|| info.server_id.clone());
                     self.connection = ConnectionState::Connected(info);
+                    // The daemon ended them with the connection before.
+                    self.aot_subs.clear();
+                    self.aot_subs_lost.clear();
                     self.sync_timeline_cache_daemon(connected_server_id);
                     self.add_project.folders.reconnected();
                     self.add_project.repos.reconnected();
@@ -4895,6 +5158,7 @@ impl AppState {
                         tl.disconnected();
                     }
                     self.provider_subagent_listed.clear();
+                    self.provider_subagent_rate_limit_checked.clear();
                     self.subscribe_timelines();
                     if let Some(id) = self.selected_agent_id.clone() {
                         self.fetch_timeline(&id);
@@ -4905,6 +5169,8 @@ impl AppState {
                     }
                     self.queue.agent_id.clear();
                     self.follow_queue();
+                    // In-flight requests are lost on disconnect.
+                    self.checkout_status_requested.clear();
                     // What was on its way when the connection dropped is lost.
                     if self.show_right_explorer {
                         self.refresh_explorer_for_selected();
@@ -4925,6 +5191,14 @@ impl AppState {
                 }
                 DaemonEvent::AlertOpened { target, token } => self.open_alert(target, token, ctx),
                 DaemonEvent::Disconnected { reason } => {
+                    let was_connecting = matches!(self.connection, ConnectionState::Connecting(_));
+                    if was_connecting
+                        && let Some((relay_url, relay_pw)) = self.pending_relay_fallback.take()
+                    {
+                        self.show_toast("Direct connection unavailable, trying relay");
+                        self.connect_to_inner(relay_url, relay_pw);
+                        continue;
+                    }
                     self.arena.disconnected();
                     self.spydr.disconnected();
                     self.bug_reports.disconnected();
@@ -4941,6 +5215,8 @@ impl AppState {
                     self.remote_resources.in_flight = false;
                     self.voice_models.loading = false;
                     self.explorer.diff_subscribed = None;
+                    self.checkout_status_requested.clear();
+                    self.board.disconnect();
                     self.forget_requests();
                     self.graph.disconnected();
                     // The answer to these is lost.
@@ -4960,18 +5236,24 @@ impl AppState {
                         self.answer_plugin(plugin_id, call, Err(error.to_owned()));
                     }
                 }
+                DaemonEvent::BoardFeed { watch, result } => self.board.receive(watch, result),
                 DaemonEvent::PluginCallAnswered {
                     plugin_id,
                     method,
                     call,
                     output,
                 } => {
-                    if self.aot_calls.remove(&call).is_some() {
+                    if plugin_id == crate::board::PLUGIN && method == "post" {
+                        self.board.answered(call, output);
+                    } else if self.aot_calls.remove(&call).is_some() {
                         if let Ok(output) = &output {
                             self.handle_plugin_rpc_response(&plugin_id, &method, false, output.clone());
                         }
                         self.answer_plugin(plugin_id, call, output);
                     }
+                }
+                DaemonEvent::PluginSubscription { plugin_id, sub, news } => {
+                    self.hear_for_plugin(plugin_id, sub, news);
                 }
                 DaemonEvent::RttMs(ms) => {
                     self.rtt_ms = Some(ms);
@@ -4984,6 +5266,117 @@ impl AppState {
                 }
                 DaemonEvent::DaemonStatus(st) => {
                     self.daemon_status = Some(st);
+                }
+                DaemonEvent::LanDiscoveryUpdated {
+                    peers,
+                    enabled,
+                    self_fingerprint,
+                } => {
+                    self.lan.discovery_enabled = enabled;
+                    if let Some(fp) = self_fingerprint {
+                        self.lan.self_fingerprint = Some(fp);
+                    }
+                    self.lan.peers = peers;
+                }
+                DaemonEvent::LanPairingPendingUpdated(requests) => {
+                    self.lan.incoming = requests;
+                }
+                DaemonEvent::LanPairingIncoming(request) => {
+                    self.lan
+                        .incoming
+                        .retain(|item| item.pairing_id != request.pairing_id);
+                    self.lan.incoming.push(request);
+                }
+                DaemonEvent::LanPairingResolved {
+                    pairing_id,
+                    outcome,
+                    peer_label,
+                } => {
+                    self.lan
+                        .incoming
+                        .retain(|item| item.pairing_id != pairing_id);
+                    if outcome == "paired" {
+                        let who = peer_label.as_deref().unwrap_or("remote daemon");
+                        self.show_toast(format!("Paired with {who}"));
+                    }
+                }
+                DaemonEvent::LanPairingStarted(started) => {
+                    self.lan.starting_discovery_id = None;
+                    self.lan.active_outbound = Some(started);
+                    self.lan.pin_draft.clear();
+                    self.lan.submitting_pin = false;
+                    self.lan.error = None;
+                }
+                DaemonEvent::LanPairingStartFailed { error } => {
+                    self.lan.starting_discovery_id = None;
+                    self.lan.error = Some(error);
+                }
+                DaemonEvent::LanPairingCompleted(paired) => {
+                    self.lan.active_outbound = None;
+                    self.lan.pin_draft.clear();
+                    self.lan.submitting_pin = false;
+                    self.lan.error = None;
+                    let relay_added = paired.relay_url.is_some();
+                    let label = paired.label.clone();
+                    let relay_err = paired.relay_error.clone();
+                    self.config.upsert_saved_host(crate::config::SavedHost {
+                        id: paired.server_id.clone(),
+                        label: paired.label,
+                        ws_url: paired.direct_url,
+                        relay_url: paired.relay_url,
+                        server_id: Some(paired.server_id),
+                        key_fingerprint: Some(paired.key_fingerprint),
+                        password: None,
+                        is_relay: false,
+                        status: "paired".into(),
+                    });
+                    self.config.save();
+                    if relay_added {
+                        self.show_toast(format!("Paired with {label} (LAN + relay)"));
+                    } else if let Some(err) = relay_err {
+                        self.show_toast(format!("Paired with {label} (LAN only: {err})"));
+                    } else {
+                        self.show_toast(format!("Paired with {label}"));
+                    }
+                    self.send_cmd(UiCommand::LanDiscoveryRefresh);
+                }
+                DaemonEvent::LanPairingSubmitFailed { pairing_id, error } => {
+                    self.lan.submitting_pin = false;
+                    if self
+                        .lan
+                        .active_outbound
+                        .as_ref()
+                        .is_some_and(|s| s.pairing_id == pairing_id)
+                    {
+                        self.lan.error = Some(error);
+                    }
+                }
+                DaemonEvent::RemoteRelayConfigured {
+                    host_id,
+                    relay_url,
+                    server_id,
+                    key_fingerprint,
+                } => {
+                    self.lan.adding_relay_hosts.remove(&host_id);
+                    self.lan.relay_errors.remove(&host_id);
+                    if self
+                        .config
+                        .set_host_relay_url(&host_id, relay_url, server_id, key_fingerprint)
+                    {
+                        self.config.save();
+                    }
+                    let label = self
+                        .config
+                        .hosts
+                        .iter()
+                        .find(|h| h.id == host_id)
+                        .map_or("remote", |h| h.label.as_str())
+                        .to_owned();
+                    self.show_toast(format!("Relay added for {label}"));
+                }
+                DaemonEvent::RemoteRelayFailed { host_id, error } => {
+                    self.lan.adding_relay_hosts.remove(&host_id);
+                    self.lan.relay_errors.insert(host_id, error);
                 }
                 DaemonEvent::HostResourcesUnsupported(reason) => {
                     self.remote_resources.in_flight = false;
@@ -5196,7 +5589,13 @@ impl AppState {
                         budget_updates.insert(delta.id.to_string());
                     }
                     if let Some(entry) = self.agents.get_mut(delta.id.as_ref()) {
+                        let was_running = entry.snapshot.is_running();
+                        let before = entry.snapshot.agent_status();
                         delta.apply_to(&mut entry.snapshot);
+                        if !was_running && entry.snapshot.is_running() {
+                            entry.snapshot.rate_limit_notice_at = None;
+                        }
+                        note_status(&entry.snapshot, before);
                         self.compacting.observe(&entry.snapshot);
                     } else {
                         let snap = delta.into_snapshot();
@@ -5224,6 +5623,9 @@ impl AppState {
                             self.yolo_approved.retain(|(aid, _)| aid != &id);
                         }
                     } else if let Some(entry) = self.agents.get_mut(&delta.id) {
+                        let was_running = entry.snapshot.is_running();
+                        let before = entry.snapshot.agent_status();
+                        let prev_provider = delta.provider.is_some().then(|| entry.snapshot.provider.clone());
                         if let Some(proj) = delta.project.take() {
                             entry.project = Some(proj);
                         }
@@ -5232,7 +5634,17 @@ impl AppState {
                         {
                             self.staged_switches.remove(&delta.id);
                         }
+                        let renamed = delta.title.is_some();
+                        let had_title = entry.snapshot.title.is_some();
                         delta.apply_to(&mut entry.snapshot);
+                        let provider_changed = prev_provider.is_some_and(|p| p != entry.snapshot.provider);
+                        if provider_changed || (!was_running && entry.snapshot.is_running()) {
+                            entry.snapshot.rate_limit_notice_at = None;
+                        }
+                        note_status(&entry.snapshot, before);
+                        if renamed || had_title != entry.snapshot.title.is_some() {
+                            entry.title_lower = AgentEntry::search_text(&entry.snapshot, &entry.project_label);
+                        }
                         self.compacting.observe(&entry.snapshot);
                     } else {
                         let proj = delta.project.take();
@@ -5393,7 +5805,7 @@ impl AppState {
                     self.sidebar_tree.mark_dirty();
                     let on_page = self.finish_creating();
                     if let (Some(error), None) = (&error, &agent) {
-                        // The page keeps the message and goes on with an agent in the workspace.
+                        // Keep message on page and continue with a workspace agent.
                         self.show_toast(format!("The workspace is there without an agent: {error}"));
                         if on_page {
                             self.open_new_agent_in_workspace(Some(ws_id));
@@ -5543,32 +5955,63 @@ impl AppState {
                     self.provider_subagent_listed.insert(parent_agent_id.clone());
                     let mut active: Vec<_> =
                         subagents.into_iter().filter(|s| !s.is_archived()).collect();
+                    for desc in &mut active {
+                        let key = (parent_agent_id.clone(), desc.id.clone());
+                        if desc.status == "failed" {
+                            desc.rate_limited = self.provider_subagent_rate_limited.contains(&key);
+                        } else {
+                            desc.rate_limited = false;
+                            self.provider_subagent_rate_limited.remove(&key);
+                            self.provider_subagent_rate_limit_checked.remove(&key);
+                        }
+                    }
                     active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
-                    self.provider_subagents.insert(parent_agent_id, active);
+                    self.provider_subagents.insert(parent_agent_id.clone(), active);
+                    if self.is_agent_visible_or_open(&parent_agent_id) {
+                        self.probe_failed_provider_subagents(&parent_agent_id);
+                    }
                 }
-                DaemonEvent::ProviderSubagentUpsert(desc) => {
+                DaemonEvent::ProviderSubagentUpsert(mut desc) => {
                     let parent_id = desc.parent_agent_id.clone();
-                    let list = self.provider_subagents.entry(parent_id).or_default();
+                    let key = (parent_id.clone(), desc.id.clone());
+                    let list = self.provider_subagents.entry(parent_id.clone()).or_default();
                     if desc.is_archived() {
                         list.retain(|s| s.id != desc.id);
-                    } else if let Some(existing) = list.iter_mut().find(|s| s.id == desc.id) {
-                        *existing = desc;
+                        self.provider_subagent_rate_limited.remove(&key);
+                        self.provider_subagent_rate_limit_checked.remove(&key);
                     } else {
-                        list.push(desc);
-                        list.sort_by(|a, b| {
-                            a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id))
-                        });
+                        if desc.status == "failed" {
+                            desc.rate_limited = self.provider_subagent_rate_limited.contains(&key);
+                        } else {
+                            desc.rate_limited = false;
+                            self.provider_subagent_rate_limited.remove(&key);
+                            self.provider_subagent_rate_limit_checked.remove(&key);
+                        }
+                        let is_failed = desc.status == "failed";
+                        if let Some(existing) = list.iter_mut().find(|s| s.id == desc.id) {
+                            *existing = desc;
+                        } else {
+                            list.push(desc);
+                            list.sort_by(|a, b| {
+                                a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id))
+                            });
+                        }
+                        if is_failed && self.is_agent_visible_or_open(&parent_id) {
+                            self.probe_failed_provider_subagents(&parent_id);
+                        }
                     }
                 }
                 DaemonEvent::ProviderSubagentRemove {
                     parent_agent_id,
                     subagent_id,
                 } => {
+                    let key = (parent_agent_id.clone(), subagent_id.clone());
                     if let Some(list) = self.provider_subagents.get_mut(&parent_agent_id) {
                         list.retain(|s| s.id != subagent_id);
                     }
-                    self.provider_subagent_timelines
-                        .remove(&(parent_agent_id.clone(), subagent_id.clone()));
+                    self.provider_subagent_rate_limited.remove(&key);
+                    self.provider_subagent_rate_limit_checked.remove(&key);
+                    self.provider_subagent_timelines.remove(&key);
                     if self.viewing_provider_subagent.as_ref()
                         == Some(&(parent_agent_id, subagent_id))
                     {
@@ -5581,6 +6024,10 @@ impl AppState {
                     page,
                 } => {
                     let key = (parent_agent_id, subagent_id);
+                    if !page.is_older {
+                        let rate_limited = timeline_ended_with_quota_stop(&page.entries);
+                        self.set_provider_subagent_rate_limited(&key, rate_limited, true);
+                    }
                     let tl_id = format!("{}:{}", key.0, key.1);
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.load(&tl_id, page);
@@ -5603,6 +6050,11 @@ impl AppState {
                     live,
                 } => {
                     let key = (parent_agent_id, subagent_id);
+                    if timeline_item_quota_stop_at(&live.item, &live.timestamp).is_some() {
+                        self.set_provider_subagent_rate_limited(&key, true, false);
+                    } else if timeline_item_clears_quota_stop(&live.item) {
+                        self.set_provider_subagent_rate_limited(&key, false, false);
+                    }
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.push_live(live);
                     }
@@ -5693,8 +6145,18 @@ impl AppState {
                     };
                     self.remote_images.insert(path, state);
                 }
-                DaemonEvent::DiffLoaded { cwd, files, error, complete } => {
-                    if !self.explorer.takes_answer_for(&cwd) {
+                DaemonEvent::CheckoutStatus(status) => {
+                    let cwd = status.cwd.clone();
+                    self.checkout_status_requested.remove(&cwd);
+                    self.checkout_statuses.insert(cwd.clone(), status);
+                    if self.explorer.active_tab == ExplorerTab::Changes
+                        && self.selected_directory() == Some(cwd.as_str())
+                    {
+                        self.sync_explorer_for_selected();
+                    }
+                }
+                DaemonEvent::DiffLoaded { cwd, compare, files, error, complete } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
                         continue;
                     }
                     // What was read before has the lines that these files still lack.
@@ -5714,8 +6176,8 @@ impl AppState {
                     self.explorer.diff_error = error;
                     self.explorer.rebuild_diff_index();
                 }
-                DaemonEvent::DiffListed { cwd, mut files, incremental } => {
-                    if !self.explorer.takes_answer_for(&cwd) {
+                DaemonEvent::DiffListed { cwd, compare, mut files, incremental } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
                         continue;
                     }
                     self.explorer.daemon_diff_answered = true;
@@ -5756,8 +6218,8 @@ impl AppState {
                     self.explorer.diff_loaded = false;
                     self.explorer.rebuild_diff_index();
                 }
-                DaemonEvent::DiffBodies { cwd, updates } => {
-                    if !self.explorer.takes_answer_for(&cwd) {
+                DaemonEvent::DiffBodies { cwd, compare, updates } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
                         continue;
                     }
                     self.explorer.daemon_diff_answered = true;
@@ -5773,8 +6235,8 @@ impl AppState {
                     }
                     self.explorer.diff_version = self.explorer.diff_version.wrapping_add(1);
                 }
-                DaemonEvent::DiffFinished { cwd, omitted, error } => {
-                    if !self.explorer.takes_answer_for(&cwd) {
+                DaemonEvent::DiffFinished { cwd, compare, omitted, error } => {
+                    if !self.explorer.takes_diff_answer(&cwd, &compare) {
                         continue;
                     }
                     self.explorer.daemon_diff_answered = true;
@@ -5886,6 +6348,9 @@ impl AppState {
 
                 DaemonEvent::PluginsListed(list) => {
                     self.plugins = list;
+                    for sub in std::mem::take(&mut self.aot_subs_lost) {
+                        self.aot_subs.remove(&sub);
+                    }
                 }
                 DaemonEvent::PluginCatalogLoaded(list) => {
                     self.plugin_catalog = list;
@@ -5971,6 +6436,9 @@ impl AppState {
                         {
                             self.show_toast(format!("Could not load accounts: {reason}"));
                         }
+                    } else if method == "settings.aliases.read" && self.active_view != ActiveView::Aliases {
+                        // Every connection asks for them, also where the plugin is not installed.
+                        log::info!("could not read the aliases: {reason}");
                     } else {
                         self.show_toast(reason);
                     }
@@ -6104,7 +6572,12 @@ impl AppState {
                     let sent = self.unanswered.remove(&client_message_id);
                     match (sent, error) {
                         (Some(entry), Some(error)) => {
-                            self.take_back(&client_message_id, &entry.agent_id, entry.draft);
+                            self.take_back(
+                                &client_message_id,
+                                &entry.agent_id,
+                                entry.draft,
+                                entry.previous_status,
+                            );
                             self.show_toast(format!("Message not sent: {error}"));
                         }
                         (Some(entry), None) if queued => {
@@ -6122,7 +6595,12 @@ impl AppState {
                     let sent = self.unanswered.remove(&client_message_id);
                     if let Some(entry) = sent {
                         if let Some(error) = error {
-                            self.take_back(&client_message_id, &entry.agent_id, entry.draft);
+                            self.take_back(
+                                &client_message_id,
+                                &entry.agent_id,
+                                entry.draft,
+                                (!committed).then_some(entry.previous_status).flatten(),
+                            );
                             if !committed
                                 && let Some(sw) = entry.provider_switch
                             {
@@ -6218,7 +6696,7 @@ impl AppState {
         true
     }
 
-    /// Asks for what the restored view shows, now that the agents are known.
+    /// Fetches data for the restored view once agents are known.
     fn load_restored_view(&mut self) {
         let view = self.active_view;
         for id in self.open_tabs.clone() {
@@ -6577,7 +7055,7 @@ impl AppState {
         {
             return false;
         }
-        // Agents that started each other have no owner, which keeps this from going in circles.
+        // Mutual-parent cycles have no owner, preventing infinite loops.
         let mut below = self
             .subagents
             .of(id)
@@ -6754,7 +7232,7 @@ impl AppState {
         ids
     }
 
-    /// The only agent of `ws` when it has the same title, so that one row tells about both.
+    /// Sole agent of `ws` when titles match, allowing one combined row.
     pub fn agent_in_row<'a>(&self, ws: &WorkspaceDescriptor, agents: &'a [String]) -> Option<&'a str> {
         let [id] = agents else {
             return None;
@@ -6998,6 +7476,10 @@ impl AppState {
             .get(workspace_id)
             .and_then(|idx| idx.best_agent_status)
         {
+            // The daemon has no rate-limit workspace bucket and reports unread quota stops as "failed".
+            Some(AgentStatus::RateLimited) if ws_status == AgentStatus::Failed => {
+                AgentStatus::RateLimited
+            }
             Some(agent_status) => ws_status.min(agent_status),
             None => ws_status,
         }
@@ -7121,7 +7603,7 @@ impl AppState {
         self.toast_undo = Some(workspace_id).filter(|_| can_undo);
     }
 
-    /// Opens the page for a new agent in a workspace, or for a new workspace.
+    /// Opens new-agent page for a workspace, or new-workspace page.
     pub fn open_new_agent_in_workspace(&mut self, workspace_id: Option<String>) {
         if let Some(id) = &workspace_id {
             if self.workspaces.contains_key(id) && self.selected_workspace_id.as_ref() != Some(id) {
@@ -7242,7 +7724,7 @@ impl AppState {
             && self.new_workspace_project().is_none_or(ProjectDescriptor::is_git)
     }
 
-    /// The folder of the new agent. Empty for a workspace without a project.
+    /// New agent's folder (empty for projectless workspaces).
     pub fn new_agent_folder(&self) -> &str {
         let draft = &self.new_workspace;
         match draft.workspace_id.as_ref() {
@@ -7964,6 +8446,8 @@ impl AppState {
         self.graph.reset_host();
         self.budget_notices = Default::default();
         self.workspaces.clear();
+        self.checkout_statuses.clear();
+        self.checkout_status_requested.clear();
         self.empty_projects.clear();
         self.add_project = AddProjectState::default();
         self.creating = false;
@@ -7980,6 +8464,7 @@ impl AppState {
         self.active_agent_by_workspace.clear();
         self.busy_workspaces.clear();
         self.agents.clear();
+        self.rename_drafts.clear();
         self.sorted_agent_ids.clear();
         self.listed_agent_ids.clear();
         self.attention_rows.clear();
@@ -8003,6 +8488,12 @@ impl AppState {
         self.history_saved_draft.clear();
         self.timelines.clear();
         self.timelines_to_load.clear();
+        self.provider_subagents.clear();
+        self.provider_subagent_timelines.clear();
+        self.provider_subagent_listed.clear();
+        self.provider_subagent_rate_limit_checked.clear();
+        self.provider_subagent_rate_limited.clear();
+        self.viewing_provider_subagent = None;
         self.sync_timeline_cache_daemon(None);
         self.hovered_agent = None;
         self.projects.clear();
@@ -8013,6 +8504,7 @@ impl AppState {
         self.plugins.clear();
         self.gallery = Default::default();
         self.plugin_catalog.clear();
+        self.board = Default::default();
         self.plugin_logs.clear();
         self.daemon_config = None;
         self.daemon_drafts = Default::default();
@@ -8084,8 +8576,23 @@ impl AppState {
         images.splice(0..0, draft.images);
     }
 
-    fn take_back(&mut self, client_message_id: &str, agent_id: &str, draft: ComposerDraft) {
+    fn take_back(
+        &mut self,
+        client_message_id: &str,
+        agent_id: &str,
+        draft: ComposerDraft,
+        previous_status: Option<String>,
+    ) {
         self.restore_draft(agent_id, draft);
+        if let Some(prev) = previous_status
+            && let Some(entry) = self.agents.get_mut(agent_id)
+            && entry.snapshot.status == "running"
+        {
+            entry.snapshot.status = prev;
+            if !entry.snapshot.is_running() {
+                self.running_agent_ids.retain(|id| id != agent_id);
+            }
+        }
         if let Some(tl) = self.timelines.get_mut(agent_id) {
             tl.rows.retain(|row| {
                 !matches!(&row.kind, TimelineRowKind::User { sent: Some(id), .. } if id == client_message_id)
@@ -8144,7 +8651,7 @@ impl AppState {
         }
     }
 
-    /// Takes a tab out of the strip. Its draft stays, as the sidebar can open it again.
+    /// Removes tab from strip (keeps draft for reopening via sidebar).
     fn drop_tab(&mut self, id: &str) {
         self.closed_tabs.insert(id.to_owned());
         self.closing_tabs.remove(id);
@@ -8455,7 +8962,7 @@ impl AppState {
         self.split_layout.is_some()
     }
 
-    /// Notes what an update of an agent changes in the window. `before` is how the agent was.
+    /// Marks UI regions changed by an agent update relative to `before`.
     fn note_agent_update(&mut self, id: &str, before: Option<AgentEntry>) {
         let (Some(mut before), Some(entry)) = (before, self.agents.get(id)) else {
             self.changes.everything();
@@ -8477,9 +8984,18 @@ impl AppState {
         }
         if is_shown {
             self.changes.pane(crate::pane::Pane::Composer);
-            // The footer of the last turn shows what it used.
-            let first = self.timelines.get(id).and_then(|tl| tl.last_user_index(tl.rows.len()));
-            self.changes.rows(id, first.unwrap_or(0));
+            // Last turn footer shows what it used (`timeline.rs` dirties `turn_start` separately).
+            if let Some(tl) = self.timelines.get(id) {
+                let start = tl.last_user_index(tl.rows.len()).unwrap_or(0);
+                let footer = tl.rows[start..]
+                    .iter()
+                    .rposition(|row| {
+                        matches!(row.kind, TimelineRowKind::Assistant { .. })
+                            || !row.turn_metrics.is_empty()
+                    })
+                    .map_or_else(|| tl.rows.len().saturating_sub(1), |offset| start + offset);
+                self.changes.rows(id, footer);
+            }
         } else if was != *now {
             was.status.clone_from(&now.status);
             was.last_error.clone_from(&now.last_error);
@@ -8992,7 +9508,7 @@ impl AppState {
         changed
     }
 
-    /// Loads the end of the history, as far back as the user was reading.
+    /// Loads history tail back to user's saved reading position.
     pub fn fetch_timeline(&mut self, agent_id: &str) {
         let tl = self
             .timelines
@@ -9008,7 +9524,7 @@ impl AppState {
         });
     }
 
-    /// Loads the page above the rows, if there is one.
+    /// Loads the next older page if available.
     pub fn fetch_older(&mut self, agent_id: &str) {
         if let Some(tl) = self.timelines.get_mut(agent_id)
             && !tl.fetching
@@ -9086,7 +9602,7 @@ impl AppState {
         self.load_next_timeline();
     }
 
-    /// Loads one queued conversation at a time, so that one that is opened meanwhile does not wait.
+    /// Prefetches one queued chat at a time so newly opened chats don't wait.
     fn load_next_timeline(&mut self) {
         if self.timelines.values().any(AgentTimeline::is_actively_fetching) {
             return;
@@ -9139,6 +9655,71 @@ impl AppState {
             self.send_cmd(UiCommand::ListProviderSubagents {
                 parent_agent_id: parent_agent_id.to_owned(),
             });
+        } else {
+            self.probe_failed_provider_subagents(parent_agent_id);
+        }
+    }
+
+    fn is_agent_visible_or_open(&self, agent_id: &str) -> bool {
+        self.selected_agent_id.as_deref() == Some(agent_id)
+            || self.open_tabs.iter().any(|id| id == agent_id)
+            || self.split_visible_agents().iter().any(|id| id == agent_id)
+    }
+
+    fn probe_failed_provider_subagents(&mut self, parent_agent_id: &str) {
+        const TAIL_LIMIT: u32 = 8;
+        let to_probe: Vec<(String, String)> = self
+            .provider_subagents_of(parent_agent_id)
+            .iter()
+            .filter(|desc| desc.status == "failed")
+            .filter_map(|desc| {
+                let key = (parent_agent_id.to_owned(), desc.id.clone());
+                let checked = self
+                    .provider_subagent_rate_limit_checked
+                    .get(&key)
+                    .map(String::as_str);
+                let fetching = self
+                    .provider_subagent_timelines
+                    .get(&key)
+                    .is_some_and(|tl| tl.fetching);
+                (checked != Some(desc.updated_at.as_str()) && !fetching)
+                    .then(|| (desc.id.clone(), desc.updated_at.clone()))
+            })
+            .collect();
+        for (subagent_id, updated_at) in to_probe {
+            self.provider_subagent_rate_limit_checked
+                .insert((parent_agent_id.to_owned(), subagent_id.clone()), updated_at);
+            self.send_cmd(UiCommand::FetchProviderSubagentTimeline {
+                parent_agent_id: parent_agent_id.to_owned(),
+                subagent_id,
+                limit: TAIL_LIMIT,
+            });
+        }
+    }
+
+    fn set_provider_subagent_rate_limited(
+        &mut self,
+        key: &(String, String),
+        rate_limited: bool,
+        mark_checked: bool,
+    ) {
+        if rate_limited {
+            self.provider_subagent_rate_limited.insert(key.clone());
+        } else {
+            self.provider_subagent_rate_limited.remove(key);
+        }
+        if let Some(list) = self.provider_subagents.get_mut(&key.0)
+            && let Some(desc) = list.iter_mut().find(|d| d.id == key.1)
+        {
+            if mark_checked && desc.status == "failed" {
+                self.provider_subagent_rate_limit_checked
+                    .insert(key.clone(), desc.updated_at.clone());
+            }
+            let next = desc.status == "failed" && rate_limited;
+            if desc.rate_limited != next {
+                desc.rate_limited = next;
+                self.changes.everything();
+            }
         }
     }
 
@@ -9226,7 +9807,7 @@ impl AppState {
         if !self.timelines.get(&agent_id).is_some_and(|tl| tl.loaded) {
             self.request_cached_timeline(&agent_id);
         }
-        // Rows from an earlier visit or local cache are shown until the daemon history arrives.
+        // Show cached or previous rows until the daemon sends history.
         if !self
             .timelines
             .get(&agent_id)
@@ -9344,7 +9925,7 @@ impl AppState {
             self.active_view = ActiveView::Terminal;
             self.terminal_tabs.creating = true;
             self.terminal_tabs.error = None;
-            // The daemon refuses a workspace that it does not know, and finds one by the folder.
+            // The daemon rejects unknown workspace IDs and looks up workspaces by folder.
             let workspace = self.terminal_tabs.workspace.clone().filter(|id| self.workspaces.contains_key(id));
             let colors = crate::protocol::TerminalColors::from(&self.palette);
             self.send_cmd(UiCommand::CreateTerminal { cwd, workspace, rows: 24, cols: 80, colors, quick: None });
@@ -9376,7 +9957,7 @@ impl AppState {
             generation,
             observing: terminal_id.clone(),
             size: terminal_id.as_ref().map(|_| (rows, cols)),
-            // An empty screen until the daemon answers, so that typing already goes here.
+            // Show empty screen until daemon replies so typing routes here.
             #[cfg(tpui_ghostty)]
             grid: known.or_else(|| terminal_id.as_ref().and_then(|_| crate::terminal::Terminal::new(rows, cols))),
             shown: if hides { old.shown } else { terminal_id.clone() },
@@ -9460,43 +10041,70 @@ impl AppState {
         }
     }
 
+    /// Switches Changes comparison scope and refreshes the diff subscription.
+    pub fn set_diff_scope(&mut self, scope: DiffScope) {
+        if self.explorer.diff_scope == scope {
+            return;
+        }
+        self.explorer.save_diff_lru(self.config.hide_whitespace);
+        self.explorer.diff_scope = scope;
+        self.sync_explorer_for_selected();
+    }
+
     fn refresh_explorer_inner(&mut self, force: bool) {
         let Some(cwd) = self.selected_directory().map(ToOwned::to_owned) else {
             return;
         };
         let ignore_whitespace = self.config.hide_whitespace;
         if self.explorer.current_cwd != cwd {
-
+            let had_prev_cwd = !self.explorer.current_cwd.is_empty();
             let previous = &mut self.explorer;
-            if !previous.current_cwd.is_empty() {
+            if had_prev_cwd {
                 self.workspace_panels.insert(previous.current_cwd.clone(), WorkspacePanel {
                     tab: previous.active_tab,
                     path: std::mem::take(&mut previous.current_path),
                     preview: previous.preview_path.take(),
+                    diff_scope: previous.diff_scope,
                 });
             }
             self.explorer.save_diff_lru(ignore_whitespace);
             let mut lru = std::mem::take(&mut self.explorer.diff_lru);
             let diff_version = self.explorer.diff_version.wrapping_add(1);
             let diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
-            let cached = lru
-                .iter()
-                .position(|(c, ws, _)| c == &cwd && *ws == ignore_whitespace)
-                .map(|pos| lru.remove(pos).2);
+            let saved = self.workspace_panels.remove(&cwd);
+            let next_tab = saved.as_ref().map_or(self.explorer.active_tab, |s| s.tab);
+            let next_scope = saved.as_ref().map_or(
+                if had_prev_cwd { DiffScope::All } else { self.explorer.diff_scope },
+                |s| s.diff_scope,
+            );
+            let expected_compare = match next_scope {
+                DiffScope::Uncommitted => Some(DiffCompare::uncommitted()),
+                _ => self.checkout_statuses.get(&cwd).and_then(|st| {
+                    DiffCompare::for_scope(next_scope, st.comparison_base_ref.as_deref())
+                }),
+            };
+            let cached = expected_compare.as_ref().and_then(|cmp| {
+                lru.iter()
+                    .position(|(c, cached_cmp, ws, _)| {
+                        c == &cwd && cached_cmp == cmp && *ws == ignore_whitespace
+                    })
+                    .map(|pos| lru.remove(pos).3)
+            });
             self.explorer = ExplorerState {
-                active_tab: self.explorer.active_tab,
+                active_tab: next_tab,
                 current_cwd: cwd.clone(),
                 diff_version,
                 diff_epoch,
+                diff_scope: next_scope,
                 diff_lru: lru,
                 ..ExplorerState::default()
             };
-            if let Some(saved) = self.workspace_panels.remove(&cwd) {
-                self.explorer.active_tab = saved.tab;
+            if let Some(saved) = saved {
                 self.explorer.current_path = saved.path;
                 self.explorer.preview_path = saved.preview;
             }
             if let Some(files) = cached {
+                self.explorer.diff_compare = expected_compare;
                 self.explorer.diff_files = files;
                 self.explorer.rebuild_diff_index();
             }
@@ -9515,18 +10123,71 @@ impl AppState {
                 self.send_cmd(UiCommand::ListFiles { cwd, path });
             }
             ExplorerTab::Changes => {
+                let scope = self.explorer.diff_scope;
+                let known_status = self.checkout_statuses.get(&cwd);
+                if (force || known_status.is_none())
+                    && (force || self.checkout_status_requested.insert(cwd.clone()))
+                {
+                    self.send_cmd(UiCommand::FetchCheckoutStatus { cwd: cwd.clone() });
+                }
+                let compare = match scope {
+                    DiffScope::Uncommitted => Some(DiffCompare::uncommitted()),
+                    DiffScope::All | DiffScope::Committed => {
+                        let Some(status) = known_status else {
+                            // Wait for daemon checkout status so All/Committed diffs against the right base ref.
+                            if self.explorer.diff_compare.is_some() {
+                                self.explorer.save_diff_lru(ignore_whitespace);
+                                self.explorer.diff_files.clear();
+                                self.explorer.diff_index.clear();
+                                self.explorer.diff_compare = None;
+                                self.explorer.diff_subscribed = None;
+                                self.explorer.diff_epoch =
+                                    self.explorer.diff_epoch.wrapping_add(1);
+                                self.explorer.rebuild_diff_index();
+                            }
+                            self.explorer.diff_error = None;
+                            self.explorer.diff_loaded = false;
+                            self.local_diff_pending_file = None;
+                            return;
+                        };
+                        DiffCompare::for_scope(scope, status.comparison_base_ref.as_deref())
+                    }
+                };
+                let Some(compare) = compare else {
+                    if self.explorer.diff_subscribed.take().is_some() {
+                        self.send_cmd(UiCommand::ReleaseDiff);
+                    }
+                    self.explorer.diff_compare = None;
+                    self.explorer.diff_files.clear();
+                    self.explorer.diff_error = None;
+                    self.explorer.diff_loaded = true;
+                    self.explorer.diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
+                    self.explorer.rebuild_diff_index();
+                    self.local_diff_pending_file = None;
+                    return;
+                };
+
                 let already_live = !force
                     && self.explorer.diff_error.is_none()
-                    && self
-                        .explorer
-                        .diff_subscribed
-                        .as_ref()
-                        .is_some_and(|(sub_cwd, ws)| sub_cwd == &cwd && *ws == ignore_whitespace);
+                    && self.explorer.diff_subscribed.as_ref().is_some_and(
+                        |(sub_cwd, sub_cmp, ws)| {
+                            sub_cwd == &cwd && sub_cmp == &compare && *ws == ignore_whitespace
+                        },
+                    );
                 if already_live {
                     return;
                 }
-                if !force && self.explorer.diff_files.is_empty()
-                    && let Some(files) = self.explorer.take_diff_lru(&cwd, ignore_whitespace)
+                if self.explorer.diff_compare.as_ref() != Some(&compare) {
+                    self.explorer.save_diff_lru(ignore_whitespace);
+                    self.explorer.diff_files.clear();
+                    self.explorer.diff_index.clear();
+                    self.explorer.diff_error = None;
+                    self.explorer.rebuild_diff_index();
+                }
+                if !force
+                    && self.explorer.diff_files.is_empty()
+                    && let Some(files) =
+                        self.explorer.take_diff_lru(&cwd, &compare, ignore_whitespace)
                 {
                     self.explorer.diff_files = files;
                     self.explorer.rebuild_diff_index();
@@ -9534,13 +10195,16 @@ impl AppState {
                 self.explorer.diff_epoch = self.explorer.diff_epoch.wrapping_add(1);
                 let epoch = self.explorer.diff_epoch;
                 self.explorer.daemon_diff_answered = false;
-                self.explorer.diff_subscribed = Some((cwd.clone(), ignore_whitespace));
+                self.explorer.diff_compare = Some(compare.clone());
+                self.explorer.diff_subscribed =
+                    Some((cwd.clone(), compare.clone(), ignore_whitespace));
                 if force || self.explorer.diff_files.is_empty() {
                     self.explorer.diff_loaded = false;
                 }
                 self.local_diff_pending_file = None;
                 self.send_cmd(UiCommand::FetchDiff {
                     cwd: cwd.clone(),
+                    compare: compare.clone(),
                     ignore_whitespace,
                     force,
                 });
@@ -9550,11 +10214,10 @@ impl AppState {
                 {
                     self.local_diff
                         .get_or_insert_with(crate::local_diff::LocalDiffWorker::new)
-                        .request_list(epoch, cwd, ignore_whitespace, None);
+                        .request_list(epoch, cwd, compare, ignore_whitespace, None);
                 }
             }
-            // [`Self::poll_worktrees`] reads them.
-            ExplorerTab::Disk => {}
+            ExplorerTab::Board => self.board.refresh |= force,
             ExplorerTab::Processes => {
                 if force {
                     if self.sees_processes() {
@@ -9564,6 +10227,8 @@ impl AppState {
                     }
                 }
             }
+            // [`Self::poll_worktrees`] reads them.
+            ExplorerTab::Disk => {}
         }
     }
 
@@ -9584,6 +10249,9 @@ impl AppState {
         if cwd.is_empty() || !std::path::Path::new(cwd).is_dir() {
             return;
         }
+        let Some(compare) = self.explorer.diff_compare.clone() else {
+            return;
+        };
         let epoch = self.explorer.diff_epoch;
         if self
             .local_diff_pending_file
@@ -9599,6 +10267,7 @@ impl AppState {
             .request_file(
                 epoch,
                 cwd.to_owned(),
+                compare,
                 path.to_owned(),
                 old_path.map(ToOwned::to_owned),
                 is_new,
@@ -9620,11 +10289,13 @@ impl AppState {
                 crate::local_diff::LocalDiffResult::Listed {
                     epoch,
                     cwd,
+                    compare,
                     ignore_whitespace,
                     files,
                 } => {
                     if epoch != self.explorer.diff_epoch
                         || self.explorer.current_cwd != cwd
+                        || self.explorer.diff_compare.as_ref() != Some(&compare)
                         || ignore_whitespace != self.config.hide_whitespace
                         || self.explorer.daemon_diff_answered
                         || !self.explorer.diff_files.is_empty()
@@ -9644,12 +10315,16 @@ impl AppState {
                 crate::local_diff::LocalDiffResult::SingleFile {
                     epoch,
                     cwd,
+                    compare,
                     path,
                     hunks,
                     is_binary,
                     too_large,
                 } => {
-                    if epoch != self.explorer.diff_epoch || self.explorer.current_cwd != cwd {
+                    if epoch != self.explorer.diff_epoch
+                        || self.explorer.current_cwd != cwd
+                        || self.explorer.diff_compare.as_ref() != Some(&compare)
+                    {
                         continue;
                     }
                     if let Some(&idx) = self.explorer.diff_index.get(&path)
@@ -9699,7 +10374,7 @@ impl AppState {
         self.send_composer_message_as(self.config.send_behavior);
     }
 
-    /// Sends what is in the message box. `behavior` is what happens to a turn that runs.
+    /// Sends composer contents (`behavior` controls active-turn handling).
     pub fn send_composer_message_as(&mut self, behavior: SendBehavior) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             self.show_toast("Not connected. Your message is kept as a draft.");
@@ -9838,6 +10513,14 @@ impl AppState {
             .is_some_and(|a| a.snapshot.is_running());
         let queue_switch = staged_switch.is_some() && is_running && self.supports_agent_message_queue();
 
+        let previous_status = if !queue_switch {
+            self.agents
+                .get(&agent_id)
+                .filter(|a| !a.snapshot.is_running())
+                .map(|a| a.snapshot.status.clone())
+        } else {
+            None
+        };
         let user_images: Vec<UserImage> = draft.images.iter().map(UserImage::from_pasted).collect();
         self.unanswered.insert(
             client_message_id.clone(),
@@ -9845,6 +10528,7 @@ impl AppState {
                 agent_id: agent_id.clone(),
                 draft,
                 provider_switch: staged_switch.clone(),
+                previous_status,
             },
         );
 
@@ -9882,7 +10566,8 @@ impl AppState {
                 model: sw.model,
                 mode_id: sw.mode_id,
                 thinking_option_id: sw.thinking_option_id,
-                text,
+                provider_options: sw.provider_options,
+                text: Some(text),
                 client_message_id,
                 images,
                 queue_if_running: queue_switch,
@@ -9917,8 +10602,56 @@ impl AppState {
         self.features().provider_switching
     }
 
+    pub fn supports_imperative_provider_switch(&self) -> bool {
+        self.features().imperative_provider_switch
+    }
+
     pub fn supports_agent_message_queue(&self) -> bool {
         self.features().agent_message_queue
+    }
+
+    /// Migrates an idle agent to its staged provider immediately without sending a prompt.
+    pub fn switch_provider_now(&mut self, agent_id: &str) {
+        if !self.supports_imperative_provider_switch() {
+            return;
+        }
+        let Some(agent) = self.agents.get(agent_id) else {
+            return;
+        };
+        if agent.snapshot.is_running() {
+            return;
+        }
+        let current = agent.snapshot.provider.clone();
+        let Some(sw) = self
+            .staged_switches
+            .remove(agent_id)
+            .filter(|sw| sw.provider != current)
+        else {
+            return;
+        };
+        let client_message_id = format!("ui-sw-{}", self.client_msg_seq);
+        self.client_msg_seq += 1;
+        self.unanswered.insert(
+            client_message_id.clone(),
+            UnansweredEntry {
+                agent_id: agent_id.to_owned(),
+                draft: ComposerDraft::default(),
+                provider_switch: Some(sw.clone()),
+                previous_status: None,
+            },
+        );
+        self.send_cmd(UiCommand::SwitchProvider(SwitchProviderParams {
+            agent_id: agent_id.to_owned(),
+            provider: sw.provider,
+            model: sw.model,
+            mode_id: sw.mode_id,
+            thinking_option_id: sw.thinking_option_id,
+            provider_options: sw.provider_options,
+            text: None,
+            client_message_id,
+            images: Vec::new(),
+            queue_if_running: false,
+        }));
     }
 
     pub fn stage_provider_switch(&mut self, agent_id: &str, provider: String) {
@@ -9942,6 +10675,7 @@ impl AppState {
                 model: None,
                 mode_id,
                 thinking_option_id: None,
+                provider_options: serde_json::Map::new(),
             },
         );
     }
@@ -10131,7 +10865,7 @@ impl AppState {
         }
     }
 
-    /// Turns YOLO mode on and approves any approval requests already waiting.
+    /// Enables YOLO mode and approves pending permission requests.
     pub fn enable_yolo_mode(&mut self) {
         self.yolo_confirm_open = false;
         if !self.config.builtin_plugin_uis.use_yolo() {
@@ -10588,6 +11322,7 @@ fn parse_remote_resources_payload(
     let inotify_watches = v.get("inotifyWatches").and_then(serde_json::Value::as_u64).unwrap_or(0);
 
     let mut processes = Vec::new();
+    let mut has_net_io = false;
     if let Some(arr) = v.get("processes").and_then(serde_json::Value::as_array) {
         for item in arr {
             let pid = item.get("pid").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
@@ -10649,8 +11384,9 @@ fn parse_remote_resources_payload(
             let memory = item.get("memory").and_then(serde_json::Value::as_u64).unwrap_or(0);
             let disk_read = item.get("diskRead").and_then(serde_json::Value::as_u64).unwrap_or(0);
             let disk_write = item.get("diskWrite").and_then(serde_json::Value::as_u64).unwrap_or(0);
-            let net_rx = item.get("netRx").and_then(serde_json::Value::as_u64).unwrap_or(0);
-            let net_tx = item.get("netTx").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let net_rx = item.get("netRx").and_then(serde_json::Value::as_u64);
+            let net_tx = item.get("netTx").and_then(serde_json::Value::as_u64);
+            has_net_io |= net_rx.is_some() || net_tx.is_some();
             let gpu = item.get("gpu").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
             let vram = item.get("vram").and_then(serde_json::Value::as_u64).unwrap_or(0);
             let threads = item
@@ -10690,7 +11426,10 @@ fn parse_remote_resources_payload(
                 cpu,
                 memory,
                 disk: DiskUse { read: disk_read, written: disk_write },
-                net: NetUse { rx: net_rx, tx: net_tx },
+                net: NetUse {
+                    rx: net_rx.unwrap_or(0),
+                    tx: net_tx.unwrap_or(0),
+                },
                 gpu,
                 vram,
                 listening_ports,
@@ -10738,11 +11477,8 @@ fn parse_remote_resources_payload(
                 .collect()
         })
         .unwrap_or_default();
-    let has_net_io = v
-        .get("hasNetIo")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-        || processes.iter().any(|p| p.net.total() > 0);
+    let has_net_io =
+        has_net_io || v.get("hasNetIo").and_then(serde_json::Value::as_bool).unwrap_or(false);
 
     let parse_psi = |key: &str| -> Option<PsiIo> {
         let obj = v.get(key)?.as_object()?;
@@ -10918,6 +11654,49 @@ fn parse_remote_resources_payload(
         devices: Vec::new(),
     };
 
+    let workspace_cgroups: Vec<crate::processes::WorkspaceCgroupStat> = v
+        .get("workspaceCgroups")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|cg| {
+                    let name = cg.get("name")?.as_str()?.to_owned();
+                    Some(crate::processes::WorkspaceCgroupStat {
+                        name,
+                        workspace_id: cg
+                            .get("workspaceId")
+                            .and_then(serde_json::Value::as_str)
+                            .map(ToOwned::to_owned),
+                        memory_bytes: cg
+                            .get("memoryBytes")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        memory_max_bytes: cg
+                            .get("memoryMaxBytes")
+                            .and_then(serde_json::Value::as_u64),
+                        swap_bytes: cg
+                            .get("swapBytes")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        pids_current: cg
+                            .get("pidsCurrent")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        pids_max: cg.get("pidsMax").and_then(serde_json::Value::as_u64),
+                        cpu_usage_usec: cg
+                            .get("cpuUsageUsec")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        oom_kills: cg
+                            .get("oomKills")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     Some((
         ProcessSnapshot {
             processes,
@@ -10929,6 +11708,7 @@ fn parse_remote_resources_payload(
             inotify_instances,
             inotify_watches,
             cpu_limits: Vec::new(),
+            workspace_cgroups,
         },
         FsSnapshot {
             filesystems,
@@ -10993,6 +11773,209 @@ mod tests {
         // The time of the frames jumped, but not that of the animations.
         state.tick_animations(900.0);
         assert!(state.anim_time() - first < 100.0);
+    }
+
+    #[test]
+    fn closed_rate_limited_agents_keep_workspace_rate_limited_instead_of_unread_or_failed() {
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        for (ws_id, status) in [("ws-serpio", "done"), ("ws-failed", "failed"), ("ws-mixed", "failed")] {
+            let ws: WorkspaceDescriptor = serde_json::from_value(json!({
+                "workspaceId": ws_id,
+                "name": ws_id,
+                "status": status,
+            }))
+            .unwrap();
+            state.workspaces.insert(ws_id.into(), ws);
+        }
+        for raw in [
+            json!({
+                "id": "serpio-parent",
+                "workspaceId": "ws-serpio",
+                "status": "closed",
+                "requiresAttention": false,
+                "lastError": "You've hit your 5-hour limit · resets 1am (Asia/Singapore)",
+            }),
+            json!({
+                "id": "serpio-child",
+                "workspaceId": "ws-serpio",
+                "status": "closed",
+                "requiresAttention": true,
+                "attentionReason": "error",
+                "labels": { "paseo.parent-agent-id": "serpio-parent" },
+                "lastError": "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage",
+            }),
+            json!({
+                "id": "quota-only",
+                "workspaceId": "ws-failed",
+                "status": "closed",
+                "requiresAttention": true,
+                "attentionReason": "error",
+                "lastError": "You've hit your 5-hour limit · resets 1am (Asia/Singapore)",
+            }),
+            json!({
+                "id": "mixed-quota",
+                "workspaceId": "ws-mixed",
+                "status": "closed",
+                "requiresAttention": true,
+                "attentionReason": "error",
+                "lastError": "You've hit your 5-hour limit · resets 1am (Asia/Singapore)",
+            }),
+            json!({
+                "id": "mixed-real-err",
+                "workspaceId": "ws-mixed",
+                "status": "closed",
+                "requiresAttention": true,
+                "attentionReason": "error",
+                "lastError": "Internal error",
+            }),
+        ] {
+            let snap: AgentSnapshot = serde_json::from_value(raw).unwrap();
+            let id = snap.id.clone();
+            state.agents.insert(id, AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.rebuild_sorted_workspaces();
+
+        assert_eq!(state.agent_status("serpio-parent"), AgentStatus::RateLimited);
+        assert_eq!(state.agent_status("serpio-child"), AgentStatus::RateLimited);
+        assert_eq!(state.workspace_status("ws-serpio"), AgentStatus::RateLimited);
+        assert_eq!(state.workspace_status("ws-failed"), AgentStatus::RateLimited);
+        assert_eq!(state.workspace_status("ws-mixed"), AgentStatus::Failed);
+    }
+
+    #[test]
+    fn failed_provider_subagents_probe_tail_and_mark_quota_stops_as_rate_limited() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(crate::client::DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let parent: AgentSnapshot = serde_json::from_value(json!({
+            "id": "parent",
+            "provider": "claude",
+            "status": "closed",
+            "cwd": "/repo",
+        }))
+        .unwrap();
+        state.agents.insert("parent".into(), AgentEntry::from_snapshot(parent, None));
+        state.rebuild_sorted_agents();
+
+        let mk_sub = |id: &str, status: &str| ProviderSubagentDescriptor {
+            id: id.into(),
+            parent_agent_id: "parent".into(),
+            provider: "claude".into(),
+            status: status.into(),
+            updated_at: "2026-12-28T10:37:39Z".into(),
+            ..ProviderSubagentDescriptor::default()
+        };
+
+        // Listing for an unopened agent (e.g. cleanup scan) must not send timeline probes yet.
+        events
+            .send(DaemonEvent::ProviderSubagentsListed {
+                parent_agent_id: "parent".into(),
+                subagents: vec![
+                    mk_sub("sub-done", "completed"),
+                    mk_sub("sub-quota", "failed"),
+                    mk_sub("sub-crash", "failed"),
+                ],
+                error: None,
+            })
+            .unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+        assert!(sent.try_recv().is_err(), "unopened agent should not probe failed subagents");
+
+        // Selecting the agent probes only failed provider subagents.
+        state.select_agent("parent".into());
+        let mut probed: Vec<(String, u32)> = std::iter::from_fn(|| sent.try_recv().ok())
+            .filter_map(|cmd| match cmd {
+                UiCommand::FetchProviderSubagentTimeline { subagent_id, limit, .. } => {
+                    Some((subagent_id, limit))
+                }
+                _ => None,
+            })
+            .collect();
+        probed.sort();
+        assert_eq!(
+            probed,
+            vec![("sub-crash".to_owned(), 8), ("sub-quota".to_owned(), 8)]
+        );
+
+        let page = |text: &str| TimelinePage {
+            entries: vec![TimelineEntryPayload {
+                provider: "claude".into(),
+                item: item(json!({ "type": "assistant_message", "text": text })),
+                turn_id: None,
+                timestamp: "2026-12-28T10:37:39Z".into(),
+                seq_start: 1,
+                seq_end: 1,
+                turn_metrics: Vec::new(),
+            }],
+            is_older: false,
+            start: None,
+            end: None,
+            has_older: false,
+        };
+        // Daemon sends descriptor upsert alongside timeline response.
+        events
+            .send(DaemonEvent::ProviderSubagentUpsert(mk_sub("sub-quota", "failed")))
+            .unwrap();
+        events
+            .send(DaemonEvent::ProviderSubagentTimelineLoaded {
+                parent_agent_id: "parent".into(),
+                subagent_id: "sub-quota".into(),
+                page: page("You've hit your weekly limit · resets Jan 3, 2027, 7am (Asia/Singapore)"),
+            })
+            .unwrap();
+        events
+            .send(DaemonEvent::ProviderSubagentTimelineLoaded {
+                parent_agent_id: "parent".into(),
+                subagent_id: "sub-crash".into(),
+                page: page("Process exited with code 1"),
+            })
+            .unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+
+        let status_of = |state: &AppState, id: &str| {
+            state
+                .provider_subagents_of("parent")
+                .iter()
+                .find(|d| d.id == id)
+                .unwrap()
+                .agent_status()
+        };
+        assert_eq!(status_of(&state, "sub-done"), AgentStatus::Idle);
+        assert_eq!(status_of(&state, "sub-quota"), AgentStatus::RateLimited);
+        assert_eq!(status_of(&state, "sub-crash"), AgentStatus::Failed);
+
+        // Subsequent descriptor upsert preserves rate_limited without re-probing.
+        events
+            .send(DaemonEvent::ProviderSubagentUpsert(mk_sub("sub-quota", "failed")))
+            .unwrap();
+        state.drain_daemon_events(&egui::Context::default());
+        assert_eq!(status_of(&state, "sub-quota"), AgentStatus::RateLimited);
+        assert!(sent.try_recv().is_err(), "already-checked updated_at should not re-probe");
+
+        // Opening the probed subagent still fetches its full timeline (limit 100).
+        state.open_provider_subagent("parent".into(), "sub-quota".into());
+        let fetched = std::iter::from_fn(|| sent.try_recv().ok()).find_map(|cmd| match cmd {
+            UiCommand::FetchProviderSubagentTimeline { subagent_id, limit, .. } => {
+                Some((subagent_id, limit))
+            }
+            _ => None,
+        });
+        assert_eq!(fetched, Some(("sub-quota".to_owned(), 100)));
     }
 
     #[test]
@@ -11298,6 +12281,98 @@ mod tests {
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0]["call"], 3);
         assert!(failed[0]["error"].is_string());
+    }
+
+    #[test]
+    fn a_plugin_hears_what_it_listens_to_on_each_connection() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let config = AppConfig { experimental_aot_plugins: true, ..AppConfig::default() };
+        let client = Some(DaemonClientHandle { cmd_tx, event_rx });
+        let url = "ws://127.0.0.1:6767/ws".to_owned();
+        let mut state = AppState::new(url, None, ThemeKind::PaseoDark, fastframe_text::detect(), client, config);
+        let ctx = egui::Context::default();
+        let mut subs = |state: &mut AppState| {
+            state.sync_aot_subscriptions();
+            let mut asked = Vec::new();
+            while let Ok(command) = sent.try_recv() {
+                match command {
+                    UiCommand::PluginRpcSubscribe { plugin_id, method, sub, .. } => {
+                        asked.push(format!("{plugin_id} {method} {sub}"));
+                    }
+                    UiCommand::PluginRpcRelease { plugin_id, sub } => asked.push(format!("end {plugin_id} {sub}")),
+                    _ => {}
+                }
+            }
+            asked
+        };
+        let connected = || {
+            let info = json!({ "status": "server_info", "serverId": "s", "hostname": "h",
+                "features": { "pluginSubscriptions": true } });
+            DaemonEvent::Connected(serde_json::from_value(info).expect("info"))
+        };
+        let news = |sub: u64, news: PluginNews| DaemonEvent::PluginSubscription { plugin_id: "p".into(), sub, news };
+        let listening = |ids: &[u64]| {
+            json!({ "subscriptions": ids.iter().map(|id| json!({ "id": id, "name": "x.watch", "input": {} })).collect::<Vec<_>>() })
+        };
+        state.aot_plugins.show_output("p", listening(&[1, 2]));
+        assert!(subs(&mut state).is_empty(), "nothing is connected");
+        events.send(connected()).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(subs(&mut state), ["p x.watch 1", "p x.watch 2"]);
+        assert!(subs(&mut state).is_empty());
+
+        events.send(news(1, PluginNews::Event(json!(7)))).unwrap();
+        events.send(news(9, PluginNews::Event(json!(8)))).unwrap();
+        state.drain_daemon_events(&ctx);
+        let heard = std::mem::take(&mut state.aot_answers).remove("p");
+        assert_eq!(heard, Some(vec![json!({ "sub": 1, "kind": "event", "event": 7 })]));
+
+        // One that broke off starts again with the plugin.
+        events.send(news(1, PluginNews::Lost)).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(subs(&mut state).is_empty());
+        events.send(DaemonEvent::PluginsListed(Vec::new())).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(subs(&mut state), ["p x.watch 1"]);
+
+        state.aot_plugins.show_output("p", listening(&[2]));
+        assert_eq!(subs(&mut state), ["end p 1"]);
+
+        // Plugins number their subscriptions themselves.
+        state.aot_plugins.show_output("q", listening(&[2]));
+        assert_eq!(subs(&mut state), ["q x.watch 2"]);
+        state.aot_plugins.show_output("q", listening(&[]));
+        assert_eq!(subs(&mut state), ["end q 2"]);
+        events.send(DaemonEvent::Disconnected { reason: "gone".into() }).unwrap();
+        events.send(connected()).unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(subs(&mut state), ["p x.watch 2"]);
+    }
+
+    #[test]
+    fn a_plugin_sends_a_message_to_an_agent() {
+        use crate::plugin_aot::PluginEffect;
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (_events, event_rx) = crossbeam_channel::unbounded();
+        let client = Some(DaemonClientHandle { cmd_tx, event_rx });
+        let url = "ws://127.0.0.1:6767/ws".to_owned();
+        let text = fastframe_text::detect();
+        let mut state = AppState::new(url, None, ThemeKind::PaseoDark, text, client, AppConfig::default());
+        let info = serde_json::from_value(json!({ "status": "server_info", "serverId": "s", "hostname": "h" }));
+        state.connection = ConnectionState::Connected(info.expect("info"));
+        let agent = AgentSnapshot { id: "a".into(), provider: "claude".into(), ..Default::default() };
+        state.agents.insert("a".into(), AgentEntry::from_snapshot(agent, None));
+        let send = |agent_id: &str, call| PluginEffect::SendMessage { agent_id: agent_id.into(), text: "Hi".into(), call };
+        state.apply_aot_effects("p", vec![send("a", 1), send("gone", 2)], &egui::Context::default());
+        let messages: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok())
+            .filter(|command| matches!(command, UiCommand::SendMessage { agent_id, text, .. } if agent_id == "a" && text == "Hi"))
+            .collect();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(state.aot_answers["p"], [
+            json!({ "call": 1, "output": null }),
+            json!({ "call": 2, "error": "The agent is not open" }),
+        ]);
     }
 
     #[test]
@@ -11792,6 +12867,35 @@ mod tests {
             .unwrap();
         state.drain_daemon_events(&ctx);
         assert!(!state.subscriptions_refreshing);
+    }
+
+    #[test]
+    fn aliases_that_a_daemon_does_not_have_are_no_error() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let mut toast_after = |view: ActiveView, method: &str| {
+            state.active_view = view;
+            let failed = DaemonEvent::PluginRpcFailed {
+                plugin_id: "paseo-alias".into(),
+                method: method.into(),
+                refresh_usage: false,
+                reason: "Plugin is not available: paseo-alias".into(),
+            };
+            events.send(failed).unwrap();
+            state.drain_daemon_events(&egui::Context::default());
+            state.toast.take().map(|(message, _)| message)
+        };
+        assert_eq!(toast_after(ActiveView::Conversation, "settings.aliases.read"), None);
+        assert!(toast_after(ActiveView::Aliases, "settings.aliases.read").is_some());
+        assert!(toast_after(ActiveView::Conversation, "settings.aliases.write").is_some());
     }
 
     #[test]
@@ -12662,6 +13766,7 @@ mod tests {
         state.explorer.current_cwd = "/w/new".into();
         let diff = |cwd: &str, files: usize| DaemonEvent::DiffLoaded {
             cwd: cwd.into(),
+            compare: DiffCompare::uncommitted(),
             files: vec![ParsedDiffFile::default(); files],
             error: None,
             complete: true,
@@ -12676,6 +13781,7 @@ mod tests {
         // The names of the files alone show up only where nothing was read before.
         let names = |files: usize| DaemonEvent::DiffLoaded {
             cwd: "/w/new".into(),
+            compare: DiffCompare::uncommitted(),
             files: vec![ParsedDiffFile::default(); files],
             error: None,
             complete: false,
@@ -12711,9 +13817,15 @@ mod tests {
         state.workspaces.insert("wb".into(), ws_b);
         state.selected_workspace_id = Some("wa".into());
         state.explorer.active_tab = ExplorerTab::Changes;
+        state.explorer.diff_scope = DiffScope::Uncommitted;
+        let cmp = DiffCompare::uncommitted();
 
         // First sync subscribes once.
         state.sync_explorer_for_selected();
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(UiCommand::FetchCheckoutStatus { cwd }) if cwd == "/w/a"
+        ));
         assert!(matches!(
             sent.try_recv(),
             Ok(UiCommand::FetchDiff { cwd, force: false, .. }) if cwd == "/w/a"
@@ -12731,6 +13843,7 @@ mod tests {
         events
             .send(DaemonEvent::DiffListed {
                 cwd: "/w/a".into(),
+                compare: cmp.clone(),
                 files: vec![loading_file("a.rs"), loading_file("b.rs")],
                 incremental: false,
             })
@@ -12754,6 +13867,7 @@ mod tests {
         events
             .send(DaemonEvent::DiffBodies {
                 cwd: "/w/a".into(),
+                compare: cmp.clone(),
                 updates: vec![("a.rs".into(), vec![hunk])],
             })
             .unwrap();
@@ -12766,6 +13880,7 @@ mod tests {
         events
             .send(DaemonEvent::DiffFinished {
                 cwd: "/w/a".into(),
+                compare: cmp.clone(),
                 omitted: vec!["b.rs".into()],
                 error: None,
             })
@@ -12778,6 +13893,7 @@ mod tests {
         events
             .send(DaemonEvent::DiffListed {
                 cwd: "/w/a".into(),
+                compare: cmp.clone(),
                 files: vec![
                     ParsedDiffFile {
                         path: "a.rs".into(),
@@ -12798,6 +13914,7 @@ mod tests {
         events
             .send(DaemonEvent::DiffFinished {
                 cwd: "/w/a".into(),
+                compare: cmp,
                 omitted: Vec::new(),
                 error: None,
             })
@@ -12812,6 +13929,100 @@ mod tests {
         // Restored from the LRU cache, without an empty loading state.
         assert_eq!(state.explorer.diff_files.len(), 2);
         assert_eq!(state.explorer.diff_files[0].hunks.len(), 1);
+    }
+
+    #[test]
+    fn default_all_diff_scope_waits_for_checkout_status_and_uses_merge_base() {
+        let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            String::new(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ws: WorkspaceDescriptor =
+            serde_json::from_value(json!({ "id": "w", "workspaceDirectory": "/w" })).unwrap();
+        state.workspaces.insert("w".into(), ws);
+        state.selected_workspace_id = Some("w".into());
+        state.explorer.active_tab = ExplorerTab::Changes;
+        assert_eq!(state.explorer.diff_scope, DiffScope::All);
+
+        // First sync asks daemon for checkout status before subscribing to diff.
+        state.sync_explorer_for_selected();
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(UiCommand::FetchCheckoutStatus { cwd }) if cwd == "/w"
+        ));
+        assert!(sent.try_recv().is_err());
+        assert!(!state.explorer.diff_loaded);
+
+        // Once checkout status arrives with comparisonBaseRef, subscribe to merge-base All diff.
+        let status = CheckoutStatus {
+            cwd: "/w".into(),
+            is_git: true,
+            current_branch: Some("wip/feature".into()),
+            is_dirty: Some(false),
+            base_ref: Some("main".into()),
+            comparison_base_ref: Some("refs/remotes/origin/main".into()),
+            ahead: Some(3),
+            behind: Some(0),
+        };
+        events.send(DaemonEvent::CheckoutStatus(status)).unwrap();
+        state.drain_daemon_events(&ctx);
+
+        let expected_all = DiffCompare::all("refs/remotes/origin/main".into());
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(UiCommand::FetchDiff { cwd, compare, force: false, .. })
+                if cwd == "/w" && compare == expected_all
+        ));
+
+        // Diff files arrive for All scope.
+        events
+            .send(DaemonEvent::DiffLoaded {
+                cwd: "/w".into(),
+                compare: expected_all.clone(),
+                files: vec![ParsedDiffFile {
+                    path: "branch.rs".into(),
+                    additions: 100,
+                    deletions: 20,
+                    ..Default::default()
+                }],
+                error: None,
+                complete: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.explorer.diff_files.len(), 1);
+        assert!(state.explorer.diff_loaded);
+
+        // Switching to Uncommitted switches subscription and drops late frames from All.
+        state.set_diff_scope(DiffScope::Uncommitted);
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(UiCommand::FetchDiff { cwd, compare, .. })
+                if cwd == "/w" && compare == DiffCompare::uncommitted()
+        ));
+        assert!(state.explorer.diff_files.is_empty());
+
+        events
+            .send(DaemonEvent::DiffLoaded {
+                cwd: "/w".into(),
+                compare: expected_all,
+                files: vec![ParsedDiffFile {
+                    path: "stale.rs".into(),
+                    ..Default::default()
+                }],
+                error: None,
+                complete: true,
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert!(state.explorer.diff_files.is_empty(), "stale All reply must be dropped");
     }
 
     #[test]
@@ -12953,7 +14164,7 @@ mod tests {
         events.send(DaemonEvent::TimelineLoaded { agent_id: "b".into(), page }).unwrap();
         state.drain_daemon_events(&ctx);
 
-        // An agent that is not open, of a provider that does not say when it compacts.
+        // Unopened agent whose provider doesn't report compaction.
         for used in [200_000, 30_000] {
             events.send(DaemonEvent::AgentUpsert(grok(used), None)).unwrap();
         }
@@ -13236,7 +14447,7 @@ mod tests {
             AppConfig::default(),
         );
         let ctx = egui::Context::default();
-        let mut changes = |agent: &AgentSnapshot, state: &mut AppState| {
+        let changes = |agent: &AgentSnapshot, state: &mut AppState| {
             state.changes = crate::pane::Changes::default();
             events.send(DaemonEvent::AgentUpsert(agent.clone(), None)).unwrap();
             state.drain_daemon_events(&ctx);
@@ -13492,6 +14703,44 @@ mod tests {
         state.drain_daemon_events(&ctx);
         assert_eq!(state.composer_text, "continue");
         assert_eq!(state.staged_switches["a1"].provider, "codex");
+        assert_eq!(state.agents["a1"].snapshot.status, "idle");
+        assert!(state.running_agent_ids.is_empty());
+
+        // Immediate imperative switch (local <-> cloud) sends no prompt and rolls back on failure.
+        state.connection = ConnectionState::Connected(ServerInfo {
+            features: crate::protocol::ServerFeatures {
+                provider_switching: true,
+                imperative_provider_switch: true,
+                agent_message_queue: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        state.stage_provider_switch("a1", "claude-cloud".into());
+        state
+            .staged_switches
+            .get_mut("a1")
+            .unwrap()
+            .provider_options
+            .insert("account".into(), serde_json::json!("acct-2"));
+        state.switch_provider_now("a1");
+        assert!(!state.staged_switches.contains_key("a1"));
+        let imm = next_switch(&mut sent);
+        assert_eq!(imm.provider, "claude-cloud");
+        assert_eq!(imm.provider_options.get("account"), Some(&serde_json::json!("acct-2")));
+        assert!(imm.text.is_none());
+        events
+            .send(DaemonEvent::ProviderSwitchAnswered {
+                client_message_id: imm.client_message_id,
+                queued: false,
+                committed: false,
+                error: Some("no cloud account".into()),
+            })
+            .unwrap();
+        state.drain_daemon_events(&ctx);
+        assert_eq!(state.staged_switches["a1"].provider, "claude-cloud");
+        assert_eq!(state.agents["a1"].snapshot.provider, "claude");
+        state.stage_provider_switch("a1", "codex".into());
 
         // Post-commit rejection while running queues, updates agent, and does not re-stage.
         state.agents.get_mut("a1").unwrap().snapshot.status = "running".into();
@@ -14388,5 +15637,16 @@ mod tests {
         state.selected_agent_id = Some("a".into());
         state.handle_dropped_paths(&["/repo/docs/plan.md".into(), "/elsewhere/plan.md".into()]);
         assert_eq!(state.composer_text, "@docs/plan.md @/elsewhere/plan.md ");
+    }
+
+    #[test]
+    fn grok_provider_is_named_grok_build() {
+        assert_eq!(provider_label("grok"), "Grok Build");
+        assert_eq!(provider_label("grok-cloud"), "Grok Build Cloud");
+        assert_eq!(provider_entry_name("grok", Some("Grok")), "Grok Build");
+        assert_eq!(provider_entry_name("grok", Some("Grok CLI")), "Grok Build");
+        assert_eq!(provider_entry_name("grok", Some("Grok Work")), "Grok Work");
+        assert_eq!(provider_entry_name("grok-cloud", Some("Grok Cloud")), "Grok Build Cloud");
+        assert_eq!(provider_entry_name("grok-cloud", Some("Grok Build Cloud")), "Grok Build Cloud");
     }
 }

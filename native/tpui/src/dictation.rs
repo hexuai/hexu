@@ -544,7 +544,7 @@ impl DictationController {
         actions
     }
 
-    /// Releases the mic when not in continuous (`keep_mic_warm`) mode.
+    /// Releases mic unless `keep_mic_warm`.
     fn finish_session_state(&mut self) {
         if self.keep_mic_warm && self.capture.is_some() {
             self.phase = DictationPhase::Listening;
@@ -560,7 +560,7 @@ impl DictationController {
         }
     }
 
-    /// Starts or ends a message, or opens or closes the microphone, depending on the mode.
+    /// Toggles the message or microphone according to mode.
     pub fn toggle_primary_action(&mut self, ctx: Option<egui::Context>, connected: bool) -> Vec<DictationAction> {
         match self.phase {
             DictationPhase::Recording => self.finish_recording(),
@@ -958,7 +958,7 @@ impl DictationController {
             // Brief retryable glitch (e.g., empty audio segment): return to listening quietly.
             self.phase = DictationPhase::Listening;
         } else {
-            // Nothing listens until the user tries again, so the microphone closes.
+            // Close mic until user retries.
             self.keep_mic_warm = false;
             self.finish_session_state();
             self.phase = DictationPhase::Error(error);

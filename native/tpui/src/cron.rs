@@ -1,5 +1,5 @@
-//! Cron expressions to English and back, with the daemon's rules: five numeric fields, no names,
-//! Sunday is 0. When neither day field starts with `*`, a day that matches either one runs.
+//! Convert cron to English and back using daemon rules. Five numeric fields, no names, Sunday = 0. If
+//! neither day field starts with `*`, either can match.
 
 const FIELDS: [(&str, u32, u32); 5] =
     [("minute", 0, 59), ("hour", 0, 23), ("day of month", 1, 31), ("month", 1, 12), ("weekday", 0, 6)];
@@ -140,7 +140,7 @@ fn capital(text: &str) -> String {
     chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
-/// The expression as a sentence, with `zone` after clock times. `None` when it is not valid.
+/// Sentence form of expression with `zone` after clock times (`None` if invalid).
 pub fn describe(expression: &str, zone: &str) -> Option<String> {
     let [minute, hour, dom, month, dow] = parse(expression).ok()?;
     let (time, clock) = time_phrase(minute, hour);
@@ -241,8 +241,7 @@ fn list(values: &[u32]) -> String {
     values.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
 }
 
-/// A cron expression for an English description. Every word has to be understood: a phrase that
-/// is half read would schedule something else than it says.
+/// Converts English to cron. Reject any unknown word to avoid scheduling the wrong time.
 pub fn from_english(text: &str) -> Result<String, String> {
     let lower = text.to_ascii_lowercase().replace([',', '&'], " and ").replace("a.m.", "am").replace("p.m.", "pm");
     let mut words: Vec<String> = Vec::new();
@@ -410,7 +409,7 @@ pub fn from_english(text: &str) -> Result<String, String> {
     Ok(format!("{minute} {hour} {} {} {weekdays}", or_any(&dates), or_any(&months)))
 }
 
-/// What was typed, as a cron expression: either one already, or English for one.
+/// Parses a cron expression or English schedule.
 pub fn read(input: &str) -> Result<String, String> {
     let words: Vec<&str> = input.split_whitespace().collect();
     let cron_like = !words.is_empty()
@@ -423,7 +422,7 @@ pub fn read(input: &str) -> Result<String, String> {
     }
 }
 
-/// How often, as picked with buttons. `Custom` is typed instead.
+/// Preset cadence button choice (`Custom` is typed).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Repeat {
     Minutes,

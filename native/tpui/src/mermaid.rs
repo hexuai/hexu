@@ -113,7 +113,7 @@ struct RasterState {
 struct CompiledDiagram {
     svg: Arc<str>,
     family: &'static str,
-    /// What the diagram covers, without the uneven margins that some kinds add.
+    /// Tight content bounds excluding uneven diagram margins.
     content: usvg::Rect,
     natural_size: Vec2,
     tree: usvg::Tree,
@@ -121,7 +121,7 @@ struct CompiledDiagram {
     rasters: Mutex<RasterState>,
 }
 
-/// The space a diagram has, and how large it may grow in it.
+/// Available bounds and maximum display size.
 #[derive(Clone, Copy)]
 struct Fit {
     bounds: Vec2,
@@ -316,7 +316,7 @@ impl CompiledDiagram {
         });
     }
 
-    /// The texture drawn for `longest` pixels. Until it is ready, the closest one there is.
+    /// Texture for `longest` px, falling back to closest cached size.
     fn texture(self: &Arc<Self>, ctx: &egui::Context, longest: u32) -> Option<TextureHandle> {
         let mut rasters = self.rasters();
         let exact = rasters.ready.iter().any(|r| r.longest == longest);
@@ -370,7 +370,7 @@ impl CompiledDiagram {
         painter.image(texture.id(), rect, uv, Color32::WHITE);
     }
 
-    /// Draws the diagram with `margin` around it, in its own units.
+    /// Rasterizes diagram with `margin` in diagram units.
     fn rasterize(&self, longest: u32, margin: f32) -> Option<ColorImage> {
         let size = self.natural_size + Vec2::splat(2.0 * margin);
         let scale = longest.clamp(1, MAX_RASTER_DIM) as f32 / size.max_elem();
@@ -547,7 +547,7 @@ fn format_render_error(err: &merman::RenderError) -> String {
     let raw = err.to_string();
     let first = raw.lines().find(|l| !l.trim().is_empty()).unwrap_or(&raw);
     let first = first.trim();
-    // The kind it names is internal, such as "flowchart-v2".
+    // Internal kind name (e.g. "flowchart-v2").
     let reason = first
         .strip_prefix("Diagram parse error (")
         .and_then(|rest| rest.split_once("): "));
@@ -657,7 +657,7 @@ fn copy_diagram_png(diagram: &CompiledDiagram) -> bool {
 struct ViewportState {
     zoom: f32,
     pan: Vec2,
-    /// When the wheel or a pinch last zoomed, in input time.
+    /// Last wheel/pinch zoom timestamp (input time).
     zoomed_at: f64,
 }
 
@@ -996,7 +996,7 @@ fn render_inline_canvas(
         ui.ctx().set_cursor_icon(cursor);
     }
 
-    if !zoomed && !pill_clicked {
+    if !zoomed && !pill_clicked && resp.contains_pointer() {
         resp.on_hover_ui_at_pointer(|ui| {
             tooltip_text(ui, p, "Click to open fullscreen · Ctrl+scroll to zoom", None);
         });
@@ -1072,7 +1072,7 @@ pub fn show_fullscreen_if_open(ctx: &egui::Context, p: &Palette) {
             );
 
             let cy = bar.center().y;
-            // Buttons from the right edge, with more room between groups.
+            // Right-aligned buttons with wider inter-group gaps.
             const PITCH: f32 = 34.0;
             const GROUP_GAP: f32 = 8.0;
             let mut x = bar.right() - 26.0;

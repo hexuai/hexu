@@ -69,7 +69,7 @@ pub struct Mark {
     pub offset: i64,
     pub size: u64,
     pub modified: i64,
-    /// What the lines before said about those that follow, as JSON.
+    /// Carried-forward JSON context from prior lines.
     pub state: String,
 }
 
@@ -199,7 +199,7 @@ fn unix_time(text: &str) -> Option<i64> {
     Some(text.parse::<jiff::Timestamp>().ok()?.as_second())
 }
 
-/// Collects events, and keeps one copy of the context that they share.
+/// Event collector deduplicating shared context.
 struct Events {
     list: Vec<Event>,
     context: Arc<Context>,
@@ -274,7 +274,7 @@ fn each_line(
     }
 }
 
-/// Counts the bytes that are read from a file for the progress.
+/// Counts bytes read from a file to track progress.
 struct Counted<'a> {
     file: File,
     shared: &'a Shared,
@@ -300,7 +300,7 @@ pub fn left(source: &Source, mark: &Mark) -> u64 {
     }
 }
 
-/// Reads what is new in a source since `mark`. `Ok(None)` means it was stopped.
+/// Reads incremental records since `mark` (`Ok(None)` if stopped).
 pub fn read(
     source: &Source,
     mark: &Mark,
@@ -354,7 +354,7 @@ pub fn read(
     Ok(Some((events, next)))
 }
 
-/// Passes on each line of a file that `zstd` has compressed.
+/// Streams lines from a `zstd`-compressed file.
 fn unpack(
     file: impl Read,
     shared: &Shared,
@@ -367,7 +367,7 @@ fn unpack(
             return Ok(None);
         }
     }
-    // It is read as a whole when it changes.
+    // Reread the whole file on change.
     Ok(Some(0))
 }
 
@@ -376,7 +376,7 @@ fn unpack(
 #[serde(default)]
 struct State {
     context: Context,
-    /// The id of a Codex session, which for a subagent is not that of the context.
+    /// Codex session ID (for subagents, differs from context ID).
     thread: String,
     /// The edits that Claude Code has started, with the lines that each adds and removes.
     edits: HashMap<String, (u64, u64)>,
@@ -454,7 +454,7 @@ impl Lines {
 
 // Claude Code
 
-/// Transcripts of subagents are beside a file that names their type.
+/// Subagent transcripts sit beside a type metadata file.
 fn claude_subagent(path: &Path) -> Option<String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -671,13 +671,13 @@ impl Lines {
             searches: searches.unwrap_or(0),
             ..Amount::default()
         };
-        // There is a line for each part of an answer, and copies in sessions that were forked.
+        // One line per reply part, plus duplicates in forked sessions.
         let id = if answer.id.is_empty() { &line.uuid } else { &answer.id };
         self.events.push(hash(&["claude", id]), at, amount);
         Some(())
     }
 
-    /// Remembers the edits in an answer until their results are known.
+    /// Tracks pending edits until tool results arrive.
     fn claude_calls(&mut self, line: &[u8]) -> Option<()> {
         let line: ClaudeLine<ClaudeResult> = serde_json::from_slice(line).ok()?;
         let Blocks::Some(blocks) = line.message.content else { return None };
@@ -687,7 +687,7 @@ impl Lines {
         Some(())
     }
 
-    /// The result of an edit in the transcript of a subagent, which has no patch.
+    /// Edit result in subagent transcript (no patch).
     fn claude_result(&mut self, line: &[u8]) -> Option<()> {
         let line: ClaudeLine<ClaudeResult> = serde_json::from_slice(line).ok()?;
         let at = unix_time(&line.timestamp).filter(|_| line.kind == "user")?;
@@ -703,7 +703,7 @@ impl Lines {
         Some(())
     }
 
-    /// The result of an edit with the patch that was applied.
+    /// Edit result carrying applied patch.
     fn claude_patch(&mut self, line: &[u8]) -> Option<()> {
         let patch = serde_json::from_slice::<ClaudeEdit>(line).ok()?.tool_use_result;
         let line: ClaudeLine<ClaudeResult> = serde_json::from_slice(line).ok()?;
@@ -832,7 +832,7 @@ impl Lines {
     fn codex(&mut self, line: &[u8]) -> Option<()> {
         let CodexLine { timestamp, kind, payload } = serde_json::from_slice(line).ok()?;
         match (&*kind, payload.kind.as_deref()) {
-            // Those that follow are of the session that a subagent was started by.
+            // Subsequent records belong to subagent's parent session.
             ("session_meta", _) if self.thread.is_empty() => {
                 self.thread = payload.id?;
                 let session = payload.session_id.unwrap_or_else(|| self.thread.clone());
@@ -1056,7 +1056,7 @@ fn open_database(path: &Path) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
-/// The events since a time in milliseconds, and the time of the newest message.
+/// Events since timestamp (ms) and newest message timestamp.
 fn open_code(
     path: &Path,
     since: i64,
@@ -1311,7 +1311,7 @@ fn antigravity(path: &Path, conversations: &Conversations) -> rusqlite::Result<V
         folder: folder.unwrap_or_default(),
         ..Context::default()
     });
-    // Steps have the time, and the id of the answer that they came from.
+    // Steps carry timestamp and originating answer ID.
     let mut times: HashMap<String, i64> = HashMap::new();
     let (mut earliest, mut latest) = (i64::MAX, 0);
     {

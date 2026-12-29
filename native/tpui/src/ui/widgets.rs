@@ -1,3 +1,4 @@
+use super::mode_rates;
 use crate::icons::{BrandIcon, FileIcon, Icon};
 use crate::flow;
 use crate::motion::{self, Hover};
@@ -543,7 +544,7 @@ impl<'a> IconButton<'a> {
         }
     }
 
-    /// For a button with other colours than the theme: tooltips keep those of the theme.
+    /// Theme palette for tooltips on custom-colored buttons.
     pub const fn tooltip_palette(mut self, p: &'a Palette) -> Self {
         self.tooltip_palette = Some(p);
         self
@@ -560,7 +561,7 @@ impl<'a> IconButton<'a> {
         self
     }
 
-    /// A 24 pt button with a 14 pt icon, for rows and toolbars inside panels.
+    /// 24 pt button, 14 pt icon (panel rows/toolbars).
     pub const fn small(mut self) -> Self {
         self.size = 24.0;
         self.icon_size = 14.0;
@@ -580,7 +581,7 @@ impl<'a> IconButton<'a> {
         self
     }
 
-    /// Fills the button in the warning colour, for an active risky mode.
+    /// Warning fill for active risky mode.
     pub const fn warning(mut self, warning: bool) -> Self {
         self.warning = warning;
         self
@@ -592,7 +593,7 @@ impl<'a> IconButton<'a> {
         self
     }
 
-    /// A 14 pt icon in a button of the usual size.
+    /// 14 pt icon in standard-size button.
     pub const fn small_icon(mut self) -> Self {
         self.icon_size = 14.0;
         self
@@ -651,8 +652,26 @@ impl<'a> IconButton<'a> {
             } else {
                 hover_fill(p).gamma_multiply(glow)
             };
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(radius), fill);
+            if let Some(g) = p.glass {
+                let style = if self.active || self.accent || self.warning {
+                    super::glass::GlassStyle::Pill
+                } else {
+                    super::glass::GlassStyle::Hover
+                };
+                super::glass::paint_glass_control(
+                    ui.painter(),
+                    rect,
+                    f32::from(radius),
+                    p,
+                    g,
+                    style,
+                    fill,
+                    if self.active || self.accent || self.warning { 1.0 } else { glow },
+                );
+            } else {
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(radius), fill);
+            }
         }
         paint_focus_ring(ui, p, rect, &resp);
         let tint = if self.danger && hot {
@@ -741,8 +760,7 @@ pub fn paint_edge_fade(ui: &Ui, view: Rect, direction: egui::Direction, hidden: 
     ui.painter().add(egui::Shape::gradient_rect(edge, direction, colors));
 }
 
-/// Fades text that spans `text` where `view` cuts it at the sides. `fill` is painted on the page
-/// behind it.
+/// Fades horizontal `text` overflow at `view` edges against background `fill`.
 pub fn paint_text_fades(ui: &Ui, view: Rect, text: Rangef, fill: Color32) {
     let fill = ui.stack().bg_color().blend(fill);
     let before = (view.left() - text.min).min(text.span());
@@ -772,7 +790,7 @@ pub fn show_with_end_fades<R>(
     output
 }
 
-/// Width of the column with the plus or minus sign of a changed line.
+/// Column width for diff `+`/`-` sign.
 pub fn diff_sign_width(font_size: f32) -> f32 {
     (font_size * 4.0 / 3.0).round()
 }
@@ -801,7 +819,7 @@ pub fn tooltip(resp: Response, p: &Palette, text: &str, shortcut: Option<&str>) 
     if !text.is_empty() {
         crate::render_cache::record_tooltip_rect(resp.interact_rect);
     }
-    // An overlay opened from the keyboard can cover a widget the pointer still rests on.
+    // Keyboard-opened overlay may cover a hovered widget.
     if text.is_empty() || !resp.contains_pointer() {
         return resp;
     }
@@ -848,6 +866,9 @@ pub fn tooltip_text(ui: &mut Ui, p: &Palette, text: &str, shortcut: Option<&str>
 
 /// Shows a longer text on hover, wrapped.
 pub fn text_tooltip(resp: Response, p: &Palette, text: &str, font: FontId) -> Response {
+    if text.is_empty() || !resp.contains_pointer() {
+        return resp;
+    }
     resp.on_hover_ui(|ui| {
         ui.set_max_width(520.0);
         egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
@@ -859,6 +880,9 @@ pub fn text_tooltip(resp: Response, p: &Palette, text: &str, font: FontId) -> Re
 
 /// A tooltip of prose lines and lines of code.
 pub fn lines_tooltip(resp: Response, p: &Palette, lines: &[(String, bool)]) -> Response {
+    if lines.is_empty() || !resp.contains_pointer() {
+        return resp;
+    }
     resp.on_hover_ui(|ui| {
         ui.set_max_width(520.0);
         egui::Frame::new().inner_margin(TOOLTIP_PAD).show(ui, |ui| {
@@ -889,6 +913,9 @@ pub fn key_cap(ui: &mut Ui, p: &Palette, keys: &str) {
         Stroke::new(1.0, p.border),
         StrokeKind::Inside,
     );
+    if let Some(g) = p.glass {
+        super::glass::paint_top_specular_rim(ui.painter(), rect, 4.0, g.rim_top.gamma_multiply(0.65));
+    }
     let left = rect.center().x - galley.size().x * 0.5;
     let top = key_cap_baseline(ui, rect) - first_baseline(&galley);
     ui.painter().galley(Pos2::new(left, top), galley, p.foreground_muted);
@@ -925,7 +952,7 @@ const KEY_CAP_HEIGHT: f32 = 18.0;
 
 /// The baseline that puts the capitals of a key cap in the middle of `rect`.
 fn key_cap_baseline(ui: &Ui, rect: Rect) -> f32 {
-    /// Height of a capital letter for each point of font size.
+    /// Cap-height per font point.
     const CAPITAL: f32 = 0.727;
     let height = ui_font(Weight::Medium, 11.0).size * CAPITAL;
     text_pixel(ui.painter(), rect.center().y + height * 0.5)
@@ -946,7 +973,7 @@ pub enum ButtonKind {
 }
 
 impl ButtonKind {
-    /// The room between an end of the button and its content.
+    /// Horizontal padding inside button.
     pub const fn padding(self) -> f32 {
         match self {
             Self::Ghost | Self::GhostDanger => 8.0,
@@ -979,7 +1006,7 @@ impl<'a> TextButton<'a> {
         self
     }
 
-    /// Puts a spinner in the place of the icon while what the button started goes on.
+    /// Replaces icon with spinner while action runs.
     pub const fn busy(mut self) -> Self {
         self.busy = true;
         self
@@ -1028,13 +1055,32 @@ impl<'a> TextButton<'a> {
                 p.status_danger,
             ),
         };
-        ui.painter().rect(
-            rect,
-            CONTROL_RADIUS,
-            fill,
-            Stroke::new(1.0, stroke),
-            StrokeKind::Inside,
-        );
+        if let Some(g) = p.glass {
+            let style = match self.kind {
+                ButtonKind::Primary => super::glass::GlassStyle::PrimaryButton,
+                ButtonKind::Secondary => super::glass::GlassStyle::SecondaryButton,
+                ButtonKind::Ghost => super::glass::GlassStyle::Hover,
+                ButtonKind::Danger | ButtonKind::GhostDanger => super::glass::GlassStyle::DangerButton,
+            };
+            super::glass::paint_glass_control(
+                ui.painter(),
+                rect,
+                f32::from(CONTROL_RADIUS.nw),
+                p,
+                g,
+                style,
+                fill,
+                glow,
+            );
+        } else {
+            ui.painter().rect(
+                rect,
+                CONTROL_RADIUS,
+                fill,
+                Stroke::new(1.0, stroke),
+                StrokeKind::Inside,
+            );
+        }
         paint_focus_ring(ui, p, rect, &resp);
         let mut x = rect.left() + pad;
         let mark = Pos2::new(x + 7.0, rect.center().y);
@@ -1095,7 +1141,20 @@ pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
     let (fill, edge) =
         if checked { (p.accent, p.accent) } else { (Color32::TRANSPARENT, p.foreground_extra_muted) };
     let stroke = Stroke::new(1.5, edge);
-    ui.painter().rect(rect, CornerRadius::same(3), fill, stroke, StrokeKind::Inside);
+    if checked && let Some(g) = p.glass {
+        super::glass::paint_glass_control(
+            ui.painter(),
+            rect,
+            3.0,
+            p,
+            g,
+            super::glass::GlassStyle::PrimaryButton,
+            fill,
+            0.35,
+        );
+    } else {
+        ui.painter().rect(rect, CornerRadius::same(3), fill, stroke, StrokeKind::Inside);
+    }
     if checked {
         paint_icon(ui, Icon::Check, center, 11.0, p.on_accent(p.accent));
     }
@@ -1124,14 +1183,32 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     let size = Vec2::new((galley.size().x + 12.0).ceil(), ui_row(18.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+    if let Some(g) = p.glass {
+        super::glass::paint_top_specular_rim(ui.painter(), rect, 5.0, g.rim_top.gamma_multiply(0.55));
+    }
     let pos = rect.center() - galley.size() * 0.5;
     ui.painter().galley(pos, galley, color);
     resp
 }
 
-/// Paints the hover fill of the row or button `id`. It shows at once, and fades when the pointer
-/// has left.
+/// Hover fill for row or button `id`. Appears immediately and fades on exit.
 pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadius, hot: bool) {
+    if let Some(g) = p.glass {
+        let glow = motion::hover(id, hot);
+        if glow > 0.0 {
+            super::glass::paint_glass_control(
+                ui.painter(),
+                rect,
+                f32::from(radius.nw),
+                p,
+                g,
+                super::glass::GlassStyle::Hover,
+                hover_fill(p),
+                glow,
+            );
+        }
+        return;
+    }
     match motion::point(id, hot) {
         Hover::On => _ = ui.painter().rect_filled(rect, radius, hover_fill(p)),
         Hover::Left(since) => pane::fading(ui.painter(), rect, radius, hover_fill(p), since),
@@ -1142,9 +1219,13 @@ pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadiu
 /// Paints a horizontal fill bar for a `0.0..=1.0` fraction.
 pub fn paint_meter(ui: &Ui, p: &Palette, rect: Rect, fraction: f32, color: Color32) {
     let radius = CornerRadius::same((rect.height() * 0.5) as u8);
-    ui.painter().rect_filled(rect, radius, neutral_fill(p));
     let id = ui.scope_id().with(("meter", rect.left() as i32, rect.top() as i32));
     let fraction = flow::toward(id, fraction.clamp(0.0, 1.0), 0.3 / rect.width().max(1.0));
+    if let Some(g) = p.glass {
+        super::glass::paint_glass_meter(ui.painter(), rect, fraction, color, g);
+        return;
+    }
+    ui.painter().rect_filled(rect, radius, neutral_fill(p));
     if fraction > 0.0 {
         let filled = Vec2::new(
             (rect.width() * fraction).max(rect.height()),
@@ -1163,7 +1244,7 @@ pub fn paint_meter_mark(painter: &egui::Painter, p: &Palette, rect: Rect, fracti
     painter.rect_filled(column, CornerRadius::same(1), p.foreground_muted);
 }
 
-/// Paints an anti-aliased clockwise radial quota ring starting at 12 o'clock.
+/// Anti-aliased clockwise quota ring from 12 o'clock.
 pub fn paint_quota_ring(
     ui: &Ui,
     p: &Palette,
@@ -1212,7 +1293,7 @@ pub fn paint_quota_ring(
 pub struct FieldStyle {
     pub mono: bool,
     pub password: bool,
-    /// Room on the left for what the caller draws there, such as a slash.
+    /// Left inset for caller overlays (e.g., `/`).
     pub inset: f32,
 }
 
@@ -1240,7 +1321,7 @@ pub fn text_field(
     put_line_edit(ui, p, inner, id, text, hint, font, style.password)
 }
 
-/// A text field, `width` wide, that grows with its text up to eight lines and then scrolls.
+/// `width`-wide input growing up to 8 lines before scrolling.
 pub fn growing_field(
     ui: &mut Ui,
     p: &Palette,
@@ -1346,8 +1427,22 @@ pub fn search_field_with_key(
 }
 
 fn paint_field_frame(ui: &Ui, p: &Palette, rect: Rect, id: Id) {
+    // Paint fill before stroke so translucent border blends over field, not background.
+    if let Some(g) = p.glass {
+        super::glass::paint_glass_control(
+            ui.painter(),
+            rect,
+            f32::from(CONTROL_RADIUS.nw),
+            p,
+            g,
+            super::glass::GlassStyle::Field,
+            field_fill(p),
+            0.0,
+        );
+    } else {
     // One after the other, or the translucent border would mix with what is behind the field.
-    ui.painter().rect_filled(rect, CONTROL_RADIUS, field_fill(p));
+        ui.painter().rect_filled(rect, CONTROL_RADIUS, field_fill(p));
+    }
     let stroke = field_stroke(ui, p, rect, id);
     ui.painter().rect_stroke(rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
 }
@@ -1365,7 +1460,7 @@ fn field_stroke(ui: &Ui, p: &Palette, rect: Rect, id: Id) -> Stroke {
 }
 
 /// Fields sit below the surface they are on: darker in dark themes, white in light ones.
-fn field_fill(p: &Palette) -> Color32 {
+pub fn field_fill(p: &Palette) -> Color32 {
     if p.dark {
         Color32::from_black_alpha(46)
     } else {
@@ -1373,7 +1468,7 @@ fn field_fill(p: &Palette) -> Color32 {
     }
 }
 
-/// Lays a frameless single-line editor on the vertical centre of `rect`.
+/// Frameless single-line editor vertically centered in `rect`.
 #[allow(clippy::too_many_arguments)]
 pub fn put_line_edit(
     ui: &mut Ui,
@@ -1389,24 +1484,423 @@ pub fn put_line_edit(
     let top = row_text_top(ui.painter(), rect.center().y, &font, row_h);
     let line = Rect::from_min_size(Pos2::new(rect.left(), top), Vec2::new(rect.width(), row_h));
     let under_caret = ui.painter().add(egui::Shape::Noop);
-    let edit = egui::TextEdit::singleline(text)
-        .id(id)
-        .font(font.clone())
-        .password(password)
-        .frame(egui::Frame::NONE)
-        .margin(egui::Margin::ZERO)
-        .desired_width(rect.width());
     restore_focus(ui.ctx(), id);
-    // A child keeps the caller's layout cursor where it was.
-    let resp = ui
-        .new_child(egui::UiBuilder::new().max_rect(line))
-        .put(line, edit);
+    let edit_font = font.clone();
+    let resp = show_text_edit(ui, p, id, text, false, password, Some(rect), |ui, text| {
+        let edit = egui::TextEdit::singleline(text)
+            .id(id)
+            .font(edit_font)
+            .password(password)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .desired_width(rect.width());
+        // Child UI preserves caller layout cursor.
+        ui.new_child(egui::UiBuilder::new().max_rect(line)).put(line, edit)
+    });
     if text.is_empty() {
         let color = p.foreground_extra_muted;
         let galley = truncated_galley(ui.painter(), hint, font, color, rect.width());
         paint_hint(ui, under_caret, id, line.min, galley);
     }
     resp
+}
+
+#[derive(Clone, Copy)]
+enum TextEditMenuAction {
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_MENU_CLIPBOARD: std::cell::RefCell<Option<crate::clipboard::ClipboardPaste>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn write_menu_clipboard_text(ctx: &egui::Context, text: &str) {
+    #[cfg(not(test))]
+    crate::clipboard::write_clipboard_text(ctx, text);
+    #[cfg(test)]
+    {
+        ctx.copy_text(text.to_owned());
+        TEST_MENU_CLIPBOARD.with(|cell| {
+            *cell.borrow_mut() = Some(crate::clipboard::ClipboardPaste::Text(text.to_owned()));
+        });
+    }
+}
+
+fn read_menu_clipboard_text() -> Option<String> {
+    #[cfg(not(test))]
+    {
+        crate::clipboard::read_clipboard_text()
+    }
+    #[cfg(test)]
+    {
+        TEST_MENU_CLIPBOARD.with(|cell| match cell.borrow().as_ref() {
+            Some(crate::clipboard::ClipboardPaste::Text(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        })
+    }
+}
+
+fn read_menu_clipboard_for_chat(next_id: u64) -> Option<crate::clipboard::ClipboardPaste> {
+    #[cfg(not(test))]
+    {
+        crate::clipboard::read_clipboard_for_chat(next_id)
+    }
+    #[cfg(test)]
+    {
+        let _ = next_id;
+        TEST_MENU_CLIPBOARD.with(|cell| cell.borrow().clone())
+    }
+}
+
+fn clamped_cursor_range(
+    state: &egui::text_edit::TextEditState,
+    text: &str,
+) -> egui::text::CCursorRange {
+    let max = text.chars().count();
+    match state.cursor.char_range() {
+        Some(mut range) => {
+            range.primary.index.0 = range.primary.index.0.min(max);
+            range.secondary.index.0 = range.secondary.index.0.min(max);
+            range
+        }
+        None => egui::text::CCursorRange::one(egui::text::CCursor::new(max)),
+    }
+}
+
+/// Shows a `TextEdit` built by `add_edit` with a right-click Cut/Copy/Paste/Delete/Select all menu.
+#[allow(clippy::too_many_arguments)]
+pub fn show_text_edit(
+    ui: &mut Ui,
+    p: &Palette,
+    id: Id,
+    text: &mut String,
+    multiline: bool,
+    password: bool,
+    hit_rect: Option<Rect>,
+    add_edit: impl FnOnce(&mut Ui, &mut String) -> Response,
+) -> Response {
+    show_text_edit_inner(ui, p, id, text, multiline, password, hit_rect, None, add_edit).0
+}
+
+/// Preserves selection across right-click, keeps focus while clicking menu rows, and applies actions.
+#[allow(clippy::too_many_arguments)]
+fn show_text_edit_inner(
+    ui: &mut Ui,
+    p: &Palette,
+    id: Id,
+    text: &mut String,
+    multiline: bool,
+    password: bool,
+    hit_rect: Option<Rect>,
+    next_image_id: Option<u64>,
+    add_edit: impl FnOnce(&mut Ui, &mut String) -> Response,
+) -> (Response, Vec<crate::clipboard::PastedImage>) {
+    // egui tracks one open popup per viewport; opening a context menu inside an existing menu
+    // would replace and close the parent menu.
+    let inside_menu = ui
+        .stack()
+        .iter()
+        .any(|stack| matches!(stack.kind(), Some(egui::UiKind::Popup | egui::UiKind::Menu)));
+    if inside_menu {
+        return (add_edit(ui, text), Vec::new());
+    }
+
+    let popup_id = id.with("popup");
+    let menu_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let (secondary_pressed, secondary_down, secondary_released, secondary_clicked, primary_any) =
+        ui.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Secondary),
+                i.pointer.button_down(egui::PointerButton::Secondary),
+                i.pointer.button_released(egui::PointerButton::Secondary),
+                i.pointer.secondary_clicked(),
+                i.pointer.button_pressed(egui::PointerButton::Primary)
+                    || i.pointer.button_down(egui::PointerButton::Primary)
+                    || i.pointer.button_released(egui::PointerButton::Primary),
+            )
+        });
+    let secondary_only = !primary_any && (secondary_pressed || secondary_down || secondary_released);
+    let had_focus = (secondary_only || menu_open) && ui.memory(|m| m.has_focus(id));
+    let pre_range = if had_focus && secondary_only {
+        egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range())
+    } else {
+        None
+    };
+
+    // Clicking a menu row (or right-clicking field padding) must not surrender focus from the
+    // TextEdit, which would collapse its selection before the menu action runs.
+    let pointer_on_menu = menu_open
+        && ui
+            .ctx()
+            .pointer_interact_pos()
+            .and_then(|pos| ui.ctx().layer_id_at(pos))
+            == Some(egui::LayerId::new(egui::PopupKind::Menu.order(), popup_id));
+    let hit_hovered = secondary_only && hit_rect.is_some_and(|r| ui.rect_contains_pointer(r));
+    let keep_focus = pointer_on_menu || (had_focus && hit_hovered);
+
+    let prev_surrender = if keep_focus {
+        let prev = ui.ctx().options(|o| o.input_options.surrender_focus_on);
+        ui.ctx().options_mut(|o| {
+            o.input_options.surrender_focus_on = egui::SurrenderFocusOn::Never;
+        });
+        Some(prev)
+    } else {
+        None
+    };
+
+    let mut resp = add_edit(ui, text);
+
+    if let Some(prev) = prev_surrender {
+        ui.ctx().options_mut(|o| {
+            o.input_options.surrender_focus_on = prev;
+        });
+    }
+
+    // Preserve selection on right-click press and prevent right-drag wiggle from selecting text.
+    if let Some(range) = pre_range
+        && (resp.hovered() || hit_hovered)
+    {
+        let should_restore = !secondary_pressed || !range.is_empty();
+        if should_restore && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            state.cursor.set_char_range(Some(range));
+            state.store(ui.ctx(), id);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    let padding_secondary_clicked =
+        ui.is_enabled() && secondary_clicked && !resp.secondary_clicked() && hit_hovered;
+    let open_menu = resp.secondary_clicked() || padding_secondary_clicked;
+    if padding_secondary_clicked && !resp.has_focus() {
+        resp.request_focus();
+    }
+
+    let mut pasted_images = Vec::new();
+    if menu_open || open_menu {
+        // Keep focus on Escape so Escape dismisses the menu without unfocusing the field.
+        if ui.memory(|m| m.has_focus(id)) {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    id,
+                    egui::EventFilter {
+                        escape: true,
+                        tab: multiline,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                    },
+                );
+            });
+        }
+
+        let editable = ui.is_enabled();
+        let state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        let range = clamped_cursor_range(&state, text);
+        let has_selection = !range.is_empty();
+        let has_text = !text.is_empty();
+        let mut action = None;
+
+        egui::Popup::menu(&resp)
+            .id(popup_id)
+            .open_memory(if open_menu {
+                Some(egui::SetOpenCommand::Bool(true))
+            } else if resp.clicked() {
+                Some(egui::SetOpenCommand::Bool(false))
+            } else {
+                None
+            })
+            .at_pointer_fixed()
+            .show(|ui| {
+                const NARROWEST: f32 = 150.0;
+                ui.set_min_width(NARROWEST);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let cut = MenuRow {
+                    icon: Some(Icon::Scissors),
+                    label: "Cut",
+                    shortcut: "Ctrl+X",
+                    ..Default::default()
+                };
+                if ui
+                    .add_enabled_ui(editable && !password && has_selection, |ui| menu_row(ui, p, cut))
+                    .inner
+                    .clicked()
+                {
+                    action = Some(TextEditMenuAction::Cut);
+                }
+                let copy = MenuRow {
+                    icon: Some(Icon::Copy),
+                    label: "Copy",
+                    shortcut: "Ctrl+C",
+                    ..Default::default()
+                };
+                if ui
+                    .add_enabled_ui(!password && has_selection, |ui| menu_row(ui, p, copy))
+                    .inner
+                    .clicked()
+                {
+                    action = Some(TextEditMenuAction::Copy);
+                }
+                let paste = MenuRow {
+                    icon: Some(Icon::ClipboardPaste),
+                    label: "Paste",
+                    shortcut: "Ctrl+V",
+                    ..Default::default()
+                };
+                if ui
+                    .add_enabled_ui(editable, |ui| menu_row(ui, p, paste))
+                    .inner
+                    .clicked()
+                {
+                    action = Some(TextEditMenuAction::Paste);
+                }
+                let delete = MenuRow {
+                    icon: Some(Icon::Trash),
+                    label: "Delete",
+                    ..Default::default()
+                };
+                if ui
+                    .add_enabled_ui(editable && has_selection, |ui| menu_row(ui, p, delete))
+                    .inner
+                    .clicked()
+                {
+                    action = Some(TextEditMenuAction::Delete);
+                }
+                menu_separator(ui, p);
+                let select_all = MenuRow {
+                    icon: Some(Icon::ListChecks),
+                    label: "Select all",
+                    shortcut: "Ctrl+A",
+                    ..Default::default()
+                };
+                if ui
+                    .add_enabled_ui(has_text, |ui| menu_row(ui, p, select_all))
+                    .inner
+                    .clicked()
+                {
+                    action = Some(TextEditMenuAction::SelectAll);
+                }
+            });
+
+        if let Some(action) = action {
+            apply_text_edit_menu_action(
+                ui,
+                id,
+                text,
+                multiline,
+                password,
+                next_image_id,
+                &mut resp,
+                &mut pasted_images,
+                action,
+            );
+        }
+    }
+
+    (resp, pasted_images)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_text_edit_menu_action(
+    ui: &Ui,
+    id: Id,
+    text: &mut String,
+    multiline: bool,
+    password: bool,
+    next_image_id: Option<u64>,
+    resp: &mut Response,
+    pasted_images: &mut Vec<crate::clipboard::PastedImage>,
+    action: TextEditMenuAction,
+) {
+    use egui::TextBuffer as _;
+    use egui::text::{CCursor, CCursorRange};
+
+    let ctx = ui.ctx();
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let range = clamped_cursor_range(&state, text);
+    let now = ui.input(|i| i.time);
+
+    let record_undo = |state: &mut egui::text_edit::TextEditState,
+                       before_range: CCursorRange,
+                       before_text: String,
+                       after_range: CCursorRange,
+                       after_text: &str| {
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(before_range, before_text));
+        undoer.feed_state(now, &(after_range, after_text.to_owned()));
+        state.set_undoer(undoer);
+    };
+
+    match action {
+        TextEditMenuAction::Copy => {
+            if !password && !range.is_empty() {
+                write_menu_clipboard_text(ctx, range.slice_str(text));
+            }
+        }
+        TextEditMenuAction::Cut => {
+            if !password && !range.is_empty() {
+                write_menu_clipboard_text(ctx, range.slice_str(text));
+                let before = text.clone();
+                let cursor = text.delete_selected(&range);
+                let after_range = CCursorRange::one(cursor);
+                record_undo(&mut state, range, before, after_range, text);
+                state.cursor.set_char_range(Some(after_range));
+                resp.mark_changed();
+            }
+        }
+        TextEditMenuAction::Delete => {
+            if !range.is_empty() {
+                let before = text.clone();
+                let cursor = text.delete_selected(&range);
+                let after_range = CCursorRange::one(cursor);
+                record_undo(&mut state, range, before, after_range, text);
+                state.cursor.set_char_range(Some(after_range));
+                resp.mark_changed();
+            }
+        }
+        TextEditMenuAction::Paste => {
+            let pasted_text = if let Some(next_id) = next_image_id {
+                match read_menu_clipboard_for_chat(next_id) {
+                    Some(crate::clipboard::ClipboardPaste::Images(imgs)) => {
+                        pasted_images.extend(imgs);
+                        None
+                    }
+                    Some(crate::clipboard::ClipboardPaste::Text(s)) => Some(s),
+                    None => None,
+                }
+            } else {
+                read_menu_clipboard_text()
+            };
+            if let Some(pasted) = pasted_text
+                && !pasted.is_empty()
+            {
+                let before = text.clone();
+                let mut cursor = text.delete_selected(&range);
+                if multiline {
+                    text.insert_text_at(&mut cursor, &pasted, usize::MAX);
+                } else {
+                    let single_line = pasted.replace(['\r', '\n'], " ");
+                    text.insert_text_at(&mut cursor, &single_line, usize::MAX);
+                }
+                let after_range = CCursorRange::one(cursor);
+                record_undo(&mut state, range, before, after_range, text);
+                state.cursor.set_char_range(Some(after_range));
+                resp.mark_changed();
+            }
+        }
+        TextEditMenuAction::SelectAll => {
+            let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+            state.cursor.set_char_range(Some(all));
+        }
+    }
+
+    state.store(ctx, id);
+    resp.request_focus();
+    ctx.request_repaint();
 }
 
 /// Paints the hint of an empty field at `pos`. egui would place it up to a pixel off the text
@@ -1433,7 +1927,7 @@ pub struct SelectStyle<'a> {
     pub tooltip: &'a str,
     /// `Some` draws a bordered field that wide; `None` draws a borderless pill around its text.
     pub width: Option<f32>,
-    /// The longest a pill's text may get before it is cut with an ellipsis.
+    /// Maximum pill text width before truncation with an ellipsis.
     pub max_text_width: f32,
     pub menu_width: f32,
     /// Opens the menu above the control even where there is room below. Such a menu gets all the
@@ -1442,7 +1936,7 @@ pub struct SelectStyle<'a> {
     pub tint: Option<Color32>,
 }
 
-/// A control that shows `text` and opens a menu filled by `content`.
+/// Select control displaying `text` with popup `content`.
 pub fn select(
     ui: &mut Ui,
     p: &Palette,
@@ -1489,13 +1983,32 @@ pub fn select(
     let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
     let hot = resp.hovered() || resp.has_focus() || open;
     if framed {
-        ui.painter().rect(
-            rect,
-            CONTROL_RADIUS,
-            field_fill(p),
-            Stroke::new(1.0, if hot { p.border_accent } else { p.border }),
-            StrokeKind::Inside,
-        );
+        if let Some(g) = p.glass {
+            super::glass::paint_glass_control(
+                ui.painter(),
+                rect,
+                f32::from(CONTROL_RADIUS.nw),
+                p,
+                g,
+                super::glass::GlassStyle::Field,
+                field_fill(p),
+                if hot { 1.0 } else { 0.0 },
+            );
+            ui.painter().rect_stroke(
+                rect,
+                CONTROL_RADIUS,
+                Stroke::new(1.0, if hot { p.border_accent } else { p.border }),
+                StrokeKind::Inside,
+            );
+        } else {
+            ui.painter().rect(
+                rect,
+                CONTROL_RADIUS,
+                field_fill(p),
+                Stroke::new(1.0, if hot { p.border_accent } else { p.border }),
+                StrokeKind::Inside,
+            );
+        }
     } else {
         let radius = CornerRadius::same((rect.height() * 0.5) as u8);
         paint_hover(ui, p, resp.id, rect, radius, hot);
@@ -1537,7 +2050,7 @@ pub fn select(
     let screen = ui.ctx().viewport_rect();
     let menu_width = style.menu_width.max(width).min(screen.width() - 16.0);
     let align = if style.opens_up { RectAlign::TOP_START } else { RectAlign::BOTTOM_START };
-    // A menu wider than the rest of the window moves left, clear of its edge.
+    // Shift left if menu would overflow window right edge.
     let left = rect.left().min(screen.right() - 8.0 - menu_width).max(screen.left());
     egui::Popup::menu(&resp)
         .id(popup_id)
@@ -1589,7 +2102,7 @@ pub struct ProjectMark<'a> {
 }
 
 impl ProjectMark<'_> {
-    fn paint(self, ui: &Ui, center: Pos2) {
+    pub(super) fn paint(self, ui: &Ui, center: Pos2) {
         let fallback = (identity_color(self.name), identity_initial(self.name));
         paint_project_icon(ui, center, 16.0, self.image, fallback);
     }
@@ -1601,6 +2114,7 @@ pub struct MenuRow<'a> {
     pub icon: Option<Icon>,
     pub icon_size: Option<f32>,
     pub effort_bars: Option<u8>,
+    pub usage_note: &'a str,
     /// A coloured brand mark in place of an icon.
     pub brand: Option<BrandIcon>,
     /// A project's icon in place of an icon.
@@ -1651,7 +2165,7 @@ impl MenuRow<'_> {
     }
 }
 
-/// The menu on a right click, as wide as its longest row.
+/// Right-click menu sized to widest row.
 pub fn context_menu(resp: &Response, rows: impl FnOnce(&mut Ui)) {
     const NARROWEST: f32 = 150.0;
     egui::Popup::context_menu(resp).show(|ui| {
@@ -1693,12 +2207,12 @@ pub fn menu_note(ui: &mut Ui, p: &Palette, text: &str) {
     });
 }
 
-/// Whether the [`context_menu`] of a row is open, which keeps the row lit.
+/// True while row's [`context_menu`] is open (keeps highlight).
 pub fn has_open_menu(ui: &Ui, resp: &Response) -> bool {
     egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(resp))
 }
 
-/// Paints a menu row across the menu's width. The current choice carries a check mark.
+/// Full-width menu row (checkmark when selected).
 pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let width = if ui.is_sizing_pass() { row.natural_width(ui) } else { ui.available_width() };
     let size = Vec2::new(width, ui_row(MENU_ROW_HEIGHT));
@@ -1767,7 +2281,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         key_cap(&mut slot, p, row.shortcut);
         right = slot.min_rect().left() - 10.0;
     }
-    // Details line up whether or not their row has the check mark.
+    // Align details consistently regardless of checkmark.
     if row.selected || row.submenu || !(row.detail.is_empty() || row.detail_at_edge) {
         right -= 22.0;
     }
@@ -1823,19 +2337,31 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         label_color,
     );
     resp.widget_info(|| {
-        WidgetInfo::selected(Role::Button, ui.is_enabled(), row.selected, row.label)
+        let mut info = WidgetInfo::selected(Role::Button, ui.is_enabled(), row.selected, row.label);
+        if (!row.usage_note.is_empty() || row.effort_bars.is_some() || matches!(row.icon, Some(Icon::Brain)))
+            && !row.detail.is_empty()
+            && let Some(label) = &mut info.label
+        {
+            label.push_str(", ");
+            label.push_str(row.detail);
+        }
+        info
     });
     if resp.clicked() && !row.submenu {
         ui.close();
     }
-    if !cut_off || !resp.contains_pointer() {
+    if !resp.contains_pointer() || (!cut_off && row.usage_note.is_empty()) {
         return resp;
     }
-    let whole = format!("{} · {}", row.label, row.detail);
+    let mut whole = format!("{} · {}", row.label, row.detail);
+    if !row.usage_note.is_empty() {
+        whole.push('\n');
+        whole.push_str(row.usage_note);
+    }
     text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
 }
 
-/// How wide a menu has to be for rows with these labels and details, within reason.
+/// Clamped menu width fitting `(label, detail)` rows.
 pub fn menu_width<'a>(ui: &Ui, rows: impl Iterator<Item = (&'a str, &'a str)>) -> f32 {
     let width = |text: &str, size: f32| {
         let font = ui_font(Weight::Regular, size);
@@ -1862,24 +2388,69 @@ fn model_rows(models: &[AgentModelDefinition]) -> Vec<(&str, &str)> {
     models.iter().map(|m| (m.name(), if source(m) { m.source() } else { "" })).collect()
 }
 
-pub fn thinking_menu_row<'a>(option: &'a ThinkingOption, selected: Option<&str>) -> MenuRow<'a> {
-    let bars = match option.id.as_str() {
-        "none" | "off" => Some(0),
-        "minimal" | "low" => Some(1),
-        "medium" => Some(2),
-        "high" => Some(3),
-        "xhigh" | "extra-high" | "extra_high" => Some(4),
-        "max" => Some(5),
-        "ultra" | "ultracode" => Some(6),
+fn thinking_menu_row<'a>(
+    option: &'a ThinkingOption,
+    selected: Option<&str>,
+    provider: &str,
+    model: &str,
+    usage: mode_rates::Usage,
+) -> MenuRow<'a> {
+    let level = |key: &str| match key {
+        "none" | "off" | "disabled" => Some((Some(0), "")),
+        "minimal" | "low" | "light" => Some((Some(1), "Fewer tokens")),
+        "medium" => Some((Some(2), "")),
+        "high" => Some((Some(3), "More tokens")),
+        "xhigh" | "extra-high" | "extra_high" | "extra high" | "extra" => Some((Some(4), "High token use")),
+        "ultrathink" => Some((Some(4), "Deeper this turn")),
+        "max" | "maximum" => Some((Some(5), "High token use")),
+        "ultra" if matches!(provider, "codex" | "codex-cloud") => Some((Some(6), "Max + subagents")),
+        "ultracode" | "ultra code" => Some((Some(6), "Extra agent work")),
+        "ultra" => Some((Some(6), "High token use")),
+        "persistent" => Some((None, "Longer runs")),
+        "on" | "enabled" | "pro" => Some((None, "More tokens")),
         _ => None,
     };
+    let (bars, fallback) = level(&option.id)
+        .or_else(|| level(&option.label.to_ascii_lowercase()))
+        .unwrap_or_default();
+    let (detail, usage_note) = mode_rates::effort_hint(provider, model, &option.id)
+        .unwrap_or_else(|| usage.hint(&option.id));
     MenuRow {
         effort_bars: bars,
         icon: bars.is_none().then_some(Icon::Brain),
         label: &option.label,
+        detail: if detail.is_empty() { fallback } else { detail },
+        usage_note,
         selected: selected == Some(option.id.as_str()),
         ..Default::default()
     }
+}
+
+pub fn thinking_menu_width() -> f32 {
+    ui_row(298.0)
+}
+
+pub fn thinking_menu(
+    ui: &mut Ui,
+    p: &Palette,
+    options: &[ThinkingOption],
+    selected: Option<&str>,
+    provider: &str,
+    model: &str,
+) -> Option<String> {
+    let usage = mode_rates::lookup(provider, model);
+    let mut picked = None;
+    for option in options {
+        let row = thinking_menu_row(option, selected, provider, model, usage);
+        if menu_row(ui, p, row).clicked() {
+            picked = Some(option.id.clone());
+        }
+    }
+    if !usage.label.is_empty() {
+        menu_separator(ui, p);
+        menu_note(ui, p, &format!("{}\n{}", usage.label, usage.note));
+    }
+    picked
 }
 
 pub fn permission_mode_icon(id: &str) -> Icon {
@@ -1969,11 +2540,12 @@ fn featured_models(models: &[AgentModelDefinition], tiers: &[ModelTier]) -> [Opt
 }
 
 /// The width of a menu with [`model_menu`] in it.
-pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition], allow_default: bool) -> f32 {
+pub fn model_menu_width(ui: &Ui, provider: &str, models: &[AgentModelDefinition], allow_default: bool) -> f32 {
     if models.len() > PLAIN_MODELS {
         return MAX_MENU_WIDTH;
     }
     let default = allow_default.then(|| default_model_row(models, false));
+    let has_rates = models.iter().any(|m| !mode_rates::lookup(provider, &m.id).label.is_empty());
     (menu_width(
         ui,
         model_rows(models)
@@ -1981,6 +2553,7 @@ pub fn model_menu_width(ui: &Ui, models: &[AgentModelDefinition], allow_default:
             .chain(default.map(|row| (row.label, row.detail))),
     ) + 22.0 + 12.0)
         .max(default.map_or(0.0, |row| row.natural_width(ui) + 10.0))
+        .max(if has_rates { ui_row(340.0) } else { 0.0 })
         .min(MAX_MENU_WIDTH)
 }
 
@@ -2004,6 +2577,7 @@ fn default_model_row(models: &[AgentModelDefinition], selected: bool) -> MenuRow
 pub fn model_menu(
     ui: &mut Ui,
     p: &Palette,
+    provider: &str,
     models: &[AgentModelDefinition],
     selected: Option<&str>,
     allow_default: bool,
@@ -2076,13 +2650,24 @@ pub fn model_menu(
                 if let Some(i) = *entry {
                     let model = &models[i];
                     let brand = BrandIcon::for_model(&model.id, model.name(), &model.provider);
-                    let (label, detail) = rows[i];
+                    let (label, source) = rows[i];
+                    let usage = mode_rates::lookup(provider, &model.id);
+                    let combined;
+                    let detail = match (source, usage.label) {
+                        ("", rate) => rate,
+                        (_, "") => source,
+                        _ => {
+                            combined = format!("{source} · {}", usage.label);
+                            &combined
+                        }
+                    };
                     let row = MenuRow {
                         icon: brand.is_none().then_some(Icon::Sparkles),
                         brand,
                         icon_size: Some(tiers[i].icon_size()),
                         label,
                         detail,
+                        usage_note: usage.note,
                         selected: selected == Some(model.id.as_str()),
                         ..Default::default()
                     };
@@ -2131,7 +2716,7 @@ impl MenuFilter {
     }
 }
 
-/// A field above the rows of a menu. It has the focus and is empty when the menu opens.
+/// Auto-focused filter field cleared on menu open.
 pub fn menu_filter(ui: &mut Ui, p: &Palette, hint: &str) -> MenuFilter {
     let id = ui.scope_id().with("menu_filter_text");
     let opened = menu_opened(ui);
@@ -2242,7 +2827,7 @@ pub fn segmented_control<T: Copy + PartialEq>(
             picked = Some(*value);
         }
     }
-    pill.paint(ui, 4, if p.dark { p.surface3 } else { p.surface0 });
+    pill.paint_styled(ui, p, 4, if p.dark { p.surface3 } else { p.surface0 });
     picked
 }
 
@@ -2256,8 +2841,33 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
     let on = flow::presence(resp.id.with("on"), *value);
     let off_fill = if p.dark { p.surface3 } else { p.surface4 };
     let fill = off_fill.lerp_to_gamma(p.accent, on);
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(10), fill);
+    if let Some(g) = p.glass {
+        super::glass::paint_glass_control(
+            ui.painter(),
+            rect,
+            10.0,
+            p,
+            g,
+            if on > 0.5 {
+                super::glass::GlassStyle::PrimaryButton
+            } else {
+                super::glass::GlassStyle::Field
+            },
+            fill,
+            on * 0.6,
+        );
+        if on <= 0.5 {
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(10),
+                Stroke::new(1.0, p.border_accent),
+                StrokeKind::Inside,
+            );
+        }
+    } else {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(10), fill);
+    }
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_stroke(
             rect,
@@ -2268,8 +2878,11 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
     }
     let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, on);
     let knob = Color32::WHITE.lerp_to_gamma(p.on_accent(p.accent), on);
-    ui.painter()
-        .circle_filled(Pos2::new(x, rect.center().y), 7.0, knob);
+    if let Some(g) = p.glass {
+        super::glass::paint_glass_orb(ui.painter(), Pos2::new(x, rect.center().y), 7.0, knob, g, 0.8);
+    } else {
+        ui.painter().circle_filled(Pos2::new(x, rect.center().y), 7.0, knob);
+    }
     resp.widget_info(|| {
         WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, label)
     });
@@ -2278,16 +2891,24 @@ pub fn toggle_switch(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str) ->
 
 /// A bordered surface that spans the available width.
 pub fn card<R>(ui: &mut Ui, p: &Palette, content: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(p.surface1)
+    let fill = if p.glass.is_some() {
+        Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 212)
+    } else {
+        p.surface1
+    };
+    let shown = egui::Frame::new()
+        .fill(fill)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             content(ui)
-        })
-        .inner
+        });
+    if let Some(g) = p.glass {
+        super::glass::paint_glass_overlay_chrome(ui.painter(), shown.response.rect, 8.0, g, 0.78);
+    }
+    shown.inner
 }
 
 /// A bordered block of code or a preview: a bar with a muted title and buttons, a rule, and the
@@ -2332,6 +2953,10 @@ pub fn titled_block(
             hairline(ui, p);
             content(ui);
         });
+    // Paint last so horizontal scroll fades don't cover corners.
+    if let Some(g) = p.glass {
+        super::glass::paint_glass_overlay_chrome(ui.painter(), block.response.rect, 8.0, g, 0.72);
+    }
     // Painted last: the fade of code that scrolls sideways would cover it at the corners.
     ui.painter()
         .rect_stroke(block.response.rect, radius, stroke, StrokeKind::Inside);
@@ -2340,6 +2965,16 @@ pub fn titled_block(
 /// A copy button that shows a check mark for a moment after a click.
 pub fn copy_button(ui: &mut Ui, p: &Palette, tooltip: &str, text: &str) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+    show_copy_button(ui, p, rect, resp, tooltip, text);
+}
+
+/// A [`copy_button`] that takes no space in the layout.
+pub fn copy_button_at(ui: &Ui, p: &Palette, rect: Rect, id: egui::Id, tooltip: &str, text: &str) {
+    let resp = ui.interact(rect, id, Sense::click());
+    show_copy_button(ui, p, rect, resp, tooltip, text);
+}
+
+fn show_copy_button(ui: &Ui, p: &Palette, rect: Rect, resp: Response, tooltip: &str, text: &str) {
     if resp.clicked() {
         crate::clipboard::write_clipboard_text(ui.ctx(), text);
         mark_copied(ui, resp.id);
@@ -2409,7 +3044,7 @@ fn vertical_rule_rects(x: f32, y: Rangef, ppp: f32) -> impl Iterator<Item = (Rec
     pixel_line(x, ppp).map(move |(x, share)| (Rect::from_x_y_ranges(x, y), share))
 }
 
-/// A key press that scrolls the content on screen, up when negative.
+/// Scroll key delta (negative = up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollKey {
     Line(f32),
@@ -2446,7 +3081,7 @@ impl ScrollKey {
         })
     }
 
-    /// Leaves the key to the next [`scroll_with_key`] of this frame.
+    /// Queues key for next [`scroll_with_key`] this frame.
     pub fn set(self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
         ctx.data_mut(|d| {
@@ -2508,9 +3143,14 @@ pub fn scroll_with_key(ui: &Ui, height: f32, can_scroll: bool) {
 
 /// Scrolls a centred column at most `max_width` wide, with the same margins on both sides.
 pub fn page(ui: &mut Ui, id_salt: &str, max_width: f32, content: impl FnOnce(&mut Ui)) {
+    page_shifted(ui, id_salt, max_width, 0.0, content);
+}
+
+/// Like [`page`], with the column `shift` further to the left.
+pub fn page_shifted(ui: &mut Ui, id_salt: &str, max_width: f32, shift: f32, content: impl FnOnce(&mut Ui)) {
     let avail = ui.available_width();
     let width = page_column(avail, max_width);
-    let left = ((avail - width) * 0.5).floor().max(0.0);
+    let left = (((avail - width) * 0.5).floor() - shift).max(0.0);
     let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
     kept_scroll(ui, id_salt, area, |ui, area| {
         area.show(ui, |ui| {
@@ -2535,7 +3175,7 @@ pub fn page(ui: &mut Ui, id_salt: &str, max_width: f32, content: impl FnOnce(&mu
     });
 }
 
-/// The width of a page's content where `avail` is free.
+/// Content column width within `avail`.
 pub fn page_column(avail: f32, max_width: f32) -> f32 {
     let margin = if avail < 560.0 { 16.0 } else { 24.0 };
     (avail - 2.0 * margin).clamp(200.0, max_width).floor()
@@ -2757,7 +3397,7 @@ pub fn paint_cached_text(
     rect
 }
 
-/// Text wrapped at `width`, on the same line height as message text (cached).
+/// Cached wrapped galley at `width` using message line height.
 pub fn wrapped_galley(
     ui: &Ui,
     text: &str,
@@ -2785,7 +3425,7 @@ fn wrapped_job(text: &str, font_id: FontId, color: Color32, width: f32) -> egui:
     job
 }
 
-/// Height of a line in a [`message_editor`], where rows are whole pixels tall.
+/// Whole-pixel line height for [`message_editor`].
 fn message_line(ui: &Ui, font_size: f32) -> f32 {
     crate::markdown::line_height(font_size, 1.4).round_to_pixels(ui.pixels_per_point())
 }
@@ -2808,6 +3448,35 @@ pub fn message_editor(
     hint: &str,
     rows: usize,
 ) -> Response {
+    message_editor_inner(ui, p, text, id, font, hint, rows, None).0
+}
+
+/// Message textarea that also attaches clipboard images on context-menu Paste.
+#[allow(clippy::too_many_arguments)]
+pub fn message_editor_for_chat(
+    ui: &mut Ui,
+    p: &Palette,
+    text: &mut String,
+    id: egui::Id,
+    font: FontId,
+    hint: &str,
+    rows: usize,
+    next_image_id: u64,
+) -> (Response, Vec<crate::clipboard::PastedImage>) {
+    message_editor_inner(ui, p, text, id, font, hint, rows, Some(next_image_id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn message_editor_inner(
+    ui: &mut Ui,
+    p: &Palette,
+    text: &mut String,
+    id: egui::Id,
+    font: FontId,
+    hint: &str,
+    rows: usize,
+    next_image_id: Option<u64>,
+) -> (Response, Vec<crate::clipboard::PastedImage>) {
     let hint_color = p.foreground_extra_muted;
     let hint = wrapped_galley(ui, hint, font.clone(), hint_color, ui.available_width());
     let mut min_height = message_line(ui, font.size) * rows as f32;
@@ -2825,6 +3494,7 @@ pub fn message_editor(
             const { std::cell::RefCell::new(None) };
     }
     let font_bits = font.size.to_bits();
+    let edit_font = font.clone();
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
         let s = text.as_str();
         let w_bits = width.to_bits();
@@ -2870,21 +3540,33 @@ pub fn message_editor(
         });
         galley
     };
-    let resp = ui.add(
-        egui::TextEdit::multiline(text)
-            .id(id)
-            .font(font.clone())
-            .layouter(&mut layouter)
-            .frame(egui::Frame::NONE)
-            .margin(egui::Margin::ZERO)
-            .desired_rows(1)
-            .min_size(Vec2::new(0.0, min_height))
-            .desired_width(f32::INFINITY),
+    let (resp, images) = show_text_edit_inner(
+        ui,
+        p,
+        id,
+        text,
+        true,
+        false,
+        None,
+        next_image_id,
+        |ui, text| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .id(id)
+                    .font(edit_font)
+                    .layouter(&mut layouter)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .desired_rows(1)
+                    .min_size(Vec2::new(0.0, min_height))
+                    .desired_width(f32::INFINITY),
+            )
+        },
     );
     if text.is_empty() {
         paint_hint(ui, under_caret, id, resp.rect.min, hint);
     }
-    resp
+    (resp, images)
 }
 
 /// Shows selectable text at `pos` without moving the layout cursor.
@@ -2948,13 +3630,21 @@ pub fn confirm_dialog(
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(p.surface1)
+            let fill = if p.glass.is_some() {
+                Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 236)
+            } else {
+                p.surface1
+            };
+            let shown = egui::Frame::new()
+                .fill(fill)
                 .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
                 .corner_radius(CornerRadius::same(12))
                 .shadow(ui.visuals().window_shadow)
                 .inner_margin(egui::Margin::same(PAD as i8))
                 .show(ui, dialog);
+            if let Some(g) = p.glass {
+                super::glass::paint_glass_overlay_chrome(ui.painter(), shown.response.rect, 12.0, g, 0.92);
+            }
         });
     (confirmed || cancel).then_some(confirmed)
 }
@@ -2980,7 +3670,7 @@ pub fn notice(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, message: &str) {
         .show(ui, |ui| icon_line(ui, p, icon, tint, message));
 }
 
-/// A text across the whole width, with an icon before its first row.
+/// Full-width text with leading icon on first line.
 pub fn icon_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str) {
     let width = ui.available_width();
     let font = ui_font(Weight::Regular, 13.0);
@@ -3053,7 +3743,7 @@ pub fn pulse_phase(anim_time: f64) -> f32 {
     ((anim_time * 3.5).sin() * 0.5 + 0.5) as f32
 }
 
-/// Like [`paint_truncated_text`], for the label of a running tool call: it pulses between two tints.
+/// [`paint_truncated_text`] pulsing between two tints (running tool label).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_pulsing_text(
     painter: &egui::Painter,
@@ -3081,7 +3771,7 @@ pub fn paint_pulsing_text(
     size.x
 }
 
-/// Paints a line of text, vertically centred on `at`, with a light that sweeps along it.
+/// Paints vertically centered line at `at` with sweeping highlight.
 pub fn paint_shimmer_text(
     painter: &egui::Painter,
     at: Pos2,
@@ -3336,6 +4026,63 @@ pub fn text_baselines(ppp: f32, mut content: impl FnMut(&mut Ui)) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    fn assert_picker_detail(output: &egui::FullOutput, label: &str, detail: &str) {
+        let position = |value: &str| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == value => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).expect(value)
+        };
+        let name = position(label);
+        let rate = position(detail);
+        assert!(rate.x > name.x && (rate.y - name.y).abs() < 3.0, "{label} · {detail}");
+    }
+
+    #[test]
+    fn reasoning_and_speed_are_separate_in_the_picker() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let options: Vec<ThinkingOption> = serde_json::from_str(
+            r#"[{"id":"high"}, {"id":"max"}, {"id":"ultra"}, {"id":"ultrafast","label":"Ultrafast"}]"#,
+        ).unwrap();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(thinking_menu_width() - 10.0);
+            thinking_menu(ui, &state.palette, &options, Some("max"), "codex", "gpt-6.2-astra");
+        });
+        output.textures_delta.clear();
+        for (label, detail) in [
+            ("High", "More tokens"), ("Max", "High token use"),
+            ("Ultra", "Max + subagents"), ("Ultrafast", "6× included"),
+        ] {
+            assert_picker_detail(&output, label, detail);
+        }
+    }
+
+    #[test]
+    fn opus_sample_is_visible_next_to_max() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let options: Vec<ThinkingOption> = serde_json::from_str(r#"[{"id":"xhigh"}, {"id":"max"}]"#).unwrap();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(thinking_menu_width() - 10.0);
+            thinking_menu(ui, &state.palette, &options, Some("max"), "claude", "claude-opus-5-5");
+        });
+        output.textures_delta.clear();
+        assert_picker_detail(&output, "Max", "5–10× vs Extra high (sample)");
+        assert_picker_detail(&output, "Extra high", "Ultrathink · more tokens");
+    }
+
+    #[test]
+    fn model_picker_shows_usage_even_without_reasoning_options() {
+        let (ctx, state) = crate::ui::tests::test_ctx_and_state();
+        let id = "grok-4.7";
+        let models = [AgentModelDefinition { id: id.into(), label: "Grok 4.7".into(), ..Default::default() }];
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(model_menu_width(ui, "grok", &models, false) - 10.0);
+            model_menu(ui, &state.palette, "grok", &models, Some(id), false, 0.0);
+        });
+        output.textures_delta.clear();
+        assert_picker_detail(&output, "Grok 4.7", "Fast 2× · 3× over 256K");
+    }
+
     #[test]
     fn picker_features_one_newest_model_per_tier() {
         let models = [
@@ -3536,7 +4283,7 @@ mod tests {
                     let style = SelectStyle { max_text_width: 100.0, ..Default::default() };
                     select(ui, &p, "model", "Model", style, |ui| {
                         let row = MENU_SEPARATOR_HEIGHT + ui_row(MENU_ROW_HEIGHT);
-                        model_menu(ui, &p, &models, None, true, if has_row_below { row } else { 0.0 });
+                        model_menu(ui, &p, "codex", &models, None, true, if has_row_below { row } else { 0.0 });
                         if has_row_below {
                             menu_separator(ui, &p);
                             menu_row(ui, &p, MenuRow { label: "Below", ..Default::default() });
@@ -3728,7 +4475,7 @@ mod tests {
     #[test]
     fn keys_scroll_a_page() {
         let ctx = egui::Context::default();
-        // Presses `key` and returns how far down the page is once it stands still.
+        // Presses `key` and returns settled scroll offset.
         let scrolled = |key: Option<egui::Key>| {
             let mut top = 0.0;
             for i in 0..90 {
@@ -3858,5 +4605,397 @@ mod tests {
                 assert!((baselines[0] - (cy + 4.0) * ppp).abs() <= 0.6, "{baselines:?} at {ppp}, {cy}");
             }
         }
+    }
+
+    fn find_text_center_in_shape(shape: &egui::Shape, needle: &str) -> Option<Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == needle => {
+                Some(t.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(v) => v.iter().find_map(|s| find_text_center_in_shape(s, needle)),
+            _ => None,
+        }
+    }
+
+    fn find_menu_label(output: &egui::FullOutput, label: &str) -> Option<Pos2> {
+        output
+            .shapes
+            .iter()
+            .find_map(|cs| find_text_center_in_shape(&cs.shape, label))
+    }
+
+    fn run_step(
+        ctx: &egui::Context,
+        time: &mut f64,
+        events: Vec<egui::Event>,
+        content: impl FnMut(&mut Ui),
+    ) -> egui::FullOutput {
+        *time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(SCREEN),
+            time: Some(*time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, content);
+        out.textures_delta.clear();
+        out
+    }
+
+    fn right_click_with_wiggle(
+        ctx: &egui::Context,
+        time: &mut f64,
+        at: Pos2,
+        mut content: impl FnMut(&mut Ui),
+    ) -> egui::FullOutput {
+        let mods = egui::Modifiers::NONE;
+        let btn = egui::PointerButton::Secondary;
+        // Hover
+        run_step(ctx, time, vec![egui::Event::PointerMoved(at)], &mut content);
+        // Secondary press
+        run_step(
+            ctx,
+            time,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton { pos: at, button: btn, pressed: true, modifiers: mods },
+            ],
+            &mut content,
+        );
+        // Hold + 2px wiggle before release (must not drag-select or drop selection)
+        let wiggled = at + Vec2::new(2.0, 0.0);
+        run_step(ctx, time, vec![egui::Event::PointerMoved(wiggled)], &mut content);
+        // Secondary release -> opens popup
+        run_step(
+            ctx,
+            time,
+            vec![
+                egui::Event::PointerMoved(wiggled),
+                egui::Event::PointerButton {
+                    pos: wiggled,
+                    button: btn,
+                    pressed: false,
+                    modifiers: mods,
+                },
+            ],
+            &mut content,
+        );
+        // Extra frame so popup exits sizing pass and is laid out for hit-testing
+        run_step(ctx, time, vec![egui::Event::PointerMoved(wiggled)], &mut content)
+    }
+
+    fn left_click(
+        ctx: &egui::Context,
+        time: &mut f64,
+        at: Pos2,
+        mut content: impl FnMut(&mut Ui),
+    ) -> egui::FullOutput {
+        let mods = egui::Modifiers::NONE;
+        let btn = egui::PointerButton::Primary;
+        run_step(ctx, time, vec![egui::Event::PointerMoved(at)], &mut content);
+        run_step(
+            ctx,
+            time,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton { pos: at, button: btn, pressed: true, modifiers: mods },
+            ],
+            &mut content,
+        );
+        run_step(
+            ctx,
+            time,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton { pos: at, button: btn, pressed: false, modifiers: mods },
+            ],
+            &mut content,
+        )
+    }
+
+    fn set_test_clipboard(val: Option<crate::clipboard::ClipboardPaste>) {
+        TEST_MENU_CLIPBOARD.with(|cell| *cell.borrow_mut() = val);
+    }
+
+    fn test_clipboard_text() -> Option<String> {
+        TEST_MENU_CLIPBOARD.with(|cell| match cell.borrow().as_ref() {
+            Some(crate::clipboard::ClipboardPaste::Text(s)) => Some(s.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn text_field_context_menu_copy_cut_paste_delete_select_all_and_undo() {
+        set_test_clipboard(None);
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut text = "hello world".to_owned();
+        let mut time = 0.0;
+        let field_id = std::cell::Cell::new(Id::NULL);
+        let field_rect = std::cell::Cell::new(Rect::NOTHING);
+        let changed = std::cell::Cell::new(false);
+
+        let render = |ui: &mut Ui, text: &mut String| {
+            let resp = text_field(ui, &p, "ctx_test", text, "hint", 240.0, FieldStyle::default());
+            field_id.set(resp.id);
+            field_rect.set(resp.rect);
+            changed.set(resp.changed());
+        };
+
+        // Initial render + focus + select "world" (6..11).
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+        let id = field_id.get();
+        ctx.memory_mut(|m| m.request_focus(id));
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(6),
+            egui::text::CCursor::new(11),
+        )));
+        state.store(&ctx, id);
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+
+        // 1. Right-click (with wiggle) preserves selection and opens menu; click Copy.
+        let out = right_click_with_wiggle(&ctx, &mut time, field_rect.get().center(), |ui| {
+            render(ui, &mut text)
+        });
+        assert_eq!(
+            egui::TextEdit::load_state(&ctx, id)
+                .and_then(|s| s.cursor.char_range())
+                .map(|r| {
+                    let s = r.as_sorted_char_range();
+                    s.start.0..s.end.0
+                }),
+            Some(6..11),
+            "right-click must preserve selection"
+        );
+        let copy_pos = find_menu_label(&out, "Copy").expect("Copy row should be visible");
+        left_click(&ctx, &mut time, copy_pos, |ui| render(ui, &mut text));
+        assert_eq!(test_clipboard_text().as_deref(), Some("world"));
+        assert_eq!(text, "hello world");
+        assert!(ctx.memory(|m| m.has_focus(id)), "Copy keeps focus");
+
+        // 2. Right-click and Cut "world", then Undo with Ctrl+Z.
+        let out = right_click_with_wiggle(&ctx, &mut time, field_rect.get().center(), |ui| {
+            render(ui, &mut text)
+        });
+        let cut_pos = find_menu_label(&out, "Cut").expect("Cut row should be visible");
+        left_click(&ctx, &mut time, cut_pos, |ui| render(ui, &mut text));
+        assert_eq!(text, "hello ");
+        assert!(changed.get(), "Cut marks response changed");
+        assert_eq!(test_clipboard_text().as_deref(), Some("world"));
+        assert!(ctx.memory(|m| m.has_focus(id)), "Cut keeps focus");
+
+        // Ctrl+Z restores "hello world".
+        let undo_ev = vec![egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }];
+        run_step(&ctx, &mut time, undo_ev, |ui| render(ui, &mut text));
+        assert_eq!(text, "hello world", "Ctrl+Z should undo context-menu Cut");
+
+        // 3. Select all + Paste single-line with newline normalized to space.
+        let out = right_click_with_wiggle(&ctx, &mut time, field_rect.get().center(), |ui| {
+            render(ui, &mut text)
+        });
+        let select_all_pos =
+            find_menu_label(&out, "Select all").expect("Select all row should be visible");
+        left_click(&ctx, &mut time, select_all_pos, |ui| render(ui, &mut text));
+        assert_eq!(
+            egui::TextEdit::load_state(&ctx, id)
+                .and_then(|s| s.cursor.char_range())
+                .map(|r| {
+                    let s = r.as_sorted_char_range();
+                    s.start.0..s.end.0
+                }),
+            Some(0..11)
+        );
+        set_test_clipboard(Some(crate::clipboard::ClipboardPaste::Text("line1\nline2".to_owned())));
+        let out = right_click_with_wiggle(&ctx, &mut time, field_rect.get().center(), |ui| {
+            render(ui, &mut text)
+        });
+        let paste_pos = find_menu_label(&out, "Paste").expect("Paste row should be visible");
+        left_click(&ctx, &mut time, paste_pos, |ui| render(ui, &mut text));
+        assert_eq!(text, "line1 line2", "single-line paste replaces newlines with spaces");
+        assert!(changed.get());
+
+        // 4. Select all + Delete clears text without overwriting clipboard.
+        let out = right_click_with_wiggle(&ctx, &mut time, field_rect.get().center(), |ui| {
+            render(ui, &mut text)
+        });
+        let select_all_pos = find_menu_label(&out, "Select all").unwrap();
+        left_click(&ctx, &mut time, select_all_pos, |ui| render(ui, &mut text));
+        let out = right_click_with_wiggle(&ctx, &mut time, field_rect.get().center(), |ui| {
+            render(ui, &mut text)
+        });
+        let delete_pos = find_menu_label(&out, "Delete").expect("Delete row should be visible");
+        left_click(&ctx, &mut time, delete_pos, |ui| render(ui, &mut text));
+        assert_eq!(text, "");
+        assert_eq!(test_clipboard_text().as_deref(), Some("line1\nline2"));
+    }
+
+    #[test]
+    fn password_field_disables_copy_and_cut() {
+        set_test_clipboard(Some(crate::clipboard::ClipboardPaste::Text("prior".to_owned())));
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut text = "secret123".to_owned();
+        let mut time = 0.0;
+        let field_id = std::cell::Cell::new(Id::NULL);
+        let field_rect = std::cell::Cell::new(Rect::NOTHING);
+        let style = FieldStyle { password: true, ..Default::default() };
+
+        let render = |ui: &mut Ui, text: &mut String| {
+            let resp = text_field(ui, &p, "pw_test", text, "password", 240.0, style);
+            field_id.set(resp.id);
+            field_rect.set(resp.rect);
+        };
+
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+        let id = field_id.get();
+        ctx.memory_mut(|m| m.request_focus(id));
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(9),
+        )));
+        state.store(&ctx, id);
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+
+        let out = right_click_with_wiggle(&ctx, &mut time, field_rect.get().center(), |ui| {
+            render(ui, &mut text)
+        });
+        let copy_pos = find_menu_label(&out, "Copy").unwrap();
+        left_click(&ctx, &mut time, copy_pos, |ui| render(ui, &mut text));
+        assert_eq!(test_clipboard_text().as_deref(), Some("prior"), "Copy must not leak password");
+
+        let out = right_click_with_wiggle(&ctx, &mut time, field_rect.get().center(), |ui| {
+            render(ui, &mut text)
+        });
+        let cut_pos = find_menu_label(&out, "Cut").unwrap();
+        left_click(&ctx, &mut time, cut_pos, |ui| render(ui, &mut text));
+        assert_eq!(text, "secret123", "Cut must not mutate password");
+        assert_eq!(test_clipboard_text().as_deref(), Some("prior"), "Cut must not leak password");
+    }
+
+    #[test]
+    fn multiline_chat_editor_pastes_newlines_and_images_and_escape_keeps_focus() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let id = Id::unique("chat_ctx_test");
+        let font = ui_font(Weight::Regular, 14.0);
+        let mut text = String::new();
+        let mut time = 0.0;
+        let rect = std::cell::Cell::new(Rect::NOTHING);
+        let mut got_images = Vec::new();
+
+        let render = |ui: &mut Ui,
+                      text: &mut String,
+                      got_images: &mut Vec<crate::clipboard::PastedImage>| {
+            let (resp, imgs) =
+                message_editor_for_chat(ui, &p, text, id, font.clone(), "Message", 2, 1);
+            rect.set(resp.rect);
+            got_images.extend(imgs);
+        };
+
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text, &mut got_images));
+
+        // Paste multiline text preserves newlines.
+        set_test_clipboard(Some(crate::clipboard::ClipboardPaste::Text("a\nb\nc".to_owned())));
+        let out = right_click_with_wiggle(&ctx, &mut time, rect.get().center(), |ui| {
+            render(ui, &mut text, &mut got_images)
+        });
+        let paste_pos = find_menu_label(&out, "Paste").expect("Paste row visible");
+        left_click(&ctx, &mut time, paste_pos, |ui| render(ui, &mut text, &mut got_images));
+        assert_eq!(text, "a\nb\nc");
+        assert!(ctx.memory(|m| m.has_focus(id)));
+
+        // Paste clipboard image returns PastedImage without overwriting text.
+        let color_img = egui::ColorImage::filled([2, 2], Color32::RED);
+        let pasted_img = crate::clipboard::pasted_image_from_color_image(1, &color_img).unwrap();
+        set_test_clipboard(Some(crate::clipboard::ClipboardPaste::Images(vec![pasted_img])));
+        let out = right_click_with_wiggle(&ctx, &mut time, rect.get().center(), |ui| {
+            render(ui, &mut text, &mut got_images)
+        });
+        let paste_pos = find_menu_label(&out, "Paste").unwrap();
+        left_click(&ctx, &mut time, paste_pos, |ui| render(ui, &mut text, &mut got_images));
+        assert_eq!(got_images.len(), 1);
+        assert_eq!(text, "a\nb\nc");
+
+        // Escape dismisses context menu without unfocusing the field.
+        let out = right_click_with_wiggle(&ctx, &mut time, rect.get().center(), |ui| {
+            render(ui, &mut text, &mut got_images)
+        });
+        assert!(find_menu_label(&out, "Paste").is_some());
+        run_step(&ctx, &mut time, press(egui::Key::Escape), |ui| {
+            render(ui, &mut text, &mut got_images)
+        });
+        let out = run_step(&ctx, &mut time, vec![], |ui| {
+            render(ui, &mut text, &mut got_images)
+        });
+        assert!(find_menu_label(&out, "Paste").is_none(), "Escape should close context menu");
+        assert!(ctx.memory(|m| m.has_focus(id)), "Escape closing menu should keep textbox focus");
+    }
+
+    #[test]
+    fn right_clicking_text_field_padding_opens_context_menu() {
+        set_test_clipboard(Some(crate::clipboard::ClipboardPaste::Text("from_pad".to_owned())));
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut text = String::new();
+        let mut time = 0.0;
+        let outer_rect = std::cell::Cell::new(Rect::NOTHING);
+
+        let render = |ui: &mut Ui, text: &mut String| {
+            let start = ui.cursor().min;
+            let _ = text_field(ui, &p, "pad_test", text, "hint", 240.0, FieldStyle::default());
+            outer_rect.set(Rect::from_min_size(start, Vec2::new(240.0, ui_row(CONTROL_HEIGHT))));
+        };
+
+        run_step(&ctx, &mut time, vec![], |ui| render(ui, &mut text));
+        // Click 2px inside the top edge (vertical padding above the 18px line rect).
+        let r = outer_rect.get();
+        let pad_pos = Pos2::new(r.center().x, r.top() + 2.0);
+        let out = right_click_with_wiggle(&ctx, &mut time, pad_pos, |ui| render(ui, &mut text));
+        let paste_pos = find_menu_label(&out, "Paste").expect("Menu should open from field padding");
+        left_click(&ctx, &mut time, paste_pos, |ui| render(ui, &mut text));
+        assert_eq!(text, "from_pad");
+    }
+
+    #[test]
+    fn right_clicking_field_inside_popup_keeps_parent_menu_open() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut time = 0.0;
+        let anchor_rect = std::cell::Cell::new(Rect::NOTHING);
+        let filter_rect = std::cell::Cell::new(Rect::NOTHING);
+        let menu_visible = std::cell::Cell::new(false);
+
+        let render = |ui: &mut Ui| {
+            let resp = ui.button("Open menu");
+            anchor_rect.set(resp.rect);
+            menu_visible.set(false);
+            egui::Popup::menu(&resp)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    menu_visible.set(true);
+                    ui.set_width(200.0);
+                    let start = ui.cursor().min;
+                    let _ = menu_filter(ui, &p, "Filter");
+                    filter_rect.set(Rect::from_min_size(start, Vec2::new(200.0, ui_row(CONTROL_HEIGHT))));
+                });
+        };
+
+        run_step(&ctx, &mut time, vec![], render);
+        left_click(&ctx, &mut time, anchor_rect.get().center(), render);
+        run_step(&ctx, &mut time, vec![], render);
+        assert!(menu_visible.get(), "parent menu should be open");
+
+        right_click_with_wiggle(&ctx, &mut time, filter_rect.get().center(), render);
+        assert!(menu_visible.get(), "right-clicking menu_filter must not close parent menu");
     }
 }

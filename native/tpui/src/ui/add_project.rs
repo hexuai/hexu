@@ -43,7 +43,7 @@ struct Choice {
     detail: String,
     /// Follows from the text in the field, not from an answer to it.
     typed: bool,
-    /// What the daemon does with it, for the footer.
+    /// Daemon action description for the footer.
     busy: String,
     /// The folder, or what git clones.
     source: String,
@@ -82,7 +82,7 @@ pub fn show_add_project(ctx: &egui::Context, state: &mut AppState) {
         (screen.center().x - width * 0.5).floor(),
         (screen.top() + (screen.height() * 0.1).clamp(24.0, 96.0)).floor(),
     );
-    // The list leaves room for the error, whose height is known once it was drawn.
+    // Reserve space for the error using its last measured height.
     let error_id = panel.with("error_height");
     let error_h = ctx.data(|d| d.get_temp::<f32>(error_id)).unwrap_or_default();
     let mut command = None;
@@ -138,7 +138,7 @@ fn open_tab(dialog: &mut AddProjectState, tab: AddProjectTab) {
     dialog.focus = true;
     dialog.picked = None;
     dialog.error = None;
-    // GitHub answers an empty search with the newest repositories of the account.
+    // Empty GitHub searches return the account's newest repositories.
     if tab == AddProjectTab::Clone && dialog.repos.found.is_empty() {
         dialog.repos.ask_now();
     }
@@ -161,7 +161,7 @@ fn search(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
-/// The rows of the open tab. What the field names itself comes first.
+/// Active tab rows (direct input match first).
 fn choices(state: &AppState) -> Vec<Choice> {
     let dialog = &state.add_project;
     match dialog.tab {
@@ -186,13 +186,13 @@ fn is_path(text: &str) -> bool {
         || (has_drive(text) && text[2..].starts_with(['/', '\\']))
 }
 
-/// The last part of a path, a URL or an owner/repo.
+/// Basename of path, URL, or `owner/repo`.
 fn last_part(path: &str) -> &str {
     let path = path.trim_end_matches(['/', '\\']);
     path.rsplit(['/', '\\', ':']).next().unwrap_or(path)
 }
 
-/// The known projects that match, then the other folders the daemon found.
+/// Matching known projects followed by daemon-discovered folders.
 fn folder_choices(query: &str, known: &[KnownProject<'_>], found: &[String]) -> Vec<Choice> {
     let typed = query.trim_end_matches('/');
     let wanted = typed.to_lowercase();
@@ -337,7 +337,7 @@ fn name_problem(name: &str) -> Option<&'static str> {
     }
 }
 
-/// What the main button does, once the tab is filled in.
+/// Primary button action once tab is valid.
 fn next_step(dialog: &AddProjectState, choices: &[Choice]) -> Option<(String, UiCommand)> {
     let location = dialog.location.trim();
     if dialog.tab == AddProjectTab::NewFolder {
@@ -478,7 +478,7 @@ fn show_list(
         show_empty_list(ui, p, dialog, rect);
         return false;
     }
-    /// The scroll bar stands beside the rows, in the padding of the dialog.
+    /// Scrollbar sits beside rows in dialog padding.
     const BAR: f32 = 12.0;
     let active = active_row(dialog, choices);
     let mut submit = false;
@@ -669,7 +669,7 @@ mod tests {
         assert_eq!(rows(&list("")), [("API", "/srv/api", false)]);
         let both = [("API", "/srv/api", false), ("api-docs", "/srv/api-docs", false)];
         assert_eq!(rows(&list("api")), both);
-        // A path that is in the list is not offered twice.
+        // Avoid offering duplicate paths.
         assert_eq!(rows(&list("/srv/api/")), both);
         assert_eq!(rows(&list("/opt/x"))[0], ("/opt/x", "/opt/x", true));
     }

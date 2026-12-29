@@ -366,8 +366,10 @@ mod tests {
     fn a_crash_of_each_kind_leaves_a_log() {
         use std::os::unix::process::ExitStatusExt as _;
         let segv = "SIGSEGV, invalid memory access at 0x";
+        // The guard page of a stack is mapped, which macOS reports with the other signal.
+        let guard = if cfg!(target_os = "macos") { "SIGBUS, invalid memory access at 0x" } else { segv };
         for (way, signal, message) in
-            [("null", libc::SIGSEGV, segv), ("overflow", libc::SIGABRT, segv), ("abort", libc::SIGABRT, "SIGABRT, the app or a library gave up")]
+            [("null", libc::SIGSEGV, segv), ("overflow", libc::SIGABRT, guard), ("abort", libc::SIGABRT, "SIGABRT, the app or a library gave up")]
         {
             let dir = std::env::temp_dir().join(format!("tpui-signal-{way}-{}", crate::browser::new_uuid_v4()));
             let mut child = Command::new(std::env::current_exe().expect("the tests"));

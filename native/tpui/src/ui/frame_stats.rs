@@ -1,4 +1,4 @@
-//! The frame counter in the bottom right corner, and the popup it shows on hover.
+//! Bottom-right frame counter and hover telemetry popup.
 
 use crate::diff_cache::format_file_size;
 use crate::frame_stats::{FRAMES, Frame, FrameStats, SECONDS, percentiles};
@@ -13,9 +13,9 @@ use egui::{Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Sense, Shape, Stroke
 use fastframe_fonts::Weight;
 use std::time::Duration;
 
-/// How often the open popup is drawn again while nothing else happens.
+/// Idle refresh interval for open popup.
 const REFRESH: Duration = Duration::from_millis(500);
-/// A frame that takes longer misses a refresh of a 60 Hz display.
+/// 60 Hz frame deadline.
 const SLOW_US: f32 = 1e6 / 60.0;
 /// Width of half the popup.
 const COLUMN: f32 = 172.0;
@@ -67,7 +67,7 @@ struct HudBank {
     key: HudBankKey,
     pill_rect: Rect,
     pill_mesh: Mesh,
-    /// How far the middle of a digit is below the top of its line.
+    /// Digit vertical midpoint below line top.
     digit_mid: f32,
     glyphs: Vec<HudGlyphQuad>,
     ascii_map: [u8; 128],
@@ -748,7 +748,7 @@ fn wire_rate_text(bytes_per_sec: f32) -> String {
     format!("{}/s", format_file_size(bytes_per_sec.max(0.0).round() as u64))
 }
 
-/// A line of one measure over time, the newest value on the right.
+/// Time-series plot line (newest value on the right).
 struct Graph<'a> {
     title: &'a str,
     /// What a full graph covers.
@@ -837,7 +837,7 @@ impl Graph<'_> {
     }
 }
 
-/// Where `values` go in `plot`, which has room for `slots` of them and ends at the value `top`.
+/// Maps `values` into `plot` (`slots` wide, capped at `top`).
 fn graph_points(plot: Rect, slots: usize, values: &[f32], top: f32) -> Vec<Pos2> {
     let step = plot.width() / (slots.max(2) - 1) as f32;
     let share = |v: f32| if top > 0.0 { (v / top).min(1.0) } else { 0.0 };

@@ -35,7 +35,7 @@ pub enum UnitState {
     Stopped,
     /// Its files cannot be loaded.
     Broken,
-    /// Only files that add to it are left.
+    /// Only drop-in files remain.
     Missing,
     /// Runs only under names that fill in the part after the `@`.
     Template,
@@ -85,7 +85,7 @@ pub struct Unit {
     pub file: PathBuf,
     /// The folder of the project.
     pub project: String,
-    /// The workspace, worktree or project folder that the file names.
+    /// Referenced workspace, worktree, or project folder.
     pub folder: String,
     /// Whether that folder no longer exists.
     pub gone: bool,
@@ -111,7 +111,7 @@ pub struct Units {
 }
 
 impl Units {
-    /// The units by name, or `None` before the first look.
+    /// Units by name (`None` before first scan).
     pub fn list(&self) -> Option<&[Unit]> {
         self.latest.as_ref().map(|scan| scan.units.as_slice())
     }
@@ -278,10 +278,10 @@ fn started_unit(name: &str, source: &Source) -> Option<String> {
     Some(named.map_or_else(|| format!("{stem}.service"), str::to_owned))
 }
 
-/// Finds the first folder of a workspace that a text names.
+/// First workspace folder referenced in text.
 struct Finder {
     home: String,
-    /// Paseo's own worktrees, which may be gone together with their workspace.
+    /// Paseo worktrees (may be deleted with the workspace).
     worktrees: Option<PathBuf>,
     /// As written, with links followed, and the project.
     places: Vec<(PathBuf, PathBuf, String)>,
@@ -376,7 +376,7 @@ impl Finder {
     }
 }
 
-/// The units whose files name a folder of an agent, and what starts them. Without their state.
+/// Units referencing agent folders and their triggers (without runtime state).
 fn find_units(sources: &Sources, finder: &Finder) -> Vec<Unit> {
     let mut units: BTreeMap<(bool, String), Unit> = BTreeMap::new();
     let unit = |(system, name): &(bool, String), source: &Source, file: &Path, found: Found| Unit {
@@ -427,7 +427,7 @@ fn find_units(sources: &Sources, finder: &Finder) -> Vec<Unit> {
     units.into_values().collect()
 }
 
-/// The text that `systemctl show` prints about `names`, empty when it fails.
+/// `systemctl show` output for `names` (empty on failure).
 fn systemctl_show(system: bool, names: &[String]) -> String {
     let mut command = host::command("systemctl", &[]);
     if !system {
@@ -459,7 +459,7 @@ fn systemctl_show(system: bool, names: &[String]) -> String {
     text
 }
 
-/// Fills in what `systemctl show` said. A template gets an entry for each of its running units.
+/// Populates `systemctl show` data (expands templates into running instances).
 fn apply_show(units: &mut Vec<Unit>, system: bool, text: &str) {
     for block in text.split("\n\n") {
         let values: HashMap<&str, &str> =

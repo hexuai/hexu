@@ -5,16 +5,16 @@ use crate::alerts;
 use crate::config::{
     AgentStepsLevel, AlertMode, AppConfig, CODE_FONT_RANGE, CONTENT_FONT_RANGE, ChatDisplay,
     ContentWidthPreset, DEFAULT_CODE_FONT_SIZE, DEFAULT_CONTENT_FONT_SIZE,
-    DEFAULT_DAEMON_URL, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, SendBehavior,
-    SendShortcut, SidebarSort, SidebarTrailing, UI_FONT_RANGE, USER_BUBBLE_RANGE, WorkspaceNames,
+    DEFAULT_DAEMON_URL, DEFAULT_TERMINAL_FONT_SIZE, DEFAULT_UI_FONT_SIZE, DEFAULT_USER_BUBBLE_PERCENT, DensityPreset, SavedHost, SendBehavior,
+    SendShortcut, SettingsLevel, SidebarSort, SidebarTrailing, UI_FONT_RANGE, USER_BUBBLE_RANGE, WorkspaceNames,
 };
 use crate::icons::Icon;
 use crate::mono_font;
 use crate::plugin_aot::{AotPluginStatusView, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
-use crate::protocol::WorktreeSettings;
+use crate::protocol::{DaemonRelayStatus, WorktreeSettings};
 use crate::session::{recall, remember};
-use crate::state::{ActiveView, home_relative};
+use crate::state::{ActiveView, LanPairingState, home_relative};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugin_settings;
@@ -89,6 +89,21 @@ impl SettingsSection {
         Self::Doctor,
         Self::Updates,
     ];
+
+    // Controls inherit their section's minimum unless a group requires a higher level.
+    const fn minimum(self) -> SettingsLevel {
+        match self {
+            Self::Appearance | Self::Typography | Self::Chat | Self::Notifications
+            | Self::Connection | Self::Budgets | Self::Updates => SettingsLevel::Simple,
+            Self::Sidebar | Self::BetterPaseo | Self::Voice | Self::Agents
+            | Self::Skills | Self::Plugins | Self::BugReports => SettingsLevel::Standard,
+            Self::Git | Self::Doctor => SettingsLevel::Expert,
+        }
+    }
+
+    fn visible(level: SettingsLevel) -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(move |item| item.minimum() <= level)
+    }
 
     const fn category(self) -> (&'static str, &'static str) {
         match self {
@@ -185,6 +200,8 @@ pub struct SettingsAction {
     pub theme_changed: Option<ThemeKind>,
     pub plugin_theme_changed: Option<AotPluginTheme>,
     pub reconnect: Option<(String, Option<String>)>,
+    pub connect_host: Option<SavedHost>,
+    pub lan_action: Option<LanSettingsAction>,
     pub config_changed: bool,
     pub restart: bool,
     /// Settings of the daemon to change.
@@ -196,6 +213,33 @@ pub struct SettingsAction {
     pub install_paseo_skills: bool,
     pub plugin_action: Option<PluginAction>,
     pub bug_report: Option<crate::bug_reports::Action>,
+}
+
+#[derive(Clone, Debug)]
+pub enum LanSettingsAction {
+    RefreshDiscovery,
+    StartPairing {
+        discovery_id: String,
+        include_relay: bool,
+    },
+    SubmitPin {
+        pairing_id: String,
+        pin: String,
+        include_relay: bool,
+    },
+    CancelPairing {
+        pairing_id: String,
+    },
+    AddRelayToRemote {
+        host_id: String,
+    },
+}
+
+pub struct LanConnectionView<'a> {
+    pub supported: bool,
+    pub current_daemon_url: &'a str,
+    pub relay_status: Option<&'a DaemonRelayStatus>,
+    pub state: &'a mut LanPairingState,
 }
 
 /// The connection state shown in the Connection section.
@@ -248,6 +292,7 @@ pub fn show_settings_screen(
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
+    lan_view: LanConnectionView<'_>,
     paseo_skills_host: Option<&str>,
     bug_reports: super::bug_reports::SettingsView<'_>,
 ) -> SettingsAction {
@@ -267,9 +312,25 @@ pub fn show_settings_screen(
                     .show(ui, &p).clicked();
             },
         );
+        let levels = [
+            (SettingsLevel::Simple, "Simple"),
+            (SettingsLevel::Standard, "Standard"),
+            (SettingsLevel::Expert, "Expert"),
+        ];
+        setting_row(ui, &p, "Settings level", "Expert shows all settings. Hidden settings keep their values.", |ui| {
+            if let Some(level) = segmented_control(ui, &p, &levels, config.settings_level) {
+                config.settings_level = level;
+                action.config_changed = true;
+            }
+        });
+        ui.add_space(16.0);
+        let level = config.settings_level;
+        if section.minimum() > level {
+            section = SettingsSection::Appearance;
+        }
         let width = ui.available_width();
         if width < STACK_WIDTH {
-            show_section_select(ui, &mut section, &p);
+            show_section_select(ui, &mut section, &p, level);
             ui.add_space(20.0);
             show_section_body(
                 ui,
@@ -283,6 +344,7 @@ pub fn show_settings_screen(
                 daemon,
                 voice,
                 plugins_view,
+                lan_view,
                 paseo_skills_host,
                 bug_reports,
                 &mut action,
@@ -290,14 +352,14 @@ pub fn show_settings_screen(
             return;
         }
         let area = ui.available_rect_before_wrap();
-        let nav = Rect::from_min_size(area.min, Vec2::new(NAV_WIDTH, nav_height()));
+        let nav = Rect::from_min_size(area.min, Vec2::new(NAV_WIDTH, nav_height(level)));
         ui.expand_to_include_rect(nav);
         let view = ui.clip_rect();
         let top = nav_top(nav, view);
         crate::flow::keep_still(nav.x_range());
         let shown = section;
         let mut column = ui.new_child(egui::UiBuilder::new().max_rect(nav.translate(Vec2::new(0.0, top - nav.top()))));
-        show_left_nav(&mut column, &mut section, &p);
+        show_left_nav(&mut column, &mut section, &p, level);
         if section != shown && top > nav.top() {
             // The new section starts beside the first name, not in the middle.
             let start = nav.top() - NAV_MARGIN + ui.spacing().item_spacing.y;
@@ -325,6 +387,7 @@ pub fn show_settings_screen(
                 daemon,
                 voice,
                 plugins_view,
+                lan_view,
                 paseo_skills_host,
                 bug_reports,
                 &mut action,
@@ -341,12 +404,16 @@ pub fn show_settings_screen(
     action
 }
 
-fn nav_height() -> f32 {
+fn nav_height(level: SettingsLevel) -> f32 {
     let mut height = 0.0;
     for items in SettingsSection::ALL.chunk_by(|a, b| a.category() == b.category()) {
+        let count = items.iter().filter(|item| item.minimum() <= level).count();
+        if count == 0 {
+            continue;
+        }
         height += NAV_GROUP_GAP + super::widgets::category_height() + NAV_ROW_GAP;
         if super::widgets::category_open(items[0].category().0) {
-            height += items.len() as f32 * (ui_row(NAV_ROW_HEIGHT) + NAV_ROW_GAP);
+            height += count as f32 * (ui_row(NAV_ROW_HEIGHT) + NAV_ROW_GAP);
         }
     }
     height - NAV_GROUP_GAP - NAV_ROW_GAP
@@ -359,12 +426,12 @@ fn nav_top(place: Rect, view: Rect) -> f32 {
     if fits { place.top().max(view.top() + NAV_MARGIN) } else { place.top() }
 }
 
-fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
+fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: SettingsLevel) {
     ui.spacing_mut().item_spacing.y = NAV_ROW_GAP;
     let pill = Pill::new(ui, egui::Id::unique("settings_pill"));
     let mut last = None;
     let mut open = false;
-    for item in SettingsSection::ALL {
+    for item in SettingsSection::visible(level) {
         let (key, title) = item.category();
         if last != Some(key) {
             if last.replace(key).is_some() {
@@ -403,10 +470,10 @@ fn show_left_nav(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
             *active = item;
         }
     }
-    pill.paint(ui, 6, selected_fill(p));
+    pill.paint_styled(ui, p, 6, selected_fill(p));
 }
 
-fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
+fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette, level: SettingsLevel) {
     let width = ui.available_width();
     let style = SelectStyle {
         icon: Some(active.icon()),
@@ -416,7 +483,7 @@ fn show_section_select(ui: &mut Ui, active: &mut SettingsSection, p: &Palette) {
     let current = *active;
     select(ui, p, "settings_section", current.label(), style, |ui| {
         let mut last = None;
-        for item in SettingsSection::ALL {
+        for item in SettingsSection::visible(level) {
             let (key, title) = item.category();
             if last.replace(key) != Some(key) {
                 crate::ui::widgets::menu_caption(ui, p, title);
@@ -447,6 +514,7 @@ fn show_section_body(
     daemon: DaemonView<'_>,
     voice: VoiceParams<'_>,
     plugins_view: PluginsView<'_>,
+    lan_view: LanConnectionView<'_>,
     paseo_skills_host: Option<&str>,
     bug_view: super::bug_reports::SettingsView<'_>,
     action: &mut SettingsAction,
@@ -461,7 +529,7 @@ fn show_section_body(
         SettingsSection::Notifications => show_notifications_section(ui, config, p, action),
         SettingsSection::BetterPaseo => show_better_paseo_section(ui, config, p, action),
         SettingsSection::Sidebar => show_sidebar_section(ui, config, p, action),
-        SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon),
+        SettingsSection::Agents => action.daemon_patch = daemon_settings::show(ui, p, daemon, config.settings_level),
         SettingsSection::Voice => {
             let outcome = voice_settings::show(
                 ui,
@@ -498,6 +566,7 @@ fn show_section_body(
                 connection,
                 url_draft,
                 password_draft,
+                lan_view,
                 action,
             );
         }
@@ -517,7 +586,7 @@ fn show_appearance_section(
     const GAP: f32 = 12.0;
     let width = ui.available_width();
     let cols = if width >= 460.0 { 3 } else { 2 };
-    // Edges on whole points, so the last card ends with the column.
+    // Whole-point edges align the final card with the column.
     let left = |col: usize| ((width + GAP) * col as f32 / cols as f32).floor();
     ui.spacing_mut().item_spacing = Vec2::splat(GAP);
     for row in ThemeKind::ALL.chunks(cols) {
@@ -596,6 +665,9 @@ fn show_appearance_section(
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_interface, title);
         });
+        if config.settings_level < SettingsLevel::Standard {
+            return;
+        }
         row_rule(ui, p);
         let title = "Animate the turbine";
         let detail = "On the new conversation page, the turbine responds to pointer movement.";
@@ -698,9 +770,19 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
         sw: 0,
         se: 0,
     };
-    painter.rect_filled(rect, top, t.surface0);
     let sidebar = Rect::from_min_size(rect.min, Vec2::new((rect.width() * 0.3).round(), rect.height()));
-    painter.rect_filled(sidebar, CornerRadius { ne: 0, ..top }, t.surface_sidebar);
+    if let Some(g) = t.glass {
+        crate::ui::glass::paint_preview_aurora(painter, rect, top, g);
+        let card = Rect::from_min_max(Pos2::new(sidebar.right(), rect.top()), rect.max);
+        painter.rect_filled(
+            card,
+            CornerRadius { ne: 8, nw: 0, sw: 0, se: 0 },
+            Color32::from_rgba_unmultiplied(t.surface0.r(), t.surface0.g(), t.surface0.b(), g.card_alpha),
+        );
+    } else {
+        painter.rect_filled(rect, top, t.surface0);
+        painter.rect_filled(sidebar, CornerRadius { ne: 0, ..top }, t.surface_sidebar);
+    }
     painter.vline(sidebar.right(), rect.y_range(), Stroke::new(1.0, t.border));
     let bar = |x: f32, y: f32, w: f32, color: Color32| {
         let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, 4.0));
@@ -708,14 +790,15 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
     };
     let sx = rect.left() + 10.0;
     let row_w = sidebar.width() - 20.0;
-    painter.rect_filled(
-        Rect::from_min_size(
-            Pos2::new(sx - 4.0, rect.top() + 21.0),
-            Vec2::new(row_w + 8.0, 10.0),
-        ),
-        CornerRadius::same(3),
-        t.surface_sidebar_selected,
+    let sel_rect = Rect::from_min_size(
+        Pos2::new(sx - 4.0, rect.top() + 21.0),
+        Vec2::new(row_w + 8.0, 10.0),
     );
+    if let Some(g) = t.glass {
+        painter.add(crate::ui::glass::glass_pill_shape(sel_rect, 3.0, t.surface_sidebar_selected, g));
+    } else {
+        painter.rect_filled(sel_rect, CornerRadius::same(3), t.surface_sidebar_selected);
+    }
     for (i, frac) in [0.7, 1.0, 0.8, 0.6].into_iter().enumerate() {
         let color = if i == 1 {
             t.foreground_muted
@@ -744,11 +827,13 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
         Stroke::new(1.0, t.border_accent),
         StrokeKind::Inside,
     );
-    painter.circle_filled(
-        Pos2::new(composer.right() - 7.0, composer.center().y),
-        3.5,
-        t.accent,
-    );
+    let orb = Pos2::new(composer.right() - 7.0, composer.center().y);
+    if let Some(g) = t.glass {
+        crate::ui::glass::paint_glass_orb(painter, orb, 3.8, t.accent, g, 0.7);
+        crate::ui::glass::paint_glass_overlay_chrome(painter, rect, 8.0, g, 0.85);
+    } else {
+        painter.circle_filled(orb, 3.5, t.accent);
+    }
 }
 
 fn show_typography_section(
@@ -815,6 +900,10 @@ fn show_typography_section(
         ui.add_space(4.0);
     });
 
+    if config.settings_level < SettingsLevel::Standard {
+        action.config_changed |= changed;
+        return;
+    }
     section_gap(ui);
     section_heading(ui, p, "Code font", "Draws code and terminals.");
     card(ui, p, |ui| {
@@ -953,7 +1042,7 @@ fn slider_row(
     (*value - before).abs() > f32::EPSILON
 }
 
-/// A thin stepped slider that is filled up to its value.
+/// Thin stepped slider filled to current value.
 pub(super) fn slider(
     ui: &mut Ui,
     p: &Palette,
@@ -1037,6 +1126,10 @@ fn show_chat_section(
         );
     });
 
+    if config.settings_level < SettingsLevel::Standard {
+        action.config_changed |= changed;
+        return;
+    }
     section_gap(ui);
     section_heading(ui, p, "Conversation", "Choose what appears alongside messages and tool calls.");
     card(ui, p, |ui| {
@@ -1131,7 +1224,7 @@ fn show_skills_section(
             skill_card_heading(ui, p, "Paseo skills", Icon::Server, p.foreground_muted);
             ui.label(muted(
                 p,
-                "Help, plugins, and orchestration for agents on the daemon.",
+                "Help, plugins, orchestration, and workspace boards for agents on the daemon.",
             ));
             skill_card_footer(ui, p, destination, status_color);
             ui.add_enabled_ui(paseo_skills_host.is_some(), |ui| {
@@ -1326,6 +1419,9 @@ fn show_notifications_section(
             });
         });
 
+        if config.settings_level < SettingsLevel::Standard {
+            return;
+        }
         section_gap(ui);
         section_heading(ui, p, "Events", "These choices apply only in Standard mode.");
         ui.add_enabled_ui(config.alert_mode() == AlertMode::Standard, |ui| {
@@ -1560,6 +1656,10 @@ fn show_sidebar_section(
             },
         );
     });
+    if config.settings_level < SettingsLevel::Expert {
+        action.config_changed |= changed;
+        return;
+    }
     section_gap(ui);
     section_heading(ui, p, "Workspace details", "Choose what appears in the workspace list.");
     card(ui, p, |ui| {
@@ -1618,6 +1718,7 @@ fn show_connection_section(
     connection: (ConnectionTone, &str),
     url_draft: &mut String,
     password_draft: &mut String,
+    lan_view: LanConnectionView<'_>,
     action: &mut SettingsAction,
 ) {
     section_heading(ui, p, "Daemon", "Connect this window to a Paseo daemon.");
@@ -1628,11 +1729,23 @@ fn show_connection_section(
             ConnectionTone::Connecting => ("Connecting", p.dot_warning),
             ConnectionTone::Offline => ("Offline", p.dot_danger),
         };
-        status_row(ui, p, (title, status, color), |_| {});
+        let mut detail = status.to_owned();
+        if let Some(fp) = lan_view.state.self_fingerprint.as_deref() {
+            detail.push_str(&format!(" · key {fp}"));
+        }
+        if let Some(relay) = lan_view.relay_status {
+            if relay.enabled {
+                let rstate = relay.state.as_deref().unwrap_or("enabled");
+                detail.push_str(&format!(" · relay {rstate}"));
+            } else {
+                detail.push_str(" · relay off");
+            }
+        }
+        status_row(ui, p, (title, &detail, color), |_| {});
         row_rule(ui, p);
 
         let width = ui.available_width();
-        field_label(ui, p, "WebSocket URL");
+        field_label(ui, p, "WebSocket URL or pairing link");
         let mono = FieldStyle {
             mono: true,
             ..Default::default()
@@ -1658,7 +1771,9 @@ fn show_connection_section(
                     trimmed.to_owned()
                 };
                 url_draft.clone_from(&url);
-                config.daemon_url.clone_from(&url);
+                if crate::connection::Connection::parse(&url).is_ok_and(|c| c.rememberable()) {
+                    config.daemon_url.clone_from(&url);
+                }
                 let password = (!password_draft.is_empty()).then(|| password_draft.clone());
                 action.reconnect = Some((url, password));
                 action.config_changed = true;
@@ -1671,6 +1786,412 @@ fn show_connection_section(
                 *url_draft = DEFAULT_DAEMON_URL.to_owned();
             }
         });
+        ui.add_space(2.0);
+    });
+
+    // 2. Local network discovery & encrypted PIN pairing
+    section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "On this network",
+        "Daemons found on your local network. Pairing uses an encrypted PIN handshake.",
+    );
+    card(ui, p, |ui| {
+        if tone != ConnectionTone::Connected {
+            ui.label(muted(p, "Connect to your local daemon to discover other daemons on this network."));
+            return;
+        }
+        if !lan_view.supported {
+            ui.label(muted(p, "Pairing on the local network is turned off on this daemon, or the daemon is too old for it."));
+            return;
+        }
+
+        setting_row(
+            ui,
+            p,
+            "Network scan",
+            if lan_view.state.peers.is_empty() {
+                "Listening for Paseo daemons on your LAN."
+            } else {
+                "Select a daemon below to pair with a 6-digit PIN."
+            },
+            |ui| {
+                if TextButton::new(ButtonKind::Secondary, "Refresh")
+                    .show(ui, p)
+                    .clicked()
+                {
+                    action.lan_action = Some(LanSettingsAction::RefreshDiscovery);
+                }
+            },
+        );
+
+        let peers = lan_view.state.peers.clone();
+        let starting_id = lan_view.state.starting_discovery_id.clone();
+        if peers.is_empty() {
+            row_rule(ui, p);
+            ui.add_space(4.0);
+            ui.label(muted(p, "No other Paseo daemons found on this network yet."));
+        } else {
+            for peer in &peers {
+                row_rule(ui, p);
+                let already_paired = peer.paired_host_id.is_some()
+                    || config.hosts.iter().any(|h| {
+                        h.key_fingerprint.as_deref() == Some(peer.key_fingerprint.as_str())
+                    });
+                let relay_tag = if peer.relay_enabled {
+                    "Relay on"
+                } else {
+                    "LAN only"
+                };
+                let subtitle = match peer.version.as_deref() {
+                    Some(v) if !v.is_empty() => {
+                        format!("{} · key {} · {} · v{}", peer.address, peer.key_fingerprint, relay_tag, v)
+                    }
+                    _ => format!("{} · key {} · {}", peer.address, peer.key_fingerprint, relay_tag),
+                };
+                let is_starting = starting_id.as_deref() == Some(peer.discovery_id.as_str());
+                let btn_label = if is_starting {
+                    "Requesting PIN..."
+                } else if already_paired {
+                    "Pair again"
+                } else {
+                    "Pair"
+                };
+                let btn_kind = if already_paired {
+                    ButtonKind::Secondary
+                } else {
+                    ButtonKind::Primary
+                };
+                setting_row(ui, p, &peer.label, &subtitle, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if already_paired {
+                            ui.label(
+                                RichText::new("Paired")
+                                    .font(ui_font(Weight::Medium, 12.0))
+                                    .color(p.dot_success),
+                            );
+                        }
+                        ui.add_enabled_ui(
+                            starting_id.is_none() && lan_view.state.active_outbound.is_none(),
+                            |ui| {
+                                if TextButton::new(btn_kind, btn_label).show(ui, p).clicked() {
+                                    lan_view.state.error = None;
+                                    lan_view.state.starting_discovery_id =
+                                        Some(peer.discovery_id.clone());
+                                    action.lan_action = Some(LanSettingsAction::StartPairing {
+                                        discovery_id: peer.discovery_id.clone(),
+                                        include_relay: lan_view.state.include_relay,
+                                    });
+                                }
+                            },
+                        );
+                    });
+                });
+            }
+        }
+
+        // Inline PIN verification card for an active outbound pairing session.
+        if let Some(started) = lan_view.state.active_outbound.clone() {
+            row_rule(ui, p);
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("Enter PIN shown on {}", started.peer_label))
+                    .font(ui_font(Weight::Medium, 13.0))
+                    .color(p.foreground),
+            );
+            ui.add_space(2.0);
+            ui.label(muted(
+                p,
+                &format!(
+                    "{} · key {} · Check the pairing PIN displayed on {} before continuing.",
+                    started.peer_address, started.peer_fingerprint, started.peer_label
+                ),
+            ));
+            ui.add_space(10.0);
+            field_label(ui, p, "6-digit pairing PIN");
+            let pin_resp = text_field(
+                ui,
+                p,
+                "lan_pairing_pin",
+                &mut lan_view.state.pin_draft,
+                "123 456",
+                220.0_f32.min(ui.available_width()),
+                FieldStyle {
+                    mono: true,
+                    ..Default::default()
+                },
+            );
+            ui.add_space(8.0);
+            setting_row(
+                ui,
+                p,
+                "Also add relay",
+                "Automatically configure encrypted Paseo relay access so you can connect off your local network.",
+                |ui| {
+                    toggle_switch(ui, p, &mut lan_view.state.include_relay, "Also add relay");
+                },
+            );
+            if let Some(err) = lan_view.state.error.as_deref() {
+                ui.add_space(8.0);
+                crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+            }
+            ui.add_space(12.0);
+            let submit_enter = pin_resp.lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && !lan_view.state.submitting_pin;
+            let digits_count = lan_view
+                .state
+                .pin_draft
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .count();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let can_submit = digits_count >= 6 && !lan_view.state.submitting_pin;
+                let verify_label = if lan_view.state.submitting_pin {
+                    "Verifying..."
+                } else {
+                    "Verify and pair"
+                };
+                let clicked = ui
+                    .add_enabled_ui(can_submit, |ui| {
+                        TextButton::new(ButtonKind::Primary, verify_label)
+                            .show(ui, p)
+                            .clicked()
+                    })
+                    .inner;
+                if (clicked || (submit_enter && can_submit)) && !lan_view.state.submitting_pin {
+                    lan_view.state.submitting_pin = true;
+                    lan_view.state.error = None;
+                    action.lan_action = Some(LanSettingsAction::SubmitPin {
+                        pairing_id: started.pairing_id.clone(),
+                        pin: lan_view.state.pin_draft.clone(),
+                        include_relay: lan_view.state.include_relay,
+                    });
+                }
+                if TextButton::new(ButtonKind::Secondary, "Cancel")
+                    .show(ui, p)
+                    .clicked()
+                {
+                    let pid = started.pairing_id.clone();
+                    lan_view.state.active_outbound = None;
+                    lan_view.state.pin_draft.clear();
+                    lan_view.state.submitting_pin = false;
+                    lan_view.state.error = None;
+                    action.lan_action = Some(LanSettingsAction::CancelPairing { pairing_id: pid });
+                }
+            });
+            ui.add_space(4.0);
+        } else if let Some(err) = lan_view.state.error.as_deref() {
+            row_rule(ui, p);
+            ui.add_space(6.0);
+            crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+        }
+    });
+
+    // 3. Saved remotes (with one-click "Add relay" for any existing remote!)
+    section_gap(ui);
+    section_heading(
+        ui,
+        p,
+        "Saved remotes",
+        "Switch between daemons or add encrypted relay access to an existing remote.",
+    );
+    card(ui, p, |ui| {
+        let hosts = config.hosts.clone();
+        for (idx, host) in hosts.iter().enumerate() {
+            if idx > 0 {
+                row_rule(ui, p);
+            }
+            let is_local = host.id == "local";
+            let is_active = host.ws_url == lan_view.current_daemon_url
+                || host.relay_url.as_deref() == Some(lan_view.current_daemon_url);
+            let is_encrypted_lan =
+                !host.is_relay && host.ws_url.starts_with("relay://") && host.ws_url.contains("ssl=false");
+            let route_desc = if is_local {
+                "Local daemon".to_owned()
+            } else if host.is_relay {
+                "Encrypted relay".to_owned()
+            } else if is_encrypted_lan && host.relay_url.is_some() {
+                "Encrypted LAN · Relay configured".to_owned()
+            } else if is_encrypted_lan {
+                "Encrypted LAN".to_owned()
+            } else if host.relay_url.is_some() {
+                "Direct · Relay configured".to_owned()
+            } else {
+                "Direct".to_owned()
+            };
+            let subtitle = match host.key_fingerprint.as_deref() {
+                Some(fp) if !fp.is_empty() => format!("{route_desc} · key {fp}"),
+                _ => route_desc,
+            };
+            let adding_relay = lan_view.state.adding_relay_hosts.contains(&host.id);
+            setting_row(ui, p, &host.label, &subtitle, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if is_active {
+                        ui.label(
+                            RichText::new("Active")
+                                .font(ui_font(Weight::Medium, 12.0))
+                                .color(p.dot_success),
+                        );
+                    } else if TextButton::new(ButtonKind::Secondary, "Connect")
+                        .show(ui, p)
+                        .clicked()
+                    {
+                        action.connect_host = Some(host.clone());
+                    }
+                    if let Some(relay_url) = host.relay_url.as_ref()
+                        && !host.is_relay
+                        && lan_view.current_daemon_url != relay_url.as_str()
+                        && TextButton::new(ButtonKind::Secondary, "Via relay")
+                            .show(ui, p)
+                            .clicked()
+                    {
+                        action.reconnect = Some((relay_url.clone(), host.password.clone()));
+                    }
+                    if !is_local && !host.is_relay && host.relay_url.is_none() {
+                        let label = if adding_relay {
+                            "Adding relay..."
+                        } else {
+                            "Add relay"
+                        };
+                        ui.add_enabled_ui(!adding_relay, |ui| {
+                            if TextButton::new(ButtonKind::Secondary, label)
+                                .show(ui, p)
+                                .clicked()
+                            {
+                                lan_view.state.adding_relay_hosts.insert(host.id.clone());
+                                lan_view.state.relay_errors.remove(&host.id);
+                                action.lan_action = Some(LanSettingsAction::AddRelayToRemote {
+                                    host_id: host.id.clone(),
+                                });
+                            }
+                        });
+                    }
+                    if !is_local
+                        && TextButton::new(ButtonKind::Danger, "Remove")
+                            .show(ui, p)
+                            .clicked()
+                    {
+                        lan_view.state.confirm_remove_host =
+                            Some((host.id.clone(), host.label.clone()));
+                    }
+                });
+            });
+            if let Some(err) = lan_view.state.relay_errors.get(&host.id) {
+                ui.add_space(4.0);
+                crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+                ui.add_space(4.0);
+            }
+        }
+
+        // Manual remote add form
+        row_rule(ui, p);
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Add remote manually")
+                .font(ui_font(Weight::Medium, 13.0))
+                .color(p.foreground),
+        );
+        ui.add_space(8.0);
+        let width = ui.available_width();
+        field_label(ui, p, "Name");
+        text_field(
+            ui,
+            p,
+            "manual_remote_label",
+            &mut lan_view.state.manual_label,
+            "e.g. Studio Mac",
+            width,
+            FieldStyle::default(),
+        );
+        ui.add_space(10.0);
+        field_label(ui, p, "WebSocket URL or Paseo pairing link");
+        text_field(
+            ui,
+            p,
+            "manual_remote_url",
+            &mut lan_view.state.manual_url,
+            "ws://192.168.1.20:6767/ws or https://app.paseo.sh/#offer=...",
+            width,
+            FieldStyle {
+                mono: true,
+                ..Default::default()
+            },
+        );
+        ui.add_space(10.0);
+        field_label(ui, p, "Password (optional)");
+        text_field(
+            ui,
+            p,
+            "manual_remote_password",
+            &mut lan_view.state.manual_password,
+            "Leave empty if not required",
+            width,
+            FieldStyle {
+                password: true,
+                ..Default::default()
+            },
+        );
+        if let Some(err) = lan_view.state.manual_error.as_deref() {
+            ui.add_space(8.0);
+            crate::ui::widgets::notice(ui, p, Icon::TriangleAlert, Tone::Danger, err);
+        }
+        ui.add_space(12.0);
+        if TextButton::new(ButtonKind::Secondary, "Add remote")
+            .show(ui, p)
+            .clicked()
+        {
+            let url = lan_view.state.manual_url.trim().to_owned();
+            match crate::connection::Connection::parse(&url) {
+                Ok(parsed) => {
+                    let is_relay = parsed.relay.is_some()
+                        && !(url.starts_with("relay://") && url.contains("ssl=false"));
+                    let label = {
+                        let trimmed = lan_view.state.manual_label.trim();
+                        if trimmed.is_empty() {
+                            parsed
+                                .url
+                                .host_str()
+                                .unwrap_or("Remote Daemon")
+                                .to_owned()
+                        } else {
+                            trimmed.to_owned()
+                        }
+                    };
+                    let password = (!lan_view.state.manual_password.is_empty())
+                        .then(|| lan_view.state.manual_password.clone());
+                    let id = format!(
+                        "remote-{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis())
+                    );
+                    config.upsert_saved_host(SavedHost {
+                        id,
+                        label,
+                        ws_url: url,
+                        relay_url: None,
+                        server_id: None,
+                        key_fingerprint: None,
+                        password,
+                        is_relay,
+                        status: "saved".into(),
+                    });
+                    lan_view.state.manual_label.clear();
+                    lan_view.state.manual_url.clear();
+                    lan_view.state.manual_password.clear();
+                    lan_view.state.manual_error = None;
+                    action.config_changed = true;
+                }
+                Err(err) => {
+                    lan_view.state.manual_error = Some(err.to_owned());
+                }
+            }
+        }
         ui.add_space(2.0);
     });
 }
@@ -1797,6 +2318,9 @@ fn show_updates_section(
         });
     });
 
+    if config.settings_level < SettingsLevel::Expert {
+        return;
+    }
     section_gap(ui);
     section_heading(ui, p, "Diagnostics", "Monitor rendering performance.");
     card(ui, p, |ui| {
@@ -1948,6 +2472,21 @@ fn status_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_levels_are_cumulative() {
+        use SettingsLevel::*;
+        use SettingsSection::*;
+        let config: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.settings_level, Standard);
+        let simple: Vec<_> = SettingsSection::visible(Simple).collect();
+        let standard: Vec<_> = SettingsSection::visible(Standard).collect();
+        assert!(simple.contains(&Connection) && simple.contains(&Budgets));
+        assert!(!simple.contains(&Sidebar) && standard.contains(&Sidebar));
+        assert!(!standard.contains(&Doctor));
+        assert!(simple.iter().all(|item| standard.contains(item)));
+        assert!(SettingsSection::visible(Expert).eq(SettingsSection::ALL));
+    }
 
     #[test]
     fn the_section_names_stay_in_view_when_they_fit() {

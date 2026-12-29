@@ -41,7 +41,7 @@ fn window(agent: &AgentSnapshot) -> Option<u64> {
 /// Where in the context window of an agent its model compacts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
-    /// The tokens in the context when it last did.
+    /// Context tokens at last compaction.
     Seen(u64),
     /// The provider's default.
     Default(u64),
@@ -77,8 +77,7 @@ pub fn point(agent: &AgentSnapshot) -> Option<Point> {
         .filter(|point| point.tokens() <= window)
 }
 
-/// How full the context is, from 0 to 1, where 1 is the point at which it compacts. Without a known
-/// point it is the end of the window.
+/// Context fullness from 0 to 1. The compaction threshold counts as 1, or the window size if unknown.
 pub fn fullness(agent: &AgentSnapshot) -> Option<f32> {
     let end = point(agent).map(Point::tokens).or_else(|| window(agent)).filter(|end| *end > 0)?;
     Some((used(agent)? as f64 / end as f64).min(1.0) as f32)
@@ -90,7 +89,7 @@ pub fn mark(agent: &AgentSnapshot) -> Option<f32> {
     Some((point.tokens() as f64 / window(agent)? as f64) as f32)
 }
 
-/// The limit a provider starts with. Claude's depends on the model and the account, so it has none.
+/// Provider default threshold (Claude varies by model/account, so none).
 fn default_tokens(provider: &str, window: u64) -> Option<u64> {
     let percent = |share: u64| window * share / 100;
     let without = |reserve: u64| window.checked_sub(reserve).filter(|room| *room > 0);
@@ -119,7 +118,7 @@ fn default_tokens(provider: &str, window: u64) -> Option<u64> {
         // Up to 85% of a small window if 75% of it is under 64,000 tokens.
         "hermes" if window < 512_000 => Some(percent(75).max(percent(85).min(64_000))),
         "hermes" => Some(percent(50)),
-        // At the end of the window without the longest answer it asks for.
+        // Context window minus maximum requested reply length.
         "kilo" => without(32_000),
         "kimi" => Some(keeping(85, 50_000)),
         // At 80%, or sooner when its answer needs the room.
@@ -147,8 +146,8 @@ fn keep(key: &str, tokens: u64, timestamp: &str) {
     }
 }
 
-/// Learns from an entry of the history, which has the tokens only if the provider reports them.
-/// `provider` wrote the entry, which is not the agent's own if it was switched since.
+/// Reads history tokens when reported. The original `provider` may differ from the current one after a
+/// switch.
 pub fn note_past(agent: &AgentSnapshot, provider: &str, item: &TimelineItem, timestamp: &str) {
     if let TimelineItem::Compaction { trigger, pre_tokens: Some(tokens), .. } = item
         && trigger.as_deref() == Some("auto")
@@ -246,7 +245,7 @@ struct Reported {
     /// Of the model that reported it.
     key: String,
     used: u64,
-    /// The context use when it began to grow without a break, and when that was.
+    /// Context tokens and timestamp at start of monotonic growth.
     from: (u64, Instant),
     /// When the user's last message was sent.
     message: Option<String>,
@@ -257,14 +256,14 @@ struct Reported {
 /// What is known of the agents that may compact.
 #[derive(Default)]
 pub struct Compacting {
-    /// The tokens in the context of those that are compacting when they began.
+    /// Pre-compaction tokens for currently compacting agents.
     started: HashMap<String, u64>,
     reported: HashMap<String, Reported>,
     /// What a thread reads from the history: `(compactions, optional (mark_key, newest_rowid))`.
     past: Option<Receiver<(Vec<Past>, Option<(String, i64)>)>>,
 }
 
-/// How long until the context reaches `limit` if it keeps growing as it did over `passed`.
+/// Time to `limit` at the growth rate measured over `passed`.
 fn time_left(from: u64, used: u64, limit: u64, passed: Duration) -> Option<Duration> {
     let grown = used.checked_sub(from).filter(|grown| *grown > 0)?;
     let left = limit.checked_sub(used)?;
@@ -314,16 +313,14 @@ impl Compacting {
         self.past = None;
     }
 
-    /// How long until a working agent compacts, if its context keeps growing as it did since the
-    /// user's last message or the last compaction.
+    /// Time to compaction at the growth rate since the last user message or compaction.
     pub fn time_left(&self, agent: &AgentSnapshot) -> Option<Duration> {
         let (from, since) = self.reported.get(&agent.id).filter(|_| agent.is_running())?.from;
         time_left(from, used(agent)?, point(agent)?.tokens(), since.elapsed())
     }
 
-    /// Learns from the context use of any agent, open or not. Many providers do not say that they
-    /// compact, but the context then drops to less than half in the middle of a run. When the user
-    /// asks for it, or clears the context, it drops without having grown since the message.
+    /// Track all agents, including closed tabs. Providers may silently compact mid-run, dropping context
+    /// below half. Manual compaction or clearing drops it without growth since the user message.
     pub fn observe(&mut self, agent: &AgentSnapshot) {
         let Some(used) = used(agent).filter(|used| *used > 0) else {
             return;
@@ -501,7 +498,7 @@ mod tests {
         assert_eq!(time_left(100_000, 200_000, 150_000, minutes(10)), None);
         assert_eq!(time_left(100_000, 200_000, 300_000, Duration::from_secs(5)), None);
 
-        // The pace starts over with a message, with a compaction and with another model.
+        // Pace resets on new message, compaction, or model switch.
         let mut compacting = Compacting::default();
         let mut from = |provider: &str, used: u64, message: &str| {
             let mut agent = agent("a", provider, "pace", used);

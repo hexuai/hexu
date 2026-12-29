@@ -2,6 +2,29 @@
 
 Methodology, whole-frame measurements, multi-decade scaling curves, and differential CPU flamegraphs for `native/tpui`. Full chronological logs: [docs/performance.md](performance.md) and [docs/picker-performance.md](picker-performance.md).
 
+## Full-Stack Comparison: Electron UI vs TPUI (`sortie` VM)
+
+2026-12-29, quiet 4-core Intel Xeon `sortie` VM (Linux `6.12`, `Xvfb` `1280×800`, 3 alternating `A/B/C` rounds, Paseo `v0.23.0` release artifacts, isolated `PASEO_HOME`, 1200×800 window):
+
+- **Plain Paseo + Electron:** `@getpaseo/cli@0.23.0` (Node `v24.22.3`) + `Paseo-0.23.0-x64.tar.gz` (Electron 44)
+- **Node Paseo + TPUI:** `@getpaseo/cli@0.23.0` (Node `v24.22.3`) + `tpui` (`v0.23.0-tp-6`)
+- **TurboPaseo + TPUI:** native Porffor (`v0.23.0-tp-6`) + `tpui` (`v0.23.0-tp-6`)
+
+| Metric (median of 3 alternating rounds) | Plain Paseo + Electron | Node Paseo + TPUI | TurboPaseo + TPUI | `tp+tpui` vs Electron |
+| --- | ---: | ---: | ---: | ---: |
+| UI window mapped | 375.6 ms | 75.3 ms | **71.0 ms** | **5.3× faster** |
+| UI ready & daemon WS connected | 1,512.8 ms | 137.9 ms | **133.3 ms** | **11.3× faster** |
+| UI startup CPU | 2,370 ms | 150 ms | **130 ms** | **18.2× less CPU** |
+| Daemon cold start (wall / CPU) | 2,204.8 / 2,640 ms | 2,106.4 / 2,500 ms | **627.5 / 820 ms** | **3.5× faster / 3.2× less CPU** |
+| Combined cold start (daemon + UI ready) | 3,717.6 ms | 2,244.3 ms | **765.1 ms** | **4.9× faster** |
+| UI steady-state RAM (RSS / PSS) | 679.5 / 373.4 MB | 161.2 / 121.9 MB | **161.6 / 122.5 MB** | **4.2× less RSS / 3.0× less PSS** |
+| Daemon steady-state RAM (RSS / PSS) | 495.5 / 347.7 MB | 493.3 / 345.6 MB | **193.9 / 177.0 MB** | **2.6× less RSS / 2.0× less PSS** |
+| **Combined RAM (RSS / PSS)** | **1,175.1 / 721.2 MB** | **655.2 / 468.3 MB** | **355.5 / 299.5 MB** | **3.3× less RSS / 2.4× less PSS** |
+| Process / UI thread count | 10 procs (6 UI / 61 thr) | 5 procs (1 UI / 22 thr) | **4 procs (1 UI / 22 thr)** | **2.5× fewer procs** |
+| Unpacked install size (UI / full stack) | 503.7 MB / 1,132.3 MB | 98.2 MB / 726.8 MB | **98.2 MB / 379.7 MB** | **5.1× smaller UI / 3.0× stack** |
+
+Note: On a headless CPU-only VM (`Xvfb` without GPU), TPUI runs OpenGL via Mesa `llvmpipe` (which adds software LLVM/Mesa memory to TPUI's RSS and rasterizes frames on CPU); real hardware-GPU frame latency and UI-thread CPU are measured below.
+
 ## Methodology and Invariants
 
 - **Budget:** 1 ms at p50 and p95 on the UI thread (layout, tessellation, GPU upload, submit).

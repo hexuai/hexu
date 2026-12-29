@@ -5,6 +5,7 @@ mod answers;
 mod arena;
 mod ask;
 mod band;
+mod board;
 #[cfg(feature = "bench")]
 mod bench;
 mod browser;
@@ -20,6 +21,7 @@ mod connection;
 mod cpu_limit;
 mod crash;
 mod daemon_socket;
+mod device_auth;
 mod dictation;
 mod diff_cache;
 mod diff_stream;
@@ -37,6 +39,8 @@ mod host_layout;
 mod icon_atlas;
 mod icon_data;
 mod icons;
+#[cfg(target_os = "linux")]
+mod io_throttle;
 mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
@@ -84,6 +88,7 @@ mod tabbar;
 mod tabs_layout;
 mod theme;
 mod timeline_cache;
+mod tp;
 mod turbopaseo;
 mod ui;
 mod units;
@@ -177,7 +182,7 @@ struct PaseoApp {
     tabbar: Option<tabbar::Server>,
     state: AppState,
     ctx: egui::Context,
-    /// `None` when there is no place to keep the session.
+    /// `None` if no session storage path exists.
     session: Option<SessionKeeper>,
     updater: Option<Updater>,
     updater_started: bool,
@@ -289,6 +294,7 @@ impl PaseoApp {
         pane::use_gpu(cc.wgpu_render_state.clone());
         state.frame_stats.gpu = cc.wgpu_render_state.as_ref().map(|render| {
             ui::vibe::set_target_format(&cc.egui_ctx, render.target_format);
+            ui::glass::set_target_format(&cc.egui_ctx, render.target_format);
             let card = render.adapter.get_info();
             format!("{}, {:?}", card.name, card.backend)
         });
@@ -417,14 +423,13 @@ impl eframe::App for PaseoApp {
         }
     }
 
-    /// `eframe` calls only this one while the window is minimised or covered. Notifications are due
-    /// then most of all.
+    /// The only callback `eframe` runs while minimized or occluded, when notifications matter most.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(tabbar) = &self.tabbar {
             tabbar.poll(&mut self.state);
         }
-        // The clock of the input stands still while nothing is shown.
+        // Input clock freezes while hidden.
         let hidden = self.shown_at == Some(ctx.input(|i| i.time)) && ctx.current_pass_index() == 0;
         if hidden {
             self.state.work_while_hidden(ctx);
@@ -533,7 +538,7 @@ struct CliArgs {
     theme: Option<ThemeKind>,
     size: Option<[f32; 2]>,
     bench: bool,
-    /// The cases to run, all of them when empty.
+    /// Cases to run (empty = all).
     bench_scale: Option<String>,
     bench_startup: bool,
     renderer: Option<eframe::Renderer>,
@@ -733,8 +738,8 @@ fn run_daemon_smoke_test(url: String, password: Option<String>) {
     }
 }
 
-/// Runs a headless UI frame-time microbenchmark (measuring raw CPU throughput before VSync cap).
-fn run_headless_bench() {
+/// Headless UI frame-time microbenchmark (raw CPU before VSync).
+fn run_headless_bench(bench_theme: ThemeKind) {
     let ctx = egui::Context::default();
     egui_extras::install_image_loaders(&ctx);
     fastframe_icons::install::<Icon>(&ctx);
@@ -747,12 +752,12 @@ fn run_headless_bench() {
     let text_rendering = fastframe_text::detect();
     text_rendering.apply_to(&mut fonts);
     ctx.set_fonts(fonts);
-    theme::apply_theme(&ctx, ThemeKind::PaseoDark, &text_rendering);
+    theme::apply_theme(&ctx, bench_theme, &text_rendering);
 
     let mut state = AppState::new(
         "ws://127.0.0.1:6767/ws".into(),
         None,
-        ThemeKind::PaseoDark,
+        bench_theme,
         text_rendering,
         None,
         AppConfig::default(),
@@ -870,7 +875,7 @@ fn run_headless_bench() {
     let mut heavy = AppState::new(
         "ws://127.0.0.1:6767/ws".into(),
         None,
-        ThemeKind::PaseoDark,
+        bench_theme,
         text_rendering,
         None,
         AppConfig::default(),
@@ -1155,7 +1160,7 @@ fn main() -> eframe::Result {
     let theme = args.theme.unwrap_or(config.theme);
 
     if args.bench {
-        run_headless_bench();
+        run_headless_bench(args.theme.unwrap_or(ThemeKind::PaseoDark));
         return Ok(());
     }
     if let Some(only) = args.bench_scale {

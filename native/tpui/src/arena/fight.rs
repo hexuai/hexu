@@ -29,9 +29,9 @@ const LONGEST_STEP: f32 = 0.05;
 const SKY: f32 = 230.0;
 /// No one stops further from the middle after a run past the enemy.
 const OUTMOST: f32 = 172.0;
-/// How far below the floor the pit goes, as a negative `lift`.
+/// Pit depth below floor (negative `lift`).
 pub const PIT_DEPTH: f32 = 70.0;
-/// Characters of a reply that make up one strike.
+/// Reply characters per strike.
 const STRIKE_CHARS: usize = 90;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -124,7 +124,7 @@ impl Activity {
         self.beats.remove(technique.unwrap_or(0))
     }
 
-    /// The newest beats win: an unwatched fight must not replay its whole past.
+    /// Keep newest beats so unwatched fights don't replay backlog.
     fn push(&mut self, beat: Beat) {
         if self.beats.len() >= MOST_BEATS {
             self.beats.pop_front();
@@ -269,7 +269,7 @@ pub struct Focus {
 pub struct Ray {
     pub side: usize,
     pub from: (f32, f32),
-    /// Where the ray ends. The same as `from.0` while it is still a ball.
+    /// Ray endpoint (equals `from.0` while still an orb).
     pub to: f32,
     /// 0 to 1, of the ball or of the ray.
     pub power: f32,
@@ -315,7 +315,7 @@ pub struct Ghost {
 
 pub struct Fighter {
     pub hp: i32,
-    /// Follows `hp` so a blow is seen to drain the bar.
+    /// Lags behind `hp` to animate damage.
     pub shown_hp: f32,
     pub gauge: f32,
     pub pose: Pose,
@@ -576,12 +576,12 @@ impl Fight {
         self.focus = Some(Focus { x, lift, left: 1.0 });
         self.ring(x, lift, false, reach);
         let word = Word::Latin(WORDS[(self.chance() * 5.99) as usize]);
-        // Beside the numbers over the head of the one who was hit.
+        // Offset beside target's overhead damage numbers.
         let aside = if x < 0.0 { 78.0 } else { -78.0 };
         self.shout(word, x + aside, (lift + 26.0).min(96.0), 0.6);
     }
 
-    /// The ground breaks where someone hits it or gathers great power.
+    /// Cracks floor on impact or power charge.
     fn crater(&mut self, x: f32) {
         self.ring(x, 0.0, true, 90.0);
         self.cracks.retain(|crack| (crack.x - x).abs() > 20.0);
@@ -926,7 +926,7 @@ impl Fight {
         }
     }
 
-    /// Puts both fighters where the running move has them and lands its blows.
+    /// Positions both fighters and applies hits for the active move.
     fn play(&mut self) {
         let Some(act) = &self.act else { return };
         let (art, who, t, blocked) = (act.art, act.who, act.t, act.blocked);
@@ -1010,7 +1010,7 @@ impl Fight {
     fn land(&mut self, who: usize, art: Art, blow: Blow, blocked: bool) {
         let foe = 1 - who;
         if art == Art::Blitz && !blow.heavy {
-            // Somewhere else each time, on the ground and in the air.
+            // Vary hit location across ground and air.
             let from = self.streaks.last().map_or((0.0, 34.0), |streak| streak.to);
             let to = ((self.chance() - 0.5) * 260.0, 12.0 + 88.0 * self.chance());
             let side = self.streaks.last().map_or(0, |streak| 1 - streak.side);
@@ -1143,7 +1143,7 @@ impl Fight {
         } else if t < KICK && t > 2.05 {
             self.fighters[winner].aura = 0.6;
         }
-        // Back to the middle of the floor to be cheered.
+        // Return to center for victory cheer.
         let back = ramp(t, SPLASH + 0.5, VICTORY - 0.3);
         if back > 0.0 {
             let champion = &mut self.fighters[winner];
@@ -1282,7 +1282,7 @@ impl Fight {
         }
     }
 
-    /// The name of the move in the box at the top.
+    /// Active move title in top banner.
     pub fn technique(&self) -> Option<&str> {
         self.technique.as_ref().map(|(name, _)| name.as_str())
     }
@@ -1317,7 +1317,7 @@ impl Fight {
         self.act.as_ref().filter(|_| self.phase == Phase::Fighting).map(|act| (act.art, act.who, act.t))
     }
 
-    /// The balls and rays of power that are in the air.
+    /// Active energy orbs and beams.
     pub fn rays(&self) -> Vec<Ray> {
         let Some((art, who, t)) = self.technique_time() else { return Vec::new() };
         let (sides, ends): (&[usize], f32) = match art {
@@ -1386,7 +1386,7 @@ impl Fight {
         }
     }
 
-    /// The star the loser has become: where, and how far its twinkle has come from 0 to 1.
+    /// Position and twinkle progress (`0..=1`) of the star the loser becomes.
     pub fn star(&self) -> Option<(f32, f32)> {
         let Phase::Finale(winner) = self.phase else { return self.launched() };
         let way = (self.since - STAR.0) / (STAR.1 - STAR.0);
@@ -1402,7 +1402,7 @@ impl Fight {
         }
     }
 
-    /// How far the face-off before the fight has come, from 0 to 1.
+    /// Pre-fight face-off progress (`0..=1`).
     pub fn face_off(&self) -> Option<f32> {
         (self.phase == Phase::Entering && self.since < FACE_OFF).then_some(self.since / FACE_OFF)
     }
@@ -1423,7 +1423,7 @@ impl Fight {
         (0.0..1.0).contains(&way).then_some((side, way))
     }
 
-    /// What the beasts in the pit are up to.
+    /// Pit beast states.
     pub fn feast(&self) -> Feast {
         match self.phase {
             Phase::Finale(_) => match self.since {
@@ -1437,7 +1437,7 @@ impl Fight {
         }
     }
 
-    /// Settles on the last frame of the round, for an interface without motion.
+    /// Snaps to round end frame when motion is off.
     pub fn still(&mut self, bout: Bout) {
         let mut idle = [Activity::default(), Activity::default()];
         self.corners = bout.corners;
@@ -1516,7 +1516,7 @@ pub enum Feast {
     Petted(usize),
 }
 
-/// Outwards for a side: -1 on the left, 1 on the right.
+/// Outward X direction (-1 left, +1 right).
 fn side_of(side: usize) -> f32 {
     [-1.0, 1.0][side]
 }

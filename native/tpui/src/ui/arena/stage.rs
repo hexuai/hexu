@@ -29,7 +29,7 @@ pub struct Card {
     pub badge: Option<TextureHandle>,
 }
 
-/// The part of the stage that is shown, in art pixels.
+/// Visible stage crop in art pixels.
 #[derive(Clone, Copy)]
 pub struct View {
     pub left: f32,
@@ -57,7 +57,7 @@ pub fn paint(c: &mut Canvas, art: &Art, fight: &Fight, view: View, cards: &[Card
     let tremble = |speed: f32| ((fight.time * speed).sin() * jolt * 0.5).round();
     c.shift = vec2(tremble(71.0), tremble(97.0));
     c.close = fight.close().map(|(x, lift)| {
-        // The picture must not end inside the view.
+        // Picture must cover viewport.
         let (x, y) = (MIDDLE + x, art.set.ground - lift);
         let (wide, high) = (view.width * 0.25 + 6.0, view.height * 0.25 + 6.0);
         let at = pos2(x.clamp(view.left + wide, view.right() - wide), y.clamp(view.top + high, view.bottom() - high));
@@ -210,7 +210,7 @@ fn scenery(c: &mut Canvas, art: &Art, fight: &Fight, cards: &[Card; 2]) {
     antics::shades(c, art, fight);
 }
 
-/// Light around a lamp in two steps, as additive pixels.
+/// Two-step additive pixel halo around lamp.
 fn glow(c: &mut Canvas, at: Pos2, radius: f32, color: Color32) {
     let [r, g, b, _] = color.to_array();
     for (reach, share) in [(radius, 0.35), (radius * 0.6, 0.45)] {
@@ -224,13 +224,13 @@ fn glow(c: &mut Canvas, at: Pos2, radius: f32, color: Color32) {
     }
 }
 
-/// Back and forth between -1 and 1. The flag tells that it goes to the left.
+/// Ping-pong in `[-1, 1]` and leftward-motion flag.
 fn patrol(t: f32) -> (f32, bool) {
     let t = t.rem_euclid(2.0);
     if t < 1.0 { (2.0 * t - 1.0, false) } else { (3.0 - 2.0 * t, true) }
 }
 
-/// Where a beast is in the pit, its frame, and whether it looks to the left.
+/// Pit beast position, sprite frame, and facing-left flag.
 pub(super) fn beast(set: &Set, fight: &Fight, i: usize) -> Option<(Pos2, usize, bool)> {
     if fight.is_out(i) {
         return None;
@@ -619,7 +619,7 @@ fn face_off(c: &mut Canvas, art: &Art, view: View, way: f32, cards: &[Card; 2], 
     }
 }
 
-/// The face of whoever is about to strike, across the picture.
+/// Pre-strike portrait cut-in across stage.
 fn cut_in(c: &mut Canvas, art: &Art, view: View, side: usize, way: f32, time: f32) {
     const HEIGHT: f32 = 78.0;
     let there = slide(way, 0.16, 0.14);

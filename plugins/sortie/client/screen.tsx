@@ -24,6 +24,7 @@ import {
   type Session,
   type Snapshot,
 } from "../shared/contracts";
+import { focusElement, markDisabled } from "./web";
 
 const pageSize = 12;
 const machineIcons: Record<string, string> = {
@@ -33,9 +34,9 @@ const machineIcons: Record<string, string> = {
   refused: "TriangleAlert",
   failed: "CircleX",
 };
-// TurboPaseo's native client draws a horizontal ScrollView as a vertical one, so lines always wrap.
-const canScrollSideways = !(ScrollView as { __primitive?: boolean })
-  .__primitive;
+// TurboPaseo's native client has its own ScrollView, which cannot scroll sideways, and no refs.
+const inTurboPaseo =
+  (ScrollView as { __primitive?: boolean }).__primitive === true;
 
 type Theme = PluginScreenProps["theme"];
 
@@ -67,10 +68,7 @@ function age(time: string) {
 /** Moves keyboard or screen reader focus. TurboPaseo's native client has no refs, so it does nothing there. */
 function focusOn(target: View | null | undefined) {
   if (!target) return;
-  if (Platform.OS === "web")
-    (target as unknown as { focus(options: object): void }).focus({
-      preventScroll: true,
-    });
+  if (Platform.OS === "web") focusElement(target);
   else AccessibilityInfo.sendAccessibilityEvent(target, "focus");
 }
 
@@ -88,7 +86,6 @@ function Button({
   label,
   onPress,
   disabled = false,
-  disableInteraction = false,
   expanded,
 }: {
   theme: Theme;
@@ -96,15 +93,17 @@ function Button({
   label?: string;
   onPress: () => void;
   disabled?: boolean;
-  disableInteraction?: boolean;
   expanded?: boolean;
 }) {
+  const button = useRef<View>(null);
+  useEffect(() => markDisabled(button.current, disabled), [disabled]);
   return (
     <Pressable
+      ref={button}
       accessibilityRole="button"
       accessibilityLabel={label}
-      // Not the `disabled` prop: a browser would drop keyboard focus when a button becomes disabled.
-      disabled={disableInteraction && disabled}
+      // A browser drops keyboard focus from a button that gets the `disabled` prop.
+      disabled={inTurboPaseo && disabled}
       aria-disabled={disabled}
       aria-expanded={expanded}
       onPress={() => {
@@ -299,7 +298,7 @@ function SavedRunLog({ id, theme }: { id: string; theme: Theme }) {
           onPress={loadLog}
           disabled={loading}
         />
-        {log?.text && canScrollSideways ? (
+        {log?.text && !inTurboPaseo ? (
           <Button
             theme={theme}
             title={wrap ? "Do not wrap lines" : "Wrap lines"}
@@ -1124,7 +1123,6 @@ function TerminalForm({
               title={starting ? "Starting terminal…" : terminalTitles[action]}
               onPress={submit}
               disabled={!enabled}
-              disableInteraction
             />
           </View>
         </View>

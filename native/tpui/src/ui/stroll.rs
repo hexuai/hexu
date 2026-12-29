@@ -16,7 +16,7 @@ use std::f32::consts::{PI, TAU};
 
 /// Points a second at full size.
 const PACE: f32 = 46.0;
-/// How far outside the view a walker turns up again on the other side.
+/// Offscreen wrap margin for walkers.
 const OFFSTAGE: f32 = 60.0;
 const SEATS: usize = 3;
 const MOST: usize = 60;
@@ -225,7 +225,7 @@ impl Stage {
 struct Person {
     id: String,
     status: AgentStatus,
-    /// Where it wants to be, unless it is out walking.
+    /// Resting target when not walking.
     place: Option<Pos2>,
     size: f32,
     /// The walker it stays behind, and how far.
@@ -567,7 +567,7 @@ fn paint_sky(
     gradient(painter, sea, low.lerp_to_gamma(deep, 0.55), deep);
     art.coast.draw(painter, stage.layer(0.27, 0.50), stage.dark, 0, false, Color32::WHITE);
     paint_lighthouse(painter, stage, t);
-    // Light on the water, below the sun or the moon and anywhere on the waves.
+    // Water reflection under sun/moon and wave glints.
     for i in 0..110_u32 {
         let depth = chance(i + 50);
         let below = i % 2 == 0;
@@ -847,7 +847,7 @@ fn format_clock(hour: f32) -> String {
     format!("{:02}:{:02}", total_mins / 60, total_mins % 60)
 }
 
-/// Draws the promenade over the whole window while it is open.
+/// Full-window promenade overlay when open.
 pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let Some(mut scene) = ctx.data(|d| d.get_temp::<Scene>(scene_id())) else {
         return;
@@ -898,7 +898,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
     let mut chosen = None;
     egui::Area::new(Id::unique("stroll_area")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         ui.set_opacity((t / 0.35).clamp(0.0, 1.0));
-        // Nothing behind the scene takes the focus or a click.
+        // Block focus and clicks behind the scene.
         ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
         let bg_resp = ui.allocate_response(screen.size(), Sense::click());
         let painter = ui.painter().clone();

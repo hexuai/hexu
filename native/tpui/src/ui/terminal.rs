@@ -530,7 +530,7 @@ pub(super) fn show_session(ui: &mut Ui, state: &mut AppState, quick: bool, id: S
     }
 }
 
-/// Holds input back until the terminal is ready, then hands it out ahead of the new input.
+/// Buffers input until the terminal is ready and flushes it before new input.
 #[cfg(tpui_ghostty)]
 fn with_typed_ahead(held: &mut Vec<egui::Event>, ready: bool, new: Vec<egui::Event>) -> Vec<egui::Event> {
     use egui::Event;
@@ -723,7 +723,7 @@ fn encode_events(
     }
 }
 
-/// Passes presses, releases and drags over the terminal on to the program in it.
+/// Forwards pointer presses, releases, and drags to terminal program.
 #[cfg(tpui_ghostty)]
 fn send_mouse(
     ui: &Ui,
