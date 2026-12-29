@@ -114,7 +114,7 @@ pub(crate) fn view_label(state: &AppState) -> Option<&str> {
         ActiveView::NewWorkspace => Some(if state.starts_agent_in().is_some() {
             "New agent"
         } else {
-            "New Workspace"
+            "New workspace"
         }),
         ActiveView::Terminal => Some("Terminal"),
         ActiveView::Browser => Some("Browser"),
@@ -6540,9 +6540,11 @@ mod tests {
         assert_eq!(window_title(&state), "Settings - TurboPaseo");
         state.active_view = ActiveView::Processes;
         assert_eq!(window_title(&state), "Resources - TurboPaseo");
+        state.active_view = ActiveView::Sweep;
+        assert_eq!(window_title(&state), "Sweep - TurboPaseo");
         state.active_view = ActiveView::NewWorkspace;
         state.new_workspace.workspace_id = None;
-        assert_eq!(window_title(&state), "New Workspace - TurboPaseo");
+        assert_eq!(window_title(&state), "New workspace - TurboPaseo");
 
         // Vibe mode takes precedence.
         state.vibe.active = true;

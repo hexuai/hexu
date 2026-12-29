@@ -1091,12 +1091,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
         } else {
             state.active_view == page.view()
         };
-        let label = match page {
-            Page::Map => "Map",
-            Page::Sweep => "Sweep",
-            _ => page.label(),
-        };
-        let row = NavRow { icon: page.icon(), label, figure, active, hint, indent: TOOL_INDENT };
+        let row = NavRow { icon: page.icon(), label: page.label(), figure, active, hint, indent: TOOL_INDENT };
         if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
             if let Some((id, _, screen)) = compiled {
                 open_aot = Some((id.to_owned(), screen.id.clone()));

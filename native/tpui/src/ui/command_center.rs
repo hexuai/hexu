@@ -139,8 +139,13 @@ impl Page {
         })
     }
 
+    /// The name of the page. The command that opens it can say more.
     pub(super) const fn label(self) -> &'static str {
-        Command::Open(self).label()
+        match self {
+            Self::Map => "Map",
+            Self::Sweep => "Sweep",
+            _ => Command::Open(self).label(),
+        }
     }
 
     pub(super) const fn icon(self) -> Icon {
