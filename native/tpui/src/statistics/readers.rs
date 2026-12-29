@@ -96,6 +96,18 @@ fn time_of(meta: &std::fs::Metadata) -> i64 {
     since.map_or(0, |since| since.as_nanos() as i64)
 }
 
+/// SQLite's 4-byte file change counter (header offset 24), so commits within one filesystem
+/// timestamp tick that do not grow the file still invalidate the cached `Mark`.
+fn sqlite_change_counter(path: &Path) -> u32 {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else { return 0 };
+    if file.seek(SeekFrom::Start(24)).is_err() {
+        return 0;
+    }
+    let mut bytes = [0u8; 4];
+    file.read_exact(&mut bytes).ok().map_or(0, |()| u32::from_be_bytes(bytes))
+}
+
 struct Lister {
     sources: Vec<Source>,
     seen: HashSet<PathBuf>,
@@ -132,11 +144,12 @@ impl Lister {
             return;
         }
         let (mut size, mut modified) = (meta.len(), time_of(&meta));
-        if matches!(format, Format::OpenCode | Format::Antigravity | Format::Paseo)
-            && let Ok(log) = log_of(&path).metadata()
-        {
-            size += log.len();
-            modified = modified.max(time_of(&log));
+        if matches!(format, Format::OpenCode | Format::Antigravity | Format::Paseo) {
+            if let Ok(log) = log_of(&path).metadata() {
+                size += log.len();
+                modified = modified.max(time_of(&log));
+            }
+            modified = modified.wrapping_add(i64::from(sqlite_change_counter(&path)));
         }
         self.sources.push(Source { format, path, size, modified });
     }
