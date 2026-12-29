@@ -35,7 +35,21 @@ Note: On a headless CPU-only VM (`Xvfb` without GPU), TPUI runs OpenGL via Mesa 
 
 [`pane.rs`](../../native/tpui/src/pane.rs) retains geometry for the five primary panels (sidebar, tabs, conversation, message box, explorer) and their rows in GPU buffers; single-row updates repaint only that row and shift others by offset. Non-overlapping texture/clip batching cut idle draw calls 313 -> ~70, and identical spinners share one tessellated arc/frame.
 
-Workload: stand-in daemon, 320 agents (24 working), 300-row chat, split diff, 2419x1623 @ 60 fps, two paired 10 s runs/profile. Full per-profile table, rejected experiments, and checks: [performance.md](performance.md#tpui-frame-time-after-64fff24).
+On Linux, a thread of its own uploads, submits and presents. A kept part is painted again only when something that it asked about the pointer changed. CPU time of the UI thread per frame, median of three runs at host load 9 to 13 with a profile-guided build:
+
+| Part | p50 | p95 | p99 | Instructions at p50 |
+| --- | ---: | ---: | ---: | ---: |
+| Only spinners move | 0.40 ms | 0.68 ms | 0.88 ms | 0.44 M |
+| Pointer over the conversation | 0.38 ms | 0.72 ms | 0.96 ms | 0.46 M |
+| Scrolling | 0.60 ms | 0.89 ms | 1.35 ms | 1.03 M |
+| Pointer over the sidebar | 0.37 ms | 0.89 ms | 1.55 ms | 0.51 M |
+| Typing | 0.63 ms | 1.01 ms | 1.45 ms | 0.83 M |
+
+Typing is at the budget here. At load 8 to 10 every part had a p95 of 0.91 ms or less in each of three runs, and at load 27 or more it was 1.1 to 2.2 ms. Method, work per frame, the time of the other thread and rejected variants: [performance.md](performance.md#tpui-frame-time-with-a-thread-that-draws).
+
+### Before the thread that draws
+
+Workload: stand-in daemon, 320 agents (24 working), 300-row chat, split diff, 2419x1623 @ 60 fps, two paired 10 s runs/profile. These times leave out acquiring, submitting and presenting the picture. Full per-profile table, rejected experiments, and checks: [performance.md](performance.md#tpui-frame-time-after-64fff24).
 
 ![TPUI whole-frame cost before and after retained GPU panels](../images/charts/perf-tpui-frametime.svg)
 
