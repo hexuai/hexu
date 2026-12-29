@@ -2077,6 +2077,10 @@ fn matching_items(state: &AppState, query: &str) -> Vec<(&'static str, Vec<Item>
         .collect()
 }
 
+/// How long after the last letter a theme that was found is previewed, in seconds. The whole window is
+/// painted again for that, and the next letter may find something else.
+const TYPING_RESTS: f64 = 0.14;
+
 /// The Ctrl+K command palette: fuzzy search over workspaces, agents, files, commands and themes.
 pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     if !state.command_center.open {
@@ -2163,10 +2167,18 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         ctx.request_discard("palette scope cleared");
     }
 
-    // A selected theme is previewed on the app at once.
+    // A selected theme is previewed on the app, at once unless it only came up while typing.
+    if moved {
+        state.command_center.typed_at = None;
+    }
+    let typed_for = state.command_center.typed_at.map(|at| ctx.input(|i| i.time) - at);
     let selected_item = nth_item(&sections, state.command_center.selected_index)
         .and_then(|s| s.row.to_item(state));
     match selected_item.as_ref() {
+        Some(Item::Theme(_) | Item::PluginTheme { .. }) if typed_for.is_some_and(|time| time < TYPING_RESTS) => {
+            let wait = TYPING_RESTS - typed_for.unwrap_or_default();
+            ctx.request_repaint_after(Duration::from_secs_f64(wait.max(0.001)));
+        }
         Some(Item::Theme(kind)) => state.preview_theme(ctx, *kind),
         Some(Item::PluginTheme { id, .. }) => state.preview_plugin_theme(ctx, id.clone()),
         _ => state.restore_theme_preview(ctx),
@@ -2493,6 +2505,7 @@ fn show_search(
     );
     if resp.changed() {
         ui.ctx().request_repaint();
+        state.command_center.typed_at = Some(ui.input(|i| i.time));
         state.command_center.selected_index = 0;
         state.command_center.confirming = false;
     }
@@ -3835,6 +3848,39 @@ mod tests {
             .find(|(title, _)| *title == "Commands")
             .expect("commands section");
         assert!(!commands.1.contains(&Item::Command(Command::Settings)));
+    }
+
+    #[test]
+    fn a_theme_found_while_typing_is_previewed_once_typing_rests() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.command_center.open_with_scope(CommandScope::Themes);
+        let mut frame = |time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+                time: Some(time),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| show_command_center(ui.ctx(), &mut state)).textures_delta.clear();
+            state.command_center.preview_theme.clone()
+        };
+        frame(0.0, Vec::new());
+        let first = frame(0.1, Vec::new());
+        assert!(first.is_some(), "the first theme is shown at once");
+        frame(1.0, vec![egui::Event::Text("midnight".into())]);
+        assert_eq!(frame(1.05, Vec::new()), first);
+        assert_eq!(frame(1.12, Vec::new()), first);
+        let found = frame(1.2, Vec::new());
+        assert!(found.is_some() && found != first);
+        let press = |key: Key, modifiers: Modifiers| egui::Event::Key {
+            key, physical_key: None, pressed: true, repeat: false, modifiers,
+        };
+        // Without a query every theme is listed.
+        frame(2.0, vec![press(Key::Backspace, Modifiers::CTRL)]);
+        assert_eq!(frame(2.01, Vec::new()), found);
+        let down = press(Key::ArrowDown, Modifiers::NONE);
+        assert!(frame(2.02, vec![down]) != found, "the keys show a theme at once");
     }
 
     #[test]

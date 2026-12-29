@@ -2215,6 +2215,8 @@ pub struct CommandCenterState {
     /// Whether the selected command waits to be chosen again.
     pub confirming: bool,
     pub query: String,
+    /// When the query was last changed, until a theme was chosen with the keys.
+    pub typed_at: Option<f64>,
     pub selected_index: usize,
     pub just_opened: bool,
     /// The last frame was in the files scope, which asks for the files when it is entered.
@@ -2233,6 +2235,7 @@ impl CommandCenterState {
         self.just_opened = true;
         self.confirming = false;
         self.query.clear();
+        self.typed_at = None;
         self.conversation_search.clear();
         self.selected_index = 0;
         self.scope = scope;
@@ -2649,7 +2652,7 @@ pub struct AppState {
     aot_answers: BTreeMap<String, Vec<serde_json::Value>>,
     /// The plugin theme, the theme and the system appearance that the colours were made from.
     applied_theme: Option<(Option<String>, ThemeKind, bool)>,
-    /// A theme that is applied once the frame at hand is drawn in the one before.
+    /// A theme that is applied once a whole frame is drawn in the one before.
     pub next_look: Option<(String, Palette)>,
     /// Raw daemon plugin RPC responses cached by method name for AOT plugins.
     pub plugin_rpc_cache: BTreeMap<String, serde_json::Value>,

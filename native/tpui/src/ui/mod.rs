@@ -443,10 +443,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     let own_motion = [crate::render_cache::hud_layer_id(), quick_terminal::layer_id()];
     motion::pop_in(&ctx, &own_motion);
     flow::end_pass(&ctx, &own_motion);
-    if state.apply_next_look(&ctx) {
+    if state.next_look.is_some() {
+        motion::keep_moving();
+    }
+    // The next frame is the first in the new colours. To draw both in this one takes too long.
+    if pane::paints_whole() && state.apply_next_look(&ctx) {
         curtain::hang(&ctx);
-        ctx.request_discard("the theme changed");
-        ctx.request_repaint();
     } else {
         curtain::show(&ctx, &state.palette);
     }
@@ -3045,6 +3047,7 @@ mod tests {
         assert!(!state.command_center.open);
         assert_eq!(state.palette.surface0, original_surface);
         assert_eq!(state.theme, original);
+        run_pass(&ctx, &mut state, Vec::new());
         let focused = ctx.memory(|m| m.focused());
         assert_eq!(focused, Some(composer::composer_id()), "closing returns focus to the message box");
     }
@@ -3219,6 +3222,7 @@ mod tests {
         }
         for theme in [ThemeKind::Light, ThemeKind::Midnight, ThemeKind::Light, ThemeKind::PaseoDark] {
             state.set_theme(&ctx, theme);
+            run_pass(&ctx, &mut state, Vec::new());
             frame(&mut state);
             assert_eq!(state.palette.surface0, crate::theme::Palette::for_theme(theme).surface0);
         }
@@ -3318,7 +3322,7 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_change_is_live_in_its_frame_and_its_curtain_ends() {
+    fn a_theme_change_is_live_in_the_next_frame_and_its_curtain_ends() {
         let (ctx, mut state) = test_ctx_and_state();
         state.sync_theme(&ctx);
         run_pass(&ctx, &mut state, Vec::new());
@@ -3331,16 +3335,42 @@ mod tests {
         };
         // From dark to light the glyph atlas starts over.
         for theme in [ThemeKind::Midnight, ThemeKind::Light] {
+            let old = state.palette.surface0;
             let card = crate::theme::Palette::for_theme(theme).surface0;
             state.set_theme(&ctx, theme);
-            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
-            out.textures_delta.clear();
+            for (shown, other) in [(old, card), (card, old)] {
+                let passes = ctx.cumulative_pass_nr();
+                let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+                out.textures_delta.clear();
+                assert_eq!(ctx.cumulative_pass_nr(), passes + 1, "the window is painted once per frame");
+                assert!(paints(&out, shown) && !paints(&out, other), "a frame of {theme:?} mixes two themes");
+                assert_eq!(out.viewport_output[&egui::ViewportId::ROOT].repaint_delay, Duration::ZERO);
+            }
             assert_eq!(state.palette.surface0, card);
-            assert!(paints(&out, card), "the card is drawn in {theme:?}");
             assert!(motion::is_moving(), "the curtain of {theme:?} hangs");
             let frames = frames_until_rest(&ctx, &mut state);
             assert!((5..30).contains(&frames), "{frames} frames");
         }
+    }
+
+    #[test]
+    fn a_theme_that_comes_without_input_waits_for_a_whole_frame() {
+        let (ctx, mut state) = quiet();
+        let old = state.palette.surface0;
+        state.command_center.open_with_scope(CommandScope::Themes);
+        state.command_center.query = "midnight".into();
+        state.command_center.typed_at = Some(ctx.input(|i| i.time) + 1.0);
+        let mut frame_until = |frames: usize, is: &dyn Fn(&AppState) -> bool| {
+            let reached = (0..frames).any(|_| {
+                run_pass(&ctx, &mut state, Vec::new());
+                is(&state)
+            });
+            assert!(reached, "not within {frames} frames");
+            state.command_center.typed_at = None;
+        };
+        frame_until(200, &|_| !pane::paints_whole() && !motion::is_moving());
+        frame_until(3, &|state| state.palette.surface0 != old);
+        assert!(pane::paints_whole(), "the curtain has holes where a panel was kept");
     }
 
     #[test]
