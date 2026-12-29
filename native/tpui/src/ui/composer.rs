@@ -2268,6 +2268,7 @@ fn show_usage_panel(
             let top_y = row.top() + ui_row(10.0);
             let (frac, ring_color) = quota_gauge(p, used);
             let pct_color = usage_tone(used).map_or(p.foreground_muted, |tone| tone.color(p));
+            let pct_color = p.status_text(pct_color, p.surface1);
             let pct_text = format!("{used:.0}% used");
             let ring_r = 6.5;
             let ring_center = Pos2::new(row.right() - ring_r - 1.5, top_y);

@@ -926,7 +926,7 @@ fn usage_row(ui: &mut Ui, p: &Palette, window: &UsageWindow, disabled: bool, lab
         Align2::RIGHT_CENTER,
         format!("{:.0}%", window.used_percent),
         ui_font(Weight::Medium, 12.0),
-        text_color,
+        p.status_text(text_color, p.surface1),
     );
     if let Some(left) = &reset {
         let reset_y = if wide { cy } else { row.bottom() - ui_row(8.0) };
@@ -1568,7 +1568,7 @@ fn cleanup_overview(
             let (line, _) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(17.0)), Sense::hover());
             let font = ui_font(Weight::Regular, 12.0);
-            let (cy, color) = (line.center().y, tone.color(p));
+            let (cy, color) = (line.center().y, p.status_text(tone.color(p), p.surface1));
             paint_truncated_text(ui.painter(), line.left(), cy, line.width(), status, font, color);
             // In the margin, so that a card with a meter is as tall as the one beside it.
             if let Some(progress) = progress {

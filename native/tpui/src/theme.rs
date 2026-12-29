@@ -386,6 +386,28 @@ impl Palette {
         if contrast(self.accent_bright, self.surface1) >= 4.5 { self.accent_bright } else { self.accent }
     }
 
+    /// Keeps small text readable against its painted background.
+    pub fn status_text(&self, color: Color32, background: Color32) -> Color32 {
+        if contrast(color, background) >= 4.5 {
+            return color;
+        }
+        let anchor = if contrast(Color32::BLACK, background) >= contrast(Color32::WHITE, background) {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        };
+        let (mut low, mut high) = (0, 32);
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            if contrast(color.lerp_to_gamma(anchor, mid as f32 / 32.0), background) >= 4.5 {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        color.lerp_to_gamma(anchor, high as f32 / 32.0)
+    }
+
     /// The colours for a row that may be selected. Its fill needs stronger quiet text.
     pub const fn in_row(&self, selected: bool) -> Self {
         let mut row = *self;
@@ -922,6 +944,28 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_status_text_meets_aa_on_theme_surfaces_and_tinted_badges() {
+        use crate::ui::widgets::{Tone, hover_fill, selected_fill};
+        for theme in ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            for surface in [p.surface0, p.surface1, p.surface2, p.surface_sidebar] {
+                for tone in [Tone::Neutral, Tone::Accent, Tone::Info, Tone::Success, Tone::Warning, Tone::Danger] {
+                    for bg in [
+                        surface,
+                        surface.blend(hover_fill(&p)),
+                        surface.blend(selected_fill(&p)),
+                        surface.blend(tone.badge_fill(&p)),
+                    ] {
+                        for color in [tone.color(&p), tone.fill(&p)] {
+                            assert!(contrast(p.status_text(color, bg), bg) >= 4.5, "{theme:?} {bg:?} {color:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_plugin_theme_keeps_checks_and_discs_visible_on_cards() {

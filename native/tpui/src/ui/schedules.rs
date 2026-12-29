@@ -1524,11 +1524,13 @@ fn show_upcoming_timeline(
                     .map(|c| if c == "now" { "firing now".to_owned() } else { format!("in {c}") })
                     .unwrap_or_default();
                 let pill_font = ui_mono(11.5);
+                let pill_fill = p.accent.gamma_multiply(0.14);
+                let pill_color = p.status_text(p.accent_bright, p.surface1.blend(pill_fill));
                 let pill_galley = cached_no_wrap_galley(
                     ui.painter(),
                     &countdown,
                     pill_font,
-                    p.accent_bright,
+                    pill_color,
                 );
                 let pill_w = (pill_galley.size().x + 12.0).ceil();
 
@@ -1578,10 +1580,10 @@ fn show_upcoming_timeline(
                     ui.painter().rect_filled(
                         pill_rect,
                         CornerRadius::same(5),
-                        p.accent.gamma_multiply(0.14),
+                        pill_fill,
                     );
                     let pos = pill_rect.center() - pill_galley.size() * 0.5;
-                    ui.painter().galley(pos, pill_galley, p.accent_bright);
+                    ui.painter().galley(pos, pill_galley, pill_color);
                 }
 
                 // Horizon track + pips + axis labels

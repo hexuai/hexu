@@ -3663,7 +3663,9 @@ fn show_row(
         };
         let font = ui_mono(10.5);
         let tone = Tone::Info;
-        let galley = truncated_galley(ui.painter(), &port_text, font, tone.color(p), 96.0);
+        let fill = tone.badge_fill(p);
+        let color = p.status_text(tone.color(p), p.surface1.blend(fill));
+        let galley = truncated_galley(ui.painter(), &port_text, font, color, 96.0);
         let pw = (galley.size().x + 10.0).ceil();
         if right - pw - 8.0 > left + 80.0 {
             let prect = Rect::from_min_size(
@@ -3671,9 +3673,9 @@ fn show_row(
                 Vec2::new(pw, 16.0),
             );
             ui.painter()
-                .rect_filled(prect, CornerRadius::same(4), tone.fill(p).gamma_multiply(0.14));
+                .rect_filled(prect, CornerRadius::same(4), fill);
             ui.painter()
-                .galley(prect.center() - galley.size() * 0.5, galley, tone.color(p));
+                .galley(prect.center() - galley.size() * 0.5, galley, color);
             right -= pw + 8.0;
         }
     }

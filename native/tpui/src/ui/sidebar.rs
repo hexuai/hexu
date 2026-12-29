@@ -414,8 +414,10 @@ fn attention_row(
     } else {
         None
     };
+    let background = p.surface_sidebar.blend(super::widgets::selected_fill(p));
+    let text_color = p.status_text(color, background);
     let tag = paint_cached_text(painter, Pos2::new(right, bottom), Align2::RIGHT_CENTER,
-        count.as_deref().unwrap_or(label), ui_font(Weight::Medium, 11.0), color);
+        count.as_deref().unwrap_or(label), ui_font(Weight::Medium, 11.0), text_color);
     let mut end = tag.left() - 8.0;
     if let Some(prog) = agent_progress.as_ref().filter(|_| running && end - x > 115.0) {
         let bar = Rect::from_center_size(Pos2::new(end - 18.0, bottom), Vec2::new(36.0, 4.0));

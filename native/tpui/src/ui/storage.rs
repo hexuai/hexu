@@ -2546,12 +2546,14 @@ fn paint_mini_badge(
     tone: Tone,
     text: &str,
 ) -> f32 {
-    let galley = truncated_galley(painter, text, ui_font(Weight::Medium, 10.0), tone.color(p), 120.0);
+    let fill = tone.fill(p).linear_multiply(0.16);
+    let color = p.status_text(tone.color(p), p.surface1.blend(fill));
+    let galley = truncated_galley(painter, text, ui_font(Weight::Medium, 10.0), color, 120.0);
     let w = (galley.size().x + 10.0).ceil();
     let h = 16.0;
     let rect = Rect::from_min_size(Pos2::new(x, cy - h * 0.5), Vec2::new(w, h));
-    painter.rect_filled(rect, CornerRadius::same(4), tone.fill(p).linear_multiply(0.16));
-    painter.galley(rect.center() - galley.size() * 0.5, galley, tone.color(p));
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, color);
     w
 }
 

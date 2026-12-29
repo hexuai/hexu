@@ -961,6 +961,10 @@ impl Tone {
         }
     }
 
+    pub fn badge_fill(self, p: &Palette) -> Color32 {
+        if self == Self::Neutral { neutral_fill(p) } else { self.fill(p).gamma_multiply(0.14) }
+    }
+
     /// The stronger shade for bars and dots, which need less contrast than text.
     pub const fn fill(self, p: &Palette) -> Color32 {
         match self {
@@ -986,15 +990,11 @@ pub fn paint_checkbox(ui: &Ui, p: &Palette, center: Pos2, checked: bool) {
 
 /// A small tinted label.
 pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
-    let color = tone.color(p);
+    let fill = tone.badge_fill(p);
+    let color = p.status_text(tone.color(p), p.surface1.blend(fill));
     let galley = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Medium, 11.0), color);
     let size = Vec2::new((galley.size().x + 12.0).ceil(), ui_row(18.0));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    let fill = if tone == Tone::Neutral {
-        neutral_fill(p)
-    } else {
-        tone.fill(p).gamma_multiply(0.14)
-    };
     ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     let pos = rect.center() - galley.size() * 0.5;
     ui.painter().galley(pos, galley, color);

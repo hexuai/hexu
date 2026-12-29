@@ -2577,7 +2577,7 @@ fn show_metric(ui: &mut Ui, p: &Palette, name: &str, value: &str, tone: Option<T
     let font = ui_font(Weight::Regular, 12.5);
     let name_width =
         paint_truncated_text(ui.painter(), rect.left(), cy, rect.width() * 0.6, name, font, p.foreground_muted);
-    let color = tone.map_or(p.foreground, |tone| tone.color(p));
+    let color = tone.map_or(p.foreground, |tone| p.status_text(tone.color(p), p.surface1));
     let room = rect.width() - name_width - 12.0;
     let value = truncated_galley(ui.painter(), value, ui_font(Weight::Medium, 12.5), color, room);
     let at = Pos2::new(rect.right() - value.size().x, row_galley_top(ui.painter(), cy, &value));

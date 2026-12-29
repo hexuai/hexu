@@ -651,7 +651,7 @@ fn skill_list_row(ui: &mut Ui, p: &Palette, skill: &Skill, selected: bool, heigh
         width - 20.0,
         &meta,
         ui_font(Weight::Regular, 12.0),
-        status_tone(skill.status).color(p),
+        p.status_text(status_tone(skill.status).color(p), p.surface1),
     );
     tooltip(response, p, &skill.name, None).clicked()
 }

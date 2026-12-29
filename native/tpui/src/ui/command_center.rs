@@ -12,7 +12,7 @@ use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
     Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
-    neutral_fill, paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
+    paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     put_line_edit, row_galley_top, selected_fill, single_line_summary, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
@@ -2762,7 +2762,8 @@ fn paint_inline_pill(
     text: &str,
 ) -> f32 {
     let ppp = ui.pixels_per_point();
-    let color = tone.color(p);
+    let fill = tone.badge_fill(p);
+    let color = p.status_text(tone.color(p), p.surface1.blend(fill));
     let galley = cached_no_wrap_galley(ui.painter(), text, ui_font(Weight::Medium, 11.0), color);
     let w = (galley.size().x + 12.0).ceil();
     let h = ui_row(18.0);
@@ -2771,11 +2772,6 @@ fn paint_inline_pill(
         Vec2::new(w, h),
     )
     .round_to_pixels(ppp);
-    let fill = if tone == Tone::Neutral {
-        neutral_fill(p)
-    } else {
-        tone.fill(p).gamma_multiply(0.14)
-    };
     ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
     let top = row_galley_top(ui.painter(), center_y, &galley);
     ui.painter()

@@ -124,7 +124,7 @@ fn show_unit(
         paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, text, font.clone(), color);
     };
     let tint = state_tone(unit.state).map_or(p.foreground_muted, |tone| tone.color(p));
-    figure(right, unit.state.label().to_owned(), tint);
+    figure(right, unit.state.label().to_owned(), p.status_text(tint, p.surface1));
     right -= ui_row(STATE_W);
     if rect.width() >= ui_row(560.0) {
         if let Some(memory) = unit.memory.filter(|memory| *memory > 0) {

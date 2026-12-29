@@ -1085,6 +1085,9 @@ fn show_waterfall_row(
         None
     };
     if let Some((btext, bcolor)) = badge_spec {
+        let fill = bcolor.gamma_multiply(if p.dark { 0.18 } else { 0.13 });
+        let background = p.surface1.blend(hover_fill(p).gamma_multiply(glow));
+        let bcolor = p.status_text(bcolor, background.blend(fill));
         let bfont = ui_font(Weight::Medium, 9.5);
         let bgalley = cached_no_wrap_galley(painter, btext, bfont.clone(), bcolor);
         let bw = bgalley.size().x + 10.0;
@@ -1094,7 +1097,7 @@ fn show_waterfall_row(
             painter.rect_filled(
                 brect,
                 CornerRadius::same(4),
-                bcolor.gamma_multiply(if p.dark { 0.18 } else { 0.13 }),
+                fill,
             );
             paint_cached_text(painter, brect.center(), Align2::CENTER_CENTER, btext, bfont, bcolor);
             label_right = brect.left() - 6.0;
@@ -1106,7 +1109,7 @@ fn show_waterfall_row(
     let avail = (label_right - title_x).max(0.0);
     let title_font = ui_font(Weight::Medium, 12.0);
     let title_color = if event.failed {
-        p.status_danger
+        p.status_text(p.status_danger, p.surface1.blend(hover_fill(p).gamma_multiply(glow)))
     } else {
         p.foreground
     };
@@ -1445,7 +1448,7 @@ fn show_compact_row(
         (right - rect.left() - 28.0).max(0.0),
         &label,
         ui_font(Weight::Regular, 12.0),
-        if event.failed { p.status_danger } else { p.foreground },
+        if event.failed { p.status_text(p.status_danger, p.surface1) } else { p.foreground },
     );
 
     let bar_y = rect.bottom() - 5.0;

@@ -1174,7 +1174,8 @@ fn show_suggestion(
     let font = ui_font(Weight::Regular, 12.0);
     // In a narrow window the name needs the room more.
     let figure = if rect.width() >= ui_row(280.0) { &item.figure } else { "" };
-    let figure = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, figure, font.clone(), tint);
+    let text_color = p.status_text(tint, p.surface1.blend(super::widgets::hover_fill(p)));
+    let figure = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, figure, font.clone(), text_color);
     let names = (item.title.as_str(), item.detail.as_str());
     paint_name(ui, p, rect.left() + 40.0, cy, figure.left() - 16.0, names, Weight::Medium);
 
