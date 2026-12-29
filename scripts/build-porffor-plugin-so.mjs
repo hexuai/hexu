@@ -325,7 +325,7 @@ export function __currentRun() {
   return __run;
 }
 
-export function __beginSurface(surfaceKey, again) {
+export function __beginSurface(surfaceKey, again, layout) {
   // An action has the same number however many passes its surface needs.
   if (again) __cbSeq = __surfaceActions;
   else __surfaceActions = __cbSeq;
@@ -335,8 +335,9 @@ export function __beginSurface(surfaceKey, again) {
   __activePath = surfaceKey;
   __hookCursor = 0;
   __pendingEffects = [];
-  const baseW = (__hostInput.layout && typeof __hostInput.layout.width === "number" && __hostInput.layout.width > 0)
-    ? __hostInput.layout.width
+  const surfaceLayout = layout || __hostInput.layout;
+  const baseW = (surfaceLayout && typeof surfaceLayout.width === "number" && surfaceLayout.width > 0)
+    ? surfaceLayout.width
     : 1000;
   __availWidthStack = [baseW];
   __onLayoutSeq = 0;
@@ -2511,7 +2512,7 @@ function renderComponent(surfaceKey, Comp, props) {
   try {
     let tree = null;
     for (let pass = 0; pass < 3; pass++) {
-      __beginSurface(surfaceKey, pass > 0);
+      __beginSurface(surfaceKey, pass > 0, props.layout && props.layout.width ? props.layout : undefined);
       tree = __renderElement(Comp(props));
       if (Array.isArray(tree)) tree = { kind: "vstack", children: tree };
       __runEffects();
@@ -2587,7 +2588,14 @@ export function __paseo_render_frame() {
       const s = allSurfaces[i];
       const Comp = s.Component || s.component;
       const asleep = __letSleep("screen:" + i, s.id || "main");
-      const tree = asleep ? undefined : renderComponent("screen:" + i, Comp, commonProps);
+      const workspaceScoped = s.workspaceScope === "sortie";
+      const explorer = workspaceScoped ? parsedInput.sortieExplorer : null;
+      const props = explorer ? Object.assign({}, commonProps, {
+        workspaceId: explorer.workspaceId,
+        params: { workspaceId: explorer.workspaceId },
+        layout: { width: explorer.width, compact: true, platform: Platform.OS },
+      }) : commonProps;
+      const tree = asleep ? undefined : renderComponent("screen:" + i, Comp, props);
       if (asleep || tree) {
         const entry = {
           id: s.id || "main",
@@ -2595,6 +2603,8 @@ export function __paseo_render_frame() {
           tree,
           asleep,
         };
+        if (workspaceScoped) entry.workspaceScoped = true;
+        if (explorer) entry.workspaceId = explorer.workspaceId;
         if (typeof s.icon === "string" && s.icon) entry.icon = s.icon;
         if (i >= mainCount) entry.isSettings = true;
         renderedScreens.push(entry);

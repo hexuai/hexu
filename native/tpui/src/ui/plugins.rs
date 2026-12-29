@@ -2001,6 +2001,9 @@ pub fn show_aot_plugin_screen(ui: &mut Ui, state: &mut AppState) {
         }
 
         match screen {
+            Some(screen) if screen.workspace_id.is_some() => {
+                empty_state(ui, &p, Icon::Puzzle, "Loading", "Opening the plugin screen.", None);
+            }
             Some(screen) => match screen.tree.render_error() {
                 Some(err) => {
                     let message = format!("{plugin_name} could not draw this screen: {err}");

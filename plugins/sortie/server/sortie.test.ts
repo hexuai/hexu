@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { limits, loadSavedLog, loadSessions, openSortieTerminal, plainText } from "./sortie";
+import { githubRepository, limits, loadSavedLog, loadSessions, openSortieTerminal, plainText, sessionsInWorkspace } from "./sortie";
 
 const bin = mkdtempSync(path.join(tmpdir(), "sortie-plugin-"));
 const originalPath = process.env.PATH;
@@ -83,6 +83,23 @@ test("gives a probe warning to its session and shows the others", async () => {
   const { snapshot } = await list();
   expect(snapshot!.sessions[0].machineError).toBe("login expired");
   expect(snapshot!.warning).toBe("cannot read ~/state");
+});
+
+test("matches a workspace by its GitHub repository and exact branch", async () => {
+  expect(githubRepository("git@github.com:Owner/Project.git")).toBe("owner/project");
+  expect(githubRepository("https://github.com/owner/project/")).toBe("owner/project");
+  expect(githubRepository("ssh://git@github.com/owner/project.git")).toBe("owner/project");
+  expect(githubRepository("https://github.com.example/owner/project")).toBe("");
+  expect(githubRepository("/tmp/github.com/owner/project")).toBe("");
+  fakeList([
+    { id, repo: "OWNER/Project", branch: "feat/ui" },
+    { id: "20260102-123456", repo: "owner/project", branch: "feat/UI" },
+    { id: "20260103-123456", repo: "other/project", branch: "feat/ui" },
+  ]);
+  const { snapshot } = await list();
+  expect(sessionsInWorkspace(snapshot!.sessions, "owner/project", "feat/ui").map((s) => s.id)).toEqual([id]);
+  expect(sessionsInWorkspace(snapshot!.sessions, "", "feat/ui")).toEqual([]);
+  expect(sessionsInWorkspace(snapshot!.sessions, "owner/project", "")).toEqual([]);
 });
 
 test("reports a missing CLI", async () => {

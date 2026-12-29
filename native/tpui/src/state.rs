@@ -241,6 +241,7 @@ pub enum ExplorerTab {
     Disk,
     Processes,
     Board,
+    Sortie,
 }
 
 #[derive(Clone, Debug)]
@@ -2801,6 +2802,7 @@ pub struct AppState {
     /// Last measured content width of the AOT plugin page, rounded to 16px steps.
     pub aot_viewport_width: f32,
     aot_feed: AotFeed,
+    sortie_running: Option<(String, usize)>,
     /// The plugin by the number of a request that the daemon has not answered.
     aot_calls: BTreeMap<u64, String>,
     /// Answers for the next run of each plugin.
@@ -3099,6 +3101,7 @@ impl AppState {
             selected_aot_screen: None,
             aot_viewport_width: 1000.0,
             aot_feed: AotFeed::default(),
+            sortie_running: None,
             aot_calls: BTreeMap::new(),
             aot_answers: BTreeMap::new(),
             aot_subs: BTreeSet::new(),
@@ -3584,6 +3587,7 @@ impl AppState {
             "settings": settings_map,
             "settingsRevisions": revisions_map,
             "openScreen": self.open_aot_screen_id().map(|(_, screen_id)| screen_id),
+            "sortieExplorer": self.sortie_explorer_input(),
             "answers": answers,
         });
         if let Some(ev) = event
@@ -3772,6 +3776,9 @@ impl AppState {
             return;
         }
         for (plugin_id, res) in self.aot_plugins.poll_compiles() {
+            if plugin_id == "sortie" && self.explorer.active_tab == ExplorerTab::Sortie {
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
             match res {
                 Ok(()) => {
                     if !self.lists_compiled(&plugin_id) {
@@ -3796,8 +3803,16 @@ impl AppState {
                 let _ = self.aot_plugins.start_compile(id, dir, ctx.clone());
             }
         }
+        let sortie_visible = self.sortie_explorer_workspace().is_some();
+        let sortie_before = sortie_visible.then(|| self.aot_plugins.output_for("sortie").cloned()).flatten();
         for (pid, effect) in self.aot_plugins.poll_runs() {
             self.apply_aot_effects(&pid, vec![effect], ctx);
+        }
+        if sortie_visible {
+            let sortie_after = self.aot_plugins.output_for("sortie");
+            if sortie_before.as_ref().map(Arc::as_ptr) != sortie_after.map(Arc::as_ptr) {
+                self.changes.pane(crate::pane::Pane::Explorer);
+            }
         }
         self.sync_aot_subscriptions();
         if self.aot_plugins.any_loaded() {
@@ -3807,6 +3822,9 @@ impl AppState {
 
     /// Active compiled page's `(plugin, screen)` (task board is built-in).
     fn open_aot_screen_id(&self) -> Option<(&str, &str)> {
+        if self.sortie_explorer_workspace().is_some() {
+            return Some(("sortie", "sessions"));
+        }
         let (plugin_id, screen_id) = self.selected_aot_screen.as_ref()?;
         if self.active_view != ActiveView::AotPlugin || plugin_id == "better-paseo" && screen_id == "tasks" {
             return None;
@@ -3836,6 +3854,10 @@ impl AppState {
             self.palette.surface0.hash(&mut hasher);
             self.palette.accent.hash(&mut hasher);
             self.open_aot_screen_id().hash(&mut hasher);
+            if let Some(workspace) = self.sortie_explorer_workspace() {
+                workspace.hash(&mut hasher);
+                self.sortie_explorer_width().to_bits().hash(&mut hasher);
+            }
             hasher.finish()
         };
         let feed = &mut self.aot_feed;
@@ -3878,7 +3900,7 @@ impl AppState {
         if let Some(wait) = self.aot_plugins.run_due(input, urgent, open.as_deref(), ctx) {
             ctx.request_repaint_after(wait);
         }
-        if self.active_view == ActiveView::AotPlugin {
+        if self.active_view == ActiveView::AotPlugin || self.sortie_explorer_workspace().is_some() {
             ctx.request_repaint_after(Duration::from_secs(60 - self.frame_now_secs.rem_euclid(60) as u64));
         }
     }
@@ -4689,6 +4711,54 @@ impl AppState {
         })
     }
 
+    pub(crate) fn sortie_available(&self) -> bool {
+        self.explorer_workspace_id().is_some()
+            && self.plugins.iter().any(|plugin| plugin.id == "sortie")
+    }
+
+    pub(crate) fn sortie_running(&self) -> Option<usize> {
+        let (workspace, running) = self.sortie_running.as_ref()?;
+        (self.explorer_workspace_id() == Some(workspace.as_str())
+            && matches!(self.connection, ConnectionState::Connected(_))
+            && self.has_plugin("sortie")
+            && self.lists_compiled("sortie"))
+            .then_some(*running)
+    }
+
+    pub(crate) fn open_sortie_explorer(&mut self) {
+        if !self.sortie_available() {
+            return;
+        }
+        self.focus_mode = false;
+        self.show_right_explorer = true;
+        self.sync_explorer_for_selected();
+        self.explorer.active_tab = ExplorerTab::Sortie;
+        self.changes.pane(crate::pane::Pane::Explorer);
+        self.changes.pane(crate::pane::Pane::Composer);
+    }
+
+    pub(crate) fn sortie_explorer_workspace(&self) -> Option<&str> {
+        (self.active_view == ActiveView::Conversation
+            && self.show_right_explorer
+            && !self.focus_mode
+            && self.explorer.active_tab == ExplorerTab::Sortie
+            && matches!(self.connection, ConnectionState::Connected(_))
+            && self.lists_compiled("sortie")
+            && self.has_plugin("sortie"))
+            .then(|| self.explorer_workspace_id())
+            .flatten()
+    }
+
+    fn sortie_explorer_width(&self) -> f32 {
+        (self.right_explorer_width / 16.0).floor() * 16.0
+    }
+
+    fn sortie_explorer_input(&self) -> Option<serde_json::Value> {
+        self.sortie_explorer_workspace().map(|id| {
+            json!({ "workspaceId": id, "width": self.sortie_explorer_width() })
+        })
+    }
+
     /// Processes spawned by agents in the active workspace, excluding each agent's own process.
     pub fn workspace_spawned_processes(&self) -> Vec<&crate::processes::ProcessInfo> {
         let ws_id = self.explorer_workspace_id();
@@ -5169,6 +5239,7 @@ impl AppState {
                     self.spydr.disconnected();
                     self.bug_reports.disconnected();
                     self.connection = ConnectionState::Disconnected(reason);
+                    self.sortie_running = None;
                     self.terminal_dock.observing = None;
                     self.terminal_dock.ready = false;
                     self.terminal_tabs.creating = false;
@@ -6753,6 +6824,22 @@ impl AppState {
                 .insert(sid.to_owned(), (rev, values));
         }
         match (plugin_id, method) {
+            ("sortie", "sessions.list") => {
+                let workspace = output.pointer("/workspace/id").and_then(serde_json::Value::as_str);
+                if workspace.is_some() && workspace == self.explorer_workspace_id()
+                    && output.get("pending").and_then(serde_json::Value::as_bool) == Some(false)
+                {
+                    self.sortie_running = output.pointer("/snapshot/sessions")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|sessions| {
+                            let running = sessions.iter().filter(|session| {
+                                session.get("machine").and_then(serde_json::Value::as_str) == Some("running")
+                            }).count();
+                            (workspace.unwrap_or_default().to_owned(), running)
+                        });
+                    self.changes.pane(crate::pane::Pane::Composer);
+                }
+            }
             ("paseo-subscriptions", "subscriptions.state") => {
                 if let Ok(view) = serde_json::from_value::<SubscriptionsStateView>(output) {
                     self.subscriptions = view;
@@ -10190,7 +10277,7 @@ impl AppState {
                 }
             }
             // [`Self::poll_worktrees`] reads them.
-            ExplorerTab::Disk => {}
+            ExplorerTab::Disk | ExplorerTab::Sortie => {}
         }
     }
 

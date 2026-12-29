@@ -18,6 +18,10 @@ Refresh updates the list and its UTC timestamp. If a refresh fails, the previous
 
 Saved log previews are loaded on demand and show up to 200 lines and 16,000 characters. The **Load saved log** button reads the local saved log for the selected session. It never attaches to the machine. Plugin RPCs require daemon-owner access because they read data from the daemon host.
 
+## Workspace view
+
+The **Sortie** pill above the conversation opens the **Sortie** tab alongside **Files** and **Changes** in TPUI. In Paseo clients that support workspace panels, the pill opens the same panel in the Explorer. The workspace view shows sessions for the checkout's GitHub origin and exact branch, and opens their terminals in that workspace. The pill shows the number running at the last refresh, when available. The sidebar's **Sortie** page still lists all sessions on the host.
+
 ## Workspace terminals
 
 **Open terminal** attaches to the selected Sortie session from a Paseo workspace. **Follow logs** starts a live tail in a separate terminal. Close that terminal to stop following.
