@@ -46,7 +46,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         } else if busy {
             "Scanning skill folders"
         } else {
-            "Installed on this device"
+            "Review installed skills and check for updates on this device."
         };
         page_header(ui, &p, "Skills", subtitle, |ui| {
             ui.add_enabled_ui(!busy, |ui| {

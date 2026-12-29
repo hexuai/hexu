@@ -16,6 +16,41 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
+pub(super) fn category_height() -> f32 {
+    ui_row(24.0)
+}
+
+pub(super) fn category_open(key: &str) -> bool {
+    !crate::session::recall::<bool>(key).unwrap_or(false)
+}
+
+pub(super) fn nav_category(ui: &mut Ui, p: &Palette, key: &str, title: &str) -> bool {
+    let mut open = category_open(key);
+    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), category_height()));
+    let resp = ui.interact(rect, ui.make_persistent_id(key), Sense::click());
+    crate::render_cache::record_widget(&resp);
+    if resp.clicked() {
+        open = !open;
+        crate::session::remember_flag(key, !open);
+        ui.ctx().request_repaint();
+    }
+    resp.widget_info(|| {
+        let state = if open { "expanded" } else { "collapsed" };
+        WidgetInfo::labeled(Role::Button, ui.is_enabled(), format!("{title}, {state}"))
+    });
+    let hot = resp.hovered() || resp.has_focus();
+    paint_hover(ui, p, resp.id, rect.shrink2(Vec2::new(4.0, 0.0)), CONTROL_RADIUS, hot);
+    let tint = if hot { p.foreground } else { p.foreground_muted };
+    let cy = rect.center().y;
+    let arrow = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+    paint_icon(ui, arrow, Pos2::new(rect.right() - 18.0, cy), 14.0, tint);
+    paint_truncated_text(
+        ui.painter(), rect.left() + 12.0, cy, rect.width() - 44.0, title,
+        ui_font(Weight::SemiBold, 12.0), tint,
+    );
+    open
+}
+
 /// Height of buttons, fields, selects and segmented controls.
 pub const CONTROL_HEIGHT: f32 = 28.0;
 /// The inner margin of a tile with a figure, and the space between two of them.

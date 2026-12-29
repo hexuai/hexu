@@ -104,7 +104,7 @@ enum Command {
 
 /// A screen of its own that the palette can open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page {
+pub(super) enum Page {
     Tasks,
     Schedules,
     AgentGraph,
@@ -124,7 +124,22 @@ enum Page {
 }
 
 impl Page {
-    const fn view(self) -> ActiveView {
+    pub(super) fn ordered() -> impl Iterator<Item = Self> {
+        Command::ALL.into_iter().filter_map(|command| match command {
+            Command::Open(page) => Some(page),
+            _ => None,
+        })
+    }
+
+    pub(super) const fn label(self) -> &'static str {
+        Command::Open(self).label()
+    }
+
+    pub(super) const fn icon(self) -> Icon {
+        Command::Open(self).icon()
+    }
+
+    pub(super) const fn view(self) -> ActiveView {
         match self {
             Self::Tasks => ActiveView::BetterPaseoTasks,
             Self::Schedules => ActiveView::Schedules,
@@ -145,8 +160,7 @@ impl Page {
         }
     }
 
-    /// Whether the sidebar lists it too.
-    fn is_available(self, state: &AppState) -> bool {
+    pub(super) fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Tasks => state.use_builtin_better_paseo(),
             Self::Schedules => state.config.builtin_plugin_uis.use_schedules(),
@@ -198,23 +212,23 @@ impl Command {
         Self::ArchiveWorkspace,
         Self::Open(Page::Tasks),
         Self::Open(Page::Schedules),
-        Self::Open(Page::AgentGraph),
-        Self::Open(Page::Arena),
         Self::Open(Page::Spydr),
-        Self::Open(Page::Processes),
+        Self::Open(Page::Arena),
         Self::Open(Page::Skills),
-        Self::Open(Page::Subscriptions),
         Self::Open(Page::Aliases),
+        Self::Open(Page::AgentGraph),
+        Self::Open(Page::Map),
+        Self::Open(Page::Processes),
+        Self::Open(Page::Statistics),
+        Self::Open(Page::Subscriptions),
+        Self::Open(Page::ImportSessions),
+        Self::Open(Page::Sweep),
         Self::Open(Page::Cleanup),
         Self::Open(Page::Yolo),
-        Self::Open(Page::Statistics),
-        Self::Open(Page::Map),
-        Self::Open(Page::Sweep),
-        Self::Open(Page::ImportSessions),
+        Self::Open(Page::BugReports),
         Self::StepWorkspace { back: true },
         Self::StepWorkspace { back: false },
         Self::NextFocusSet,
-        Self::Open(Page::BugReports),
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::ExplorerTab(ExplorerTab::Disk),

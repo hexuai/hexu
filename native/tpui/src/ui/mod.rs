@@ -2473,7 +2473,11 @@ mod tests {
     #[test]
     fn pages_start_at_the_same_left_edge() {
         type Show = fn(&mut Ui, &mut AppState);
-        let pages: [(&str, Show); 5] = [
+        let pages: [(&str, Show); 9] = [
+            ("Resources", processes::show_processes_screen),
+            ("Statistics", statistics::show),
+            ("Skills", skills::show),
+            ("Cleanup", plugins::show_cleanup_screen),
             ("Subscriptions", plugins::show_subscriptions_screen),
             ("Aliases", plugins::show_aliases_screen),
             ("Schedules", schedules::show_schedules_screen),
@@ -2490,7 +2494,7 @@ mod tests {
             });
             left.unwrap_or_else(|| panic!("no title on {title}"))
         });
-        assert_eq!(lefts, [lefts[0]; 5]);
+        assert_eq!(lefts, [lefts[0]; 9]);
     }
 
     #[test]
@@ -4136,6 +4140,64 @@ mod tests {
         assert!(!cfg.use_better_paseo());
         assert!(!cfg.use_daybreak());
         assert!(!cfg.use_nested_workspaces());
+    }
+
+    #[test]
+    fn tool_categories_fold_independently_without_closing_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
+        state.active_view = ActiveView::Skills;
+        let position = |state: &mut AppState, label: &str| {
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label && t.pos.x < state.left_sidebar_width => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        run_pass(&ctx, &mut state, Vec::new());
+        let title = position(&mut state, "Skills & shortcuts").unwrap();
+        click_at(&ctx, &mut state, title);
+        assert!(position(&mut state, "Skills").is_none());
+        assert!(position(&mut state, "Schedules").is_some());
+        assert_eq!(state.active_view, ActiveView::Skills);
+        let work = position(&mut state, "Tasks & runs").unwrap();
+        click_at(&ctx, &mut state, work);
+        assert!(position(&mut state, "Schedules").is_none());
+        let title = position(&mut state, "Skills & shortcuts").unwrap();
+        click_at(&ctx, &mut state, title);
+        assert!(position(&mut state, "Skills").is_some());
+        assert!(position(&mut state, "Schedules").is_none());
+        click_at(&ctx, &mut state, work);
+        assert!(position(&mut state, "Schedules").is_some());
+    }
+
+    #[test]
+    fn tool_groups_keep_one_gap_when_the_middle_group_is_hidden() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.tools_open = true;
+        let positions = |state: &mut AppState| {
+            run_pass(&ctx, state, Vec::new());
+            let (shapes, _) = shapes_and_page(state, &ctx);
+            ["Tasks", "Schedules", "Agent arena", "Skills", "Agent graph"].map(|label| {
+                shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y.round()),
+                    _ => None,
+                })
+            })
+        };
+        let [tasks, schedules, arena, skills, _] = positions(&mut state);
+        let pitch = schedules.unwrap() - tasks.unwrap();
+        let boundary = skills.unwrap() - arena.unwrap();
+        assert!(boundary > pitch && pitch > 0.0);
+        for id in ["tpui-skills", "paseo-alias"] {
+            state.config.builtin_plugin_uis.set_builtin_for(id, false);
+        }
+        state.changes.everything();
+        let [_, _, arena, skills, graph] = positions(&mut state);
+        assert!(skills.is_none());
+        assert_eq!(graph.unwrap() - arena.unwrap(), boundary);
     }
 
     #[test]

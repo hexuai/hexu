@@ -310,7 +310,7 @@ pub(super) fn show_controls(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>, dict
         let enabled_env = env_overrides.get("features.dictation.enabled");
         let hint = enabled_env
             .map(|v| format!("Set by {v}"))
-            .unwrap_or_else(|| "Transcribe speech from your microphone into prompts.".to_owned());
+            .unwrap_or_else(|| "Use the microphone to dictate prompts.".to_owned());
         setting_row(ui, p, "Enable dictation", &hint, |ui| {
             ui.add_enabled_ui(enabled_env.is_none(), |ui| {
                 if toggle_switch(ui, p, &mut features.dictation.enabled, "Enable dictation") {
@@ -686,7 +686,7 @@ fn show_stt_provider_row(
     let provider_env = env_overrides.get(&format!("{site_path}.provider"));
     let hint = provider_env
         .map(|v| format!("Set by {v}"))
-        .unwrap_or_else(|| "Run models locally on the daemon or send audio to an OpenAI endpoint.".to_owned());
+        .unwrap_or_else(|| "Process audio on the daemon or send it to an OpenAI-compatible server.".to_owned());
     let title = if site_path.contains("dictation") {
         "Transcription provider"
     } else {
@@ -935,7 +935,7 @@ fn show_local_model_catalog(
                 ui,
                 p,
                 "Engine filter",
-                "Compare sherpa-onnx (ONNX) and transcribe.cpp (GGUF) models side by side.",
+                "Show models for sherpa-onnx (ONNX), transcribe.cpp (GGUF) or both.",
                 |ui| {
                     let choices = [
                         (RuntimeFilter::All, "All"),
@@ -1271,7 +1271,7 @@ fn show_openai_stt_fields(
     ui.add_space(12.0);
     field_label(ui, p, "API key");
     let key_placeholder = if stt.has_api_key && !draft.clear_api_key {
-        "Saved. A new key replaces it."
+        "Enter a new key to replace the saved one."
     } else if draft_custom {
         "Optional for custom servers"
     } else {
@@ -1443,7 +1443,7 @@ fn show_openai_tts_fields(
     ui.add_space(12.0);
     field_label(ui, p, "API key");
     let key_placeholder = if tts.has_api_key && !draft.clear_api_key {
-        "Saved. A new key replaces it."
+        "Enter a new key to replace the saved one."
     } else {
         "Optional"
     };

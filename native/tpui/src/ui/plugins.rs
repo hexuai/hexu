@@ -610,7 +610,7 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
         let subtitle = if subs.auto_switch {
             "Agents move to another account when one reaches its limit."
         } else {
-            "Automatic switching between accounts is off."
+            "Automatic account switching is off."
         };
         page_header(ui, &p, "Subscriptions", subtitle, |ui| {
             let last_refresh = subs
@@ -1123,7 +1123,7 @@ pub fn show_aliases_screen(ui: &mut Ui, state: &mut AppState) {
     let mut action = None;
 
     page(ui, "paseo_aliases_screen", PAGE_WIDTH, |ui| {
-        let subtitle = "Slash commands that expand to a longer prompt. {args} stands for the text after the command.";
+        let subtitle = "Turn slash commands into prompts. Use {args} to insert the text after the command.";
         page_header(ui, &p, "Aliases", subtitle, |_| {});
         crate::ui::widgets::card(ui, &p, |ui| save = alias_form(ui, &p, state));
         ui.add_space(20.0);
@@ -1465,7 +1465,7 @@ pub fn show_cleanup_screen(ui: &mut Ui, state: &mut AppState) {
     };
 
     page(ui, "paseo_cleanup_screen", PAGE_WIDTH, |ui| {
-        let subtitle = "Review stalled work across coding agents.";
+        let subtitle = "Scan for stuck agents and review stalled work.";
         page_header(ui, &p, "Cleanup", subtitle, |ui| {
             let label = if scanning { "Scanning" } else { "Rescan" };
             ui.add_enabled_ui(!scanning, |ui| {

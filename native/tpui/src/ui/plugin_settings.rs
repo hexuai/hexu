@@ -83,7 +83,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-subscriptions",
         name: "Subscriptions",
-        summary: "Sidebar page, account cards and the account menu of the message box.",
+        summary: "Track account usage and switch accounts from the message box.",
         adds: &[
             (Place::Page, "Page with account cards"),
             (Place::MessageBox, "Account menu"),
@@ -94,7 +94,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-alias",
         name: "Aliases",
-        summary: "Sidebar page, slash suggestions and expanded drafts.",
+        summary: "Create slash commands and expand them into prompts.",
         adds: &[
             (Place::Page, "Page to edit aliases"),
             (Place::MessageBox, "Slash suggestions and expanded drafts"),
@@ -105,7 +105,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-cleanup",
         name: "Cleanup",
-        summary: "Sidebar page and the scan for stuck subagents.",
+        summary: "Scan for stuck subagents and review stalled work.",
         adds: &[(Place::Page, "Page with the scan for stuck subagents")],
         page: Some(ActiveView::Cleanup),
         standalone: false,
@@ -113,7 +113,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-daybreak",
         name: "Daybreak",
-        summary: "The switch in the message box of Codex agents and the /daybreak command.",
+        summary: "Add the Daybreak switch and /daybreak command to Codex chats.",
         adds: &[
             (Place::MessageBox, "Switch for Codex agents"),
             (Place::MessageBox, "/daybreak command"),
@@ -159,7 +159,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-skills",
         name: "Skills",
-        summary: "Sidebar page with the installed skills and their updates.",
+        summary: "Review installed skills and check for updates.",
         adds: &[(Place::Page, "Page with skills and their updates")],
         page: Some(ActiveView::Skills),
         standalone: true,
@@ -167,7 +167,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-schedules",
         name: "Schedules",
-        summary: "Sidebar page for agents that run on a timer. They keep running while it is off.",
+        summary: "Manage scheduled runs. Hiding this page keeps schedules running.",
         adds: &[(Place::Page, "Page to edit schedules and read their runs")],
         page: Some(ActiveView::Schedules),
         standalone: true,
@@ -175,7 +175,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-agent-graph",
         name: "Agent graph",
-        summary: "Sidebar page that shows all agents as a galaxy, in 3D or 2D.",
+        summary: "Explore agents and their connections in 2D or 3D.",
         adds: &[(Place::Page, "Page with the galaxy of agents")],
         page: Some(ActiveView::AgentGraph),
         standalone: true,
@@ -191,7 +191,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: crate::spydr::PLUGIN_ID,
         name: "Spydr",
-        summary: "Sidebar page that splits a task into a tree and has agents do it.",
+        summary: "Split work into subtasks and assign them to agents.",
         adds: &[(Place::Page, "Page with the tree of a task")],
         page: Some(ActiveView::Spydr),
         standalone: true,
@@ -199,7 +199,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "tpui-resources",
         name: "Resources",
-        summary: "Processor, memory and disk use of your agents.",
+        summary: "Inspect CPU, memory and disk use by agent.",
         adds: &[
             (Place::Page, "Page with processes, folders and disk use"),
             (Place::MessageBox, "Processor use of a busy agent"),
@@ -245,7 +245,7 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
     BuiltinUi {
         id: "paseo-statistics",
         name: "Statistics",
-        summary: "Tokens, cost and lines written, from the transcripts of your agents.",
+        summary: "Track tokens, costs and lines written from agent transcripts.",
         adds: &[(Place::Page, "Page with tokens, cost and lines written")],
         page: Some(ActiveView::Statistics),
         standalone: true,
@@ -937,18 +937,18 @@ fn show_additions(
     }
     let hint = if mode == PluginUiMode::Off {
         if entry.plugin.is_some() {
-            "The app shows nothing for it. The plugin itself is not affected."
+            "The interface is hidden. The plugin keeps its current state."
         } else {
-            "The app shows nothing for it."
+            "The interface is hidden."
         }
     } else if shown.live || shown.problem.is_some() && !shown.adds.is_empty() {
         ""
     } else if entry.id == "nested-workspaces" && mode == PluginUiMode::BuiltIn {
         "Turned off in Settings → Sidebar."
     } else if !entry.runs() {
-        "Shows while the plugin runs."
+        "Start the plugin to show its interface."
     } else {
-        "What it adds is listed here once its UI is loaded."
+        "Features appear here when the interface loads."
     };
     if !hint.is_empty() {
         ui.add_space(4.0);
