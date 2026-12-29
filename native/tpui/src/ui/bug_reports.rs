@@ -10,7 +10,8 @@ use crate::state::{AppState, format_duration_secs, home_relative, model_name, pl
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::plugins::{PAGE_WIDTH, list_card, section_title};
 use crate::ui::widgets::{
-    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, checkbox, confirm_dialog, confirm_removal, copy_button,
+    ButtonKind, FieldStyle, IconButton, MenuRow, SelectStyle, TextButton, Tone, badge, card, checkbox, command_box, confirm_dialog,
+    confirm_removal, copy_button,
     dialog_backdrop, dialog_buttons, empty_state, growing_field, hairline, icon_line, lines_tooltip, menu_message, menu_row, muted,
     notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_path, paint_spinner,
     paint_truncated_text,
@@ -483,7 +484,7 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
         });
         if let Some(command) = check.command.as_ref().filter(|_| !check.met) {
             ui.add_space(6.0);
-            show_command(ui, p, command);
+            command_box(ui, p, command);
         }
     }
     ui.add_space(12.0);
@@ -493,23 +494,6 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
         if again.show(ui, p).clicked() {
             todo.push(Do::Act(Action::Check));
         }
-    });
-}
-
-/// A command for a terminal with a button that copies it.
-fn show_command(ui: &mut Ui, p: &Palette, command: &str) {
-    let frame = egui::Frame::new().corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 4));
-    let frame = if p.win2k { frame.fill(crate::win2k::WINDOW).stroke(Stroke::new(1.0, p.border)) } else { frame.fill(p.surface2) };
-    frame.show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                copy_button(ui, p, "Copy the command", command);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let text = RichText::new(command).font(ui_mono(12.0)).color(p.foreground);
-                    ui.add(egui::Label::new(text).truncate().selectable(true));
-                });
-            });
-        });
     });
 }
 
