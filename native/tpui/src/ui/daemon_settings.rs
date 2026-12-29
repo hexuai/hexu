@@ -27,7 +27,8 @@ pub struct Drafts {
 }
 
 pub struct DaemonView<'a> {
-    /// `None` without a connection.
+    pub connected: bool,
+    /// `None` without a connection, and until the daemon has sent it.
     pub config: Option<&'a mut DaemonConfig>,
     pub providers: &'a mut [ProviderSnapshotEntry],
     pub drafts: &'a mut Drafts,
@@ -116,7 +117,7 @@ fn agent_shell_button_label(
     editing_custom: bool,
 ) -> String {
     if editing_custom {
-        return "Custom path…".to_owned();
+        return "Custom path".to_owned();
     }
     match saved {
         Some(path) => shell_basename(path).to_owned(),
@@ -186,7 +187,7 @@ fn show_agent_shell_row(
                 ui,
                 rows.p,
                 MenuRow {
-                    label: "Custom path…",
+                    label: "Custom path",
                     detail: custom_detail,
                     selected: editing_custom || is_custom,
                     ..Default::default()
@@ -248,11 +249,20 @@ fn show_agent_shell_row(
     }
 }
 
+/// Tells why the daemon's settings are missing.
+pub(super) fn show_missing(ui: &mut Ui, p: &Palette, connected: bool) {
+    if connected {
+        ui.label(muted(p, "Loading daemon settings"));
+    } else {
+        notice(ui, p, Icon::Info, Tone::Warning, "Not connected. The daemon keeps these settings.");
+    }
+}
+
 /// Shows the settings and changes `daemon` at once. Returns what to tell the daemon.
 pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
-    let DaemonView { config, providers, drafts } = daemon;
+    let DaemonView { connected, config, providers, drafts } = daemon;
     let Some(config) = config else {
-        notice(ui, p, Icon::Info, Tone::Warning, "Not connected. The daemon keeps these settings.");
+        show_missing(ui, p, connected);
         return None;
     };
 
@@ -448,6 +458,7 @@ mod tests {
 
     struct Page {
         ctx: egui::Context,
+        connected: bool,
         config: Option<DaemonConfig>,
         providers: Vec<ProviderSnapshotEntry>,
         drafts: Drafts,
@@ -468,6 +479,7 @@ mod tests {
             };
             let mut page = Self {
                 ctx,
+                connected: true,
                 config,
                 providers: vec![codex],
                 drafts: Drafts::default(),
@@ -492,6 +504,7 @@ mod tests {
                 ui.set_width(660.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let daemon = DaemonView {
+                    connected: self.connected,
                     config: self.config.as_mut(),
                     providers: &mut self.providers,
                     drafts: &mut self.drafts,
@@ -621,6 +634,16 @@ mod tests {
         assert!(Page::new(Some(DaemonConfig::default())).shows(why), "a daemon without any says why");
         let page = Page::new(None);
         assert!(!page.shows("Codex"), "without a connection nothing can be changed");
+    }
+
+    #[test]
+    fn settings_on_their_way_are_not_called_unreachable() {
+        let mut page = Page::new(None);
+        let offline = "Not connected. The daemon keeps these settings.";
+        assert!(!page.shows(offline) && page.shows("Loading daemon settings"));
+        page.connected = false;
+        page.pass(Vec::new());
+        assert!(page.shows(offline) && !page.shows("Loading daemon settings"));
     }
 
     #[test]

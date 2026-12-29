@@ -711,6 +711,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         &mut state.settings_password_draft,
         (state.update_ready, state.build_time.as_deref()),
         daemon_settings::DaemonView {
+            connected: tone == ConnectionTone::Connected,
             config: state.daemon_config.as_mut().filter(|_| tone == ConnectionTone::Connected),
             providers: &mut state.providers,
             drafts: &mut state.daemon_drafts,

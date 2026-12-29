@@ -5,6 +5,7 @@ use crate::protocol::{
     DaemonConfig, LocalSpeechModel, SpeechSttSettings, SpeechTtsSettings,
 };
 use crate::theme::{Palette, ui_font, ui_row};
+use crate::ui::daemon_settings;
 use crate::ui::settings::{
     field_label, row_rule, section_gap, section_heading, setting_row, setting_row_with,
 };
@@ -39,19 +40,19 @@ struct RecommendedSetup {
 const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     RecommendedSetup {
         scenario: "Best overall (GPU)",
-        summary: "Cohere 2.0 Nano · 14 languages, no errors in noise, ~225x real time on Vulkan/Metal/CUDA.",
+        summary: "Cohere 2.0 Nano · 14 languages, no errors in noise, ~225x real time on a GPU.",
         model_id: "gguf-cohere-transcribe-2.0-nano-q8",
         device: "gpu",
     },
     RecommendedSetup {
         scenario: "Fastest English (GPU)",
-        summary: "Parakeet v2 (GGUF) · English, no word errors to -5 dB, ~245x real time, least RAM.",
+        summary: "Parakeet v2 (GGUF) · English, no errors in noise down to -5 dB, ~245x real time.",
         model_id: "gguf-parakeet-tdt-0.6b-v2-q8",
         device: "gpu",
     },
     RecommendedSetup {
         scenario: "Best English (CPU only)",
-        summary: "Parakeet v2 (sherpa-onnx) · no word errors in noise, ~11–14x real time without a GPU.",
+        summary: "Parakeet v2 (sherpa-onnx) · English, no errors in noise, ~11–14x real time without a GPU.",
         model_id: "parakeet-tdt-0.6b-v2-int8",
         device: "cpu",
     },
@@ -254,19 +255,8 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
         drafts,
     } = voice;
 
-    if !connected {
-        notice(
-            ui,
-            p,
-            Icon::Info,
-            Tone::Warning,
-            "Not connected. The daemon keeps voice and transcription settings.",
-        );
-        return out;
-    }
-
     let Some(config) = config else {
-        ui.label(muted(p, "Loading daemon settings…"));
+        daemon_settings::show_missing(ui, p, connected);
         return out;
     };
 
@@ -821,7 +811,7 @@ fn show_recommended_setups(
         ui,
         p,
         "Recommended setups",
-        "Engine, model and device sets for common computers, tested with benchmarks.",
+        "Tested combinations of engine, model and device for common computers.",
     );
     card(ui, p, |ui| {
         for (index, preset) in available.iter().enumerate() {
@@ -893,7 +883,7 @@ fn show_local_model_catalog(
                     },
                 );
             } else if models.loading || !models.loaded {
-                ui.label(muted(p, "Loading local models…"));
+                ui.label(muted(p, "Loading local models"));
             } else {
                 ui.label(muted(p, "No local models available on this daemon."));
             }
@@ -991,12 +981,12 @@ fn show_local_model_row(
                             let pct = ((rx.saturating_mul(100)) / total).min(100);
                             format!("Downloading {pct}%")
                         }
-                        _ => "Downloading…".to_owned(),
+                        _ => "Downloading".to_owned(),
                     };
                     badge(ui, p, Tone::Info, &text);
                 }
                 "extracting" => {
-                    badge(ui, p, Tone::Info, "Extracting…");
+                    badge(ui, p, Tone::Info, "Extracting");
                 }
                 "failed" => {
                     if TextButton::new(ButtonKind::Secondary, "Retry")

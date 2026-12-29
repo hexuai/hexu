@@ -9,7 +9,7 @@ use crate::config::{
 use crate::icons::Icon;
 use crate::plugin_aot::{AotPluginStatusView, AotPluginTheme};
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
-use crate::protocol::{DaemonConfig, WorktreeSettings};
+use crate::protocol::WorktreeSettings;
 use crate::session::{recall, remember};
 use crate::state::{ActiveView, home_relative};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
@@ -392,7 +392,7 @@ fn show_section_body(
                 ui,
                 p,
                 VoiceView {
-                    connected: connection.0 == ConnectionTone::Connected,
+                    connected: daemon.connected,
                     supported: voice.supported,
                     config: daemon.config,
                     models: voice.models,
@@ -406,7 +406,7 @@ fn show_section_body(
             show_skills_section(ui, p, connection.0, paseo_skills_host, action)
         }
         SettingsSection::Budgets => show_budgets_section(ui, config, p, action),
-        SettingsSection::Git => show_git_section(ui, p, &config.daemon_url, daemon.config, action),
+        SettingsSection::Git => show_git_section(ui, p, &config.daemon_url, daemon, action),
         SettingsSection::Plugins => plugin_settings::show(ui, config, p, plugins_view, action),
         SettingsSection::Connection => {
             show_connection_section(
@@ -1490,11 +1490,12 @@ fn show_git_section(
     ui: &mut Ui,
     p: &Palette,
     daemon_url: &str,
-    daemon: Option<&mut DaemonConfig>,
+    daemon: DaemonView<'_>,
     action: &mut SettingsAction,
 ) {
-    let Some(daemon) = daemon else {
-        notice(ui, p, Icon::Info, Tone::Warning, "Not connected. The daemon keeps these settings.");
+    let DaemonView { connected, config, .. } = daemon;
+    let Some(daemon) = config else {
+        daemon_settings::show_missing(ui, p, connected);
         return;
     };
     let worktrees = daemon.worktrees.clone();
