@@ -1,3 +1,5 @@
+use crate::host_layout::host_key;
+use crate::local_diff::is_local_daemon;
 use crate::theme::ThemeKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -855,6 +857,16 @@ pub struct SavedHost {
     pub status: String,
 }
 
+impl SavedHost {
+    /// Whether `url` leads to this host. `localhost`, `127.0.0.1` and `::1` are one host.
+    pub fn is_at(&self, url: &str) -> bool {
+        self.ws_url == url
+            || is_local_daemon(&self.ws_url)
+                && is_local_daemon(url)
+                && host_key(&self.ws_url) == host_key(url)
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -1073,8 +1085,30 @@ impl AppConfig {
                 status: "local".into(),
             });
         }
+        cfg.join_hosts();
         cfg.clamp();
         cfg
+    }
+
+    /// Joins the entries of one host into the first of them.
+    fn join_hosts(&mut self) {
+        let mut joined: Vec<SavedHost> = Vec::with_capacity(self.hosts.len());
+        for host in std::mem::take(&mut self.hosts) {
+            match joined.iter_mut().find(|known| known.is_at(&host.ws_url)) {
+                Some(known) => known.password = known.password.take().or(host.password),
+                None => joined.push(host),
+            }
+        }
+        self.hosts = joined;
+    }
+
+    /// Adds a host, unless the list has it.
+    fn add_host(&mut self, host: SavedHost) -> bool {
+        let is_new = !self.hosts.iter().any(|known| known.id == host.id || known.is_at(&host.ws_url));
+        if is_new {
+            self.hosts.push(host);
+        }
+        is_new
     }
 
     /// Discovers external hosts from `@paseo:daemon-registry` and `~/.paseo/hosts.json`.
@@ -1093,7 +1127,7 @@ impl AppConfig {
             if let Some(existing) = self
                 .hosts
                 .iter_mut()
-                .find(|h| h.id == host.id || h.ws_url == host.ws_url)
+                .find(|h| h.id == host.id || h.is_at(&host.ws_url))
             {
                 if existing.status == "saved" && host.status != "saved" {
                     existing.status = host.status;
@@ -1202,6 +1236,8 @@ impl AppConfig {
                 status: "local".into(),
             });
         }
+        // The hosts of the registry that the list has under another id.
+        let mut listed = Vec::new();
         // 1. Official client `@paseo:daemon-registry`
         if let Some(arr) = read_official_storage_key("@paseo:daemon-registry")
             .and_then(|v| v.as_array().cloned())
@@ -1244,15 +1280,16 @@ impl AppConfig {
                 if ws_url.is_empty() {
                     continue;
                 }
-                if !self.hosts.iter().any(|h| h.id == server_id || h.ws_url == ws_url) {
-                    self.hosts.push(SavedHost {
-                        id: server_id,
-                        label,
-                        ws_url,
-                        password: None,
-                        is_relay,
-                        status: "saved".into(),
-                    });
+                let is_new = self.add_host(SavedHost {
+                    id: server_id.clone(),
+                    label,
+                    ws_url,
+                    password: None,
+                    is_relay,
+                    status: "saved".into(),
+                });
+                if !is_new {
+                    listed.push(server_id);
                 }
             }
         }
@@ -1289,6 +1326,9 @@ impl AppConfig {
                     existing.status = status;
                     continue;
                 }
+                if listed.contains(&server_id) {
+                    continue;
+                }
                 let is_relay = target.starts_with("relay://");
                 let ws_url = if is_relay {
                     let rest = target.trim_start_matches("relay://");
@@ -1299,7 +1339,7 @@ impl AppConfig {
                 } else {
                     continue;
                 };
-                self.hosts.push(SavedHost {
+                self.add_host(SavedHost {
                     id: server_id,
                     label,
                     ws_url,
@@ -1440,6 +1480,40 @@ fn read_official_storage_key(target_key: &str) -> Option<serde_json::Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn host(id: &str, ws_url: &str) -> SavedHost {
+        SavedHost { id: id.into(), label: id.into(), ws_url: ws_url.into(), ..SavedHost::default() }
+    }
+
+    fn ids(config: &AppConfig) -> Vec<&str> {
+        config.hosts.iter().map(|host| host.id.as_str()).collect()
+    }
+
+    #[test]
+    fn this_computer_is_one_host_under_all_its_addresses() {
+        let relay = |id: &str| host(id, &format!("wss://relay.example/ws?serverId={id}"));
+        let mut config = AppConfig {
+            hosts: vec![
+                host("local", "ws://127.0.0.1:6767/ws"),
+                SavedHost { password: Some("p".into()), ..host("saved", "ws://localhost:6767/ws") },
+                host("port", "ws://localhost:7000/ws"),
+                relay("mac"),
+                relay("book"),
+            ],
+            ..AppConfig::default()
+        };
+        config.join_hosts();
+        assert_eq!(ids(&config), ["local", "port", "mac", "book"]);
+        assert_eq!(config.hosts[0].password.as_deref(), Some("p"));
+        assert!(config.hosts[0].is_at("ws://[::1]:6767/ws"));
+        assert!(!config.hosts[0].is_at("ws://192.0.2.1:6767/ws"));
+
+        config.merge_hosts(vec![host("srv", "ws://localhost:6767/ws"), host("lan", "ws://192.0.2.1:6767/ws")]);
+        assert_eq!(ids(&config), ["local", "port", "mac", "book", "lan"]);
+        assert!(!config.add_host(host("again", "ws://[::1]:6767/ws")));
+        assert!(!config.add_host(host("mac", "wss://other.example/ws")));
+        assert_eq!(config.hosts.len(), 5);
+    }
 
     #[test]
     fn settings_of_the_official_app_carry_over() {

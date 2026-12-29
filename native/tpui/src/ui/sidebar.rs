@@ -2201,7 +2201,7 @@ fn footer_host_label(state: &AppState) -> &str {
         .config
         .hosts
         .iter()
-        .find(|host| host.ws_url == state.daemon_url)
+        .find(|host| host.is_at(&state.daemon_url))
         .map_or("Select host", |host| host.label.as_str())
 }
 
@@ -2237,7 +2237,7 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     };
     select(ui, p, "sidebar_host_switcher", &label, style, |ui| {
         for host in &state.config.hosts {
-            let current = host.ws_url == state.daemon_url;
+            let current = host.is_at(&state.daemon_url);
             let row = MenuRow {
                 icon: Some(Icon::Server),
                 label: &host.label,
