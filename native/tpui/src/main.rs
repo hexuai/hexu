@@ -435,7 +435,7 @@ impl eframe::App for PaseoApp {
             let now = self.state.start_instant.elapsed().as_secs_f64();
             let previous = frame.info().cpu_usage;
             let stats = &mut self.state.frame_stats;
-            stats.begin_frame(now, perf::cpu_time(), previous);
+            stats.begin_frame(now, perf::cpu_time(), previous, eframe::egui_wgpu::winit::thread_time());
         }
         #[cfg(target_os = "ios")]
         {
@@ -1201,6 +1201,10 @@ fn main() -> eframe::Result {
         clipboard_shortcuts: false,
         ..Default::default()
     };
+
+    // Before each frame the driver is called some 40 times, and `wgpu` checks all draws.
+    #[cfg(target_os = "linux")]
+    eframe::egui_wgpu::winit::use_thread(perf::promote_ui_thread_realtime, wayland_dnd::commit_window);
 
     let bench_startup = args.bench_startup;
     #[cfg(target_os = "linux")]

@@ -96,7 +96,7 @@ wayland-backend = { version = "0.3.17", features = ["client_system"] }
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
-# Adds shades of grey to both renderers, see vendor/README.md.
+# See vendor/README.md for what is different in them.
 [patch.crates-io]
 egui-wgpu = { path = "vendor/egui-wgpu" }
 egui_glow = { path = "vendor/egui_glow" }

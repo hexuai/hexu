@@ -645,6 +645,28 @@ mod imp {
         })
     }
 
+    /// Commits what the surface of `window` has pending. A frame callback comes only after a commit.
+    pub fn commit_window(window: &(impl HasDisplayHandle + HasWindowHandle)) {
+        let (Ok(display), Ok(window)) = (window.display_handle(), window.window_handle()) else {
+            return;
+        };
+        let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window)) =
+            (display.as_raw(), window.as_raw())
+        else {
+            return;
+        };
+        // SAFETY: the handles are borrowed from the window, which keeps both alive.
+        let (backend, surface) = unsafe {
+            let id = ObjectId::from_ptr(WlSurface::interface(), window.surface.as_ptr().cast());
+            (Backend::from_foreign_display(display.display.as_ptr().cast()), id)
+        };
+        let conn = Connection::from_backend(backend);
+        if let Some(surface) = surface.ok().and_then(|id| WlSurface::from_id(&conn, id).ok()) {
+            surface.commit();
+            let _ = conn.flush();
+        }
+    }
+
     /// Spawns the Wayland DnD/clipboard listener thread from previously captured pointers.
     pub fn spawn_wayland_dnd_from_ptrs(
         ptrs: WaylandPtrs,
@@ -777,7 +799,7 @@ mod imp {
 #[cfg(target_os = "linux")]
 pub use imp::{
     WaylandDndGuard, WaylandPtrs, activate_window, read_selection_mime, read_selection_mimes,
-    spawn_wayland_dnd_from_ptrs, wayland_ptrs,
+    commit_window, spawn_wayland_dnd_from_ptrs, wayland_ptrs,
 };
 
 #[cfg(not(target_os = "linux"))]

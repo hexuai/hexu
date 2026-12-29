@@ -153,6 +153,11 @@ pub struct Painter {
     depth_texture_view: ViewportIdMap<wgpu::TextureView>,
     msaa_texture_view: ViewportIdMap<wgpu::TextureView>,
     surfaces: ViewportIdMap<SurfaceState>,
+
+    /// Whether the last call painted and presented a frame, and if not, whether it is worth
+    /// painting it once more.
+    pub(crate) presented: bool,
+    pub(crate) try_again: bool,
 }
 
 // Compile-time check that `Painter` is `Send + Sync`.
@@ -199,7 +204,14 @@ impl Painter {
             depth_texture_view: Default::default(),
             surfaces: Default::default(),
             msaa_texture_view: Default::default(),
+
+            presented: false,
+            try_again: false,
         }
+    }
+
+    pub(crate) fn has_surface(&self, viewport_id: ViewportId) -> bool {
+        self.surfaces.contains_key(&viewport_id)
     }
 
     /// Get the [`RenderState`].
@@ -826,6 +838,8 @@ impl Painter {
             }
         }
 
+        self.presented = false;
+        self.try_again = false;
         let capture = !capture_data.is_empty();
         let mut vsync_sec = 0.0;
 
@@ -917,10 +931,12 @@ impl Painter {
             other => {
                 match (*self.config.on_surface_status)(&other) {
                     SurfaceErrorAction::Reconfigure => {
+                        self.try_again = true;
                         Self::configure_surface(surface_state, render_state, &self.config.surface);
                         self.context.request_repaint_of(viewport_id);
                     }
                     SurfaceErrorAction::RecreateSurface => {
+                        self.try_again = true;
                         // Because of ownership, I could not find an easy way to do a full recovery here,
                         // as that would involve dropping the old surface and creating a new one.
                         // For now, we defer the recreation to the beginning of the next frame (which
@@ -1099,6 +1115,7 @@ impl Painter {
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
+            self.presented = true;
             vsync_sec += start.elapsed().as_secs_f32();
         }
 

@@ -33,8 +33,13 @@ pub use setup::{
 #[cfg(feature = "capture")]
 pub mod capture;
 
+#[cfg(feature = "winit")]
+#[path = "winit.rs"]
+mod painter;
+
 /// Module for painting [`egui`](https://github.com/emilk/egui) with [`wgpu`] on [`winit`].
 #[cfg(feature = "winit")]
+#[path = "threaded.rs"]
 pub mod winit;
 
 use std::sync::Arc;

@@ -29,10 +29,10 @@ pub fn boost_ui_thread_priority() {
     }
 }
 
-/// Promotes ONLY the UI thread to Linux real-time round-robin (`SCHED_RR | SCHED_RESET_ON_FORK`)
+/// Promotes the calling thread to Linux real-time round-robin (`SCHED_RR | SCHED_RESET_ON_FORK`)
 /// so typing, navigation, and scrolling preempt normal CFS/EEVDF workloads in < 50 µs even under
 /// extreme system load (500+). Call after `eframe`/GPU driver threads are created so only the UI
-/// thread holds real-time priority. Falls back to `boost_ui_thread_priority` when unprivileged.
+/// thread and the one that draws hold real-time priority. Falls back to `boost_ui_thread_priority` when unprivileged.
 pub fn promote_ui_thread_realtime() {
     boost_ui_thread_priority();
     #[cfg(target_os = "linux")]

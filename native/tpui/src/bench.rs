@@ -344,7 +344,7 @@ pub struct Script {
     step: u32,
     counters: Option<counters::Counters>,
     /// Layout, whole frame, thread CPU, and [`counters::NAMES`] of each frame of the part.
-    frames: Vec<[f64; 7]>,
+    frames: Vec<[f64; 8]>,
     cpu_us: f64,
     allocs: u64,
     allocs_seen: Vec<f64>,
@@ -504,7 +504,7 @@ impl Script {
         // The first frames of a part still belong to the one before.
         if self.step > 3 && let Some(last) = last {
             let [a, b, c, d] = events.map(|n| n as f64);
-            self.frames.push([f64::from(last.layout_us), f64::from(last.total_us), cpu_us - self.cpu_us, a, b, c, d]);
+            self.frames.push([f64::from(last.layout_us), f64::from(last.total_us), cpu_us - self.cpu_us, a, b, c, d, f64::from(last.drawing_us)]);
             self.allocs_seen.push((allocs - self.allocs) as f64);
         }
         if began.elapsed().as_secs_f64() >= seconds {
@@ -606,7 +606,8 @@ impl Script {
         let first: Vec<f64> = frames.iter().skip(1).take(12).map(|f| f[1].round()).collect();
         let mut part = json!({
             "part": name, "frames": frames.len(), "fps": frames.len() as f64 / seconds,
-            "layout_us": of(0), "total_us": of(1), "thread_cpu_us": of(2), "allocs": allocs, "why": why,
+            "layout_us": of(0), "total_us": of(1), "thread_cpu_us": of(2), "drawing_us": of(7),
+            "allocs": allocs, "why": why,
             "first_us": first, "slowest": slowest, "gaps_ms": crate::frame_stats::percentiles(gaps.iter().copied()),
             "asked": gaps.len(), "late": late,
         });

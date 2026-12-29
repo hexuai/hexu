@@ -865,8 +865,18 @@ fn area_under(points: &[Pos2], bottom: f32, color: Color32) -> Mesh {
 }
 
 fn show_percentiles(ui: &mut Ui, p: &Palette, stats: &FrameStats, width: f32) {
+    type Time = fn(&Frame) -> f32;
+    let mut rows: Vec<(&str, Time)> = vec![
+        ("Layout", |f| f.layout_us),
+        ("Render", Frame::render_us),
+        ("Whole frame", |f| f.total_us),
+    ];
+    if stats.frames.iter().any(|f| f.drawing_us > 0.0) {
+        rows.push(("Render thread", |f| f.drawing_us));
+    }
     let row = ui_px(ROW);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row * 4.0), Sense::hover());
+    let height = row * (rows.len() + 1) as f32;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let cell = width / 5.0;
     let right = |column: usize| rect.left() + cell * (column + 2) as f32;
     let small = ui_font(Weight::Regular, 11.0);
@@ -893,12 +903,6 @@ fn show_percentiles(ui: &mut Ui, p: &Palette, stats: &FrameStats, width: f32) {
             quiet,
         );
     }
-    type Time = fn(&Frame) -> f32;
-    let rows: [(&str, Time); 3] = [
-        ("Layout", |f| f.layout_us),
-        ("Render", Frame::render_us),
-        ("Whole frame", |f| f.total_us),
-    ];
     for (i, (name, time)) in rows.into_iter().enumerate() {
         let y = y + row * (i + 1) as f32;
         text(
