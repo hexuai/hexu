@@ -9,6 +9,8 @@ with regular Paseo or Paseo Bun.
 
 The `paseo` submodule tracks `maci0/paseo` (`0.23.0-tp`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and candidate archives to `dist/`.
 
+The `native/transcribe-cpp` submodule pins `transcribe.cpp` v0.6.0. Only the [transcription benchmark](docs/transcription-benchmark.md) uses it, for its audio samples, so `git submodule update --init` skips it.
+
 ## Install
 
 ```sh

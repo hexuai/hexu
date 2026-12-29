@@ -2,3 +2,8 @@
 	path = paseo
 	url = https://github.com/maci0/paseo.git
 	branch = 0.23.0-tp
+[submodule "native/transcribe-cpp"]
+	path = native/transcribe-cpp
+	url = https://github.com/handy-computer/transcribe.cpp.git
+	shallow = true
+	update = none
