@@ -1244,14 +1244,17 @@ pub fn show_json_block(ui: &mut Ui, text: &str, style: DetailStyle<'_>, max_line
     true
 }
 
+/// Makes a box as wide as the panel, or wider when lines are kept whole.
+fn fill_width(ui: &mut Ui, width: f32, wrap: bool) {
+    if wrap { ui.set_width(width) } else { ui.set_min_width(width) }
+}
+
 fn show_json_well_inner(ui: &mut Ui, text: &str, style: DetailStyle<'_>, max_lines: usize) {
     let p = &style.p.on_card();
     let avail = ui.available_width();
     code_well_frame(p).show(ui, |ui| {
         let inner_w = (avail - 22.0).max(24.0);
-        if style.wrap {
-            ui.set_width(inner_w);
-        }
+        fill_width(ui, inner_w, style.wrap);
         let wrap_w = if style.wrap { inner_w } else { f32::INFINITY };
         let (galley, cut) = cached_detail_galley(
             ui,
@@ -1392,9 +1395,7 @@ fn show_plain_well_inner(
     let avail = ui.available_width();
     code_well_frame(p).show(ui, |ui| {
         let inner_w = (avail - 22.0).max(24.0);
-        if style.wrap {
-            ui.set_width(inner_w);
-        }
+        fill_width(ui, inner_w, style.wrap);
         let wrap_w = if style.wrap { inner_w } else { f32::INFINITY };
         let (galley, cut) = cached_detail_galley(
             ui,
@@ -1454,9 +1455,7 @@ pub fn show_command_well(ui: &mut Ui, command: &str, style: DetailStyle<'_>, max
             let avail = ui.available_width();
             code_well_frame(p).show(ui, |ui| {
                 let inner_w = (avail - 22.0).max(24.0);
-                if style.wrap {
-                    ui.set_width(inner_w);
-                }
+                fill_width(ui, inner_w, style.wrap);
                 let wrap_w = if style.wrap { inner_w } else { f32::INFINITY };
                 let (galley, cut) = cached_galley_inner(
                     ui,
@@ -1781,6 +1780,33 @@ mod tests {
             "42",
         ] {
             assert!(!looks_like_markdown(non_md), "unexpected markdown for {non_md:?}");
+        }
+    }
+
+    #[test]
+    fn boxes_reach_the_edge_of_the_panel_when_lines_are_kept_whole() {
+        clear_cache();
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let style = DetailStyle { p: &p, cwd: None, font_size: 14.0, code_font_size: 12.0, wrap: false, raw: false };
+        let long = "x".repeat(200);
+        for (command, output) in [("ls", "a"), (long.as_str(), "a"), ("ls", long.as_str())] {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 400.0));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                    show_command_well(ui, command, style, 10);
+                    show_code_well(ui, output, p.foreground, style, 10);
+                });
+            });
+            out.textures_delta.clear();
+            let boxes = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                Shape::Rect(rect) if rect.fill == p.on_card().surface2 => Some(rect.rect),
+                _ => None,
+            });
+            let boxes: Vec<_> = boxes.collect();
+            assert_eq!(boxes.len(), 2, "{boxes:?}");
+            assert!(boxes.iter().all(|rect| rect.right() >= screen.right() - 13.0), "{boxes:?}");
         }
     }
 
