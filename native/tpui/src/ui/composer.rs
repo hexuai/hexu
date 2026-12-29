@@ -1599,7 +1599,7 @@ fn show_agent_settings(
             .or(agent.mode)
             .unwrap_or("Default");
         pills.push(Pill {
-            icon: Icon::ShieldCheck,
+            icon: super::widgets::permission_mode_icon(agent.mode.unwrap_or_default()),
             brand: None,
             text: std::borrow::Cow::Borrowed(text),
             tooltip: format!("Mode: {text}"),
@@ -1670,13 +1670,7 @@ fn show_agent_settings(
             })
             .collect();
     let daybreak_at = agent.daybreak.map(|db| {
-        let label = if db.pending {
-            "Daybreak (next turn)"
-        } else if db.error.is_some() {
-            "Daybreak (unconfirmed)"
-        } else {
-            "Daybreak"
-        };
+        let label = daybreak_status(Some(db));
         let tip = if db.pending {
             "Daybreak change queued for the next turn"
         } else if let Some(err) = &db.error {
@@ -1774,11 +1768,7 @@ fn show_agent_settings(
     if let Some(i) = thinking_at {
         select(ui, p, "composer_thinking", text(i), style(i), |ui| {
             for option in thinking {
-                let row = MenuRow {
-                    label: &option.label,
-                    selected: agent.thinking == Some(option.id.as_str()),
-                    ..Default::default()
-                };
+                let row = super::widgets::thinking_menu_row(option, agent.thinking);
                 if menu_row(ui, p, row).clicked() {
                     *new_thinking = Some(Some(option.id.clone()));
                 }
@@ -1789,6 +1779,7 @@ fn show_agent_settings(
         select(ui, p, "composer_mode", text(i), style(i), |ui| {
             for mode in agent.modes {
                 let row = MenuRow {
+                    icon: Some(super::widgets::permission_mode_icon(&mode.id)),
                     label: &mode.label,
                     selected: agent.mode == Some(mode.id.as_str()),
                     ..Default::default()
@@ -1796,6 +1787,10 @@ fn show_agent_settings(
                 if menu_row(ui, p, row).clicked() {
                     *new_mode = Some(mode.id.clone());
                 }
+            }
+            if agent.provider == "codex" {
+                menu_separator(ui, p);
+                menu_message(ui, p, daybreak_status(agent.daybreak));
             }
         });
     }
@@ -1928,6 +1923,15 @@ fn show_agent_settings(
         if toggle_pill(ui, p, "composer_daybreak", &pills[i], widths[i], db.enabled).clicked() {
             *toggle_daybreak = Some(!db.enabled);
         }
+    }
+}
+
+fn daybreak_status(daybreak: Option<&DaybreakState>) -> &'static str {
+    match daybreak {
+        Some(db) if db.pending => "Daybreak (next turn)",
+        Some(db) if db.error.is_some() => "Daybreak (unconfirmed)",
+        Some(db) if db.enabled => "Daybreak on",
+        _ => "Daybreak off",
     }
 }
 
