@@ -1248,6 +1248,7 @@ fn show_logs_and_diagnostics(ui: &mut Ui, p: &Palette, state: &mut DaemonControl
                 if let Some(cmd) = finding.manual_command.as_deref().filter(|c| !c.is_empty()) {
                     ui.add_space(6.0);
                     command_box(ui, p, cmd);
+                    ui.add_space(4.0);
                 }
             }
             for outcome in &report.applied {
