@@ -1519,16 +1519,18 @@ fn show_worktree_settings(
         field_label(ui, p, "Worktree directory");
         text_field(
             ui, p, "worktrees_root", &mut draft, "Paseo home / worktrees",
-            ui.available_width(), FieldStyle::default(),
+            ui.available_width(), FieldStyle { mono: true, ..Default::default() },
         );
+        ui.add_space(6.0);
         ui.label(muted(p, "Leave blank to use the default. Changing this directory requires a daemon restart."));
         if worktrees.restart_required {
             ui.label(muted(p, "Restart the daemon to use the saved directory."));
         }
+        ui.add_space(8.0);
         let value = draft.trim();
         let root = if value.is_empty() { None } else { Some(value) };
         ui.add_enabled_ui(root != worktrees.root.as_deref(), |ui| {
-            if TextButton::new(ButtonKind::Primary, "Save directory").show(ui, p).clicked() {
+            if TextButton::new(ButtonKind::Primary, "Save").show(ui, p).clicked() {
                 action.daemon_patch = Some(json!({ "worktrees": { "root": root } }));
             }
         });

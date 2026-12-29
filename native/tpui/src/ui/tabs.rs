@@ -37,7 +37,7 @@ use std::time::Duration;
 pub(super) const HEIGHT: f32 = 28.0;
 const LEFT_TAB_HEIGHT: f32 = 34.0;
 pub(super) const GAP: f32 = 4.0;
-pub(super) const WIDEST: f32 = 220.0;
+pub(super) const WIDEST: f32 = 300.0;
 /// Tabs shrink to this before the strip scrolls.
 const NARROWEST: f32 = 140.0;
 /// Room for the mark before the title and the close button after it.

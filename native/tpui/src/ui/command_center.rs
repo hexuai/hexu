@@ -2354,6 +2354,9 @@ fn show_search(
 
     let line = Rect::from_x_y_ranges(left_x..=right_x.max(left_x + 40.0), rect.y_range());
     let id = egui::Id::unique("paseo_cmd_query");
+    if state.command_center.just_opened {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
     let resp = put_line_edit(
         ui,
         p,

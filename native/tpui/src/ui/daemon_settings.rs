@@ -309,6 +309,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
             );
             if let Some(saved) = &mut config.append_system_prompt {
                 rows.separate();
+                field_label(rows.ui, p, "Your instructions");
                 let prompts = ("Always keep replies concise.", "");
                 let draft = &mut drafts.system_prompt;
                 if let Some(text) = prompt_field(rows.ui, p, "system_prompt", saved, draft, prompts) {

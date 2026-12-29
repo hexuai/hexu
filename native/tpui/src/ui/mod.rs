@@ -1459,7 +1459,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K) {
             palette_toggle = Some(CommandScope::Commands);
         } else if i.consume_key(Modifiers::COMMAND, Key::K)
-            || (slash_searches && i.consume_key(Modifiers::NONE, Key::Slash))
+            || (slash_searches && take_slash(i))
         {
             palette_toggle = Some(CommandScope::All);
         }
@@ -1702,6 +1702,15 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         let next = state.theme.next();
         state.set_theme(ctx, next);
     }
+}
+
+/// Takes the slash key and its text. What is typed after it goes to the palette in the same frame.
+fn take_slash(input: &mut egui::InputState) -> bool {
+    let pressed = input.consume_key(egui::Modifiers::NONE, egui::Key::Slash);
+    if pressed && let Some(at) = input.events.iter().position(|e| matches!(e, egui::Event::Text(t) if t == "/")) {
+        input.events.remove(at);
+    }
+    pressed
 }
 
 fn handle_file_drag_drop(ctx: &egui::Context, state: &mut AppState) {
@@ -2093,6 +2102,12 @@ mod tests {
         assert!(state.command_center.open);
         assert_eq!(state.command_center.scope, CommandScope::All);
         assert_eq!(state.command_center.query, "", "the key itself is not searched for");
+        state.close_command_center(&ctx);
+        run_pass(&ctx, &mut state, Vec::new());
+        ctx.memory_mut(|m| m.surrender_focus(composer::composer_id()));
+        run_pass(&ctx, &mut state, [slash(), vec![egui::Event::Text("re".into())]].concat());
+        assert_eq!(state.command_center.query, "re", "letters typed right after it are kept");
+        state.command_center.query.clear();
         assert_eq!(state.composer_text, "/");
 
         run_pass(&ctx, &mut state, slash());
