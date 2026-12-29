@@ -19,8 +19,8 @@ const KEY: &str = "folder-sizes";
 const MAX_AGE_SECS: i64 = 15 * 60;
 const REST: i64 = 60;
 
-/// The folders on this computer that agents work in, with those agents. The home folder and what
-/// is above it hold too much that is not part of a workspace.
+/// Map local workspace folders to agents. Exclude the home directory and its ancestors to avoid unrelated
+/// files.
 pub fn workspace_folders(agents: &HashMap<String, AgentEntry>) -> BTreeMap<String, Vec<&AgentEntry>> {
     let home = std::env::home_dir().unwrap_or_default();
     let mut folders: BTreeMap<String, Vec<&AgentEntry>> = BTreeMap::new();
@@ -66,7 +66,7 @@ struct Run {
 #[derive(Default)]
 pub struct FolderSizes {
     known: Option<HashMap<String, Measured>>,
-    /// Folders that could not be read in this session.
+    /// Unreadable folders this session.
     missing: HashSet<String>,
     run: Option<Run>,
 }
@@ -80,7 +80,7 @@ impl FolderSizes {
         }
     }
 
-    /// How many folders are still to be measured in this run.
+    /// Folders left to measure in this scan.
     pub fn left(&self) -> usize {
         self.run.as_ref().map_or(0, |run| run.left)
     }
@@ -253,9 +253,8 @@ pub(crate) fn linked_git_worktrees(root: &Path) -> Vec<PathBuf> {
     unique
 }
 
-/// Measures `root` plus any external linked git worktrees in parallel, sharing hardlink
-/// deduplication across all roots. Returns `None` if `root` is not a readable directory or
-/// `stop` is triggered.
+/// Measure `root` and external Git worktrees in parallel, counting hard links once across roots. Return
+/// `None` if `root` is not a readable directory or `stop` fires.
 #[cfg(target_os = "linux")]
 pub(crate) fn folder_size_with_stop(
     root: &Path,
@@ -925,7 +924,7 @@ mod tests {
         let main_only = folder_size_with_stop(&main_repo, &none, &go).unwrap();
 
         assert!(with_wt >= main_only + ext_only - shared_bytes);
-        // The difference is only the removed `.git/worktrees` metadata dirs/files.
+        // Difference equals removed `.git/worktrees` metadata.
         let diff = with_wt - (main_only + ext_only - shared_bytes);
         assert!(diff < 64 * 1024, "unexpected metadata diff: {diff}");
 

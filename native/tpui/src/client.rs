@@ -56,7 +56,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-/// Entries of a history that the agent graph reads at once.
+/// History entries per agent-graph fetch.
 const HISTORY_PAGE: u32 = 400;
 /// Pages of 200 archived agents that the agent graph shows.
 const ARCHIVE_PAGES: usize = 2;
@@ -135,7 +135,7 @@ pub enum UiCommand {
     Ask(Ask),
     /// Whether to show desktop notifications.
     SetAlerts(bool),
-    /// Who hears what the agents do, besides the window. `None` ends that.
+    /// Extra listener for agent events (`None` disables).
     PlayFor(Option<Arc<Band>>),
     ShowAlert(Alert),
     /// Opens the file dialog of the desktop.
@@ -247,7 +247,7 @@ pub enum UiCommand {
     ListTerminals {
         cwd: Option<String>,
     },
-    /// Follows the terminals of a folder and workspace, in place of the ones followed before.
+    /// Watches terminals in a folder or workspace, replacing the previous watch.
     WatchTerminals(Option<(String, Option<String>)>),
     CreateTerminal {
         cwd: String,
@@ -329,7 +329,7 @@ pub enum UiCommand {
     DeleteSchedule {
         schedule_id: String,
     },
-    /// The fields of a new schedule, or the changed ones of a `scheduleId`.
+    /// New schedule fields, or updates for `scheduleId`.
     SaveSchedule(Value),
     CreateWorkspace(CreateWorkspaceParams),
     AddProject {
@@ -394,7 +394,7 @@ impl TimelinePage {
     }
 }
 
-/// An entry that arrived as the agent wrote it.
+/// Entry streamed live from an agent.
 #[derive(Clone, Debug)]
 pub struct LiveItem {
     pub item: TimelineItem,
@@ -469,7 +469,7 @@ fn is_subscriptions_usage_refresh(plugin_id: &str, method: &str, input: &Value) 
         && input.get("refreshUsage").and_then(Value::as_bool).unwrap_or(false)
 }
 
-/// What the connection has asked for and not finished with.
+/// In-flight connection requests.
 #[derive(Default)]
 struct Requests {
     asks: HashMap<String, Ask>,
@@ -486,7 +486,7 @@ struct Requests {
     history_reads: HashMap<String, String>,
     /// Daemon upload path by request, for remote timeline image previews.
     image_reads: HashMap<String, String>,
-    /// How many more pages of archived agents to ask for.
+    /// Remaining archived-agent pages to fetch.
     archive_pages: usize,
     /// The same for pages that are only asked for when they have agents active after this.
     new_archive_pages: usize,
@@ -530,7 +530,7 @@ struct Requests {
     no_alerts: bool,
     band: Option<Arc<Band>>,
     presence: Presence,
-    /// When the user last did something here, in milliseconds.
+    /// Last local user activity (ms).
     active_at: u64,
     browser_host: Option<crate::browser::BrowserHandle>,
     browser_reply_tx: Option<mpsc::UnboundedSender<String>>,
@@ -842,7 +842,7 @@ fn replace_subscription(current: &mut Option<String>, payload: &Value) -> Option
     Some(vec![build_release_subscription(&next_req_id("unsub"), &previous)])
 }
 
-/// The agents in a page of the directory, without those that cannot be read.
+/// Parses readable agents from a directory page.
 fn directory_entries(payload: &Value) -> Option<Vec<(AgentSnapshot, Option<ProjectPlacement>)>> {
     let read = |entry: &Value| {
         let agent = AgentSnapshot::deserialize(entry.get("agent")?).ok()?;
@@ -857,7 +857,7 @@ fn response_error(payload: &Value) -> String {
     error.unwrap_or("The daemon gave no reason").to_owned()
 }
 
-/// The list `key` of a search's response, or the error it reports instead.
+/// Extracts `key` list from search response, or its error.
 fn search_result<T: DeserializeOwned>(payload: &Value, key: &str) -> Result<Vec<T>, String> {
     if payload.get("error").is_some_and(|error| !error.is_null())
         || payload.get("available") == Some(&Value::Bool(false))
@@ -911,7 +911,7 @@ fn project_icon_color(bytes: &[u8], svg: bool) -> Option<egui::Color32> {
     })
 }
 
-/// The items of a list that can be read. One that cannot does not take the others with it.
+/// Deserializes valid items from a list, skipping malformed ones.
 fn readable<T: DeserializeOwned>(list: &Value) -> Option<Vec<T>> {
     let read = |item: &Value| {
         T::deserialize(item)
@@ -921,7 +921,7 @@ fn readable<T: DeserializeOwned>(list: &Value) -> Option<Vec<T>> {
     Some(list.as_array()?.iter().filter_map(read).collect())
 }
 
-/// Pre-parsed events delivered from the WebSocket thread to the UI thread.
+/// Pre-parsed events from WebSocket thread to UI thread.
 #[derive(Clone, Debug)]
 pub enum DaemonEvent {
     Batch(Vec<DaemonEvent>),
@@ -949,7 +949,7 @@ pub enum DaemonEvent {
         agent_id: String,
         items: Vec<BackgroundWorkItem>,
     },
-    /// An agent wants the user, who is not looking at it.
+    /// An unfocused agent that needs attention.
     AttentionRequired {
         agent_id: String,
         reason: AttentionReason,
@@ -1027,7 +1027,7 @@ pub enum DaemonEvent {
         agent_id: String,
         reason: String,
     },
-    /// What the agent graph asked for. `None` if the daemon could not read it.
+    /// Agent-graph fetch reply (`None` if unreadable).
     HistoryRead {
         agent_id: String,
         read: Option<HistoryRead>,
@@ -1320,7 +1320,7 @@ fn emit_daemon_config(payload: &Value, tx: &Sender<DaemonEvent>, ctx: &egui::Con
     }
 }
 
-/// A connection without a daemon: takes the texts one would send.
+/// Mock connection capturing outbound messages.
 #[cfg(feature = "bench")]
 pub struct Replay {
     tx: Sender<DaemonEvent>,
@@ -1914,7 +1914,7 @@ async fn run_client_loop(
                                 UiCommand::Presence(presence) => {
                                     requests.presence = presence;
                                     requests.active_at = now_millis();
-                                    // The short form has no room for a terminal.
+                                    // Short form omits terminal field.
                                     if requests.presence.terminal_id.is_some() {
                                         pending_ops.push(TpC2sOp::RawJson(requests.heartbeat()));
                                         continue;
@@ -3693,7 +3693,7 @@ fn handle_inbound_session_value(
             }
         }
         "agent_attention_required" => {
-            // The daemon picks one window to tell the user, or none while they look at the agent.
+            // The daemon notifies one window unless the user is viewing the agent.
             if payload.get("shouldNotify") == Some(&Value::Bool(true))
                 && let Some(agent_id) = payload.get("agentId").and_then(Value::as_str)
                 && let Some(Ok(reason)) = payload.get("reason").map(AttentionReason::deserialize)
@@ -5822,7 +5822,7 @@ mod tests {
         let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), false, false);
         assert!(messages.len() == 2 && messages[0].contains("sub-a"), "{messages:?}");
 
-        // The daemon had not answered for this one yet.
+        // Daemon hadn't replied yet.
         let second = requests.diff.as_ref().unwrap().request_id.clone();
         let messages = requests.read_diff("/b".to_owned(), DiffCompare::uncommitted(), true, false);
         assert!(messages.len() == 1 && messages[0].contains(r#""ignoreWhitespace":true"#), "{messages:?}");
@@ -5920,7 +5920,7 @@ mod tests {
             assert!(is_list(&events, "/a") && replies.is_empty());
         }
 
-        // The next folder is chosen, and the one after it before the daemon answers.
+        // Select a second folder before the daemon replies to the first.
         let (second, end) = watch_terminals(&mut requests, "/b");
         assert!(end.is_some_and(|end| end.contains("sub-a")));
         let (third, end) = watch_terminals(&mut requests, "/a");
@@ -6391,7 +6391,7 @@ mod tests {
             "entries": [agent("a", json!("2026-01-01T00:00:00Z")), agent("b", Value::Null)],
         } });
         let updated = parse_iso_secs("2026-01-01T00:00:00Z").unwrap();
-        // More pages follow while they have agents that were active after the last look.
+        // Continue fetching while pages contain agents active after the cutoff.
         let looks = [(None, 1), (Some(updated + 1), 1), (Some(updated), 3)];
         for (archive_since, more) in looks {
             let mut requests =

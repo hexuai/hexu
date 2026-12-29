@@ -34,7 +34,7 @@ use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, St
 use fastframe_fonts::Weight;
 use std::hash::{Hash, Hasher};
 
-/// Height of the bar at the top of every panel, its bottom rule included.
+/// Panel header height including the bottom rule.
 pub const BAR_HEIGHT: f32 = 40.0;
 
 /// The centre line of a header above its hairline. Controls around it start on whole pixels.
@@ -46,7 +46,7 @@ pub fn bar_center(ui: &Ui, bar: Rect) -> f32 {
 const FOOTER_CONTROLS_HEIGHT: f32 = 48.0;
 /// Rows are inset from the panel edge so their hover fill has a margin.
 const ROW_INSET_X: f32 = 8.0;
-/// Centre of the first icon column, shared by nav rows, projects and top-level workspaces.
+/// Primary icon column center (nav, projects, top-level workspaces).
 pub const ICON_COLUMN_X: f32 = 24.0;
 /// Left edge of the text beside that column.
 const TEXT_COLUMN_X: f32 = 40.0;
@@ -66,7 +66,7 @@ struct ListActions {
     new_agent_in_workspace: Option<String>,
     new_workspace_in_dir: Option<String>,
     archive_workspace: Option<String>,
-    /// The ID and the name of a project.
+    /// Project ID and name.
     remove_project: Option<(String, String)>,
     archive_agent: Option<String>,
     toggle_pin_workspace: Option<String>,
@@ -149,7 +149,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             0.0
         });
         ui.add_space(if compact { 2.0 } else { 6.0 });
-        // The header shows the match count, and can change the grouping.
+        // Header displays match count and grouping toggle.
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
         pane::row(ui, part("list_header"), |ui| {
             show_list_header(ui, state, tree, &p, full_width);
@@ -800,7 +800,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     }
 }
 
-/// What a nav row shows at its right edge. Zero shows nothing.
+/// Right-edge nav badge (0 = hidden).
 #[derive(Clone, Copy)]
 enum NavFigure {
     Count(usize),
@@ -897,7 +897,7 @@ impl<'a> NavRow<'a> {
     }
 }
 
-/// Paints the hover fill of the row `id`. The fill of the selected one is the `pill`.
+/// Paints row `id` hover fill (selected fill uses `pill`).
 #[allow(clippy::too_many_arguments)]
 fn paint_row_fill(
     ui: &Ui,
@@ -910,7 +910,7 @@ fn paint_row_fill(
     compact: bool,
 ) {
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
-    // The row under the pointer stays lit until the pill is there.
+    // Keep hovered row lit until selection pill arrives.
     let bare = !selected || pill.select(ui, id, rect);
     let radius = CornerRadius::same(if compact { 5 } else { 6 });
     paint_hover(ui, p, id, rect, radius, hovered && bare);
@@ -1252,7 +1252,7 @@ fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
     }
 }
 
-/// Draws the rows in view. Rows differ in height because groups are set apart by a gap.
+/// Renders visible rows (variable heights due to group gaps).
 fn show_list(
     ui: &mut Ui,
     state: &AppState,
@@ -2475,7 +2475,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     });
 }
 
-/// The time a message takes to the daemon and back.
+/// Daemon round-trip latency.
 fn latency_text(ms: u32) -> String {
     if ms == 0 { "<1 ms".to_owned() } else { format!("{ms} ms") }
 }

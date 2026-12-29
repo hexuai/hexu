@@ -69,7 +69,7 @@ impl Pulse {
                     pulse.finished = Some(pulse.finished.map_or(note.at, |at| at.max(note.at)));
                 }
                 if age < FLARE_SECONDS {
-                    // Notes on the same beat share a flare, however many agents play it.
+                    // Same-beat notes share one flare across agents.
                     let flare = Flare { age, power, color: groove.color };
                     if let Some(other) = pulse.flares.iter_mut().find(|other| other.age == age) {
                         if power > other.power {

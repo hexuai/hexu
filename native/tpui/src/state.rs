@@ -208,9 +208,9 @@ pub struct ScheduleDraft {
     pub id: Option<String>,
     pub name: String,
     pub prompt: String,
-    /// A cron expression or English for one. Empty keeps the cadence of an interval schedule.
+    /// Cron expression or English (empty preserves interval cadence).
     pub when: String,
-    /// The buttons' choice. While it is not custom, `when` is not used.
+    /// Preset button choice (`when` unused unless custom).
     pub picked: crate::cron::Picked,
     /// Shows the cron expression and the time zone.
     pub details: bool,
@@ -556,13 +556,13 @@ pub struct TimelineRow {
     pub turn_metrics: Vec<AgentMetric>,
 }
 
-/// Whether text of message `next` goes on with that of `shown`. Not all providers tell the id.
+/// True if `next` continues `shown` (not all providers supply message IDs).
 fn continues(shown: Option<&str>, next: Option<&str>) -> bool {
     next.is_none() || next == shown
 }
 
 impl TimelineRow {
-    /// Whether it was sent from here and the daemon has not put it in the history.
+    /// True if sent locally and unconfirmed in history.
     const fn is_sent(&self) -> bool {
         matches!(self.kind, TimelineRowKind::User { sent: Some(_), .. })
     }
@@ -583,7 +583,7 @@ impl TimelineRow {
     }
 }
 
-/// How many entries of a history are loaded at once.
+/// History page size.
 const TIMELINE_PAGE: u32 = 100;
 /// How many round trips are kept.
 pub const RTT_HISTORY: usize = 24;
@@ -592,7 +592,7 @@ pub const RTT_HISTORY: usize = 24;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Reading {
     pub row: u64,
-    /// How far below the top of the view the row began.
+    /// Row top offset from viewport top.
     pub top: f32,
     /// How many rows were loaded.
     pub rows: usize,
@@ -608,7 +608,7 @@ pub fn open_key(row_id: u64) -> String {
     format!("open/{row_id:016x}")
 }
 
-/// A scroll back to a [`Reading`] that has not settled.
+/// Pending scroll restoration to a [`Reading`].
 #[derive(Clone, Debug)]
 pub struct Restoring {
     pub reading: Reading,
@@ -754,7 +754,7 @@ impl AgentTimeline {
             .rposition(|row| matches!(row.kind, TimelineRowKind::User { .. }))
     }
 
-    /// Whether the user's last message is the command to compact the context.
+    /// True if last user message is the compact command.
     fn asked_to_compact(&self) -> bool {
         self.last_user_index(self.rows.len()).is_some_and(|index| {
             matches!(&self.rows[index].kind, TimelineRowKind::User { text, .. } if text.trim_start().starts_with("/compact"))
@@ -790,7 +790,7 @@ impl AgentTimeline {
     }
 
     fn failed(&mut self, reason: String) {
-        // A page above the rows can be asked for again by scrolling there.
+        // Scrolling up can request the older page again.
         if !std::mem::take(&mut self.fetching_older) {
             self.fetching = false;
             self.fetching_since = None;
@@ -1695,7 +1695,7 @@ fn plugin_marker(plugin_id: &str, kind: &str, data: &serde_json::Value) -> Timel
     }
 }
 
-/// What a plan is called in the timeline, by what became of it.
+/// Timeline label for a plan by outcome.
 fn plan_label(status: &str, metadata: Option<&serde_json::Value>) -> &'static str {
     match metadata.and_then(|metadata| metadata.get("approved")?.as_bool()) {
         _ if status == "canceled" => "Canceled plan",
@@ -1788,7 +1788,7 @@ fn server_label(server: &str) -> &str {
     }
 }
 
-/// The readable part of a tool call's error, which providers send as text or as an object.
+/// Extracts readable text from string or object tool-call errors.
 fn tool_error_text(error: &serde_json::Value) -> String {
     if let serde_json::Value::String(text) = error {
         return text.clone();
@@ -1812,7 +1812,7 @@ pub fn capitalize(text: &str) -> String {
     })
 }
 
-/// A provider's display name, for text written before the daemon's provider list is known.
+/// Fallback provider display name before daemon provider list arrives.
 pub fn provider_label_cow(id: &str) -> std::borrow::Cow<'static, str> {
     use std::borrow::Cow;
     match id {
@@ -1916,7 +1916,7 @@ pub fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// What an error says, without the code that the system's own ones end in.
+/// Strips trailing OS error code from error message.
 pub fn error_text(error: &impl std::fmt::Display) -> String {
     let mut text = error.to_string();
     if let Some(at) = text.rfind(" (os error ") {
@@ -1973,7 +1973,7 @@ pub fn provider_name(providers: &[ProviderSnapshotEntry], id: &str) -> String {
     provider_name_cow(providers, id).into_owned()
 }
 
-/// The name of a model in its provider's list, or the last part of its id.
+/// Provider model display name or trailing ID segment.
 pub fn model_name<'a>(
     providers: &'a [ProviderSnapshotEntry],
     provider: &str,
@@ -2027,7 +2027,7 @@ pub struct NewWorkspaceDraft {
     pub project_id: Option<String>,
     pub placement: WorkspacePlacement,
     pub worktree_action: WorktreeAction,
-    /// The branch a new worktree starts from or checks out.
+    /// Base/checkout branch for new worktree.
     pub ref_name: Option<String>,
     pub branch_name: String,
     pub title: String,
@@ -2069,7 +2069,7 @@ pub enum AddProjectTab {
 #[derive(Clone, Debug, Default)]
 pub struct AddProjectState {
     pub open: bool,
-    /// Puts the cursor in the first field of the tab.
+    /// Focuses the first input in the tab.
     pub focus: bool,
     pub tab: AddProjectTab,
     pub folders: DaemonSearch<String>,
@@ -2282,7 +2282,7 @@ pub struct CommandCenterState {
     pub typed_at: Option<f64>,
     pub selected_index: usize,
     pub just_opened: bool,
-    /// The last frame was in the files scope, which asks for the files when it is entered.
+    /// Previous frame was in files scope (triggers file fetch on entry).
     pub lists_files: bool,
     pub conversation_search: crate::ui::command_center::ConversationSearch,
     pub scope: CommandScope,
@@ -2351,7 +2351,7 @@ impl Default for AotFeed {
     }
 }
 
-/// Shows a change of status at the marks of the agent.
+/// Animates status change on agent indicators.
 fn note_status(agent: &AgentSnapshot, before: AgentStatus) {
     let workspace = agent.workspace_id.as_deref();
     crate::motion::status_changed(&agent.id, workspace, before, agent.agent_status());
@@ -2580,7 +2580,7 @@ pub struct AppState {
     /// so the sidebar layout does not jump when the connection flickers.
     last_connected_hostname: Option<String>,
     pub rtt_ms: Option<u32>,
-    /// The latest round trips to this host in milliseconds, oldest first.
+    /// Recent RTT samples (ms), oldest first.
     pub rtt_history: VecDeque<u32>,
     pub daemon_status: Option<DaemonStatus>,
     /// LAN discovery, PIN pairing, and remote relay management state.
@@ -2589,7 +2589,7 @@ pub struct AppState {
     pub pending_relay_fallback: Option<(String, Option<String>)>,
     /// `None` until the daemon has answered.
     pub daemon_config: Option<DaemonConfig>,
-    /// What is typed in the settings of the daemon and not saved yet.
+    /// Unsaved daemon settings draft.
     pub daemon_drafts: crate::ui::daemon_settings::Drafts,
     /// Local speech model catalog and polling state for Settings → Voice.
     pub voice_models: crate::ui::voice_settings::VoiceModelsState,
@@ -2635,7 +2635,7 @@ pub struct AppState {
     budget_notices: crate::budgets::BudgetNotices,
     /// Every agent, in the order of the sidebar.
     pub sorted_agent_ids: Vec<String>,
-    /// The agents that lists show: all of them, or without the subagents.
+    /// Agents visible in lists (with or without subagents).
     pub listed_agent_ids: Vec<String>,
     pub agents_version: u64,
     non_idle_agent_count: usize,
@@ -2699,9 +2699,9 @@ pub struct AppState {
     pub drafts: HashMap<String, ComposerDraft>,
     /// Per-agent messages sent during this session, for Up/Down history recall.
     pub sent_history: HashMap<String, Vec<String>>,
-    /// Index into the current agent's input history while navigating with Up/Down.
+    /// Current Up/Down history index for active agent.
     pub history_cursor: Option<usize>,
-    /// Draft saved when the user starts navigating Up through history.
+    /// Draft stashed before Up-arrow history navigation.
     pub history_saved_draft: String,
     pub next_pasted_image_id: u64,
     pub focus_composer: bool,
@@ -2749,7 +2749,7 @@ pub struct AppState {
     /// Cached wall-clock Unix seconds for the current frame.
     pub frame_now_secs: i64,
     pub client_msg_seq: u64,
-    /// The agent and draft of each message the daemon has not answered, by message ID.
+    /// Unanswered sent messages `(agent, draft)` by message ID.
     unanswered: HashMap<String, UnansweredEntry>,
     pub find: crate::ui::find::Find,
     /// The messages that wait for the agent on screen.
@@ -2772,7 +2772,7 @@ pub struct AppState {
     pub detach_confirm_agent: Option<String>,
     pub loss_question: Option<crate::loss::LossQuestion>,
     pending_detaches: HashSet<String>,
-    /// What was archived last, when, and how many of them in a row.
+    /// Last archived item, timestamp, and streak count.
     pending_archives: HashSet<ArchiveTarget>,
     archive_confirmed: usize,
     archive_failed: usize,
@@ -2831,9 +2831,9 @@ pub struct AppState {
     pub process_page: ProcessPage,
     pub skills: crate::skills::Library,
     pub compacting: compaction::Compacting,
-    /// CPU use, in percent of one core, of the agents that keep the processor busy.
+    /// Per-agent CPU % (of one core) for busy agents.
     pub busy_agents: HashMap<String, f32>,
-    /// CPU use, in percent of one core, rolled up per workspace.
+    /// Per-workspace CPU % (of one core).
     pub busy_workspaces: HashMap<String, f32>,
     /// CPU use, in percent of one core, of everything on the Resources page. Zero when it is low.
     pub busy_total: f32,
@@ -3299,7 +3299,7 @@ impl AppState {
         self.config.builtin_plugin_uis.use_aliases()
     }
 
-    /// A plugin alias normally sends to an agent. Expand it locally until the agent exists.
+    /// Expands plugin aliases locally until an agent exists to receive them.
     pub fn use_draft_aliases(&self) -> bool {
         self.use_builtin_aliases()
             || (self.lists_compiled("paseo-alias") && self.has_plugin("paseo-alias"))
@@ -3365,7 +3365,7 @@ impl AppState {
         }
     }
 
-    /// The name of a plugin, or its ID until the daemon has listed it.
+    /// Plugin name, or its ID until the daemon lists it.
     pub fn plugin_name<'a>(&'a self, id: &'a str) -> &'a str {
         self.plugins
             .iter()
@@ -3612,7 +3612,7 @@ impl AppState {
         self.aot_plugins.run_now(plugin_id, input.into(), Some(event), ctx);
     }
 
-    /// Sends a compiled plugin's request, or refuses it when no daemon can answer.
+    /// Sends a compiled plugin's request, or rejects it when disconnected.
     fn ask_for_plugin(&mut self, plugin_id: &str, call: u64, request: UiCommand) {
         if matches!(self.connection, ConnectionState::Connected(_)) {
             self.aot_calls.insert(call, plugin_id.to_owned());
@@ -3738,7 +3738,7 @@ impl AppState {
         }
     }
 
-    /// The plugin and screen of the compiled page on screen. The task board is the app's own.
+    /// Active compiled page's `(plugin, screen)` (task board is built-in).
     fn open_aot_screen_id(&self) -> Option<(&str, &str)> {
         let (plugin_id, screen_id) = self.selected_aot_screen.as_ref()?;
         if self.active_view != ActiveView::AotPlugin || plugin_id == "better-paseo" && screen_id == "tasks" {
@@ -3752,7 +3752,7 @@ impl AppState {
 
     /// Runs the compiled plugins once the app has changed.
     fn feed_aot_plugins(&mut self, ctx: &egui::Context, had_events: bool) {
-        /// The least time between two looks at the state of the app, which take a few milliseconds.
+        /// Minimum interval between state snapshots (each takes a few ms).
         const LEAST_WAIT: Duration = Duration::from_millis(250);
         // What the user just changed shows at once, and all else soon.
         let draft = self.active_view == ActiveView::NewWorkspace;
@@ -4307,7 +4307,7 @@ impl AppState {
         }
     }
 
-    /// Asks the daemon for everything again, or tries to reach it when it is not connected.
+    /// Refreshes all daemon state, or reconnects if disconnected.
     pub fn refresh(&mut self) {
         if matches!(self.connection, ConnectionState::Connected(_)) {
             self.send_cmd(UiCommand::RefreshAll);
@@ -4398,7 +4398,7 @@ impl AppState {
         self.statistics = statistics;
     }
 
-    /// Shows a screen and asks for the data it needs.
+    /// Opens a screen and requests its data.
     pub fn open_view(&mut self, view: ActiveView) {
         self.active_view = view;
         self.enforce_active_view_enabled();
@@ -4469,7 +4469,7 @@ impl AppState {
 
     pub fn refresh_schedules(&mut self) {
         self.schedules.loading = true;
-        // Counts from here, so that one that fails is not asked for again at once.
+        // Timestamp before request so failures aren't retried immediately.
         self.schedules.last_fetched = Some(Instant::now());
         self.send_cmd(UiCommand::ListSchedules);
     }
@@ -5683,7 +5683,7 @@ impl AppState {
                     self.sidebar_tree.mark_dirty();
                     let on_page = self.finish_creating();
                     if let (Some(error), None) = (&error, &agent) {
-                        // The page keeps the message and goes on with an agent in the workspace.
+                        // Keep message on page and continue with a workspace agent.
                         self.show_toast(format!("The workspace is there without an agent: {error}"));
                         if on_page {
                             self.open_new_agent_in_workspace(Some(ws_id));
@@ -6571,7 +6571,7 @@ impl AppState {
         true
     }
 
-    /// Asks for what the restored view shows, now that the agents are known.
+    /// Fetches data for the restored view once agents are known.
     fn load_restored_view(&mut self) {
         let view = self.active_view;
         for id in self.open_tabs.clone() {
@@ -6930,7 +6930,7 @@ impl AppState {
         {
             return false;
         }
-        // Agents that started each other have no owner, which keeps this from going in circles.
+        // Mutual-parent cycles have no owner, preventing infinite loops.
         let mut below = self
             .subagents
             .of(id)
@@ -7107,7 +7107,7 @@ impl AppState {
         ids
     }
 
-    /// The only agent of `ws` when it has the same title, so that one row tells about both.
+    /// Sole agent of `ws` when titles match, allowing one combined row.
     pub fn agent_in_row<'a>(&self, ws: &WorkspaceDescriptor, agents: &'a [String]) -> Option<&'a str> {
         let [id] = agents else {
             return None;
@@ -7478,7 +7478,7 @@ impl AppState {
         self.toast_undo = Some(workspace_id).filter(|_| can_undo);
     }
 
-    /// Opens the page for a new agent in a workspace, or for a new workspace.
+    /// Opens new-agent page for a workspace, or new-workspace page.
     pub fn open_new_agent_in_workspace(&mut self, workspace_id: Option<String>) {
         if let Some(id) = &workspace_id {
             if self.workspaces.contains_key(id) && self.selected_workspace_id.as_ref() != Some(id) {
@@ -7599,7 +7599,7 @@ impl AppState {
             && self.new_workspace_project().is_none_or(ProjectDescriptor::is_git)
     }
 
-    /// The folder of the new agent. Empty for a workspace without a project.
+    /// New agent's folder (empty for projectless workspaces).
     pub fn new_agent_folder(&self) -> &str {
         let draft = &self.new_workspace;
         match draft.workspace_id.as_ref() {
@@ -8522,7 +8522,7 @@ impl AppState {
         }
     }
 
-    /// Takes a tab out of the strip. Its draft stays, as the sidebar can open it again.
+    /// Removes tab from strip (keeps draft for reopening via sidebar).
     fn drop_tab(&mut self, id: &str) {
         self.closed_tabs.insert(id.to_owned());
         self.closing_tabs.remove(id);
@@ -8833,7 +8833,7 @@ impl AppState {
         self.split_layout.is_some()
     }
 
-    /// Notes what an update of an agent changes in the window. `before` is how the agent was.
+    /// Marks UI regions changed by an agent update relative to `before`.
     fn note_agent_update(&mut self, id: &str, before: Option<AgentEntry>) {
         let (Some(mut before), Some(entry)) = (before, self.agents.get(id)) else {
             self.changes.everything();
@@ -9379,7 +9379,7 @@ impl AppState {
         changed
     }
 
-    /// Loads the end of the history, as far back as the user was reading.
+    /// Loads history tail back to user's saved reading position.
     pub fn fetch_timeline(&mut self, agent_id: &str) {
         let tl = self
             .timelines
@@ -9395,7 +9395,7 @@ impl AppState {
         });
     }
 
-    /// Loads the page above the rows, if there is one.
+    /// Loads the next older page if available.
     pub fn fetch_older(&mut self, agent_id: &str) {
         if let Some(tl) = self.timelines.get_mut(agent_id)
             && !tl.fetching
@@ -9473,7 +9473,7 @@ impl AppState {
         self.load_next_timeline();
     }
 
-    /// Loads one queued conversation at a time, so that one that is opened meanwhile does not wait.
+    /// Prefetches one queued chat at a time so newly opened chats don't wait.
     fn load_next_timeline(&mut self) {
         if self.timelines.values().any(AgentTimeline::is_actively_fetching) {
             return;
@@ -9678,7 +9678,7 @@ impl AppState {
         if !self.timelines.get(&agent_id).is_some_and(|tl| tl.loaded) {
             self.request_cached_timeline(&agent_id);
         }
-        // Rows from an earlier visit or local cache are shown until the daemon history arrives.
+        // Show cached or previous rows until the daemon sends history.
         if !self
             .timelines
             .get(&agent_id)
@@ -9796,7 +9796,7 @@ impl AppState {
             self.active_view = ActiveView::Terminal;
             self.terminal_tabs.creating = true;
             self.terminal_tabs.error = None;
-            // The daemon refuses a workspace that it does not know, and finds one by the folder.
+            // The daemon rejects unknown workspace IDs and looks up workspaces by folder.
             let workspace = self.terminal_tabs.workspace.clone().filter(|id| self.workspaces.contains_key(id));
             let colors = crate::protocol::TerminalColors::from(&self.palette);
             self.send_cmd(UiCommand::CreateTerminal { cwd, workspace, rows: 24, cols: 80, colors, quick: None });
@@ -9828,7 +9828,7 @@ impl AppState {
             generation,
             observing: terminal_id.clone(),
             size: terminal_id.as_ref().map(|_| (rows, cols)),
-            // An empty screen until the daemon answers, so that typing already goes here.
+            // Show empty screen until daemon replies so typing routes here.
             #[cfg(tpui_ghostty)]
             grid: known.or_else(|| terminal_id.as_ref().and_then(|_| crate::terminal::Terminal::new(rows, cols))),
             shown: if hides { old.shown } else { terminal_id.clone() },
@@ -10245,7 +10245,7 @@ impl AppState {
         self.send_composer_message_as(self.config.send_behavior);
     }
 
-    /// Sends what is in the message box. `behavior` is what happens to a turn that runs.
+    /// Sends composer contents (`behavior` controls active-turn handling).
     pub fn send_composer_message_as(&mut self, behavior: SendBehavior) {
         if !matches!(self.connection, ConnectionState::Connected(_)) {
             self.show_toast("Not connected. Your message is kept as a draft.");
@@ -10768,7 +10768,7 @@ impl AppState {
         }
     }
 
-    /// Turns YOLO mode on and approves any approval requests already waiting.
+    /// Enables YOLO mode and approves pending permission requests.
     pub fn enable_yolo_mode(&mut self) {
         self.yolo_confirm_open = false;
         if !self.config.builtin_plugin_uis.use_yolo() {
@@ -13893,7 +13893,7 @@ mod tests {
         events.send(DaemonEvent::TimelineLoaded { agent_id: "b".into(), page }).unwrap();
         state.drain_daemon_events(&ctx);
 
-        // An agent that is not open, of a provider that does not say when it compacts.
+        // Unopened agent whose provider doesn't report compaction.
         for used in [200_000, 30_000] {
             events.send(DaemonEvent::AgentUpsert(grok(used), None)).unwrap();
         }

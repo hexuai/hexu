@@ -1554,7 +1554,7 @@ fn place_subagents<'a>(state: &AppState, ids: &[&'a String]) -> Vec<(&'a String,
     placed
 }
 
-/// Whether a group hides its rows. A filter opens every group, so no match stays hidden.
+/// True if group is collapsed (active filters expand all groups).
 fn is_folded(state: &AppState, key: &str) -> bool {
     state.sidebar_filter.trim().is_empty() && state.collapsed_groups.contains(key)
 }
@@ -1688,7 +1688,7 @@ pub fn parse_host_scope(project_id: &str) -> Option<(&str, &str)> {
     if is_abs { Some((scope, dir)) } else { None }
 }
 
-/// The host a project is on and its directory there.
+/// Project's `(host, directory)`.
 pub fn project_location(entry: &AgentEntry) -> (String, String) {
     let mut scope = OWN_HOST_SCOPE.to_owned();
     let mut raw_dir: Option<&str> = None;

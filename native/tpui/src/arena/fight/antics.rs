@@ -1,6 +1,5 @@
-//! What the stage does when it is clicked before a round: small jokes, and nine secrets to find.
-//!
-//! As in the duel nothing here draws, and `x` and `lift` mean the same.
+//! Pre-round click effects and nine secrets. As in the duel, this handles no drawing and uses the same `x`
+//! and `lift`.
 
 use super::audio::{Cue, Takes};
 use super::{Burst, Feast, Fight, Mote, MoteKind, Number, NumberKind, PIT_DEPTH, Phase, Pose, SKY, Thumb, Word};
@@ -9,7 +8,7 @@ use crate::arena::Theme;
 use crate::sound::effects::Sample;
 
 const MOST_DUCKS: usize = 6;
-/// No beast and no runner is seen this far from the middle.
+/// Offscreen X boundary for beasts and runners.
 const OFFSTAGE: f32 = 380.0;
 /// When something that falls into the pit gets there.
 const LANDS: f32 = 0.55;
@@ -23,7 +22,7 @@ pub const WISH: f32 = 0.8;
 const DARK: (f32, f32) = (0.25, 3.0);
 /// Both fighters poked within this time notice each other.
 const TOGETHER: f32 = 1.6;
-/// How long the judge is close up when it approves.
+/// Judge approval close-up duration.
 const APPROVAL: f32 = 3.8;
 /// How far from the middle a dancer stands.
 const DANCE: f32 = 36.0;
@@ -204,13 +203,13 @@ pub struct Antics {
     stunts: [Option<(Stunt, f32)>; 2],
     scene: Option<(Scene, f32)>,
     meal: Option<(Meal, f32)>,
-    /// The thumb of the judge and whether it wears its sunglasses.
+    /// Judge thumb pose and sunglasses state.
     ruling: Option<((Thumb, bool), f32)>,
     knock: Option<((), f32)>,
     spins: [Option<((), f32)>; 2],
-    /// A wave through the crowd, by the place where it began.
+    /// Crowd wave by origin position.
     wave: Option<(f32, f32)>,
-    /// A tomato on its way: where it came from and whom it is for.
+    /// In-flight tomato origin and target.
     toss: Option<((f32, f32, usize), f32)>,
     wish: Option<((f32, f32), f32)>,
     /// All secrets are found, and the party waits for the stage to clear.
@@ -318,7 +317,7 @@ impl Fight {
         self.antics.during(Scene::Party)
     }
 
-    /// How dark it is after someone found the light switch, 0 to 1.
+    /// Lights-out darkness (`0..=1`).
     pub fn darkness(&self) -> f32 {
         self.antics.during(Scene::Dark).map_or(0.0, |t| ramp(t, 0.0, DARK.0) - ramp(t, DARK.1, DARK.1 + 0.12))
     }
@@ -389,7 +388,7 @@ impl Fight {
         Some((x + (home(side) - x) * way, lift + (50.0 - lift) * way + 26.0 * arc(way)))
     }
 
-    /// A falling star: where it was clicked and how old it is.
+    /// Falling star click position and age.
     pub fn wish(&self) -> Option<((f32, f32), f32)> {
         self.antics.wish
     }
@@ -413,7 +412,7 @@ impl Fight {
         self.antics.spins[side].map_or(1.0, |(_, t)| (t / SPIN * std::f32::consts::TAU * 1.5).cos().abs())
     }
 
-    /// How far the crowd at `x` has jumped up in a wave, 0 to 1.
+    /// Crowd wave jump height at `x` (`0..=1`).
     pub fn surge(&self, x: f32) -> f32 {
         self.antics.wave.map_or(0.0, |(from, t)| (1.0 - ((x - from).abs() - t * 300.0).abs() / 34.0).max(0.0))
     }
@@ -429,7 +428,7 @@ impl Fight {
         })
     }
 
-    /// The thumb of the judge while no round runs.
+    /// Judge thumb pose between rounds.
     pub(super) fn whim(&self) -> Thumb {
         if self.party().is_some() { Thumb::Up } else { self.antics.ruling.map_or(Thumb::Calm, |((thumb, _), _)| thumb) }
     }

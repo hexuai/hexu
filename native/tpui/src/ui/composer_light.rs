@@ -13,20 +13,19 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 const LAP: f64 = 4.5;
 /// The longest tail, as a share of the border.
 const TAIL: f32 = 0.26;
-/// The longest distance between two rows of vertices, short enough to look round in a corner.
+/// Max vertex-row spacing for smooth rounded corners.
 const STEP: f32 = 4.0;
 /// The distance over which the head comes up.
 const HEAD: f32 = 10.0;
 /// The distance over which the ends of a ring fade until they meet.
 const ENDS: f32 = 48.0;
-/// The share of a ring's time in which it closes. It fades in the rest.
+/// Ring close duration fraction (remainder fades out).
 const CLOSING: f32 = 0.45;
 /// How far outside the border each vertex of a row is, and how much of the light shows there.
 const ACROSS: [(f32, f32); 6] =
     [(8.0, 0.0), (1.25, 0.3), (0.5, 1.0), (-0.5, 1.0), (-1.25, 0.3), (-8.0, 0.0)];
 
-/// The middle of the border of a rounded box, clockwise from the bottom right corner, where the
-/// send button is.
+/// Rounded border centerline, clockwise from the send button at bottom right.
 #[derive(Clone, Copy)]
 struct Track {
     rect: Rect,
@@ -39,7 +38,7 @@ impl Track {
         2.0 * (size.x + size.y) - (8.0 - TAU) * self.radius
     }
 
-    /// The point `along` the border, and the direction out of the box there.
+    /// Position and outward normal at `along` perimeter distance.
     fn at(&self, along: f32) -> (Pos2, Vec2) {
         let radius = self.radius;
         let inner = self.rect.shrink(radius);
@@ -102,7 +101,7 @@ fn steps(length: f32) -> u32 {
     (length / STEP).ceil().max(1.0) as u32
 }
 
-/// A light that circles. Only the places of its vertices change from frame to frame.
+/// Orbiting halo (only vertex positions update per frame).
 #[derive(Clone, Copy)]
 pub struct Circling {
     track: Track,
@@ -112,7 +111,7 @@ pub struct Circling {
 }
 
 impl Circling {
-    /// Where the head is and how long the tail is, in points along the border.
+    /// Head perimeter position and tail length (pt).
     fn run(&self, now: f64) -> (f32, f32) {
         let laps = (now - self.since).max(0.0) / LAP;
         let length = self.track.length();
@@ -332,7 +331,7 @@ mod tests {
         state.agents.get_mut("agent-0").unwrap().snapshot.status = "idle".into();
         motion::status_changed("agent-0", None, AgentStatus::Running, AgentStatus::Idle);
         let done = state.palette.dot_success;
-        // It begins to fade as soon as it is closed.
+        // Fade starts immediately on close.
         let near = |c: &Color32| c.to_array().iter().zip(done.to_array()).all(|(a, b)| a.abs_diff(b) < 16);
         let mut closed = false;
         let frames = (0..200).position(|_| {

@@ -1672,7 +1672,7 @@ fn show_compact_fs_card(ui: &mut Ui, p: &Palette, mounts: &[&MountedFs]) {
                 ui_font(Weight::Medium, 12.5),
                 p.foreground,
             );
-            // The kernel names many of its own filesystems after their type.
+            // Many kernel filesystems share a name and type.
             let info = if fs.source == fs.fstype {
                 fs.fstype.clone()
             } else {

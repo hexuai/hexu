@@ -53,7 +53,7 @@ enum Screen {
     Settings,
 }
 
-/// The question that the details ask before something happens.
+/// Confirmation prompt inside details panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asking {
     Reject,
@@ -97,7 +97,7 @@ impl Group {
 #[derive(Default)]
 pub struct View {
     screen: Screen,
-    /// The run on screen. The newest without a choice.
+    /// Selected run (defaults to newest).
     run: Option<TaskId>,
     selected: Option<TaskId>,
     folded: HashSet<TaskId>,
@@ -307,7 +307,7 @@ impl Page<'_> {
         .or(action)
     }
 
-    /// What of the run waits for the user, the most urgent first.
+    /// Run items awaiting user input, most urgent first.
     fn banner(&self, run: TaskId, cards: &BTreeMap<TaskId, Card>) -> Option<Banner> {
         let spydr = self.spydr();
         let asks = spydr.subtree(run).into_iter().find_map(|id| {
@@ -402,7 +402,7 @@ impl Page<'_> {
         order.into_iter().map(|id| (id, card(id))).collect()
     }
 
-    /// How long the agents have been at a task, or how long it took.
+    /// Elapsed or total agent time on a task.
     fn time_of(&self, id: TaskId, task: &Task) -> String {
         let since = self.spydr().calls(id).filter_map(Call::since).min();
         let now = self.state.frame_now_secs;
@@ -533,7 +533,7 @@ impl Page<'_> {
         }
     }
 
-    /// The buttons that change how the web is shown.
+    /// Web display-mode toggles.
     fn show_controls(&mut self, ui: &mut Ui, view: Rect, free: Rect, mode: Mode) -> Option<Action> {
         let p = self.p;
         let mut settings = self.spydr().settings().clone();
@@ -636,7 +636,7 @@ impl Page<'_> {
         }
     }
 
-    /// The agent of a call that waits for an answer from the user.
+    /// Agent of a call awaiting user input.
     fn asks(&self, call: &Call) -> bool {
         let agent = self.state.agents.get(call.agent_id());
         agent.is_some_and(|agent| agent.snapshot.agent_status() == AgentStatus::NeedsInput)
@@ -1009,7 +1009,7 @@ impl Page<'_> {
             remember(DRAFT_KEY, &draft);
         }
         self.view.draft = Some(draft);
-        // Settings that changed in the frame of the start are saved in the next one.
+        // Settings changed on launch frame persist next frame.
         action.or_else(|| (settings != *state.spydr.settings()).then(|| Action::Set(settings.into())))
     }
 
@@ -1312,7 +1312,7 @@ impl Page<'_> {
     }
 }
 
-/// A line below the web about something that waits for the user, with a button that goes there.
+/// Footer banner for pending user action with jump button.
 struct Banner {
     tint: Color32,
     text: String,
@@ -1326,7 +1326,7 @@ enum Goal {
     Retry(TaskId),
 }
 
-/// What a task is at, in a few words.
+/// Short task status summary.
 struct Progress {
     icon: Icon,
     group: Group,
@@ -1435,7 +1435,7 @@ fn stepper(
         }
         ui.scope(|ui| {
             let style = ui.style_mut();
-            // With padding the number is higher than the buttons and moves the second one down.
+            // Padding makes number taller than buttons, shifting second button down.
             style.spacing.button_padding.y = 0.0;
             style.text_styles.insert(style.drag_value_text_style.clone(), ui_font(Weight::Medium, 13.0));
             let visuals = &mut style.visuals;
@@ -1655,7 +1655,7 @@ fn choose_provider(choice: &mut ModelChoice, providers: &[ProviderSnapshotEntry]
     }
 }
 
-/// The provider and the model side by side, below each other where there is no room.
+/// Provider and model pickers (side-by-side, stacking when narrow).
 fn model_selects(
     ui: &mut Ui,
     p: &Palette,
@@ -2043,7 +2043,7 @@ mod tests {
     fn the_number_of_agents_is_set_in_the_form_and_beside_the_web() {
         let mut app = App::new(vec2(1280.0, 1000.0));
         let label = find(&app.settle(), "Agents at once").unwrap();
-        // The buttons are below the label, one on each side of the number.
+        // Buttons flank the number below the label.
         let row = label.bottom() + 16.0;
         app.click_at(pos2(label.left() + STEPPER.x - 12.0, row));
         assert_eq!(app.state.spydr.settings().concurrency, 5);

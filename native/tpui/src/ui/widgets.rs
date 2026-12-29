@@ -544,7 +544,7 @@ impl<'a> IconButton<'a> {
         }
     }
 
-    /// For a button with other colours than the theme: tooltips keep those of the theme.
+    /// Theme palette for tooltips on custom-colored buttons.
     pub const fn tooltip_palette(mut self, p: &'a Palette) -> Self {
         self.tooltip_palette = Some(p);
         self
@@ -561,7 +561,7 @@ impl<'a> IconButton<'a> {
         self
     }
 
-    /// A 24 pt button with a 14 pt icon, for rows and toolbars inside panels.
+    /// 24 pt button, 14 pt icon (panel rows/toolbars).
     pub const fn small(mut self) -> Self {
         self.size = 24.0;
         self.icon_size = 14.0;
@@ -581,7 +581,7 @@ impl<'a> IconButton<'a> {
         self
     }
 
-    /// Fills the button in the warning colour, for an active risky mode.
+    /// Warning fill for active risky mode.
     pub const fn warning(mut self, warning: bool) -> Self {
         self.warning = warning;
         self
@@ -593,7 +593,7 @@ impl<'a> IconButton<'a> {
         self
     }
 
-    /// A 14 pt icon in a button of the usual size.
+    /// 14 pt icon in standard-size button.
     pub const fn small_icon(mut self) -> Self {
         self.icon_size = 14.0;
         self
@@ -760,8 +760,7 @@ pub fn paint_edge_fade(ui: &Ui, view: Rect, direction: egui::Direction, hidden: 
     ui.painter().add(egui::Shape::gradient_rect(edge, direction, colors));
 }
 
-/// Fades text that spans `text` where `view` cuts it at the sides. `fill` is painted on the page
-/// behind it.
+/// Fades horizontal `text` overflow at `view` edges against background `fill`.
 pub fn paint_text_fades(ui: &Ui, view: Rect, text: Rangef, fill: Color32) {
     let fill = ui.stack().bg_color().blend(fill);
     let before = (view.left() - text.min).min(text.span());
@@ -791,7 +790,7 @@ pub fn show_with_end_fades<R>(
     output
 }
 
-/// Width of the column with the plus or minus sign of a changed line.
+/// Column width for diff `+`/`-` sign.
 pub fn diff_sign_width(font_size: f32) -> f32 {
     (font_size * 4.0 / 3.0).round()
 }
@@ -820,7 +819,7 @@ pub fn tooltip(resp: Response, p: &Palette, text: &str, shortcut: Option<&str>) 
     if !text.is_empty() {
         crate::render_cache::record_tooltip_rect(resp.interact_rect);
     }
-    // An overlay opened from the keyboard can cover a widget the pointer still rests on.
+    // Keyboard-opened overlay may cover a hovered widget.
     if text.is_empty() || !resp.contains_pointer() {
         return resp;
     }
@@ -953,7 +952,7 @@ const KEY_CAP_HEIGHT: f32 = 18.0;
 
 /// The baseline that puts the capitals of a key cap in the middle of `rect`.
 fn key_cap_baseline(ui: &Ui, rect: Rect) -> f32 {
-    /// Height of a capital letter for each point of font size.
+    /// Cap-height per font point.
     const CAPITAL: f32 = 0.727;
     let height = ui_font(Weight::Medium, 11.0).size * CAPITAL;
     text_pixel(ui.painter(), rect.center().y + height * 0.5)
@@ -974,7 +973,7 @@ pub enum ButtonKind {
 }
 
 impl ButtonKind {
-    /// The room between an end of the button and its content.
+    /// Horizontal padding inside button.
     pub const fn padding(self) -> f32 {
         match self {
             Self::Ghost | Self::GhostDanger => 8.0,
@@ -1007,7 +1006,7 @@ impl<'a> TextButton<'a> {
         self
     }
 
-    /// Puts a spinner in the place of the icon while what the button started goes on.
+    /// Replaces icon with spinner while action runs.
     pub const fn busy(mut self) -> Self {
         self.busy = true;
         self
@@ -1192,8 +1191,7 @@ pub fn badge(ui: &mut Ui, p: &Palette, tone: Tone, text: &str) -> Response {
     resp
 }
 
-/// Paints the hover fill of the row or button `id`. It shows at once, and fades when the pointer
-/// has left.
+/// Hover fill for row or button `id`. Appears immediately and fades on exit.
 pub fn paint_hover(ui: &Ui, p: &Palette, id: Id, rect: Rect, radius: CornerRadius, hot: bool) {
     if let Some(g) = p.glass {
         let glow = motion::hover(id, hot);
@@ -1246,7 +1244,7 @@ pub fn paint_meter_mark(painter: &egui::Painter, p: &Palette, rect: Rect, fracti
     painter.rect_filled(column, CornerRadius::same(1), p.foreground_muted);
 }
 
-/// Paints an anti-aliased clockwise radial quota ring starting at 12 o'clock.
+/// Anti-aliased clockwise quota ring from 12 o'clock.
 pub fn paint_quota_ring(
     ui: &Ui,
     p: &Palette,
@@ -1295,7 +1293,7 @@ pub fn paint_quota_ring(
 pub struct FieldStyle {
     pub mono: bool,
     pub password: bool,
-    /// Room on the left for what the caller draws there, such as a slash.
+    /// Left inset for caller overlays (e.g., `/`).
     pub inset: f32,
 }
 
@@ -1323,7 +1321,7 @@ pub fn text_field(
     put_line_edit(ui, p, inner, id, text, hint, font, style.password)
 }
 
-/// A text field, `width` wide, that grows with its text up to eight lines and then scrolls.
+/// `width`-wide input growing up to 8 lines before scrolling.
 pub fn growing_field(
     ui: &mut Ui,
     p: &Palette,
@@ -1470,7 +1468,7 @@ pub fn field_fill(p: &Palette) -> Color32 {
     }
 }
 
-/// Lays a frameless single-line editor on the vertical centre of `rect`.
+/// Frameless single-line editor vertically centered in `rect`.
 #[allow(clippy::too_many_arguments)]
 pub fn put_line_edit(
     ui: &mut Ui,
@@ -1929,7 +1927,7 @@ pub struct SelectStyle<'a> {
     pub tooltip: &'a str,
     /// `Some` draws a bordered field that wide; `None` draws a borderless pill around its text.
     pub width: Option<f32>,
-    /// The longest a pill's text may get before it is cut with an ellipsis.
+    /// Maximum pill text width before truncation with an ellipsis.
     pub max_text_width: f32,
     pub menu_width: f32,
     /// Opens the menu above the control even where there is room below. Such a menu gets all the
@@ -1938,7 +1936,7 @@ pub struct SelectStyle<'a> {
     pub tint: Option<Color32>,
 }
 
-/// A control that shows `text` and opens a menu filled by `content`.
+/// Select control displaying `text` with popup `content`.
 pub fn select(
     ui: &mut Ui,
     p: &Palette,
@@ -2052,7 +2050,7 @@ pub fn select(
     let screen = ui.ctx().viewport_rect();
     let menu_width = style.menu_width.max(width).min(screen.width() - 16.0);
     let align = if style.opens_up { RectAlign::TOP_START } else { RectAlign::BOTTOM_START };
-    // A menu wider than the rest of the window moves left, clear of its edge.
+    // Shift left if menu would overflow window right edge.
     let left = rect.left().min(screen.right() - 8.0 - menu_width).max(screen.left());
     egui::Popup::menu(&resp)
         .id(popup_id)
@@ -2167,7 +2165,7 @@ impl MenuRow<'_> {
     }
 }
 
-/// The menu on a right click, as wide as its longest row.
+/// Right-click menu sized to widest row.
 pub fn context_menu(resp: &Response, rows: impl FnOnce(&mut Ui)) {
     const NARROWEST: f32 = 150.0;
     egui::Popup::context_menu(resp).show(|ui| {
@@ -2209,12 +2207,12 @@ pub fn menu_note(ui: &mut Ui, p: &Palette, text: &str) {
     });
 }
 
-/// Whether the [`context_menu`] of a row is open, which keeps the row lit.
+/// True while row's [`context_menu`] is open (keeps highlight).
 pub fn has_open_menu(ui: &Ui, resp: &Response) -> bool {
     egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(resp))
 }
 
-/// Paints a menu row across the menu's width. The current choice carries a check mark.
+/// Full-width menu row (checkmark when selected).
 pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     let width = if ui.is_sizing_pass() { row.natural_width(ui) } else { ui.available_width() };
     let size = Vec2::new(width, ui_row(MENU_ROW_HEIGHT));
@@ -2283,7 +2281,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
         key_cap(&mut slot, p, row.shortcut);
         right = slot.min_rect().left() - 10.0;
     }
-    // Details line up whether or not their row has the check mark.
+    // Align details consistently regardless of checkmark.
     if row.selected || row.submenu || !(row.detail.is_empty() || row.detail_at_edge) {
         right -= 22.0;
     }
@@ -2363,7 +2361,7 @@ pub fn menu_row(ui: &mut Ui, p: &Palette, row: MenuRow<'_>) -> Response {
     text_tooltip(resp, p, &whole, ui_font(Weight::Regular, 12.0))
 }
 
-/// How wide a menu has to be for rows with these labels and details, within reason.
+/// Clamped menu width fitting `(label, detail)` rows.
 pub fn menu_width<'a>(ui: &Ui, rows: impl Iterator<Item = (&'a str, &'a str)>) -> f32 {
     let width = |text: &str, size: f32| {
         let font = ui_font(Weight::Regular, size);
@@ -2718,7 +2716,7 @@ impl MenuFilter {
     }
 }
 
-/// A field above the rows of a menu. It has the focus and is empty when the menu opens.
+/// Auto-focused filter field cleared on menu open.
 pub fn menu_filter(ui: &mut Ui, p: &Palette, hint: &str) -> MenuFilter {
     let id = ui.scope_id().with("menu_filter_text");
     let opened = menu_opened(ui);
@@ -3046,7 +3044,7 @@ fn vertical_rule_rects(x: f32, y: Rangef, ppp: f32) -> impl Iterator<Item = (Rec
     pixel_line(x, ppp).map(move |(x, share)| (Rect::from_x_y_ranges(x, y), share))
 }
 
-/// A key press that scrolls the content on screen, up when negative.
+/// Scroll key delta (negative = up).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollKey {
     Line(f32),
@@ -3083,7 +3081,7 @@ impl ScrollKey {
         })
     }
 
-    /// Leaves the key to the next [`scroll_with_key`] of this frame.
+    /// Queues key for next [`scroll_with_key`] this frame.
     pub fn set(self, ctx: &egui::Context) {
         let frame = ctx.cumulative_frame_nr();
         ctx.data_mut(|d| {
@@ -3177,7 +3175,7 @@ pub fn page_shifted(ui: &mut Ui, id_salt: &str, max_width: f32, shift: f32, cont
     });
 }
 
-/// The width of a page's content where `avail` is free.
+/// Content column width within `avail`.
 pub fn page_column(avail: f32, max_width: f32) -> f32 {
     let margin = if avail < 560.0 { 16.0 } else { 24.0 };
     (avail - 2.0 * margin).clamp(200.0, max_width).floor()
@@ -3399,7 +3397,7 @@ pub fn paint_cached_text(
     rect
 }
 
-/// Text wrapped at `width`, on the same line height as message text (cached).
+/// Cached wrapped galley at `width` using message line height.
 pub fn wrapped_galley(
     ui: &Ui,
     text: &str,
@@ -3427,7 +3425,7 @@ fn wrapped_job(text: &str, font_id: FontId, color: Color32, width: f32) -> egui:
     job
 }
 
-/// Height of a line in a [`message_editor`], where rows are whole pixels tall.
+/// Whole-pixel line height for [`message_editor`].
 fn message_line(ui: &Ui, font_size: f32) -> f32 {
     crate::markdown::line_height(font_size, 1.4).round_to_pixels(ui.pixels_per_point())
 }
@@ -3672,7 +3670,7 @@ pub fn notice(ui: &mut Ui, p: &Palette, icon: Icon, tone: Tone, message: &str) {
         .show(ui, |ui| icon_line(ui, p, icon, tint, message));
 }
 
-/// A text across the whole width, with an icon before its first row.
+/// Full-width text with leading icon on first line.
 pub fn icon_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str) {
     let width = ui.available_width();
     let font = ui_font(Weight::Regular, 13.0);
@@ -3745,7 +3743,7 @@ pub fn pulse_phase(anim_time: f64) -> f32 {
     ((anim_time * 3.5).sin() * 0.5 + 0.5) as f32
 }
 
-/// Like [`paint_truncated_text`], for the label of a running tool call: it pulses between two tints.
+/// [`paint_truncated_text`] pulsing between two tints (running tool label).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_pulsing_text(
     painter: &egui::Painter,
@@ -3773,7 +3771,7 @@ pub fn paint_pulsing_text(
     size.x
 }
 
-/// Paints a line of text, vertically centred on `at`, with a light that sweeps along it.
+/// Paints vertically centered line at `at` with sweeping highlight.
 pub fn paint_shimmer_text(
     painter: &egui::Painter,
     at: Pos2,
@@ -4477,7 +4475,7 @@ mod tests {
     #[test]
     fn keys_scroll_a_page() {
         let ctx = egui::Context::default();
-        // Presses `key` and returns how far down the page is once it stands still.
+        // Presses `key` and returns settled scroll offset.
         let scrolled = |key: Option<egui::Key>| {
             let mut top = 0.0;
             for i in 0..90 {

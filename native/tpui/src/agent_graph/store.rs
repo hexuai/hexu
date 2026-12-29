@@ -1,5 +1,5 @@
-//! Keeps what the agent graph has learned in a database of its own. Paseo lists only the agents that
-//! were archived last, and the history of an older one can be in a transcript that is deleted.
+//! The graph keeps its own database because Paseo lists only recent archives and older transcripts may
+//! disappear.
 
 use super::{Heard, History, HistoryRead, Speaker};
 use crate::protocol::{AgentSnapshot, AgentUsage};
@@ -247,7 +247,7 @@ pub(super) struct Memory {
 }
 
 impl Memory {
-    /// Starts to read what is kept about the agents of `server`.
+    /// Starts loading persisted agents for `server`.
     pub fn open(dir: &Path, server: &str, ctx: &egui::Context) -> Option<Self> {
         let (jobs, work) = crossbeam_channel::unbounded::<Job>();
         let (tx, recalled) = crossbeam_channel::bounded(1);

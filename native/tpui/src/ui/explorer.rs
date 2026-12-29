@@ -206,7 +206,7 @@ pub(crate) fn sub_bar(ui: &mut Ui, p: &Palette, height: f32, content: impl FnOnc
     let control_h = ui_row(CONTROL_HEIGHT);
     let size = Vec2::new(ui.available_width(), height);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
-    // Exactly as tall as the controls, which is what a scroll area inside takes as its height.
+    // Exact control height (matches inner scroll area height).
     let row = Vec2::new(bar.width() - 2.0 * MARGIN, control_h);
     // Rounds down the page, which lines the tabs up with the main tab bar.
     let top = (bar.center().y - control_h * 0.5).round_to_pixels(ui.pixels_per_point());
@@ -614,7 +614,7 @@ fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
     }
 }
 
-/// A text file with line numbers and highlighting, which `id` keeps between frames.
+/// Highlighted line-numbered text preview cached under `id`.
 pub fn show_source(ui: &mut Ui, p: &Palette, id: Id, path: &str, content: &str, font_size: f32) {
     with_explorer_state(id, |view| {
         let cache = &mut view.preview_cache;
@@ -672,7 +672,7 @@ impl CodeMetrics {
         }
     }
 
-    /// Width of a column of line numbers that go up to `last`.
+    /// Gutter width for line numbers up to `last`.
     fn gutter(&self, last: usize) -> f32 {
         let digits = last.max(1).ilog10() + 1;
         (digits.max(2) as f32 * self.column_width + 20.0).ceil()
@@ -772,7 +772,7 @@ fn visible_line_window<'a>(
     })
 }
 
-/// Line-numbered source. The numbers stay in place while long lines scroll sideways.
+/// Line-numbered source (gutter stays fixed during horizontal scroll).
 fn show_code(
     ui: &mut Ui,
     p: &Palette,
@@ -838,7 +838,7 @@ fn code_top(center: f32, line_height: f32) -> f32 {
     center - line_height * 0.5
 }
 
-/// Paints the part of a line of code in `rect`, which has `fill`, scrolled by `scroll_x`.
+/// Paints code line segment in `rect` with `fill`, shifted by `scroll_x`.
 fn paint_code(ui: &Ui, rect: Rect, scroll_x: f32, galley: Arc<Galley>, color: Color32, fill: Color32) {
     let size = galley.size();
     let at = Pos2::new(rect.left() - scroll_x, code_top(rect.center().y, size.y));
@@ -1582,8 +1582,7 @@ pub fn is_diff_open(state: &AppState) -> bool {
     open_diff(state).is_some()
 }
 
-/// Shows the diff of the file selected in the Changes tab over the whole window, since the panel is
-/// too narrow for code.
+/// Full-window diff for the selected file because the Changes panel is too narrow for code.
 pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
     const MAX_WIDTH: f32 = 1400.0;
     /// Keeps the last row clear of the rounded corners.
@@ -1652,7 +1651,7 @@ pub fn show_diff_popup(ctx: &egui::Context, state: &mut AppState) {
                     .shadow(ui.visuals().window_shadow)
                     .inner_margin(egui::Margin { bottom: BOTTOM as i8, ..egui::Margin::ZERO })
                     .show(ui, |ui| {
-                        // The frame adds its border of one point on each side.
+                        // The frame adds a 1 pt border on each side.
                         ui.set_width((size.x - 2.0).floor());
                         ui.set_height((size.y - 2.0 - BOTTOM).floor());
                         ui.spacing_mut().item_spacing = Vec2::ZERO;

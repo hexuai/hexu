@@ -67,7 +67,7 @@ pub fn section_title(ui: &mut Ui, p: &Palette, title: &str, count: Option<usize>
     ui.add_space(6.0);
 }
 
-/// A span of minutes in its two largest units, such as "3h 10m" or "2d 4h".
+/// Minutes in the two largest units (e.g. "3h 10m" or "2d 4h").
 fn format_minutes(minutes: i64) -> String {
     let (days, hours, mins) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
     match (days, hours, mins) {
@@ -79,7 +79,7 @@ fn format_minutes(minutes: i64) -> String {
     }
 }
 
-/// How long until an ISO timestamp, or `None` when it has passed or does not parse.
+/// Time remaining until ISO timestamp (`None` if past or invalid).
 pub(crate) fn time_until(iso: &str) -> Option<String> {
     let at = iso.parse::<jiff::Timestamp>().ok()?.as_second();
     let seconds = at - jiff::Timestamp::now().as_second();
@@ -162,7 +162,7 @@ fn row_chevron(ui: &Ui, p: &Palette, row: Rect, at: Pos2, open: bool, id: egui::
     resp.clicked()
 }
 
-/// Where the mark and the text of a task row at `depth` go.
+/// Mark and text offsets for a task row at `depth`.
 fn row_columns(rect: Rect, depth: u8) -> (f32, f32) {
     let mark = rect.left() + 20.0 + f32::from(depth) * 22.0;
     (mark, mark + 16.0)
@@ -1196,7 +1196,7 @@ fn alias_form(ui: &mut Ui, p: &Palette, state: &mut AppState) -> bool {
         mono: true,
         ..Default::default()
     };
-    // Enter saves and Shift+Enter starts a new line, as in the message composer.
+    // Enter saves, Shift+Enter inserts newline (matches composer).
     let expands_to = |ui: &mut Ui, text: &mut String, hint: &str| {
         let width = ui.available_width();
         let id = ui.make_persistent_id("alias_text");
@@ -1232,7 +1232,7 @@ fn alias_form(ui: &mut Ui, p: &Palette, state: &mut AppState) -> bool {
                 let column = Vec2::new(ui_row(88.0), 0.0);
                 ui.allocate_ui_with_layout(column, Layout::top_down(Align::Max), |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    // The button sits next to the first line of the field.
+                    // Align button with field's first line.
                     label(ui, "");
                     submit |= save_button(ui);
                 });
@@ -1631,7 +1631,7 @@ fn cleanup_overview(
             let font = ui_font(Weight::Regular, 12.0);
             let (cy, color) = (line.center().y, p.status_text(tone.color(p), p.surface1));
             paint_truncated_text(ui.painter(), line.left(), cy, line.width(), status, font, color);
-            // In the margin, so that a card with a meter is as tall as the one beside it.
+            // Placed in margin so metered and unmetered cards match height.
             if let Some(progress) = progress {
                 let meter = Rect::from_x_y_ranges(line.x_range(), line.bottom() + 5.0..=line.bottom() + 8.0);
                 paint_meter(ui, p, meter, progress, p.dot_running);

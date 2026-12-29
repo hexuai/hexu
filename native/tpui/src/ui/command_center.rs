@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PANEL_WIDTH: f32 = 660.0;
-/// Rows that Page Up and Page Down move by.
+/// Page Up/Down step size in rows.
 const PAGE: usize = 8;
 const PANEL_MAX_HEIGHT: f32 = 540.0;
 const SEARCH_HEIGHT: f32 = 44.0;
@@ -1685,7 +1685,7 @@ fn matching_sections_with_hint(
                 })
                 .collect();
         } else {
-            // One row is enough for a workspace and its only agent when they share a title.
+            // Merge workspace and sole agent into one row when titles match.
             let mut in_rows: HashSet<&str> = HashSet::new();
             let mut ws_hits: Vec<(i32, u32)> = Vec::new();
             let has_agents = !agent_hits.is_empty();
@@ -2948,7 +2948,7 @@ fn paint_inline_pill(
     rect.left() - 8.0
 }
 
-/// Paints a miniature 3-color theme swatch card (`sidebar | surface | accent`) snapped to device pixels.
+/// Pixel-snapped 3-color theme swatch (`sidebar | surface | accent`).
 fn paint_theme_chip(ui: &Ui, p: &Palette, center: Pos2, colors: [Color32; 3]) {
     let ppp = ui.pixels_per_point();
     let rect = Rect::from_center_size(center, Vec2::new(24.0, 14.0)).round_to_pixels(ppp);

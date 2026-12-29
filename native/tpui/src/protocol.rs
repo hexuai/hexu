@@ -72,7 +72,7 @@ where
     Option::<String>::deserialize(deserializer).map(Some)
 }
 
-/// The settings of the daemon that this window shows. One that is missing is not offered.
+/// Daemon settings shown here. Absent fields are omitted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DaemonConfig {
@@ -91,7 +91,7 @@ pub struct DaemonConfig {
     /// `Some(None)` to inherit daemon shell, `Some(Some(path))` for an explicit shell.
     #[serde(deserialize_with = "deserialize_present_option")]
     pub agent_shell: Option<Option<String>>,
-    /// The shell inherited from the daemon environment when `agent_shell` is unset.
+    /// Shell inherited from the daemon when `agent_shell` is unset.
     pub default_agent_shell: Option<String>,
     /// Executable shells discovered on the daemon host.
     pub available_agent_shells: Option<Vec<String>>,
@@ -172,7 +172,7 @@ pub struct ToolGroups {
     pub browser: Option<bool>,
 }
 
-/// Speech and voice settings reported by the daemon under `config.features`.
+/// Daemon speech and voice settings from `config.features`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SpeechFeatures {
@@ -489,7 +489,7 @@ impl PullRequestState {
     }
 }
 
-/// How many checks of a pull request ended or still run. Skipped and cancelled ones do not count.
+/// Completed and running PR checks, excluding skipped and cancelled checks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CheckTally {
     pub passed: usize,
@@ -646,7 +646,7 @@ impl WorkspaceDescriptor {
         is_main_name(self.display_name())
     }
 
-    /// The name in a list that mixes projects, where the main workspace goes by its project.
+    /// Cross-project title, using the project name for its main workspace.
     pub fn title_across_projects(&self) -> &str {
         if self.is_main() {
             self.effective_project_name()
@@ -732,7 +732,7 @@ pub fn is_main_name(name: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Checkout {
-    /// The repository's own folder, when this is another worktree of it.
+    /// Main repository folder for secondary worktrees.
     #[serde(default)]
     pub main_repo_root: Option<String>,
 }
@@ -746,7 +746,7 @@ impl ProjectPlacement {
     }
 }
 
-/// A mode or thinking level as the daemon sends it.
+/// Daemon-reported mode or thinking level.
 #[derive(Deserialize)]
 struct RawChoice {
     #[serde(default)]
@@ -812,7 +812,7 @@ pub fn thinking_label(raw: &str) -> String {
     sentence_label(raw, true)
 }
 
-/// Splits a snake, camel or kebab case label into words in sentence case.
+/// Converts snake, camel or kebab case to sentence case.
 fn sentence_label(raw: &str, split_hyphen: bool) -> String {
     let mut words = String::with_capacity(raw.len() + 4);
     let mut after_lower = false;
@@ -931,7 +931,7 @@ pub struct AgentPermissionRequest {
 }
 
 impl AgentPermissionRequest {
-    /// The tool call that waits for the answer, where the provider names it.
+    /// Pending tool call ID, if the provider supplies it.
     pub fn call_id(&self) -> Option<&str> {
         let metadata = self.metadata.as_ref()?;
         ["toolUseId", "itemId", "callID"]
@@ -1009,7 +1009,7 @@ pub struct Question {
     pub options: Vec<QuestionOption>,
     #[serde(default)]
     pub multi_select: bool,
-    /// Takes an answer in the user's own words next to the options.
+    /// Allows a free-text answer alongside the options.
     #[serde(default, alias = "isOther")]
     pub allow_other: bool,
     #[serde(default)]
@@ -1034,7 +1034,7 @@ pub struct QuestionOption {
 pub enum PermissionAnswer {
     Allow {
         action_id: Option<String>,
-        /// Replaces the input of the request. Carries the answers to questions.
+        /// Replaces the request input with the question answers.
         updated_input: Option<Value>,
     },
     Deny {
@@ -1135,7 +1135,7 @@ pub struct AgentSnapshot {
     pub status: String, // "initializing" | "idle" | "running" | "error" | "closed"
     #[serde(default)]
     pub background_work: Option<BackgroundWorkSummary>,
-    /// Background tasks and other agents it waits to hear from. Absent from older daemons.
+    /// Background tasks and awaited agents (absent on older daemons).
     #[serde(default)]
     pub waiting_on: Option<usize>,
     #[serde(default)]
@@ -1270,7 +1270,7 @@ pub const AGENT_PROGRESS_METADATA_KEY: &str = "paseo.progress";
 pub struct AgentProgress {
     /// Whole-number completion percentage in `0..=100`.
     pub percent: u8,
-    /// Optional short label describing what the agent is currently working on.
+    /// Optional short status label for current work.
     pub status: Option<String>,
     /// Optional ISO-8601 timestamp when progress was last updated.
     pub updated_at: Option<String>,
@@ -1346,7 +1346,7 @@ impl AgentSnapshot {
             .is_some_and(|p| !p.is_empty())
     }
 
-    /// Whether the agent stopped and neither runs anything in the background nor waits for anything.
+    /// True if the agent stopped with no background work or pending waits.
     pub fn is_finished(&self) -> bool {
         matches!(self.status.as_str(), "idle" | "error" | "closed")
             && !self.has_pending_permissions()
@@ -1513,7 +1513,7 @@ pub struct ToolCallDetail {
 #[serde(from = "Value")]
 pub struct ToolInput {
     pub text: String,
-    /// The part that tells this call from the next one of the same tool.
+    /// Distinguishing argument between calls to the same tool.
     pub brief: String,
 }
 
@@ -3078,7 +3078,7 @@ pub fn build_resources_snapshot_request(request_id: &str, include_fs: bool) -> S
     }))
 }
 
-/// Changes the settings of the daemon that are in `patch`.
+/// Applies `patch` to the daemon settings.
 pub fn build_set_daemon_config(request_id: &str, patch: &Value) -> String {
     wrap_session(json!({
         "type": "set_daemon_config_request",
@@ -3118,7 +3118,7 @@ pub fn build_cancel_agent(request_id: &str, agent_id: &str) -> String {
     }))
 }
 
-/// Starts the agent's process anew, which reads its transcript again.
+/// Restarts the agent process and rereads its transcript.
 pub fn build_reload_agent(request_id: &str, agent_id: &str) -> String {
     wrap_session(json!({
         "type": "refresh_agent_request",

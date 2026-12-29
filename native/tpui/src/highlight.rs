@@ -1,5 +1,4 @@
-//! Syntax colours for code blocks and file previews: `syntect` finds the tokens, and the palette
-//! is the GitHub one the Paseo app uses.
+//! Highlight code blocks and file previews with `syntect` tokens and the GitHub palette used by Paseo.
 
 use crate::theme::Palette;
 use egui::{Color32, TextFormat, text::LayoutJob};
@@ -269,7 +268,7 @@ thread_local! {
     pub static LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// A token and the bytes of its line that it covers.
+/// Token and byte span within its line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
     pub range: Range<usize>,

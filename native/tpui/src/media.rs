@@ -975,7 +975,7 @@ pub fn preview_user_images(
     ctx.data_mut(|d| d.insert_temp(lightbox_id(), gallery));
 }
 
-/// Opens a local image file (raster or SVG) directly in the lightbox.
+/// Opens a local raster or SVG file in the lightbox.
 pub fn open_image_file(ctx: &egui::Context, path: &Path) {
     let raw = path.to_string_lossy();
     let uri = resolve_image_uri(&raw, None);
@@ -1574,7 +1574,7 @@ enum PreviewGeometry {
     Error,
 }
 
-/// Paints an image within `bounds`, or a placeholder while it loads or when it cannot.
+/// Paints the image in `bounds`, or a placeholder while loading or on failure.
 fn show_image(
     ui: &mut Ui,
     p: &Palette,
@@ -1588,7 +1588,7 @@ fn show_image(
     let clip = ui.clip_rect();
     let scale = ui.pixels_per_point();
     let placeholder = vec2(bounds.x.min(320.0), 160.0);
-    // Reserve space without starting a decode or uploading a texture far outside the viewport.
+    // Reserve space without decoding/uploading textures far offscreen.
     if top + bounds.y < clip.top() - 80.0 || top > clip.bottom() + 80.0 {
         let near = top + bounds.y >= clip.top() - INLINE_PREVIEW_PREFETCH_MARGIN
             && top <= clip.bottom() + INLINE_PREVIEW_PREFETCH_MARGIN;
@@ -1885,7 +1885,7 @@ fn show_image(
     }
 }
 
-/// The right-click menu of an image. `copy` returns whether the image is on the clipboard.
+/// Image context menu. `copy` reports whether the clipboard write succeeded.
 pub fn image_menu(resp: &egui::Response, p: &Palette, copy: impl FnOnce() -> bool) {
     context_menu(resp, |ui| {
         let row = MenuRow { icon: Some(Icon::Copy), label: "Copy image", ..Default::default() };
@@ -2501,7 +2501,7 @@ pub fn copy_image(ctx: &egui::Context, uri: &str, bytes: Option<&Arc<[u8]>>) -> 
     copied
 }
 
-/// The size of an image and its RGBA bytes. `None` when it cannot load or has not loaded yet.
+/// Image dimensions and RGBA bytes (`None` if unloaded/failed).
 fn image_pixels(
     ctx: &egui::Context,
     uri: &str,
@@ -2753,7 +2753,7 @@ enum HtmlBlock {
     Table(Vec<Vec<HtmlTableCell>>),
 }
 
-/// The document as markdown blocks, so both kinds of text share one renderer.
+/// Converts HTML into markdown blocks to share one renderer.
 fn html_to_markdown(source: &str) -> CachedMarkdown {
     let mut out = CachedMarkdown::default();
     let mut in_list = false;

@@ -15,7 +15,7 @@ fn ui_scale() -> f32 {
     f32::from_bits(UI_FONT_SIZE.load(Ordering::Relaxed)) / DEFAULT_UI_FONT_SIZE
 }
 
-/// An interface text size at the configured UI font scale, in half-point steps.
+/// UI text size scaled by font setting (0.5 pt steps).
 pub fn ui_px(size: f32) -> f32 {
     (size * ui_scale() * 2.0).round() * 0.5
 }
@@ -417,7 +417,7 @@ impl Palette {
         if let Some(c) = pick(&["accentForeground"]) {
             p.accent_foreground = c;
         }
-        // The app paints check marks in the bright accent and discs in `surface3`, both on cards.
+        // Cards pair bright accent checkmarks with `surface3` discs.
         let toward_text = |c: Color32, share: f32| c.lerp_to_gamma(p.foreground, share);
         for step in 1..=10 {
             if contrast(p.accent_bright, p.surface1) >= 3.0 {
@@ -461,7 +461,7 @@ impl Palette {
         }
     }
 
-    /// The accent for links and other text. The bright one is too pale on white.
+    /// Link/text accent (bright accent is too pale on white).
     pub fn accent_text(&self) -> Color32 {
         if contrast(self.accent_bright, self.surface1) >= 4.5 { self.accent_bright } else { self.accent }
     }
@@ -1065,7 +1065,7 @@ pub fn apply_palette(
         style.spacing.item_spacing = egui::vec2(6.0, 6.0);
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
         style.spacing.menu_margin = egui::Margin::same(4);
-        // Bars float over the margin, so rows keep their place when a list starts to scroll.
+        // Floating scrollbars keep row positions stable when scrolling starts.
         style.spacing.scroll = egui::style::ScrollStyle {
             floating_allocated_width: 0.0,
             // Leaves a panel's resize edge free to grab.
