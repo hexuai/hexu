@@ -10,7 +10,7 @@ const PATH: &str = "/org/freedesktop/portal/Flatpak";
 /// The flag of `Spawn` for the installed version instead of the running one.
 const LATEST_VERSION: u32 = 1 << 1;
 
-/// Returns once another version than the running one is installed.
+/// Returns once another version than the running one is installed. The portal looks every 30 minutes.
 pub fn wait_for_update() -> zbus::Result<()> {
     let conn = Connection::session()?;
     let rule = MatchRule::builder()

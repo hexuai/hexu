@@ -114,7 +114,7 @@ impl Updater {
             None => (std::env::current_exe().ok()?, Stamp::of(&running_file())?),
         };
         let (tx, ready) = crossbeam_channel::bounded(1);
-        let releases = Releases::watch(download, ctx);
+        let releases = Releases::watch(download, tx.clone(), ctx);
         let (path, ctx) = (exe.clone(), ctx.clone());
         let work = move || {
             // The sandbox of a Flatpak keeps its files when the app is updated.

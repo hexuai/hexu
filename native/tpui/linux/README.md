@@ -29,6 +29,7 @@ What differs from other builds:
   computer's folder instead.
 - An update runs `flatpak install --user` on the computer. If TPUI is installed for all users, it only
   says that there is a new release. Install that with `sudo flatpak install --system <file>`.
+  TPUI restarts within 30 minutes of an update that you install yourself.
 
 ## The `tpui` command
 

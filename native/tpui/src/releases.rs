@@ -265,23 +265,24 @@ fn download(base: &str, tag: &str, asset: &str, to: &Path) -> Result<()> {
     out.sync_all().map_err(failed(to.display()))
 }
 
-/// Installs the newest release if it is newer than `own`. `tell` takes what the settings show.
-fn check(package: &Package, base: &str, own: &str, state: &Path, tell: impl Fn(Option<String>)) -> Result<()> {
+/// Installs the newest release if it is newer than `own`, and returns whether it did. `tell` takes
+/// what the settings show.
+fn check(package: &Package, base: &str, own: &str, state: &Path, tell: impl Fn(Option<String>)) -> Result<bool> {
     let tag = latest_tag(base)?;
     if !is_newer(&tag, own) {
-        return Ok(());
+        return Ok(false);
     }
     std::fs::create_dir_all(state).map_err(failed(state.display()))?;
     let lock = File::options().create(true).truncate(false).write(true).open(state.join(LOCK));
     let lock = lock.map_err(failed(LOCK))?;
     if lock.try_lock().is_err() {
-        return Ok(()); // another window is at it, and this one will see the new build
+        return Ok(false); // another window is at it, and this one will see the new build
     }
     let text = std::fs::read(state.join(INSTALLED)).unwrap_or_default();
     let mut installed: BTreeMap<String, String> = serde_json::from_slice(&text).unwrap_or_default();
     // A build that calls itself older than its release would otherwise be installed at each start.
     if installed.get(&package.key()) == Some(&tag) {
-        return Ok(());
+        return Ok(false);
     }
     tell(Some(format!("Downloading {tag}")));
     let done = package.install(base, &tag);
@@ -290,7 +291,8 @@ fn check(package: &Package, base: &str, own: &str, state: &Path, tell: impl Fn(O
     log::info!("installed {tag}");
     installed.insert(package.key(), tag);
     let text = serde_json::to_vec(&installed).map_err(failed(INSTALLED))?;
-    write_private(state, INSTALLED, &text).map_err(failed(INSTALLED))
+    write_private(state, INSTALLED, &text).map_err(failed(INSTALLED))?;
+    Ok(true)
 }
 
 /// Looks for new releases in the background.
@@ -303,8 +305,9 @@ pub struct Releases {
 }
 
 impl Releases {
-    /// Returns `None` for a build that does not update itself.
-    pub fn watch(is_on: bool, ctx: &egui::Context) -> Option<Self> {
+    /// Returns `None` for a build that does not update itself. `ready` is told of each installed
+    /// release.
+    pub fn watch(is_on: bool, ready: Sender<()>, ctx: &egui::Context) -> Option<Self> {
         let stand_in = std::env::var(STAND_IN).ok();
         let own = TAG.filter(|tag| !tag.is_empty() && stand_in.is_none());
         let own = own.or_else(|| stand_in.is_some().then_some("v0"))?;
@@ -326,9 +329,16 @@ impl Releases {
                     let _ = tx.send(note);
                     ctx.request_repaint();
                 };
-                if let Err(error) = check(&package, &base, own, &state, tell) {
-                    log::warn!("no update: {error}");
-                    wait = RETRY;
+                match check(&package, &base, own, &state, tell) {
+                    Ok(true) => {
+                        let _ = ready.try_send(());
+                        ctx.request_repaint();
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        log::warn!("no update: {error}");
+                        wait = RETRY;
+                    }
                 }
             }
         };
@@ -432,15 +442,15 @@ mod tests {
         let state = folder.0.join("state");
         let notes = Mutex::new(Vec::new());
         let check = |own| check(&package, &base, own, &state, |note| notes.lock().expect("notes").push(note));
-        assert_eq!(check("v0.23.0-tp-7"), Ok(()));
+        assert_eq!(check("v0.23.0-tp-7"), Ok(false));
         assert_eq!(folder.program(), "old", "the same release");
-        assert_eq!(check("v0.23.0-tp-6"), Ok(()));
+        assert_eq!(check("v0.23.0-tp-6"), Ok(true));
         assert_eq!(folder.program().as_bytes(), NEW);
         let mode = std::fs::metadata(folder.0.join("app")).expect("the program").permissions().mode();
         assert_eq!(mode & 0o777, 0o750);
         assert_eq!(folder.names(), ["app"]);
         assert_eq!(*notes.lock().expect("notes"), [Some("Downloading v0.23.0-tp-7".to_owned()), None]);
-        assert_eq!(check("v0.23.0-tp-6"), Ok(()));
+        assert_eq!(check("v0.23.0-tp-6"), Ok(false));
         let downloads = seen.lock().expect("the list").iter().filter(|path| path.ends_with("/tpui")).count();
         assert_eq!(downloads, 1);
     }
@@ -475,7 +485,7 @@ mod tests {
         std::fs::create_dir(&state).expect("the state");
         let lock = File::create(state.join(LOCK)).expect("the lock");
         lock.lock().expect("locked");
-        assert_eq!(check(&package, &base, "v1", &state, |_| panic!("no note")), Ok(()));
+        assert_eq!(check(&package, &base, "v1", &state, |_| panic!("no note")), Ok(false));
         assert_eq!(seen.lock().expect("the list").len(), 1);
     }
 
