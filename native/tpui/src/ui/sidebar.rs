@@ -672,6 +672,7 @@ fn nav_row(
         ui.add_space(spacing);
     }
     let hot = resp.hovered() || resp.has_focus();
+    let p = &p.in_row(active);
     paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
     let tint = if active || hot {
         p.foreground
@@ -1320,6 +1321,7 @@ fn draw_workspace_row(
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
     let selected = starts_agent || shows_tab || (shows_agent && !agent_selected);
+    let p = &p.in_row(selected);
     let lit = hovered || has_open_menu(ui, &resp);
     paint_row_fill(ui, p, pill, id, slot, selected, lit, compact);
     paint_tree_guides(ui, slot, *guide_depth, density.sidebar_row_spacing(), p);
@@ -1613,6 +1615,7 @@ fn draw_agent_row(
             state.listed_agent(id) == agent_id
         }
     }) && state.active_view == ActiveView::Conversation;
+    let p = &p.in_row(selected);
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
     let lit = hovered || has_open_menu(ui, &resp);

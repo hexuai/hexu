@@ -1763,7 +1763,7 @@ fn build_inline_job(
                 ..base.clone()
             },
             InlineSpan::Link { .. } => TextFormat {
-                color: p.accent_bright,
+                color: p.accent_text(),
                 ..base.clone()
             },
         };

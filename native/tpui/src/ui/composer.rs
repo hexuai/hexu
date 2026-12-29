@@ -761,14 +761,14 @@ fn show_broadcast_bar(
     let font = ui_font(Weight::Medium, 12.0);
     let galley = row
         .painter()
-        .layout_no_wrap(header_text, font.clone(), p.accent_bright);
+        .layout_no_wrap(header_text, font.clone(), p.accent_text());
     let (hrect, _, _) = pill_frame(&mut row, p, 14.0 + 5.0 + galley.size().x, true);
     let hcy = hrect.center().y;
-    paint_icon(&row, Icon::Users, Pos2::new(hrect.left() + 7.0, hcy), 13.0, p.accent_bright);
+    paint_icon(&row, Icon::Users, Pos2::new(hrect.left() + 7.0, hcy), 13.0, p.accent_text());
     row.painter().galley(
         Pos2::new(hrect.left() + 19.0, row_galley_top(row.painter(), hcy, &galley)),
         galley,
-        p.accent_bright,
+        p.accent_text(),
     );
 
     // Interactive target chips: click body to jump to tab, click X to remove from multi-send
@@ -1481,13 +1481,13 @@ fn show_staged_switch_pill(
         format!("Switch to {provider_label} on send")
     };
     let font = ui_font(Weight::Medium, 12.0);
-    let galley = ui.painter().layout_no_wrap(text, font, p.accent_bright);
+    let galley = ui.painter().layout_no_wrap(text, font, p.accent_text());
     let width = 14.0 + 6.0 + galley.size().x + 6.0 + 12.0;
     let (rect, resp, _) = pill_frame(ui, p, width, true);
     let cy = rect.center().y;
-    paint_icon(ui, Icon::for_provider(provider_id), Pos2::new(rect.left() + 7.0, cy), 14.0, p.accent_bright);
+    paint_icon(ui, Icon::for_provider(provider_id), Pos2::new(rect.left() + 7.0, cy), 14.0, p.accent_text());
     let at = Pos2::new(rect.left() + 20.0, row_galley_top(ui.painter(), cy, &galley));
-    ui.painter().galley(at, galley, p.accent_bright);
+    ui.painter().galley(at, galley, p.accent_text());
     paint_icon(ui, Icon::X, Pos2::new(rect.right() - 6.0, cy), 12.0, p.foreground_muted);
     let tip = "Cancel the switch";
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));

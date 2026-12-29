@@ -381,9 +381,23 @@ impl Palette {
         }
     }
 
+    /// The accent for links and other text. The bright one is too pale on white.
+    pub fn accent_text(&self) -> Color32 {
+        if contrast(self.accent_bright, self.surface1) >= 4.5 { self.accent_bright } else { self.accent }
+    }
+
+    /// The colours for a row that may be selected. Its fill needs stronger quiet text.
+    pub const fn in_row(&self, selected: bool) -> Self {
+        let mut row = *self;
+        if selected {
+            row.foreground_extra_muted = self.foreground_muted;
+        }
+        row
+    }
+
     /// Whether links need an underline because their colour is close to that of the text.
     pub fn underlines_links(&self) -> bool {
-        let (link, text) = (self.accent_bright.to_array(), self.foreground.to_array());
+        let (link, text) = (self.accent_text().to_array(), self.foreground.to_array());
         link.iter().zip(text).all(|(a, b)| a.abs_diff(b) < 48)
     }
 
@@ -860,7 +874,7 @@ pub fn apply_palette(
         // The colour of selected text.
         v.selection.stroke = Stroke::new(1.0, p.foreground);
         v.text_cursor.stroke = Stroke::new(1.0, p.foreground);
-        v.hyperlink_color = p.accent_bright;
+        v.hyperlink_color = p.accent_text();
         v.warn_fg_color = p.status_warning;
         v.error_fg_color = p.status_danger;
 
@@ -952,6 +966,20 @@ mod tests {
                 assert!(quiet >= 4.5, "{kind:?}: {quiet}");
                 assert!(muted > quiet, "{kind:?}: {muted} is quieter than {quiet}");
             }
+        }
+    }
+
+    #[test]
+    fn links_and_selected_rows_are_readable_in_every_theme() {
+        for kind in ThemeKind::ALL {
+            let p = Palette::for_theme(kind);
+            for surface in [p.surface0, p.surface1] {
+                let link = contrast(p.accent_text(), surface);
+                assert!(link >= 4.5, "{kind:?}: {link}");
+            }
+            let row = p.surface_sidebar.blend(p.surface_sidebar_selected);
+            let quiet = contrast(p.in_row(true).foreground_extra_muted, row);
+            assert!(quiet >= 4.4, "{kind:?}: {quiet}");
         }
     }
 

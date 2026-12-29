@@ -2674,7 +2674,7 @@ fn show_sections(
                 if let Item::Conversation { agent_id, .. } = &item {
                     paint_conversation(ui, state, p, agent_id, clean_query, rect, selected);
                 } else {
-                    paint_item(ui, state, p, &item, &matches, rect, asks);
+                    paint_item(ui, state, &p.in_row(selected), &item, &matches, rect, asks);
                 }
             }
             if resp.clicked() {
@@ -2719,7 +2719,7 @@ fn paint_highlighted_text(
     };
     let match_fmt = TextFormat {
         font_id: ui_font(Weight::SemiBold, 14.0),
-        color: p.accent_bright,
+        color: p.accent_text(),
         ..Default::default()
     };
     let mut job = LayoutJob::default();

@@ -885,7 +885,7 @@ fn show_details(ui: &mut Ui, p: &Palette, draft: &mut ScheduleDraft) {
     ui.label(muted(p, "Time zone"));
     text_field(ui, p, "schedule_zone", &mut draft.timezone, "Such as UTC or Europe/Paris", width, plain_field());
     if let Ok(expression) = chosen(draft) {
-        ui.label(egui::RichText::new(&expression).font(ui_mono(12.0)).color(p.accent_bright));
+        ui.label(egui::RichText::new(&expression).font(ui_mono(12.0)).color(p.accent_text()));
         egui::Grid::new("schedule_cron_fields").num_columns(3).spacing([14.0, 2.0]).show(ui, |ui| {
             for (name, value, meaning) in cron::explain(&expression).into_iter().flatten() {
                 ui.label(muted(p, name).font(small.clone()));

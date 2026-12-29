@@ -2230,14 +2230,14 @@ fn show_board_telemetry(
 
         if filtered {
             let clear_font = ui_font(Weight::Regular, 11.5);
-            let galley = cached_no_wrap_galley(ui.painter(), "Clear filter", clear_font, p.accent_bright);
+            let galley = cached_no_wrap_galley(ui.painter(), "Clear filter", clear_font, p.accent_text());
             let size = Vec2::new((galley.size().x + 16.0).ceil(), ui_row(22.0));
             let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
             if resp.hovered() {
                 ui.painter().rect_filled(rect, CornerRadius::same(11), p.surface2);
             }
             let top = row_galley_top(ui.painter(), rect.center().y, &galley);
-            ui.painter().galley(Pos2::new(rect.left() + 8.0, top), galley, p.accent_bright);
+            ui.painter().galley(Pos2::new(rect.left() + 8.0, top), galley, p.accent_text());
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 filter.clear();
                 provider_filter.clear();
