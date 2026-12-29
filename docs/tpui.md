@@ -1,8 +1,8 @@
 # TPUI
 
-TPUI is a native desktop client for Paseo, currently in development. The screenshots show demo data.
+TPUI is a native Rust desktop client for Paseo, currently in development. Connect it to an existing Paseo 0.23.0, Paseo Bun, or TurboPaseo native daemon to manage workspaces, agents, diffs, terminals, and embedded browser tabs. The screenshots below show demo data.
 
-[Connect](#connect-to-a-daemon) · [Workspaces](#workspaces-and-agents) · [Import sessions](#importing-sessions) · [Resources](#resources-and-cleanup) · [Plugins](#plugins-and-yolo-mode) · [Appearance](#appearance-and-motion)
+[Install](#install-or-build) · [Setup](#setup-wizard) · [Connect](#connect-to-a-daemon) · [Workspaces](#workspaces-and-agents) · [Import sessions](#importing-sessions) · [Resources](#resources-and-cleanup) · [Plugins](#plugins-and-yolo-mode) · [Bug reports](#bug-reports) · [Ambient views](#ambient-views) · [Appearance](#appearance-and-motion)
 
 ## Install or build
 
@@ -273,13 +273,15 @@ used on this computer, what those tokens would cost at API list prices, and the 
 wrote with their edit tools. Break the numbers down by model, thinking level, provider, project,
 agent or subagent. A calendar shows the activity of the last year. **Your favorites** are the agent,
 model, project, weekday and hour with the most requests, and the prompt that you sent most often
-through Paseo. Prompts from other agents, schedules and restarts are left out. Click a day, a row or
-a favorite agent, model or project to see only that. The first look reads all transcripts and the
-history of Paseo, which can take several minutes. After that they are read every
-five minutes while TPUI is open. The counts are kept in `~/.local/state/tpui/statistics.db`, so they
-stay when you delete `~/.claude`, `~/.codex`, or the folder of a subscription account or another
-agent. Open the page before you do, to count the last minutes too. The text of a prompt
-is kept there from the second time that you send it. **Settings → Plugins** turns the page off.
+through Paseo (prompts from other agents, schedules and restarts are left out). Click a day, a row
+or a favorite agent, model or project to see only that.
+
+The first look reads all transcripts and the history of Paseo, which can take several minutes; after
+that, TPUI refreshes them every five minutes while open. Counts are kept in
+`~/.local/state/tpui/statistics.db`, so they stay when you delete `~/.claude`, `~/.codex`, or the
+folder of a subscription account or another agent (open the page first to include the last minutes).
+The text of a prompt is kept there from the second time that you send it. **Settings → Plugins**
+turns the page off.
 
 The app has a list of prices from models.dev. When that list is a week old or older and the page is
 open, the app downloads the current one by itself. No usage data is sent. A model that has left the
@@ -316,40 +318,50 @@ choose which UI the app shows, open the plugin's page, read its log, or restart 
 
 ## Bug reports
 
-**Bug reports** keeps a log when TPUI crashes and asks whether an agent should look for the cause. It
-takes the agent, model and thinking level that you use most, gives it a checkout of the source in
-`~/turbopaseo-bugs`, and can go on to a GitHub issue, a fix with a test, and a pull request. **Report a
-bug** in **Tools → Bug reports** starts the same work from your own words and pictures. If the agent has a
-question, it asks in its chat.
+**Bug reports** captures crash logs and optionally starts an agent to triage the crash, file a
+GitHub issue, or prepare a fix and pull request in `~/turbopaseo-bugs`. It selects the agent, model,
+and thinking level you use most; if the agent has a question, it asks in its chat. Use **Report a
+bug** in **Tools → Bug reports** to start the same flow from your own description and screenshots.
 
-**Settings → Bug reports** sets how far it goes: **Triage**, **Issue**, **Pull request** or **Full
-auto**. Finding the cause asks first or runs by itself. Each later step can also be off. TPUI does the
-publishing, not the agent, and takes out secrets and personal data first. When it asks, you see the
-exact text and change. A pull request opens as a draft until you click **Ready for review**. In Full
-auto it still asks if the agent is not sure of the cause or saw no simple fix, the bug was not
-reproduced, a check failed, or the change touches build files. Pictures go only to the agent. TPUI cannot
-hide what is private in them.
+### Automation levels and publishing
 
-When the work ends before a pull request, the report offers the next step, also one that the settings
-leave out. A step that cannot begin yet says what it needs.
+Choose how far the workflow goes in **Settings → Bug reports**: **Triage**, **Issue**, **Pull
+request**, or **Full auto**. Finding the cause can ask first or run automatically, and each later
+step can be disabled individually.
 
-Claude Code works in a sandbox: its commands have no network, change only the folder of the bug, and see
-nothing else of your home folder except the programs for a build. No command can leave it. The agent
-asks you before it reaches a host or a file outside, also in YOLO mode, and in Full auto the answer is
-always no. This needs Paseo 0.21 or newer, and on Linux `bubblewrap` and `socat`. Rules in your own
-Claude settings that allow more still count. Codex and the other agents cannot be kept in a sandbox, so
-TPUI asks you before one of them begins, and then it has the permissions of its mode. **Sandbox** in the
-settings turns all of this off.
+- TPUI—not the agent—handles publishing and strips secrets and personal data first.
+- When TPUI asks for confirmation, it shows the exact text and diff before publishing.
+- Pull requests open as drafts until you click **Ready for review**.
+- Even in **Full auto**, TPUI still asks before proceeding if the agent is unsure of the cause or
+  saw no simple fix, the bug was not reproduced, a check failed, or the change touches build files.
+- When work stops before a pull request, the report still offers the next step even when settings
+  leave it out; a step that cannot start yet explains what it needs.
+- Screenshots go only to the agent; TPUI cannot redact private content inside images.
 
-Each crash has a Bug ID that stays the same when it happens again. TPUI does not ask about a crash that
-has an open pull request, or one that you ticked **Don’t ask again** for. The page lists what the steps
-need, such as Git, Rust and a signed-in [GitHub CLI](https://cli.github.com), with the commands to set
-them up. The daemon has to run on this computer. A crash that ends the app is asked about at the next
-start. On Windows only panics are logged, not faults in native code. Crashes of the Paseo daemon are found
-in its log when TPUI connects again, unless the daemon keeps its log somewhere other than `daemon.log` in
-its folder. A fix for one begins only when you click **Write a fix**, also in Full auto, and changes only
-what this repository has of the daemon. TPUI opens no pull request for the `paseo` submodule. Turn Bug
-reports off in its settings or in **Settings → Plugins**.
+### Sandbox boundaries
+
+- **Claude Code** runs in a sandbox: commands have no network access, can edit only the bug checkout
+  folder, and cannot read the rest of your home folder except build tools. The agent asks before
+  reaching an outside host or file (including in YOLO mode), and **Full auto** always denies those
+  requests. This requires Paseo 0.21 or newer, plus `bubblewrap` and `socat` on Linux. Broader rules
+  in your own Claude settings still apply.
+- **Codex and other agents** cannot be sandboxed, so TPUI asks before starting one and the agent
+  runs with the permissions of its active mode.
+- Turn **Sandbox** off in **Settings → Bug reports** to disable sandboxing.
+
+### Crash detection and prerequisites
+
+- Each crash receives a stable Bug ID across recurrences. TPUI skips prompting for crashes that
+  already have an open pull request or were dismissed with **Don’t ask again**.
+- The **Bug reports** page lists missing prerequisites (such as Git, Rust, and a signed-in
+  [GitHub CLI](https://cli.github.com)) with setup commands.
+- The daemon must run on this computer. Fatal TPUI crashes prompt on the next startup. On Windows,
+  only panics are logged, not native-code faults.
+- Paseo daemon crashes are detected from `daemon.log` in the daemon folder on reconnect; logs stored
+  elsewhere are not detected. A fix for a daemon crash starts only when you click **Write a fix**
+  (even in **Full auto**), changes only what this repository has of the daemon, and never opens a
+  pull request for the `paseo` submodule.
+- Turn Bug reports off in its settings or in **Settings → Plugins**.
 
 ![A fix that waits for approval, with its files and the text of the pull request](tpui-bug-reports.png)
 

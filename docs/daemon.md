@@ -1,6 +1,8 @@
 # Native daemon and `tp`
 
-[Quickstart](../README.md#quickstart) · [Installation](#installation) · [Migration](#migrate-from-paseo-or-paseo-bun) · [Commands](#commands) · [Daemon limits](#memory-and-cpu-limits) · [Workspace limits](#per-workspace-containment) · [Mounts](#temporary-filesystem) · [Worktrees](#worktrees-on-xfs)
+Install and run the experimental Porffor-compiled Paseo daemon (`paseo-tp`) and its launcher (`tp`) without Node.js on Linux x64, macOS, and Windows x64. The native daemon shares `~/.paseo` and port `6767` with Paseo, so follow the migration steps below if you already run Paseo or Paseo Bun.
+
+[Quickstart](../README.md#quickstart) · [Installation](#installation) · [Use with Paseo](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon) · [Migration](#migrate-from-paseo-or-paseo-bun) · [Commands](#commands) · [Daemon limits](#memory-and-cpu-limits) · [Workspace limits](#per-workspace-containment) · [Auto I/O](#automatic-disk-io-limits-on-linux) · [Mounts](#temporary-filesystem) · [Worktrees](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
 ## Installation
 
@@ -91,8 +93,6 @@ tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases
 `tp` leaves a `bin/paseo` of another installation alone and warns; use `paseo-tp` there. It refuses to install over a `bin/paseo-tp` that is not its own. Both names also work after rollback to an older release.
 
 With `tp` v0.22.4-13 or older, run `tp update` twice because the first run updates only `tp`. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets.
-
-Tests against a local stand-in for GitHub releases covered redirects, checksum mismatches, install, update and removal. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
 
 ## Memory and CPU limits
 
@@ -255,11 +255,19 @@ directory and tracks it as the workspace's own. The folder choice in TPUI sets w
 
 ## Worktrees on XFS
 
-`worktrees.root` sets the parent directory for **New worktree** checkouts (existing worktrees stay in place; direct `git worktree add` uses its own destination). On Btrfs hosts with heavy worktree churn, mount a fixed-size XFS volume or loopback image at `/mnt/paseo-xfs` outside worktree/temp dirs, create writable `worktrees`, `tmp`, and `cache` dirs, and monitor with `df -h /mnt/paseo-xfs` (fixed size caps disk use). For a loopback image: allocate final size (optional `chattr +C` on Btrfs before allocation for disposable scratch, disabling checksums/compression), format with `mkfs.xfs -m reflink=1`, and mount persistently with `loop` before starting Paseo ([XFS formatting](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [Loop mounts](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs file attributes](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
+`worktrees.root` sets the parent directory for **New worktree** checkouts (existing worktrees stay in place; direct `git worktree add` uses its own destination). On Btrfs hosts with heavy worktree churn, placing worktrees, `/tmp`, and `~/.cache` on a fixed-size XFS volume or loopback image caps disk use and isolates metadata churn.
 
-Configure via **TPUI → Settings → Git → Worktrees → Worktree directory** or `tp config set worktrees-root /mnt/paseo-xfs/worktrees` (pass `--home` for another Paseo home; supports `config get`/`unset`; relative paths resolve from `PASEO_HOME`; blank/unset restores `<PASEO_HOME>/worktrees`).
+1. **Prepare the XFS volume:** Mount a fixed-size XFS volume or loopback image at `/mnt/paseo-xfs` outside existing worktree and temp directories, then create writable `worktrees`, `tmp`, and `cache` subdirectories. Monitor free space with `df -h /mnt/paseo-xfs`.
+   - For a loopback image: allocate the full file size first (optionally run `chattr +C` on Btrfs before allocation for disposable scratch, which disables checksums and compression), format with `mkfs.xfs -m reflink=1`, and mount persistently with `loop` before starting Paseo ([XFS formatting](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [Loop mounts](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs file attributes](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
+2. **Point Paseo at the worktree directory:** Set it in **TPUI → Settings → Git → Worktrees → Worktree directory** or run:
 
-To route `/tmp` and `~/.cache` to the same volume (copy needed host caches first; see [Temporary filesystem](#temporary-filesystem)), add a systemd user drop-in:
+```sh
+tp config set worktrees-root /mnt/paseo-xfs/worktrees
+```
+
+Pass `--home` when targeting another Paseo home. `tp config get` and `tp config unset` work on the same key; relative paths resolve from `PASEO_HOME`, and a blank or unset value restores `<PASEO_HOME>/worktrees`.
+
+3. **Optional: route `/tmp` and `~/.cache` to the same volume:** Copy any needed host caches first (see [Temporary filesystem](#temporary-filesystem)), then add a systemd user drop-in:
 
 ```ini
 [Unit]
@@ -270,7 +278,11 @@ BindPaths=/mnt/paseo-xfs/tmp:/tmp /mnt/paseo-xfs/cache:%h/.cache
 Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_CACHE_HOME=%h/.cache XDG_RUNTIME_DIR=%t
 ```
 
-Keep `AssertPathIsMountPoint=` even if only redirecting worktrees (prevents starting against an unmounted dir) and keep memory limits. Restart (`systemctl --user restart paseo.service`), create a managed workspace, and verify with `findmnt -T "$PWD"` and `findmnt -T /tmp` in an agent shell. Keep existing worktrees accessible while in use. Git reflinks require source and destination on the same XFS mount; measure stock Git checkout cost before switching.
+Keep `AssertPathIsMountPoint=` even if you only redirect worktrees so the service refuses to start against an unmounted directory, and keep your memory limits.
+
+4. **Restart and verify:** Run `systemctl --user restart paseo.service`, create a managed workspace, and run `findmnt -T "$PWD"` and `findmnt -T /tmp` in an agent shell.
+
+Keep existing worktrees accessible while in use. Git reflinks require source and destination on the same XFS mount; measure stock Git checkout cost before switching.
 
 ## Scripts and agents
 
@@ -281,4 +293,7 @@ Blender and SolidCraft without starting a copy of each server in every session.
 stdout, progress, hints and errors to stderr. `tp` never asks questions, and each kind of error has
 its own exit code. `tp schema` describes all commands, fields and codes in the format of
 [clispec](https://clispec.dev) 0.2, with one difference taken from its 0.3 draft: text output gets
-text errors, not JSON ones. `make tp-check` tests a build.
+text errors, not JSON ones.
+
+Run `make tp-check` to test a local `tp` build against a mock release server (covering redirects,
+checksum mismatches, install, update, removal, and CLI output conventions).
