@@ -128,7 +128,6 @@ jobs:
           mkdir "$RUNNER_TEMP/new"
           flatpak build-export --subject=new builds/flatpak/repo builds/flatpak/app stable
           flatpak build-bundle builds/flatpak/repo "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" $app stable
-          flatpak override --user --env=TPUI_GITHUB= $app
           xvfb-run -a dbus-run-session node scripts/tpui-update-check.ts \
             "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" flatpak run $app
           test "$(flatpak info --user --show-commit $app)" != "$before"

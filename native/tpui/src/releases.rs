@@ -108,7 +108,7 @@ impl Package {
             #[cfg(target_os = "linux")]
             Self::Flatpak => {
                 if !crate::host::is_flatpak_of_user() {
-                    return Err("it is installed for all users of this computer".into());
+                    return Err("this Flatpak is installed for all users".into());
                 }
                 let folder = std::env::var_os("XDG_CACHE_HOME").ok_or("the Flatpak has no cache folder")?;
                 let file = Path::new(&folder).join("tpui-linux-x64.flatpak");
@@ -285,7 +285,7 @@ fn check(package: &Package, base: &str, own: &str, state: &Path, tell: impl Fn(O
     }
     tell(Some(format!("Downloading {tag}")));
     let done = package.install(base, &tag);
-    tell(done.as_ref().err().map(|error| format!("{tag} is available, but was not installed. {error}")));
+    tell(done.as_ref().err().map(|error| format!("{tag} is available, but was not installed: {error}")));
     done?;
     log::info!("installed {tag}");
     installed.insert(package.key(), tag);
