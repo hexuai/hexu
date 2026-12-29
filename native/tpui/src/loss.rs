@@ -446,7 +446,7 @@ impl AppState {
             Removal::Workspace(workspace_id) => self.archive_workspace(workspace_id, true),
             Removal::Project(project_id) => {
                 self.show_toast(format!("Removing {}", question.name));
-                self.ask(Ask::RemoveProject { project_id });
+                self.ask(Ask::RemoveProject { project_id, force: true });
             }
             Removal::Terminal(terminal_id) => self.send_cmd(UiCommand::CloseTerminal { terminal_id }),
         }
@@ -809,7 +809,7 @@ mod tests {
         let workspaces: Vec<_> = losses.iter().map(|loss| loss.workspace.as_deref()).collect();
         assert_eq!(workspaces, [None, Some("tokens")]);
         state.answer_loss_question(true);
-        let remove = Ask::RemoveProject { project_id: "p".into() };
+        let remove = Ask::RemoveProject { project_id: "p".into(), force: true };
         assert!(matches!(&all(&mut sent)[..], [UiCommand::Ask(sent)] if *sent == remove));
     }
 
