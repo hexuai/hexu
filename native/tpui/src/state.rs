@@ -5988,8 +5988,10 @@ impl AppState {
         self.arena.on_agent_stopped(&agent_id, "The agent was stopped.");
         self.spydr.on_agent_stopped(&agent_id, "The agent was stopped.");
         crate::motion::agent_stopped(&agent_id);
+        let title = self.agents.get(&agent_id).map(|agent| agent.snapshot.display_title());
+        let notice = title.map_or_else(|| "Stopping the agent".to_owned(), |title| format!("Stopping “{title}”"));
         self.send_cmd(UiCommand::CancelAgent { agent_id });
-        self.show_toast("Stopping the agent");
+        self.show_toast(notice);
     }
 
     pub fn refresh_agent_budgets(&mut self) {

@@ -846,7 +846,7 @@ impl Default for AppConfig {
             daemon_url: DEFAULT_DAEMON_URL.to_owned(),
             hosts: vec![SavedHost {
                 id: "local".into(),
-                label: "Local Daemon".into(),
+                label: "Local daemon".into(),
                 ws_url: DEFAULT_DAEMON_URL.to_owned(),
                 password: None,
                 is_relay: false,
@@ -1011,7 +1011,7 @@ impl AppConfig {
         if cfg.hosts.is_empty() {
             cfg.hosts.push(SavedHost {
                 id: "local".into(),
-                label: "Local Daemon".into(),
+                label: "Local daemon".into(),
                 ws_url: cfg.daemon_url.clone(),
                 password: None,
                 is_relay: false,
@@ -1140,7 +1140,7 @@ impl AppConfig {
         if self.hosts.is_empty() {
             self.hosts.push(SavedHost {
                 id: "local".into(),
-                label: "Local Daemon".into(),
+                label: "Local daemon".into(),
                 ws_url: self.daemon_url.clone(),
                 password: None,
                 is_relay: false,

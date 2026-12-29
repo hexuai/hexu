@@ -272,7 +272,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
         || config.auto_archive_after_merge.is_some();
     let has_prompt = config.default_system_prompt.is_some() || config.append_system_prompt.is_some();
     if !has_agents && !has_prompt && config.tools.is_none() {
-        let why = "This daemon has no agent settings. Update Paseo to set them up here.";
+        let why = "This daemon has no settings for running agents. Update Paseo to set them up here.";
         notice(ui, p, Icon::Info, Tone::Warning, why);
     }
     // A gap goes before every section but the first.
@@ -629,7 +629,7 @@ mod tests {
         let page = Page::new(Some(DaemonConfig { auto_archive_after_merge: Some(true), ..Default::default() }));
         assert!(page.shows("Archive merged workspaces"));
         assert!(!page.shows("Resume after a restart") && !page.shows("Give tools to agents"));
-        let why = "This daemon has no agent settings. Update Paseo to set them up here.";
+        let why = "This daemon has no settings for running agents. Update Paseo to set them up here.";
         assert!(!page.shows(why));
         assert!(Page::new(Some(DaemonConfig::default())).shows(why), "a daemon without any says why");
         let page = Page::new(None);
