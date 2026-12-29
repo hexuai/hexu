@@ -909,9 +909,21 @@ fn below(root: &str, folder: &Path) -> PathBuf {
     Path::new(root).join(folder.strip_prefix("/").unwrap_or(folder))
 }
 
+/// System temporary directory (`/tmp` on Unix, `%TEMP%` on Windows).
+fn system_temp_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        std::env::temp_dir()
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(TMP)
+    }
+}
+
 /// The folders that agents of all projects share: as they are written, and with links followed.
 fn shared_folders(home: &Path) -> [(PathBuf, PathBuf); 3] {
-    [TMP.into(), VAR_TMP.into(), home.join(CACHE)].map(|folder: PathBuf| {
+    [system_temp_dir(), VAR_TMP.into(), home.join(CACHE)].map(|folder: PathBuf| {
         let real = folder.canonicalize().unwrap_or_else(|_| folder.clone());
         (folder, real)
     })

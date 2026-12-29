@@ -1,21 +1,18 @@
-//! GPU utilization and VRAM usage for devices and tracked processes on Linux.
-//!
-//! Reads device-level and per-process telemetry from:
-//! - NVML (`libnvidia-ml.so.1`, loaded dynamically when present) for NVIDIA GPUs
-//! - `/sys/class/drm/card*` for AMD (`amdgpu`), Intel (`xe`/`i915`), and other DRM drivers
-//! - `/proc/<pid>/fdinfo/*` (standard kernel DRM usage stats) and `/sys/class/kfd/kfd/proc/<pid>`
-//!   for per-process GPU engine utilization and resident VRAM
+//! GPU utilization and VRAM telemetry (devices + tracked processes):
+//! - Linux: NVML (`libnvidia-ml.so.1`), `/sys/class/drm/card*`, `/proc/<pid>/fdinfo/*`, ROCm KFD
+//! - Windows: NVML (`nvml.dll`) for NVIDIA; PDH GPU counters (`pdh.dll`) for AMD/Intel/integrated
+//! - macOS: IOKit `IOAccelerator` `PerformanceStatistics`, `AppUsage`, and client memory
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// One physical GPU on this computer that reports utilization or VRAM.
+/// Physical GPU reporting utilization or VRAM.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GpuInfo {
     /// Short identifier, e.g. `"card1"` or `"gpu0"`.
     pub id: String,
-    /// Human-readable GPU name (from NVML, sysfs `product_name`, or `pci.ids`).
+    /// GPU name (NVML, sysfs `product_name`, or `pci.ids`).
     pub name: String,
     /// Normalized PCI slot (`"0000:03:00.0"`) when known.
     pub pci_slot: Option<String>,
@@ -27,34 +24,34 @@ pub struct GpuInfo {
     pub utilization: Option<f32>,
     /// Device-level VRAM currently used in bytes, if reported.
     pub vram_used: Option<u64>,
-    /// Total VRAM installed on this GPU in bytes, if reported.
+    /// Total GPU VRAM bytes, if reported.
     pub vram_total: Option<u64>,
 }
 
 /// Per-process GPU metrics for one sample.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ProcessGpuUse {
-    /// Percent of one GPU (`0.0..=100.0` per GPU, summed across GPUs).
+    /// GPU% (`0..=100` per GPU, summed).
     pub utilization: f32,
     /// Resident or allocated VRAM in bytes.
     pub vram: u64,
 }
 
-/// Combined device and per-process GPU telemetry for one sample.
+/// Device and per-process GPU telemetry sample.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GpuSnapshot {
     pub gpus: Vec<GpuInfo>,
     pub processes: HashMap<u32, ProcessGpuUse>,
 }
 
-/// Aggregates device-level utilization (peak across GPUs) for summary tiles and history.
+/// Peak device GPU utilization across GPUs.
 pub fn summary_utilization(gpus: &[GpuInfo]) -> Option<f32> {
     gpus.iter()
         .filter_map(|g| g.utilization)
         .reduce(f32::max)
 }
 
-/// Aggregates device-level VRAM (used, total) across all GPUs reporting VRAM.
+/// Summed `(used, total)` VRAM across reporting GPUs.
 pub fn summary_vram(gpus: &[GpuInfo]) -> Option<(u64, u64)> {
     let mut used = 0u64;
     let mut total = 0u64;
@@ -69,7 +66,7 @@ pub fn summary_vram(gpus: &[GpuInfo]) -> Option<(u64, u64)> {
     any.then_some((used, total))
 }
 
-/// Static metadata for a DRM card discovered in `/sys/class/drm`.
+/// Static DRM card metadata from `/sys/class/drm`.
 #[derive(Clone, Debug)]
 struct DrmCard {
     id: String,
@@ -87,11 +84,11 @@ struct FdinfoClient {
     client_id: Option<u64>,
     vram_bytes: u64,
     engine_ns: u64,
-    /// Engine cycle pairs `(busy_cycles, total_cycles)` used by drivers like Intel `xe`.
+    /// Engine cycle pairs `(busy, total)` (e.g. Intel `xe`).
     engine_cycles: Vec<(String, u64, u64)>,
 }
 
-/// Previous DRM fdinfo counters for one `(pid, started)` process.
+/// Prior DRM fdinfo counters for `(pid, started)`.
 #[derive(Clone, Debug, Default)]
 struct PrevProcessDrm {
     started: u64,
@@ -99,12 +96,16 @@ struct PrevProcessDrm {
     engine_cycles: HashMap<(String, u64, String), (u64, u64)>,
 }
 
-/// Samples GPU device stats and per-process GPU/VRAM usage across samples.
+/// Stateful sampler for device and per-process GPU/VRAM metrics.
 pub struct GpuSampler {
     proc_root: PathBuf,
     drm_cards: Vec<DrmCard>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     nvml: Option<nvml::Nvml>,
+    #[cfg(windows)]
+    pdh: Option<windows_pdh_gpu::PdhGpuSampler>,
+    #[cfg(target_os = "macos")]
+    macos: macos_gpu::MacGpuSampler,
     prev_drm: HashMap<u32, PrevProcessDrm>,
 }
 
@@ -118,6 +119,11 @@ impl GpuSampler {
         Self::with_roots(proc_root, drm_root)
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn new_portable() -> Self {
+        Self::with_roots(PathBuf::new(), PathBuf::new())
+    }
+
     fn with_roots(proc_root: PathBuf, drm_root: PathBuf) -> Self {
         #[cfg(target_os = "linux")]
         let nvml = if drm_root == Path::new("/sys/class/drm") {
@@ -125,27 +131,48 @@ impl GpuSampler {
         } else {
             None
         };
-        let drm_cards = discover_drm_cards(&drm_root);
+        #[cfg(windows)]
+        let nvml = nvml::Nvml::load();
+        #[cfg(windows)]
+        let pdh = if nvml.is_none() {
+            windows_pdh_gpu::PdhGpuSampler::new()
+        } else {
+            None
+        };
+        let drm_cards = if drm_root.as_os_str().is_empty() {
+            Vec::new()
+        } else {
+            discover_drm_cards(&drm_root)
+        };
         Self {
             proc_root,
             drm_cards,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             nvml,
+            #[cfg(windows)]
+            pdh,
+            #[cfg(target_os = "macos")]
+            macos: macos_gpu::MacGpuSampler::new(),
             prev_drm: HashMap::new(),
         }
     }
 
-    /// Samples all GPUs and the tracked processes listed in `tracked` (`pid -> started`).
+    /// Samples all GPUs and `tracked` processes (`pid -> started`).
     pub fn sample(
         &mut self,
         tracked: &HashMap<u32, u64>,
         elapsed: Option<Duration>,
     ) -> GpuSnapshot {
         let mut gpus = Vec::new();
+        #[cfg_attr(not(any(target_os = "linux", windows)), allow(unused_mut))]
         let mut covered_slots: HashSet<String> = HashSet::new();
-        let mut nvml_procs: HashMap<u32, ProcessGpuUse> = HashMap::new();
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos", windows)),
+            allow(unused_mut)
+        )]
+        let mut backend_procs: HashMap<u32, ProcessGpuUse> = HashMap::new();
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(nvml) = &mut self.nvml {
             let (nv_gpus, nv_procs) = nvml.sample();
             for gpu in nv_gpus {
@@ -154,7 +181,21 @@ impl GpuSampler {
                 }
                 gpus.push(gpu);
             }
-            nvml_procs = nv_procs;
+            backend_procs = nv_procs;
+        }
+
+        #[cfg(windows)]
+        if let Some(pdh) = &mut self.pdh {
+            let (pdh_gpus, pdh_procs) = pdh.sample(tracked);
+            gpus.extend(pdh_gpus);
+            backend_procs = pdh_procs;
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let (mac_gpus, mac_procs) = self.macos.sample(tracked, elapsed);
+            gpus.extend(mac_gpus);
+            backend_procs = mac_procs;
         }
 
         for card in &self.drm_cards {
@@ -170,7 +211,7 @@ impl GpuSampler {
             }
         }
 
-        // Put the primary GPU first: largest VRAM, then boot_vga, then id.
+        // Primary GPU first: largest VRAM, boot_vga, id.
         gpus.sort_by(|a, b| {
             b.vram_total
                 .unwrap_or(0)
@@ -183,7 +224,7 @@ impl GpuSampler {
         let elapsed_ns = elapsed.map(|d| d.as_secs_f64().max(0.001) * 1e9);
         let mut next_prev_drm = HashMap::new();
 
-        // Only scan /proc/<pid>/fdinfo when at least one DRM card is not already covered by NVML.
+        // Scan /proc/<pid>/fdinfo only if a DRM card isn't covered by NVML.
         let scan_drm = self.drm_cards.iter().any(|card| {
             !card
                 .pci_slot
@@ -192,7 +233,7 @@ impl GpuSampler {
         });
         let has_kfd = scan_drm && Path::new("/sys/class/kfd/kfd/proc").is_dir();
         for (&pid, &started) in tracked {
-            let mut usage = nvml_procs.get(&pid).copied().unwrap_or_default();
+            let mut usage = backend_procs.get(&pid).copied().unwrap_or_default();
 
             if scan_drm {
                 let drm_use = self.sample_process_drm(
@@ -284,7 +325,7 @@ impl GpuSampler {
     }
 }
 
-/// Discovers DRM cards (`card0`, `card1`, ...) under `drm_root` and resolves their names once.
+/// Discovers DRM cards under `drm_root` and resolves names once.
 fn discover_drm_cards(drm_root: &Path) -> Vec<DrmCard> {
     let Ok(entries) = std::fs::read_dir(drm_root) else {
         return Vec::new();
@@ -448,7 +489,7 @@ fn parse_uevent(text: &str) -> UeventInfo {
     info
 }
 
-/// Normalizes PCI slots such as `"00000000:03:00.0"` and `"0000:03:00.0"` to lowercase `"0000:03:00.0"`.
+/// Normalizes PCI slots (`"00000000:03:00.0"` -> `"0000:03:00.0"`).
 fn normalize_pci_slot(slot: &str) -> String {
     let lower = slot.trim().to_ascii_lowercase();
     if let Some((domain, rest)) = lower.split_once(':')
@@ -464,7 +505,7 @@ fn normalize_pci_slot(slot: &str) -> String {
 
 type PciQueryKey = ((String, String), Option<(String, String)>);
 
-/// Looks up PCI device / subsystem names in standard system `pci.ids` databases.
+/// Looks up PCI device/subsystem names in system `pci.ids`.
 fn lookup_pci_names(queries: &[PciQueryKey]) -> HashMap<PciQueryKey, String> {
     const PATHS: [&str; 3] = [
         "/usr/share/hwdata/pci.ids",
@@ -489,7 +530,7 @@ fn parse_pci_ids(content: &str, queries: &[PciQueryKey]) -> HashMap<PciQueryKey,
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        // Device classes section starts with 'C ' at the bottom of pci.ids.
+        // Device classes start with 'C ' at end of pci.ids.
         if line.starts_with('C') {
             break;
         }
@@ -540,14 +581,14 @@ fn parse_pci_ids(content: &str, queries: &[PciQueryKey]) -> HashMap<PciQueryKey,
     results
 }
 
-/// Prefers the marketing name inside `[...]` when `pci.ids` uses `Codename [Marketing Name]`.
+/// Prefers `[Marketing Name]` in `Codename [Marketing Name]` entries.
 fn shorten_gpu_name(raw: &str) -> String {
     let trimmed = raw.trim();
     if let (Some(open), Some(close)) = (trimmed.find('['), trimmed.rfind(']'))
         && close > open + 1
     {
         let inner = trimmed[open + 1..close].trim();
-        // Keep full board names like `RX 7900 XTX [XFX]` over bare `[XFX]`.
+        // Keep full board names (`RX 7900 XTX [XFX]`) over bare `[XFX]`.
         if inner.len() >= 8 {
             return inner.to_owned();
         }
@@ -555,8 +596,7 @@ fn shorten_gpu_name(raw: &str) -> String {
     trimmed.to_owned()
 }
 
-/// Reads `/proc/<pid>/fd` + `/proc/<pid>/fdinfo/<fd>` for `/dev/dri/*` descriptors and
-/// deduplicates by `(drm-pdev, drm-client-id)`.
+/// Reads `/proc/<pid>/fdinfo/*` for `/dev/dri/*` fds, deduped by `(drm-pdev, drm-client-id)`.
 fn read_process_drm_fdinfo(proc_root: &Path, pid: u32) -> Vec<FdinfoClient> {
     let pid_dir = proc_root.join(pid.to_string());
     let fd_dir = pid_dir.join("fd");
@@ -669,7 +709,7 @@ fn parse_drm_fdinfo(text: &str) -> Option<FdinfoClient> {
     })
 }
 
-/// Parses DRM fdinfo sizes such as `"270216 KiB"`, `"2 MiB"`, `"1 GiB"`, `"4096 B"`, or `"0"`.
+/// Parses DRM fdinfo sizes (`"270216 KiB"`, `"2 MiB"`, `"1 GiB"`, `"4096 B"`, `"0"`).
 fn parse_size_bytes(text: &str) -> Option<u64> {
     let mut parts = text.split_ascii_whitespace();
     let num: u64 = parts.next()?.parse().ok()?;
@@ -684,7 +724,7 @@ fn parse_size_bytes(text: &str) -> Option<u64> {
     Some(num.saturating_mul(mult))
 }
 
-/// Parses DRM engine time values such as `"25547500004 ns"`.
+/// Parses DRM engine time (e.g. `"25547500004 ns"`).
 fn parse_ns(text: &str) -> Option<u64> {
     let mut parts = text.split_ascii_whitespace();
     let num: u64 = parts.next()?.parse().ok()?;
@@ -694,7 +734,7 @@ fn parse_ns(text: &str) -> Option<u64> {
     }
 }
 
-/// Reads ROCm KFD per-process VRAM allocations from `/sys/class/kfd/kfd/proc/<pid>/vram_*` when present.
+/// Reads ROCm KFD VRAM from `/sys/class/kfd/kfd/proc/<pid>/vram_*`.
 fn read_kfd_vram(pid: u32) -> u64 {
     #[cfg(target_os = "linux")]
     {
@@ -720,12 +760,61 @@ fn read_kfd_vram(pid: u32) -> u64 {
     }
 }
 
-/// Optional runtime NVML bindings loaded via `dlopen("libnvidia-ml.so.1")` on Linux.
-#[cfg(target_os = "linux")]
+/// Runtime NVML bindings (`libnvidia-ml.so.1` on Linux, `nvml.dll` on Windows).
+#[cfg(any(target_os = "linux", windows))]
 mod nvml {
     use super::{GpuInfo, ProcessGpuUse, normalize_pci_slot};
     use std::collections::HashMap;
     use std::ffi::{CStr, CString, c_char, c_uint, c_void};
+
+    #[cfg(target_os = "linux")]
+    unsafe fn open_nvml() -> *mut c_void {
+        for candidate in ["libnvidia-ml.so.1", "libnvidia-ml.so"] {
+            let Ok(c_name) = CString::new(candidate) else {
+                continue;
+            };
+            // SAFETY: `c_name` is a valid NUL-terminated library name.
+            let lib = unsafe { libc::dlopen(c_name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+            if !lib.is_null() {
+                return lib;
+            }
+        }
+        std::ptr::null_mut()
+    }
+
+    #[cfg(windows)]
+    unsafe fn open_nvml() -> *mut c_void {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::System::LibraryLoader::LoadLibraryW;
+
+        let program_files =
+            std::env::var("ProgramW6432").unwrap_or_else(|_| "C:\\Program Files".to_owned());
+        let legacy = format!("{program_files}\\NVIDIA Corporation\\NVSMI\\nvml.dll");
+        for candidate in ["nvml.dll", legacy.as_str()] {
+            let wide: Vec<u16> = std::ffi::OsStr::new(candidate)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            // SAFETY: `wide` is NUL-terminated UTF-16.
+            let lib = unsafe { LoadLibraryW(wide.as_ptr()) };
+            if !lib.is_null() {
+                return lib;
+            }
+        }
+        std::ptr::null_mut()
+    }
+
+    #[cfg(target_os = "linux")]
+    unsafe fn close_lib(lib: *mut c_void) {
+        // SAFETY: `lib` was returned by `dlopen`.
+        unsafe { libc::dlclose(lib) };
+    }
+
+    #[cfg(windows)]
+    unsafe fn close_lib(lib: *mut c_void) {
+        // SAFETY: `lib` was returned by `LoadLibraryW`.
+        unsafe { windows_sys::Win32::Foundation::FreeLibrary(lib) };
+    }
 
     const NVML_SUCCESS: c_uint = 0;
     const NVML_ERROR_INSUFFICIENT_SIZE: c_uint = 7;
@@ -835,10 +924,10 @@ mod nvml {
 
     impl Drop for Nvml {
         fn drop(&mut self) {
-            // SAFETY: `self.lib` was opened with `dlopen` and `nvmlInit` succeeded.
+            // SAFETY: `self.lib` was opened with `open_nvml` and `nvmlInit` succeeded.
             unsafe {
                 (self.shutdown)();
-                libc::dlclose(self.lib);
+                close_lib(self.lib);
             }
         }
     }
@@ -848,7 +937,16 @@ mod nvml {
             let Ok(c_name) = CString::new(name) else {
                 continue;
             };
+            #[cfg(target_os = "linux")]
             let ptr = unsafe { libc::dlsym(lib, c_name.as_ptr()) };
+            #[cfg(windows)]
+            let ptr = unsafe {
+                windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                    lib,
+                    c_name.as_ptr().cast(),
+                )
+                .map_or(std::ptr::null_mut(), |f| f as *mut c_void)
+            };
             if !ptr.is_null() {
                 // SAFETY: caller matches the C symbol signature in `nvml.h`.
                 return Some(unsafe { std::mem::transmute_copy(&ptr) });
@@ -859,20 +957,13 @@ mod nvml {
 
     impl Nvml {
         pub fn load() -> Option<Self> {
-            let mut lib = std::ptr::null_mut();
-            for candidate in ["libnvidia-ml.so.1", "libnvidia-ml.so"] {
-                let c_name = CString::new(candidate).ok()?;
-                // SAFETY: `c_name` is a valid NUL-terminated library name.
-                lib = unsafe { libc::dlopen(c_name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
-                if !lib.is_null() {
-                    break;
-                }
-            }
+            // SAFETY: attempts to load the system NVML shared library.
+            let lib = unsafe { open_nvml() };
             if lib.is_null() {
                 return None;
             }
 
-            // SAFETY: symbols are loaded from `libnvidia-ml.so` using official NVML C signatures.
+            // SAFETY: symbols are loaded from NVML using official NVML C signatures.
             let loaded = unsafe {
                 let init: Option<FnInit> = load_sym(lib, &["nvmlInit_v2", "nvmlInit"]);
                 let shutdown: Option<FnShutdown> = load_sym(lib, &["nvmlShutdown"]);
@@ -915,19 +1006,19 @@ mod nvml {
                     Some(get_memory),
                 ) = (init, shutdown, get_count, get_handle, get_util, get_memory)
                 else {
-                    libc::dlclose(lib);
+                    close_lib(lib);
                     return None;
                 };
 
                 if init() != NVML_SUCCESS {
-                    libc::dlclose(lib);
+                    close_lib(lib);
                     return None;
                 }
 
                 let mut count: c_uint = 0;
                 if get_count(&mut count) != NVML_SUCCESS || count == 0 {
                     shutdown();
-                    libc::dlclose(lib);
+                    close_lib(lib);
                     return None;
                 }
 
@@ -973,7 +1064,7 @@ mod nvml {
 
                 if devices.is_empty() {
                     shutdown();
-                    libc::dlclose(lib);
+                    close_lib(lib);
                     return None;
                 }
 
@@ -1022,7 +1113,7 @@ mod nvml {
                     vram_total,
                 });
 
-                // Per-process VRAM on this GPU (deduplicate compute + graphics lists per device).
+                // Per-process VRAM (dedup compute + graphics lists per GPU).
                 let mut dev_vram: HashMap<u32, u64> = HashMap::new();
                 for query in [self.compute_procs, self.graphics_procs].into_iter().flatten() {
                     for info in query_running_procs(dev.handle, query) {
@@ -1107,9 +1198,662 @@ mod nvml {
     }
 }
 
+/// Parses `"pid 1234, AppName"` from macOS IOKit `IOUserClientCreator` strings.
+#[cfg(any(target_os = "macos", test))]
+fn parse_iokit_creator_pid(text: &str) -> Option<u32> {
+    let rest = text.trim().strip_prefix("pid ")?;
+    let digits = rest.split([',', ' ']).next()?;
+    digits.parse().ok()
+}
+
+/// macOS IOKit `IOAccelerator` GPU utilization, memory, and per-process `AppUsage` sampler.
+#[cfg(target_os = "macos")]
+mod macos_gpu {
+    use super::{GpuInfo, ProcessGpuUse, parse_iokit_creator_pid};
+    use std::collections::HashMap;
+    use std::ffi::{CStr, CString, c_char, c_void};
+    use std::time::Duration;
+
+    const KERN_SUCCESS: i32 = 0;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT64_TYPE: isize = 4;
+    const K_CF_NUMBER_FLOAT64_TYPE: isize = 6;
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+        fn IOServiceGetMatchingServices(
+            main_port: u32,
+            matching: *mut c_void,
+            existing: *mut u32,
+        ) -> i32;
+        fn IOIteratorNext(iterator: u32) -> u32;
+        fn IOObjectRelease(object: u32) -> i32;
+        fn IORegistryEntryCreateCFProperty(
+            entry: u32,
+            key: *const c_void,
+            allocator: *const c_void,
+            options: u32,
+        ) -> *const c_void;
+        fn IORegistryEntryGetChildIterator(
+            entry: u32,
+            plane: *const c_char,
+            iterator: *mut u32,
+        ) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFStringGetCString(
+            the_string: *const c_void,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> u8;
+        fn CFDictionaryGetValue(the_dict: *const c_void, key: *const c_void) -> *const c_void;
+        fn CFNumberGetValue(
+            number: *const c_void,
+            the_type: isize,
+            value_ptr: *mut c_void,
+        ) -> u8;
+        fn CFArrayGetCount(the_array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(the_array: *const c_void, idx: isize) -> *const c_void;
+        fn CFGetTypeID(cf: *const c_void) -> usize;
+        fn CFDictionaryGetTypeID() -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFArrayGetTypeID() -> usize;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    struct CfOwned(*const c_void);
+
+    impl CfOwned {
+        fn new(ptr: *const c_void) -> Option<Self> {
+            (!ptr.is_null()).then_some(Self(ptr))
+        }
+    }
+
+    impl Drop for CfOwned {
+        fn drop(&mut self) {
+            // SAFETY: owns a +1 CoreFoundation reference.
+            unsafe { CFRelease(self.0) };
+        }
+    }
+
+    struct IoOwned(u32);
+
+    impl IoOwned {
+        fn new(handle: u32) -> Option<Self> {
+            (handle != 0).then_some(Self(handle))
+        }
+    }
+
+    impl Drop for IoOwned {
+        fn drop(&mut self) {
+            // SAFETY: owns an IOKit registry/iterator object.
+            unsafe {
+                IOObjectRelease(self.0);
+            }
+        }
+    }
+
+    fn cf_str(text: &str) -> Option<CfOwned> {
+        let c = CString::new(text).ok()?;
+        // SAFETY: `c` is NUL-terminated UTF-8.
+        CfOwned::new(unsafe {
+            CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8)
+        })
+    }
+
+    fn cf_to_string(ptr: *const c_void) -> Option<String> {
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: type-checked before calling `CFStringGetCString`.
+        unsafe {
+            if CFGetTypeID(ptr) != CFStringGetTypeID() {
+                return None;
+            }
+            let mut buf = [0 as c_char; 256];
+            if CFStringGetCString(ptr, buf.as_mut_ptr(), buf.len() as isize, K_CF_STRING_ENCODING_UTF8) == 0 {
+                return None;
+            }
+            buf[buf.len() - 1] = 0;
+            Some(CStr::from_ptr(buf.as_ptr()).to_string_lossy().trim().to_owned())
+        }
+    }
+
+    fn cf_to_u64(ptr: *const c_void) -> Option<u64> {
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: type-checked before calling `CFNumberGetValue`.
+        unsafe {
+            if CFGetTypeID(ptr) != CFNumberGetTypeID() {
+                return None;
+            }
+            let mut v: i64 = 0;
+            if CFNumberGetValue(ptr, K_CF_NUMBER_SINT64_TYPE, std::ptr::from_mut(&mut v).cast()) != 0 {
+                return u64::try_from(v).ok();
+            }
+            let mut f: f64 = 0.0;
+            if CFNumberGetValue(ptr, K_CF_NUMBER_FLOAT64_TYPE, std::ptr::from_mut(&mut f).cast()) != 0
+                && f.is_finite()
+                && f >= 0.0
+            {
+                return Some(f as u64);
+            }
+            None
+        }
+    }
+
+    fn cf_to_f32(ptr: *const c_void) -> Option<f32> {
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: type-checked before calling `CFNumberGetValue`.
+        unsafe {
+            if CFGetTypeID(ptr) != CFNumberGetTypeID() {
+                return None;
+            }
+            let mut f: f64 = 0.0;
+            if CFNumberGetValue(ptr, K_CF_NUMBER_FLOAT64_TYPE, std::ptr::from_mut(&mut f).cast()) != 0
+                && f.is_finite()
+            {
+                return Some(f as f32);
+            }
+            None
+        }
+    }
+
+    fn dict_get(dict: *const c_void, key: &str) -> *const c_void {
+        if dict.is_null() {
+            return std::ptr::null();
+        }
+        let Some(k) = cf_str(key) else {
+            return std::ptr::null();
+        };
+        // SAFETY: caller ensures `dict` is a valid CFDictionary.
+        unsafe { CFDictionaryGetValue(dict, k.0) }
+    }
+
+    fn entry_prop(entry: u32, key: &str) -> Option<CfOwned> {
+        let k = cf_str(key)?;
+        // SAFETY: `entry` is a valid IORegistry entry and `k.0` is a CFString.
+        CfOwned::new(unsafe {
+            IORegistryEntryCreateCFProperty(entry, k.0, std::ptr::null(), 0)
+        })
+    }
+
+    pub struct MacGpuSampler {
+        prev_gpu_ns: HashMap<u32, (u64, u64)>,
+    }
+
+    impl MacGpuSampler {
+        pub fn new() -> Self {
+            Self {
+                prev_gpu_ns: HashMap::new(),
+            }
+        }
+
+        pub fn sample(
+            &mut self,
+            tracked: &HashMap<u32, u64>,
+            elapsed: Option<Duration>,
+        ) -> (Vec<GpuInfo>, HashMap<u32, ProcessGpuUse>) {
+            let mut gpus = Vec::new();
+            let mut cur_gpu_ns: HashMap<u32, u64> = HashMap::new();
+            let mut cur_gpu_vram: HashMap<u32, u64> = HashMap::new();
+
+            // SAFETY: `IOServiceMatching` returns a dictionary consumed by `IOServiceGetMatchingServices`.
+            let matching = unsafe { IOServiceMatching(c"IOAccelerator".as_ptr()) };
+            if matching.is_null() {
+                return (gpus, HashMap::new());
+            }
+            let mut raw_iter = 0u32;
+            let kr = unsafe { IOServiceGetMatchingServices(0, matching, &mut raw_iter) };
+            let Some(iter) = (kr == KERN_SUCCESS).then(|| IoOwned::new(raw_iter)).flatten() else {
+                return (gpus, HashMap::new());
+            };
+
+            let mut idx = 0usize;
+            while let Some(service) = IoOwned::new(unsafe { IOIteratorNext(iter.0) }) {
+                let name = entry_prop(service.0, "model")
+                    .and_then(|p| cf_to_string(p.0))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("Apple GPU {idx}"));
+                let driver = entry_prop(service.0, "IOClass")
+                    .and_then(|p| cf_to_string(p.0))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "IOAccelerator".to_owned());
+
+                let mut utilization = None;
+                let mut vram_used = None;
+                let mut vram_total = entry_prop(service.0, "VRAM,totalMB")
+                    .and_then(|p| cf_to_u64(p.0))
+                    .map(|mb| mb.saturating_mul(1_048_576))
+                    .or_else(|| {
+                        entry_prop(service.0, "VRAM,totalSize").and_then(|p| cf_to_u64(p.0))
+                    });
+
+                if let Some(stats) = entry_prop(service.0, "PerformanceStatistics")
+                    && unsafe { CFGetTypeID(stats.0) == CFDictionaryGetTypeID() }
+                {
+                    utilization = cf_to_f32(dict_get(stats.0, "Device Utilization %"))
+                        .or_else(|| cf_to_f32(dict_get(stats.0, "GPU Activity(%)")))
+                        .map(|u| u.clamp(0.0, 100.0));
+                    vram_used = cf_to_u64(dict_get(stats.0, "In use system memory"))
+                        .or_else(|| cf_to_u64(dict_get(stats.0, "vramUsedBytes")))
+                        .or_else(|| cf_to_u64(dict_get(stats.0, "Alloc system memory")));
+                    if vram_total.is_none() {
+                        vram_total = cf_to_u64(dict_get(stats.0, "VRAM,totalMB"))
+                            .map(|mb| mb.saturating_mul(1_048_576));
+                    }
+                }
+
+                if utilization.is_some() || vram_used.is_some() || vram_total.is_some() {
+                    gpus.push(GpuInfo {
+                        id: format!("gpu{idx}"),
+                        name,
+                        pci_slot: None,
+                        driver,
+                        utilization,
+                        vram_used,
+                        vram_total,
+                        boot_vga: idx == 0,
+                    });
+                    idx += 1;
+                }
+
+                // Accumulate per-process GPU time from IOUserClient children (`AppUsage`).
+                if !tracked.is_empty() {
+                    let mut child_iter_raw = 0u32;
+                    let ckr = unsafe {
+                        IORegistryEntryGetChildIterator(
+                            service.0,
+                            c"IOService".as_ptr(),
+                            &mut child_iter_raw,
+                        )
+                    };
+                    if ckr == KERN_SUCCESS
+                        && let Some(child_iter) = IoOwned::new(child_iter_raw)
+                    {
+                        while let Some(child) = IoOwned::new(unsafe { IOIteratorNext(child_iter.0) }) {
+                            let Some(pid) = entry_prop(child.0, "IOUserClientCreator")
+                                .and_then(|p| cf_to_string(p.0))
+                                .and_then(|s| parse_iokit_creator_pid(&s))
+                            else {
+                                continue;
+                            };
+                            if !tracked.contains_key(&pid) {
+                                continue;
+                            }
+                            if let Some(usage_arr) = entry_prop(child.0, "AppUsage")
+                                && unsafe { CFGetTypeID(usage_arr.0) == CFArrayGetTypeID() }
+                            {
+                                let count = unsafe { CFArrayGetCount(usage_arr.0) };
+                                for i in 0..count {
+                                    let elem = unsafe { CFArrayGetValueAtIndex(usage_arr.0, i) };
+                                    if !elem.is_null()
+                                        && unsafe { CFGetTypeID(elem) == CFDictionaryGetTypeID() }
+                                    {
+                                        if let Some(ns) =
+                                            cf_to_u64(dict_get(elem, "accumulatedGPUTime"))
+                                        {
+                                            let entry = cur_gpu_ns.entry(pid).or_default();
+                                            *entry = entry.saturating_add(ns);
+                                        }
+                                        let mem = cf_to_u64(dict_get(elem, "IOAccelMemoryFootprint"))
+                                            .or_else(|| cf_to_u64(dict_get(elem, "phys_footprint")))
+                                            .or_else(|| cf_to_u64(dict_get(elem, "gpuMemory")))
+                                            .or_else(|| cf_to_u64(dict_get(elem, "total-memory")));
+                                        if let Some(bytes) = mem {
+                                            let entry = cur_gpu_vram.entry(pid).or_default();
+                                            *entry = entry.saturating_add(bytes);
+                                        }
+                                    }
+                                }
+                            }
+                            let child_mem = entry_prop(child.0, "IOAccelMemoryFootprint")
+                                .and_then(|p| cf_to_u64(p.0))
+                                .or_else(|| {
+                                    entry_prop(child.0, "phys_footprint")
+                                        .and_then(|p| cf_to_u64(p.0))
+                                })
+                                .or_else(|| {
+                                    entry_prop(child.0, "task-memory").and_then(|p| cf_to_u64(p.0))
+                                })
+                                .or_else(|| {
+                                    entry_prop(child.0, "vramUsedBytes")
+                                        .and_then(|p| cf_to_u64(p.0))
+                                });
+                            if let Some(bytes) = child_mem {
+                                let entry = cur_gpu_vram.entry(pid).or_default();
+                                *entry = (*entry).max(bytes);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let elapsed_ns = elapsed.map(|d| d.as_secs_f64().max(0.001) * 1e9);
+            let mut procs: HashMap<u32, ProcessGpuUse> = HashMap::new();
+            let mut next_prev = HashMap::new();
+            for (&pid, &ns) in &cur_gpu_ns {
+                let Some(&started) = tracked.get(&pid) else {
+                    continue;
+                };
+                if let Some(dt_ns) = elapsed_ns
+                    && let Some(&(prev_started, prev_ns)) = self.prev_gpu_ns.get(&pid)
+                    && prev_started == started
+                    && ns > prev_ns
+                {
+                    let util = (((ns - prev_ns) as f64 / dt_ns) * 100.0).clamp(0.0, 100.0) as f32;
+                    if util > 0.0 {
+                        procs.entry(pid).or_default().utilization = util;
+                    }
+                }
+                next_prev.insert(pid, (started, ns));
+            }
+            for (pid, vram) in cur_gpu_vram {
+                if vram > 0 {
+                    procs.entry(pid).or_default().vram = vram;
+                }
+            }
+            self.prev_gpu_ns = next_prev;
+
+            (gpus, procs)
+        }
+    }
+}
+
+/// Parses `pid_<N>` and `luid_<hi>_<lo>` from Windows PDH GPU counter instance names.
+#[cfg(any(windows, test))]
+fn parse_pdh_gpu_instance(name: &str) -> (Option<u32>, Option<String>) {
+    let mut pid = None;
+    let mut luid = None;
+    let parts: Vec<&str> = name.split('_').collect();
+    let mut i = 0;
+    while i < parts.len() {
+        if parts[i] == "pid" && i + 1 < parts.len() {
+            pid = parts[i + 1].parse::<u32>().ok();
+            i += 2;
+        } else if parts[i] == "luid" && i + 2 < parts.len() {
+            luid = Some(format!("{}_{}", parts[i + 1], parts[i + 2]));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    (pid, luid)
+}
+
+/// Windows PDH (`pdh.dll`) GPU utilization & VRAM sampler for AMD, Intel, and integrated GPUs.
+#[cfg(windows)]
+mod windows_pdh_gpu {
+    use super::{GpuInfo, ProcessGpuUse, parse_pdh_gpu_instance};
+    use std::collections::{BTreeMap, HashMap};
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::System::Performance::{
+        PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE,
+        PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW,
+        PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+    };
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    pub struct PdhGpuSampler {
+        query: PDH_HQUERY,
+        engine_counter: PDH_HCOUNTER,
+        proc_mem_counter: PDH_HCOUNTER,
+        adapter_mem_counter: PDH_HCOUNTER,
+        primed: bool,
+    }
+
+    // SAFETY: Owned exclusively by the single background process-sampler thread.
+    unsafe impl Send for PdhGpuSampler {}
+
+    impl Drop for PdhGpuSampler {
+        fn drop(&mut self) {
+            if !self.query.is_null() {
+                // SAFETY: `self.query` was opened by `PdhOpenQueryW`.
+                unsafe {
+                    PdhCloseQuery(self.query);
+                }
+            }
+        }
+    }
+
+    impl PdhGpuSampler {
+        pub fn new() -> Option<Self> {
+            let mut query: PDH_HQUERY = std::ptr::null_mut();
+            // SAFETY: null datasource opens a live query.
+            if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != 0 || query.is_null() {
+                return None;
+            }
+            let add = |path: &str| -> PDH_HCOUNTER {
+                let wide = to_wide(path);
+                let mut counter: PDH_HCOUNTER = std::ptr::null_mut();
+                if unsafe { PdhAddEnglishCounterW(query, wide.as_ptr(), 0, &mut counter) } == 0 {
+                    counter
+                } else {
+                    std::ptr::null_mut()
+                }
+            };
+            let engine_counter = add("\\GPU Engine(*)\\Utilization Percentage");
+            let proc_mem_counter = add("\\GPU Process Memory(*)\\Dedicated Usage");
+            let adapter_mem_counter = add("\\GPU Adapter Memory(*)\\Dedicated Usage");
+            if engine_counter.is_null() && proc_mem_counter.is_null() && adapter_mem_counter.is_null() {
+                unsafe {
+                    PdhCloseQuery(query);
+                }
+                return None;
+            }
+            Some(Self {
+                query,
+                engine_counter,
+                proc_mem_counter,
+                adapter_mem_counter,
+                primed: false,
+            })
+        }
+
+        pub fn sample(
+            &mut self,
+            tracked: &HashMap<u32, u64>,
+        ) -> (Vec<GpuInfo>, HashMap<u32, ProcessGpuUse>) {
+            if unsafe { PdhCollectQueryData(self.query) } != 0 {
+                return (Vec::new(), HashMap::new());
+            }
+            let primed = self.primed;
+            self.primed = true;
+
+            let mut adapter_util: BTreeMap<String, f32> = BTreeMap::new();
+            let mut adapter_vram: BTreeMap<String, u64> = BTreeMap::new();
+            let mut procs: HashMap<u32, ProcessGpuUse> = HashMap::new();
+
+            if primed && !self.engine_counter.is_null() {
+                for (name, val) in read_pdh_doubles(self.engine_counter) {
+                    if !val.is_finite() || val <= 0.0 {
+                        continue;
+                    }
+                    let (pid, luid) = parse_pdh_gpu_instance(&name);
+                    if let Some(luid) = luid {
+                        let entry = adapter_util.entry(luid).or_default();
+                        *entry = (*entry + val as f32).min(100.0);
+                    }
+                    if let Some(pid) = pid
+                        && tracked.contains_key(&pid)
+                    {
+                        let entry = procs.entry(pid).or_default();
+                        entry.utilization = (entry.utilization + val as f32).min(100.0);
+                    }
+                }
+            }
+
+            if !self.proc_mem_counter.is_null() {
+                for (name, val) in read_pdh_larges(self.proc_mem_counter) {
+                    if val <= 0 {
+                        continue;
+                    }
+                    let (pid, _) = parse_pdh_gpu_instance(&name);
+                    if let Some(pid) = pid
+                        && tracked.contains_key(&pid)
+                    {
+                        let entry = procs.entry(pid).or_default();
+                        entry.vram = entry.vram.saturating_add(val as u64);
+                    }
+                }
+            }
+
+            if !self.adapter_mem_counter.is_null() {
+                for (name, val) in read_pdh_larges(self.adapter_mem_counter) {
+                    if val < 0 {
+                        continue;
+                    }
+                    let (_, luid) = parse_pdh_gpu_instance(&name);
+                    let key = luid.unwrap_or(name);
+                    let entry = adapter_vram.entry(key).or_default();
+                    *entry = entry.saturating_add(val as u64);
+                }
+            }
+
+            let mut luids: BTreeMap<String, (Option<f32>, Option<u64>)> = BTreeMap::new();
+            for (luid, util) in adapter_util {
+                luids.entry(luid).or_default().0 = Some(util);
+            }
+            for (luid, vram) in adapter_vram {
+                luids.entry(luid).or_default().1 = Some(vram);
+            }
+
+            let gpus = luids
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (_, (u, v)))| u.is_some() || v.is_some_and(|b| b > 0))
+                .map(|(idx, (luid, (utilization, vram_used)))| GpuInfo {
+                    id: format!("gpu{idx}"),
+                    name: format!("GPU {idx}"),
+                    pci_slot: Some(luid),
+                    driver: "WDDM".to_owned(),
+                    utilization,
+                    vram_used,
+                    vram_total: None,
+                    boot_vga: idx == 0,
+                })
+                .collect();
+
+            (gpus, procs)
+        }
+    }
+
+    fn read_pdh_items<T>(
+        counter: PDH_HCOUNTER,
+        fmt: u32,
+        extract: impl Fn(&PDH_FMT_COUNTERVALUE_ITEM_W) -> Option<T>,
+    ) -> Vec<(String, T)> {
+        let mut buf_size = 0u32;
+        let mut count = 0u32;
+        // SAFETY: Query buffer size with null pointer.
+        let status = unsafe {
+            PdhGetFormattedCounterArrayW(counter, fmt, &mut buf_size, &mut count, std::ptr::null_mut())
+        };
+        if status != PDH_MORE_DATA || buf_size == 0 {
+            return Vec::new();
+        }
+        let words = (buf_size as usize).div_ceil(size_of::<u64>());
+        let mut aligned = vec![0u64; words];
+        // SAFETY: `aligned` is 8-byte aligned and holds at least `buf_size` bytes.
+        let status = unsafe {
+            PdhGetFormattedCounterArrayW(
+                counter,
+                fmt,
+                &mut buf_size,
+                &mut count,
+                aligned.as_mut_ptr().cast(),
+            )
+        };
+        if status != 0 || count == 0 {
+            return Vec::new();
+        }
+        // SAFETY: `PdhGetFormattedCounterArrayW` wrote `count` items into `aligned`.
+        let items = unsafe {
+            std::slice::from_raw_parts(
+                aligned.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
+                count as usize,
+            )
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let cs = item.FmtValue.CStatus;
+            if cs != PDH_CSTATUS_VALID_DATA && cs != PDH_CSTATUS_NEW_DATA {
+                continue;
+            }
+            if item.szName.is_null() {
+                continue;
+            }
+            let Some(val) = extract(item) else {
+                continue;
+            };
+            // SAFETY: `szName` is a NUL-terminated UTF-16 string inside `aligned`.
+            let len = unsafe {
+                let mut n = 0usize;
+                while *item.szName.add(n) != 0 {
+                    n += 1;
+                }
+                n
+            };
+            let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(item.szName, len) });
+            out.push((name, val));
+        }
+        out
+    }
+
+    fn read_pdh_doubles(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
+        read_pdh_items(counter, PDH_FMT_DOUBLE, |item| {
+            // SAFETY: requested `PDH_FMT_DOUBLE`.
+            Some(unsafe { item.FmtValue.Anonymous.doubleValue })
+        })
+    }
+
+    fn read_pdh_larges(counter: PDH_HCOUNTER) -> Vec<(String, i64)> {
+        read_pdh_items(counter, PDH_FMT_LARGE, |item| {
+            // SAFETY: requested `PDH_FMT_LARGE`.
+            Some(unsafe { item.FmtValue.Anonymous.largeValue })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_pdh_gpu_instance_names() {
+        assert_eq!(
+            parse_pdh_gpu_instance("pid_4212_luid_0x00000000_0x00012345_phys_0_eng_0_engtype_3D"),
+            (Some(4212), Some("0x00000000_0x00012345".into()))
+        );
+        assert_eq!(
+            parse_pdh_gpu_instance("luid_0x00000000_0x0000ABCD_phys_0"),
+            (None, Some("0x00000000_0x0000ABCD".into()))
+        );
+    }
+
+    #[test]
+    fn parses_iokit_creator_pid() {
+        assert_eq!(parse_iokit_creator_pid("pid 1234, MetalApp"), Some(1234));
+        assert_eq!(parse_iokit_creator_pid("pid 42"), Some(42));
+        assert_eq!(parse_iokit_creator_pid("unknown"), None);
+    }
 
     #[test]
     fn parses_amdgpu_fdinfo_vram_and_engines() {
@@ -1215,7 +1959,7 @@ C 03  Display controller
         let base = std::env::temp_dir().join(format!("tpui-gpu-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
 
-        // Set up fake /sys/class/drm with 2 cards + 1 headless virtual card.
+        // Fake /sys/class/drm: 2 cards + 1 headless virtual card.
         let drm = base.join("drm");
         let card0_dev = drm.join("card0/device");
         let card1_dev = drm.join("card1/device");
@@ -1237,10 +1981,10 @@ C 03  Display controller
         std::fs::write(card1_dev.join("mem_info_vram_used"), "1073741824\n").unwrap();
         std::fs::write(card1_dev.join("mem_info_vram_total"), "25769803776\n").unwrap();
 
-        // Virtual card with neither busy% nor VRAM should be ignored.
+        // Ignore virtual card lacking busy% and VRAM.
         std::fs::write(card2_dev.join("uevent"), "DRIVER=simpledrm\n").unwrap();
 
-        // Set up fake /proc/42 with 2 dup'd DRM fds sharing client-id 7.
+        // Fake /proc/42: 2 dup'd DRM fds with client-id 7.
         let proc_root = base.join("proc");
         let fd_dir = proc_root.join("42/fd");
         let fdinfo_dir = proc_root.join("42/fdinfo");
@@ -1268,11 +2012,11 @@ drm-engine-gfx:\t1000000000 ns
         assert_eq!(s1.gpus[0].name, "dGPU");
         assert_eq!(s1.gpus[0].utilization, Some(35.0));
         assert_eq!(s1.gpus[1].name, "iGPU");
-        // Dup'd FDs counted once: 512 MiB, not 1024 MiB.
+        // Dup'd FDs count once: 512 MiB, not 1024.
         assert_eq!(s1.processes[&42].vram, 512 * 1024 * 1024);
         assert_eq!(s1.processes[&42].utilization, 0.0);
 
-        // Advance engine by 0.5s over a 2s interval => 25.0% GPU.
+        // +0.5 s engine over 2 s => 25.0% GPU.
         let fdinfo_t1 = "\
 drm-driver:\tamdgpu
 drm-client-id:\t7

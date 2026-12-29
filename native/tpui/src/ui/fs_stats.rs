@@ -294,7 +294,8 @@ pub fn show_filesystem(
             state.processes.snapshot.inotify_watches,
         );
 
-        if cfg!(target_os = "linux") || state.is_remote_resources() {
+        let has_linux_kernel = cfg!(target_os = "linux") || state.is_remote_resources();
+        if has_linux_kernel || snap.sampled_secs != 0 {
             page.ensure_kernel_graphs(fs_rev, history);
             show_kernel_card(
                 ui,
@@ -303,6 +304,7 @@ pub fn show_filesystem(
                 &snap.overall_health,
                 history.back().copied().unwrap_or_default(),
                 tracked_inotify,
+                has_linux_kernel,
                 page,
                 &mut want_refresh,
             );
@@ -394,6 +396,7 @@ fn show_kernel_card(
     overall: &FsHealth,
     latest: FsPerfSample,
     (tracked_ino_inst, tracked_ino_watches): (u64, u64),
+    has_linux_kernel: bool,
     page: &mut FsPage,
     want_refresh: &mut bool,
 ) {
@@ -408,7 +411,7 @@ fn show_kernel_card(
             x,
             cy,
             rect.width() - 220.0,
-            "Kernel I/O & VFS",
+            if has_linux_kernel { "Kernel I/O & VFS" } else { "Host I/O & Network" },
             ui_font(Weight::SemiBold, 13.0),
             p.foreground,
         );
@@ -444,123 +447,6 @@ fn show_kernel_card(
             tooltip(resp, p, &overall.reason, None);
         }
 
-        hairline(ui, p);
-
-        // 4-column hairline-divided KPI row: IO PSI 10s | Dirty / WB | VFS Caches | Slab
-        let psi_val = match kernel.psi_io {
-            Some(psi) if psi.full_avg10 >= 0.1 => {
-                format!("{:.1}% / {:.1}%", psi.some_avg10, psi.full_avg10)
-            }
-            Some(psi) => format!("{:.1}%", psi.some_avg10),
-            None => "n/a".to_owned(),
-        };
-        let psi_color = match kernel.psi_io {
-            Some(psi) if psi.full_avg10 >= 15.0 || psi.some_avg10 >= 40.0 => Tone::Danger.color(p),
-            Some(psi) if psi.full_avg10 >= 5.0 || psi.some_avg10 >= 15.0 => Tone::Warning.color(p),
-            Some(_) => p.foreground,
-            None => p.foreground_muted,
-        };
-        let psi_tip = kernel.psi_io.map(|psi| {
-            format!(
-                "IO PSI some: {:.1}% / {:.1}% / {:.1}% (10s / 60s / 300s)\nIO PSI full: {:.1}% / {:.1}% / {:.1}%",
-                psi.some_avg10, psi.some_avg60, psi.some_avg300,
-                psi.full_avg10, psi.full_avg60, psi.full_avg300,
-            )
-        });
-
-        let dirty_wb = format!(
-            "{} · {}",
-            format_memory(kernel.mem.dirty_bytes),
-            format_memory(kernel.mem.writeback_bytes)
-        );
-        let dirty_color = if kernel.mem.dirty_bytes + kernel.mem.writeback_bytes >= 256 * 1024 * 1024 {
-            Tone::Warning.color(p)
-        } else {
-            p.foreground
-        };
-
-        let vfs_val = format!(
-            "{} · {}",
-            format_compact_count(kernel.vfs.dentries),
-            format_compact_count(kernel.vfs.inodes),
-        );
-        let vfs_tip = format!(
-            "Dentries: {} ({} free)\nInodes: {} ({} free)\nOpen FDs: {} / {}",
-            format_compact_count(kernel.vfs.dentries),
-            format_compact_count(kernel.vfs.dentries_unused),
-            format_compact_count(kernel.vfs.inodes),
-            format_compact_count(kernel.vfs.inodes_unused),
-            format_compact_count(kernel.vfs.open_files),
-            format_compact_count(kernel.vfs.max_files),
-        );
-
-        let slab_val = format!(
-            "{} / {}",
-            format_memory(kernel.mem.slab_reclaimable_bytes),
-            format_memory(kernel.mem.slab_unreclaimable_bytes),
-        );
-
-        paint_kpi_strip(
-            ui,
-            p,
-            &[
-                KpiCell {
-                    label: "IO PSI 10s",
-                    value: &psi_val,
-                    color: psi_color,
-                    tip: psi_tip.as_deref(),
-                },
-                KpiCell {
-                    label: "Dirty / Writeback",
-                    value: &dirty_wb,
-                    color: dirty_color,
-                    tip: Some("Linux page cache dirty and active writeback bytes"),
-                },
-                KpiCell {
-                    label: "Dentry · Inode",
-                    value: &vfs_val,
-                    color: p.foreground,
-                    tip: Some(&vfs_tip),
-                },
-                KpiCell {
-                    label: "Slab recl / unrecl",
-                    value: &slab_val,
-                    color: p.foreground,
-                    tip: Some("Kernel slab cache: reclaimable / unreclaimable"),
-                },
-            ],
-        );
-
-        // Second KPI row: CPU/Mem PSI | Swap/ZRAM | Inotify | Network I/O
-        hairline(ui, p);
-        let cpu_mem_psi = match (kernel.psi_cpu, kernel.psi_mem) {
-            (Some(c), Some(m)) => format!("{:.1}% · {:.1}%", c.some_avg10, m.some_avg10),
-            (Some(c), None) => format!("{:.1}% · n/a", c.some_avg10),
-            (None, Some(m)) => format!("n/a · {:.1}%", m.some_avg10),
-            (None, None) => "n/a".to_owned(),
-        };
-        let cpu_mem_col = if kernel.psi_mem.is_some_and(|m| m.full_avg10 >= 10.0 || m.some_avg10 >= 30.0) {
-            Tone::Danger.color(p)
-        } else if kernel.psi_mem.is_some_and(|m| m.full_avg10 >= 2.0 || m.some_avg10 >= 10.0) {
-            Tone::Warning.color(p)
-        } else {
-            p.foreground
-        };
-        let cpu_mem_tip = format!(
-            "CPU PSI 10/60/300s: {}\nMem PSI some 10/60/300s: {}",
-            kernel.psi_cpu.map_or_else(
-                || "n/a".into(),
-                |c| format!("{:.1}% / {:.1}% / {:.1}%", c.some_avg10, c.some_avg60, c.some_avg300)
-            ),
-            kernel.psi_mem.map_or_else(
-                || "n/a".into(),
-                |m| format!(
-                    "{:.1}% / {:.1}% / {:.1}% (full {:.1}%)",
-                    m.some_avg10, m.some_avg60, m.some_avg300, m.full_avg10
-                )
-            ),
-        );
-
         let swap = kernel.swap;
         let swap_val = if let Some(ratio) = swap.zram_ratio() {
             format!("{} ({ratio:.1}x)", format_memory(swap.swap_used_bytes))
@@ -580,43 +466,27 @@ fn show_kernel_card(
         } else {
             p.foreground
         };
-        let swap_tip = format!(
-            "Swap: {} / {} ({:.0}%)\nRate: in {} · out {}\nZRAM: {} orig -> {} compr ({} RAM)\nOOM kills since boot: {}",
-            format_memory(swap.swap_used_bytes),
-            format_memory(swap.swap_total_bytes),
-            swap.swap_used_pct(),
-            format_rate(swap.swap_in_bps),
-            format_rate(swap.swap_out_bps),
-            format_memory(swap.zram_orig_bytes),
-            format_memory(swap.zram_compr_bytes),
-            format_memory(swap.zram_mem_used_bytes),
-            swap.oom_kills,
-        );
-
-        let ino = kernel.vfs.inotify;
-        let watches = tracked_ino_watches.max(ino.tracked_watches);
-        let instances = tracked_ino_inst.max(ino.tracked_instances);
-        let ino_val = if ino.max_user_watches > 0 {
+        let swap_tip = if has_linux_kernel {
             format!(
-                "{} / {}",
-                format_compact_count(watches),
-                format_compact_count(ino.max_user_watches),
+                "Swap: {} / {} ({:.0}%)\nRate: in {} · out {}\nZRAM: {} orig -> {} compr ({} RAM)\nOOM kills since boot: {}",
+                format_memory(swap.swap_used_bytes),
+                format_memory(swap.swap_total_bytes),
+                swap.swap_used_pct(),
+                format_rate(swap.swap_in_bps),
+                format_rate(swap.swap_out_bps),
+                format_memory(swap.zram_orig_bytes),
+                format_memory(swap.zram_compr_bytes),
+                format_memory(swap.zram_mem_used_bytes),
+                swap.oom_kills,
             )
         } else {
-            "n/a".to_owned()
+            format!(
+                "Swap: {} / {} ({:.0}%)",
+                format_memory(swap.swap_used_bytes),
+                format_memory(swap.swap_total_bytes),
+                swap.swap_used_pct(),
+            )
         };
-        let ino_col = if ino.max_user_watches > 0 && watches * 10 >= ino.max_user_watches * 8 {
-            Tone::Warning.color(p)
-        } else {
-            p.foreground
-        };
-        let ino_tip = format!(
-            "Tracked agent/Paseo inotify watches: {} / {} max\nTracked inotify instances: {} / {} max",
-            format_compact_count(watches),
-            format_compact_count(ino.max_user_watches),
-            instances,
-            ino.max_user_instances,
-        );
 
         let net_val = format!(
             "↓{} · ↑{}",
@@ -645,41 +515,227 @@ fn show_kernel_card(
                 .join("\n")
         };
 
-        paint_kpi_strip(
-            ui,
-            p,
-            &[
-                KpiCell {
-                    label: "CPU · Mem PSI",
-                    value: &cpu_mem_psi,
-                    color: cpu_mem_col,
-                    tip: Some(&cpu_mem_tip),
-                },
-                KpiCell {
-                    label: "Swap / ZRAM",
-                    value: &swap_val,
-                    color: swap_col,
-                    tip: Some(&swap_tip),
-                },
-                KpiCell {
-                    label: "Inotify watches",
-                    value: &ino_val,
-                    color: ino_col,
-                    tip: Some(&ino_tip),
-                },
-                KpiCell {
-                    label: "Network I/O",
-                    value: &net_val,
-                    color: p.foreground,
-                    tip: Some(&net_tip),
-                },
-            ],
-        );
+        if has_linux_kernel {
+            hairline(ui, p);
 
-        // Live performance graphs: Block I/O + IO PSI + Network I/O (with stall markers).
+            // 4-column hairline-divided KPI row: IO PSI 10s | Dirty / WB | VFS Caches | Slab
+            let psi_val = match kernel.psi_io {
+                Some(psi) if psi.full_avg10 >= 0.1 => {
+                    format!("{:.1}% / {:.1}%", psi.some_avg10, psi.full_avg10)
+                }
+                Some(psi) => format!("{:.1}%", psi.some_avg10),
+                None => "n/a".to_owned(),
+            };
+            let psi_color = match kernel.psi_io {
+                Some(psi) if psi.full_avg10 >= 15.0 || psi.some_avg10 >= 40.0 => Tone::Danger.color(p),
+                Some(psi) if psi.full_avg10 >= 5.0 || psi.some_avg10 >= 15.0 => Tone::Warning.color(p),
+                Some(_) => p.foreground,
+                None => p.foreground_muted,
+            };
+            let psi_tip = kernel.psi_io.map(|psi| {
+                format!(
+                    "IO PSI some: {:.1}% / {:.1}% / {:.1}% (10s / 60s / 300s)\nIO PSI full: {:.1}% / {:.1}% / {:.1}%",
+                    psi.some_avg10, psi.some_avg60, psi.some_avg300,
+                    psi.full_avg10, psi.full_avg60, psi.full_avg300,
+                )
+            });
+
+            let dirty_wb = format!(
+                "{} · {}",
+                format_memory(kernel.mem.dirty_bytes),
+                format_memory(kernel.mem.writeback_bytes)
+            );
+            let dirty_color = if kernel.mem.dirty_bytes + kernel.mem.writeback_bytes >= 256 * 1024 * 1024 {
+                Tone::Warning.color(p)
+            } else {
+                p.foreground
+            };
+
+            let vfs_val = format!(
+                "{} · {}",
+                format_compact_count(kernel.vfs.dentries),
+                format_compact_count(kernel.vfs.inodes),
+            );
+            let vfs_tip = format!(
+                "Dentries: {} ({} free)\nInodes: {} ({} free)\nOpen FDs: {} / {}",
+                format_compact_count(kernel.vfs.dentries),
+                format_compact_count(kernel.vfs.dentries_unused),
+                format_compact_count(kernel.vfs.inodes),
+                format_compact_count(kernel.vfs.inodes_unused),
+                format_compact_count(kernel.vfs.open_files),
+                format_compact_count(kernel.vfs.max_files),
+            );
+
+            let slab_val = format!(
+                "{} / {}",
+                format_memory(kernel.mem.slab_reclaimable_bytes),
+                format_memory(kernel.mem.slab_unreclaimable_bytes),
+            );
+
+            paint_kpi_strip(
+                ui,
+                p,
+                &[
+                    KpiCell {
+                        label: "IO PSI 10s",
+                        value: &psi_val,
+                        color: psi_color,
+                        tip: psi_tip.as_deref(),
+                    },
+                    KpiCell {
+                        label: "Dirty / Writeback",
+                        value: &dirty_wb,
+                        color: dirty_color,
+                        tip: Some("Linux page cache dirty and active writeback bytes"),
+                    },
+                    KpiCell {
+                        label: "Dentry · Inode",
+                        value: &vfs_val,
+                        color: p.foreground,
+                        tip: Some(&vfs_tip),
+                    },
+                    KpiCell {
+                        label: "Slab recl / unrecl",
+                        value: &slab_val,
+                        color: p.foreground,
+                        tip: Some("Kernel slab cache: reclaimable / unreclaimable"),
+                    },
+                ],
+            );
+
+            // Second KPI row: CPU/Mem PSI | Swap/ZRAM | Inotify | Network I/O
+            hairline(ui, p);
+            let cpu_mem_psi = match (kernel.psi_cpu, kernel.psi_mem) {
+                (Some(c), Some(m)) => format!("{:.1}% · {:.1}%", c.some_avg10, m.some_avg10),
+                (Some(c), None) => format!("{:.1}% · n/a", c.some_avg10),
+                (None, Some(m)) => format!("n/a · {:.1}%", m.some_avg10),
+                (None, None) => "n/a".to_owned(),
+            };
+            let cpu_mem_col = if kernel.psi_mem.is_some_and(|m| m.full_avg10 >= 10.0 || m.some_avg10 >= 30.0) {
+                Tone::Danger.color(p)
+            } else if kernel.psi_mem.is_some_and(|m| m.full_avg10 >= 2.0 || m.some_avg10 >= 10.0) {
+                Tone::Warning.color(p)
+            } else {
+                p.foreground
+            };
+            let cpu_mem_tip = format!(
+                "CPU PSI 10/60/300s: {}\nMem PSI some 10/60/300s: {}",
+                kernel.psi_cpu.map_or_else(
+                    || "n/a".into(),
+                    |c| format!("{:.1}% / {:.1}% / {:.1}%", c.some_avg10, c.some_avg60, c.some_avg300)
+                ),
+                kernel.psi_mem.map_or_else(
+                    || "n/a".into(),
+                    |m| format!(
+                        "{:.1}% / {:.1}% / {:.1}% (full {:.1}%)",
+                        m.some_avg10, m.some_avg60, m.some_avg300, m.full_avg10
+                    )
+                ),
+            );
+
+            let ino = kernel.vfs.inotify;
+            let watches = tracked_ino_watches.max(ino.tracked_watches);
+            let instances = tracked_ino_inst.max(ino.tracked_instances);
+            let ino_val = if ino.max_user_watches > 0 {
+                format!(
+                    "{} / {}",
+                    format_compact_count(watches),
+                    format_compact_count(ino.max_user_watches),
+                )
+            } else {
+                "n/a".to_owned()
+            };
+            let ino_col = if ino.max_user_watches > 0 && watches * 10 >= ino.max_user_watches * 8 {
+                Tone::Warning.color(p)
+            } else {
+                p.foreground
+            };
+            let ino_tip = format!(
+                "Tracked agent/Paseo inotify watches: {} / {} max\nTracked inotify instances: {} / {} max",
+                format_compact_count(watches),
+                format_compact_count(ino.max_user_watches),
+                instances,
+                ino.max_user_instances,
+            );
+
+            paint_kpi_strip(
+                ui,
+                p,
+                &[
+                    KpiCell {
+                        label: "CPU · Mem PSI",
+                        value: &cpu_mem_psi,
+                        color: cpu_mem_col,
+                        tip: Some(&cpu_mem_tip),
+                    },
+                    KpiCell {
+                        label: "Swap / ZRAM",
+                        value: &swap_val,
+                        color: swap_col,
+                        tip: Some(&swap_tip),
+                    },
+                    KpiCell {
+                        label: "Inotify watches",
+                        value: &ino_val,
+                        color: ino_col,
+                        tip: Some(&ino_tip),
+                    },
+                    KpiCell {
+                        label: "Network I/O",
+                        value: &net_val,
+                        color: p.foreground,
+                        tip: Some(&net_tip),
+                    },
+                ],
+            );
+        } else {
+            hairline(ui, p);
+            let total_r: u64 = kernel.devices.iter().map(|d| d.read_bps).sum();
+            let total_w: u64 = kernel.devices.iter().map(|d| d.write_bps).sum();
+            let io_val = format!("R {} · W {}", format_rate(total_r), format_rate(total_w));
+            let io_tip = format!(
+                "Volume I/O across {}: {} read · {} written",
+                plural(kernel.devices.len(), "disk"),
+                format_rate(total_r),
+                format_rate(total_w),
+            );
+            paint_kpi_strip(
+                ui,
+                p,
+                &[
+                    KpiCell {
+                        label: "Disk I/O",
+                        value: &io_val,
+                        color: p.foreground,
+                        tip: Some(&io_tip),
+                    },
+                    KpiCell {
+                        label: "Swap",
+                        value: &swap_val,
+                        color: swap_col,
+                        tip: Some(&swap_tip),
+                    },
+                    KpiCell {
+                        label: "Network I/O",
+                        value: &net_val,
+                        color: p.foreground,
+                        tip: Some(&net_tip),
+                    },
+                ],
+            );
+        }
+
+        // Live performance graphs: Block I/O + optional IO PSI + Network I/O (with stall markers).
         if !page.cached_graphs.read_vals.is_empty() {
             hairline(ui, p);
-            show_kernel_perf_graphs(ui, p, &page.cached_graphs, latest, &kernel.net);
+            show_kernel_perf_graphs(
+                ui,
+                p,
+                &page.cached_graphs,
+                latest,
+                &kernel.net,
+                has_linux_kernel,
+            );
         }
 
         // Inline NVMe thermal & PCIe link health ribbon
@@ -715,7 +771,7 @@ fn show_kernel_card(
                     Tone::Danger.fill(p)
                 } else if busy >= 35.0 || dev.queue_depth >= 4 {
                     Tone::Warning.fill(p)
-                } else if busy > 0.0 || dev.queue_depth > 0 {
+                } else if busy > 0.0 || dev.queue_depth > 0 || dev.read_bps > 0 || dev.write_bps > 0 {
                     Tone::Success.fill(p)
                 } else {
                     p.dot_idle
@@ -725,14 +781,23 @@ fn show_kernel_card(
             }
             let total_r: u64 = kernel.devices.iter().map(|d| d.read_bps).sum();
             let total_w: u64 = kernel.devices.iter().map(|d| d.write_bps).sum();
-            let summary = format!(
-                "{} · R {} · W {} · {} of {} files open",
-                plural(kernel.devices.len(), "block device"),
-                format_rate(total_r),
-                format_rate(total_w),
-                format_compact_count(kernel.vfs.open_files),
-                format_compact_count(kernel.vfs.max_files),
-            );
+            let summary = if kernel.vfs.max_files > 0 {
+                format!(
+                    "{} · R {} · W {} · {} of {} files open",
+                    plural(kernel.devices.len(), "block device"),
+                    format_rate(total_r),
+                    format_rate(total_w),
+                    format_compact_count(kernel.vfs.open_files),
+                    format_compact_count(kernel.vfs.max_files),
+                )
+            } else {
+                format!(
+                    "{} · R {} · W {}",
+                    plural(kernel.devices.len(), "disk"),
+                    format_rate(total_r),
+                    format_rate(total_w),
+                )
+            };
             paint_truncated_text(
                 ui.painter(),
                 x + 6.0,
@@ -2985,11 +3050,16 @@ fn show_kernel_perf_graphs(
     g: &CachedKernelGraphs,
     last: FsPerfSample,
     net: &crate::fs_stats::NetStats,
+    has_psi: bool,
 ) {
     let cap = crate::fs_stats::FS_GRAPH_HISTORY_LEN;
     let n = g.read_vals.len();
     let (peak_r, peak_w, peak_psi) = (g.peak_r, g.peak_w, g.peak_psi);
-    let cols = if ui.available_width() >= ui_row(620.0) { 3 } else { 2 };
+    let cols = if has_psi {
+        if ui.available_width() >= ui_row(620.0) { 3 } else { 2 }
+    } else {
+        2
+    };
     let pointer = ui.ctx().pointer_hover_pos();
 
     let (rect, slot) =
@@ -3065,8 +3135,8 @@ fn show_kernel_perf_graphs(
         }
     }
 
-    // 2. IO PSI (some / full %) with stall markers + interactive scrub
-    {
+    // 2. IO PSI (some / full %) with stall markers + interactive scrub (Linux only)
+    if has_psi {
         let b = box_at(1);
         let x = b.left() + 12.0;
         let r = b.right() - if cols == 2 { 16.0 } else { 12.0 };
@@ -3124,9 +3194,9 @@ fn show_kernel_perf_graphs(
         }
     }
 
-    // 3. Network I/O RX / TX (when 3 columns fit) with interactive scrub
-    if cols >= 3 {
-        let b = box_at(2);
+    // 3. Network I/O RX / TX (when 3 columns fit on Linux, or 2nd column on macOS/Windows)
+    if !has_psi || cols >= 3 {
+        let b = box_at(if has_psi { 2 } else { 1 });
         let x = b.left() + 12.0;
         let r = b.right() - 16.0;
         let hy = b.top() + ui_row(14.0);

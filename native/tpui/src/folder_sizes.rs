@@ -777,11 +777,61 @@ pub(crate) fn folder_size_with_stop(
 
 #[cfg(not(unix))]
 pub(crate) fn folder_size_with_stop(
-    _: &Path,
-    _: &HashMap<String, u64>,
-    _: &AtomicBool,
+    folder: &Path,
+    done: &HashMap<String, u64>,
+    stop: &AtomicBool,
 ) -> Option<u64> {
-    None
+    #[cfg(windows)]
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let is_reparse = |meta: &std::fs::Metadata| -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        }
+        #[cfg(not(windows))]
+        {
+            meta.file_type().is_symlink()
+        }
+    };
+
+    let root = std::fs::symlink_metadata(folder).ok()?;
+    if is_reparse(&root) {
+        return Some(root.len());
+    }
+    let mut bytes = 0u64;
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        if stop.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if is_reparse(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                if let Some(size) = path.to_str().and_then(|p| done.get(p)) {
+                    bytes = bytes.saturating_add(*size);
+                    continue;
+                }
+                folders.push(path);
+            } else {
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    Some(bytes)
 }
 
 #[cfg(all(test, unix))]

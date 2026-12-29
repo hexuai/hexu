@@ -1204,7 +1204,7 @@ fn run_fs_sampler(
     #[cfg(not(any(target_os = "macos", windows)))]
     let mut collector = FsCollector::new(PathBuf::from("/proc"), PathBuf::from("/sys"));
     #[cfg(any(target_os = "macos", windows))]
-    let mut disks = sysinfo::Disks::new();
+    let mut collector = PortableFsCollector::new();
     let mut last_wt_scan: Option<Instant> = None;
     let mut last_refresh_seq = 0u64;
     let mut cached_worktrees: Option<WorktreeSummary> = None;
@@ -1243,7 +1243,7 @@ fn run_fs_sampler(
         #[cfg(not(any(target_os = "macos", windows)))]
         let mut snapshot = collector.sample();
         #[cfg(any(target_os = "macos", windows))]
-        let mut snapshot = sample_mounted_volumes(&mut disks);
+        let mut snapshot = collector.sample();
         snapshot.worktrees = cached_worktrees.clone();
 
         // Recheck mode before pushing to prevent stale repaints after a mid-sample pause.
@@ -1286,55 +1286,183 @@ fn run_fs_sampler(
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn sample_mounted_volumes(disks: &mut sysinfo::Disks) -> FsSnapshot {
-    disks.refresh(true);
-    let mut filesystems = disks
-        .list()
-        .iter()
-        .map(|disk| {
-            let mount_point = disk.mount_point().to_string_lossy().into_owned();
-            let total = disk.total_space();
-            let free = disk.available_space();
-            let space = (total > 0).then(|| FsSpace {
-                total_bytes: total,
-                used_bytes: total.saturating_sub(free),
-                avail_bytes: free,
-                ..FsSpace::default()
-            });
-            let health = classify_space_health(space.as_ref()).unwrap_or_else(|| {
-                if space.is_some() {
-                    FsHealth::ok("Space available", "")
+struct PortableFsCollector {
+    disks: sysinfo::Disks,
+    networks: sysinfo::Networks,
+    system: sysinfo::System,
+    sampled_at: Option<Instant>,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl PortableFsCollector {
+    fn new() -> Self {
+        Self {
+            disks: sysinfo::Disks::new(),
+            networks: sysinfo::Networks::new(),
+            system: sysinfo::System::new(),
+            sampled_at: None,
+        }
+    }
+
+    fn sample(&mut self) -> FsSnapshot {
+        let now = Instant::now();
+        let seconds = self
+            .sampled_at
+            .replace(now)
+            .map(|prev| now.duration_since(prev))
+            .filter(|dt| *dt <= SLOW_INTERVAL * 2)
+            .map(|dt| dt.as_secs_f64().max(0.001));
+
+        self.disks.refresh(true);
+        self.networks.refresh(true);
+        self.system.refresh_memory();
+
+        let mut seen_devices = HashSet::new();
+        let mut devices = Vec::new();
+        let mut filesystems = self
+            .disks
+            .list()
+            .iter()
+            .map(|disk| {
+                let mount_point = disk.mount_point().to_string_lossy().into_owned();
+                let source = disk.name().to_string_lossy().into_owned();
+                let total = disk.total_space();
+                let free = disk.available_space();
+                #[cfg(target_os = "macos")]
+                let inodes = stat_fs(&mount_point)
+                    .map(|st| (st.total_inodes, st.used_inodes))
+                    .unwrap_or((0, 0));
+                #[cfg(not(target_os = "macos"))]
+                let inodes = (0, 0);
+                let space = (total > 0).then(|| FsSpace {
+                    total_bytes: total,
+                    used_bytes: total.saturating_sub(free),
+                    avail_bytes: free,
+                    total_inodes: inodes.0,
+                    used_inodes: inodes.1,
+                });
+                let usage = disk.usage();
+                let (read_bps, write_bps) = seconds.map_or((0, 0), |s| {
+                    (
+                        (usage.read_bytes as f64 / s) as u64,
+                        (usage.written_bytes as f64 / s) as u64,
+                    )
+                });
+                let dev_name = if !source.is_empty() {
+                    source
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or(&source)
+                        .to_owned()
                 } else {
-                    FsHealth::ok("Capacity unavailable", "")
+                    mount_point.clone()
+                };
+                let dev_rate = DeviceRate {
+                    name: dev_name.clone(),
+                    short_name: dev_name.clone(),
+                    size_bytes: total,
+                    busy_pct: None,
+                    read_bps,
+                    write_bps,
+                    read_inflight: 0,
+                    write_inflight: 0,
+                    queue_depth: 0,
+                    temp_c: None,
+                    link_label: match disk.kind() {
+                        sysinfo::DiskKind::SSD => "SSD".to_owned(),
+                        sysinfo::DiskKind::HDD => "HDD".to_owned(),
+                        sysinfo::DiskKind::Unknown(_) => String::new(),
+                    },
+                };
+                if !dev_name.is_empty() && seen_devices.insert(dev_name) {
+                    devices.push(dev_rate.clone());
                 }
-            });
-            MountedFs {
-                id: mount_point.clone(),
-                mount_point,
-                extra_mounts: Vec::new(),
-                fstype: disk.file_system().to_string_lossy().into_owned(),
-                source: disk.name().to_string_lossy().into_owned(),
-                options: Vec::new(),
-                read_only: disk.is_read_only(),
-                space,
-                device_rate: None,
-                health,
-                detail: FsDetail::Generic,
+                let health = classify_space_health(space.as_ref()).unwrap_or_else(|| {
+                    if space.is_some() {
+                        FsHealth::ok("Space available", "")
+                    } else {
+                        FsHealth::ok("Capacity unavailable", "")
+                    }
+                });
+                MountedFs {
+                    id: mount_point.clone(),
+                    mount_point,
+                    extra_mounts: Vec::new(),
+                    fstype: disk.file_system().to_string_lossy().into_owned(),
+                    source,
+                    options: Vec::new(),
+                    read_only: disk.is_read_only(),
+                    space,
+                    device_rate: Some(dev_rate),
+                    health,
+                    detail: FsDetail::Generic,
+                }
+            })
+            .collect::<Vec<_>>();
+        filesystems.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+        devices.sort_by(|a, b| a.name.cmp(&b.name));
+
+        let mut ifaces = Vec::new();
+        let (mut total_rx, mut total_tx) = (0u64, 0u64);
+        for (name, data) in self.networks.list() {
+            if name == "lo" || name == "lo0" {
+                continue;
             }
-        })
-        .collect::<Vec<_>>();
-    filesystems.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
-    let overall_health = filesystems
-        .iter()
-        .max_by_key(|fs| fs.health.level)
-        .map_or_else(FsHealth::default, |fs| fs.health.clone());
-    FsSnapshot {
-        filesystems,
-        overall_health,
-        sampled_secs: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs() as i64),
-        ..FsSnapshot::default()
+            let (rx_bps, tx_bps) = seconds.map_or((0, 0), |s| {
+                (
+                    (data.received() as f64 / s) as u64,
+                    (data.transmitted() as f64 / s) as u64,
+                )
+            });
+            total_rx = total_rx.saturating_add(rx_bps);
+            total_tx = total_tx.saturating_add(tx_bps);
+            ifaces.push(NetIfaceRate {
+                name: name.clone(),
+                rx_bps,
+                tx_bps,
+                rx_errs: data.total_errors_on_received(),
+                tx_errs: data.total_errors_on_transmitted(),
+            });
+        }
+        ifaces.sort_by(|a, b| {
+            (b.rx_bps + b.tx_bps)
+                .cmp(&(a.rx_bps + a.tx_bps))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
+        let swap_total_bytes = self.system.total_swap();
+        let swap_used_bytes = self.system.used_swap();
+        let overall_health = filesystems
+            .iter()
+            .max_by_key(|fs| fs.health.level)
+            .map_or_else(FsHealth::default, |fs| fs.health.clone());
+        FsSnapshot {
+            filesystems,
+            kernel: KernelStorage {
+                mem: KernelMem {
+                    swap_total_bytes,
+                    swap_used_bytes,
+                    ..KernelMem::default()
+                },
+                swap: SwapZramStats {
+                    swap_total_bytes,
+                    swap_used_bytes,
+                    ..SwapZramStats::default()
+                },
+                net: NetStats {
+                    rx_bps: total_rx,
+                    tx_bps: total_tx,
+                    ifaces,
+                },
+                devices,
+                ..KernelStorage::default()
+            },
+            overall_health,
+            sampled_secs: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs() as i64),
+            ..FsSnapshot::default()
+        }
     }
 }
 
@@ -2574,7 +2702,7 @@ fn device_basename(source: &str) -> Option<String> {
 }
 
 fn stat_fs(mount_point: &str) -> Option<FsSpace> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::os::unix::ffi::OsStrExt as _;
         let cpath = std::ffi::CString::new(Path::new(mount_point).as_os_str().as_bytes()).ok()?;
@@ -2600,7 +2728,7 @@ fn stat_fs(mount_point: &str) -> Option<FsSpace> {
             used_inodes,
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = mount_point;
         None

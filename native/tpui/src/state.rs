@@ -4497,7 +4497,9 @@ impl AppState {
         }
         // Both look through the folders of the workspaces, which have to be known by then.
         let view = view.filter(|_| self.on_agents == OnAgents::Nothing);
-        if cfg!(target_os = "linux") && matches!(view, Some(ProcessView::Units | ProcessView::Suggestions)) {
+        if cfg!(any(target_os = "linux", target_os = "macos", windows))
+            && matches!(view, Some(ProcessView::Units | ProcessView::Suggestions))
+        {
             let mut units = std::mem::take(&mut self.units);
             units.update(self, ctx);
             self.units = units;
@@ -4510,7 +4512,7 @@ impl AppState {
             self.agent_data.stop();
         }
         // Its first look reads the whole history, so it does not wait for the tab.
-        if cfg!(any(target_os = "linux", target_os = "macos"))
+        if cfg!(any(target_os = "linux", target_os = "macos", windows))
             && self.on_agents == OnAgents::Nothing
             && self.sees_processes()
         {
@@ -10422,7 +10424,8 @@ fn parse_remote_resources_payload(
         FsDetail, FsHealth, FsSnapshot, FsSpace, InotifyStats, KernelMem, KernelStorage, MountedFs,
         NetIfaceRate, NetStats, NvmeHealth, PsiIo, SwapZramStats, VfsStats,
     };
-    use crate::processes::{DiskSpace, DiskUse, Owner, ProcessInfo, ProcessSnapshot};
+    use crate::gpu::GpuInfo;
+    use crate::processes::{DiskSpace, DiskUse, NetUse, Owner, ProcessInfo, ProcessSnapshot};
 
     let cores = v.get("cores").and_then(serde_json::Value::as_u64)? as usize;
     if cores == 0 {
@@ -10497,6 +10500,24 @@ fn parse_remote_resources_payload(
             let memory = item.get("memory").and_then(serde_json::Value::as_u64).unwrap_or(0);
             let disk_read = item.get("diskRead").and_then(serde_json::Value::as_u64).unwrap_or(0);
             let disk_write = item.get("diskWrite").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let net_rx = item.get("netRx").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let net_tx = item.get("netTx").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let gpu = item.get("gpu").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
+            let vram = item.get("vram").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            let threads = item
+                .get("threads")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let open_fds = item
+                .get("openFds")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let started_at = item
+                .get("startUnixSecs")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0);
             let listening_ports = item
                 .get("listeningPorts")
                 .and_then(serde_json::Value::as_array)
@@ -10513,20 +10534,66 @@ fn parse_remote_resources_payload(
                 pid,
                 parent,
                 started,
-                started_at: 0,
+                started_at,
                 name,
                 args,
                 owner,
                 cpu,
                 memory,
                 disk: DiskUse { read: disk_read, written: disk_write },
-                gpu: 0.0,
-                vram: 0,
+                net: NetUse { rx: net_rx, tx: net_tx },
+                gpu,
+                vram,
                 listening_ports,
+                active_connections: Vec::new(),
                 open_scratch_paths: Vec::new(),
+                threads,
+                open_fds,
             });
         }
     }
+
+    let gpus: Vec<GpuInfo> = v
+        .get("gpus")
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .map(|(i, g)| GpuInfo {
+                    id: g
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .map_or_else(|| format!("gpu{i}"), ToOwned::to_owned),
+                    name: g
+                        .get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("GPU")
+                        .to_owned(),
+                    pci_slot: g
+                        .get("pciSlot")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned),
+                    driver: g
+                        .get("driver")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    boot_vga: i == 0,
+                    utilization: g
+                        .get("utilization")
+                        .and_then(serde_json::Value::as_f64)
+                        .map(|x| x as f32),
+                    vram_used: g.get("vramUsed").and_then(serde_json::Value::as_u64),
+                    vram_total: g.get("vramTotal").and_then(serde_json::Value::as_u64),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_net_io = v
+        .get("hasNetIo")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+        || processes.iter().any(|p| p.net.total() > 0);
 
     let parse_psi = |key: &str| -> Option<PsiIo> {
         let obj = v.get(key)?.as_object()?;
@@ -10708,7 +10775,8 @@ fn parse_remote_resources_payload(
             cores,
             total_memory,
             space,
-            gpus: Vec::new(),
+            gpus,
+            has_net_io,
             inotify_instances,
             inotify_watches,
             cpu_limits: Vec::new(),
@@ -10824,6 +10892,70 @@ mod tests {
         assert_eq!(fs_snap.kernel.net.rx_bps, 125_000);
         assert_eq!(fs_snap.kernel.nvme[0].temp_c, Some(42));
         assert_eq!(fs_snap.kernel.vfs.inotify.max_user_watches, 524288);
+        assert!(!proc_snap.has_net_io);
+        assert!(proc_snap.gpus.is_empty());
+    }
+
+    #[test]
+    fn parses_remote_resources_gpu_net_io_and_process_metadata() {
+        let payload: serde_json::Value = serde_json::from_str(
+            r#"{
+                "cores": 8,
+                "totalMemory": 16000000000,
+                "hasNetIo": true,
+                "gpus": [{
+                    "id": "gpu0",
+                    "name": "NVIDIA RTX 4090",
+                    "driver": "nvidia",
+                    "pciSlot": "0000:01:00.0",
+                    "utilization": 62.5,
+                    "vramUsed": 4294967296,
+                    "vramTotal": 25769803776
+                }],
+                "processes": [{
+                    "pid": 9001,
+                    "parent": 100,
+                    "started": 777,
+                    "startUnixSecs": 1700000123,
+                    "name": "python",
+                    "args": "train.py",
+                    "ownerKind": "agent",
+                    "ownerId": "agent-gpu",
+                    "cpu": 140.0,
+                    "memory": 1073741824,
+                    "diskRead": 2048,
+                    "diskWrite": 8192,
+                    "netRx": 524288,
+                    "netTx": 131072,
+                    "gpu": 61.5,
+                    "vram": 4000000000,
+                    "threads": 24,
+                    "openFds": 180,
+                    "listeningPorts": [8000]
+                }]
+            }"#,
+        )
+        .expect("valid json");
+        let (proc_snap, _fs_snap) = parse_remote_resources_payload(&payload).expect("valid payload");
+        assert!(proc_snap.has_net_io);
+        assert_eq!(proc_snap.gpus.len(), 1);
+        assert_eq!(proc_snap.gpus[0].id, "gpu0");
+        assert_eq!(proc_snap.gpus[0].name, "NVIDIA RTX 4090");
+        assert_eq!(proc_snap.gpus[0].driver, "nvidia");
+        assert_eq!(proc_snap.gpus[0].pci_slot.as_deref(), Some("0000:01:00.0"));
+        assert_eq!(proc_snap.gpus[0].utilization, Some(62.5));
+        assert_eq!(proc_snap.gpus[0].vram_used, Some(4_294_967_296));
+        assert_eq!(proc_snap.gpus[0].vram_total, Some(25_769_803_776));
+        assert_eq!(proc_snap.processes.len(), 1);
+        let p = &proc_snap.processes[0];
+        assert_eq!(p.net.rx, 524_288);
+        assert_eq!(p.net.tx, 131_072);
+        assert_eq!(p.gpu, 61.5);
+        assert_eq!(p.vram, 4_000_000_000);
+        assert_eq!(p.threads, 24);
+        assert_eq!(p.open_fds, 180);
+        assert_eq!(p.started_at, 1_700_000_123);
+        assert_eq!(p.listening_ports, vec![8000]);
     }
 
     #[test]
@@ -11530,11 +11662,15 @@ mod tests {
                 cpu,
                 memory: 0,
                 disk: Default::default(),
+                net: Default::default(),
                 gpu: 0.0,
                 vram: 0,
                 live_cwd: None,
                 listening_ports: Vec::new(),
+                active_connections: Vec::new(),
                 open_scratch_paths: Vec::new(),
+                threads: 0,
+                open_fds: 0,
             }];
             state.refresh_busy_agents();
             assert!(state.busy_agents.is_empty() && state.busy_workspaces.is_empty());

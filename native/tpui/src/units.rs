@@ -360,6 +360,15 @@ impl Finder {
         if let Some((folder, _, project)) = spaced {
             return Some(Found { folder: folder.clone(), project: project.clone() });
         }
+        // Direct case-insensitive substring match for Windows drive paths (e.g. `C:\Users\...`).
+        let win_match = self.places.iter().find(|(folder, _, _)| {
+            let s = folder.to_string_lossy();
+            s.as_bytes().get(1) == Some(&b':')
+                && text.to_ascii_lowercase().contains(&s.to_ascii_lowercase())
+        });
+        if let Some((folder, _, project)) = win_match {
+            return Some(Found { folder: folder.clone(), project: project.clone() });
+        }
         let ends_word = |c: char| c.is_whitespace() || "\"'`=:;,|&<>()!".contains(c);
         text.split(ends_word)
             .filter_map(|word| word.find('/').map(|at| &word[at..]))
@@ -480,6 +489,296 @@ fn apply_show(units: &mut Vec<Unit>, system: bool, text: &str) {
     }
 }
 
+/// Extracts `<key>name</key><string>value</string>` from an XML launchd plist.
+#[cfg(any(target_os = "macos", test))]
+fn plist_string<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("<key>{key}</key>");
+    let after = text.split_once(&needle)?.1;
+    let start = after.find("<string>")? + "<string>".len();
+    let rest = &after[start..];
+    let end = rest.find("</string>")?;
+    Some(rest[..end].trim())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn plist_bool(text: &str, key: &str) -> bool {
+    let needle = format!("<key>{key}</key>");
+    let Some((_, after)) = text.split_once(&needle) else {
+        return false;
+    };
+    let trimmed = after.trim_start();
+    trimmed.starts_with("<true/>") || trimmed.starts_with("<true />")
+}
+
+/// Parses `launchctl list` (`PID\tStatus\tLabel`) into `label -> UnitState`.
+#[cfg(any(target_os = "macos", test))]
+fn parse_launchctl_list(text: &str) -> HashMap<String, UnitState> {
+    let mut out = HashMap::new();
+    for line in text.lines().skip(1) {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(pid), Some(status), Some(label)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let state = if pid.trim() != "-" && pid.trim().parse::<u32>().is_ok() {
+            UnitState::Running
+        } else if status.trim().parse::<i32>().is_ok_and(|code| code != 0) {
+            UnitState::Failed
+        } else {
+            UnitState::Waiting
+        };
+        out.insert(label.trim().to_owned(), state);
+    }
+    out
+}
+
+/// Parses locale-independent JSON emitted by PowerShell for Windows Scheduled Tasks and Services.
+#[cfg(any(windows, test))]
+fn parse_windows_units_json(text: &str, finder: &Finder) -> Vec<Unit> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
+        return Vec::new();
+    };
+    fn as_list(v: Option<&serde_json::Value>) -> Vec<&serde_json::Value> {
+        match v {
+            Some(serde_json::Value::Array(arr)) => arr.iter().collect(),
+            Some(obj @ serde_json::Value::Object(_)) => vec![obj],
+            _ => Vec::new(),
+        }
+    }
+    let mut units = Vec::new();
+    let mut seen = BTreeMap::new();
+
+    for task in as_list(val.get("tasks")) {
+        let name = task.get("Name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if name.is_empty() {
+            continue;
+        }
+        let task_path = task.get("Path").and_then(|v| v.as_str()).unwrap_or("\\");
+        let cmd = task.get("Cmd").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let cwd = task.get("Cwd").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let combined = format!("{cmd} {cwd}");
+        let Some(found) = finder.find(&combined) else {
+            continue;
+        };
+        let full_name = format!("{}{}", task_path.trim_start_matches('\\'), name);
+        if seen.insert((false, full_name.clone()), ()).is_some() {
+            continue;
+        }
+        // ScheduledTask State enum: 1=Disabled, 2=Queued, 3=Ready, 4=Running.
+        let state_num = task.get("State").and_then(|v| v.as_u64());
+        let state_str = task.get("State").and_then(|v| v.as_str()).unwrap_or("");
+        let (state, startup) = match state_num {
+            Some(4) => (UnitState::Running, "enabled".to_owned()),
+            Some(2 | 3) => (UnitState::Waiting, "enabled".to_owned()),
+            Some(1) => (UnitState::Stopped, "disabled".to_owned()),
+            _ if state_str.eq_ignore_ascii_case("running") => (UnitState::Running, "enabled".to_owned()),
+            _ if state_str.eq_ignore_ascii_case("ready") || state_str.eq_ignore_ascii_case("queued") => {
+                (UnitState::Waiting, "enabled".to_owned())
+            }
+            _ if state_str.eq_ignore_ascii_case("disabled") => (UnitState::Stopped, "disabled".to_owned()),
+            _ => (UnitState::Unknown, String::new()),
+        };
+        units.push(Unit {
+            name: full_name,
+            system: false,
+            description: cmd.to_owned(),
+            file: PathBuf::from(format!("{task_path}{name}")),
+            folder: found.folder.to_string_lossy().into_owned(),
+            gone: !found.folder.exists(),
+            project: found.project,
+            state,
+            startup,
+            memory: None,
+            cpu: None,
+            cpu_time_ns: None,
+        });
+    }
+
+    for svc in as_list(val.get("services")) {
+        let name = svc.get("Name").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let path_name = svc.get("PathName").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if name.is_empty() || path_name.is_empty() {
+            continue;
+        }
+        let Some(found) = finder.find(path_name) else {
+            continue;
+        };
+        if seen.insert((true, name.to_owned()), ()).is_some() {
+            continue;
+        }
+        let display = svc.get("DisplayName").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let state_str = svc.get("State").and_then(|v| v.as_str()).unwrap_or("");
+        let start_mode = svc.get("StartMode").and_then(|v| v.as_str()).unwrap_or("");
+        let state = if state_str.eq_ignore_ascii_case("running") {
+            UnitState::Running
+        } else if state_str.eq_ignore_ascii_case("start pending")
+            || state_str.eq_ignore_ascii_case("continue pending")
+        {
+            UnitState::Restarting
+        } else if state_str.eq_ignore_ascii_case("stopped") || state_str.eq_ignore_ascii_case("paused") {
+            UnitState::Stopped
+        } else {
+            UnitState::Unknown
+        };
+        let startup = match start_mode.to_ascii_lowercase().as_str() {
+            "auto" => "auto".to_owned(),
+            "manual" => "manual".to_owned(),
+            "disabled" => "disabled".to_owned(),
+            other => other.to_owned(),
+        };
+        units.push(Unit {
+            name: name.to_owned(),
+            system: true,
+            description: if !display.is_empty() && display != name {
+                display.to_owned()
+            } else {
+                path_name.to_owned()
+            },
+            file: PathBuf::from(path_name),
+            folder: found.folder.to_string_lossy().into_owned(),
+            gone: !found.folder.exists(),
+            project: found.project,
+            state,
+            startup,
+            memory: None,
+            cpu: None,
+            cpu_time_ns: None,
+        });
+    }
+
+    units
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn run_with_timeout(mut command: std::process::Command) -> String {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return String::new();
+    };
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    if let Some(mut stdout) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.read_to_string(&mut text);
+            let _ = tx.send(text);
+        });
+    }
+    let text = rx.recv_timeout(TIMEOUT).unwrap_or_else(|_| {
+        let _ = child.kill();
+        String::new()
+    });
+    let _ = child.wait();
+    text
+}
+
+#[cfg(target_os = "macos")]
+fn scan(places: Places) -> Vec<Unit> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let worktrees = places::paseo_home().map(|home| home.join("worktrees"));
+    let finder = Finder::new(places, &home, worktrees);
+    let dirs = [
+        (false, home.join("Library/LaunchAgents")),
+        (true, PathBuf::from("/Library/LaunchAgents")),
+        (true, PathBuf::from("/Library/LaunchDaemons")),
+    ];
+    let live = parse_launchctl_list(&run_with_timeout({
+        let mut cmd = std::process::Command::new("launchctl");
+        cmd.arg("list");
+        cmd
+    }));
+    let mut units = Vec::new();
+    for (system, dir) in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("plist") {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() > MAX_FILE_BYTES {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(found) = finder.find(&text) else {
+                continue;
+            };
+            let label = plist_string(&text, "Label")
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    path.file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("launchd")
+                        .to_owned()
+                });
+            let disabled = plist_bool(&text, "Disabled");
+            let state = live.get(&label).copied().unwrap_or(if disabled {
+                UnitState::Stopped
+            } else {
+                UnitState::Unknown
+            });
+            let startup = if disabled {
+                "disabled"
+            } else if plist_bool(&text, "RunAtLoad") {
+                "run-at-load"
+            } else if plist_bool(&text, "KeepAlive") {
+                "keep-alive"
+            } else {
+                "loaded"
+            }
+            .to_owned();
+            let description = plist_string(&text, "Program")
+                .or_else(|| plist_string(&text, "WorkingDirectory"))
+                .unwrap_or("")
+                .to_owned();
+            units.push(Unit {
+                name: label,
+                system,
+                description,
+                file: path,
+                folder: found.folder.to_string_lossy().into_owned(),
+                gone: !found.folder.exists(),
+                project: found.project,
+                state,
+                startup,
+                memory: None,
+                cpu: None,
+                cpu_time_ns: None,
+            });
+        }
+    }
+    units.sort_by(|a, b| a.name.cmp(&b.name).then(a.system.cmp(&b.system)));
+    units
+}
+
+#[cfg(windows)]
+fn scan(places: Places) -> Vec<Unit> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let worktrees = places::paseo_home().map(|home| home.join("worktrees"));
+    let finder = Finder::new(places, &home, worktrees);
+    let ps_script = concat!(
+        "$tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object { ",
+        "$a = $_.Actions | Select-Object -First 1; ",
+        "[pscustomobject]@{ Name=$_.TaskName; Path=$_.TaskPath; State=[int]$_.State; ",
+        "Cmd=($a.Execute + ' ' + $a.Arguments).Trim(); Cwd=$a.WorkingDirectory } }; ",
+        "$services = Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | ",
+        "Select-Object Name,DisplayName,State,StartMode,PathName; ",
+        "@{ tasks=$tasks; services=$services } | ConvertTo-Json -Depth 3 -Compress"
+    );
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script]);
+    let text = run_with_timeout(cmd);
+    let mut units = parse_windows_units_json(&text, &finder);
+    units.sort_by(|a, b| a.name.cmp(&b.name).then(a.system.cmp(&b.system)));
+    units
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn scan(places: Places) -> Vec<Unit> {
     let home = std::env::home_dir().unwrap_or_default();
     let worktrees = places::paseo_home().map(|home| home.join("worktrees"));
@@ -625,5 +924,55 @@ mod tests {
         assert_eq!(parse("not-found", "inactive", "dead"), UnitState::Missing);
         assert_eq!(parse("bad-setting", "inactive", "dead"), UnitState::Broken);
         assert_eq!(parse("not-found", "active", "running"), UnitState::Running);
+    }
+
+    #[test]
+    fn parses_macos_launchd_plist_and_launchctl_list() {
+        let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.example.worker</string>
+  <key>Program</key><string>/Users/dev/app/bin/worker</string>
+  <key>RunAtLoad</key><true/>
+</dict></plist>"#;
+        assert_eq!(plist_string(plist, "Label"), Some("com.example.worker"));
+        assert_eq!(plist_string(plist, "Program"), Some("/Users/dev/app/bin/worker"));
+        assert!(plist_bool(plist, "RunAtLoad"));
+        assert!(!plist_bool(plist, "Disabled"));
+
+        let list = "PID\tStatus\tLabel\n1234\t0\tcom.example.worker\n-\t1\tcom.example.failed\n-\t0\tcom.example.idle\n";
+        let states = parse_launchctl_list(list);
+        assert_eq!(states.get("com.example.worker"), Some(&UnitState::Running));
+        assert_eq!(states.get("com.example.failed"), Some(&UnitState::Failed));
+        assert_eq!(states.get("com.example.idle"), Some(&UnitState::Waiting));
+    }
+
+    #[test]
+    fn parses_windows_tasks_and_services_json() {
+        let places = Places::from([(
+            "C:\\Users\\dev\\myapp".to_owned(),
+            "C:\\Users\\dev\\myapp".to_owned(),
+        )]);
+        let finder = Finder::new(places, Path::new("C:\\Users\\dev"), None);
+        let json = r#"{
+            "tasks": [
+                {"Name": "SyncWorker", "Path": "\\", "State": 4, "Cmd": "node.exe C:\\Users\\dev\\myapp\\sync.js", "Cwd": "C:\\Users\\dev\\myapp"},
+                {"Name": "OtherTask", "Path": "\\", "State": 3, "Cmd": "notepad.exe", "Cwd": "C:\\Windows"}
+            ],
+            "services": [
+                {"Name": "MyAppSvc", "DisplayName": "My App Daemon", "State": "Running", "StartMode": "Auto", "PathName": "\"C:\\Users\\dev\\myapp\\daemon.exe\" --serve"},
+                {"Name": "Spooler", "DisplayName": "Print Spooler", "State": "Running", "StartMode": "Auto", "PathName": "C:\\Windows\\System32\\spoolsv.exe"}
+            ]
+        }"#;
+        let units = parse_windows_units_json(json, &finder);
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0].name, "SyncWorker");
+        assert!(!units[0].system);
+        assert_eq!(units[0].state, UnitState::Running);
+        assert_eq!(units[0].startup, "enabled");
+        assert_eq!(units[1].name, "MyAppSvc");
+        assert!(units[1].system);
+        assert_eq!(units[1].description, "My App Daemon");
+        assert_eq!(units[1].state, UnitState::Running);
+        assert_eq!(units[1].startup, "auto");
     }
 }

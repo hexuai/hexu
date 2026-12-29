@@ -2156,10 +2156,14 @@ mod tests {
             cpu: 0.0,
             memory: 0,
             disk: Default::default(),
+            net: Default::default(),
             gpu: 0.0,
             vram: 0,
             listening_ports: Vec::new(),
+            active_connections: Vec::new(),
             open_scratch_paths: Vec::new(),
+            threads: 0,
+            open_fds: 0,
         };
         state.processes.snapshot.processes = vec![
             process(u32::MAX - 1, "agent-0", "vite", 3),

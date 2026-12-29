@@ -9,7 +9,8 @@ use crate::icons::Icon;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use crate::processes::ProcessPriority;
 use crate::processes::{
-    DiskSpace, DiskUse, Owner, PERF_HISTORY_LEN, PerfSample, ProcessInfo, ROW_SPARKLINE_LEN,
+    DiskSpace, DiskUse, NetUse, Owner, PERF_HISTORY_LEN, PerfSample, ProcessInfo,
+    ROW_SPARKLINE_LEN,
 };
 use crate::sidebar_tree::{identity_initial, project_location};
 use crate::state::{
@@ -49,14 +50,20 @@ pub const FIRST_CHEVRON_X: f32 = 18.0;
 const ACTION_W: f32 = 36.0;
 const FOLD_HOLD_SECONDS: f64 = 0.45;
 const PID_W: f32 = 76.0;
-/// The memory and the disk column.
+const COMPACT_PID_W: f32 = 58.0;
+/// The memory, disk, and network columns.
 const FIGURE_W: f32 = 84.0;
+const COMPACT_FIGURE_W: f32 = 74.0;
 const GPU_W: f32 = 58.0;
+const COMPACT_GPU_W: f32 = 48.0;
 const VRAM_W: f32 = 78.0;
+const COMPACT_VRAM_W: f32 = 66.0;
 /// The bar in front of the CPU figure.
 const BAR_W: f32 = 56.0;
+const COMPACT_BAR_W: f32 = 44.0;
 /// The CPU column without its bar.
 const NARROW_CPU_W: f32 = 64.0;
+const COMPACT_CPU_W: f32 = 52.0;
 /// What each column gives up in a narrow list, so that names stay readable.
 const TIGHTER_BY: f32 = 14.0;
 /// What the spinner beside the tabs takes with the gap before it.
@@ -71,6 +78,7 @@ pub enum SortColumn {
     Gpu,
     Vram,
     Disk,
+    Network,
     Pid,
 }
 
@@ -106,11 +114,20 @@ impl ResourceMode {
             }
         }
         if self == Self::Expert {
-            if local && cfg!(target_os = "linux") {
-                tabs.push((ProcessView::Units, if wide { "Systemd units" } else { "Units" }));
+            if local && cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+                let label = if cfg!(target_os = "macos") {
+                    if wide { "Launch agents" } else { "Agents" }
+                } else if cfg!(windows) {
+                    if wide { "Tasks & services" } else { "Tasks" }
+                } else if wide {
+                    "Systemd units"
+                } else {
+                    "Units"
+                };
+                tabs.push((ProcessView::Units, label));
             }
             if local {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 tabs.push((ProcessView::Scratch, if wide { "Scratch files" } else { "Scratch" }));
                 tabs.push((ProcessView::AgentData, if wide { "Agent data" } else { "Data" }));
             }
@@ -253,6 +270,9 @@ struct Row {
     gpu: f32,
     vram: u64,
     disk: DiskUse,
+    net: NetUse,
+    session_disk: u64,
+    session_net: u64,
     listening_ports: Vec<u16>,
     /// `None` for a row with nothing below it.
     open: Option<bool>,
@@ -269,23 +289,39 @@ struct Node {
     gpu: f32,
     vram: u64,
     disk: DiskUse,
+    net: NetUse,
+    session_disk: u64,
+    session_net: u64,
     listening_ports: Vec<u16>,
     children: Vec<Self>,
 }
 
 impl Node {
     fn new(kind: RowKind, key: String, name: String, children: Vec<Self>) -> Self {
-        let (own_cpu, own_memory, own_gpu, own_vram, own_disk, mut listening_ports) = match &kind {
-            RowKind::Process { info, .. } => (
-                info.cpu,
-                info.memory,
-                info.gpu,
-                info.vram,
-                info.disk,
-                info.listening_ports.clone(),
-            ),
-            _ => (0.0, 0, 0.0, 0, DiskUse::default(), Vec::new()),
-        };
+        Self::with_session(kind, key, name, children, 0, 0)
+    }
+
+    fn with_session(
+        kind: RowKind,
+        key: String,
+        name: String,
+        children: Vec<Self>,
+        own_session_disk: u64,
+        own_session_net: u64,
+    ) -> Self {
+        let (own_cpu, own_memory, own_gpu, own_vram, own_disk, own_net, mut listening_ports) =
+            match &kind {
+                RowKind::Process { info, .. } => (
+                    info.cpu,
+                    info.memory,
+                    info.gpu,
+                    info.vram,
+                    info.disk,
+                    info.net,
+                    info.listening_ports.clone(),
+                ),
+                _ => (0.0, 0, 0.0, 0, DiskUse::default(), NetUse::default(), Vec::new()),
+            };
         for child in &children {
             listening_ports.extend_from_slice(&child.listening_ports);
         }
@@ -297,6 +333,11 @@ impl Node {
             gpu: own_gpu + children.iter().map(|c| c.gpu).sum::<f32>(),
             vram: own_vram + children.iter().map(|c| c.vram).sum::<u64>(),
             disk: own_disk + children.iter().map(|c| c.disk).sum(),
+            net: own_net + children.iter().map(|c| c.net).sum(),
+            session_disk: own_session_disk
+                .saturating_add(children.iter().map(|c| c.session_disk).sum::<u64>()),
+            session_net: own_session_net
+                .saturating_add(children.iter().map(|c| c.session_net).sum::<u64>()),
             listening_ports,
             kind,
             key,
@@ -338,13 +379,14 @@ impl Node {
     fn push_rows(self, depth: u8, is_open: &impl Fn(&Self, u8) -> bool, rows: &mut Vec<Row>) {
         let open = (!self.children.is_empty()).then(|| is_open(&self, depth));
         // An open process shows its own use, since the rows below it show theirs.
-        let (cpu, memory, gpu, vram, disk, listening_ports) = match &self.kind {
+        let (cpu, memory, gpu, vram, disk, net, listening_ports) = match &self.kind {
             RowKind::Process { info, .. } if open == Some(true) => (
                 info.cpu,
                 info.memory,
                 info.gpu,
                 info.vram,
                 info.disk,
+                info.net,
                 info.listening_ports.clone(),
             ),
             _ => (
@@ -353,6 +395,7 @@ impl Node {
                 self.gpu,
                 self.vram,
                 self.disk,
+                self.net,
                 self.listening_ports,
             ),
         };
@@ -365,6 +408,9 @@ impl Node {
             gpu,
             vram,
             disk,
+            net,
+            session_disk: self.session_disk,
+            session_net: self.session_net,
             listening_ports,
             open,
         });
@@ -459,9 +505,18 @@ fn build_tree(state: &AppState) -> Vec<Node> {
         leftover.entry(key).or_insert((cwd, Vec::new())).1.push(process);
     }
 
+    let owner_session = |key: &str| -> (u64, u64) {
+        state
+            .processes
+            .owner_history
+            .get(key)
+            .map_or((0, 0), |h| (h.total_disk, h.total_net))
+    };
     let agent_node = |id: &str, below: Vec<Node>| {
         let title = state.agents[id].snapshot.display_title().to_owned();
-        Node::new(RowKind::Agent { id: id.to_owned() }, format!("agent {id}"), title, below)
+        let key = format!("agent {id}");
+        let (sd, sn) = owner_session(&key);
+        Node::with_session(RowKind::Agent { id: id.to_owned() }, key, title, below, sd, sn)
     };
     // A subagent goes under the agent that the sidebar shows it with.
     let mut below: BTreeMap<&str, Vec<Node>> = BTreeMap::new();
@@ -503,7 +558,9 @@ fn build_tree(state: &AppState) -> Vec<Node> {
                 let kind = RowKind::LeftoverAgent {
                     label: label.clone(),
                 };
-                Node::new(kind, format!("agent {id}"), label, process_nodes(&processes))
+                let key = format!("agent {id}");
+                let (sd, sn) = owner_session(&key);
+                Node::with_session(kind, key, label, process_nodes(&processes), sd, sn)
             })
             .collect();
         let name = "Not in the sidebar".to_owned();
@@ -511,7 +568,15 @@ fn build_tree(state: &AppState) -> Vec<Node> {
     }
     if !paseo.is_empty() {
         let nodes = process_nodes(&paseo);
-        roots.push(Node::new(RowKind::Paseo, "paseo".into(), "Paseo".into(), nodes));
+        let (sd, sn) = owner_session("paseo");
+        roots.push(Node::with_session(
+            RowKind::Paseo,
+            "paseo".into(),
+            "Paseo".into(),
+            nodes,
+            sd,
+            sn,
+        ));
     }
     roots
 }
@@ -531,6 +596,7 @@ impl ProcessPage {
             SortColumn::Gpu => (b.gpu.round() as u32).cmp(&(a.gpu.round() as u32)),
             SortColumn::Vram => b.vram.cmp(&a.vram),
             SortColumn::Disk => b.disk.total().cmp(&a.disk.total()),
+            SortColumn::Network => b.net.total().cmp(&a.net.total()),
             SortColumn::Pid => pid(b).cmp(&pid(a)),
         };
         let order = if self.reversed { order.reverse() } else { order };
@@ -912,7 +978,10 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
         if (view.mode != ResourceMode::Expert && view.column == SortColumn::Pid)
             || (view.mode == ResourceMode::Simple
-                && matches!(view.column, SortColumn::Gpu | SortColumn::Vram | SortColumn::Disk))
+                && matches!(
+                    view.column,
+                    SortColumn::Gpu | SortColumn::Vram | SortColumn::Disk | SortColumn::Network
+                ))
         {
             view.column = SortColumn::Cpu;
             view.reversed = false;
@@ -1140,19 +1209,22 @@ pub fn show_processes_screen(ui: &mut Ui, state: &mut AppState) {
         }
         let largest = view.rows.iter().map(|row| row.cpu).fold(100.0, f32::max);
         let show_gpu = has_gpu_telemetry(state);
+        let show_net = state.processes.snapshot.has_net_io;
         let list = ListContext {
             state,
             p: &p,
             confirming: view.confirming,
             full_bar: largest,
             show_gpu,
+            show_net,
+            sort_column: view.column,
             mode: view.mode,
             can_end: here,
         };
         let mut still_asking = false;
         list_card(ui, &p, |ui| {
             let io_column = if process_io_label(state) == PROCESS_IO { "I/O" } else { "Disk" };
-            show_column_titles(ui, &p, &mut view, show_gpu, io_column);
+            show_column_titles(ui, &p, &mut view, show_gpu, show_net, io_column);
             for (i, row) in view.rows.iter().enumerate() {
                 if row.depth == 0 {
                     hairline(ui, &p);
@@ -2002,20 +2074,21 @@ fn show_summary(
     }
 
     let net = &state.fs_stats.snapshot.kernel.net;
+    let tracked_net: NetUse = snapshot.processes.iter().map(|p| p.net).sum();
+    let use_tracked_net = net.ifaces.is_empty() && snapshot.has_net_io;
     let net_history = match window {
         GraphWindow::FifteenMin if state.fs_stats.history_15m.len() >= 2 => {
             &state.fs_stats.history_15m
         }
         _ => &state.fs_stats.history,
     };
-    let has_net_graph = mode != ResourceMode::Simple && net_history.len() >= 2 && !net.ifaces.is_empty();
-    let net_graph = has_net_graph.then(|| {
+    let net_graph = if mode != ResourceMode::Simple && net_history.len() >= 2 && !net.ifaces.is_empty() {
         let peak = net_history
             .iter()
             .map(|s| s.rx_bps.max(s.tx_bps))
             .max()
             .unwrap_or(0);
-        TileGraph {
+        Some(TileGraph {
             primary: net_history.iter().map(|s| s.rx_bps as f32).collect(),
             primary_color: Tone::Info.fill(p),
             secondary: Some((
@@ -2025,21 +2098,54 @@ fn show_summary(
             y_max: (peak as f32 * 1.15).max(1024.0),
             window,
             scrub: TileScrubKind::NetRate,
-        }
-    });
+        })
+    } else if has_graph && use_tracked_net {
+        let peak = history
+            .iter()
+            .map(|s| s.net_rx.max(s.net_tx))
+            .max()
+            .unwrap_or(0);
+        Some(TileGraph {
+            primary: history.iter().map(|s| s.net_rx as f32).collect(),
+            primary_color: Tone::Info.fill(p),
+            secondary: Some((
+                history.iter().map(|s| s.net_tx as f32).collect(),
+                Tone::Warning.fill(p),
+            )),
+            y_max: (peak as f32 * 1.15).max(1024.0),
+            window,
+            scrub: TileScrubKind::NetRate,
+        })
+    } else {
+        None
+    };
+    let (net_rx_shown, net_tx_shown, has_any_net) = if !net.ifaces.is_empty() {
+        (net.rx_bps, net.tx_bps, true)
+    } else if use_tracked_net {
+        (tracked_net.rx, tracked_net.tx, true)
+    } else {
+        (0, 0, false)
+    };
+    let net_detail = if !net.ifaces.is_empty() && snapshot.has_net_io && tracked_net.total() > 0 {
+        format!("{} tracked", format_rate(tracked_net.total()))
+    } else if use_tracked_net {
+        "tracked TCP".to_owned()
+    } else {
+        String::new()
+    };
     tiles.push(Tile {
         label: "Network",
         icon: Icon::Network,
-        value: if net.ifaces.is_empty() {
+        value: if !has_any_net {
             "—".to_owned()
         } else {
-            format_rate(net.rx_bps.saturating_add(net.tx_bps))
+            format_rate(net_rx_shown.saturating_add(net_tx_shown))
         },
-        detail: String::new(),
-        foot: Foot::Text(if net.ifaces.is_empty() {
+        detail: net_detail,
+        foot: Foot::Text(if !has_any_net {
             String::new()
         } else {
-            net_split(net.rx_bps, net.tx_bps)
+            net_split(net_rx_shown, net_tx_shown)
         }),
         graph: net_graph,
         tooltip: None,
@@ -2413,11 +2519,13 @@ fn show_summary_detail(
                             );
                             bytes(ui, "Peak tracked resident memory", peak(|s| s.memory));
                             bytes(ui, "Installed memory", snapshot.total_memory);
+                            if fs.sampled_secs != 0 && kernel.mem.swap_total_bytes > 0 {
+                                bytes(ui, "Host swap used", kernel.mem.swap_used_bytes);
+                                bytes(ui, "Host swap capacity", kernel.mem.swap_total_bytes);
+                            }
                             if fs.sampled_secs != 0
                                 && (cfg!(target_os = "linux") || state.is_remote_resources())
                             {
-                                bytes(ui, "Host swap used", kernel.mem.swap_used_bytes);
-                                bytes(ui, "Host swap capacity", kernel.mem.swap_total_bytes);
                                 bytes(ui, "Host dirty pages", kernel.mem.dirty_bytes);
                                 bytes(ui, "Host writeback", kernel.mem.writeback_bytes);
                                 stat(
@@ -2516,16 +2624,26 @@ fn show_summary_detail(
                         }
                         "Network" => {
                             let net = &kernel.net;
+                            if snapshot.has_net_io {
+                                let tracked: NetUse =
+                                    snapshot.processes.iter().map(|p| p.net).sum();
+                                rate(ui, "Tracked TCP receive", tracked.rx);
+                                rate(ui, "Tracked TCP transmit", tracked.tx);
+                                rate(ui, "Peak tracked receive", peak(|s| s.net_rx));
+                                rate(ui, "Peak tracked transmit", peak(|s| s.net_tx));
+                            }
                             if net.ifaces.is_empty() {
-                                stat(
-                                    ui,
-                                    "Host network",
-                                    if fs.sampled_secs == 0 {
-                                        "Waiting for telemetry".to_owned()
-                                    } else {
-                                        "No interface telemetry available".to_owned()
-                                    },
-                                );
+                                if !snapshot.has_net_io {
+                                    stat(
+                                        ui,
+                                        "Host network",
+                                        if fs.sampled_secs == 0 {
+                                            "Waiting for telemetry".to_owned()
+                                        } else {
+                                            "No interface telemetry available".to_owned()
+                                        },
+                                    );
+                                }
                             } else {
                                 rate(ui, "Host receive", net.rx_bps);
                                 rate(ui, "Host transmit", net.tx_bps);
@@ -2783,13 +2901,16 @@ struct Columns {
     gpu: Option<f32>,
     vram: Option<f32>,
     disk: Option<f32>,
+    net: Option<f32>,
     pid: Option<f32>,
     name: f32,
     bars: bool,
+    bar_w: f32,
+    cpu_w: f32,
 }
 
 impl Columns {
-    fn new(row: Rect, show_gpu: bool, mode: ResourceMode) -> Self {
+    fn new(row: Rect, show_gpu: bool, show_net: bool, mode: ResourceMode) -> Self {
         let at_least = |width: f32| row.width() >= ui_row(width);
         let mut right = row.right() - ACTION_W;
         if !show_gpu || mode == ResourceMode::Simple {
@@ -2800,6 +2921,10 @@ impl Columns {
             }
             let less = if at_least(480.0) { 0.0 } else { TIGHTER_BY };
             let figure_w = ui_row(FIGURE_W - less);
+            let net = (show_net && mode != ResourceMode::Simple && at_least(520.0)).then_some(right);
+            if net.is_some() {
+                right -= figure_w;
+            }
             // In a narrow window names need the room more.
             let disk = (mode != ResourceMode::Simple && at_least(400.0)).then_some(right);
             if disk.is_some() {
@@ -2807,50 +2932,70 @@ impl Columns {
             }
             let memory = at_least(280.0).then_some(right);
             let cpu = if memory.is_some() { right - figure_w } else { right };
-            let cpu_w = if bars { BAR_W + 12.0 } else { 0.0 } + ui_row(NARROW_CPU_W - less);
+            let cpu_text_w = ui_row(NARROW_CPU_W - less);
+            let cpu_w = if bars { BAR_W + 12.0 } else { 0.0 } + cpu_text_w;
             return Self {
                 cpu,
                 memory,
                 gpu: None,
                 vram: None,
                 disk,
+                net,
                 pid,
                 name: cpu - cpu_w,
                 bars,
+                bar_w: BAR_W,
+                cpu_w: cpu_text_w,
             };
         }
 
-        let bars = at_least(780.0);
+        let compact = show_net && !at_least(960.0);
+        let bar_w = if compact { COMPACT_BAR_W } else { BAR_W };
+        let pid_w = ui_row(if compact { COMPACT_PID_W } else { PID_W });
+        let base_fig_w = if compact { COMPACT_FIGURE_W } else { FIGURE_W };
+        let gpu_w = ui_row(if compact { COMPACT_GPU_W } else { GPU_W });
+        let vram_w = ui_row(if compact { COMPACT_VRAM_W } else { VRAM_W });
+        let base_cpu_w = if compact { COMPACT_CPU_W } else { NARROW_CPU_W };
+
+        let bars = at_least(if compact { 760.0 } else { 780.0 });
         let pid = (mode == ResourceMode::Expert && at_least(720.0)).then_some(right);
         if pid.is_some() {
-            right -= ui_row(PID_W);
+            right -= pid_w;
         }
         let less = if at_least(540.0) { 0.0 } else { TIGHTER_BY };
-        let figure_w = ui_row(FIGURE_W - less);
+        let figure_w = ui_row(base_fig_w - less);
+        let net = (show_net && at_least(660.0)).then_some(right);
+        if net.is_some() {
+            right -= figure_w;
+        }
         let disk = at_least(620.0).then_some(right);
         if disk.is_some() {
             right -= figure_w;
         }
         let vram = at_least(520.0).then_some(right);
         if vram.is_some() {
-            right -= ui_row(VRAM_W);
+            right -= vram_w;
         }
         let gpu = at_least(460.0).then_some(right);
         if gpu.is_some() {
-            right -= ui_row(GPU_W);
+            right -= gpu_w;
         }
         let memory = at_least(340.0).then_some(right);
         let cpu = if memory.is_some() { right - figure_w } else { right };
-        let cpu_w = if bars { BAR_W + 12.0 } else { 0.0 } + ui_row(NARROW_CPU_W - less);
+        let cpu_text_w = ui_row(base_cpu_w - less);
+        let cpu_w = if bars { bar_w + 10.0 } else { 0.0 } + cpu_text_w;
         Self {
             cpu,
             memory,
             gpu,
             vram,
             disk,
+            net,
             pid,
             name: cpu - cpu_w,
             bars,
+            bar_w,
+            cpu_w: cpu_text_w,
         }
     }
 }
@@ -3004,6 +3149,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
         SortColumn::Gpu => SortColumn::Gpu,
         SortColumn::Vram => SortColumn::Vram,
         SortColumn::Disk => SortColumn::Disk,
+        SortColumn::Network => SortColumn::Network,
         SortColumn::Memory | SortColumn::Name | SortColumn::Pid => SortColumn::Memory,
     };
     let (metric_label, total_fmt): (&'static str, fn(f64) -> String) = match metric {
@@ -3011,6 +3157,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
         SortColumn::Gpu => ("GPU share", |v| format_cpu(v as f32)),
         SortColumn::Vram => ("VRAM share", |v| format_memory(v as u64)),
         SortColumn::Disk => ("Disk share", |v| format_rate(v as u64)),
+        SortColumn::Network => ("Network share", |v| format_rate(v as u64)),
         _ => ("RAM share", |v| format_memory(v as u64)),
     };
 
@@ -3024,6 +3171,7 @@ fn show_footprint_bar(ui: &mut Ui, p: &Palette, view: &mut ProcessPage) {
             SortColumn::Gpu => f64::from(row.gpu),
             SortColumn::Vram => row.vram as f64,
             SortColumn::Disk => row.disk.total() as f64,
+            SortColumn::Network => row.net.total() as f64,
             _ => row.memory as f64,
         };
         if val <= 0.0 {
@@ -3275,6 +3423,26 @@ fn show_folder_footprint_bar(
     action
 }
 
+fn format_uptime(started_at: i64) -> Option<String> {
+    if started_at <= 0 {
+        return None;
+    }
+    let now = jiff::Timestamp::now().as_second();
+    let secs = (now - started_at).max(0) as u64;
+    let mins = secs / 60;
+    let hours = mins / 60;
+    let days = hours / 24;
+    Some(if days > 0 {
+        format!("{days}d {}h", hours % 24)
+    } else if hours > 0 {
+        format!("{hours}h {}m", mins % 60)
+    } else if mins > 0 {
+        format!("{mins}m {}s", secs % 60)
+    } else {
+        format!("{secs}s")
+    })
+}
+
 /// Inspector drawer beneath a clicked leaf process row.
 fn show_process_inspector(
     ui: &mut Ui,
@@ -3287,7 +3455,19 @@ fn show_process_inspector(
     let has_cwd = info.live_cwd.as_deref().is_some_and(|c| !c.is_empty());
     let has_ports = !info.listening_ports.is_empty();
     let has_scratch = !info.open_scratch_paths.is_empty();
+    let uptime = format_uptime(info.started_at);
+    let has_meta = uptime.is_some()
+        || info.threads > 0
+        || info.open_fds > 0
+        || info.net.total() > 0;
+    let has_conns = !info.active_connections.is_empty();
     if has_cwd {
+        lines += 1;
+    }
+    if has_meta {
+        lines += 1;
+    }
+    if has_conns {
         lines += 1;
     }
     if has_ports || has_scratch {
@@ -3438,6 +3618,102 @@ fn show_process_inspector(
         y += row_h;
     }
 
+    // Metadata strip: uptime, threads, open fds/handles, live net rate
+    if has_meta {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(up) = uptime {
+            parts.push(format!("up {up}"));
+        }
+        if info.threads > 0 {
+            parts.push(plural(info.threads as usize, "thread"));
+        }
+        if info.open_fds > 0 {
+            let noun = if cfg!(windows) { "handle" } else { "fd" };
+            parts.push(plural(info.open_fds as usize, noun));
+        }
+        if info.net.total() > 0 {
+            parts.push(format!("net {}", net_split(info.net.rx, info.net.tx)));
+        }
+        let mw = paint_cached_text(
+            ui.painter(),
+            Pos2::new(x, y),
+            Align2::LEFT_CENTER,
+            "info",
+            ui_mono(10.5),
+            p.foreground_extra_muted,
+        )
+        .width();
+        paint_truncated_text(
+            ui.painter(),
+            x + mw + 8.0,
+            y,
+            (right - (x + mw + 8.0)).max(0.0),
+            &parts.join(" · "),
+            ui_mono(10.5),
+            p.foreground_muted,
+        );
+        y += row_h;
+    }
+
+    // Live remote TCP connections
+    if has_conns {
+        let mut cx = x;
+        let cw = paint_cached_text(
+            ui.painter(),
+            Pos2::new(cx, y),
+            Align2::LEFT_CENTER,
+            "tcp",
+            ui_mono(10.5),
+            p.foreground_extra_muted,
+        )
+        .width();
+        cx += cw + 8.0;
+        for (ci, conn) in info.active_connections.iter().take(4).enumerate() {
+            let label = if conn.rate.total() > 0 {
+                format!("{} ({})", conn.remote, format_rate(conn.rate.total()))
+            } else {
+                conn.remote.clone()
+            };
+            let g = ui
+                .painter()
+                .layout_no_wrap(label, ui_mono(10.5), p.foreground_muted);
+            let w = (g.size().x + 10.0).ceil();
+            if cx + w > right {
+                break;
+            }
+            let prect = Rect::from_min_size(
+                Pos2::new(cx, (y - 8.5).round_to_pixels(ui.pixels_per_point())),
+                Vec2::new(w, 17.0),
+            );
+            let resp = ui
+                .interact(prect, slot.id.with(("insp_conn", info.pid, ci)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect(
+                prect,
+                CornerRadius::same(4),
+                if resp.hovered() { hover_fill(p) } else { p.surface1 },
+                Stroke::new(1.0, p.border),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter()
+                .galley(prect.center() - g.size() * 0.5, g, p.foreground_muted);
+            if resp.clicked() {
+                action = Some(Action::CopyToast(
+                    conn.remote.clone(),
+                    format!("Copied {}", conn.remote),
+                ));
+            }
+            let tip = if conn.rate.total() > 0 {
+                format!("{}\n{}\nClick to copy", conn.remote, net_split(conn.rate.rx, conn.rate.tx))
+            } else {
+                format!("{}\nClick to copy", conn.remote)
+            };
+            tooltip(resp, p, &tip, None);
+            cx += w + 6.0;
+        }
+        y += row_h;
+    }
+
     // Row 3: Listening port URL chips & open scratch paths
     if has_ports || has_scratch {
         let mut cx = x;
@@ -3508,11 +3784,18 @@ fn show_process_inspector(
     action
 }
 
-fn show_column_titles(ui: &mut Ui, p: &Palette, view: &mut ProcessPage, show_gpu: bool, io_column: &str) {
+fn show_column_titles(
+    ui: &mut Ui,
+    p: &Palette,
+    view: &mut ProcessPage,
+    show_gpu: bool,
+    show_net: bool,
+    io_column: &str,
+) {
     let size = Vec2::new(ui.available_width(), ui_row(32.0));
     let (row, slot) = ui.allocate_exact_size(size, Sense::hover());
     let cy = row.center().y;
-    let columns = Columns::new(row, show_gpu, view.mode);
+    let columns = Columns::new(row, show_gpu, show_net, view.mode);
     let font = ui_font(Weight::Medium, 12.0);
     let titles = [
         (SortColumn::Name, "Name", Some(row.left() + 16.0)),
@@ -3521,6 +3804,7 @@ fn show_column_titles(ui: &mut Ui, p: &Palette, view: &mut ProcessPage, show_gpu
         (SortColumn::Gpu, "GPU", columns.gpu),
         (SortColumn::Vram, "VRAM", columns.vram),
         (SortColumn::Disk, io_column, columns.disk),
+        (SortColumn::Network, "Net", columns.net),
         (SortColumn::Pid, "PID", columns.pid),
     ];
     for (column, title, at) in titles {
@@ -3651,6 +3935,8 @@ struct ListContext<'a> {
     /// CPU use that fills a row's bar.
     full_bar: f32,
     show_gpu: bool,
+    show_net: bool,
+    sort_column: SortColumn,
     mode: ResourceMode,
     can_end: bool,
 }
@@ -3686,7 +3972,7 @@ fn show_row(
     }
     paint_hover(ui, p, resp.id, rect, radius, hovered || has_open_menu(ui, &resp));
     flow::opens(&resp);
-    let columns = Columns::new(rect, list.show_gpu, list.mode);
+    let columns = Columns::new(rect, list.show_gpu, list.show_net, list.mode);
     let cy = rect.center().y;
     for level in 0..row.depth {
         let x = rect.left() + FIRST_CHEVRON_X + f32::from(level) * INDENT;
@@ -3849,11 +4135,29 @@ fn show_row(
         });
     }
     let disk_left = columns.vram.or(columns.gpu).or(columns.memory);
-    let disk = disk_left.zip(columns.disk).filter(|_| row.disk.total() >= 512);
+    let disk = disk_left
+        .zip(columns.disk)
+        .filter(|_| row.disk.total() >= 512 || row.session_disk >= 1024);
     let disk = disk.map(|(left, disk)| Rect::from_x_y_ranges(left + 12.0..=disk, rect.y_range()));
-    if let Some(disk) = disk.filter(|disk| pointer_in(ui, *disk)) {
+    let net_left = columns.disk.or(disk_left);
+    let net = net_left
+        .zip(columns.net)
+        .filter(|_| row.net.total() >= 512 || row.session_net >= 1024);
+    let net = net.map(|(left, net)| Rect::from_x_y_ranges(left + 12.0..=net, rect.y_range()));
+    if let Some(net) = net.filter(|net| pointer_in(ui, *net)) {
+        let resp = ui.interact(net, resp.id.with("net"), Sense::hover());
+        let mut tip = net_split(row.net.rx, row.net.tx);
+        if row.session_net >= 1024 {
+            tip.push_str(&format!("\nSession total: {}", format_memory(row.session_net)));
+        }
+        tooltip(resp, p, &tip, None);
+    } else if let Some(disk) = disk.filter(|disk| pointer_in(ui, *disk)) {
         let resp = ui.interact(disk, resp.id.with("disk"), Sense::hover());
-        tooltip(resp, p, &disk_text(row.disk), None);
+        let mut tip = disk_text(row.disk);
+        if row.session_disk >= 1024 {
+            tip.push_str(&format!("\nSession total: {}", format_memory(row.session_disk)));
+        }
+        tooltip(resp, p, &tip, None);
     } else if let Some(command) = full_command {
         text_tooltip(resp, p, &command, ui_mono(12.0));
     }
@@ -3973,22 +4277,40 @@ fn paint_figures(
     let tone = cpu_tone(row.cpu, list.state.processes.snapshot.cores);
     let idle = row.cpu < 0.5;
     if columns.bars {
-        let left = columns.cpu - ui_row(NARROW_CPU_W) - BAR_W + 8.0;
-        let owner_hist = list
-            .state
-            .processes
-            .owner_cpu_history
-            .get(&row.key)
-            .filter(|h| h.len() >= 2);
-        let spark_peak = owner_hist.map_or(0.0f32, |h| h.iter().copied().fold(0.0f32, f32::max));
-        if let Some(hist) = owner_hist.filter(|_| spark_peak >= 0.5) {
+        let left = columns.cpu - columns.cpu_w - columns.bar_w + 8.0;
+        let owner_hist = list.state.processes.owner_history.get(&row.key);
+        let spark_series: Option<(Vec<f32>, f32, f32, Color32)> = owner_hist.and_then(|h| {
+            match list.sort_column {
+                SortColumn::Disk if h.disk.len() >= 2 => {
+                    let vals: Vec<f32> = h.disk.iter().map(|&v| v as f32).collect();
+                    let peak = vals.iter().copied().fold(0.0f32, f32::max);
+                    (peak >= 512.0).then_some((vals, peak, 64.0 * 1024.0, Tone::Info.fill(p)))
+                }
+                SortColumn::Network if h.net.len() >= 2 => {
+                    let vals: Vec<f32> = h.net.iter().map(|&v| v as f32).collect();
+                    let peak = vals.iter().copied().fold(0.0f32, f32::max);
+                    (peak >= 512.0).then_some((vals, peak, 16.0 * 1024.0, p.accent_bright))
+                }
+                SortColumn::Gpu if h.gpu.len() >= 2 => {
+                    let vals: Vec<f32> = h.gpu.iter().copied().collect();
+                    let peak = vals.iter().copied().fold(0.0f32, f32::max);
+                    (peak >= 0.5).then_some((vals, peak, 50.0, Tone::Warning.fill(p)))
+                }
+                _ if h.cpu.len() >= 2 => {
+                    let vals: Vec<f32> = h.cpu.iter().copied().collect();
+                    let peak = vals.iter().copied().fold(0.0f32, f32::max);
+                    let color = tone.map_or(p.meter(), |t| t.fill(p));
+                    (peak >= 0.5).then_some((vals, peak, 50.0, color))
+                }
+                _ => None,
+            }
+        });
+        if let Some((vals, spark_peak, floor, color)) = spark_series {
             let spark_rect = Rect::from_min_size(
                 Pos2::new(left, (cy - 6.0).round_to_pixels(ui.pixels_per_point())),
-                Vec2::new(BAR_W, 12.0),
+                Vec2::new(columns.bar_w, 12.0),
             );
-            let vals: Vec<f32> = hist.iter().copied().collect();
-            let color = tone.map_or(p.meter(), |t| t.fill(p));
-            let y_max = (spark_peak * 1.15).max(50.0);
+            let y_max = (spark_peak * 1.15).max(floor);
             paint_area_graph(
                 ui.painter(),
                 p,
@@ -4004,7 +4326,7 @@ fn paint_figures(
         } else if !idle {
             let bar = Rect::from_min_size(
                 Pos2::new(left, (cy - 2.0).round_to_pixels(ui.pixels_per_point())),
-                Vec2::new(BAR_W, 4.0),
+                Vec2::new(columns.bar_w, 4.0),
             );
             let share = row.cpu / list.full_bar;
             let color = tone.map_or(p.meter(), |tone| tone.fill(p));
@@ -4058,6 +4380,15 @@ fn paint_figures(
     if let Some(x) = columns.disk {
         paint(x, format_rate(disk), color);
     }
+    if let Some(x) = columns.net {
+        let net = row.net.total();
+        let net_color = match net {
+            ..512 => p.foreground_extra_muted,
+            512..1_048_576 => p.foreground_muted,
+            _ => p.foreground,
+        };
+        paint(x, format_rate(net), net_color);
+    }
     if let (Some(x), Some(pid)) = (columns.pid, pid) {
         paint(x, pid.to_string(), p.foreground_extra_muted);
     }
@@ -4089,12 +4420,56 @@ mod tests {
                 read: 1024,
                 written: u64::from(pid),
             },
+            net: NetUse::default(),
             gpu: 0.0,
             vram: 0,
             live_cwd: None,
             listening_ports: Vec::new(),
+            active_connections: Vec::new(),
             open_scratch_paths: Vec::new(),
+            threads: 0,
+            open_fds: 0,
         }
+    }
+
+    #[test]
+    fn project_rows_roll_up_network_and_session_totals() {
+        let mut st = state();
+        let make_agent = |id: &str| {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                cwd: "/w/proj".into(),
+                status: "running".into(),
+                title: Some(format!("Agent {id}")),
+                ..Default::default()
+            };
+            let mut entry = AgentEntry::from_snapshot(snap, None);
+            entry.project_label = "Proj".into();
+            entry
+        };
+        st.agents.insert("a1".into(), make_agent("a1"));
+        st.agents.insert("a2".into(), make_agent("a2"));
+        let mut p1 = process(10, 1, "a1", "node", 10.0);
+        p1.net = NetUse { rx: 4000, tx: 1000 };
+        let mut p2 = process(20, 1, "a2", "python", 20.0);
+        p2.net = NetUse { rx: 2000, tx: 3000 };
+        st.processes.apply_remote(crate::processes::ProcessSnapshot {
+            processes: vec![p1, p2],
+            cores: 8,
+            total_memory: 16 << 30,
+            has_net_io: true,
+            ..Default::default()
+        });
+        let mut page = ProcessPage::default();
+        page.rebuild(&st);
+        let proj = page
+            .rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::Project { .. }))
+            .expect("project row");
+        assert_eq!(proj.net, NetUse { rx: 6000, tx: 4000 });
+        assert!(proj.session_net >= 10_000, "session_net={}", proj.session_net);
+        assert!(proj.session_disk > 0, "session_disk={}", proj.session_disk);
     }
 
     #[test]
@@ -4587,11 +4962,20 @@ mod tests {
     #[test]
     fn gpu_columns_only_appear_when_gpu_telemetry_is_present() {
         let row = Rect::from_min_size(Pos2::ZERO, Vec2::new(860.0, 30.0));
-        let without = Columns::new(row, false, ResourceMode::Expert);
-        assert!(without.gpu.is_none() && without.vram.is_none());
-        let with = Columns::new(row, true, ResourceMode::Expert);
+        let without = Columns::new(row, false, false, ResourceMode::Expert);
+        assert!(without.gpu.is_none() && without.vram.is_none() && without.net.is_none());
+        let with = Columns::new(row, true, false, ResourceMode::Expert);
         assert!(with.gpu.is_some() && with.vram.is_some() && with.disk.is_some() && with.pid.is_some());
         assert!(with.name > 250.0);
+        let with_net = Columns::new(row, true, true, ResourceMode::Expert);
+        assert!(
+            with_net.gpu.is_some()
+                && with_net.vram.is_some()
+                && with_net.disk.is_some()
+                && with_net.net.is_some()
+                && with_net.pid.is_some()
+        );
+        assert!(with_net.name > 200.0);
     }
 
     #[test]

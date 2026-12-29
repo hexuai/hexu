@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+mod net_io;
 #[cfg(any(target_os = "macos", windows))]
 mod portable;
 
@@ -23,7 +25,7 @@ pub const PERF_HISTORY_LEN: usize = 60;
 /// Number of samples kept per agent/owner for inline row sparklines on the Running tab.
 pub const ROW_SPARKLINE_LEN: usize = 20;
 
-/// One point in the live Resources CPU / Memory / Disk / GPU / VRAM graph history.
+/// One point in the live Resources CPU / Memory / Disk / Network / GPU / VRAM graph history.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PerfSample {
     /// Total CPU percent across all tracked processes (100 = 1 core).
@@ -34,6 +36,12 @@ pub struct PerfSample {
     pub disk_read: u64,
     /// Total written bytes/s. Windows counters include non-disk I/O.
     pub disk_write: u64,
+    /// Total tracked TCP receive bytes/s.
+    pub net_rx: u64,
+    /// Total tracked TCP transmit bytes/s.
+    pub net_tx: u64,
+    /// Whether per-process network I/O telemetry was available for this sample.
+    pub has_net_io: bool,
     /// Latest home filesystem reading in this history bucket.
     pub disk_space: Option<(Instant, DiskSpace)>,
     /// Peak GPU utilization across GPUs (0..=100), or tracked process GPU use if available.
@@ -49,6 +57,9 @@ impl PerfSample {
             memory: self.memory.max(other.memory),
             disk_read: self.disk_read.max(other.disk_read),
             disk_write: self.disk_write.max(other.disk_write),
+            net_rx: self.net_rx.max(other.net_rx),
+            net_tx: self.net_tx.max(other.net_tx),
+            has_net_io: self.has_net_io || other.has_net_io,
             disk_space: other.disk_space,
             gpu: match (self.gpu, other.gpu) {
                 (Some(a), Some(b)) => Some(a.max(b)),
@@ -58,6 +69,32 @@ impl PerfSample {
                 (Some(a), Some(b)) => Some(a.max(b)),
                 (a, b) => a.or(b),
             },
+        }
+    }
+}
+
+/// Per-owner inline sparkline history and cumulative session I/O totals.
+#[derive(Clone, Debug)]
+pub struct OwnerHistory {
+    pub cpu: VecDeque<f32>,
+    pub disk: VecDeque<u64>,
+    pub net: VecDeque<u64>,
+    pub gpu: VecDeque<f32>,
+    /// Cumulative disk bytes (read + write) observed while monitoring.
+    pub total_disk: u64,
+    /// Cumulative network bytes (rx + tx) observed while monitoring.
+    pub total_net: u64,
+}
+
+impl Default for OwnerHistory {
+    fn default() -> Self {
+        Self {
+            cpu: VecDeque::with_capacity(ROW_SPARKLINE_LEN),
+            disk: VecDeque::with_capacity(ROW_SPARKLINE_LEN),
+            net: VecDeque::with_capacity(ROW_SPARKLINE_LEN),
+            gpu: VecDeque::with_capacity(ROW_SPARKLINE_LEN),
+            total_disk: 0,
+            total_net: 0,
         }
     }
 }
@@ -148,6 +185,50 @@ impl std::iter::Sum for DiskUse {
     }
 }
 
+/// Network bytes received and transmitted per second across a process's sockets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetUse {
+    pub rx: u64,
+    pub tx: u64,
+}
+
+impl NetUse {
+    pub const fn total(self) -> u64 {
+        self.rx.saturating_add(self.tx)
+    }
+
+    pub(crate) fn per_second(self, seconds: f64) -> Self {
+        Self {
+            rx: (self.rx as f64 / seconds) as u64,
+            tx: (self.tx as f64 / seconds) as u64,
+        }
+    }
+}
+
+impl std::ops::Add for NetUse {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            rx: self.rx.saturating_add(other.rx),
+            tx: self.tx.saturating_add(other.tx),
+        }
+    }
+}
+
+impl std::iter::Sum for NetUse {
+    fn sum<I: Iterator<Item = Self>>(uses: I) -> Self {
+        uses.fold(Self::default(), std::ops::Add::add)
+    }
+}
+
+/// One active remote TCP endpoint held by a tracked process.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetConnection {
+    pub remote: String,
+    pub rate: NetUse,
+}
+
 /// Size of a file system in bytes, and what is left of it for this user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiskSpace {
@@ -172,14 +253,26 @@ pub struct ProcessInfo {
     pub memory: u64,
     /// Read and write bytes per second. Windows counters include non-disk I/O.
     pub disk: DiskUse,
+    /// Network receive and transmit bytes per second across TCP sockets.
+    #[serde(default)]
+    pub net: NetUse,
     /// Percent of one GPU (`0.0..=100.0` per GPU, summed across GPUs).
     pub gpu: f32,
     /// Resident or allocated VRAM in bytes.
     pub vram: u64,
     /// TCP listening ports (`LISTEN`) held by this process.
     pub listening_ports: Vec<u16>,
+    /// Active remote TCP connections for the leaf process inspector (top endpoints).
+    #[serde(default)]
+    pub active_connections: Vec<NetConnection>,
     /// Open scratch files held by this process (for live scratch linking).
     pub open_scratch_paths: Vec<String>,
+    /// Number of OS threads in this process (0 when unknown).
+    #[serde(default)]
+    pub threads: u32,
+    /// Number of open file descriptors / handles (0 when unknown).
+    #[serde(default)]
+    pub open_fds: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -192,6 +285,9 @@ pub struct ProcessSnapshot {
     pub space: Option<DiskSpace>,
     /// Physical GPUs on this computer that report utilization or VRAM.
     pub gpus: Vec<GpuInfo>,
+    /// Whether per-process network I/O telemetry is available for this snapshot.
+    #[serde(default)]
+    pub has_net_io: bool,
     /// Inotify instances & watches held by tracked processes.
     pub inotify_instances: u64,
     pub inotify_watches: u64,
@@ -373,6 +469,7 @@ struct Stat {
     own_time: u64,
     /// Time of children that ended and were waited for.
     ended_children_time: u64,
+    threads: u32,
     started: u64,
     resident_pages: u64,
 }
@@ -387,6 +484,7 @@ fn parse_stat(text: &str) -> Option<Stat> {
         parent: u32::try_from(number(1)?).ok()?,
         own_time: number(11)? + number(12)?,
         ended_children_time: number(13)? + number(14)?,
+        threads: number(17).and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
         started: number(19)?,
         resident_pages: number(21)?,
     })
@@ -458,6 +556,8 @@ struct Sampler {
     total_memory: u64,
     home: Option<PathBuf>,
     gpu: GpuSampler,
+    #[cfg(target_os = "linux")]
+    net: net_io::NetSampler,
     known: HashMap<u32, Known>,
     /// The open files of the processes with an owner, and when each process started.
     open_files: HashMap<u32, (u64, TrackedFdMeta)>,
@@ -490,6 +590,8 @@ impl Sampler {
             total_memory,
             home: std::env::home_dir(),
             gpu,
+            #[cfg(target_os = "linux")]
+            net: net_io::NetSampler::new(),
             known: HashMap::new(),
             open_files: HashMap::new(),
             samples: 0,
@@ -615,12 +717,24 @@ impl Sampler {
             .filter_map(|(&pid, now)| owners.get(&pid)?.as_ref().map(|_| (pid, now.stat.started)))
             .collect();
         let gpu_snapshot = self.gpu.sample(&tracked, elapsed);
+        #[cfg(target_os = "linux")]
+        let net_sample = if self.root == Path::new("/proc") {
+            self.net.sample(elapsed)
+        } else {
+            net_io::NetSample::default()
+        };
+        #[cfg(target_os = "linux")]
+        let has_net_io = net_sample.available;
+        #[cfg(not(target_os = "linux"))]
+        let has_net_io = false;
         let listen_inodes = read_listening_tcp_inodes(&self.root);
         let mut read_before = std::mem::take(&mut self.open_files);
         let mut open_files = HashMap::with_capacity(read_before.len());
         self.samples = self.samples.wrapping_add(1);
         let mut total_inotify_instances = 0u64;
         let mut total_inotify_watches = 0u64;
+        #[cfg(target_os = "linux")]
+        let mut pid_inodes: Vec<(u32, u32, Vec<u64>)> = Vec::with_capacity(tracked.len());
         let mut processes: Vec<ProcessInfo> = self
             .known
             .iter()
@@ -665,6 +779,10 @@ impl Sampler {
                         inspect_tracked_pid_fds(&self.root, *pid, &listen_inodes, counted)
                     }
                 };
+                #[cfg(target_os = "linux")]
+                if !fd_meta.socket_inodes.is_empty() {
+                    pid_inodes.push((*pid, now.stat.parent, fd_meta.socket_inodes.clone()));
+                }
                 open_files.insert(*pid, (now.stat.started, fd_meta.clone()));
                 total_inotify_instances = total_inotify_instances.saturating_add(fd_meta.inotify_instances);
                 total_inotify_watches = total_inotify_watches.saturating_add(fd_meta.inotify_watches);
@@ -682,13 +800,33 @@ impl Sampler {
                     cpu: (cpu * 10.0).round() as f32 / 10.0,
                     memory: now.stat.resident_pages * self.page_size,
                     disk: seconds.map_or_else(DiskUse::default, |s| moved.per_second(s)),
+                    net: NetUse::default(),
                     gpu: gpu_use.utilization,
                     vram: gpu_use.vram,
                     listening_ports: fd_meta.listening_ports,
+                    active_connections: Vec::new(),
                     open_scratch_paths: fd_meta.open_scratch_paths,
+                    threads: now.stat.threads,
+                    open_fds: fd_meta.open_fds,
                 })
             })
             .collect();
+        #[cfg(target_os = "linux")]
+        if has_net_io {
+            let (net_by_pid, mut conns_by_pid) = net_io::attribute_inodes(
+                &pid_inodes,
+                &net_sample.inode_rates,
+                &net_sample.inode_remotes,
+            );
+            for p in &mut processes {
+                if let Some(&net) = net_by_pid.get(&p.pid) {
+                    p.net = net;
+                }
+                if let Some(conns) = conns_by_pid.remove(&p.pid) {
+                    p.active_connections = conns;
+                }
+            }
+        }
         self.open_files = open_files;
         processes.sort_by_key(|p| p.pid);
         ProcessSnapshot {
@@ -697,6 +835,7 @@ impl Sampler {
             total_memory: self.total_memory,
             space: self.home.as_deref().and_then(disk_space),
             gpus: gpu_snapshot.gpus,
+            has_net_io,
             inotify_instances: total_inotify_instances,
             inotify_watches: total_inotify_watches,
             cpu_limits: Vec::new(),
@@ -742,8 +881,10 @@ fn parse_listening_tcp(text: &str, out: &mut HashMap<u64, u16>) {
 #[derive(Clone, Default)]
 struct TrackedFdMeta {
     listening_ports: Vec<u16>,
+    socket_inodes: Vec<u64>,
     live_cwd: Option<String>,
     open_scratch_paths: Vec<String>,
+    open_fds: u32,
     inotify_instances: u64,
     inotify_watches: u64,
 }
@@ -769,17 +910,24 @@ fn inspect_tracked_pid_fds(
         return meta;
     };
     let mut ports = HashSet::new();
+    let mut socket_inodes = HashSet::new();
     let mut scratch_seen = HashSet::new();
     let mut inotify = Vec::new();
-    for entry in entries.flatten().take(512) {
+    for (idx, entry) in entries.flatten().enumerate() {
+        meta.open_fds = meta.open_fds.saturating_add(1);
+        if idx >= 512 {
+            continue;
+        }
         let Ok(target) = std::fs::read_link(entry.path()) else { continue };
         let Some(text) = target.to_str() else { continue };
         if let Some(rest) = text.strip_prefix("socket:[")
             && let Some(num) = rest.strip_suffix(']')
             && let Ok(inode) = num.parse::<u64>()
-            && let Some(&port) = listen_inodes.get(&inode)
         {
-            ports.insert(port);
+            socket_inodes.insert(inode);
+            if let Some(&port) = listen_inodes.get(&inode) {
+                ports.insert(port);
+            }
         } else if text == "anon_inode:inotify" {
             inotify.push(entry.file_name());
         } else if crate::scratch::can_be_entry(text)
@@ -802,6 +950,9 @@ fn inspect_tracked_pid_fds(
         let mut sorted: Vec<u16> = ports.into_iter().collect();
         sorted.sort_unstable();
         meta.listening_ports = sorted;
+    }
+    if !socket_inodes.is_empty() {
+        meta.socket_inodes = socket_inodes.into_iter().collect();
     }
     meta
 }
@@ -943,8 +1094,9 @@ pub struct ProcessMonitor {
     pub history_15m: VecDeque<PerfSample>,
     coarse_acc: Option<PerfSample>,
     coarse_count: u8,
-    /// Short per-agent/owner CPU trend ring (`owner_key -> last 20 CPU samples`) for row sparklines.
-    pub owner_cpu_history: HashMap<String, VecDeque<f32>>,
+    /// Short per-agent/owner trend rings and session I/O totals for row sparklines & tooltips.
+    pub owner_history: HashMap<String, OwnerHistory>,
+    last_sample_at: Option<Instant>,
     /// Counts changes to `snapshot`.
     pub revision: u64,
     signal: Arc<Signal>,
@@ -967,7 +1119,8 @@ impl Default for ProcessMonitor {
             history_15m: VecDeque::with_capacity(PERF_HISTORY_LEN),
             coarse_acc: None,
             coarse_count: 0,
-            owner_cpu_history: HashMap::new(),
+            owner_history: HashMap::new(),
+            last_sample_at: None,
             revision: 0,
             signal: Arc::default(),
             samples: None,
@@ -1033,7 +1186,8 @@ impl ProcessMonitor {
             self.history_15m.clear();
             self.coarse_acc = None;
             self.coarse_count = 0;
-            self.owner_cpu_history.clear();
+            self.owner_history.clear();
+            self.last_sample_at = None;
             self.revision += 1;
         }
     }
@@ -1061,7 +1215,8 @@ impl ProcessMonitor {
         self.history_15m.clear();
         self.coarse_acc = None;
         self.coarse_count = 0;
-        self.owner_cpu_history.clear();
+        self.owner_history.clear();
+        self.last_sample_at = None;
         self.revision += 1;
     }
 
@@ -1072,6 +1227,13 @@ impl ProcessMonitor {
     }
 
     fn record_snapshot(&mut self, latest: ProcessSnapshot) {
+        let now = Instant::now();
+        let dt_secs = self
+            .last_sample_at
+            .replace(now)
+            .map_or(INTERVAL.as_secs_f64(), |prev| {
+                now.saturating_duration_since(prev).as_secs_f64().clamp(0.1, 10.0)
+            });
         let proc_gpu: f32 = latest.processes.iter().map(|p| p.gpu).sum();
         let proc_vram: u64 = latest.processes.iter().map(|p| p.vram).sum();
         let sample = PerfSample {
@@ -1079,7 +1241,10 @@ impl ProcessMonitor {
             memory: latest.processes.iter().map(|p| p.memory).sum(),
             disk_read: latest.processes.iter().map(|p| p.disk.read).sum(),
             disk_write: latest.processes.iter().map(|p| p.disk.written).sum(),
-            disk_space: latest.space.map(|space| (Instant::now(), space)),
+            net_rx: latest.processes.iter().map(|p| p.net.rx).sum(),
+            net_tx: latest.processes.iter().map(|p| p.net.tx).sum(),
+            has_net_io: latest.has_net_io,
+            disk_space: latest.space.map(|space| (now, space)),
             gpu: summary_utilization(&latest.gpus).or_else(|| (proc_gpu > 0.0).then_some(proc_gpu)),
             vram: summary_vram(&latest.gpus)
                 .map(|(used, _)| used)
@@ -1106,8 +1271,8 @@ impl ProcessMonitor {
             self.coarse_count = 0;
         }
 
-        // Update compact per-owner CPU trend rings for inline Running tab sparklines.
-        let mut by_owner: HashMap<String, f32> = HashMap::new();
+        // Update compact per-owner trend rings and cumulative session totals.
+        let mut by_owner: HashMap<String, (f32, u64, u64, f32)> = HashMap::new();
         for p in &latest.processes {
             let key = match &p.owner {
                 Owner::Agent { id, .. } => format!("agent {id}"),
@@ -1115,18 +1280,33 @@ impl ProcessMonitor {
                 Owner::Terminal { .. } => "agent Terminal".to_owned(),
                 Owner::Script { name, .. } => format!("agent {name}"),
             };
-            *by_owner.entry(key).or_default() += p.cpu;
+            let acc = by_owner.entry(key).or_default();
+            acc.0 += p.cpu;
+            acc.1 = acc.1.saturating_add(p.disk.total());
+            acc.2 = acc.2.saturating_add(p.net.total());
+            acc.3 += p.gpu;
         }
-        self.owner_cpu_history.retain(|k, _| by_owner.contains_key(k));
-        for (key, cpu) in by_owner {
-            let ring = self
-                .owner_cpu_history
-                .entry(key)
-                .or_insert_with(|| VecDeque::with_capacity(ROW_SPARKLINE_LEN));
+        self.owner_history.retain(|k, _| by_owner.contains_key(k));
+        let push_f32 = |ring: &mut VecDeque<f32>, val: f32| {
             if ring.len() == ROW_SPARKLINE_LEN {
                 ring.pop_front();
             }
-            ring.push_back(cpu);
+            ring.push_back(val);
+        };
+        let push_u64 = |ring: &mut VecDeque<u64>, val: u64| {
+            if ring.len() == ROW_SPARKLINE_LEN {
+                ring.pop_front();
+            }
+            ring.push_back(val);
+        };
+        for (key, (cpu, disk, net, gpu)) in by_owner {
+            let entry = self.owner_history.entry(key).or_default();
+            push_f32(&mut entry.cpu, cpu);
+            push_u64(&mut entry.disk, disk);
+            push_u64(&mut entry.net, net);
+            push_f32(&mut entry.gpu, gpu);
+            entry.total_disk = entry.total_disk.saturating_add((disk as f64 * dt_secs) as u64);
+            entry.total_net = entry.total_net.saturating_add((net as f64 * dt_secs) as u64);
         }
 
         self.snapshot = latest;
@@ -1457,6 +1637,7 @@ mod tests {
                 parent,
                 own_time: own,
                 ended_children_time: ended_children,
+                threads: 1,
                 started: 7,
                 resident_pages: 1,
             },
@@ -1738,10 +1919,14 @@ mod tests {
                 cpu: 0.0,
                 memory: 0,
                 disk: DiskUse::default(),
+                net: NetUse::default(),
                 gpu: 0.0,
                 vram: 0,
                 listening_ports: Vec::new(),
+                active_connections: Vec::new(),
                 open_scratch_paths: Vec::new(),
+                threads: 0,
+                open_fds: 0,
             }
         };
         let of = |id: &str| Owner::Agent { id: id.into(), cwd: None };
