@@ -2896,9 +2896,12 @@ mod tests {
     }
 
     fn click_at(ctx: &egui::Context, state: &mut AppState, pos: Pos2) {
+        click_button(ctx, state, pos, egui::PointerButton::Primary);
+    }
+
+    fn click_button(ctx: &egui::Context, state: &mut AppState, pos: Pos2, button: egui::PointerButton) {
         run_pass(ctx, state, vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
-            let button = egui::PointerButton::Primary;
             run_pass(ctx, state, vec![egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
         }
     }
@@ -3499,6 +3502,73 @@ mod tests {
             run_pass(&ctx, &mut state, Vec::new());
         }
         (ctx, state)
+    }
+
+    #[test]
+    fn rename_workspace_from_the_sidebar() {
+        use crate::ask::RenameTarget;
+
+        let (ctx, mut state) = state_with_workspaces();
+        let top = tops_until_rest(&ctx, &mut state, "Project 1")[0];
+        click_button(&ctx, &mut state, Pos2::new(80.0, top + 6.0), egui::PointerButton::Secondary);
+        run_pass(&ctx, &mut state, vec![]);
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("Planning".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert_eq!(state.rename_drafts[&RenameTarget::Workspace("w1".into())], "Planning");
+        assert_eq!(state.workspaces["w1"].display_name(), "Main");
+    }
+
+    #[test]
+    fn rename_agent_from_an_inactive_tab_menu() {
+        use crate::ask::{Ask, RenameTarget};
+        use crate::client::{DaemonClientHandle, UiCommand};
+
+        for vertical in [false, true] {
+            let (ctx, mut state) = state_with_tabs(2);
+            state.config.animate_interface = false;
+            state.config.tabs_on_left = vertical;
+            state.show_left_sidebar = false;
+            let active = state.selected_agent_id.clone();
+            let id = state.workspace_tabs()[1].clone();
+            state.agents.get_mut(&id).unwrap().snapshot.title = Some("Original".into());
+            let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+            let (_events, event_rx) = crossbeam_channel::unbounded();
+            state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+            let position = |state: &mut AppState, label: &str| {
+                shapes_and_page(state, &ctx).0.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect().center()),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("missing {label} (vertical={vertical})"))
+            };
+            let open = |state: &mut AppState| {
+                let pos = position(state, "Original");
+                click_button(&ctx, state, pos, egui::PointerButton::Secondary);
+                run_pass(&ctx, state, vec![]);
+            };
+            open(&mut state);
+            run_pass(&ctx, &mut state, vec![egui::Event::Text("Discard".into())]);
+            run_pass(&ctx, &mut state, key_press(Key::Escape));
+            assert!(state.rename_drafts.is_empty());
+            open(&mut state);
+            run_pass(&ctx, &mut state, vec![egui::Event::Text("  Review  ".into())]);
+            if vertical {
+                let pos = position(&mut state, "Rename");
+                click_at(&ctx, &mut state, pos);
+            } else {
+                run_pass(&ctx, &mut state, key_press(Key::Enter));
+            }
+            assert_eq!(state.selected_agent_id, active);
+            assert_eq!(state.agents[&id].snapshot.display_title(), "Original");
+            let asks: Vec<_> = std::iter::from_fn(|| sent.try_recv().ok()).filter_map(|cmd| match cmd {
+                UiCommand::Ask(ask @ Ask::Rename { .. }) => Some(ask),
+                _ => None,
+            }).collect();
+            assert_eq!(asks, [Ask::Rename { target: RenameTarget::Agent(id), name: "Review".into() }]);
+            state.take_answer(asks[0].clone(), Err("Denied".into()));
+            assert!(state.toast.as_ref().unwrap().0.contains("Denied"));
+            open(&mut state);
+            position(&mut state, "Review");
+        }
     }
 
     #[test]

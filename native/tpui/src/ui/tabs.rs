@@ -3,6 +3,7 @@
 //! Top tabs shrink to share the strip, and once they are at their narrowest it scrolls, with an arrow
 //! at each end and a menu of every tab.
 
+use crate::ask::RenameTarget;
 use crate::compaction;
 use crate::flow;
 use crate::icons::Icon;
@@ -67,6 +68,7 @@ const PIP_STEP: f32 = 7.0;
 /// What a click in the strip or one of its menus asks for.
 enum Action {
     Select(String),
+    Rename(RenameTarget, String),
     TogglePin(String),
     Close(String),
     CloseOthers(String),
@@ -2155,6 +2157,7 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
         Some(Action::CloseRight(id)) => state.close_tabs_to_right(&id),
         Some(Action::Close(id)) => state.ask_to_close_tab(&id),
         Some(Action::Select(id)) => state.select_agent(id),
+        Some(Action::Rename(target, name)) => state.rename(target, name),
         Some(Action::TogglePin(id)) => {
             state.tab_groups.toggle_pin(&id);
             if state.tab_groups.is_pinned(&id) {
@@ -2850,6 +2853,10 @@ fn show_tab(
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, accessible_title)
     });
     context_menu(&resp, |ui| {
+        let target = RenameTarget::Agent(id.to_owned());
+        if let Some((target, name)) = super::workspace_tab::rename_menu(ui, state, &resp, target, title) {
+            action = Some(Action::Rename(target, name));
+        }
         if let Some(asked) = show_tab_menu(ui, state, p, tab) {
             action = Some(asked);
         }

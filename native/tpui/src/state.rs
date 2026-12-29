@@ -1,5 +1,5 @@
 use crate::agent_data::AgentData;
-use crate::ask::Ask;
+use crate::ask::{Ask, RenameTarget};
 use crate::client::{
     ArchiveTarget, DaemonClientHandle, DaemonEvent, LiveItem, TimelinePage, UiCommand, shown_address,
 };
@@ -264,20 +264,25 @@ impl AgentEntry {
         query.split_whitespace().all(|word| self.title_lower.contains(word))
     }
 
-    pub fn from_snapshot(snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> Self {
-        let project_label = project
-            .as_ref()
-            .and_then(|p| p.effective_name().map(ToOwned::to_owned))
-            .unwrap_or_else(|| snapshot.project_name().to_owned());
+    fn search_text(snapshot: &AgentSnapshot, project_label: &str) -> String {
         let mut title_lower = String::with_capacity(
             snapshot.display_title().len() + project_label.len() + snapshot.provider.len() + 2,
         );
         title_lower.push_str(snapshot.display_title());
         title_lower.push(' ');
-        title_lower.push_str(&project_label);
+        title_lower.push_str(project_label);
         title_lower.push(' ');
         title_lower.push_str(&snapshot.provider);
         title_lower.make_ascii_lowercase();
+        title_lower
+    }
+
+    pub fn from_snapshot(snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> Self {
+        let project_label = project
+            .as_ref()
+            .and_then(|p| p.effective_name().map(ToOwned::to_owned))
+            .unwrap_or_else(|| snapshot.project_name().to_owned());
+        let title_lower = Self::search_text(&snapshot, &project_label);
         let updated_secs = snapshot
             .updated_at
             .as_deref()
@@ -2491,6 +2496,8 @@ pub struct AppState {
     /// Last active agent tab per workspace.
     pub active_agent_by_workspace: HashMap<String, String>,
     pub agents: HashMap<String, AgentEntry>,
+    /// Submitted names kept until the daemon accepts them, for retry on failure.
+    pub rename_drafts: HashMap<RenameTarget, String>,
     budget_notices: crate::budgets::BudgetNotices,
     /// Every agent, in the order of the sidebar.
     pub sorted_agent_ids: Vec<String>,
@@ -2813,6 +2820,7 @@ impl AppState {
             selected_workspace_id: None,
             active_agent_by_workspace: HashMap::new(),
             agents: HashMap::new(),
+            rename_drafts: HashMap::new(),
             budget_notices: Default::default(),
             sorted_agent_ids: Vec::new(),
             listed_agent_ids: Vec::new(),
@@ -5198,7 +5206,12 @@ impl AppState {
                         {
                             self.staged_switches.remove(&delta.id);
                         }
+                        let renamed = delta.title.is_some();
+                        let had_title = entry.snapshot.title.is_some();
                         delta.apply_to(&mut entry.snapshot);
+                        if renamed || had_title != entry.snapshot.title.is_some() {
+                            entry.title_lower = AgentEntry::search_text(&entry.snapshot, &entry.project_label);
+                        }
                         self.compacting.observe(&entry.snapshot);
                     } else {
                         let proj = delta.project.take();
@@ -7946,6 +7959,7 @@ impl AppState {
         self.active_agent_by_workspace.clear();
         self.busy_workspaces.clear();
         self.agents.clear();
+        self.rename_drafts.clear();
         self.sorted_agent_ids.clear();
         self.listed_agent_ids.clear();
         self.attention_rows.clear();
