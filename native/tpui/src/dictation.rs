@@ -136,6 +136,10 @@ struct MicCapture {
 
 impl MicCapture {
     fn start(ctx: Option<egui::Context>) -> Self {
+        #[cfg(test)]
+        if ctx.is_some() {
+            return tests::open_mic().0;
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let (tx, rx) = bounded(64);
@@ -468,6 +472,10 @@ impl DictationController {
                     | DictationPhase::Recording
                     | DictationPhase::Transcribing
             )
+    }
+
+    pub fn stream_id(&self) -> Option<&str> {
+        self.stream.as_ref().map(|stream| stream.id.as_str())
     }
 
     pub fn is_recording(&self) -> bool {
@@ -1093,7 +1101,7 @@ mod tests {
     }
 
     /// An open microphone without a recorder behind it, and what tells it to stop.
-    fn open_mic() -> (MicCapture, Arc<AtomicBool>) {
+    pub(super) fn open_mic() -> (MicCapture, Arc<AtomicBool>) {
         let stop = Arc::new(AtomicBool::new(false));
         (MicCapture { stop: Arc::clone(&stop), child: Arc::default(), rx: bounded(1).1 }, stop)
     }

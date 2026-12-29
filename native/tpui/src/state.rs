@@ -2697,6 +2697,7 @@ pub struct AppState {
     pub yolo_total_approved: usize,
     /// Native microphone capture and streaming voice dictation (composer + Vibe Mode).
     pub dictation: crate::dictation::DictationController,
+    pub(crate) space_hold: Option<crate::ui::SpaceHold>,
     /// The agents as a record that plays their work.
     pub vibe: crate::ui::vibe::VibeState,
     /// An update that a restart puts to use.
@@ -2959,6 +2960,7 @@ impl AppState {
             yolo_audit_log: VecDeque::new(),
             yolo_total_approved: 0,
             dictation: crate::dictation::DictationController::new(),
+            space_hold: None,
             vibe: crate::ui::vibe::VibeState::new(),
             update_ready: false,
             updates_itself: false,
