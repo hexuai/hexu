@@ -13,9 +13,13 @@ On Linux x64 and macOS, the [install script](daemon.md#installation) installs TP
   `flatpak run io.github.maci0.tpui`. See [Flatpak differences](../../native/tpui/linux/README.md#flatpak).
 - `tpui-macos.dmg`: Apple silicon and Intel, macOS 13 or newer. It is not
   notarized: after the first start fails, allow it in **System Settings → Privacy & Security**.
-- `tpui-windows-x64.exe`: 64-bit Windows 10 or newer, no installation. It is not
-  signed: if Windows blocks the first start, choose **More info → Run anyway**. Keep it in a
-  writable folder, not `Program Files`, or it cannot update itself.
+- `tpui-windows-x64.exe`: 64-bit Windows 10 or newer. Place this single standalone executable
+  anywhere writable (including your Desktop), rename it if you like, and double-click to run:
+  no installer, no console window, and no runtime DLLs. Settings and runtime state live under
+  `%APPDATA%\tpui` and `%LOCALAPPDATA%\tpui`, leaving the folder beside the executable clean.
+  It is not signed: if Windows blocks the first start, choose **More info → Run anyway**. Keep it
+  in a writable folder, not `Program Files`, so automatic SHA-256 self-updates can replace it in
+  place.
 
 Standalone downloads (AppImage, Flatpak, macOS app, Windows executable and standalone Linux binary)
 check GitHub for a newer release 10 seconds after start and every 6 hours, verify its SHA-256,

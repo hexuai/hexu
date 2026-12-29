@@ -1608,11 +1608,13 @@ fn snapshot_cache_db_path() -> Option<std::path::PathBuf> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
         .or_else(|| {
             std::env::var("HOME")
                 .ok()
                 .filter(|s| !s.is_empty())
                 .map(|h| std::path::PathBuf::from(h).join(".paseo"))
+                .filter(|p| p.is_absolute())
         })?;
     Some(home.join("tp3-snapshot-cache.db"))
 }

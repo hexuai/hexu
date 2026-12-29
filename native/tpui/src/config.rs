@@ -1209,27 +1209,40 @@ impl AppConfig {
         }
     }
 
-    /// Resolves `$XDG_CACHE_HOME/tpui/aot-plugins` for Porffor-compiled plugin `.so` artifacts.
-    pub fn aot_cache_dir() -> PathBuf {
-        if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
-            && !xdg.trim().is_empty()
-            && !xdg.contains("paseo-subscriptions")
-        {
-            return PathBuf::from(xdg).join("tpui").join("aot-plugins");
-        }
-        crate::plugins::real_user_home().join(".cache/tpui/aot-plugins")
+    /// Resolves `$XDG_CACHE_HOME/tpui/aot-plugins`, `%LOCALAPPDATA%\tpui\aot-plugins` on Windows,
+    /// or `~/.cache/tpui/aot-plugins`. Returns `None` if no absolute base directory is known.
+    pub(crate) fn aot_cache_dir_opt() -> Option<PathBuf> {
+        let home = crate::plugins::real_user_home();
+        resolve_aot_cache_dir_with(
+            cfg!(windows),
+            std::env::var_os("XDG_CACHE_HOME").as_deref(),
+            std::env::var_os("LOCALAPPDATA").as_deref(),
+            (!home.as_os_str().is_empty()).then_some(home.as_path()),
+        )
     }
 
-    /// Resolves `$XDG_CONFIG_HOME/tpui/config.json`, falling back to
-    /// `~/.config/tpui/config.json` of the real home when `$HOME` is overridden by `paseo-subscriptions`.
+    /// Resolves `$XDG_CACHE_HOME/tpui/aot-plugins` for Porffor-compiled plugin `.so` artifacts.
+    pub fn aot_cache_dir() -> PathBuf {
+        Self::aot_cache_dir_opt().unwrap_or_default()
+    }
+
+    /// Resolves `$XDG_CONFIG_HOME/tpui/config.json`, `%APPDATA%\tpui\config.json` on Windows, or
+    /// `~/.config/tpui/config.json` of the real home when `$HOME` is overridden by
+    /// `paseo-subscriptions`. Returns `None` if no absolute base directory is known.
+    pub(crate) fn config_path_opt() -> Option<PathBuf> {
+        let home = crate::plugins::real_user_home();
+        resolve_config_path_with(
+            cfg!(windows),
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("APPDATA").as_deref(),
+            std::env::var_os("LOCALAPPDATA").as_deref(),
+            (!home.as_os_str().is_empty()).then_some(home.as_path()),
+        )
+    }
+
+    /// Resolves the local `config.json` path (empty when no absolute directory is known).
     pub fn config_path() -> PathBuf {
-        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-            && !xdg.trim().is_empty()
-            && !xdg.contains("paseo-subscriptions")
-        {
-            return PathBuf::from(xdg).join("tpui").join("config.json");
-        }
-        crate::plugins::real_user_home().join(".config/tpui/config.json")
+        Self::config_path_opt().unwrap_or_default()
     }
 
     /// Manual frame rate cap clamped to [`MAX_FPS_RANGE`], or `None` when uncapped.
@@ -1284,8 +1297,9 @@ impl AppConfig {
     /// Loads `config.json` without scanning external host registries (call `merge_discovered_hosts`
     /// or `merge_hosts` asynchronously off the startup critical path).
     pub fn load_fast() -> Self {
-        let path = Self::config_path();
-        let mut cfg = Self::read(&path, Self::save_path().is_some()).unwrap_or_else(|| {
+        let mut cfg = Self::config_path_opt()
+            .and_then(|path| Self::read(&path, Self::save_path().is_some()))
+            .unwrap_or_else(|| {
             let mut imported = Self::default();
             imported.import_official_paseo_settings();
             if cfg!(target_os = "linux") && crate::plugin_aot::find_compiler_script().is_some() {
@@ -1680,7 +1694,7 @@ impl AppConfig {
     /// Where [`Self::save`] writes. Tests get `None`: they run as the user and would replace the
     /// user's settings with their own.
     fn save_path() -> Option<PathBuf> {
-        (!cfg!(test)).then(Self::config_path)
+        (!cfg!(test)).then(Self::config_path_opt).flatten()
     }
 
     fn queue_save(&self, path: PathBuf) {
@@ -1757,6 +1771,56 @@ fn write_config_atomic(path: &std::path::Path, json: &str) {
     if let Err(err) = crate::session::write_private(parent, "config.json", json.as_bytes()) {
         log::warn!("could not save settings to {}: {err}", path.display());
     }
+}
+
+fn absolute_dir_var(raw: Option<&std::ffi::OsStr>, is_windows: bool, ignore_subs: bool) -> Option<PathBuf> {
+    let raw = raw?;
+    if let Some(text) = raw.to_str()
+        && (text.trim().is_empty() || (ignore_subs && text.contains("paseo-subscriptions")))
+    {
+        return None;
+    }
+    let path = PathBuf::from(raw);
+    crate::session::is_absolute_for_platform(&path, is_windows).then_some(path)
+}
+
+fn resolve_config_path_with(
+    is_windows: bool,
+    xdg_config: Option<&std::ffi::OsStr>,
+    appdata: Option<&std::ffi::OsStr>,
+    local_appdata: Option<&std::ffi::OsStr>,
+    home: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    if let Some(xdg) = absolute_dir_var(xdg_config, is_windows, true) {
+        return Some(xdg.join("tpui").join("config.json"));
+    }
+    if is_windows {
+        if let Some(base) = absolute_dir_var(appdata, true, false)
+            .or_else(|| absolute_dir_var(local_appdata, true, false))
+        {
+            return Some(base.join("tpui").join("config.json"));
+        }
+    }
+    let home = home.filter(|h| crate::session::is_absolute_for_platform(h, is_windows))?;
+    Some(home.join(".config").join("tpui").join("config.json"))
+}
+
+fn resolve_aot_cache_dir_with(
+    is_windows: bool,
+    xdg_cache: Option<&std::ffi::OsStr>,
+    local_appdata: Option<&std::ffi::OsStr>,
+    home: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    if let Some(xdg) = absolute_dir_var(xdg_cache, is_windows, true) {
+        return Some(xdg.join("tpui").join("aot-plugins"));
+    }
+    if is_windows
+        && let Some(base) = absolute_dir_var(local_appdata, true, false)
+    {
+        return Some(base.join("tpui").join("aot-plugins"));
+    }
+    let home = home.filter(|h| crate::session::is_absolute_for_platform(h, is_windows))?;
+    Some(home.join(".cache").join("tpui").join("aot-plugins"))
 }
 
 /// Copies settings that cannot be read to `config.json.broken`, because the next save replaces them.
@@ -2123,5 +2187,60 @@ mod tests {
                 serde_json::from_str(&format!("{{\"theme\":\"{raw}\"}}")).expect(raw);
             assert_eq!(cfg.theme, expected, "{raw}");
         }
+    }
+
+    #[test]
+    fn windows_config_and_cache_paths_use_appdata_and_never_fall_back_to_relative_paths() {
+        use std::ffi::OsStr;
+        use std::path::Path;
+
+        let appdata = OsStr::new(r"C:\Users\Alice\AppData\Roaming");
+        let local = OsStr::new(r"C:\Users\Alice\AppData\Local");
+        let home = Path::new(r"C:\Users\Alice");
+
+        // Windows config prefers %APPDATA%\tpui\config.json, falling back to %LOCALAPPDATA%.
+        assert_eq!(
+            resolve_config_path_with(true, None, Some(appdata), Some(local), Some(home)),
+            Some(PathBuf::from(r"C:\Users\Alice\AppData\Roaming").join("tpui").join("config.json"))
+        );
+        assert_eq!(
+            resolve_config_path_with(true, None, None, Some(local), Some(home)),
+            Some(PathBuf::from(r"C:\Users\Alice\AppData\Local").join("tpui").join("config.json"))
+        );
+        // Explicit absolute XDG_CONFIG_HOME overrides on Windows too; relative paths are rejected.
+        assert_eq!(
+            resolve_config_path_with(
+                true,
+                Some(OsStr::new(r"D:\Cfg")),
+                Some(appdata),
+                Some(local),
+                Some(home),
+            ),
+            Some(PathBuf::from(r"D:\Cfg").join("tpui").join("config.json"))
+        );
+        assert_eq!(
+            resolve_config_path_with(true, Some(OsStr::new("relative")), None, None, None),
+            None
+        );
+
+        // Windows AOT cache uses %LOCALAPPDATA%\tpui\aot-plugins and rejects relative paths.
+        assert_eq!(
+            resolve_aot_cache_dir_with(true, None, Some(local), Some(home)),
+            Some(PathBuf::from(r"C:\Users\Alice\AppData\Local").join("tpui").join("aot-plugins"))
+        );
+        assert_eq!(
+            resolve_aot_cache_dir_with(true, Some(OsStr::new("relative")), None, None),
+            None
+        );
+
+        // Unix keeps XDG_CONFIG_HOME / ~/.config and ignores Windows AppData vars.
+        assert_eq!(
+            resolve_config_path_with(false, None, Some(appdata), Some(local), Some(Path::new("/home/alice"))),
+            Some(PathBuf::from("/home/alice").join(".config").join("tpui").join("config.json"))
+        );
+        assert_eq!(
+            resolve_config_path_with(false, None, None, None, None),
+            None
+        );
     }
 }

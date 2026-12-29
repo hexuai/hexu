@@ -1,5 +1,9 @@
 use std::{env, path::PathBuf, process::Command};
 
+#[allow(dead_code)]
+#[path = "windows/resource.rs"]
+mod win_resource;
+
 /// Where `make tpui-ghostty` puts the library.
 fn built_here() -> Option<PathBuf> {
     let prefix = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR")?).join("../../builds/ghostty-vt");
@@ -70,9 +74,60 @@ fn hide_console() {
     }
 }
 
+/// Embeds the multi-resolution app icon, `VS_VERSION_INFO`, and DPI/UAC manifest into `tpui.exe`.
+fn embed_windows_resources() {
+    println!("cargo:rerun-if-changed=windows/resource.rs");
+    for size in win_resource::ICON_SIZES {
+        println!("cargo:rerun-if-changed=assets/icons/{size}x{size}/tpui.png");
+    }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+    let icon_files: Vec<Vec<u8>> = win_resource::ICON_SIZES
+        .iter()
+        .map(|size| {
+            let path = manifest_dir.join(format!("assets/icons/{size}x{size}/tpui.png"));
+            std::fs::read(&path).unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+        })
+        .collect();
+    let icon_slices: Vec<&[u8]> = icon_files.iter().map(Vec::as_slice).collect();
+    let version = env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
+    let res = win_resource::build_res(&icon_slices, &win_resource::VersionMeta::tpui(&version))
+        .expect("Windows resource generation should succeed");
+
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let res_path = out.join("tpui.res");
+    std::fs::write(&res_path, &res).expect("OUT_DIR is writable");
+
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Disable link.exe's automatic manifest so it does not collide with RT_MANIFEST (ID 1).
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
+        println!("cargo:rustc-link-arg-bins={}", res_path.display());
+        return;
+    }
+
+    let obj_path = out.join("tpui-res.o");
+    let tools = ["windres", "llvm-windres", "x86_64-w64-mingw32-windres"];
+    for tool in tools {
+        let status = Command::new(tool)
+            .args(["-i"])
+            .arg(&res_path)
+            .args(["-O", "coff", "-o"])
+            .arg(&obj_path)
+            .status();
+        if status.is_ok_and(|s| s.success()) {
+            println!("cargo:rustc-link-arg-bins={}", obj_path.display());
+            return;
+        }
+    }
+    println!("cargo:warning=could not convert Windows resources to COFF: install windres or llvm-windres");
+}
+
 fn main() {
     pack_files();
     hide_console();
+    embed_windows_resources();
     println!("cargo:rustc-env=TPUI_REVISION={}", revision());
     println!("cargo:rustc-check-cfg=cfg(tpui_ghostty)");
     println!("cargo:rerun-if-env-changed=TPUI_GHOSTTY_PREFIX");
