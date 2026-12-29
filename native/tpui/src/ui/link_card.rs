@@ -4,14 +4,15 @@ use crate::browser::linked_file_if;
 use crate::diff_cache::language_of;
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::highlighted_source;
-use crate::state::{home_relative, relative_time};
+use crate::state::{home_relative, plural, relative_time};
 use crate::theme::{Palette, ui_font, ui_mono, ui_px};
 use crate::ui::processes::format_memory;
 use crate::ui::widgets::{
-    TOOLTIP_PAD, paint_file_icon, paint_icon, paint_truncated_text, tooltip_text, wrapped_galley,
+    TOOLTIP_PAD, first_baseline, paint_file_icon, paint_icon, paint_truncated_text, tooltip_text, wrapped_galley,
 };
-use egui::{Align2, CornerRadius, Id, Rect, Response, Sense, Ui, pos2, vec2};
+use egui::{CornerRadius, Id, Rect, Response, Sense, Ui, pos2, vec2};
 use fastframe_fonts::Weight;
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
@@ -213,7 +214,7 @@ impl Target {
 
     fn facts(&self, now: i64) -> String {
         let kind = match &self.content {
-            Content::Missing => return "Not found on this computer".to_owned(),
+            Content::Missing => return String::new(),
             Content::Folder(None) => return "Folder".to_owned(),
             Content::Folder(Some(1)) => return "Folder, 1 item".to_owned(),
             Content::Folder(Some(n)) if *n > MAX_ITEMS => return format!("Folder, {MAX_ITEMS}+ items"),
@@ -231,10 +232,15 @@ impl Target {
                 age => format!("changed {age} ago"),
             });
         }
-        if let Content::PastEnd(lines) = self.content {
-            facts.push(format!("has only {lines} lines"));
-        }
         facts.join(" · ")
+    }
+
+    fn problem(&self) -> Option<String> {
+        match self.content {
+            Content::Missing => Some("Not found on this computer".to_owned()),
+            Content::PastEnd(lines) => Some(format!("The file has only {}", plural(lines, "line"))),
+            _ => None,
+        }
     }
 }
 
@@ -355,7 +361,9 @@ fn excerpt(text: &str, line: Option<usize>) -> Content {
     let blank = |c: &char| matches!(c, ' ' | '\t');
     let filled = lines.iter().filter(|line| !line.trim().is_empty());
     let indent = filled.map(|line| line.chars().take_while(blank).count()).min().unwrap_or(0);
-    let short = |line: &&str| line.chars().skip(indent).take(MAX_LINE_CHARS).collect::<String>();
+    let short = |line: &&str| {
+        line.chars().skip(indent).take(MAX_LINE_CHARS).collect::<String>().replace('\t', "    ")
+    };
     let text = lines.iter().map(short).collect::<Vec<_>>().join("\n");
     Content::Text(Excerpt { text, first, marked: line })
 }
@@ -364,12 +372,11 @@ fn show_card(ui: &mut Ui, p: &Palette, target: &Target) {
     ui.spacing_mut().item_spacing.y = 6.0;
     let width = ui.available_width();
     let name = target.path.file_name().unwrap_or(target.path.as_os_str()).to_string_lossy();
-    let missing = matches!(target.content, Content::Missing);
 
     let (row, _) = ui.allocate_exact_size(vec2(width, ui_px(20.0)), Sense::hover());
     let icon_at = pos2(row.left() + 8.0, row.center().y);
     match target.content {
-        Content::Missing => paint_icon(ui, Icon::CircleAlert, icon_at, 16.0, p.destructive),
+        Content::Missing => paint_icon(ui, Icon::CircleAlert, icon_at, 16.0, p.status_danger),
         Content::Folder(_) => paint_icon(ui, Icon::Folder, icon_at, 16.0, p.foreground_muted),
         _ => paint_file_icon(ui, FileIcon::for_name(&name), icon_at, 16.0),
     }
@@ -384,10 +391,12 @@ fn show_card(ui: &mut Ui, p: &Palette, target: &Target) {
     );
 
     let now = UNIX_EPOCH.elapsed().map_or(0, |now| now.as_secs() as i64);
-    let warns = missing || matches!(target.content, Content::PastEnd(_));
-    let color = if warns { p.destructive } else { p.foreground_muted };
-    let font = ui_font(Weight::Regular, 12.0);
-    ui.label(wrapped_galley(ui, &target.facts(now), font, color, width));
+    let lines = [(Some(target.facts(now)), p.foreground_muted), (target.problem(), p.status_danger)];
+    for (text, color) in lines {
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            ui.label(wrapped_galley(ui, &text, ui_font(Weight::Regular, 12.0), color, width));
+        }
+    }
 
     match &target.content {
         Content::Image(texture) => {
@@ -402,19 +411,33 @@ fn show_card(ui: &mut Ui, p: &Palette, target: &Target) {
     ui.label(wrapped_galley(ui, &path, ui_mono(11.0), p.foreground_muted, width));
 }
 
+/// A line that is too long ends with a mark, like other text that was cut.
+fn cut_line(line: &str, columns: usize) -> Cow<'_, str> {
+    if line.chars().nth(columns).is_none() {
+        return line.into();
+    }
+    line.chars().take(columns - 1).chain(['…']).collect::<String>().into()
+}
+
 fn show_excerpt(ui: &mut Ui, p: &Palette, excerpt: &Excerpt, name: &str, width: f32) {
     const PAD: f32 = 8.0;
     let size = ui_px(11.5);
-    let mut job = (*highlighted_source(ui, p, &excerpt.text, language_of(name), size)).clone();
+    let font = egui::FontId::monospace(size);
+    let column = ui.fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+    let digits = (excerpt.first + excerpt.text.lines().count()).to_string().len();
+    let gutter = (digits as f32 * column).ceil();
+    let columns = ((width - gutter - 3.0 * PAD) / column).max(1.0) as usize;
+    let source: Vec<_> = excerpt.text.lines().map(|line| cut_line(line, columns)).collect();
+    let mut job = (*highlighted_source(ui, p, &source.join("\n"), language_of(name), size)).clone();
     job.wrap.max_width = f32::INFINITY;
     let galley = ui.painter().layout_job(job);
     let (area, _) = ui.allocate_exact_size(vec2(width, galley.size().y + 2.0 * PAD), Sense::hover());
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     painter.rect_filled(area, CornerRadius::same(6), p.surface1);
 
-    let last = excerpt.first + galley.rows.len();
-    let gutter = (last.to_string().len() as f32 * size * 0.62).ceil();
     let at = pos2(area.left() + PAD + gutter + PAD, area.top() + PAD);
+    // The first line may be blank.
+    let baseline = galley.rows.iter().find_map(|row| Some(row.glyphs.first()?.pos.y)).unwrap_or_default();
     for (number, row) in (excerpt.first..).zip(&galley.rows) {
         let row = row.rect().translate(at.to_vec2());
         let marked = excerpt.marked == Some(number);
@@ -424,13 +447,11 @@ fn show_excerpt(ui: &mut Ui, p: &Palette, excerpt: &Excerpt, name: &str, width: 
             let edge = band.with_max_x(band.left() + 2.0);
             painter.rect_filled(edge, 0.0, p.accent);
         }
-        painter.text(
-            pos2(at.x - PAD, row.center().y),
-            Align2::RIGHT_CENTER,
-            number,
-            egui::FontId::monospace(size),
-            if marked { p.foreground } else { p.foreground_extra_muted },
-        );
+        let color = if marked { p.foreground } else { p.foreground_extra_muted };
+        let number = painter.layout_no_wrap(number.to_string(), font.clone(), color);
+        // On the baseline of the code, whose lines are higher.
+        let top = row.top() + baseline - first_baseline(&number);
+        painter.galley(pos2(at.x - PAD - number.size().x, top), number, color);
     }
     painter.galley(at, galley, p.foreground);
 }
@@ -469,6 +490,14 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_is_too_long_ends_with_a_mark() {
+        assert_eq!(cut_line("let x = 1;", 10), "let x = 1;");
+        assert_eq!(cut_line("let x = 12;", 10), "let x = 1…");
+        assert_eq!(cut_line("ü漢字ab", 4), "ü漢字…");
+        assert_eq!(cut_line("ab", 1), "…");
+    }
+
+    #[test]
     fn a_card_says_what_is_there() {
         let root = std::env::temp_dir().join(format!("tpui-card-{}", crate::browser::new_uuid_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -479,7 +508,11 @@ mod tests {
         assert_eq!(song.facts(song.modified.unwrap() + 300), "M4A · 4 B · changed 5m ago");
         assert_eq!(Target::read(&ctx, "./", &root).unwrap().facts(0), "Folder, 1 item");
         let gone = Target::read(&ctx, "./gone.rs", &root).unwrap();
-        assert_eq!(gone.facts(0), "Not found on this computer");
+        assert_eq!((gone.facts(0).as_str(), gone.problem().as_deref()), ("", Some("Not found on this computer")));
+        std::fs::write(root.join("short.rs"), "one\ntwo\n").unwrap();
+        let short = Target::read(&ctx, "short.rs:9", &root).unwrap();
+        assert_eq!(short.facts(short.modified.unwrap()), "RS · 8 B · changed just now");
+        assert_eq!(short.problem().as_deref(), Some("The file has only 2 lines"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

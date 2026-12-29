@@ -169,7 +169,8 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
         let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
         let width = ui.available_width();
         let compact = width < if sortie { ui_row(500.0) } else if board { ui_row(445.0) } else { 380.0 };
-        let icons = (board || sortie) && width < ui_row(300.0);
+        // Where not all names fit, no tab has one.
+        let icons = width < if sortie { ui_row(390.0) } else if board { ui_row(300.0) } else { 0.0 };
         if compact {
             ui.spacing_mut().item_spacing.x = 2.0;
         }
@@ -187,9 +188,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             }
             let active = state.explorer.active_tab == tab;
             let tip = if tab == ExplorerTab::Board { "Messaging board" } else { label };
-            let icon_only = icons || sortie && width < ui_row(390.0)
-                && matches!(tab, ExplorerTab::Disk | ExplorerTab::Processes);
-            let response = if icon_only {
+            let response = if icons {
                 IconButton::new(icon, tip).active(active).show(ui, p)
             } else {
                 let count = if (board || sortie) && compact { 0 } else { count };
