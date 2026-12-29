@@ -1,17 +1,8 @@
 # Porffor fixes to send upstream
 
-Prepared 2026-12-24 against Porffor `728a70c` (alpha 28). Nothing here has been sent.
+Prepared 2026-12-24 against Porffor `728a70c` (alpha 28); unsent. `AI_POLICY.md` requires disclosing AI tool/scope, understanding the whole change, and human-written PR descriptions/comments (notes below are facts to write from, not paste-ready text; code/reproductions were written with Claude Code and must be disclosed).
 
-Porffor's `AI_POLICY.md` asks for three things: disclose AI use, including the tool and
-how much it did; understand the whole change; and write PR descriptions and comments
-yourself, because LLM-written ones are closed without review. The notes below are
-facts to write from, not text to paste. The code and reproductions were written with
-Claude Code, which has to be disclosed.
-
-Each fix is a single commit on its own branch under `.scratch/porf-up/`. `fs-watch` stacks on `process-signals`. Each reproduction in `.scratch/porf-up/repro/` was compiled and run on untouched `728a70c` and its branch.
-On alpha 30 only patches `01`, `04`, `05`,
-`06`, `08`, `10`, `11`, `13`, `26`, `27`, `28` and `29` remain in `patches/porffor/`
-([verdicts](porffor-port.md#porffor-alpha-30)); the others are in git history.
+Each fix is one commit on its branch in `.scratch/porf-up/` (`fs-watch` stacks on `process-signals`); each reproduction in `.scratch/porf-up/repro/` ran on untouched `728a70c` vs its branch. On alpha 30 only patches `01`, `04`, `05`, `06`, `08`, `10`, `11`, `13`, `26`, `27`, `28`, and `29` remain in `patches/porffor/` ([verdicts](porffor-port.md#porffor-alpha-30)); others are in git history.
 
 | Branch | Reproduction | Node | `728a70c` | Branch |
 | --- | --- | --- | --- | --- |
@@ -21,17 +12,17 @@ On alpha 30 only patches `01`, `04`, `05`,
 | `stdio-write-errors` | `stdio.js`, stdout closed | `EPIPE` | nothing reported | `EPIPE` |
 | `async-annotated-thenables` | `async.ts` | `ok` | `undefined` | `ok` |
 | `fs-watch` | `watch.js` | 3 ms CPU | 675 ms CPU | 1 ms CPU |
-| `uws-detach-close` | `verify.py` (30×10 bursts, 6 modes) | — | up to 41/300 failed (`tcp/rst`) | 1800/1800 passed |
-| `lazy-tls-root-certificates` | `node:tls` import (median of 10) | — | 42.96 ms | 6.41 ms |
-| `uv-posix-spawn` | 210 MB RSS spawn (50× PATH) | — | 8.52 ms (`clone` 4,689 µs) | 2.72 ms (`clone` 37 µs) |
-| `gc-idle-nursery` | 30 MB live, 1.5 s pause | — | 5 `madvise` calls | 2 `madvise` calls |
-| `http-fs-readfile-fastpath` | `readFileSync` 5.7 KB; `paseo-worker` `.rela.dyn` | — | 16.41 µs (8 syscalls); 2.19 MB | 10.73 µs (4 syscalls); 288 B + 12 KB `.relr.dyn` |
+| `uws-detach-close` | `verify.py` (30×10 bursts, 6 modes) | - | up to 41/300 failed (`tcp/rst`) | 1800/1800 passed |
+| `lazy-tls-root-certificates` | `node:tls` import (median of 10) | - | 42.96 ms | 6.41 ms |
+| `uv-posix-spawn` | 210 MB RSS spawn (50× PATH) | - | 8.52 ms (`clone` 4,689 µs) | 2.72 ms (`clone` 37 µs) |
+| `gc-idle-nursery` | 30 MB live, 1.5 s pause | - | 5 `madvise` calls | 2 `madvise` calls |
+| `http-fs-readfile-fastpath` | `readFileSync` 5.7 KB; `paseo-worker` `.rela.dyn` | - | 16.41 µs (8 syscalls); 2.19 MB | 10.73 µs (4 syscalls); 288 B + 12 KB `.relr.dyn` |
 | `json-stringify-fastpath` | 89 KB diff payload | 444 µs | 2,533 µs | 373 µs |
-| `uws-chunked-sendmsg` | 2.56 MB (40×64 KB chunks) | — | 1,745 writes, 3.81 ms/req | 935 writes (-46.4%), 3.55 ms/req |
-| `compiler-cold-unit-size-and-lazy-init` | `porf_data_init` (11.06 MB); lazy `#mod_*` stubs | — | 43.4 ms (+5,460 minflt) | 23.3 ms (+2,733 minflt, -50%); -631 CLI / -825 worker |
-| `runtime-node-lazy-globals-and-uv` | `paseo --version` / `--help` (n=20 vs `v0.22.4-7`) | — | 12.84 / 15.83 ms (198 syscalls) | 9.29 (min 8.15) / 12.32 ms (169 syscalls, 0 `io_uring_setup` / `epoll_create1`) |
+| `uws-chunked-sendmsg` | 2.56 MB (40×64 KB chunks) | - | 1,745 writes, 3.81 ms/req | 935 writes (-46.4%), 3.55 ms/req |
+| `compiler-cold-unit-size-and-lazy-init` | `porf_data_init` (11.06 MB); lazy `#mod_*` stubs | - | 43.4 ms (+5,460 minflt) | 23.3 ms (+2,733 minflt, -50%); -631 CLI / -825 worker |
+| `runtime-node-lazy-globals-and-uv` | `paseo --version` / `--help` (n=20 vs `v0.22.4-7`) | - | 12.84 / 15.83 ms (198 syscalls) | 9.29 (min 8.15) / 12.32 ms (169 syscalls, 0 `io_uring_setup` / `epoll_create1`) |
 
-Send `stream-web-adapters` first because the latest release's regression is easy to check. A search of open and closed issues found no report of the first four.
+Send `stream-web-adapters` first (easiest regression to verify); no existing issues found for the first four.
 
 ## `stream-web-adapters`
 
@@ -109,166 +100,63 @@ console.log((await forward(Promise.resolve(['ok'])))[0]);
 
 ## `uws-detach-close`
 
-- Cause: in `compiler/uwebsockets/porf_uws.cpp`, `porf_uws_detach` calls `dup(orig_fd)`
-  and then `us_socket_close`, pushing `conn` to `free_conns` immediately. On Linux,
-  `dup()` keeps the open file description alive so `close(orig_fd)` leaves the zombie
-  entry in epoll while libuv defers `EPOLL_CTL_DEL`. When `accept4()` reuses `orig_fd`,
-  the old socket's event closes the new connection (`1006`/`EPIPE`/`EOF_HANDSHAKE`).
-- Fix: on `__linux__`, call `epoll_ctl(uv_backend_fd(loop), EPOLL_CTL_DEL, orig_fd, nullptr)`
-  before `us_socket_close`, and push `conn` to `free_conns` after `us_socket_close`.
-- Verified (table above) with concurrent WS Upgrade+Ping+Close bursts over TCP and Unix sockets.
-- Not tested: macOS (`kqueue`).
+`compiler/uwebsockets/porf_uws.cpp`: `porf_uws_detach` called `dup(orig_fd)` then `us_socket_close`, pushing `conn` to `free_conns` immediately. On Linux, `dup()` keeps the open file description alive so `close(orig_fd)` leaves a zombie epoll entry while libuv defers `EPOLL_CTL_DEL`; when `accept4()` reuses `orig_fd`, the old event closes the new connection (`1006`/`EPIPE`/`EOF_HANDSHAKE`). Fix: on `__linux__`, call `epoll_ctl(uv_backend_fd(loop), EPOLL_CTL_DEL, orig_fd, nullptr)` before `us_socket_close`, and push `conn` to `free_conns` after. Verified with concurrent TCP/Unix WS Upgrade+Ping+Close bursts; macOS (`kqueue`) untested.
 
 ## `lazy-tls-root-certificates`
 
-- Patch `15` (`runtime/node/tls.js`).
-- Cause: importing `node:tls` eagerly reads and parses `/etc/ssl/certs/ca-certificates.crt`.
-- Fix: back `rootCertificates` with a `Proxy` over a lazily populated frozen array
-  (`loadRootCertificates`), preserving `tls.rootCertificates === namedRootCertificates`,
-  `Array.isArray`, `Object.isFrozen`, immutability, and `getCACertificates(...)` parity.
-- Measured: `node:tls` import startup 6.7× faster; 0 cert files opened on import.
+Patch `15` (`runtime/node/tls.js`): importing `node:tls` eagerly parsed `/etc/ssl/certs/ca-certificates.crt`. Fix backs `rootCertificates` with a `Proxy` over a lazily populated frozen array (`loadRootCertificates`), keeping `tls.rootCertificates === namedRootCertificates`, `Array.isArray`, `Object.isFrozen`, immutability, and `getCACertificates(...)` parity. Measured: 6.7× faster import, 0 cert files opened on import.
 
 ## `uv-posix-spawn`
 
-- Patch `16` (`runtime/node/internal/uv.js`, `runtime/node/process.js`).
-- Cause: libuv `< 1.53` on Linux spawns children with `fork()` (scaling with parent RSS),
-  and `process.versions.uv` was hardcoded instead of reporting `uv_version_string()`.
-- Fix: report `uv_version_string()` in `process.versions.uv`; on Linux glibc with
-  `SYS_pidfd_open`, spawn via `posix_spawn`/`posix_spawnp` (`POSIX_SPAWN_USEVFORK`,
-  `POSIX_SPAWN_SETSID`, `posix_spawn_file_actions_addchdir_np`, custom `env.PATH`,
-  `socketpair` pipes) with `pidfd_open` + `uv_poll_t` reaping, falling back to `uv_spawn`
-  for `uid`/`gid`, inherited stream handles, or `ENOEXEC`.
-- Measured at 210 MB RSS (50× PATH / 50× abs): PATH spawn 3.1× faster, abs `8.79 → 2.70 ms`,
-  parent `clone`/`clone3` 126× faster per spawn.
-- Not tested: macOS, musl.
+Patch `16` (`runtime/node/internal/uv.js`, `runtime/node/process.js`): libuv `< 1.53` on Linux spawns via `fork()` (scales with parent RSS) and `process.versions.uv` was hardcoded. Fix reports `uv_version_string()` and on Linux glibc with `SYS_pidfd_open` uses `posix_spawn`/`posix_spawnp` (`POSIX_SPAWN_USEVFORK`, `POSIX_SPAWN_SETSID`, `posix_spawn_file_actions_addchdir_np`, custom `env.PATH`, `socketpair` pipes) + `pidfd_open`/`uv_poll_t` reaping (falling back to `uv_spawn` for `uid`/`gid`, inherited stream handles, or `ENOEXEC`). At 210 MB RSS (50× PATH / 50× abs): PATH 3.1× faster, abs `8.79 → 2.70 ms`, `clone`/`clone3` 126× faster. Untested: macOS, musl.
 
 ## `gc-idle-nursery`
 
-- Patch `17` (`compiler/render.js`).
-- Cause: idle GC ran after 1 s, nurseries shrank below 8 MB on `>16 MB` live heaps, and
-  `porf_gc_discard_free_runs` called `madvise` on every 1-page free run (`min_run = 1u`).
-- Fix: raise `porf_gc_idle_due` delay from `1000 ms` to `5000 ms`, enforce
-  `min_nursery >= 8 MB` when `porf_gc_last_live_bytes > 16 MB` in `porf_gc_cycle` and
-  `porf_gc_idle`, and raise `porf_gc_discard_free_runs` `min_run` to `128u` (`>16 MB` live)
-  or `32u` otherwise.
+Patch `17` (`compiler/render.js`): raised `porf_gc_idle_due` 1000 → 5000 ms, enforced `min_nursery >= 8 MB` when `porf_gc_last_live_bytes > 16 MB` in `porf_gc_cycle` and `porf_gc_idle`, and raised `porf_gc_discard_free_runs` `min_run` from `1u` to `128u` (`>16 MB` live) or `32u` otherwise.
 
 ## `http-fs-readfile-fastpath`
 
-- Patch `18` (`runtime/node/http.js`, `runtime/node/internal/uws.js`,
-  `runtime/node/internal/fs/binding.js`, `compiler/index.js`).
-- HTTP: move `REQ_STATE`/`RES_STATE` defaults onto `I`/`R` prototypes (skipping per-request
-  50-property `Object.assign`), gate `host` extraction in `uws.js` to `bufferBodies` apps,
-  and skip `nextTick` in `U.end` when no `prefinish`/`finish`/`close` listeners or unread
-  body exist (`c=8, n=4000` median `5,727 → 5,965 rps`, peak `6,215 rps`).
-- `fs.readFileSync`: replace `fdopen`+`fread` slurp in `PORF_FS_READFILE` with `fstat` +
-  `malloc` + `read()` loop (growing-buffer fallback for `st_size == 0` / non-regular fds):
-  5,747 B file `16.41 → 10.73 µs` (1.53× faster), `8 → 4` syscalls/file (`-49.6%`, `0 fcntl`).
-- Relocations: add `-fvisibility=hidden` and Linux `-Wl,-z,pack-relative-relocs` (`DT_RELR`,
-  non-musl); `paseo-worker` `.rela.dyn` fell `2.19 MB → 288 B` + `12 KB` `.relr.dyn` (178×
-  smaller).
+Patch `18` (`runtime/node/http.js`, `runtime/node/internal/uws.js`, `runtime/node/internal/fs/binding.js`, `compiler/index.js`):
+- HTTP: moved `REQ_STATE`/`RES_STATE` defaults onto `I`/`R` prototypes (skipping 50-prop `Object.assign`), gated `host` extraction in `uws.js` to `bufferBodies`, and skipped `nextTick` in `U.end` without `prefinish`/`finish`/`close` listeners or unread body (`c=8, n=4000` median `5,727 → 5,965 rps`, peak `6,215`).
+- `fs.readFileSync`: replaced `fdopen`+`fread` in `PORF_FS_READFILE` with `fstat` + `malloc` + `read()` loop (growing-buffer fallback for `st_size == 0`/non-regular fds): 5,747 B file `16.41 → 10.73 µs` (1.53×), `8 → 4` syscalls (`-49.6%`, `0 fcntl`).
+- Relocations: `-fvisibility=hidden` + Linux `-Wl,-z,pack-relative-relocs` (`DT_RELR`, non-musl); `paseo-worker` `.rela.dyn` fell `2.19 MB → 288 B` + `12 KB` `.relr.dyn` (178× smaller).
 
 ## `json-stringify-fastpath`
 
-- Patch `19` (`compiler/builtins/_internal_object.ts`, `compiler/builtins/json.ts`,
-  `compiler/render.js`).
-- Cause: two-pass `JSON.stringify` traversed `>4 KB` inputs twice, allocated `Object.keys`
-  and number strings per node, and escaped strings char-by-char.
-- Fix: single-pass growable C buffer (`porf_json_buf`, 4 KB inline stack pool, in-place
-  Latin-1→UTF-16 widening, dynamic cycle stack, exception-safe `porf_json_pop`), zero-alloc
-  `porf_num_to_buf`, LUT+`memcpy` escaping, and direct shaped-object/array C traversal with
-  JS fallback (`__Porffor_json_serializeSlow`) for `toJSON`, getters, custom prototypes,
-  index keys, `Proxy`, `JSON.rawJSON`, boxed primitives, and replacers.
-- Parity fixes vs Node 24: single `toJSON` invocation on `>4 KB` outputs, wide Unicode
-  `space` strings, and boxed `new String(...)` `space` (100% byte-for-byte identical across
-  60+ differential cases).
-- Measured (89.2 KB diff payload): 6.8× faster; 1.19× faster than Node 24.
+Patch `19` (`compiler/builtins/_internal_object.ts`, `compiler/builtins/json.ts`, `compiler/render.js`): replaced two-pass `JSON.stringify` (`>4 KB` double traversal, per-node `Object.keys`/number allocs, char-by-char escaping) with single-pass growable `porf_json_buf` (4 KB inline stack pool, Latin-1→UTF-16 widening, dynamic cycle stack, exception-safe `porf_json_pop`), zero-alloc `porf_num_to_buf`, LUT+`memcpy` escaping, and direct C traversal with `__Porffor_json_serializeSlow` fallback (`toJSON`, getters, custom prototypes, index keys, `Proxy`, `JSON.rawJSON`, boxed primitives, replacers). Parity fixes vs Node 24: single `toJSON` on `>4 KB`, wide Unicode `space`, boxed `new String(...)` `space` (60+ byte-identical cases). 89.2 KB diff: 6.8× faster (1.19× Node 24).
 
 ## `uws-chunked-sendmsg`
 
-- Patch `20` (`compiler/uwebsockets/porf_uws.cpp`).
-- Cause: chunked HTTP writes emitted `<hex>\r\n`, payload, and `\r\n` separately (2 write
-  syscalls per 64 KB chunk).
-- Fix: coalesce `>= 16 KB` plain-TCP chunked writes into one `sendmsg(..., MSG_NOSIGNAL)`
-  scatter-gather call (`write_chunk_vec`), handing partial/backpressure tails to
-  `AsyncSocket::write`, and mirror `HTTP_HEAD_ENDED` in `Slot`.
-- Measured (2.56 MB = 40×64 KB chunks): `-46.4%` write syscalls (`1,745 sendto → 821 sendmsg`
-  + `114 sendto = 935`), median wall `3.81 → 3.55 ms/req` (`-6.7%`).
+Patch `20` (`compiler/uwebsockets/porf_uws.cpp`): coalesced `>= 16 KB` plain-TCP chunked writes (`<hex>\r\n`, payload, `\r\n`) into one `sendmsg(..., MSG_NOSIGNAL)` (`write_chunk_vec`), handing partial/backpressure tails to `AsyncSocket::write`, and mirrored `HTTP_HEAD_ENDED` in `Slot`. 2.56 MB (40×64 KB): `-46.4%` write syscalls (`1,745 sendto → 821 sendmsg + 114 sendto = 935`), `3.81 → 3.55 ms/req` (`-6.7%`).
 
 ## `compiler-cold-unit-size-and-lazy-init`
 
-- Patch `21` (`compiler/index.js`, `compiler/render.js`, `compiler/modules.js`,
-  `compiler/codegen.js`).
-- Cold-unit `-Oz`: when `Prefs.O !== '0'`, compile large cold third-party/AOT units
-  (`ws-outbound`, `claude-agent-sdk`, `packages_highlight_dist_*`, `lezer`, `codemirror`,
-  `modelcontextprotocol`, `agentclientprotocol`, `node_modules_zod_v3_*`,
-  `node_modules_zod_v4_locales_*`, `node_modules_zod_v4_mini_*`,
-  `node_modules_zod_v4-mini_*`, `node_modules_zod_*json-schema*`, `node_modules_ajv*`,
-  `node_modules_openai_*`, `node_modules_parse5*`) with `-Oz`, keeping hot `zod/v4/core`
-  and `zod/v4/classic` at `-O2` (Paseo-specific glob list; upstream would need a generic
-  heuristic or CLI flag).
-- Direct LZ4 decode: when `--compress-data` emits one run (`runs.length === 1`), decode
-  straight into `MEM + off` (skipping scratch `mmap`/`memcpy`/`munmap`) and use `memcpy`
-  for non-overlapping matches (`off >= len`) in `porf_lz4_decode`. On `paseo-worker`'s
-  11.06 MB blob, `porf_data_init()` fell `43.4 → 23.3 ms` (1.86× faster) and minor faults
-  `+5,460 → +2,733` (`-50%`).
-- Lazy `#mod_*` elision: leave lazy `#state#m<id>` uninitialized (`undefined` in `.bss`)
-  and elide declaration-only `var` `#mod_<unit>` stubs (`isNoopModuleInit`) from
-  `p_main__main()` (`-631` CLI / `-825` worker stubs; `-2.17 ms` and `-161` minor faults
-  on uncompressed `-Oz` CLI `--version`).
+Patch `21` (`compiler/{index,render,modules,codegen}.js`):
+- Cold-unit `-Oz` (`Prefs.O !== '0'`): compiles cold third-party/AOT units (`ws-outbound`, `claude-agent-sdk`, `packages_highlight_dist_*`, `lezer`, `codemirror`, `modelcontextprotocol`, `agentclientprotocol`, `node_modules_zod_v3_*`, `node_modules_zod_v4_locales_*`, `node_modules_zod_v4_mini_*`, `node_modules_zod_v4-mini_*`, `node_modules_zod_*json-schema*`, `node_modules_ajv*`, `node_modules_openai_*`, `node_modules_parse5*`) at `-Oz`, keeping `zod/v4/core` and `zod/v4/classic` at `-O2` (Paseo-specific list; upstream needs heuristic/flag).
+- Direct LZ4 decode (`--compress-data` single run): decodes straight into `MEM + off` (skipping scratch `mmap`/`memcpy`/`munmap`) + `memcpy` for non-overlapping matches (`off >= len`) in `porf_lz4_decode`; 11.06 MB `porf_data_init()` fell `43.4 → 23.3 ms` (1.86×), minor faults `+5,460 → +2,733` (`-50%`).
+- Lazy `#mod_*` elision: leaves lazy `#state#m<id>` in `.bss` and elides declaration-only `var` `#mod_<unit>` stubs (`isNoopModuleInit`) from `p_main__main()` (`-631` CLI / `-825` worker stubs; `-2.17 ms` and `-161` minor faults on `-Oz` CLI `--version`).
 
 ## `runtime-node-lazy-globals-and-uv`
 
-- Patch `22` (`compiler/{codegen,modules,semantic}.js`,
-  `runtime/node/{fs,perf_hooks,process,sources}.js`,
-  `runtime/node/internal/{host,stdin,uv,uws,web}.js`).
-- Lazy `uv_default_loop()`: defer libuv loop creation, idle timer init, and 64 KB buffer
-  allocation to `porf_uv_ensure()` on first libuv/uWS handle or work call; `poll()` and
-  `alive()` handle `porf_uv_loop == NULL` (timer-only waits sleep via `porf_idle_sleep`).
-- Lazy runtime globals: defer non-eager `runtimeGlobals` (`fetch`/Web APIs, `crypto`,
-  `URL*`, `TextEncoder`/`Decoder`, `Abort*`, `Event*`, `Blob`/`File`, Web Streams,
-  `CompressionStream*`, `MessageChannel`, `structuredClone`, `queueMicrotask`, timers,
-  `Error.captureStackTrace`, `process.stdin`, `navigator.hardwareConcurrency`) behind
-  self-replacing `Object.defineProperty` getters/setters evaluating `#eval#m<id>()` on
-  first access; add already-ordered eager-imported global modules to `globalsMod.deps`
-  and re-run `visitPost(entryMod)` so eager imports initialize before binding; defer
-  `readline`/`blob` in `fs.js` and `internal/web.js` in `perf_hooks.js`.
-- Lazy `Intl` & hoisted-const stub elision: defer `intl.js` setup behind `I$init()` on
-  `globalThis.Intl` or locale prototype calls (when Temporal is unused and `Intl` is not
-  user-declared, without leaking `I$*` to `globalThis`); mark hoisted pure `const`
-  functions in lazy modules `_noTdz` and extend `isNoopModuleInit` to elide empty lazy
-  `__mod_*` stubs from `p_main__main()` (CLI `__mod_` calls `170 → 53`).
-- Measured (`n=20` alternating vs `v0.22.4-7`): `paseo --version` `12.84 → 9.29 ms`
-  (min `8.15 ms`, `1.38×` faster), `--help` `15.83 → 12.32 ms` (`1.28×`), `-29` syscalls
-  (`198 → 169`), `0` `io_uring_setup`, `0` `epoll_create1`.
+Patch `22` (`compiler/{codegen,modules,semantic}.js`, `runtime/node/{fs,perf_hooks,process,sources}.js`, `runtime/node/internal/{host,stdin,uv,uws,web}.js`):
+- Lazy `uv_default_loop()`: defers loop/idle timer/64 KB buffer to `porf_uv_ensure()` on first handle/work call; `poll()`/`alive()` handle `porf_uv_loop == NULL` (timer waits use `porf_idle_sleep`).
+- Lazy runtime globals: defers non-eager `runtimeGlobals` (`fetch`/Web APIs, `crypto`, `URL*`, `TextEncoder`/`Decoder`, `Abort*`, `Event*`, `Blob`/`File`, Web Streams, `CompressionStream*`, `MessageChannel`, `structuredClone`, `queueMicrotask`, timers, `Error.captureStackTrace`, `process.stdin`, `navigator.hardwareConcurrency`) behind self-replacing getters calling `#eval#m<id>()`; adds eager-imported globals to `globalsMod.deps` + re-runs `visitPost(entryMod)`; defers `readline`/`blob` in `fs.js` and `internal/web.js` in `perf_hooks.js`.
+- Lazy `Intl` (`I$init()` when Temporal unused and `Intl` not user-declared, no `I$*` leak) + hoisted pure `const` `_noTdz` in lazy modules + empty lazy `__mod_*` elision (CLI `__mod_` `170 → 53`). Measured (`n=20` vs `v0.22.4-7`): `--version` `12.84 → 9.29 ms` (min `8.15`, `1.38×`), `--help` `15.83 → 12.32 ms` (`1.28×`), `-29` syscalls (`198 → 169`), `0` `io_uring_setup`/`epoll_create1`.
 
 ## `runtime-node`: `readline` import cycle
 
-- Patch `24` (`runtime/node/readline.js`, `runtime/node/readline/promises.js`).
-- `readline.js` and `readline/promises.js` import each other. When `readline.js` loads
-  lazily, `promises.js` can run first and fails with `Class extends value is not a
-  constructor or null`. The patch defines the promises `Interface` in `readline.js`.
-- Check: `make porffor-readline-check`. Paseo hit it in `daemon pair`, `set-password`,
-  onboarding and `hub`.
+Patch `24` (`runtime/node/readline.js`, `runtime/node/readline/promises.js`): circular import caused `Class extends value is not a constructor or null` under lazy loading; defines promises `Interface` in `readline.js`. Check: `make porffor-readline-check` (hit in `daemon pair`, `set-password`, onboarding, `hub`).
 
 ## `render`: large dispatch switch
 
-Patch 12 is a compile-time improvement, not a bug fix, and it reverses a choice the source
-explains: a switch avoids one relocation per entry. Open an issue with the numbers first.
-For Paseo's daemon (55,893 thunks), clang 23 at `-O2`:
+Patch 12 trades one relocation/entry for compile time (open issue first). Paseo daemon (55,893 thunks, clang 23 `-O2`; time spent in `LiveRange::isLiveAtIndexes`; relocation startup unmeasured):
 
-| `porf_thk` | CPU to compile `porf_main.c` | `.text` | `.data` |
+| `porf_thk` | CPU (`porf_main.c`) | `.text` | `.data` |
 | --- | ---: | ---: | ---: |
-| switch (current) | over 11 min | 11.1 MB | 0.09 MB |
+| switch (current) | >11 min | 11.1 MB | 0.09 MB |
 | switch, thunks not inlined | 4 min 46 s | 12.5 MB | 0.09 MB |
-| table of function pointers | under 2 min | 9.1 MB | 0.73 MB |
-
-The register allocator spends that time in `LiveRange::isLiveAtIndexes`. Relocation startup cost was not measured separately.
+| table of function pointers | <2 min | 9.1 MB | 0.73 MB |
 
 ## Ask before sending
 
-`process.memoryUsage().rss` returns the peak instead of the current size, because it reads
-`ru_maxrss`. We have no patch for it.
-
-`node:sqlite` and `perf_hooks.monitorEventLoopDelay` are new features. Open an issue
-first. The remaining patches (`fetch` agent, GC scan bound, member-expression walk,
-OpenSSL 3.0 support) have no small reproduction yet.
+`process.memoryUsage().rss` returns peak (`ru_maxrss`, unpatched). `node:sqlite` and `perf_hooks.monitorEventLoopDelay` are new features (open issue first). Remaining patches (`fetch` agent, GC scan bound, member-expression walk, OpenSSL 3.0) lack small reproducers.

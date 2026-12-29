@@ -1,64 +1,25 @@
 # TPUI mobile
 
-On iPhone, UIKit hosts TPUI's Rust/egui UI and daemon client. Workspaces and conversation have separate panes. SwiftUI provides the connection form and QR scanner.
-
-The Android Views app links the Rust client in this directory through JNI. It
-shares [TPUI's protocol module](../src/protocol.rs) for agent models, timeline
-decoding and request builders.
-
-Run `paseo daemon pair` on a daemon with relay enabled. In TPUI, scan the QR code,
-tap the photo button to open a saved QR image, or paste the pairing link into the
-daemon field. Select **Connect**. Pairing requires protected relay support.
-The apps keep pairing links in memory for the current launch.
-
-For a direct connection, enter `wss://host/ws` and supply any daemon password separately.
-The apps remember direct endpoints without query parameters. Use unencrypted `ws://` only
-on a trusted network and use an address the device can reach.
-
-On Android, browse or search the active directory (up to 200 agents), read the latest timeline
-page (100 entries requested with whole turns), and send text. During an active turn,
-messages queue. The composer clears when the daemon accepts the message.
+- **iOS:** UIKit hosts TPUI's Rust/egui UI and daemon client (separate panes for workspaces and conversation); SwiftUI handles connection form and QR scanner.
+- **Android:** Views app links this directory's Rust client via JNI, sharing [protocol.rs](../src/protocol.rs) (agent models, timeline decoding, request builders): browses/searches <=200 active agents, loads latest timeline page (100 entries with whole turns), queues messages during active turns, clears composer on daemon acceptance.
+- **Pairing:** Run `paseo daemon pair` (requires protected relay), scan QR / pick saved QR image / paste link, then **Connect** (pairing links stay in memory for current launch only).
+- **Direct:** Enter `wss://host/ws` (`ws://` on trusted networks only, device-reachable address) + optional daemon password (saved without query parameters).
 
 ## Build on Apple silicon
 
-Use Rust 1.98 or newer through rustup, Xcode with an iOS SDK, and XcodeGen.
-Android requires JDK 21, Gradle 9.9.0, SDK platform 37.2, build tools 37.0.0
-and NDK 28.2.13676358. Set `ANDROID_HOME` if the SDK is outside
-`~/Library/Android/sdk`, `ANDROID_NDK_HOME` for another NDK path and
-`GRADLE` for a Gradle executable outside PATH.
-
-Run from this directory.
+Requires rustup (Rust 1.98+), Xcode + iOS SDK, XcodeGen; Android adds JDK 21, Gradle 9.9.0, SDK platform 37.2, build tools 37.0.0, NDK 28.2.13676358 (`ANDROID_HOME` if not `~/Library/Android/sdk`, `ANDROID_NDK_HOME`, `GRADLE` if outside PATH). From this directory:
 
 ```sh
 rustup target add aarch64-apple-ios-sim aarch64-apple-ios aarch64-linux-android
 export PATH="$(dirname "$(rustup which rustc)"):$PATH"
-./build.sh simulator
-./build.sh device
-./build.sh android
+./build.sh simulator   # ./build.sh device | ./build.sh android
 ```
 
-The unsigned apps are in `ios/build/Build/Products/Release-{iphonesimulator,iphoneos}/TPUI.app`.
-For an iPhone, open the generated `ios/TPUI.xcodeproj`, select your signing team and a
-unique bundle ID, then run on the device. Regenerating the project replaces manual
-Xcode settings. The Android debug APK is in `android/build/outputs/apk/debug/TPUI-debug.apk`.
+Outputs: unsigned `ios/build/Build/Products/Release-{iphonesimulator,iphoneos}/TPUI.app`, `android/build/outputs/apk/debug/TPUI-debug.apk`. For device runs, open generated `ios/TPUI.xcodeproj` to set signing team and unique bundle ID (regenerating overwrites manual Xcode settings).
 
-## Verify
+## Verify & TestFlight
 
-Run `cargo test --locked`. To read a live directory and one timeline, set
-`TPUI_TEST_URL` to a WebSocket URL or pairing link for a daemon with at least one active agent and run
-`cargo test read_only_daemon -- --ignored`.
-
-After building, run `cargo run --locked --example fixture` in another terminal.
-Run the TPUI scheme's tests in Xcode on an ARM64 simulator. On an Android emulator,
-run `adb reverse tcp:17677 tcp:17677` and connect to `ws://127.0.0.1:17677/ws`.
-Open **Mobile test**, send **Hello**, and verify that the message appears under **You**.
-
-For the automated Android checks, install the APK on a test emulator and run
-`ANDROID_SERIAL=emulator-5554 node android/smoke.mjs` with the fixture running.
-Use the serial from `adb devices`. The test restarts TPUI and uses emulator port 17677.
-
-## TestFlight
-
-Sign in to Xcode with an Apple Developer team that can upload builds for the
-App Store Connect record matching `sh.paseo.tpui`. Set `DEVELOPMENT_TEAM` to
-its team ID and run `./ios/testflight.sh` to archive and upload the iPhone app.
+- Rust unit tests: `cargo test --locked`. Live daemon check (needs >=1 active agent): `TPUI_TEST_URL=<ws-or-pairing-url> cargo test read_only_daemon -- --ignored`.
+- Fixture (`cargo run --locked --example fixture` in another terminal): run TPUI scheme tests in Xcode (ARM64 simulator); on Android emulator, `adb reverse tcp:17677 tcp:17677`, connect to `ws://127.0.0.1:17677/ws`, open **Mobile test**, send **Hello**, verify under **You**.
+- Automated Android smoke (fixture running, APK installed): `ANDROID_SERIAL=emulator-5554 node android/smoke.mjs` (`adb devices` serial; restarts TPUI, uses port 17677).
+- **TestFlight:** Sign in to Xcode with an Apple Developer team authorized for `sh.paseo.tpui`, set `DEVELOPMENT_TEAM=<team-id>`, run `./ios/testflight.sh`.

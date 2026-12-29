@@ -373,158 +373,90 @@ cosine when it is not turned. Instructions rose by 2–4 %, cycles stayed within
 
 ## TPUI frame time (after `64fff24`)
 
-2026-12-29, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X, Radeon RX 7900 series. A frame here is
-all that the UI thread does for it: layout, tessellation, upload and submit. The budget is 1 ms.
+2026-12-29, Linux `7.4.0-6-cachyos` x86-64, AMD Ryzen 9 9950X, Radeon RX 7900 series. Whole-frame UI-thread budget: 1 ms (layout, tessellation, upload, submit).
 
-Most of a frame went into laying out and tessellating what had not changed. `pane.rs` now keeps the
-geometry of the five panels (sidebar, tabs, conversation, message box, explorer) and of their rows in
-GPU buffers. A frame that changes one row paints that row, moves the others by an offset and draws the
-rest from before.
-
-Both builds ran at the same time against a stand-in daemon with 320 agents, 24 of them working, a
-conversation of 300 rows and a split diff, at 2419×1623 and 60 frames/s. Two runs of 10 s per part,
-host load 11 to 20 from other work:
+`pane.rs` retains geometry for the 5 primary panels (sidebar, tabs, conversation, message box, explorer) and their rows in GPU buffers; single-row updates repaint only that row, shift others by offset, and reuse remaining buffers. Paired runs against a stand-in daemon (320 agents, 24 working, 300-row chat, split diff, 2419×1623 @ 60 fps; 2×10 s/part, host load 11–20):
 
 | Part | p50, before → after | p95, before → after | Instructions at p50, before → after |
 | --- | ---: | ---: | ---: |
-| Only spinners move | 1.72–1.90 → 0.71–0.73 ms | 2.53–2.56 → 1.12–1.16 ms | 6.15 M → 1.50 M |
-| Pointer over the conversation | 1.66–1.68 → 0.56–0.76 ms | 1.98–2.49 → 1.11–1.31 ms | 6.24 M → 2.25 M |
-| Scrolling | 1.15–2.06 → 0.62–1.44 ms | 1.93–2.93 → 1.11–2.23 ms | 6.50 M → 2.89 M |
-| Pointer over the sidebar | 1.47–1.51 → 0.55–0.87 ms | 1.91–2.42 → 1.07–1.41 ms | 6.48 M → 2.67 M |
-| Typing | 1.66–1.67 → 0.47–0.80 ms | 2.04–2.68 → 0.72–1.58 ms | 6.45 M → 1.96 M |
+| Only spinners move | 1.72–1.90 → 0.71–0.73 ms | 2.53–2.56 → 1.12–1.16 ms | 6.15 M → 1.50 M (4.1×) |
+| Pointer over conversation | 1.66–1.68 → 0.56–0.76 ms | 1.98–2.49 → 1.11–1.31 ms | 6.24 M → 2.25 M (2.8×) |
+| Scrolling | 1.15–2.06 → 0.62–1.44 ms | 1.93–2.93 → 1.11–2.23 ms | 6.50 M → 2.89 M (2.2×) |
+| Pointer over sidebar | 1.47–1.51 → 0.55–0.87 ms | 1.91–2.42 → 1.07–1.41 ms | 6.48 M → 2.67 M (2.4×) |
+| Typing | 1.66–1.67 → 0.47–0.80 ms | 2.04–2.68 → 0.72–1.58 ms | 6.45 M → 1.96 M (3.3×) |
 
-With ten daemon events per second (the shown agent writes, others change their status), p50 went from
-0.99–1.97 to 0.58–1.14 ms and p95 from 1.96–2.66 to 1.16–1.82 ms. p95 is above the budget in most parts.
-Times depend on the load: at 25 to 40 both builds took about twice as long. Instruction counts did not
-change. The times are from one build earlier than this commit. The last change only avoids a second layout
-when the glyph atlas grows in a frame that keeps nothing.
-
-The first 16 s, while agents and conversations load, stayed as they were: p95 2.31–2.85 → 2.49–2.89 ms, p99
-4.09–5.22 → 4.51–5.46 ms. Clicks, keys outside the message box, open menus and dialogs, Find and split
-resizing paint everything, as before. Resident memory grew from 198.6 to 200.2 MB. Reserved GPU memory
-stayed at 267.6 MB.
+At 10 daemon events/s (streaming + status): p50 0.99–1.97 → 0.58–1.14 ms, p95 1.96–2.66 → 1.16–1.82 ms (p95 >1 ms in most parts). Wall times scale ~2× at load 25–40; instructions unchanged. Measured one build before commit (final edit only avoids a second layout on atlas growth when nothing is retained). Initial 16 s load unchanged: p95 2.31–2.85 → 2.49–2.89 ms, p99 4.09–5.22 → 4.51–5.46 ms. Clicks, non-composer keys, open menus/dialogs, Find, and split resizing still full-repaint. RSS: 198.6 → 200.2 MB; reserved GPU memory: 267.6 MB.
 
 ### What changed
 
-- Panels and rows stay on the GPU until something they show changes. [`pane.rs`](../native/tpui/src/pane.rs)
-  lists the reasons. `state.rs` notes what a daemon event changes: an update of another agent repaints its
-  sidebar row and the tabs, new text of the shown agent its last rows.
-- What is kept holds a counted reference to its textures. egui frees the sizes of an SVG that nothing asked
-  for in the last frames once it has several, and `egui-wgpu` destroys a freed texture even while a bind
-  group points to it. Drawing with one ends the program.
-- Triangles are ordered by texture and clip rectangle where they do not overlap. An idle frame went from
-  313 to about 70 draw calls.
-- Spinners that look the same share one tessellated arc per frame.
-- Rows have an id of their own, so the hover state stays with its row when the list scrolls.
+- GPU-retained panels/rows ([`pane.rs`](../native/tpui/src/pane.rs)); `state.rs` tracks dirty scope per daemon event (other-agent update → its sidebar row + tabs; active-agent stream → tail rows).
+- Retained parts hold ref-counted texture handles (avoiding `egui-wgpu` freeing unrequested SVG sizes while a bind group still references them).
+- Non-overlapping triangle sorting by texture and clip rect cut idle draw calls 313 → ~70; identical spinners share one tessellated arc/frame; per-row IDs keep hover bound during scroll.
 
 ### Measuring the history (after `9878405`)
 
-A row that was never shown has an estimated height until it is laid out once. Up to eight rows were laid
-out per frame, from the oldest on. That moved the text in view, so each of these frames took a second
-layout. Now they are laid out beside the view, the nearest first, for up to 0.5 ms per frame. Their heights
-apply in the next frame, together with the matching scroll offset. Nothing is measured while a key or a
-click moves the list, because the goal of that motion is fixed when it starts.
-
-In the first 16 s, p99 went from 23.8–24.1 M to 15.6–15.9 M instructions and from 8.7–9.9 to 6.8–7.4 ms (two
-runs side by side, host load 40 to 55). p50 and p95 stayed as they were. With the wheel at 400 px per frame,
-the text moved by 379 to 423 px where the view reached unmeasured rows, and coasted less far. It now moves
-as in a measured history.
-
-The chat and Find scenes of `--bench-digest` scroll through unmeasured history, so they show other
-positions. With the history measured first, none of the 925 frames differs.
+Unshown rows previously used estimated heights and laid out up to 8 rows/frame from the oldest on, shifting visible text and forcing a second layout. Now nearest offscreen rows lay out for up to 0.5 ms/frame, applying heights + scroll offset on the next frame (skipped during key/click motion whose target is fixed). First 16 s p99 fell 23.8–24.1 M → 15.6–15.9 M ins and 8.7–9.9 → 6.8–7.4 ms (2 paired runs, load 40–55); p50/p95 unchanged. At 400 px/frame wheel speed, text moved 379–423 px into unmeasured rows and now matches measured history. Chat/Find `--bench-digest` scenes shift scroll positions unless history is pre-measured (0/925 diffs when measured first).
 
 ### Clips in panels drawn as one mesh (after `3d0ae32`)
 
-A panel shown unchanged for more than four frames becomes one mesh if it takes more than six draws. That
-mesh lost the clip rectangles inside the panel, because the bounds compared with each clip were already
-cut off at it. A tab at the end of the strip then ran on below the arrow and the menu button. Draws now
-keep the bounds of all their triangles, and a clip that cuts something off stays.
+Panels unchanged >4 frames with >6 draws merge into one mesh; previously merged bounds were pre-clipped, dropping inner clip rects (letting trailing tabs bleed under arrow/menu buttons). Draws now retain full triangle bounds so active clips survive. Paired `793bab3` before/after (320 working agents, 1800×1200 @ 60 fps, `bench-fast`, load 150–200; 10 s spinners, 8 s hover):
 
-Both builds, `793bab3` with and without the change, ran at the same time with 320 working agents at
-1800×1200 and 60 frames/s, `bench-fast`
-profile, host load 150 to 200. Two runs, with 10 s of moving spinners and 8 s of the pointer over the
-conversation:
-
-| Part | Whole frame p50, before → after | p95 | p99 | Instructions at p50 | Cycles at p50 | Draws per frame |
+| Part | Whole frame p50, before → after | p95 | p99 | Instructions at p50 | Cycles at p50 | Draws/frame |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Only spinners move, run 1 | 1.61 → 1.77 ms | 2.04 → 2.59 ms | 2.47 → 3.29 ms | 1.30 → 1.30 M | 11.03 → 11.42 M | 60.7 → 63.3 |
 | Only spinners move, run 2 | 1.28 → 1.30 ms | 1.66 → 1.71 ms | 2.12 → 2.06 ms | 1.30 → 1.31 M | 8.09 → 8.35 M | 60.5 → 63.3 |
-| Pointer over the conversation, run 1 | 2.03 → 1.87 ms | 3.26 → 2.84 ms | 4.47 → 3.20 ms | 1.39 → 1.39 M | 13.18 → 11.78 M | 67.1 → 69.8 |
-| Pointer over the conversation, run 2 | 1.48 → 1.46 ms | 2.23 → 2.11 ms | 2.52 → 2.50 ms | 1.39 → 1.39 M | 9.24 → 9.26 M | 67.0 → 69.5 |
+| Pointer over conversation, run 1 | 2.03 → 1.87 ms | 3.26 → 2.84 ms | 4.47 → 3.20 ms | 1.39 → 1.39 M | 13.18 → 11.78 M | 67.1 → 69.8 |
+| Pointer over conversation, run 2 | 1.48 → 1.46 ms | 2.23 → 2.11 ms | 2.52 → 2.50 ms | 1.39 → 1.39 M | 9.24 → 9.26 M | 67.0 → 69.5 |
 
-The kept clips cost about three draws per frame. The times differ in both directions between runs, and
-both builds are above the budget at this load. GPU time was not measured. None of the 925 frames of
-`--bench-digest` differs, but it does not draw kept meshes. Past the end of the strip, the picture from kept
-parts now equals the one painted anew.
+Kept clips add ~3 draws/frame; timing diffs fall within noise (both >1 ms at this load; GPU time unmeasured). 0/925 `--bench-digest` diffs (digest skips kept meshes); retained vs fresh screenshots match past the strip end.
 
 ### With the shipped settings (`4576ccc`)
 
-The tables above come from `bench-fast` builds. These use the `release` profile, on the same scene, with two
-runs side by side of 10 s per part, host load 18 to 23:
+Same scene with `release` profile (2×10 s paired runs, load 18–23):
 
 | Part | p50, `64fff24` → `4576ccc` | p95 | Instructions at p50 |
 | --- | ---: | ---: | ---: |
 | Only spinners move | 1.44–1.68 → 0.63–0.70 ms | 2.60–2.98 → 1.17–1.33 ms | 5.81 M → 1.46 M |
-| Pointer over the conversation | 1.50–1.82 → 0.66–0.96 ms | 2.62–3.00 → 1.34–1.77 ms | 5.89 M → 2.18 M |
+| Pointer over conversation | 1.50–1.82 → 0.66–0.96 ms | 2.62–3.00 → 1.34–1.77 ms | 5.89 M → 2.18 M |
 | Scrolling | 1.56–1.66 → 0.88–1.06 ms | 2.09–2.39 → 1.25–1.53 ms | 6.14 M → 2.78 M |
-| Pointer over the sidebar | 1.57–1.84 → 0.79–1.10 ms | 2.43–3.30 → 1.30–1.94 ms | 6.15 M → 2.56 M |
+| Pointer over sidebar | 1.57–1.84 → 0.79–1.10 ms | 2.43–3.30 → 1.30–1.94 ms | 6.15 M → 2.56 M |
 | Typing | 1.67–1.68 → 0.84–0.85 ms | 2.30–2.66 → 1.17–1.48 ms | 6.13 M → 1.91 M |
 
-p50 is within the budget except for scrolling and the pointer over the sidebar in one of the two runs. p95 is
-above it in every part and depends on the other work on the host: the 2.78 M instructions of scrolling took
-4.4 to 10.8 M cycles, depending on the run.
+p50 stays ≤1 ms except scrolling and sidebar hover in 1 of 2 runs; p95 >1 ms everywhere and tracks host load (scrolling's 2.78 M ins took 4.4–10.8 M cycles).
 
 ### Profile-guided build
 
-`make tpui TPUI_PGO=1` builds twice: once to record a session, once optimized for it. The session is
-`scripts/tpui-session.ts`, which drives a window on its own Xvfb against a stand-in daemon, followed by
-`--bench-digest`. It needs Bun, Xvfb, a Vulkan driver (Mesa's software one is enough) and `llvm-profdata` of
-rustc's LLVM version (`rustup component add llvm-tools`). On a VM with 4 cores it took 23 minutes instead
-of 14. The result runs on any x86-64 CPU. `scripts/build-tpui-pgo.ts` targets the CPU of the host and records
-`--bench`, which has no window.
+`make tpui TPUI_PGO=1` builds twice, training on `scripts/tpui-session.ts` (Xvfb window + stand-in daemon) + `--bench-digest` (requires Bun, Xvfb, Vulkan or Mesa software driver, and `llvm-profdata` via `rustup component add llvm-tools`). On a 4-core VM: 23 vs 14 min; portable across x86-64 CPUs (`scripts/build-tpui-pgo.ts` targets host CPU and trains on headless `--bench`).
 
-`4576ccc` without and with the profile, two runs side by side, host load 18 to 37:
+`4576ccc` without → with PGO (2 paired runs, load 18–37):
 
 | Part | p50, without → with | p95 | Instructions at p50 |
 | --- | ---: | ---: | ---: |
 | Only spinners move | 0.65–1.05 → 0.51–0.88 ms | 1.16–1.66 → 0.89–1.47 ms | 1.46 M → 1.33 M |
-| Pointer over the conversation | 0.93–1.02 → 0.79–0.84 ms | 1.41–1.59 → 1.17–1.35 ms | 2.17 M → 1.97 M |
+| Pointer over conversation | 0.93–1.02 → 0.79–0.84 ms | 1.41–1.59 → 1.17–1.35 ms | 2.17 M → 1.97 M |
 | Scrolling | 0.93–1.39 → 0.80–1.23 ms | 1.44–2.39 → 1.23–2.10 ms | 2.78 M → 2.53 M |
-| Pointer over the sidebar | 1.27–1.43 → 1.12–1.25 ms | 1.98–2.50 → 1.78–2.14 ms | 2.56 M → 2.34 M |
+| Pointer over sidebar | 1.27–1.43 → 1.12–1.25 ms | 1.98–2.50 → 1.78–2.14 ms | 2.56 M → 2.34 M |
 | Typing | 0.84–1.19 → 0.69–0.94 ms | 1.46–2.01 → 1.18–1.59 ms | 1.91 M → 1.69 M |
 
-The calmest two runs, at a load of 11 to 16, compare `4576ccc` with `dd98f21` and a profile from the VM:
+Calmest two runs (load 11–16, `4576ccc` vs `dd98f21` + VM profile):
 
 | Part | p50, without → with | p95 |
 | --- | ---: | ---: |
 | Only spinners move | 0.53–0.59 → 0.32–0.54 ms | 0.75–1.38 → 0.54–1.02 ms |
-| Pointer over the conversation | 0.57–1.26 → 0.45–1.09 ms | 0.90–2.25 → 0.80–1.77 ms |
+| Pointer over conversation | 0.57–1.26 → 0.45–1.09 ms | 0.90–2.25 → 0.80–1.77 ms |
 | Scrolling | 0.94–1.18 → 0.80–1.08 ms | 1.66–2.10 → 1.53–1.93 ms |
-| Pointer over the sidebar | 0.64–0.88 → 0.65–0.85 ms | 0.93–1.51 → 0.97–1.62 ms |
+| Pointer over sidebar | 0.64–0.88 → 0.65–0.85 ms | 0.93–1.51 → 0.97–1.62 ms |
 | Typing | 0.60–0.62 → 0.51–0.61 ms | 0.95–0.98 → 0.83–0.98 ms |
 
-In the better of these runs, only scrolling is above the budget at p95. In the other, only typing is within it.
-`0b30706` with a profile, in one run at a load of 12 to 14: p50 0.50 to 0.79 ms in all parts, p95 0.74 ms
-(typing) to 1.32 ms (pointer over the conversation).
-
-In the first 16 s, p99 went from 4.36–4.44 to 3.69–3.79 ms at a load of 18 to 37. A profile recorded on the VM
-with Mesa's software Vulkan saves as many instructions as one from the GPU of the host. The binary shrank from
-107 to 92 MB. The release workflow builds the Linux client this way.
+In the better run only scrolling exceeds 1 ms at p95; in the other only typing meets it. `0b30706` with PGO (1 run, load 12–14): p50 0.50–0.79 ms, p95 0.74 ms (typing) to 1.32 ms (conversation hover). First-16 s p99 dropped 4.36–4.44 → 3.69–3.79 ms (load 18–37); VM Mesa software-Vulkan profiles match GPU-trained instruction savings; binary shrank 107 → 92 MB (used by Linux release CI).
 
 ### Tried and rejected
 
-- Replaying stored meshes through egui instead of GPU buffers: every frame still copied and uploaded them.
-- Other glibc `malloc` thresholds, large pages for code, and pinning the UI thread: no gain above the noise.
-- A profile recorded from `--bench-digest` alone: 0 to 3% fewer instructions with the `release` settings and no
-  measurable time. It has no window, so upload, submit and the kept panels never run.
+- Replaying stored meshes via egui instead of GPU buffers (still copied/uploaded every frame); glibc `malloc` tuning, hugepages for code, UI-thread pinning (within noise); `--bench-digest`-only PGO (0–3% fewer ins in `release`, no measurable time gain because headless runs skip upload/submit/kept panels).
 
 ### Checks
 
-- 957 tests passed, 18 of them on what makes a part repaint and how it is stored.
-- `--bench-digest`: of 925 frames, 21 show another hover state for one frame because of the row ids. Up to
-  two `stream.mixed` frames vary between runs of one build, since syntax colours arrive from a thread.
-- `TPUI_SCRIPT="warm=16,scroll=2,shot=4"` with `TPUI_SHOTS=<folder>` saves the window from kept parts and
-  painted anew. In five pairs only what moves differed.
+- 957 tests passed (18 invalidation/retention); `--bench-digest`: 21/925 frames differ in 1-frame hover due to row IDs, ≤2 `stream.mixed` frames vary across same-build runs (async highlighting); `TPUI_SCRIPT="warm=16,scroll=2,shot=4"` + `TPUI_SHOTS=<folder>`: 5 retained-vs-fresh pairs differed only on moving elements.
 
 ```sh
 TPUI_SCRIPT="warm=16,idle=10,hover=10,scroll=10,sidebar=10,click_composer=1,type=10" <bench build>
@@ -584,99 +516,62 @@ Differential CPU flamegraphs (same input and operation count, `instructions:u`):
 
 ### Tried and rejected
 
-- **PTY immediate re-arm whenever `size < buffer_len` (`pty.c` v1)**: Linux PTY reads return 4 KiB chunks, so re-arming below 256 KiB triggered 289 events (vs 33 baseline) and spiked RSS from 7 MB to 17 MB on 1 MB bursts. Replaced with `< 4096 B` immediate re-arm for interactive echoes and 2 ms coalescing for `>= 4096 B` bursts (`3.60×` faster with 24 events and `1.56×` less CPU).
-- **Skipping offscreen closed turn headers in `ChatDisplay::CollapseTurns` (`ui/timeline.rs`)**: Produced 4 isolated scroll-frame hash diffs in `--bench-digest`; reverted while keeping batched offscreen row spacing (`skipped_space`).
+- **PTY immediate re-arm whenever `size < buffer_len` (`pty.c` v1):** Linux PTY reads return 4 KiB chunks, so re-arming below 256 KiB triggered 289 events (vs 33 baseline) and spiked RSS 7 → 17 MB on 1 MB bursts. Replaced with `< 4096 B` immediate re-arm + 2 ms coalescing for `>= 4096 B` bursts (`3.60×` faster, 24 events, `1.56×` less CPU).
+- **Skipping offscreen closed turn headers (`ChatDisplay::CollapseTurns`, `ui/timeline.rs`):** 4 isolated scroll-frame `--bench-digest` diffs; reverted while keeping batched offscreen row spacing (`skipped_space`).
 
 ### Verification and commands
 
-- TPUI: 618/619 unit tests passed at `b4a6358` including isolated-`PASEO_HOME` CDP browser E2E (`1` unrelated pre-existing failure in `ui::tests::the_empty_states_of_all_pages_are_at_the_same_height`); `cargo clippy --bins` clean on all modified modules; 0/915 `--bench-digest` frame diffs on clean `XDG_*` runs per isolated optimization wave; 10,000-doc `TPUI_FUZZ=10000` Markdown streaming fuzz test passed.
-- Native/CLI: `make -s porffor-pty-check`, `make -s tp-check`, and `git apply --reverse --check --unidiff-zero --directory=native/xterm/upstream native/xterm/local.patch` all passed.
+- TPUI: 618/619 tests passed at `b4a6358` incl. isolated-`PASEO_HOME` CDP browser E2E (`1` pre-existing failure: `ui::tests::the_empty_states_of_all_pages_are_at_the_same_height`); `cargo clippy --bins` clean on modified modules; 0/915 `--bench-digest` diffs on clean `XDG_*` runs per wave; `TPUI_FUZZ=10000` Markdown streaming fuzz test passed.
+- Native/CLI: `make -s porffor-pty-check`, `make -s tp-check`, and `git apply --reverse --check --unidiff-zero --directory=native/xterm/upstream native/xterm/local.patch` passed.
 
 ```sh
 python3 scripts/tpui-scale-report.py --run Before@8dd4e99=<old> After@b4a6358=<new>
 scripts/tpui-profile.sh <binary> update.workspace=10000 after_update_workspace.data
-python3 scripts/porffor-flamegraph.py --before before.data --after after.data \
-  --out-json docs/tpui-update-workspace-flamegraph.json \
-  --out-html docs/tpui-update-workspace-flamegraph.html
+python3 scripts/porffor-flamegraph.py --before before.data --after after.data --out-json docs/tpui-update-workspace-flamegraph.json --out-html docs/tpui-update-workspace-flamegraph.html
 make -s porffor-pty-bench
 ```
 
 ## TPUI Find and streamed Markdown
 
-Linux x86-64, Ryzen 9 9950X. Synthetic cases used optimized builds from
-`9a4d83f` with and without the changes. The [scale report](tpui-perf.html) includes the original audit and previous optimization builds.
+Linux x86-64, Ryzen 9 9950X. Synthetic cases used optimized builds from `9a4d83f` with and without the changes ([scale report](tpui-perf.html) includes original audit and prior builds; [raw data](tpui-perf.json) has repeats, ranges, CPU counters, allocator stats).
 
-| Workload | Instructions per operation, before → after | Allocations per operation, before → after |
+| Workload | Instructions/op (before → after) | Allocs/op (before → after) |
 | --- | ---: | ---: |
 | Find, 10,000 conversation rows | 226.1 M → 10.6 M | 35,222 → 5,472 |
 | Streamed prose, 100,000 bytes | 12.6 M → 2.04 M | 12,433 → 692 |
 | Streamed table, 10,000 bytes | 6.86 M → 5.14 M | 5,210 → 2,798 |
 | Idle Find, 10,000 rows | 4.15 M → 4.15 M | 790 → 790 |
 
-Find selects the active result in one pass over ordered rows and matches, reducing O(rows × matches) to O(rows + matches). ASCII match counting skips the folded text allocation. Non-ASCII text keeps the existing case-folding path.
-
-Markdown keeps completed top-level blocks and re-parses the active suffix.
-For prose split into short blocks, parsing each append depends on the suffix
-length instead of the entire document. Link definitions trigger a full parse.
-Open tables are re-parsed, reusing layouts for unchanged cells.
-
-The history benchmark's forecast now separates setup time from measured
-work. The synthetic 100,000-row history load exceeded the time forecast.
-Production loads one history page at a time.
-
-The [raw data](tpui-perf.json) include repeat runs, sample ranges, CPU counters
-and allocator measurements. The [Find flamegraphs](tpui-find-flamegraph.html)
-use 2,599 before and 121 after samples over the same input and operation count.
-The available eBPF tracer lacked the required capability.
-
-The isolated TPUI suite passed 530 tests with three ignored. The extended
-Markdown test streamed 100,000 generated documents and compared each update
-with a full parse. The optimized build and Clippy passed on Linux.
+Find selects the active result in one pass over ordered rows and matches (O(rows × matches) → O(rows + matches)); ASCII counting skips folded allocation (non-ASCII keeps case-folding). Markdown retains completed top-level blocks and re-parses only the active suffix (O(suffix) per append for prose; link definitions trigger full parse; open tables re-parse while reusing unchanged cell layouts). History forecasts exclude setup time (synthetic 100K load exceeded forecast; production pages history). [Find flamegraphs](tpui-find-flamegraph.html): 2,599 before vs 121 after samples (identical input/ops; eBPF tracer lacked capability). Verification: 530 isolated TPUI tests passed (3 ignored); 100K generated Markdown streaming parity tests, optimized build, and Clippy passed on Linux.
 
 ```sh
 python3 scripts/tpui-scale-report.py
-python3 scripts/tpui-scale-report.py --run Before=<old> After=<new> \
-  --cases find stream.prose,stream.table=10000
+python3 scripts/tpui-scale-report.py --run Before=<old> After=<new> --cases find stream.prose,stream.table=10000
 scripts/tpui-profile.sh <binary> find.type=10000 find.data
-python3 scripts/porffor-flamegraph.py --from-json docs/tpui-find-flamegraph.json \
-  --out-html docs/tpui-find-flamegraph.html
+python3 scripts/porffor-flamegraph.py --from-json docs/tpui-find-flamegraph.json --out-html docs/tpui-find-flamegraph.html
 ```
 
 ## Native terminal readiness
 
-Linux x86-64, Ryzen 9 9950X. Both builds used the same synthetic workload and
-compiler flags. Output cases report the median of five runs at 1 MB. CPU time
-covers the worker process, and elapsed time includes the shell.
+Linux x86-64, Ryzen 9 9950X; identical synthetic workload and compiler flags (output: median of 5 runs @ 1 MB; CPU covers worker process, elapsed includes shell).
 
 | Metric | Timer polling | Readiness pipe |
 | --- | ---: | ---: |
 | Elapsed time, 1 MB | 2,570 ms | 311 ms |
 | Worker CPU time, 1 MB | 37.2 ms | 10.9 ms |
 | Output events, 1 MB | 248 | 28 |
-| Echo median, 100 round trips | 6.33 ms | 0.36 ms |
-| Echo p95 | 10.57 ms | 1.88 ms |
-| Idle worker CPU per second | 6.59 ms | 0.07 ms |
+| Echo median / p95 (100 RTT) | 6.33 / 10.57 ms | 0.36 / 1.88 ms |
+| Idle worker CPU/s | 6.59 ms | 0.07 ms |
 
-The native thread waits for PTY readiness and wakes JavaScript through a
-pipe. The first read after idle runs immediately, then reads batch output in
-64 KiB buffers while the terminal is active. The Linux smoke test covers
-ordered UTF-8 output, queued input, resize, and exit. The native worker check
-covers authentication, shell output, and shutdown. The descriptor exhaustion check confirmed child reaping on startup failure. macOS and Windows verification is pending.
-
-Run `make -s porffor-pty-bench` to repeat the benchmark.
-[Saved samples](porffor-pty-bench.json) include the 10 MB candidate run. The
-timer build skipped that size because it exceeded the time forecast.
+Native thread waits on PTY readiness and wakes JS via pipe: first post-idle read runs immediately, then batches in 64 KiB buffers while active. Verified on Linux (smoke: ordered UTF-8, queued input, resize, exit; native worker: auth, output, shutdown; FD-exhaustion child reaping); macOS/Windows pending. Run `make -s porffor-pty-bench`; [saved samples](porffor-pty-bench.json) include 10 MB candidate (timer build skipped via forecast).
 
 ## Porffor patches 24–26 and the terminal codec
 
-2026-12-28, Ryzen 9 9950X (32 threads), shared host at load 25–75, so results compare
-user-space instructions, which vary by a few percent between runs where CPU time doubles.
-Before is `54aa1a1`. Node is v26.15.1 running the same Paseo.
+2026-12-28, Ryzen 9 9950X (32T), shared host at load 25–75, so results compare user-space instructions (vary a few percent where CPU time doubles). Before: `54aa1a1`. Node: `v26.15.1` running the same Paseo.
 
 ### Daemon load
 
-`scripts/porffor-load.mjs` starts an isolated daemon with 2,000 stored agents and sends fixed
-work. Million worker instructions per request, two paired runs before and after, one for Node:
+`scripts/porffor-load.mjs` starts an isolated daemon (2,000 stored agents) and sends fixed work. Million worker instructions/request (2 paired runs before/after, 1 for Node):
 
 | Request | Before | After | Change | Node |
 | --- | ---: | ---: | ---: | ---: |
@@ -690,13 +585,7 @@ work. Million worker instructions per request, two paired runs before and after,
 | Ten-second mock agent turn | 910 | 868 | -5% | 353 |
 | Read a timeline | 6.5 | 4.7 | -27% | 2.8 |
 
-Private memory after the load is 171–188 MB (216–218 before, 212 on Node). Three seconds after
-start the worker holds 150 MB instead of 131 MB, because faster allocation gives the collector
-fewer early cycles; the idle collection two seconds later brings both to about 120 MB. The five binaries grow by 1.4 MB (1.0%).
-
-[Flamegraphs](porffor-flamegraph.html) show the worker before, after and as a difference.
-[Primitive sweeps](porffor-primitive-sweep.html) show CPU time per item from 1 to 10¹¹ items,
-measured, projected or impossible, and instructions for every primitive. Both pages are self-contained. Commands follow at the end of this section.
+Post-load private memory: 171–188 MB (216–218 before, 212 Node). 3 s post-start worker holds 150 vs 131 MB (fewer early GC cycles); idle collection 2 s later drops both to ~120 MB. Five binaries grew +1.4 MB (+1.0%). Self-contained [flamegraphs](porffor-flamegraph.html) and [primitive sweeps](porffor-primitive-sweep.html) (1 to 10¹¹ items); commands below.
 
 ### What changed
 
@@ -715,63 +604,23 @@ measured, projected or impossible, and instructions for every primitive. Both pa
 | `structuredClone` of records | Class checks per object | Plain objects first | 18,506 → 7,640 |
 | Optional and non-plain property reads | Full lookup | Inline cache by type and shape | in the daemon load |
 
-Slower: `RegExp.test` by 11%, throwing and catching by 6%, `parseInt` by 5%.
+Slower: `RegExp.test` +11%, throw/catch +6%, `parseInt` +5%. GC cap above 32 MB lowered 2× → 1× live size: 300K parsed records peak 453 → 217 MB (+5% ins); 1M-line split -13% RAM (+11% ins). Object insertion up to 65,535 keys: quadratic past 32,768 → linear; >65,535 keys now throws `RangeError` instead of silently emptying (Node has no limit).
 
-The collector let garbage reach twice the live heap while most of it survived. Above 32 MB it
-now stops at the live size: parsing 300,000 records peaks at 217 MB instead of 453 MB for 5%
-more instructions, and splitting a million-line string costs 11% more for 13% less memory.
-
-Filling an object with 65,535 keys was quadratic past 32,768 and is now linear. More keys than
-that silently emptied the object and now throw a `RangeError`; Node has no such limit.
-
-### Tried and rejected
-
-| Experiment | Result |
-| --- | --- |
-| Highlighter units at `-O2` instead of `-Oz` | 7.5% fewer instructions alone, none in the daemon diff, 213 KB more code |
-| Inline cache for regular expressions without own properties | No change in any regular expression case |
-| The protocol schema unit at `-O1` or `-Oz` | Still 230 s of one core: clang's scalar replacement on one function with over 8,000 locals |
-
-### What remains
-
-- Highlighting is most of a first diff and 2.4 times Node's cost. It is spread over the parser's
-  small methods, without a dominant frame.
-- Deleting keys from a large object rebuilds its key index: 13,200 instructions per key at
-  1,000 keys. No measured request does it.
-- `uint8` reads in a loop cost 16 times Node's, which compiles them to loads. That needs type
-  inference in Porffor, not another fast path.
-- Splitting large module initializers would shorten the longest compile unit, and with it the
-  build.
-
-Not measured: macOS, Windows, arm64, and real provider sessions.
-
-### Checks
-
-`make porffor-smoke` includes `porffor-node-parity-check`, which runs the changed builtins
-natively and under Node and compares the output. PTY, bcrypt, terminal, speech and CLI parity
-checks pass. The CLI suite passes 51 of 52 tests: `44-usage` fails before and after, because it
-needs a third-party plugin, which native builds refuse. `37-hub-deploy` and `47-hub-run` failed
-before and pass since patch 26 removed the `node:readline` import cycle. On
-test262's Array, Date, Object, String and TypedArray directories, all 77 tests whose result
-differed under tcc, which crashes at random with both compilers, agree when built with clang.
+- **Rejected:** Highlighter units at `-O2` vs `-Oz` (7.5% fewer ins alone, none in daemon diff, +213 KB code); regex inline cache without own props (no change); protocol schema unit at `-O1`/`-Oz` (still 230 s on 1 core: clang SROA on 1 function with >8,000 locals).
+- **Remaining:** Highlighting dominates first diff (2.4× Node, spread across small parser methods); deleting keys from large objects rebuilds key index (13,200 ins/key @ 1K, unhit in measured requests); `uint8` loops cost 16× Node (needs Porffor type inference); splitting large module initializers would cut longest compile unit. Unmeasured: macOS, Windows, arm64, real provider sessions.
+- **Checks:** `make porffor-smoke` (`porffor-node-parity-check`), PTY, bcrypt, terminal, speech, and CLI parity pass. CLI suite: 51/52 (`44-usage` fails before/after due to native external-plugin refusal; `37-hub-deploy` and `47-hub-run` fixed by patch 26 removing `node:readline` cycle). Test262 (`Array`, `Date`, `Object`, `String`, `TypedArray`): all 77 tests differing under `tcc` (random crashes) agree under `clang`.
 
 ```sh
 node scripts/porffor-load.mjs <paseo> <web-ui-dir> [--perf out.data]
-python3 scripts/porffor-primitive-sweep.py --base <old> --new <new> \
-  --load base=<a.json> new=<b.json> node=<c.json> \
-  --out-json docs/porffor-primitive-sweep.json --out-html docs/porffor-primitive-sweep.html
-python3 scripts/porffor-flamegraph.py --before <old.data> --after <new.data> \
-  --out-json docs/porffor-flamegraph.json --out-html docs/porffor-flamegraph.html
+python3 scripts/porffor-primitive-sweep.py --base <old> --new <new> --load base=<a.json> new=<b.json> node=<c.json> --out-json docs/porffor-primitive-sweep.json --out-html docs/porffor-primitive-sweep.html
+python3 scripts/porffor-flamegraph.py --before <old.data> --after <new.data> --out-json docs/porffor-flamegraph.json --out-html docs/porffor-flamegraph.html
 ```
 
-`--from-json` redraws either page from its saved results.
+`--from-json` redraws either page from saved results.
 
 ## Paseo v0.22.4-8
 
-2026-12-25, quiet Linux x64 host (4-core Intel Xeon @ 2.00 GHz, 15.64 GiB RAM, glibc 2.39,
-load 0.04). Alternating 3-way comparison of installed `v0.22.4-8` (`tp8`), `v0.22.4-3`
-(`tp3`), and Node `v24.22.3` with the same 2,520,479-byte (2.52 MB) Brotli asset and
-non-GIL Node `http.Agent` for `c=8` HTTP bursts.
+2026-12-25, quiet Linux x64 host (4-core Intel Xeon @ 2.00 GHz, 15.64 GiB RAM, glibc 2.39, load 0.04). Alternating 3-way comparison of `v0.22.4-8` (`tp8`), `v0.22.4-3` (`tp3`), and Node `v24.22.3` with the same 2,520,479 B (2.52 MB) Brotli asset and non-GIL Node `http.Agent` for `c=8` bursts.
 
 ### Binary sizes and ELF sections
 
@@ -820,58 +669,28 @@ non-GIL Node `http.Agent` for `c=8` HTTP bursts.
 
 ### 12-decade scaling sweeps
 
-`scripts/porffor-scale-report.py` sweeps 12 powers of ten (`10⁰`–`10¹¹`), labeling each
-point measured (`M`), projected (`P`, validated linear fit), or not applicable (`N/A`,
-runtime or host limit), and emits a JSON sidecar plus a self-contained offline HTML/SVG
-report (byte-identical on `--from-json` regeneration). All fits achieved `R²_log ≥ 0.92`:
+`scripts/porffor-scale-report.py` sweeps `10⁰`–`10¹¹`, marking each point measured (`M`), projected (`P`, validated linear fit), or not applicable (`N/A`, runtime/host limit), emitting JSON + offline HTML/SVG (byte-identical on `--from-json`). All fits had `R²_log ≥ 0.92`:
 
-| Sweep | Measured range | Porffor `-O2` / `v0.22.4-8` | Node `v24.22.3` | Notes |
+| Sweep | Measured | Porffor `-O2` / `v0.22.4-8` | Node `v24.22.3` | Notes |
 | --- | --- | --- | --- | --- |
-| `json_stringify` | 1 B–100 MB | `0.12 µs → 229.3 ms` (`436 MB/s`, M=9, P=1, N/A=2, `R²_log=0.9514`) | `0.14 µs → 344.4 ms` (`290 MB/s`, M=9, P=0, N/A=3, `R²_log=0.99997`) | Porffor `1.50×` faster at 100 MB; Node hits V8 512 MiB string cap at `1 GB` (`10⁹ B`), Porffor hits 2 GiB i32 / 4 GiB u32 cap at `10 GB` (`10¹⁰ B`) |
-| `fs_read_file_sync` | 1 B–100 MB | `8.0 µs → 188.9 ms` (M=9, P=1, N/A=2, `R²_log=0.9204`) | `11.2 µs → 63.9 ms` (M=9, P=1, N/A=2, `R²_log=0.9994`) | Porffor faster through 1 MB (`0.52` vs `0.62 ms`); Node faster at `≥10 MB` (`6.36` vs `12.30 ms`); both N/A above 2 GiB |
-| `http_operations` (`/api/health`, `c=8`) | 1–10K reqs | `0.79 ms → 1,202.2 ms` (`8,318 req/s`, M=5, P=7, N/A=0, `R²_log=0.9824`) | `1.76 ms → 1,289.8 ms` (`7,753 req/s`, M=5, P=7, N/A=0, `R²_log=0.9675`) | `v0.22.4-3`: `1.12 ms → 2,078.8 ms` (`4,810 req/s`, `R²_log=0.9900`); `v0.22.4-8` is `1.73×` `v0.22.4-3` and `1.07×` Node |
-| `git_file_counts` (`git status -z`) | 1–10K files | `4.69 ms → 22.03 ms` (M=5, P=2, N/A=5, `R²_log=0.9871`) | `5.89 ms → 22.33 ms` (M=5, P=2, N/A=5, `R²_log=0.9935`) | Both N/A at `≥10M` files (host `/tmp` free inode and single-repo Git index cap) |
+| `json_stringify` | 1 B–100 MB | `0.12 µs → 229.3 ms` (`436 MB/s`, M=9 P=1 N/A=2, `R²_log=0.9514`) | `0.14 µs → 344.4 ms` (`290 MB/s`, M=9 P=0 N/A=3, `R²_log=0.99997`) | Porffor `1.50×` @ 100 MB; Node hits V8 512 MiB string cap @ `1 GB`, Porffor hits 2 GiB i32 / 4 GiB u32 cap @ `10 GB` |
+| `fs_read_file_sync` | 1 B–100 MB | `8.0 µs → 188.9 ms` (M=9 P=1 N/A=2, `R²_log=0.9204`) | `11.2 µs → 63.9 ms` (M=9 P=1 N/A=2, `R²_log=0.9994`) | Porffor leads ≤1 MB (`0.52` vs `0.62 ms`), Node ≥10 MB (`6.36` vs `12.30 ms`); both N/A >2 GiB |
+| `http_operations` (`/api/health`, `c=8`) | 1–10K reqs | `0.79 → 1,202.2 ms` (`8,318 req/s`, M=5 P=7, `R²_log=0.9824`) | `1.76 → 1,289.8 ms` (`7,753 req/s`, M=5 P=7, `R²_log=0.9675`) | `tp3`: `1.12 → 2,078.8 ms` (`4,810 req/s`, `R²_log=0.9900`); `tp8` is `1.73×` `tp3`, `1.07×` Node |
+| `git_file_counts` (`git status -z`) | 1–10K files | `4.69 → 22.03 ms` (M=5 P=2 N/A=5, `R²_log=0.9871`) | `5.89 → 22.33 ms` (M=5 P=2 N/A=5, `R²_log=0.9935`) | Both N/A ≥10M files (`/tmp` inode & Git index cap) |
 
 ```sh
-python3 scripts/porffor-scale-report.py \
-  --input <compare.json> --porf-bin <paseo> --profile <profile.json> \
-  --out-html <report.html> --out-json <scale.json>
+python3 scripts/porffor-scale-report.py --input <compare.json> --porf-bin <paseo> --profile <profile.json> --out-html <report.html> --out-json <scale.json>
 ```
 
 ### Physical-floor assessment
 
-- **CLI `--version` (`8.30–9.17 ms`, `169` syscalls, `0` `io_uring_setup` / `epoll_create1`,
-  `1,193` minor faults)**: A C `puts("0.22.4")` binary linked against the same 12 shared
-  libraries (`libcrypto`, `libssl`, `libuv`, `libstdc++`, `libbrotli*`, `libzstd`) takes
-  `5.38 ms` (`809` minor faults; `2.07 ms` bare libc), leaving `2.9–3.8 ms` above `ld.so`
-  and library constructors. Closing that gap requires `dlopen` or static-linking rewrites.
-- **Daemon cold start (`1,133–1,237 ms`, `Server listening` at `+915 ms`) and RSS
-  (`144.86 MB` idle / `166.77 MB` end)**: Waterfall is CLI→supervisor→worker spawn
-  (`+56 ms`), pre-log `paseo-worker` init (`~744 ms`, `24,409` minor faults, `120.85 MB`
-  RSS vs `167.28 MB` and `43,394` minor faults in `v0.22.4-3`), SQLite `Agent storage
-  initialized` (`~106 ms`, `0` WAL-checkpointer errors), and post-listen readiness
-  (`+915 → +1,224 ms`, `~309 ms` for 21 built-in plugins and `paseo-terminal-worker`
-  launch). Further `>10%` gains require splitting the `84.81 MB` `paseo-worker` binary or
-  changing the upstream readiness contract.
-- **HTTP and Brotli (`699.9 MB/s` `c=8`, `8,318 req/s` 10K sweep, `22–31×` less CPU on
-  Brotli)**: Bounded by kernel loopback copies, single event loop, and benchmark client
-  parsing.
-- **WebSocket RPC (`0.67–1.08 ms` serial, `2,105–4,861 req/s` `c=16`, `5.67 ms` warm
-  connect)**: Ahead of both `v0.22.4-3` (`1.13×–1.42×`) and Node (`1.31×–2.67×`) across
-  every metric; restoring `-O2` on hot `zod/v4/core` and `zod/v4/classic` raised
-  `fetchAgents` (`4,002 → 4,861 req/s`) and `getDaemonStatus` (`1,373 → 2,105 req/s`).
-  Bounded by protocol and loopback overhead.
-- **Git (`checkoutStatus` `14.03 ms`, `checkoutDiff` `46.23 ms`, `checkoutCommit`
-  `75.27 ms`)**: Raw sequential `git` commands in this 500-file / 50-modified repo take
-  `~30–35 ms` (`status` `8.9 ms`, `diff HEAD` `14.9 ms`, `diff --cached` `6.1 ms`). Warm
-  `checkoutDiff` (`10.61×` faster than Node; 1-file cache miss `54.6 ms`) sits `~12–16 ms`
-  above raw `git` exec (at most ~10–15 ms possible by overlapping post-`rev-parse` spawns).
-- **`fs.watch` (`52.61 ms` latency, `0.7%` idle CPU)**: Floored by the `50 ms` debounce
-  timer (`~2.6 ms` actual inotify and WS delivery).
+- **CLI `--version` (`8.30–9.17 ms`, 169 syscalls, 0 `io_uring_setup`/`epoll_create1`, 1,193 minor faults):** Minimal C `puts("0.22.4")` linked to the same 12 `.so` libs (`libcrypto`, `libssl`, `libuv`, `libstdc++`, `libbrotli*`, `libzstd`) takes `5.38 ms` (809 minor faults; bare libc `2.07 ms`), leaving `2.9–3.8 ms` above `ld.so`/ctors (needs `dlopen` or static linking).
+- **Daemon cold start (`1,133–1,237 ms`, `Server listening` `+915 ms`):** Spawn (`+56 ms`), pre-log `paseo-worker` init (`~744 ms`, 24,409 minor faults, `120.85 MB` RSS vs `167.28 MB`/43,394 in `tp3`), SQLite `Agent storage initialized` (`~106 ms`, 0 WAL-checkpointer errors), post-listen readiness (`+915 → +1,224 ms`, `~309 ms` for 21 built-in plugins + `paseo-terminal-worker`). >10% gains require splitting `paseo-worker` (`84.81 MB`) or changing readiness.
+- **HTTP/Brotli & WS RPC:** Loopback/event-loop/protocol bound; keeping `-O2` on `zod/v4/{core,classic}` lifted `fetchAgents` `4,002 → 4,861` and `getDaemonStatus` `1,373 → 2,105 req/s`.
+- **Git:** Raw sequential `git` in this 500f/50m repo takes `~30–35 ms` (`status` 8.9, `diff HEAD` 14.9, `diff --cached` 6.1 ms); warm `checkoutDiff` (1-file miss `54.6 ms`) sits `~12–16 ms` above raw `git` exec (≤10–15 ms possible by overlapping post-`rev-parse` spawns).
+- **`fs.watch`:** Floored by `50 ms` debounce (`~2.6 ms` inotify + WS).
 
-No `>5–10%` optimization remains across these axes without architectural rewrites
-(splitting `paseo-worker`, `dlopen`-ing CLI shared libraries, or relaxing the
-21-plugin/terminal-worker readiness gate) or parity/safety trade-offs.
+No >5–10% gain remains across these axes without architectural rewrites or parity/safety trade-offs.
 
 ## Paseo v0.22.4 on Porffor alpha 28
 
@@ -1106,29 +925,25 @@ values are medians of five runs. Both daemons loaded their bundled plugins.
 
 ### 2-stage LLVM PGO + `target-cpu=native` (`scripts/build-tpui-pgo.ts`, `scripts/build-tp3-native.mjs`)
 
-**Linux x86-64 (AMD Ryzen 9 9950X, `bench-fast`, alternating `perf stat` runs of `tpui --bench`):**
+**Linux x86-64 (Ryzen 9 9950X, `bench-fast`, alternating `perf stat` `tpui --bench`):**
 
-| Run | `instructions:u` | `cycles:u` | Default eframe (µs/frame) | Heavy 120-agent retained (µs/frame) | Interactive moving slide (µs/frame) |
+| Run | `instructions:u` | `cycles:u` | Default eframe (µs/f) | Heavy 120-agent retained (µs/f) | Interactive slide (µs/f) |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `BASE-1` | 61,786,629,488 | 39,590,683,256 | 68.77 | 167.08 | 283.38 |
 | `PGO -1` | 55,974,070,929 (-9.41%) | 26,484,830,987 (-33.10%) | 81.29 | 118.43 | 128.75 |
 | `BASE-2` | 61,811,920,216 | 31,481,081,200 | 70.57 | 118.37 | 382.53 |
 | `PGO -2` | 56,071,961,335 (-9.29%) | 27,811,744,682 (-11.66%) | 61.38 | 94.83 | 152.94 |
 
-**macOS arm64 (Apple M4 Pro, `bench-fast`, medians of 7 alternating `tpui --bench` runs; 925/925 `--bench-digest` frames byte-identical, sha256 `ad2c9e1a...`):**
+**macOS arm64 (M4 Pro, `bench-fast`, 7-run alternating medians; 925/925 `--bench-digest` byte-identical, sha256 `ad2c9e1a...`):**
 
-| Scene | Baseline (µs/frame) | PGO (µs/frame) | Change |
+| Scene | Baseline (µs/f) | PGO (µs/f) | Change |
 | --- | ---: | ---: | ---: |
-| Default, retained path | 68.15 | 59.71 | -12.4% |
-| Default, eframe path | 65.95 | 58.08 | -11.9% |
-| Default, HUD | 23.34 | 19.19 | -17.8% |
-| Heavy (120 agents), retained | 98.36 | 87.00 | -11.6% |
-| Heavy Kanban, retained | 136.78 | 117.44 | -14.1% |
-| Interactive timeline, cache-bypassed | 114.62 | 102.57 | -10.5% |
+| Default (retained / eframe / HUD) | 68.15 / 65.95 / 23.34 | 59.71 / 58.08 / 19.19 | -12.4% / -11.9% / -17.8% |
+| Heavy 120-agent / Kanban (retained) | 98.36 / 136.78 | 87.00 / 117.44 | -11.6% / -14.1% |
+| Interactive timeline (cache-bypassed) | 114.62 | 102.57 | -10.5% |
 | Panel slide (still / moving) | 132.94 / 142.41 | 114.73 / 124.44 | -13.7% / -12.6% |
 | Theme change (pooled) | 187.24 | 163.60 | -12.6% |
 
 **`tp3_native.node` PGO + ThinLTO (`scripts/build-tp3-native.mjs`):**
-
-- Apple M4 Pro (Apple Clang PGO + ThinLTO + `-mcpu=native`, 5 alternating pairs, identical digests): median `8,353.9 ms -> 8,024.6 ms` (-3.9%, no overlap).
-- Linux x86-64 (Clang PGO + ThinLTO + `-march=native` vs GCC `-O3` baseline): cycles `905.6 M / 733.7 M -> 760.7 M / 722.3 M`, p50 `4.34 / 3.32 µs -> 3.16 / 3.33 µs`. GCC PGO on Linux was tried and rejected (+1.8% instructions and higher cycle variance vs Clang PGO).
+- M4 Pro (Apple Clang PGO + ThinLTO + `-mcpu=native`, 5 alternating pairs, identical digests): median `8,353.9 -> 8,024.6 ms` (-3.9%, no overlap).
+- Linux x86-64 (Clang PGO + ThinLTO + `-march=native` vs GCC `-O3`): cycles `905.6 M / 733.7 M -> 760.7 M / 722.3 M`, p50 `4.34 / 3.32 -> 3.16 / 3.33 µs`. GCC PGO rejected (+1.8% ins, higher cycle variance).

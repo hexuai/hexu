@@ -4,64 +4,53 @@
 
 ## Scope and acceptance
 
-The starting tree was `4d7c17e`. Commit `9570c4c` adds measurements without changing application behavior. The tests use one local Linux x86-64 host, an AMD Ryzen 9 9950X with 32 logical CPUs, kernel 7.4.0-6-cachyos, rustc 1.101.0 and Node 26.15.1. The Rust UI uses the locked `bench-fast` profile (optimization level 3, 16 codegen units, no LTO). The web fixture uses the repository's pinned Paseo revision `ebde2382`.
-
-The host was busy, with load averages above 100. The compared workloads ran serially. Other jobs and overlapping builds affected elapsed time. At 10,000 agents, the original picker frames had less than 1.5% spread in retired instructions. The acceptance threshold was a repeatable 10% reduction with matching results. Interpret the CPU and elapsed times as host observations. There are too few independent samples to estimate tail latency. All workloads are synthetic.
+Base: `4d7c17e`; `9570c4c` adds measurement hooks only. Host: Linux x86-64, AMD Ryzen 9 9950X (32 logical CPUs), kernel `7.4.0-6-cachyos`, rustc 1.101.0, Node 26.15.1. Rust uses locked `bench-fast` (`opt-level = 3`, 16 CGUs, no LTO); web uses pinned Paseo `ebde2382`. Host load >100 affected serial wall time; at 10K agents baseline retired-instruction spread was <1.5%. Acceptance: repeatable >=10% reduction with matching outputs. All workloads are synthetic; CPU/wall times are host observations (too few samples for tail latency).
 
 ## Desktop
 
-The frame fixture creates one agent per workspace in 16 projects, selects the first agent, warms the UI, then moves the pointer over four frames per sample. It uses the real egui layout, rendering and completion code with a local simulated daemon. The benchmark counts user-mode instructions, cycles, cache misses and branch misses on the measured thread. Allocator totals cover the process. Peak extra heap is relative to the live input at the start of the timed window. Each size gets three to nine samples. The existing harness forecasts an eight-second step limit and stops at 3 GiB live heap. Directory sweeps stop at 100,000 agents. The charts retain all 12 powers of ten and leave unmeasured scales empty.
+Fixture: 1 agent/workspace across 16 projects, first agent selected, warmed UI, 4 pointer-move frames/sample with real egui layout/rendering/completion against a simulated daemon. Counters: thread user-mode instructions, cycles, cache/branch misses; process allocator totals; peak extra heap above live input. 3-9 samples/size; 8 s forecast and 3 GiB live-heap caps (sweeps stop at 100K; charts keep 12 decades).
 
-Median cost per frame at 10,000 agents, three samples per build. The middle column isolates bounded selection at `4e9458a`. Commit `58fedd2` also skips the duplicate pre-input lookup when a session choice is already selected and no key was pressed. The displayed list still refreshes after editing.
+Median cost/frame @ 10K agents (3 samples/build). `4e9458a` isolates bounded selection; `58fedd2` also skips duplicate pre-input lookup when a session choice is already selected without key input (list still refreshes on edit).
 
-| Interaction | Original instructions | Bounded | Final | Reduction | Original → final CPU ms | Allocations/frame |
+| Interaction | Original ins | Bounded | Final | Reduction | Original -> final CPU ms | Allocs/frame |
 |---|---:|---:|---:|---:|---:|---:|
-| Empty split | 1,160.25 M | 3.05 M | 3.05 M | 99.7% (381×) | 118.54 → 0.64 | 11,168 → 1,159 |
-| `@` | 37.44 M | 7.03 M | 4.77 M | 87.3% (7.8×) | 13.79 → 3.92 | 41,015 → 966 |
-| `@task` | 51.28 M | 16.04 M | 9.28 M | 81.9% (5.5×) | 15.69 → 3.87 | 81,015 → 972 |
+| Empty split | 1,160.25 M | 3.05 M | 3.05 M | 99.7% (381x) | 118.54 -> 0.64 | 11,168 -> 1,159 |
+| `@` | 37.44 M | 7.03 M | 4.77 M | 87.3% (7.8x) | 13.79 -> 3.92 | 41,015 -> 966 |
+| `@task` | 51.28 M | 16.04 M | 9.28 M | 81.9% (5.5x) | 15.69 -> 3.87 | 81,015 -> 972 |
 
-At 100 agents, both mention cases cleared the 10% instruction threshold. The empty split first cleared it at 1,000. At 10,000, final CPU time ranged from 0.50–0.88 ms for the empty pane, 3.21–6.50 ms for `@` and 3.38–4.76 ms for `@task`. Frame allocation volume fell from 2.03 to 1.19 MB, 5.34 to 1.02 MB and 5.50 to 1.02 MB respectively. The standalone session and web tests compare only the original and changed implementations.
+Mentions cleared >=10% at 100 agents; empty split at 1,000. At 10K: final CPU ranges 0.50-0.88 ms (empty split), 3.21-6.50 ms (`@`), 3.38-4.76 ms (`@task`); alloc bytes/frame fell 2.03->1.19 MB, 5.34->1.02 MB, 5.50->1.02 MB. Standalone session/web tests compare original vs final only.
 
-### Empty split pane
-
-The UI displays at most 20 suggestions. The old implementation cloned all listed IDs and searched an ever-growing vector for duplicates. The new scan borrows IDs and stops at the twentieth distinct eligible choice. Workspace tabs still precede other agents. In the worst case, deduplication falls from O(N²) comparisons and O(N) extra IDs to O(N) comparisons and O(1) additional references with the fixed 20-row cap. Producing the workspace tab order and checking visible panes cost extra. This shortcut cannot provide a total count or pagination beyond the first 20.
-
-### Session mentions
-
-For the mixed picker, a sorted prefix holds at most three matches. The complete ordering key includes rank, reverse update time, title and ID. [Slice partitioning](https://doc.rust-lang.org/std/primitive.slice.html#method.partition_point) finds the insertion position because the prefix stays sorted. For M matches, sorting all M keys cost O(M log M) time and O(M) temporary storage. Inserting into a fixed three-element list takes O(M) time and O(1) temporary keys. Explicit `@session:` still sorts and returns all matches. Both paths scan candidate text, lowercase the query once, reuse ASCII scratch space and retain Unicode lowercasing. A best-possible title match skips ID ranking.
-
-The standalone Rust benchmark extracts production functions, traverses deterministic synthetic vectors and alternates variants over five repeats. Its fixture includes Unicode titles, missing timestamps, duplicate titles and shuffled IDs. It measures allocation volume separately from elapsed time. It excludes the hash map and UI. At 100,000 agents, a bare mention fell from 200,039 allocations to 26. Isolated elapsed times were inconsistent for partial, absent and explicit-all queries. Use the full-frame results for interaction costs.
+- **Empty split pane:** UI shows <=20 suggestions. Replaced cloning all IDs + O(N^2) dedup with a borrowed scan stopping at 20 distinct eligible choices (workspace tabs still precede others): O(N^2) comparisons / O(N) IDs -> O(N) / O(1). Tab ordering and visible-pane checks stay separate; shortcut precludes total count or pagination >20.
+- **Session mentions:** Mixed picker keeps a <=3-item sorted prefix keyed by `(rank, reverse updated_at, title, id)` via [`partition_point`](https://doc.rust-lang.org/std/primitive.slice.html#method.partition_point), cutting O(M log M) time / O(M) keys to O(M) / O(1). Explicit `@session:` still sorts/returns all matches. Both paths lowercase query once, reuse ASCII scratch, keep Unicode lowercasing, and skip ID ranking on best-possible title matches. Standalone Rust bench (production fns over synthetic vectors with Unicode titles, missing timestamps, duplicate titles, shuffled IDs; 5 alternating repeats, no HashMap/UI): at 100K agents bare mention allocs dropped 200,039 -> 26 (isolated wall times varied for partial/absent/explicit-all; use full-frame results for interaction cost).
 
 ## Web stream
 
-The bundled web UI calls `deriveStreamTurnTiming` on updates. An active head extending a cached turn copied every carried ID. The patch keeps the carried IDs and new IDs separate until a turn closes. For T carried IDs and H head items, an extension without a turn boundary falls from O(T + H) work and temporary IDs to O(H). Closing the turn still visits the IDs in order to populate the completion map. Cached tails remain immutable.
+`deriveStreamTurnTiming` previously copied all carried IDs on every active-head extension. Keeping carried and new IDs separate until turn close cuts extension work/storage from O(T + H) to O(H) (closing still traverses in order to populate completion map; cached tails stay immutable). Node fixture: 1K-iter warmup, forced GC, 128 rotating head revisions, completed-turn checksum; 5 fresh-process alternating repeats; 100K updates/sample <=1K carried rows, 3K above (shorter runs in raw data). CPU includes worker threads; peak RSS includes process setup.
 
-The Node fixture warms the cached tail for 1,000 iterations, forces GC before timing, rotates among 128 head revisions and verifies a completed-turn checksum. Each of five repeats uses a fresh process, alternating order. The report uses 100,000 updates per sample through 1,000 carried rows and 3,000 updates above that, retaining the shorter runs as raw data. CPU time includes worker threads and peak RSS includes process setup. These measurements cover the timing function only.
-
-| Carried rows | New rows | Median CPU µs/update before → after | Reduction | Speedup |
+| Carried rows | New rows | Median CPU us/update before -> after | Reduction | Speedup |
 |---:|---:|---:|---:|---:|
-| 1,000 | 1 | 4.039 → 0.461 | 88.6% | 8.8× |
-| 1,000 | 8 | 5.500 → 0.476 | 91.3% | 11.6× |
-| 10,000 | 1 | 26.893 → 1.966 | 92.7% | 13.7× |
-| 10,000 | 8 | 28.802 → 3.945 | 86.3% | 7.3× |
+| 1,000 | 1 | 4.039 -> 0.461 | 88.6% | 8.8x |
+| 1,000 | 8 | 5.500 -> 0.476 | 91.3% | 11.6x |
+| 10,000 | 1 | 26.893 -> 1.966 | 92.7% | 13.7x |
+| 10,000 | 8 | 28.802 -> 3.945 | 86.3% | 7.3x |
 
-Through 100 rows, the direction varied. For ten carried rows and one head row the median rose from 0.382 to 0.441 µs. At 1,000 rows with a one-row head, the five CPU samples ranged from 3.279–6.611 µs before and 0.356–0.552 µs after. At 100,000 carried rows with an eight-row head, median peak RSS fell from 189.3 MB to 99.7 MB. Sizes above 100,000 exceed the fixture limit.
+<=100 rows varied in direction (e.g., 10 carried / 1 head: 0.382 -> 0.441 us). At 1K/1: 5-sample ranges 3.279-6.611 -> 0.356-0.552 us. At 100K/8 (fixture limit): median peak RSS 189.3 -> 99.7 MB.
 
 ## Profiles
 
-Each recording samples user instructions only while the benchmark enables its perf counters. Flame widths estimate instructions per frame from the sampling period and operation count. The differential links use the original widths, so removed work remains visible. See the [profile directory](picker-profiles/) for the reverse view and folded stacks.
+User-instruction sampling active only during perf-counter windows; widths estimate instructions/frame from period and op count. Differentials use baseline widths to keep removed work visible. Reverse views and folded stacks live in [picker-profiles/](picker-profiles/).
 
-| Frame | Before | After | Differential | Period | Samples before → after |
+| Frame | Before | After | Differential | Period | Samples before -> after |
 |---|---|---|---|---:|---:|
-| Empty split | [SVG](picker-profiles/split_empty-before.svg) | [SVG](picker-profiles/split_empty-after.svg) | [SVG](picker-profiles/split_empty-diff-before.svg) | 1,000,003 | 13,920 → 36 |
-| Bare mention | [SVG](picker-profiles/mention-before.svg) | [SVG](picker-profiles/mention-after.svg) | [SVG](picker-profiles/mention-diff-before.svg) | 50,009 | 2,355 → 357 |
-| Partial mention | [SVG](picker-profiles/partial-before.svg) | [SVG](picker-profiles/partial-after.svg) | [SVG](picker-profiles/partial-diff-before.svg) | 50,009 | 2,209 → 703 |
+| Empty split | [SVG](picker-profiles/split_empty-before.svg) | [SVG](picker-profiles/split_empty-after.svg) | [SVG](picker-profiles/split_empty-diff-before.svg) | 1,000,003 | 13,920 -> 36 |
+| Bare mention | [SVG](picker-profiles/mention-before.svg) | [SVG](picker-profiles/mention-after.svg) | [SVG](picker-profiles/mention-diff-before.svg) | 50,009 | 2,355 -> 357 |
+| Partial mention | [SVG](picker-profiles/partial-before.svg) | [SVG](picker-profiles/partial-after.svg) | [SVG](picker-profiles/partial-diff-before.svg) | 50,009 | 2,209 -> 703 |
 
-The empty-pane profile compares the original with `4e9458a`. Its filter and libc calls accounted for 98.4% of baseline samples. The two mention profiles compare the original with `58fedd2`. Ranking appeared in 958 and 984 baseline samples. With an 8 KiB DWARF stack window, 14, 338 and 656 candidate samples respectively had no resolved frames. Those profiles cannot reliably rank remaining functions. No lost-event warning appeared. Profiling ran separately from acceptance measurements. The host denied bpftrace access without CAP_DAC_READ_SEARCH. Kernel waits, scheduler delays, I/O and off-CPU stacks remain unmeasured.
+Empty split compares baseline vs `4e9458a` (filter + libc = 98.4% of baseline). Mentions compare baseline vs `58fedd2` (ranking = 958 and 984 baseline samples). Under 8 KiB DWARF stack windows, 14, 338, and 656 candidate samples lacked resolved frames (cannot rank remaining functions). No lost events; profiled separately from acceptance runs. `bpftrace` denied (no `CAP_DAC_READ_SEARCH`); kernel/scheduler/I/O/off-CPU stacks unmeasured.
 
 ## Reproduction
 
-Run from the repository root with the pinned Paseo submodule and its npm dependencies available. Use a separate worktree for each Rust build. The report can be redrawn from saved JSON with just Python.
+Run from repo root with pinned `paseo` and its npm deps; use separate worktrees per Rust build. Redrawing reports from JSON needs Python only.
 
 ```sh
 python3 scripts/tpui-scale-report.py --output-stem tpui-pickers
@@ -89,9 +78,7 @@ done
 
 ## Verification and remaining costs
 
-The [desktop regression sweep](tpui-desktop-check.html) covers 25 workloads. The [raw results](tpui-desktop-check.json) contain 130 measured baseline points and 98 final points. The time forecast stopped several cases earlier on the second run. At each workload's largest shared size, the largest instruction increase was 4.4% for galley lookup (431 to 450 instructions). This aggregate sweep is separate from the targeted runs above.
-
-The `direct_10000` entries record a separate check at fixed size. Workspace updates, scrolling, hovering, long turns, palette typing and Find were within 1% of the original instruction counts. Find was expensive in both builds, at 716–722 million instructions per keystroke with 10,000 rows. The first search lays out previously unmeasured rows. Most samples in the separate Find profile had no resolved stack, so the share attributable to layout is unknown. Changing offscreen height estimates can affect search positioning and scrolling. The same layout code was being edited concurrently.
+[Desktop regression sweep](tpui-desktop-check.html) ([JSON](tpui-desktop-check.json)): 25 workloads, 130 baseline / 98 final points (forecast stopped some run-2 cases earlier); max increase at largest shared size: +4.4% (galley lookup, 431->450 ins). Separate `direct_10000` check: workspace updates, scroll, hover, long turns, palette typing, and Find stayed within 1% of baseline; Find cost 716-722 M ins/keystroke @ 10K rows in both builds (initial search lays out unmeasured rows; most Find stacks unresolved; changing offscreen height estimates affects scroll/search positioning and layout was under concurrent edits).
 
 ```sh
 python3 scripts/tpui-scale-report.py --output-stem tpui-desktop-check
@@ -101,10 +88,10 @@ for rev in 9570c4c 58fedd2; do
 done
 ```
 
-- The Linux debug test binary built with `cargo test --locked --offline --no-run` passed 715 tests with four ignored using `--test-threads=4` and an isolated Paseo home. This tested the isolated performance branch without concurrent changes to main. The release CI build with Ghostty was not run.
-- The session harness matched 21,046 baseline results. Web turn timing passed 11 unit tests per build and 16,048 differential checks, including map iteration order and reuse. The patch applied cleanly to the pinned revision. The fixture executes under Node. Browser rendering, the full release archive and its startup time were not measured.
-- The first `--bench-digest` comparison between `9570c4c` and `4e9458a` differed on six of 925 chat frames. All six also varied in repeated runs of the original binary. Exact render parity is unverified.
-- The reports redraw from JSON without network access. Offline Chromium checks exercised the metric selectors, hover tooltips and 12-row tables. The SVGs parsed as XML. ShellCheck and `uvx ty check scripts/tpui-scale-report.py scripts/tpui-picker-report.py` passed.
-- Rust 1.101 `cargo clippy --offline --locked --bins --features bench --no-deps` completed with 102 warnings across the binary. The only warning in the three modified Rust files concerned the existing argument count of `show_list`. Rust builds emitted deprecation, unused-variable and dead-code warnings. The three Rust files differ from default rustfmt output. The repository's existing layout was preserved outside the changes.
+- Linux debug `cargo test --locked --offline --no-run` (`--test-threads=4`, isolated `PASEO_HOME`, branch without concurrent `main` edits): 715 passed, 4 ignored; release CI with Ghostty not run.
+- Session harness matched 21,046 baseline results. Web turn timing: 11 unit tests/build + 16,048 differential checks (incl. map order/reuse); patch applied cleanly to pinned rev; Node only (browser rendering, release archive, startup unmeasured).
+- `--bench-digest` (`9570c4c` vs `4e9458a`): 6/925 chat frames differed, all 6 also varying across baseline repeats; exact render parity unverified.
+- Reports redraw offline; Chromium verified selectors, tooltips, 12-row tables; SVGs valid XML; ShellCheck and `uvx ty check scripts/tpui-scale-report.py scripts/tpui-picker-report.py` passed.
+- Rust 1.101 `cargo clippy --offline --locked --bins --features bench --no-deps`: 102 binary warnings (only 1 in the 3 edited files: pre-existing `show_list` arg count); builds emit deprecation/unused/dead-code warnings; the 3 files differ from default `rustfmt` (existing layout preserved).
 
-The parallel audit also identified potential repeated SQLite text reads, archived-workspace membership scans, installer archive copies, large grouped tab lists, mobile directory rebuilds and PTY polling. These are static findings, and no change to the wire protocol, allocator ownership, archive verification or runtime patches was accepted on static evidence alone. The active checkout had separate work in the daemon, timeline, terminal, installer and protocol code. Android, iOS, Windows and macOS had no isolated device workload, so no benefit is established there. Platform builds, leak and race checks, sanitizers and a quiet-host rerun remain unverified.
+Static-only audit leads (unacted without measurements; concurrent edits active): repeated SQLite text reads, archived-workspace membership scans, installer archive copies, large grouped tab lists, mobile directory rebuilds, PTY polling. Unverified: Android, iOS, Windows, macOS, wire/allocator/archive/runtime changes, leak/race/sanitizer checks, quiet-host rerun.

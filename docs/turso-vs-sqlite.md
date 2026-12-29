@@ -6,7 +6,7 @@
 
 **Keep upstream SQLite 3.55.0 (`node:sqlite` in Paseo daemon, `rusqlite` in TPUI). Do not migrate local storage to either `turso 0.8.4` (`tursodatabase/turso`) or `libsql` (`tursodatabase/libsql`).**
 
-Across load-independent hardware-counter benchmarks (`perf_event_open` `instructions:u`), 13 real Paseo/TPUI object types swept across 10× decades up to **1,000,000,000 physical rows** (modeled through **100B**), a 52-query audit of Paseo's production SQL, 14 real Paseo server `vitest` suites, 6 JS runtime/engine pairings, and simulated WAL contention, the two engines fail for different reasons:
+Evaluated with load-independent hardware counters (`perf_event_open` `instructions:u`), 13 Paseo/TPUI schemas swept across decades up to **1B physical rows** (modeled to **100B**), a 52-query production SQL audit, 14 Paseo `vitest` suites, 6 JS runtime/engine pairings, and WAL contention:
 
 | Criterion | SQLite `3.55.0` (Baseline) | libSQL (`0.10.0` Rust / `0.5.29` JS; SQLite `3.45.1` fork) | Turso `0.8.4` (Rust rewrite) |
 | --- | --- | --- | --- |
@@ -20,11 +20,8 @@ Across load-independent hardware-counter benchmarks (`perf_event_open` `instruct
 | On-Disk Interop with SQLite | Native | **Live uncheckpointed WAL** (`-wal`/`-shm`) + checkpointed | Checkpointed only (`14/14` pass); `-tshm` breaks live WAL sharing |
 | 64-Bit High Keys (`1B`–`100B`) | **100% PASS** | **100% PASS** | **100% PASS** |
 
-1. **Why not Turso `0.8.4`:** Strict drop-in fails `openDaemonDatabase` on 100% of fresh databases (`PRAGMA auto_vacuum = INCREMENTAL` unsupported). Even with an adapted shim, Paseo's `accessSchema` V2 migration (`ALTER TABLE accounts DROP COLUMN kind`) triggers a **hard Rust VDBE panic (`SIGABRT`)** (`core/vdbe/execute.rs:17254:49`), crashing 3 of 14 test suites. `WITHOUT ROWID` lacks `CREATE INDEX`, `ON CONFLICT DO UPDATE`, `INSERT OR REPLACE`, and `DELETE`, and full-scans on PK lookups (**5,258×** at 100K rows). Half of Paseo's audited production SQL (**26/52**) fails or degrades sharply (up to **4,064×**), baseline instructions are **1.8×–5.6×** higher, WAL checkpoints scale linearly with DB size (**135.8×** at 100K), and `io_uring` livelocks under 4 readers.
-2. **Why not `libsql` (`tursodatabase/libsql`):** Because `libsql` is a C fork of SQLite `3.45.1`, it avoids Turso's SQL/planner blockers and stays close on single-threaded bulk inserts (`1.21×–1.45×`) and `O(1)` WAL checkpoints (`1.52×`), with live uncheckpointed WAL interop. However, it is strictly worse than upstream SQLite `3.55.0` for local Paseo/TPUI storage:
-   - **JS crash & statement-lifecycle bugs (`libsql@0.5.29`):** Hard Rust `SIGABRT` panic at `src/statement.rs:396:62` (`Option::unwrap()` on `None`) during `daemon-database.test.ts` test #22; `SqliteError: cannot commit transaction - SQL statements in progress` in `creation` and `message-receipts`; attaches an enumerable `_metadata: { duration }` property to every `.get()` row; uses **1.74×–2.28×** total process instructions vs `bun:sqlite`/`node:sqlite`.
-   - **SQLite `3.45.1` planner lag:** Missing ~10 minor SQLite releases causes 5 plan differences on Paseo's production SQL—including `timeline.span_start_at_or_before` slowing **8.25×** (`timeline_rows_search_cover` instead of `timeline_rows_span`) and `timeline.rows_before_cursor` picking `timeline_rows_search_cover` over `timeline_rows_active` (failing `sqlite-backend.test.ts:1238`).
-   - **Rust `libsql 0.10.0` contention, allocations & linking conflict:** Internal mutex/locking serialization plus `async_trait` owned-`Value` cloning (`308` heap allocs / `13.3 KB` per 50-row query vs `rusqlite`'s `1` alloc / `160 B`) drop 16-reader WAL throughput **12.5×** below `rusqlite` (even 3.7× below `turso-syscall`) and push wide-row point reads (`agents`) to **4.14×** SQLite's instructions. `libsql-ffi` also exports unprefixed `sqlite3_*` symbols that collide at link time with bundled `rusqlite` (`libsqlite3-sys`), preventing incremental side-by-side migration in `native/tpui`.
+- **Turso `0.8.4`:** Fails 100% of fresh `openDaemonDatabase` calls (`PRAGMA auto_vacuum = INCREMENTAL`); even adapted, hits `SIGABRT` on `ALTER TABLE ... DROP COLUMN`, lacks `WITHOUT ROWID` indexes/upserts/deletes (PK full-scans **5,258×** @ 100K), degrades half the audited queries, checkpoints linearly, and livelocks on `io_uring`.
+- **`libsql`:** Avoids Turso's SQL blockers and keeps live WAL interop and `O(1)` checkpoints, but regresses local Paseo/TPUI across every layer: JS `SIGABRT` panic, unfinalized-statement commit errors, enumerable `_metadata` on `.get()`, **1.74×–2.28×** JS process ins, SQLite `3.45.1` planner lag (5 plan diffs, failing `sqlite-backend.test.ts:1238`), Rust `0.10.0` multi-reader lock serialization (**12.5×** lower 16-reader throughput), and unprefixed `sqlite3_*` linker collisions with `rusqlite`.
 
 ---
 
@@ -39,95 +36,93 @@ Across load-independent hardware-counter benchmarks (`perf_event_open` `instruct
 | Turso (Rust) | `turso 0.8.4` (`default-features = false`, syscall & `io_uring` backends) |
 | JS / TS Runtimes | Node `v26.15.1` (`node:sqlite`), Bun `1.5.0` (`bun:sqlite`), `libsql@0.5.29` (sync API), `@tursodatabase/database@0.8.4` (`./compat` sync API) |
 
-- **Load-independent Rust instrumentation:** Direct Linux `perf_event_open` hardware counter group (`PERF_COUNT_HW_INSTRUCTIONS`, `CPU_CYCLES`, `CACHE_MISSES`, `BRANCH_MISSES`, `exclude_kernel | exclude_hv`) on the measured thread, `CLOCK_THREAD_CPUTIME_ID` (`cpu_us`), custom `#[global_allocator]` counting Rust heap allocations (`allocs`, `alloc_bytes`, `peak_extra_bytes`), and `sqlite3_memory_used()`. Independent repeat runs on `timeline_source_ranges` at 100K rows showed **0.01%–0.05% spread** in retired instructions despite host load ~72.
-- **Load-independent JS/Paseo instrumentation:** `perf stat -e instructions:u,cycles:u,cache-misses:u,branch-misses:u` per child process plus `process.cpuUsage()` (`cpu_us`).
-- **12-decade scaling (`1` → `100B`):** Every object type grows incrementally on disk (`1, 10, 100, 1K, 10K, 100K, 1M, 10M, 100M, 1B`) up to per-step time/disk budgets, measuring bulk insert, DB size, and read/write operations at each decade. Unmeasured upper decades through **10B** and **100B** are projected (`P`) only when a candidate model (`log10`, `power`, `linear`) fitted on the two prior decades predicts the largest measured decade within 20% held-out error, annotated with single-file storage requirements vs SQLite's 4 KiB-page (`17.59 TB`) and 64 KiB-page (`281.47 TB`) limits.
+- **Rust counters:** Linux `perf_event_open` (`PERF_COUNT_HW_INSTRUCTIONS`, `CPU_CYCLES`, `CACHE_MISSES`, `BRANCH_MISSES`, `exclude_kernel | exclude_hv`) on the measured thread, `CLOCK_THREAD_CPUTIME_ID` (`cpu_us`), custom `#[global_allocator]` (`allocs`, `alloc_bytes`, `peak_extra_bytes`), and `sqlite3_memory_used()`. Repeat `timeline_source_ranges` @ 100K spread: **0.01%–0.05%** ins at load ~72.
+- **JS counters:** `perf stat -e instructions:u,cycles:u,cache-misses:u,branch-misses:u` per subprocess + `process.cpuUsage()` (`cpu_us`).
+- **12-decade scaling (`1` → `100B`):** Incremental growth (`1`..`1B`) within time/disk budgets measuring bulk insert, DB size, and reads/writes per decade. `10B`/`100B` are projected (`P`) only when a model (`log10`/`power`/`linear`) fit on the prior two decades predicts the top measured decade within 20% held-out error, checked against SQLite's 4 KiB (`17.59 TB`) and 64 KiB (`281.47 TB`) single-file limits.
 
 ---
 
 ## Blocking Bugs, Crashes & Compatibility Gaps
 
-Every defect below was reproduced directly against Paseo's schemas, queries, or test suites:
+Reproduced directly against Paseo schemas, queries, or test suites:
 
 ### Turso `0.8.4` (`tursodatabase/turso`)
 
-| # | Severity | Defect / Gap | Exact Error / Symptom | Affected Paseo / TPUI Surface |
+| # | Severity | Defect / Gap | Exact Error / Symptom | Affected Surface |
 | --- | --- | --- | --- | --- |
-| 1 | **Critical (Crash)** | Rust VDBE panic on `ALTER TABLE ... DROP COLUMN` when an index `Arc` has >1 strong ref | `thread '<unnamed>' panicked at core/vdbe/execute.rs:17254:49: this should be the only strong reference` (`SIGABRT`) | `accessSchema` V2 (`ALTER TABLE accounts DROP COLUMN kind`); crashed `access.test.ts`, `creation/index.test.ts`, `message-receipts/index.test.ts` |
-| 2 | **Critical (Hang)** | `IoBackend::IoUring` livelock under concurrent WAL readers | 351% CPU spin for >4 min on a 4 s test with 1 writer + 4 readers (`experimental_multiprocess_wal`) | TPUI direct read-only access alongside daemon writer |
-| 3 | **Blocker** | `PRAGMA auto_vacuum = INCREMENTAL` unsupported | Default: `Autovacuum is not enabled`; with `experimental: ['autovacuum']`: `Internal error: Incremental auto-vacuum is not supported` | `openDaemonDatabase` (`daemon-database.ts:124`) fails on 100% of fresh `paseo.db` opens |
-| 4 | **Blocker** | `WITHOUT ROWID` is append-only & scans full table on PK | Experimental flag required; `CREATE INDEX`, `ON CONFLICT DO UPDATE`, `INSERT OR REPLACE`, and `DELETE` fail with `Parse error`; PK point lookups full-scan (**5,258×** at 100K) | Paseo `timeline_search_pages`; TPUI `statistics.db` (`files`, `usage`); `agent-catalog-storage.test.ts` |
+| 1 | **Critical (Crash)** | VDBE panic on `ALTER TABLE ... DROP COLUMN` with >1 strong index `Arc` ref | `thread '<unnamed>' panicked at core/vdbe/execute.rs:17254:49: this should be the only strong reference` (`SIGABRT`) | `accessSchema` V2 (`ALTER TABLE accounts DROP COLUMN kind`); crashed `access.test.ts`, `creation/index.test.ts`, `message-receipts/index.test.ts` |
+| 2 | **Critical (Hang)** | `IoBackend::IoUring` livelock under concurrent WAL readers | 351% CPU spin >4 min on 4 s test (1 writer + 4 readers, `experimental_multiprocess_wal`) | TPUI read-only access alongside daemon writer |
+| 3 | **Blocker** | `PRAGMA auto_vacuum = INCREMENTAL` unsupported | Default: `Autovacuum is not enabled`; `experimental: ['autovacuum']`: `Internal error: Incremental auto-vacuum is not supported` | `openDaemonDatabase` (`daemon-database.ts:124`) fails on 100% of fresh `paseo.db` opens |
+| 4 | **Blocker** | `WITHOUT ROWID` append-only & full-scans on PK | Experimental flag required; `CREATE INDEX`, `ON CONFLICT DO UPDATE`, `INSERT OR REPLACE`, `DELETE` fail (`Parse error`); PK lookups full-scan (**5,258×** @ 100K) | Paseo `timeline_search_pages`; TPUI `statistics.db` (`files`, `usage`); `agent-catalog-storage.test.ts` |
 | 5 | **Blocker** | `INDEXED BY` fails on partial indexes | `prepare failed: Parse error: no query solution` | `timeline/internal/sqlite-backend.ts` (`FIND_SUBMITTED_PROMPT_RECORD_SQL`, `timeline_rows_client_message`) |
-| 6 | **Blocker (Security)** | WAL shared-memory sidecar named `-tshm`, not `-shm` | `ensurePrivateDatabaseFiles` checks `paseo.db-shm`, leaving `paseo.db-tshm` unhardened; breaks file-mode & sidecar cleanliness tests | `daemon-database.ts`, `daemon-database.test.ts`, `credential-store.test.ts` |
+| 6 | **Blocker (Security)** | WAL shm sidecar named `-tshm`, not `-shm` | `ensurePrivateDatabaseFiles` checks `paseo.db-shm`, leaving `paseo.db-tshm` unhardened; breaks mode/sidecar tests | `daemon-database.ts`, `daemon-database.test.ts`, `credential-store.test.ts` |
 | 7 | **High** | Missing PRAGMA query results | `PRAGMA checkpoint_fullfsync` and `PRAGMA data_version` return `undefined` (0 rows) | `daemon-database.test.ts`, `workspace-registry.test.ts` |
-| 8 | **High (Perf)** | 5 query-planner regressions turning `O(log N)` into `O(N)` / `O(K·N)` | Up to **4,064×** slowdown at 10K rows (detailed below) | `timeline`, `agents`, `workspaces`, `agent_message_queue` |
+| 8 | **High (Perf)** | 5 planner regressions (`O(log N)` → `O(N)`/`O(K·N)`) | Up to **4,064×** slowdown @ 10K (below) | `timeline`, `agents`, `workspaces`, `agent_message_queue` |
 | 9 | **Medium** | `multiprocess_wal` rejects `:memory:` | `experimental multiprocess WAL is not supported for in-memory database path ':memory:'` | In-memory Paseo tests & callers |
-| 10 | **Medium** | Rust `execute_batch` rejects row-returning PRAGMAs | `PRAGMA journal_mode = WAL` inside `execute_batch` fails with `unexpected row during execution` | Rust callers porting `rusqlite::Connection::execute_batch` |
-| 11 | **Medium** | `turso 0.8.4` default `fts` feature fails to build on Rust 1.101 | `turso_core-0.8.4/index_method/fts/directory.rs:345`: `DynVec::new_in` allocator type mismatch | Native Rust builds (`native/tpui` uses rustc 1.101) |
+| 10 | **Medium** | Rust `execute_batch` rejects row-returning PRAGMAs | `PRAGMA journal_mode = WAL` fails with `unexpected row during execution` | Rust callers porting `rusqlite::Connection::execute_batch` |
+| 11 | **Medium** | Default `fts` feature fails on Rust 1.101 | `turso_core-0.8.4/index_method/fts/directory.rs:345`: `DynVec::new_in` allocator type mismatch | Native Rust builds (`native/tpui` uses rustc 1.101) |
 
-### libSQL (`tursodatabase/libsql` — `libsql 0.10.0` Rust / `libsql@0.5.29` JS)
+### libSQL (`tursodatabase/libsql`: `libsql 0.10.0` Rust, `libsql@0.5.29` JS)
 
-| # | Severity | Defect / Gap | Exact Error / Symptom | Affected Paseo / TPUI Surface |
+| # | Severity | Defect / Gap | Exact Error / Symptom | Affected Surface |
 | --- | --- | --- | --- | --- |
-| 1 | **Critical (Crash)** | Rust NAPI panic in `libsql@0.5.29` statement wrapper | `panicked at src/statement.rs:396:62: called Option::unwrap() on a None value` (`SIGABRT`) | `daemon-database.test.ts` test #22 (aborts remaining 12 tests) |
-| 2 | **High** | Unfinalized statement blocks `COMMIT` in JS sync wrapper | `SqliteError: cannot commit transaction - SQL statements in progress` | `creation/index.test.ts` (`22/23`), `message-receipts/index.test.ts` (`9/10`) during index-plan tests |
-| 3 | **High (Perf)** | Rust `libsql 0.10.0` severe multi-reader WAL contention + per-row heap churn | **12.5× lower** 16-reader WAL throughput than `rusqlite` (`79K` vs `987K` reads/4 s); `308` heap allocs / `13.3 KB` per 50-row query (`async_trait` + owned `Value`) | TPUI concurrent readers alongside daemon writer; wide-row reads (`agents.point_get` **4.14×** ins) |
-| 4 | **High (Linking)** | Unprefixed `sqlite3_*` C symbol collision in `libsql-ffi` | Duplicate `sqlite3_*` linker symbols when compiled alongside bundled `rusqlite` (`libsqlite3-sys`) | Prevents side-by-side or incremental migration in `native/tpui` |
-| 5 | **Medium (Version)** | Forked at SQLite `3.45.1` (~10 minor releases behind `3.55.0`) | Misses newer index-selection, Bloom-filter, and `EXISTS`-flattening improvements; `timeline.span_start_at_or_before` slows **8.25×**; `rows_before_cursor` picks `timeline_rows_search_cover` over `timeline_rows_active` | `sqlite-backend.test.ts:1238` fails index assertion; `timeline` span lookups |
-| 6 | **Low (API)** | `.get()` attaches enumerable `_metadata` property to returned rows | Every row object includes `_metadata: { duration }` unless stripped by a shim | Strict deep-equality assertions / JSON serialization in JS callers |
+| 1 | **Critical (Crash)** | Rust NAPI panic in `libsql@0.5.29` statement wrapper | `panicked at src/statement.rs:396:62: called Option::unwrap() on a None value` (`SIGABRT`) | `daemon-database.test.ts` test #22 (aborts 12 tests) |
+| 2 | **High** | Unfinalized statement blocks `COMMIT` in JS sync wrapper | `SqliteError: cannot commit transaction - SQL statements in progress` | `creation/index.test.ts` (`22/23`), `message-receipts/index.test.ts` (`9/10`) in index-plan tests |
+| 3 | **High (Perf)** | Rust `0.10.0` multi-reader WAL lock serialization + per-row heap churn | **12.5× lower** 16-reader throughput vs `rusqlite` (`79K` vs `987K` reads/4 s); `308` allocs / `13.3 KB` per 50-row query (`async_trait` + owned `Value`) | TPUI concurrent readers alongside daemon writer; wide reads (`agents.point_get` **4.14×** ins) |
+| 4 | **High (Linking)** | Unprefixed `sqlite3_*` C symbol collision in `libsql-ffi` | Duplicate `sqlite3_*` linker symbols alongside bundled `rusqlite` (`libsqlite3-sys`) | Blocks side-by-side or incremental migration in `native/tpui` |
+| 5 | **Medium (Version)** | Forked at SQLite `3.45.1` (~10 minor releases behind `3.55.0`) | Misses index-selection, Bloom-filter, and `EXISTS`-flattening fixes; `span_start_at_or_before` **8.25×** slower; `rows_before_cursor` picks `search_cover` over `active` | `sqlite-backend.test.ts:1238` fails index assertion; `timeline` span lookups |
+| 6 | **Low (API)** | `.get()` adds enumerable `_metadata` property to rows | Every row includes `_metadata: { duration }` unless stripped by a shim | Strict deep-equality / JSON serialization in JS |
 
 ---
 
 ## Exhaustive 52-Query Paseo & TPUI Production SQL Audit
 
-We extracted 52 actual SQL statements verbatim from Paseo's production stores (`timeline`, `agents`, `workspaces`, `agent-messages`, `agent-subscriptions`, `creation`, `message-receipts`, `access`) and TPUI (`timeline_cache.rs`, `statistics/store.rs`), compared `EXPLAIN QUERY PLAN`, and measured CPU time at `N = 100`, `1,000`, and `10,000` rows across `node:sqlite` (SQLite `3.55.0`), `libsql@0.5.29` (SQLite `3.45.1` fork), and `@tursodatabase/database/compat` (Turso `0.8.4`, `experimental: ['without_rowid']`).
+52 verbatim SQL statements from Paseo (`timeline`, `agents`, `workspaces`, `agent-messages`, `agent-subscriptions`, `creation`, `message-receipts`, `access`) and TPUI (`timeline_cache.rs`, `statistics/store.rs`), comparing `EXPLAIN QUERY PLAN` and CPU time at `N = 100`, `1K`, `10K` across `node:sqlite` (`3.55.0`), `libsql@0.5.29` (`3.45.1`), and `@tursodatabase/database/compat` (Turso `0.8.4`, `experimental: ['without_rowid']`). Status counts are in the [verdict](#verdict).
 
-Status counts are in the [verdict](#verdict).
+- **libSQL `0.5.29`:** 1 `SLOW_5X+` (`timeline.span_start_at_or_before`, `17.1` vs `2.1 µs`). CPU ratio @ 10K: **0.62×–8.25×** (median **1.68×**, p90 **2.35×**; 4 queries 0.62×–0.99×). 5 SQLite `3.45.1` plan diffs: `timeline_rows_search_cover` over `timeline_rows_span` (`span_start_at_or_before`, **8.25×**) or `timeline_rows_active` (`rows_before_cursor`, `1.97×`; `shapes_row_bytes_correlated`, `1.88×`), omitted Bloom filter (`find_delivered_tool_calls_json_each`, `1.85×`), correlated `EXISTS` (`readOrdered_label_exists`, `1.50×`).
+- **Turso `0.8.4`:** 3 UNSUPPORTED fail with parse errors; **0** queries faster than SQLite @ 10K.
 
-- **libSQL `0.5.29`:** The `SLOW_5X+` query is `timeline.span_start_at_or_before` (`17.1 µs` vs `2.1 µs`). Across all 52 queries at 10K rows, libSQL CPU ratio ranged from **0.62×** to **8.25×** (median **1.68×**, p90 **2.35×**; 4 queries marginally faster than `node:sqlite` at 0.62×–0.99×). Its SQLite `3.45.1` planner differed from `3.55.0` on 5 queries: picking `timeline_rows_search_cover` instead of `timeline_rows_span` (`timeline.span_start_at_or_before`, **8.25×**) or `timeline_rows_active` (`timeline.rows_before_cursor`, `1.97×`; `timeline.shapes_row_bytes_correlated`, `1.88×`), omitting a Bloom filter (`timeline.find_delivered_tool_calls_json_each`, `1.85×`), and keeping a correlated subquery for `EXISTS` (`agents.readOrdered_label_exists`, `1.50×`).
-- **Turso `0.8.4`:** The 3 UNSUPPORTED queries fail with parse errors. **0** queries were faster than SQLite at 10K.
+### Five Root Causes of Turso `0.8.4` Planner Regressions
 
-### Five Root Causes of Turso `0.8.4` Planner Regressions on Paseo SQL
+1. **No `col IS NOT NULL` implication from `col = ?` on partial indexes:** Full scans on `readIdsByTitle`, `readByDaemonExecution`, `turn_footer_by_turn_id`, `retire_turn_not_exists`, `findScope_child`; rejects `INDEXED BY timeline_rows_client_message`.
+2. **Ignores partial indexes with `json_extract(...) IS NOT NULL`, `coalesce(json_extract(...))`, or `IN (...)`:** Full scans on `find_retained_prompt_coalesce_expr`, `readArchivedMidTurn`, `readUntrusted`, `readLabeled`.
+3. **`col IN (SELECT value FROM json_each(?))` never seeks indexes (incl. `MULTI-INDEX OR`):** Full scans on `readNearDirectories_or_json_each`, `find_delivered_prompts_json_each`, `readLastUserMessageTimes_groupby`, `readByProviderSession_json_each`, `readByWorkspaces_json_each`, `readHeadsByWorkspaces_json_each`.
+4. **Wrong index on multi-index tables:** `hydrate_text_join_active` picks `timeline_rows_type (scope_id=?)` (`item_type` sits between `scope_id` and `seq_start`), degrading `O(K log N)` → **`O(K·N)`**; `markDispatching_returning` picks `UNIQUE (recipient_id, seq)` over PK `(recipient_id, id_json)`.
+5. **No PK range/order seek on `WITHOUT ROWID`:** `search_pages_without_rowid_window` runs `SCAN + SORTER` instead of PK `(scope_id, end_seq)` (**538×** Rust @ 100K).
 
-1. **No `col IS NOT NULL` implication from `col = ?` for partial indexes:** SQLite and libSQL prove `title = ?` implies `title IS NOT NULL` and seek `idx_agents_title`. Turso falls back to full scans on `agents.readIdsByTitle` (**1,123×**), `agents.readByDaemonExecution` (**498×**), `timeline.turn_footer_by_turn_id` (**346×**), `timeline.retire_turn_not_exists` (**739×**, nested scope scans), `timeline.findScope_child` (`SCAN timeline_scopes`), and rejects `INDEXED BY timeline_rows_client_message` with `no query solution`.
-2. **Partial indexes with `json_extract(...) IS NOT NULL`, `coalesce(json_extract(...))`, or `IN (...)` predicates are ignored:** Full scans on `timeline.find_retained_prompt_coalesce_expr` (**2,435×**), `agents.readArchivedMidTurn` (**1,756×**), `workspaces.readUntrusted` (**493×**), and `workspaces.readLabeled` (**124×**).
-3. **`col IN (SELECT value FROM json_each(?))` never uses an index:** SQLite and libSQL convert `IN (SELECT value FROM json_each(?))` into indexed seeks (including `MULTI-INDEX OR`); Turso falls back to full table or full covering-index scans on `workspaces.readNearDirectories_or_json_each` (**4,064×**), `timeline.find_delivered_prompts_json_each` (**436×**), `agents.readLastUserMessageTimes_groupby` (**101×**), `agents.readByProviderSession_json_each` (**93×**), `agents.readByWorkspaces_json_each` (**32.5×**), and `agents.readHeadsByWorkspaces_json_each` (**21.0×**).
-4. **Wrong index selection on multi-index tables:**
-   - On `timeline.hydrate_text_join_active` (`timeline_text JOIN timeline_rows ON scope_id, seq_start`), Turso selects `COVERING INDEX timeline_rows_type (scope_id=?)`—whose key has `item_type` between `scope_id` and `seq_start`—turning an `O(K log N)` join into an **`O(K × N)` full scope scan per text chunk** (**618×** at 10K rows).
-   - On `queue.markDispatching_returning`, Turso picks `UNIQUE (recipient_id, seq)` using only `(recipient_id=?)` instead of the PK `(recipient_id, id_json)` (**56.1×**).
-5. **No primary-key range/order seek on `WITHOUT ROWID`:** `timeline.search_pages_without_rowid_window` runs `SCAN timeline_search_pages | USE SORTER FOR ORDER BY` instead of seeking the PK `(scope_id, end_seq)` (**538×** in Rust at 100K rows).
+### All 27 Failing, Regressed, or ≥5× Slower Production Queries (N = 10,000)
 
-### All 27 Failing, Regressed, or ≥5× Slower Production Queries on Either Engine (at N = 10,000)
+Notes describe Turso unless marked `libSQL`:
 
 | Production Query | Turso Status | SQLite @ 10K | libSQL @ 10K (Ratio) | Turso @ 10K (Ratio) | Turso 1K→10K | Plan / Engine Note |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| `timeline.find_submitted_prompt_indexed_by` | UNSUPPORTED | 2.2 µs | 5.1 µs (2.30×) | ERR | — | Turso: `Parse error: no query solution` (`INDEXED BY` partial idx) |
-| `tpui.statistics_usage_upsert_without_rowid` | UNSUPPORTED | 3.9 µs | 6.3 µs (1.62×) | ERR | — | Turso: `ON CONFLICT` rejected on `WITHOUT ROWID` |
-| `tpui.statistics_files_replace_without_rowid` | UNSUPPORTED | 3.3 µs | 5.9 µs (1.81×) | ERR | — | Turso: `INSERT OR REPLACE` rejected on `WITHOUT ROWID` |
-| `workspaces.readNearDirectories_or_json_each` | PLAN_REGR | 5.8 µs | 8.1 µs (1.39×) | 23,572.7 µs (**4,064×**) | 11.0× | Turso: `MULTI-INDEX OR` → `SCAN workspaces + SORTER` |
-| `timeline.find_retained_prompt_coalesce_expr` | PLAN_REGR | 2.5 µs | 5.5 µs (2.21×) | 6,014.5 µs (**2,435×**) | 11.0× | Turso: missed `timeline_rows_retained_prompt` → scanned `active` |
-| `agents.readArchivedMidTurn` | PLAN_REGR | 1.5 µs | 3.0 µs (2.04×) | 2,580.9 µs (**1,756×**) | 28.6× | Turso: missed `idx_agents_archived_mid_turn` → `SCAN agents` |
-| `agents.readIdsByTitle` | PLAN_REGR | 2.1 µs | 4.6 µs (2.16×) | 2,392.1 µs (**1,123×**) | 10.8× | Turso: missed `idx_agents_title` → `SCAN idx_agents_history` |
-| `timeline.retire_turn_not_exists` | PLAN_REGR | 2.4 µs | 4.7 µs (1.97×) | 1,773.8 µs (**739×**) | 15.0× | Turso: missed `retired` + `turn` partial indexes → nested scans |
-| `timeline.hydrate_text_join_active` | PLAN_REGR | 20.7 µs | 31.8 µs (1.54×) | 12,767.7 µs (**618×**) | 9.8× | Turso: PK `(scope_id, seq_start)` → `timeline_rows_type` (`O(K·N)`) |
-| `agents.readByDaemonExecution` | PLAN_REGR | 4.4 µs | 5.0 µs (1.14×) | 2,193.1 µs (**498×**) | 29.6× | Turso: missed `idx_agents_daemon_execution` → `SCAN agents` |
-| `workspaces.readUntrusted` | SLOW_5X+ | 18.8 µs | 33.5 µs (1.78×) | 9,261.7 µs (**493×**) | 13.6× | Turso: missed `idx_workspaces_untrusted` → `SCAN workspaces` |
-| `timeline.find_delivered_prompts_json_each` | PLAN_REGR | 5.9 µs | 6.7 µs (1.13×) | 2,587.5 µs (**436×**) | 11.8× | Turso: missed `client_message` index (`json_each`) → scope scan |
-| `timeline.turn_footer_by_turn_id` | PLAN_REGR | 2.7 µs | 5.4 µs (1.98×) | 944.9 µs (**346×**) | 10.5× | Turso: missed `timeline_rows_turn` → scanned `active` |
-| `workspaces.readLabeled` | SLOW_5X+ | 82.5 µs | 142.3 µs (1.72×) | 10,201.5 µs (**124×**) | 14.6× | Turso: missed `idx_workspaces_labeled` → `SCAN workspaces` |
-| `agents.readLastUserMessageTimes_groupby` | SLOW_5X+ | 35.6 µs | 22.1 µs (0.62×) | 3,601.7 µs (**101×**) | 8.2× | Turso: `SEARCH idx_agents_workspace_prompt` → full `SCAN` |
-| `agents.readByProviderSession_json_each` | PLAN_REGR | 5.5 µs | 6.9 µs (1.27×) | 509.1 µs (**93.1×**) | 8.3× | Turso: `SEARCH lookup` → full `SCAN` of `agent_provider_sessions` |
-| `queue.markDispatching_returning` | PLAN_REGR | 13.3 µs | 21.4 µs (1.61×) | 747.3 µs (**56.1×**) | 4.3× | Turso: picked `UNIQUE (recipient_id, seq)` over PK `(recipient_id, id_json)` |
-| `subscriptions.removeParentBound_returning` | SLOW_5X+ | 4.1 µs | 8.3 µs (2.00×) | 213.0 µs (**51.6×**) | 2.7× | Turso: same plan; high `DELETE ... RETURNING` VDBE/tx overhead |
-| `agents.readByWorkspaces_json_each` | SLOW_5X+ | 179.3 µs | 479.8 µs (2.68×) | 5,823.1 µs (**32.5×**) | 12.2× | Turso: `SEARCH workspace_archived` → `SCAN agents` (`json_each`) |
-| `creation.pruneExpired_subquery` | SLOW_5X+ | 4.1 µs | 5.0 µs (1.23×) | 90.9 µs (**22.3×**) | 1.6× | Turso: same indexes; higher subquery-delete overhead |
-| `agents.readHeadsByWorkspaces_json_each` | SLOW_5X+ | 304.2 µs | 792.5 µs (2.61×) | 6,383.9 µs (**21.0×**) | 11.3× | Turso: `SEARCH workspace_archived` → `SCAN agents + SORTER` |
-| `messageReceipts.pruneCompleted_subquery` | SLOW_5X+ | 4.3 µs | 4.3 µs (0.99×) | 58.8 µs (**13.6×**) | 1.1× | Turso: same indexes; higher subquery-delete overhead |
-| `workspaces.readActive_plus_rowid` | SLOW_5X+ | 37.9 µs | 115.9 µs (3.06×) | 240.0 µs (**6.34×**) | 15.1× | Turso: higher multi-row scan & materialization cost |
-| `timeline.find_delivered_tool_calls_json_each` | SLOW_5X+ | 429.1 µs | 791.9 µs (1.85×) | 2,602.0 µs (**6.06×**) | 12.9× | Turso: `json_each` scan; libSQL: no 3.55 Bloom filter |
+| `timeline.find_submitted_prompt_indexed_by` | UNSUPPORTED | 2.2 µs | 5.1 µs (2.30×) | ERR | - | `Parse error: no query solution` (`INDEXED BY` partial idx) |
+| `tpui.statistics_usage_upsert_without_rowid` | UNSUPPORTED | 3.9 µs | 6.3 µs (1.62×) | ERR | - | `ON CONFLICT` rejected on `WITHOUT ROWID` |
+| `tpui.statistics_files_replace_without_rowid` | UNSUPPORTED | 3.3 µs | 5.9 µs (1.81×) | ERR | - | `INSERT OR REPLACE` rejected on `WITHOUT ROWID` |
+| `workspaces.readNearDirectories_or_json_each` | PLAN_REGR | 5.8 µs | 8.1 µs (1.39×) | 23,572.7 µs (**4,064×**) | 11.0× | `MULTI-INDEX OR` → `SCAN workspaces + SORTER` |
+| `timeline.find_retained_prompt_coalesce_expr` | PLAN_REGR | 2.5 µs | 5.5 µs (2.21×) | 6,014.5 µs (**2,435×**) | 11.0× | missed `timeline_rows_retained_prompt` → scanned `active` |
+| `agents.readArchivedMidTurn` | PLAN_REGR | 1.5 µs | 3.0 µs (2.04×) | 2,580.9 µs (**1,756×**) | 28.6× | missed `idx_agents_archived_mid_turn` → `SCAN agents` |
+| `agents.readIdsByTitle` | PLAN_REGR | 2.1 µs | 4.6 µs (2.16×) | 2,392.1 µs (**1,123×**) | 10.8× | missed `idx_agents_title` → `SCAN idx_agents_history` |
+| `timeline.retire_turn_not_exists` | PLAN_REGR | 2.4 µs | 4.7 µs (1.97×) | 1,773.8 µs (**739×**) | 15.0× | missed `retired` + `turn` partial indexes → nested scans |
+| `timeline.hydrate_text_join_active` | PLAN_REGR | 20.7 µs | 31.8 µs (1.54×) | 12,767.7 µs (**618×**) | 9.8× | PK `(scope_id, seq_start)` → `timeline_rows_type` (`O(K·N)`) |
+| `agents.readByDaemonExecution` | PLAN_REGR | 4.4 µs | 5.0 µs (1.14×) | 2,193.1 µs (**498×**) | 29.6× | missed `idx_agents_daemon_execution` → `SCAN agents` |
+| `workspaces.readUntrusted` | SLOW_5X+ | 18.8 µs | 33.5 µs (1.78×) | 9,261.7 µs (**493×**) | 13.6× | missed `idx_workspaces_untrusted` → `SCAN workspaces` |
+| `timeline.find_delivered_prompts_json_each` | PLAN_REGR | 5.9 µs | 6.7 µs (1.13×) | 2,587.5 µs (**436×**) | 11.8× | missed `client_message` index (`json_each`) → scope scan |
+| `timeline.turn_footer_by_turn_id` | PLAN_REGR | 2.7 µs | 5.4 µs (1.98×) | 944.9 µs (**346×**) | 10.5× | missed `timeline_rows_turn` → scanned `active` |
+| `workspaces.readLabeled` | SLOW_5X+ | 82.5 µs | 142.3 µs (1.72×) | 10,201.5 µs (**124×**) | 14.6× | missed `idx_workspaces_labeled` → `SCAN workspaces` |
+| `agents.readLastUserMessageTimes_groupby` | SLOW_5X+ | 35.6 µs | 22.1 µs (0.62×) | 3,601.7 µs (**101×**) | 8.2× | `SEARCH idx_agents_workspace_prompt` → full `SCAN` |
+| `agents.readByProviderSession_json_each` | PLAN_REGR | 5.5 µs | 6.9 µs (1.27×) | 509.1 µs (**93.1×**) | 8.3× | `SEARCH lookup` → full `SCAN agent_provider_sessions` |
+| `queue.markDispatching_returning` | PLAN_REGR | 13.3 µs | 21.4 µs (1.61×) | 747.3 µs (**56.1×**) | 4.3× | picked `UNIQUE (recipient_id, seq)` over PK `(recipient_id, id_json)` |
+| `subscriptions.removeParentBound_returning` | SLOW_5X+ | 4.1 µs | 8.3 µs (2.00×) | 213.0 µs (**51.6×**) | 2.7× | same plan; high `DELETE ... RETURNING` VDBE/tx overhead |
+| `agents.readByWorkspaces_json_each` | SLOW_5X+ | 179.3 µs | 479.8 µs (2.68×) | 5,823.1 µs (**32.5×**) | 12.2× | `SEARCH workspace_archived` → `SCAN agents` (`json_each`) |
+| `creation.pruneExpired_subquery` | SLOW_5X+ | 4.1 µs | 5.0 µs (1.23×) | 90.9 µs (**22.3×**) | 1.6× | same indexes; higher subquery-delete overhead |
+| `agents.readHeadsByWorkspaces_json_each` | SLOW_5X+ | 304.2 µs | 792.5 µs (2.61×) | 6,383.9 µs (**21.0×**) | 11.3× | `SEARCH workspace_archived` → `SCAN agents + SORTER` |
+| `messageReceipts.pruneCompleted_subquery` | SLOW_5X+ | 4.3 µs | 4.3 µs (0.99×) | 58.8 µs (**13.6×**) | 1.1× | same indexes; higher subquery-delete overhead |
+| `workspaces.readActive_plus_rowid` | SLOW_5X+ | 37.9 µs | 115.9 µs (3.06×) | 240.0 µs (**6.34×**) | 15.1× | higher multi-row scan & materialization cost |
+| `timeline.find_delivered_tool_calls_json_each` | SLOW_5X+ | 429.1 µs | 791.9 µs (1.85×) | 2,602.0 µs (**6.06×**) | 12.9× | `json_each` scan; libSQL: no 3.55 Bloom filter |
 | `timeline.span_start_at_or_before` | OK *(libSQL SLOW_5X+)* | 2.1 µs | **17.1 µs (8.25×)** | 7.3 µs (3.54×) | 1.8× | **libSQL (3.45.1):** picked `timeline_rows_search_cover` over `timeline_rows_span` |
-| `timeline.findScope_child` | PLAN_REGR | 2.1 µs | 4.9 µs (2.35×) | 6.1 µs (2.96×) | 2.3× | Turso: `SEARCH timeline_scopes_child` → `SCAN timeline_scopes` (5 rows) |
-| `timeline.search_pages_without_rowid_window` | PLAN_REGR | 6.9 µs | 8.4 µs (1.21×) | 15.1 µs (2.18×) | 1.8× | Turso: `SEARCH PK` → `SCAN timeline_search_pages + SORTER` (538× @ 100K) |
+| `timeline.findScope_child` | PLAN_REGR | 2.1 µs | 4.9 µs (2.35×) | 6.1 µs (2.96×) | 2.3× | `SEARCH timeline_scopes_child` → `SCAN timeline_scopes` (5 rows) |
+| `timeline.search_pages_without_rowid_window` | PLAN_REGR | 6.9 µs | 8.4 µs (1.21×) | 15.1 µs (2.18×) | 1.8× | `SEARCH PK` → `SCAN timeline_search_pages + SORTER` (538× @ 100K) |
 
 ---
 
@@ -143,18 +138,18 @@ Each suite ran via `vitest --pool=forks --maxWorkers=1` under `perf stat -e inst
 | --- | ---: | ---: | ---: | --- |
 | `database/daemon-database.test.ts` | 33/33 (5.05 G) | **21/33 (CRASH)** (3.99 G) | **25/33** (5.50 G) | **libSQL:** `SIGABRT` panic at `src/statement.rs:396:62` (12 aborted); **Turso:** `-tshm`, `checkpoint_fullfsync` undefined |
 | `agent/timeline/sqlite-backend.test.ts` | 38/39¹ (44.48 G) | **37/39** (61.39 G) | **29/39** (23.79 G) | **libSQL:** 3.45.1 picked `search_cover` over `active` (`:1238`); **Turso:** `INDEXED BY` error, wrong join index |
-| `agent/timeline/provider-switch.test.ts` | 8/8 (4.88 G) | **8/8** (4.93 G) | **5/8** (5.08 G) | **libSQL:** Passed; **Turso:** `INDEXED BY` parse error |
-| `agent/agent-storage.test.ts` | 50/50 (9.71 G) | **50/50** (10.01 G) | **49/50** (11.84 G) | **libSQL:** Passed; **Turso:** query-plan test caught `SCAN` |
+| `agent/timeline/provider-switch.test.ts` | 8/8 (4.88 G) | **8/8** (4.93 G) | **5/8** (5.08 G) | **Turso:** `INDEXED BY` parse error |
+| `agent/agent-storage.test.ts` | 50/50 (9.71 G) | **50/50** (10.01 G) | **49/50** (11.84 G) | **Turso:** query-plan test caught `SCAN` |
 | `agent/agent-catalog-storage.test.ts` | 1/13² (9.21 G) | **1/13²** (9.59 G) | **0/13** (8.56 G) | **libSQL:** matches SQLite; **Turso:** `CREATE INDEX on WITHOUT ROWID` |
-| `workspace-registry.test.ts` | 78/78 (9.14 G) | **78/78** (9.60 G) | **76/78** (10.84 G) | **libSQL:** Passed; **Turso:** `data_version` undefined, `SCAN workspaces` |
-| `agent-messages/internal/store-contract.test.ts` | 36/36 (10.84 G) | **36/36** (10.82 G) | **36/36** (11.28 G) | Both passed |
-| `agent-messages/durability.test.ts` | 25/25 (13.47 G) | **25/25** (13.32 G) | **25/25** (13.74 G) | Both passed |
-| `agent-subscriptions/internal/sqlite-store.test.ts` | 4/4 (8.33 G) | **4/4** (8.09 G) | **4/4** (8.72 G) | Both passed |
+| `workspace-registry.test.ts` | 78/78 (9.14 G) | **78/78** (9.60 G) | **76/78** (10.84 G) | **Turso:** `data_version` undefined, `SCAN workspaces` |
+| `agent-messages/internal/store-contract.test.ts` | 36/36 (10.84 G) | **36/36** (10.82 G) | **36/36** (11.28 G) | - |
+| `agent-messages/durability.test.ts` | 25/25 (13.47 G) | **25/25** (13.32 G) | **25/25** (13.74 G) | - |
+| `agent-subscriptions/internal/sqlite-store.test.ts` | 4/4 (8.33 G) | **4/4** (8.09 G) | **4/4** (8.72 G) | - |
 | `creation/index.test.ts` | 23/23 (11.03 G) | **22/23** (11.54 G) | **0/23 (CRASH)** (8.01 G) | **libSQL:** `cannot commit transaction - SQL statements in progress`; **Turso:** `SIGABRT` (`DROP COLUMN`) |
 | `message-receipts/index.test.ts` | 10/10 (8.72 G) | **9/10** (8.74 G) | **0/10 (CRASH)** (8.24 G) | **libSQL:** `cannot commit transaction - SQL statements in progress`; **Turso:** `SIGABRT` (`DROP COLUMN`) |
-| `mcp-server/internal/credential-store.test.ts` | 9/9 (7.76 G) | **9/9** (7.68 G) | **8/9** (7.75 G) | **libSQL:** Passed; **Turso:** missing `paseo.db-shm` (`ENOENT`) |
-| `access/access.test.ts` | 70/70 (147.28 G) | **70/70** (147.18 G) | **0/70 (CRASH)** (8.50 G) | **libSQL:** Passed; **Turso:** `SIGABRT` (`DROP COLUMN`) |
-| `agent/provider-instances/provider-instances.test.ts` | 106/107³ (12.37 G) | **106/107³** (12.57 G) | **106/107³** (13.83 G) | Both passed |
+| `mcp-server/internal/credential-store.test.ts` | 9/9 (7.76 G) | **9/9** (7.68 G) | **8/9** (7.75 G) | **Turso:** missing `paseo.db-shm` (`ENOENT`) |
+| `access/access.test.ts` | 70/70 (147.28 G) | **70/70** (147.18 G) | **0/70 (CRASH)** (8.50 G) | **Turso:** `SIGABRT` (`DROP COLUMN`) |
+| `agent/provider-instances/provider-instances.test.ts` | 106/107³ (12.37 G) | **106/107³** (12.57 G) | **106/107³** (13.83 G) | - |
 | **Total (14 suites)** | **491/505 (302.3 G)** | **476/505 (319.4 G)** | **363/505 (145.7 G)** | **libSQL:** 1 panic (12 aborted) + 3 new fails; **Turso:** 3 panics (103 aborted) + 38 fails |
 
 ¹ One pre-existing count assertion in `sqlite-backend.test.ts:1158` (`expected 31 to be +0`) failed on all three engines on this dirty working tree.
@@ -185,12 +180,12 @@ Native Rust harnesses (`rusqlite 0.44` / SQLite `3.55.0`, `libsql 0.10.0` `core`
 | `workspaces` | 1M / 1M / 1M | 61.2K / 74.8K (**1.22×**) / 247.3K (**4.04×**) @ 1M | `active_50`: 5.66M / 6.81M (**1.20×**) / 43.8M (**7.75×**) | `upsert_tx`: 66.4K / 112.0K (**1.69×**) / 294.1K (**4.43×**) | 944 B | 944 GB / 9.44 TB / **94.4 TB**³ |
 | `agents` (+sessions) | 1M / 1M / 1M | 85.3K / 116.6K (**1.37×**) / 342.6K (**4.02×**) @ 1M | `point_get`: 12.9K / **53.2K (4.14×)** / 41.6K (**3.23×**) | `upsert_tx`: 62.6K / 93.4K (**1.49×**) / 206.1K (**3.29×**) | 1,429 B | **1.43 TB** / **14.3 TB** / **143 TB**³ |
 
-On wide-row or multi-row native Rust reads (`agents.point_get`, `agent_message_queue.list_50`, `agent_subscriptions.by_target`), `libsql 0.10.0` retires **more instructions than Turso `0.8.4`** (`4.14×` vs `3.23×`, `3.15×` vs `2.33×`, `2.45×` vs `1.81×`) because its `async_trait` row iterator allocates and clones every column value on the Rust heap, whereas `rusqlite` borrows column slices directly from SQLite's C memory.
+On wide/multi-row Rust reads (`agents.point_get`, `agent_message_queue.list_50`, `agent_subscriptions.by_target`), `libsql 0.10.0` retires more instructions than Turso because `async_trait` heap-clones every column value (vs `rusqlite` borrowing C slices).
 
-¹ Checkpointed SQLite B-tree density (`sqlite_bytes_per_row`). Checkpointed libSQL and Turso densities match SQLite within ~0.2% (e.g., identical `40,648,656` bytes in the 100K JS benchmark and `259.4 MB` in `cold-open`). In the incremental Rust `libsql` sweep JSON (`libsql_bytes_per_row`), cached prepared statements held a WAL read mark between decades, leaving newly written pages in `-wal` rather than truncating into the main file.
-² `timeline_search_pages` and `tpui_stores.usage` (`WITHOUT ROWID`) required replacing `ON CONFLICT DO UPDATE` with append-only `INSERT` to run on Turso `0.8.4`; SQLite and libSQL ran standard `WITHOUT ROWID` upserts cleanly (SQLite also completed 10M-row sweeps in separate `WITHOUT ROWID` runs).
-³ Exceeds SQLite's default 4 KiB page-size single-file limit (`4,294,967,294 × 4 KiB = 17.59 TB`) at 100B rows (requires 64 KiB pages for up to 281.47 TB, or horizontal sharding).
-⁴ In the separate `io_uring` comparison (`uring_comparison` in the JSON), both `turso-syscall` and `turso-uring` also completed `1M` rows on `timeline_rows` (`47.7K` SQLite vs `236.8K` Turso, **4.97×**).
+¹ Checkpointed SQLite B-tree density (`sqlite_bytes_per_row`; libSQL/Turso match within ~0.2%, e.g., `40,648,656 B` @ 100K JS, `259.4 MB` `cold-open`; in incremental Rust `libsql`, cached stmts held WAL read marks between decades).
+² `timeline_search_pages` & `tpui_stores.usage` (`WITHOUT ROWID`) replaced `ON CONFLICT DO UPDATE` with append-only `INSERT` on Turso (SQLite/libSQL ran standard upserts; SQLite also completed 10M runs).
+³ Exceeds SQLite's 4 KiB-page limit (`17.59 TB`) @ 100B (requires 64 KiB pages up to `281.47 TB` or sharding).
+⁴ Separate `uring_comparison` completed `1M` `timeline_rows` on both `turso-syscall` and `turso-uring` (`47.7K` SQLite vs `236.8K` Turso, **4.97×**).
 
 ### Physical 1,000,000,000-Row (`1B`) Progression on `seen` (Measured `1` → `1B`, Projected `10B`–`100B`)
 
@@ -209,17 +204,11 @@ On wide-row or multi-row native Rust reads (`agents.point_get`, `agent_message_q
 | 10B | 5,280 (P) | — / ~112 GB | 6,850 (P) (1.30×) | 17,982 (P) (3.41×) |
 | 100B | 5,799 (P) | — / ~1.12 TB | 7,193 (P) (1.24×) | 18,636 (P) (3.21×) |
 
-SQLite's B-tree insertion cost grows strictly logarithmically (`+~320–430` instructions per 10× decade = ~1 B-tree level) from `100` to **`1,000,000,000` physical rows**, sustaining **~1.25M inserts/s** across the 900M-row final decade (`10.65 GB` final file). libSQL follows the same logarithmic slope (`+~340` ins/decade, 1.9% held-out error at 10M) offset by `+~1,700` instructions/row of Rust wrapper overhead.
+SQLite insertion grows logarithmically (`+320–430` ins/decade = ~1 B-tree level) through `1B` rows (~1.25M inserts/s in final decade, `10.65 GB`). libSQL matches slope (`+340` ins/decade, 1.9% error @ 10M) with `+1,700` ins/row Rust overhead.
 
 ### 64-Bit High-Key Semantic & Cursor Check (`1B`, `10B`, `50B`, `100B`)
 
-Testing keys above `2^31` and `2^32` (`10^9`, `10^10`, `5×10^10`, `10^11`) in `timeline_rows.seq_start`, `seen.id`, and `message_receipts.updated_at_ms`:
-
-- **Round-trip fidelity:** **100% PASS** across all 3 engines in Rust (`rusqlite`, `libsql 0.10.0`, `turso 0.8.4`) and all 6 JS engine/runtime combinations (`node:sqlite`, `bun:sqlite`, `libsql@0.5.29`, `@tursodatabase/database/compat` on Node and Bun).
-- **Cursor cost at 100B (`timeline_cursor_64bit`, 50 rows, Rust):**
-  - `rusqlite` (SQLite `3.55.0`): **`133,501` ins**, **`1` heap alloc / `160 B`**
-  - `libsql 0.10.0`: **`235,409` ins (1.76×)**, **`308` heap allocs / `13,310 B`** (**308×** allocs, **83×** bytes)
-  - `turso 0.8.4`: **`256,618` ins (1.92×)**, **`264` heap allocs / `9,707 B`** (**264×** allocs, **61×** bytes)
+Keys `>2^32` (`10^9`–`10^11`) in `timeline_rows.seq_start`, `seen.id`, `message_receipts.updated_at_ms`: **100% PASS** across all 3 Rust engines and 6 JS combos. Cursor @ 100B (`timeline_cursor_64bit`, 50 rows, Rust): `rusqlite` `133,501` ins (`1` alloc / `160 B`), `libsql` `235,409` (`1.76×`, `308` allocs / `13,310 B`), `turso` `256,618` (`1.92×`, `264` allocs / `9,707 B`).
 
 ---
 
@@ -236,18 +225,16 @@ Testing keys above `2^31` and `2^32` (`10^9`, `10^10`, `5×10^10`, `10^11`) in `
 | `libsql` (`0.10.0`) | 1 | 67,525 | 669 | 492.8 K | 58.6 µs | 60.2 / 91.5 µs | 113.0 K | 0 errors |
 | `libsql` (`0.10.0`) | 4 | 81,374 | 843 | 496.5 K | 165.4 µs | 152.8 / 760.4 µs | 141.6 K | Saturates at ~20K reads/s |
 | `libsql` (`0.10.0`) | 8 | 89,367 | 272 | 498.3 K | 289.4 µs | 318.4 / 1,195.2 µs | 204.1 K | Severe lock serialization |
-| `libsql` (`0.10.0`) | 16 | **79,029** | **442** | **502.9 K** | **419.7 µs** | **712.4 / 2,781.9 µs** | **384.0 K** | **12.5× lower** reads vs `rusqlite`; 19× p50 |
+| `libsql` (`0.10.0`) | 16 | **79,029** | **442** | **502.9 K** | **419.7 µs** | **712.4 / 2,781.9 µs** | **384.0 K** | **12.5× lower** vs `rusqlite` (3.7× vs `turso-syscall`); 19× p50 |
 | `turso-syscall` | 1 | 37,371 | 2,455 | 490.6 K | 71.0 µs | 65.9 / 231.1 µs | 399.2 K | 0 errors |
 | `turso-syscall` | 4 | 65,967 | 2,523 | 501.6 K | 100.1 µs | 87.4 / 3,935.4 µs | 411.4 K | 45.7× higher p99 |
 | `turso-syscall` | 8 | 98,690 | 1,228 | 491.9 K | 186.0 µs | 183.8 / 3,689.3 µs | 397.8 K | Heavy lock contention |
 | `turso-syscall` | 16 | **296,207** | **273** | **483.6 K** | **349.8 µs** | **315.6 / 958.9 µs** | **382.1 K** | Overshot 4 s to 7.35 s; writer starved |
-| `turso-uring` | 4 | — | — | — | — | — | — | **Infinite livelock (351% CPU >4 min)** |
-
-Even though `libsql` uses SQLite's C WAL engine underneath, its Rust `libsql 0.10.0` wrapper serializes concurrent reader threads so heavily that total read throughput flatlines around ~80K ops / 4 s from 4 through 16 threads (12.5× below `rusqlite`, and 3.7× below `turso-syscall`).
+| `turso-uring` | 4 | - | - | - | - | - | - | **Infinite livelock (351% CPU >4 min)** |
 
 ### 2. Daemon Cold Open, 100:1 Active Hydration & WAL Checkpoint (`TRUNCATE`)
 
-Combined `paseo.db` (`agents` + `workspaces` + 10× `timeline_rows`, 1% active / 99% archived):
+Combined `paseo.db` (`agents` + `workspaces` + 10× `timeline_rows`, 1% active / 99% archived; checkpoint measured after 100 dirty updates):
 
 | Scale (Agents/WS) | DB Size | Open + Schema (SQ / LS / TU) | Hydrate Active Agents (SQ / LS / TU) | Hydrate Active WS (SQ / LS / TU) | `wal_checkpoint(TRUNCATE)` (SQ / LS / TU) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -255,7 +242,7 @@ Combined `paseo.db` (`agents` + `workspaces` + 10× `timeline_rows`, 1% active /
 | 10K (100K tl) | 25.3 MB | 1.04M / 1.10M (1.05×) / 2.89M (2.77×) | 263.2K / 435.4K (1.65×) / 906.1K (3.44×) | 348.9K / 503.5K (1.44×) / 964.7K (2.77×) | 10.4K / 15.6K (1.51×) / 156.6K (15.1×) |
 | 100K (1M tl) | 259.4 MB | 1.04M / 1.10M (1.05×) / 2.91M (2.79×) | 2.86M / 4.66M (1.63×) / 8.52M (2.98×) | 3.85M / 5.47M (1.42×) / 10.13M (2.63×) | 10.3K / **15.6K (1.52×)** / **1.40M (135.8×)** |
 
-Both SQLite and libSQL stay strictly `O(1)` on `PRAGMA wal_checkpoint(TRUNCATE)` (`10.3K` and `15.6K` instructions across 1K–100K), whereas Turso scales linearly with total DB size (`135.8×` at 100K after only 100 dirty updates).
+SQLite and libSQL stay `O(1)` on `wal_checkpoint(TRUNCATE)`; Turso scales linearly with total DB size.
 
 ### 3. `IoBackend::IoUring` vs `IoBackend::Syscall` (Single-Threaded, 1M Rows)
 
@@ -264,7 +251,7 @@ Both SQLite and libSQL stay strictly `O(1)` on `PRAGMA wal_checkpoint(TRUNCATE)`
 | `timeline_rows` bulk insert (ins/row) | 47,662 | 61,621 (1.29×) | 236,842 | 236,965 | +0.05% (identical CPU work) |
 | `message_receipts` bulk insert (ins/row) | 14,613 | 18,525 (1.27×) | 58,948 | 58,945 | −0.01% (identical CPU work) |
 
-Switching Turso from syscall I/O to Linux `io_uring` does **not** close the 4×–5× instruction gap; the overhead sits in Turso's VDBE execution, B-tree traversal, and heap allocations rather than kernel I/O syscalls.
+`io_uring` does not close Turso's 4×–5× gap (overhead is in VDBE/B-tree/allocs, not I/O syscalls).
 
 ### 4. Six-Way JS Runtime Matrix & Real Paseo TS Stores
 
@@ -279,35 +266,26 @@ At `N = 100,000` (`timeline_rows` + `agents`, 500 mixed queries, identical check
 | `@tursodatabase/database@0.8.4` (Bun `1.5.0`) | 155.3 µs | 18.5 µs | 14.07 G | **4.27×** vs `bun:sqlite` |
 | `@tursodatabase/database@0.8.4` (Node `26.15.1`) | 202.5 µs | 13.6 µs | 16.74 G | **4.56×** vs `node:sqlite` |
 
-Running Paseo's compiled TypeScript store classes (`WorkspaceRegistryTable`, `AgentStorageTable`, `SqliteTimelineBackend`, `AgentMessageQueueStore`, `AgentSubscriptionStore`, `CreationReceiptsTable`, `MessageReceiptsTable`, `InstanceSecrets`) simultaneously at `N = 10,000` rows per store took **6.85 G** instructions on `node:sqlite` vs **35.34 G** (**5.16×**) on `turso-adapted`, dominated by `timeline.fetchTail_50` (**62.0×** slower due to the `timeline_rows_type` join bug) and `agents.readByProviderSession` (**18.9×–83.1×** slower due to the `json_each` scan bug).
+Compiled Paseo TS stores (`WorkspaceRegistryTable`, `AgentStorageTable`, `SqliteTimelineBackend`, `AgentMessageQueueStore`, `AgentSubscriptionStore`, `CreationReceiptsTable`, `MessageReceiptsTable`, `InstanceSecrets`) @ `N = 10K`: **6.85 G** ins on `node:sqlite` vs **35.34 G** (**5.16×**) on `turso-adapted`, dominated by `timeline.fetchTail_50` (**62.0×**, `timeline_rows_type` join bug) and `agents.readByProviderSession` (**18.9×–83.1×**, `json_each` scan bug).
 
 ### 5. Cross-Engine On-Disk & Live WAL Interoperability
 
-- **`libsql ↔ sqlite` (live uncheckpointed WAL + checkpointed):** Bidirectional reads and writes work even with **uncheckpointed active WAL transactions** (`-wal`/`-shm` shared directly between `node:sqlite` 3.55.0 and `libsql@0.5.29`, verified with `PRAGMA integrity_check = ok`).
-- **`turso ↔ sqlite` (checkpointed only):** After `PRAGMA wal_checkpoint(TRUNCATE)`, **14/14 checks passed** (`sqlite → turso` and `turso → sqlite` across `workspaces`, `agents`, `timeline_rows`, `timeline_search_pages` `WITHOUT ROWID`, `agent_subscriptions`, `creation_receipts`, and TPUI `cached_timelines`/`usage`), with SQLite `PRAGMA integrity_check` succeeding on every Turso-created database. Live uncheckpointed WAL sharing is **not** interoperable because Turso's `multiprocess_wal` uses `-tshm` rather than SQLite's `-shm`.
+- **`libsql ↔ sqlite`:** Live uncheckpointed WAL (`-wal`/`-shm`) + checkpointed bidirectional R/W verified (`PRAGMA integrity_check = ok`).
+- **`turso ↔ sqlite`:** Checkpointed only (`PRAGMA wal_checkpoint(TRUNCATE)`): **14/14** passed across `workspaces`, `agents`, `timeline_rows`, `timeline_search_pages`, `agent_subscriptions`, `creation_receipts`, and TPUI `cached_timelines`/`usage`. Live WAL incompatible (`-tshm` vs `-shm`).
 
 ---
 
 ## Recommendations
 
-1. **Stay on upstream SQLite `3.55.0`** for the reasons in the [verdict](#verdict).
-2. **Only consider `libsql` if Paseo explicitly adds Turso Cloud / sqld embedded-replica sync, and treat its current JS/Rust wrappers as blockers first.** For pure local databases it gives up SQLite's planner fixes, `rusqlite`'s multi-reader concurrency and zero-copy Rust reads for no local performance gain, and adds the crash, commit and linking defects in the [libSQL table](#libsql-tursodatabaselibsql--libsql-0100-rust--libsql0529-js).
-3. **Design for >10B scale by sharding, not by swapping SQLite engines.** At 10B–100B rows, heavy Paseo tables (`agents` at 1.43 KB/row, `workspaces` at 944 B/row, `timeline_rows` at 343 B/row) require **3.4 TB–143 TB** per table—crossing SQLite's default 4 KiB-page `17.59 TB` single-file limit (and single-host NVMe capacity) long before B-tree lookup depth becomes a bottleneck. Shard cold/archived timelines per agent or time window and keep 64-bit integer cursors (verified cleanly through `100B`).
-4. **Re-evaluation gate for future Turso releases (0.9+ / 1.0):** Verify upstream fixes for: (a) the `core/vdbe/execute.rs:17254` `DROP COLUMN` panic, (b) `PRAGMA auto_vacuum = INCREMENTAL`, (c) `WITHOUT ROWID` PK seeks + `UPSERT`/`REPLACE`/`DELETE`/`CREATE INDEX`, (d) `col = ?` partial-index implication + `json_each` index seeks + `timeline_text JOIN timeline_rows` index selection, (e) SQLite-compatible `-shm` WAL sidecar + `io_uring` multi-reader livelock, and (f) `O(dirty pages)` WAL checkpointing.
+1. **Stay on upstream SQLite `3.55.0`** ([verdict](#verdict)).
+2. **Consider `libsql` only for Turso Cloud / sqld embedded-replica sync**, after fixing the [libSQL blockers](#libsql-tursodatabaselibsql-libsql-0100-rust-libsql0529-js) (`src/statement.rs:396` panic, unfinalized-statement commit errors, `sqlite3_*` linker conflicts).
+3. **Shard above 10B rows instead of swapping engines:** Wide tables (`agents` 1.43 KB/row, `workspaces` 944 B/row, `timeline_rows` 343 B/row) reach **3.4–143 TB** at 10B–100B, exceeding SQLite's 4 KiB-page `17.59 TB` limit before B-tree depth bottlenecks. Shard cold/archived timelines per agent/time window; keep 64-bit cursors (verified to `100B`).
+4. **Turso 0.9+/1.0 re-evaluation gate:** Require upstream fixes for (a) `core/vdbe/execute.rs:17254` `DROP COLUMN` panic, (b) `PRAGMA auto_vacuum = INCREMENTAL`, (c) `WITHOUT ROWID` PK seeks + `UPSERT`/`REPLACE`/`DELETE`/`CREATE INDEX`, (d) `col = ?` partial-index implication + `json_each` seeks + `timeline_text JOIN timeline_rows` plan, (e) `-shm` sidecar + `io_uring` multi-reader livelock, and (f) `O(dirty pages)` WAL checkpoints.
 
 ## Reproduction
-
-Regenerate unified JSON and interactive 3-way HTML charts from saved scratch measurements (TypeScript on `bun`):
 
 ```sh
 bun scripts/turso-vs-sqlite-report.ts
 ```
 
-Scratch harnesses under `.scratch/turso-bench/` (gitignored):
-- `rs/`: Rust `turso-vs-sqlite-bench` (`rusqlite 0.44` + `turso 0.8.4`)
-- `rs-libsql/`: Standalone Rust `libsql-bench` (`libsql 0.10.0` `core` feature)
-- `js/turso-node-sqlite-shim.mjs` & `js/libsql-node-sqlite-shim.mjs`: non-invasive `node:sqlite` preload shims
-- `js/run-paseo-suite.ts` & `js/run-paseo-suite-libsql.ts`: 14-suite Paseo `vitest` runners
-- `js/paseo-actual-queries-audit.ts`: 3-way 52-query Paseo/TPUI production SQL audit
-- `js/paseo-js-scale.ts`: 6-way JS multi-runtime benchmark (`node`/`bun` × `sqlite`/`libsql`/`turso`)
-- `js/paseo-real-stores-scale.ts`: compiled Paseo TypeScript store benchmark
+Gitignored scratch harnesses in `.scratch/turso-bench/`: `rs/` (`rusqlite 0.44` + `turso 0.8.4`), `rs-libsql/` (`libsql 0.10.0` `core`), `js/{turso,libsql}-node-sqlite-shim.mjs` (preload shims), `js/run-paseo-suite{,-libsql}.ts` (14-suite runners), `js/paseo-actual-queries-audit.ts` (52-query audit), `js/paseo-js-scale.ts` (6-way JS bench), `js/paseo-real-stores-scale.ts` (compiled TS stores).

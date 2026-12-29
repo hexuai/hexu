@@ -65,49 +65,20 @@ Without `tp`, download `tpui-linux-x64` from the
 
 ### Migrate fully from Paseo or Paseo Bun
 
-TurboPaseo shares `~/.paseo` and port `6767`, and imports agents and workspaces from previous Paseo
-or Paseo Bun tables on startup.
+TurboPaseo shares `~/.paseo` and port `6767`, importing agents and workspaces on startup.
 
-1. **Install or update TurboPaseo**:
-   ```sh
-   curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
-   # Or, if already installed:
-   tp update
-   ```
-   If `~/.local/bin/paseo` points to another install (such as `/usr/bin/paseo-bun`), install with
-   `TP_PREFIX="$HOME/.local/turbopaseo"` and switch your `PATH` link when ready:
-   ```sh
-   ln -sfn "$HOME/.local/turbopaseo/bin/paseo" "$HOME/.local/bin/paseo"
-   ```
-
-2. **Switch the daemon**:
-   - **Manual daemon**:
-     ```sh
-     paseo daemon stop        # or: paseo-bun daemon stop
-     tp start                 # starts native Paseo within memory limits
-     ```
-   - **Existing systemd user service (`paseo.service`)**:
-     Point `ExecStart` at `~/.local/bin/paseo` (or `%h/.local/turbopaseo/bin/paseo`), then reload:
+1. **Install or update:** `curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh` (or `tp update`). If `~/.local/bin/paseo` belongs to another install (e.g., `/usr/bin/paseo-bun`), install with `TP_PREFIX="$HOME/.local/turbopaseo"` and switch the link when ready: `ln -sfn "$HOME/.local/turbopaseo/bin/paseo" "$HOME/.local/bin/paseo"`.
+2. **Switch the daemon:**
+   - **Manual:** `paseo daemon stop` (or `paseo-bun daemon stop`), then `tp start`.
+   - **Existing systemd user service (`paseo.service`):** point `ExecStart` at `~/.local/bin/paseo` (or `%h/.local/turbopaseo/bin/paseo`), then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`:
      ```ini
      [Service]
      ExecStart=
      ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo daemon run --home %h/.paseo"
      ```
-     ```sh
-     systemctl --user daemon-reload
-     systemctl --user restart paseo.service
-     ```
+3. **Verify:** `tp doctor && tp status && paseo --version`.
 
-3. **Verify**:
-   ```sh
-   tp doctor
-   tp status
-   paseo --version
-   ```
-
-To test side by side before switching, start the native daemon with a separate home:
-`tp start --home ~/.paseo-native`. To roll back, stop the native daemon (`tp stop` or revert
-`ExecStart` in `paseo.service`), restore your previous `paseo` link, and restart it on `~/.paseo`.
+Test side by side first with `tp start --home ~/.paseo-native`. To roll back, stop the native daemon (`tp stop` or revert `ExecStart`), restore your previous `paseo` link, and restart it on `~/.paseo`.
 
 ### Commands
 
@@ -233,34 +204,11 @@ directory and tracks it as the workspace's own. The folder choice in TPUI sets w
 
 ### Worktrees on XFS
 
-`worktrees.root` sets where Paseo puts checkouts created through **New worktree**. Existing worktrees
-stay at their original paths. An agent that runs `git worktree add` supplies its own destination.
+`worktrees.root` sets the parent directory for **New worktree** checkouts (existing worktrees stay in place; direct `git worktree add` uses its own destination). On Btrfs hosts with heavy worktree churn, mount a fixed-size XFS volume or loopback image at `/mnt/paseo-xfs` outside worktree/temp dirs, create writable `worktrees`, `tmp`, and `cache` dirs, and monitor with `df -h /mnt/paseo-xfs` (fixed size caps disk use). For a loopback image: allocate final size (optional `chattr +C` on Btrfs before allocation for disposable scratch, disabling checksums/compression), format with `mkfs.xfs -m reflink=1`, and mount persistently with `loop` before starting Paseo ([XFS formatting](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [Loop mounts](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs file attributes](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)).
 
-For a Btrfs host with heavy worktree churn, mount a fixed-size XFS volume or loopback image at
-`/mnt/paseo-xfs`. Keep the mount outside the worktree and temporary directories. Provision the
-filesystem and persistent host mount separately, then create writable `worktrees`, `tmp` and `cache`
-directories for the service account. The fixed image size limits the volume's disk use. Leave free
-space on the host filesystem and monitor the XFS volume with `df -h /mnt/paseo-xfs`.
+Configure via **TPUI → Settings → Git → Worktrees → Worktree directory** or `tp config set worktrees-root /mnt/paseo-xfs/worktrees` (pass `--home` for another Paseo home; supports `config get`/`unset`; relative paths resolve from `PASEO_HOME`; blank/unset restores `<PASEO_HOME>/worktrees`).
 
-For a loopback setup, create a new image file, allocate its final size, format it with
-`mkfs.xfs -m reflink=1`, mount it as XFS with the host's `loop` option, and make that mount
-persistent before enabling the Paseo service. On Btrfs, `chattr +C` on the empty image before
-allocation is an option for disposable scratch storage. It disables Btrfs data checksums and
-compression for the image. [XFS formatting](https://man7.org/linux/man-pages/man8/mkfs.xfs.8.html) · [Loop mounts](https://man7.org/linux/man-pages/man8/mount.8.html#LOOP-DEVICE_SUPPORT) · [Btrfs file attributes](https://btrfs.readthedocs.io/en/latest/ch-file-attributes.html)
-
-Set **TPUI → Settings → Git → Worktrees → Worktree directory** or run:
-
-```sh
-tp config set worktrees-root /mnt/paseo-xfs/worktrees
-```
-
-Pass `--home` if the service uses a separate Paseo home. The CLI also supports `config get` and
-`config unset` for `worktrees-root`. Relative paths resolve from the Paseo home. A blank field in
-TPUI or an unset setting restores `<PASEO_HOME>/worktrees`.
-
-To send hard-coded `/tmp` and `~/.cache` writes to that volume as well, add this drop-in to the
-existing systemd user service. See [Temporary filesystem](#temporary-filesystem) for what to copy to
-`cache` first:
+To route `/tmp` and `~/.cache` to the same volume (copy needed host caches first; see [Temporary filesystem](#temporary-filesystem)), add a systemd user drop-in:
 
 ```ini
 [Unit]
@@ -271,16 +219,7 @@ BindPaths=/mnt/paseo-xfs/tmp:/tmp /mnt/paseo-xfs/cache:%h/.cache
 Environment=TMPDIR=/tmp TMP=/tmp TEMP=/tmp XDG_CACHE_HOME=%h/.cache XDG_RUNTIME_DIR=%t
 ```
 
-Keep the mount assertion even if you only redirect worktrees: it stops Paseo from starting against
-the directory underneath a missing mount. Keep the unit's memory limits for Paseo and its agents.
-
-Restart the daemon after saving the root (user service: `systemctl --user restart paseo.service`).
-Create a managed workspace and run `findmnt -T "$PWD"` and `findmnt -T /tmp` from an agent shell to
-verify both paths. Keep existing worktrees available at their original paths while they are in use.
-
-Once the paths are on XFS, Git reflinks are an optional optimization. Their source and destination
-must be on the same mounted filesystem. Start with stock Git and measure checkout cost before
-replacing Git for every agent.
+Keep `AssertPathIsMountPoint=` even if only redirecting worktrees (prevents starting against an unmounted dir) and keep memory limits. Restart (`systemctl --user restart paseo.service`), create a managed workspace, and verify with `findmnt -T "$PWD"` and `findmnt -T /tmp` in an agent shell. Keep existing worktrees accessible while in use. Git reflinks require source and destination on the same XFS mount; measure stock Git checkout cost before switching.
 
 ### Scripts and agents
 

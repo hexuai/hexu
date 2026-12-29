@@ -1,98 +1,31 @@
 # Porffor experiment roadmap
 
-Written 2026-12-24 for Paseo v0.22.4. Porffor tracks its latest release (`make porffor-latest`). Experiments may not require an older release.
+Written 2026-12-24 for Paseo v0.22.4. Porffor tracks its latest release (`make porffor-latest`); experiments may not require an older release.
 
-Rules for every experiment:
-
-- Change one variable at a time, with the same Paseo commit, compiler, host, web
-  assets and `scripts/porffor-bench.py` arguments on both sides.
-- Compare CPU time and medians. Use CI release figures because the development host is shared.
-- Results require test binaries to pass `make porffor-parity-check`.
-- Record the outcome in [performance](performance.md) or the
-  [port log](porffor-port.md), including negative results.
-- Build serially or use separate `HOME`s because concurrent builds of one entry share a cache directory.
+**Rules:** change one variable at a time (same Paseo commit, compiler, host, web assets, `scripts/porffor-bench.py` args); compare median CPU (use CI release figures on shared hosts); require `make porffor-parity-check`; record results (incl. negatives) in [performance](performance.md) or [port log](porffor-port.md); build serially or use separate `HOME`s (concurrent builds of one entry share cache).
 
 ## Done on 2026-12-24
 
 | Experiment | Outcome |
 | --- | --- |
-| Native baseline | v0.22.4 links and passes the native checks, the CLI suite and 37 browser spec files locally, apart from external plugins. The release workflow passes. |
-| Optimisation level | `-O2 -s` is the default. `-O3` gained nothing measurable on Paseo. |
-| Slow paths | `daemon status` fell from 3.5 s to 40 ms of CPU, start and stop now beat Node. Most of it came with v0.22.4, not `-O2`: `-O0` status already took 42 to 47 ms. |
-| Latest Porffor | On alpha 30 with 11 patches ([verdicts](porffor-port.md#porffor-alpha-30)). |
-| Binary size | 144 MB for the five executables, from 483 MB. |
-| Build time | One quadratic compile removed. |
-| External plugins (2026-12-28) | Compiled by the daemon and run without Node.js; needs `clang` ([port log](porffor-port.md#external-plugins-without-nodejs)). |
+| Native baseline | v0.22.4 links and passes native checks, CLI suite, and 37 browser specs locally (excl. external plugins); release workflow passes. |
+| Optimisation level | `-O2 -s` default; `-O3` had no measurable gain on Paseo. |
+| Slow paths | `daemon status` 3.5 s → 40 ms CPU (mostly from v0.22.4: `-O0` already took 42–47 ms); start/stop beat Node. |
+| Latest Porffor | Alpha 30 with 11 patches ([verdicts](porffor-port.md#porffor-alpha-30)). |
+| Binary size / build time | 5 executables 483 → 144 MB; one quadratic compile removed. |
+| External plugins (2026-12-28) | Compiled by daemon without Node.js; needs `clang` ([port log](porffor-port.md#external-plugins-without-nodejs)). |
 
-Details are in [performance](performance.md).
+Details: [performance](performance.md).
 
-## Order
+## Active experiments (in order)
 
-| # | Experiment | Why now |
-| --- | --- | --- |
-| E8 | Send compiler patches upstream | Each merged patch is one less to rebase |
-| E2 | Small HTTP responses | Node is still ahead |
-| E5 | Profile-guided build | Likely gain after `-O2`, experimental |
-| E6 | More binary size | The daemon worker is 87 MB |
-| E9 | Linux arm64 and macOS | Only Linux x64 is built |
-
-## E2: idle CPU and small responses
-
-The idle CPU came from `fs.watch`, which re-read every watched folder 20 times a second.
-Compiler patch 13 uses libuv instead and is drafted for [upstream](porffor-upstream.md).
-
-**Question.** Why do 100 small HTML responses use 60 ms of CPU (Node: 40 ms)?
-
-**Steps.** Compare Express with a bare `http.createServer`.
-
-**Done when** it has a named cause and a fix or an upstream report.
-
-## E4: GC and heap soak
-
-Passed on 2026-12-25 with patch 13: no failed request in three hours, idle CPU at or below
-Node's, and a flat heap without agent turns ([results](performance.md#three-hour-soak)).
-
-On alpha 28 the heap grew under a load on real state; on alpha 30 it stayed flat for 2.5
-hours ([results](porffor-port.md#porffor-alpha-30)).
-
-**Still open.** How the daemon fails near Porffor's 2 GiB heap limit, and heap growth over
-several days or with a real agent provider.
-
-## E5: profile-guided build
-
-**Hypothesis.** A profile of real daemon work improves on plain `-O2`.
-
-**Steps.** `--pgo` trains by sending HTTP requests to the program it built, and our
-worker starts under a supervisor over IPC, so use `--pgo-gen` and `--pgo-use`
-separately. Build an instrumented worker, train it with the benchmark's CLI and HTTP
-workloads, rebuild, and measure workloads that were *not* in the training set. Needs
-clang and `llvm-profdata`. Try the CLI first; it is smaller.
-
-**Adopt if** it beats `-O2` by at least 10% on untrained workloads. It doubles the
-build, so a smaller gain is not worth it.
-
-## E6: more binary size
-
-Next, try `-Oz` for units that never run hot, such as the protocol validators, and find
-out why the largest units are linked; [#506](https://github.com/CanadaHonk/porffor/issues/506) reports unused runtime
-modules being kept.
-
-**Adopt** any step that costs under 3% CPU.
-
-## E8: send patches upstream
-
-The [drafts](porffor-upstream.md) target alpha 28. Alpha 30 fixed several of them. A person has to write the pull requests and disclose the AI
-use.
-
-## E9: other platforms
-
-Try Linux arm64 first, on a native arm64 runner: cross-compiling with `porf c` and
-`zig cc` would also need libuv, OpenSSL and SQLite for the target. macOS follows,
-starting with the PTY library and signal handling. Windows needs WSL today, so it is
-out of scope.
+- **E8 (Send compiler patches upstream):** [Drafts](porffor-upstream.md) target alpha 28 (several fixed in alpha 30); human-written PRs with AI disclosure cut rebase overhead.
+- **E2 (Idle CPU & small responses):** Idle CPU came from 20 Hz `fs.watch` polling (fixed by patch 13 via libuv, drafted for [upstream](porffor-upstream.md)). Open question: why 100 small HTML responses take 60 ms CPU vs 40 ms on Node (compare Express vs bare `http.createServer`; done with named cause + fix/upstream report).
+- **E4 (GC & heap soak):** Passed 2026-12-25 with patch 13 (0 failed reqs in 3 h, idle CPU ≤ Node, flat heap without turns: [results](performance.md#three-hour-soak)). Alpha 28 grew on real state; alpha 30 stayed flat for 2.5 h ([results](porffor-port.md#porffor-alpha-30)). Still open: behavior near 2 GiB cap and multi-day/real-provider runs.
+- **E5 (Profile-guided build):** Use `--pgo-gen` and `--pgo-use` separately (daemon worker starts via supervisor IPC; needs clang + `llvm-profdata`, try smaller CLI first). Train on CLI/HTTP, evaluate on untrained workloads; adopt only if ≥10% faster than `-O2` (doubles build time).
+- **E6 (More binary size):** Trim 87 MB daemon worker via `-Oz` on cold units (e.g., protocol validators) and pruning unused runtime modules ([#506](https://github.com/CanadaHonk/porffor/issues/506)); adopt steps costing <3% CPU.
+- **E9 (Other platforms):** Linux arm64 first on a native runner (cross-compiling with `porf c` + `zig cc` needs target libuv/OpenSSL/SQLite); then macOS (PTY + signals). Windows needs WSL (out of scope).
 
 ## Not planned
 
-- `--march=native`: the binary may not run on older CPUs.
-- LTO: about 1% throughput, by Porffor's own comment, for a slower link.
-- A Wasm build: Paseo needs processes, PTYs and sockets.
+- `--march=native` (portability risk on older CPUs), LTO (~1% gain for slow links), Wasm (Paseo needs processes, PTYs, sockets).

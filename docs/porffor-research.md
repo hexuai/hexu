@@ -1,123 +1,55 @@
 # Porffor research
 
-Checked on 2026-12-24. "Source" refers to compiler code at the named commit, "measured" to runs on this machine. Other evidence links to its source. See the [experiment roadmap](porffor-roadmap.md).
+Checked 2026-12-24 ("source" = compiler code at named commit; "measured" = runs on this machine). See [experiment roadmap](porffor-roadmap.md).
 
 ## Project status
 
 | Fact | Value | Basis |
 | --- | --- | --- |
-| Our pin | The latest release, in `porffor-revision`. Until 2026-12-24 it was alpha 27, `09fd45a0` | [releases](https://github.com/CanadaHonk/porffor/releases) |
+| Our pin | Latest release in `porffor-revision` (alpha 27 `09fd45a0` until 2026-12-24) | [releases](https://github.com/CanadaHonk/porffor/releases) |
 | Latest | `ec1cba0`, alpha 30 (checked 2026-12-28) | [alpha 30](https://github.com/CanadaHonk/porffor/releases/tag/alpha-30), source |
-| License | MIT | [repository](https://github.com/CanadaHonk/porffor) |
-| Maintainers | The last 100 commits on `main` are all by CanadaHonk | GitHub API |
-| Self-description | "alpha and still has a lot to do" | [porffor.dev](https://porffor.dev/) (undated) |
-| Contributions | AI use must be disclosed, and PR descriptions and comments must not be LLM generated | `AI_POLICY.md` in the repository |
+| License / maintainers | MIT; last 100 `main` commits all by CanadaHonk | [repository](https://github.com/CanadaHonk/porffor), GitHub API |
+| Status / contributions | "alpha and still has a lot to do"; disclose AI use, human-written PR descriptions/comments | [porffor.dev](https://porffor.dev/), `AI_POLICY.md` |
 
-With a single maintainer and an alpha label, we still need an exact pin and our patches.
-Search results that describe Porffor as a Wasm-first compiler without closures or GC
-predate the July 2026 rewrite.
+Single maintainer + alpha status requires exact pinning and local patches. Older descriptions of Porffor as Wasm-first without closures/GC predate the July 2026 rewrite.
 
 ## How it compiles
 
-Porffor lowers JavaScript or TypeScript to its IR, emits C, then invokes clang (or `cc`). It does no runtime interpretation or compilation
-([README](https://github.com/CanadaHonk/porffor),
-[alpha post, 2026-07-16](https://honk.foo/porffor-alpha/)).
+Lowers JS/TS (no type-checking; Jan 2024 [types post](https://honk.foo/porffor-types/) predates rewrite) to IR, emits C, and invokes `clang`/`cc` with no JIT or runtime interpreter ([README](https://github.com/CanadaHonk/porffor), [alpha post, 2026-07-16](https://honk.foo/porffor-alpha/)).
 
-- Large programs are split into one C unit per module. Units are cached by content
-  under `~/.cache/porffor/build/`, keyed by the entry path, and all of them
-  recompile when a flag or the shared header changes (source, `compiler/index.js`).
-  Two simultaneous builds of the same entry corrupt each other
-  ([#507](https://github.com/CanadaHonk/porffor/issues/507)), and one new string
-  can change every later unit
-  ([#502](https://github.com/CanadaHonk/porffor/issues/502)).
-- Porffor defaults to `-O3`. Split builds skip LTO, which the source says costs
-  seconds per link for about 1% throughput.
-- TypeScript is parsed directly and not type-checked. The January 2024 post on
-  using annotations as optimisation hints
-  ([types](https://honk.foo/porffor-types/)) predates the rewrite, and the current
-  docs do not list its flags.
-
-Build flags that matter here ([docs](https://porffor.dev/docs), undated, and
-source): `-O0` to `-O3`, `-s` (strip), `-d` (debug), `--march=native`,
-`--no-flto`, `-j=N`, `--compiler=`, `--musl` (static x64 Linux through Zig),
-`--compress-data`, `--safe`, `--pgo`. `--pgo`, which the docs call experimental, builds,
-trains by sending HTTP requests to the program, then rebuilds; `--pgo-gen` and
-`--pgo-use` run those two builds separately.
-
-Cross-compile with `porf c` to emit C and `zig cc` to build it. Windows requires WSL.
+- **Split builds:** One C unit per module, content-cached in `~/.cache/porffor/build/` by entry path; all units recompile on flag or shared-header changes (`compiler/index.js`). Concurrent builds of the same entry collide ([#507](https://github.com/CanadaHonk/porffor/issues/507)); adding one string can dirty later units ([#502](https://github.com/CanadaHonk/porffor/issues/502)). Defaults to `-O3`; split builds skip LTO (~1% throughput for slow links).
+- **Key flags ([docs](https://porffor.dev/docs), source):** `-O0`..`-O3`, `-s` (strip), `-d` (debug), `--march=native`, `--no-flto`, `-j=N`, `--compiler=`, `--musl` (static Linux x64 via Zig), `--compress-data`, `--safe`, `--pgo` (experimental: builds, trains via HTTP, rebuilds; `--pgo-gen`/`--pgo-use` split steps). Cross-compile via `porf c` + `zig cc`; Windows requires WSL.
 
 ## Runtime
 
-- **GC.** On by default since the July 2026 alpha. The May 2026 description of a
-  400-line collector used only by HTTP servers
-  ([GC post](https://honk.foo/porffor-gc/)) is out of date: the source has a
-  nursery and a conservative scan.
-- **Heap.** The arena reserves 4 GiB. Alpha 28 adds a hard limit of 2 GiB
-  (`PORF_HEAP_LIMIT` in `compiler/render.js`); the pin has no such constant.
-- **Closures.** A closure copies the variables it captures into an environment
-  passed on each call ([closures](https://honk.foo/porffor-closures/), 2026-05-08).
-- **Limits.** `eval`, `new Function` and `node:vm` run only strings known at build
-  time. `Error.stack` holds only the message. Infinite recursion exits the process
-  instead of throwing ([docs](https://porffor.dev/docs)).
-- **Native addons.** Loading a `.node` file throws `ERR_DLOPEN_FAILED` (source,
-  `runtime/node/module.js`). `node:ffi` works, and this port uses it for the PTY,
-  Sherpa and SQLite.
-
-Node API coverage claimed by the [docs](https://porffor.dev/docs) (undated):
-
-| State | Modules |
-| --- | --- |
-| Works | `fs` 98%, `stream` 100%, `child_process` 100%, `https` 100%, `net` 88%, `http` 75%, `ffi` 100% |
-| Partial | `events` 76%, `buffer` 86%, `process` 74%, `crypto` 61%, `zlib` 51%, `vm` 50%, `worker_threads` 38% |
-| Missing | `sqlite`, `cluster`, `http2`, `inspector` (stub), the global `WebSocket` |
-
-Published Test262 figures cover individual features (classes 99.1%, async functions 91.5%, Proxy 85.2%). We found no current overall figure. Porffor claims 76.8% of 1,295 popular npm packages match Node's output without naming the packages.
+- **GC & heap:** Nursery + conservative scan (default since July 2026; May 2026 [GC post](https://honk.foo/porffor-gc/) is outdated). 4 GiB virtual arena; alpha 28 adds 2 GiB hard cap (`PORF_HEAP_LIMIT` in `compiler/render.js`, absent in alpha 27 pin).
+- **Closures & limits:** Closures copy captured vars into a per-call env ([closures](https://honk.foo/porffor-closures/), 2026-05-08). `eval`, `new Function`, and `node:vm` accept build-time-constant strings only; `Error.stack` holds message only; infinite recursion exits instead of throwing ([docs](https://porffor.dev/docs)). `.node` addons throw `ERR_DLOPEN_FAILED` (`runtime/node/module.js`); this port uses `node:ffi` for PTY, Sherpa, and SQLite.
+- **Node API coverage ([docs](https://porffor.dev/docs)):** Works: `fs` 98%, `stream` 100%, `child_process` 100%, `https` 100%, `net` 88%, `http` 75%, `ffi` 100%. Partial: `events` 76%, `buffer` 86%, `process` 74%, `crypto` 61%, `zlib` 51%, `vm` 50%, `worker_threads` 38%. Missing: `sqlite`, `cluster`, `http2`, `inspector` (stub), global `WebSocket`. Test262 feature figures: classes 99.1%, async 91.5%, Proxy 85.2% (no current overall figure); claims 76.8% of 1,295 unnamed npm packages match Node.
 
 ## Published benchmarks
 
-The author's numbers are for small programs: a 12.9 KB hello world starting in
-0.63 ms ([Lambda post](https://honk.foo/lambda/), 2025-08-14), and a hello-world
-server using a tenth of the memory of Node, Bun and Deno, which the post itself
-calls "unrealistic" ([alpha post](https://honk.foo/porffor-alpha/)). None covers a
-program of Paseo's size, so the measurements below matter more.
+Author numbers cover tiny programs only: 12.9 KB hello world in 0.63 ms ([Lambda post](https://honk.foo/lambda/), 2025-08-14) and a hello-world server using 1/10th the RAM of Node/Bun/Deno, called "unrealistic" ([alpha post](https://honk.foo/porffor-alpha/)). None covers Paseo's scale.
 
 ## Measured here
 
 ### Paseo v0.20.1 in CI
 
-[Run 47966734234](https://github.com/maci0/turbopaseo/actions/runs/47966734234),
-2026-12-08, one GitHub Linux x64 runner, installed archive against npm Paseo, same
-web assets. The Porffor binaries were built with `-O0`.
+[Run 47966734234](https://github.com/maci0/turbopaseo/actions/runs/47966734234), 2026-12-08, GitHub Linux x64 runner, installed `-O0` archive vs npm Paseo, same web assets:
 
 | Workload | Node | Porffor | Porffor / Node |
 | --- | ---: | ---: | ---: |
 | `--version`, CPU | 52 ms | 32 ms | 0.62× |
 | `ls`, CPU | 114 ms | 42 ms | 0.37× |
-| `daemon status`, stopped, CPU | 901 ms | 3,505 ms | 3.9× |
-| `daemon status`, running, CPU | 916 ms | 3,524 ms | 3.8× |
-| Daemon start, CPU | 5.72 s | 9.54 s | 1.7× |
-| Daemon stop, wall | 0.68 s | 3.60 s | 5.3× |
-| Idle daemon, CPU over 10 s | 40 ms | 70 ms | 1.8× |
-| Daemon process-tree RSS | 758 MB | 506 MB | 0.67× |
-| HTML, CPU per 100 requests | 40 ms | 350 ms | 8.8× |
-| Brotli asset, CPU per 100 requests | 2,410 ms | 1,460 ms | 0.61× |
+| `daemon status`, stopped / running, CPU | 901 / 916 ms | 3,505 / 3,524 ms | 3.9× / 3.8× |
+| Daemon start (CPU) / stop (wall) | 5.72 s / 0.68 s | 9.54 s / 3.60 s | 1.7× / 5.3× |
+| Idle daemon (10 s CPU) / RSS | 40 ms / 758 MB | 70 ms / 506 MB | 1.8× / 0.67× |
+| HTML / Brotli, CPU per 100 req | 40 / 2,410 ms | 350 / 1,460 ms | 8.8× / 0.61× |
 
-| Binary (`-O0`) | C units | Build | Size |
-| --- | ---: | ---: | ---: |
-| CLI | 756 | 2 min 52 s | 121.6 MB |
-| Supervisor | 185 | 25 s | 14.3 MB |
-| Terminal worker | 234 | 1 min 1 s | 17.3 MB |
-| Speech worker | 226 | 1 min 2 s | 16.1 MB |
-| Daemon worker | 2,229 | 15 min 15 s | 313.6 MB |
-
-Native wins where little JavaScript runs (short commands, memory, Brotli in C) and
-loses where much of it runs.
+`-O0` sizes/builds: CLI 756 units / 2m52s / 121.6 MB; Supervisor 185 / 25s / 14.3 MB; Terminal worker 234 / 1m1s / 17.3 MB; Speech worker 226 / 1m2s / 16.1 MB; Daemon worker 2,229 / 15m15s / 313.6 MB. Native wins where little JS runs (short CLI, memory, C Brotli) and loses where much JS runs.
 
 ### Optimisation level
 
-Porffor's own `bench/` programs, compiled with the patched pin and clang; median
-CPU of three runs. The host was shared, at a load average near 170, so use the
-ratios, not the absolute times.
+Porffor's `bench/` programs, patched pin + clang, median CPU of 3 runs (shared host load ~170; compare ratios):
 
 | Program | `-O0` | `-O2` | `-O3` | Node 26 | Size `-O0` / `-O2` |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -126,37 +58,15 @@ ratios, not the absolute times.
 | `json_stringify` | 26 ms | 5 ms | 5 ms | 48 ms | 511 / 280 KB |
 | `string_methods` | 7 ms | 2 ms | 2 ms | 41 ms | 825 / 498 KB |
 
-`-O2` used 3.5 to 10 times less CPU than `-O0` and halved the binary; `-O3` added
-nothing. Node's time includes about 40 ms of start-up. The Makefile used `-O0` until this
-measurement; [performance](performance.md) has the same comparison for Paseo itself.
+`-O2` cut CPU 3.5–10× and halved size vs `-O0`; `-O3` added nothing (Node includes ~40 ms startup; [performance](performance.md) has Paseo numbers).
 
-### Paseo v0.22.4 to C
+### Paseo v0.22.4 to C & moving to alpha 28
 
-Alpha 27 with our patches, `-O0`, Node-hosted compiler with an 8 GiB heap limit.
+Alpha 27 + patches (`-O0`, Node compiler 8 GiB heap): CLI 50 s / 122.9 MB C (2.7 GB peak); Supervisor 9 s / 20.5 MB; Terminal worker 10 s / 24.4 MB; Speech worker 14 s / 22.2 MB; Daemon worker 3m29s / 311.9 MB (6.4 GB peak).
 
-| Entry | Result | Time | C output |
-| --- | --- | ---: | ---: |
-| CLI | compiled, 2.7 GB peak | 50 s | 122.9 MB |
-| Supervisor | compiled | 9 s | 20.5 MB |
-| Terminal worker | compiled | 10 s | 24.4 MB |
-| Speech worker | compiled | 14 s | 22.2 MB |
-| Daemon worker | compiled, 6.4 GB peak | 3 min 29 s | 311.9 MB |
-
-### Moving to alpha 28
-
-Alpha 28 fixed `mkdtemp` and `os.uptime`, so two patches are gone. It also changed inline
-C to refer to variables as `${name}`; a patch in the old style still applies but no longer
-compiles correctly. Each remaining patch was checked with a smoke program that fails on
-unpatched alpha 28, except these, which have none: the GC scan bound, the `fetch` agent,
-the member-expression walk and OpenSSL 3.0 support.
-
-New in alpha 28: `import { Readable } from 'node:stream'` loses `Readable.toWeb`
-([details](porffor-upstream.md#stream-web-adapters)).
-
-`http.Server` ignores an emitted `connection` event on both alpha 27 and 28, so it cannot
-serve a socket that another listener accepted.
+Alpha 28 fixed `mkdtemp` and `os.uptime` (-2 patches) and changed inline C var syntax to `${name}` (old patches apply silently but miscompile). Remaining patches have smoke checks except GC scan bound, `fetch` agent, member-expression walk, and OpenSSL 3.0. Alpha 28 regressed named `Readable.toWeb` ([details](porffor-upstream.md#stream-web-adapters)). `http.Server` ignores emitted `connection` events on both alpha 27 and 28.
 
 ## Open questions
 
-- Whether the collector keeps a daemon under the 2 GiB limit for days. Alpha 30 did for 2.5 hours.
-- Why the idle daemon uses more than twice Node's CPU.
+- Multi-day stability under the 2 GiB heap cap (alpha 30 held for 2.5 h).
+- Why the idle daemon uses >2× Node's CPU.
