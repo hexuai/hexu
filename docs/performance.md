@@ -72,6 +72,22 @@ stayed at 267.6 MB.
 - Spinners that look the same share one tessellated arc per frame.
 - Rows have an id of their own, so the hover state stays with its row when the list scrolls.
 
+### Measuring the history (after `9878405`)
+
+A row that was never shown has an estimated height until it is laid out once. Up to eight rows were laid
+out per frame, from the oldest on. That moved the text in view, so each of these frames took a second
+layout. Now they are laid out beside the view, the nearest first, for up to 0.5 ms per frame. Their heights
+apply in the next frame, together with the matching scroll offset. Nothing is measured while a key or a
+click moves the list, because the goal of that motion is fixed when it starts.
+
+In the first 16 s, p99 went from 23.8–24.1 M to 15.6–15.9 M instructions and from 8.7–9.9 to 6.8–7.4 ms (two
+runs side by side, host load 40 to 55). p50 and p95 stayed as they were. With the wheel at 400 px per frame,
+the text moved by 379 to 423 px where the view reached unmeasured rows, and coasted less far. It now moves
+as in a measured history.
+
+The chat and Find scenes of `--bench-digest` scroll through unmeasured history, so they show other
+positions. With the history measured first, none of the 925 frames differs.
+
 ### Tried and rejected
 
 - Replaying stored meshes through egui instead of GPU buffers: every frame still copied and uploaded them.

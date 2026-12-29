@@ -2172,6 +2172,11 @@ impl ScrollKey {
         });
     }
 
+    /// The key left to the next [`scroll_with_key`] of this frame.
+    pub fn pending(ctx: &egui::Context) -> Option<Self> {
+        ctx.data(|d| d.get_temp(egui::Id::unique(SCROLL_KEY)))
+    }
+
     /// Whether this frame's key jumps to an end. An area that animates its scrolling would get
     /// there two frames later, so it must not.
     pub fn jumps(ctx: &egui::Context) -> bool {
@@ -2180,7 +2185,7 @@ impl ScrollKey {
 
     /// Takes an arrow key pressed in this frame, for a page on which the arrows do not scroll.
     pub fn take_line(ctx: &egui::Context) -> Option<f32> {
-        let Self::Line(by) = ctx.data(|d| d.get_temp(egui::Id::unique(SCROLL_KEY)))? else { return None };
+        let Self::Line(by) = Self::pending(ctx)? else { return None };
         Self::clear(ctx);
         Some(by)
     }
@@ -2197,7 +2202,7 @@ pub fn scroll_with_key(ui: &Ui, height: f32, can_scroll: bool) {
     const LINE: f32 = 48.0;
     /// What a page keeps of the one before.
     const OVERLAP: f32 = 48.0;
-    let key = ui.data(|d| d.get_temp(egui::Id::unique(SCROLL_KEY)));
+    let key = ScrollKey::pending(ui.ctx());
     ScrollKey::clear(ui.ctx());
     if !can_scroll {
         return;

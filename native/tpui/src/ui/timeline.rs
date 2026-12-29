@@ -40,7 +40,7 @@ use egui::{
 use fastframe_fonts::Weight;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -333,12 +333,32 @@ struct Anchor {
     rows_top: Cell<f32>,
     /// Where the scrolled content starts.
     content_top: Cell<f32>,
+    /// Rows out of sight are measured aside, and get their height in the next pass.
+    aside: Cell<bool>,
+    /// By how much those above the view are taller then.
+    later: Cell<f32>,
+    /// A key or a click moves the list to a place fixed before, so rows keep their heights.
+    glides: bool,
 }
 
 impl Anchor {
     fn of(ui: &Ui, list: egui::Id) -> Self {
         let before = ui.data(|d| d.get_temp(list.with("anchor")));
-        Self { before, top: Cell::new(None), rows_top: Cell::new(0.0), content_top: Cell::new(0.0) }
+        let [rows_top, content_top, later] = [0.0; 3].map(Cell::new);
+        let key = ScrollKey::pending(ui.ctx());
+        if matches!(key, Some(ScrollKey::Line(_) | ScrollKey::Page(_))) {
+            Self::glide(ui, list);
+        }
+        let until = ui.data(|d| d.get_temp::<f64>(list.with("glides_until")));
+        let glides = key.is_some() || until.is_some_and(|until| ui.input(|i| i.time) <= until);
+        Self { before, top: Cell::new(None), rows_top, content_top, aside: Cell::new(false), later, glides }
+    }
+
+    /// Notes that the list starts to scroll with an animation.
+    fn glide(ui: &Ui, list: egui::Id) {
+        let longest = f64::from(ui.style().scroll_animation.duration.max);
+        let until = ui.input(|i| i.time) + longest;
+        ui.data_mut(|d| d.insert_temp(list.with("glides_until"), until));
     }
 
     fn note(&self, row: u64, top: f32) {
@@ -382,16 +402,34 @@ impl Anchor {
         let id = list.with("anchor");
         ui.data_mut(|d| match first {
             Some((row, top)) => {
-                d.insert_temp(id, (row, top - self.rows_top.get()));
+                d.insert_temp(id, (row, top - self.rows_top.get() + self.later.get()));
             }
             None => d.remove::<(u64, f32)>(id),
         });
     }
+
+    /// Has the next pass scroll along with the rows that get their height then.
+    fn follow(&self, ui: &Ui, list: egui::Id, scroll: &egui::scroll_area::ScrollAreaOutput<()>) {
+        let later = self.later.get();
+        if later != 0.0 {
+            let id = list.with("offset");
+            ui.data_mut(|d| {
+                let offset = d.get_temp::<f32>(id).unwrap_or(scroll.state.clamped_offset().y);
+                d.insert_temp(id, (offset + later).max(0.0));
+                d.insert_temp(list.with("grown"), later);
+            });
+        }
+    }
 }
 
-/// Where a list was told to scroll to in the last pass.
-fn given_offset(ui: &Ui, list: egui::Id) -> Option<f32> {
-    ui.data_mut(|d| d.remove_temp(list.with("offset")))
+/// Where a list was told to scroll to in the last pass, and whether [`Anchor::follow`] had a part in it.
+fn given_offset(ui: &Ui, list: egui::Id) -> (Option<f32>, bool) {
+    let (offset, grown) =
+        ui.data_mut(|d| (d.remove_temp(list.with("offset")), d.remove_temp::<f32>(list.with("grown"))));
+    if let Some(grown) = grown {
+        flow::grown_above(list, grown);
+    }
+    (offset, grown.is_some())
 }
 
 impl<'a> RowContext<'a> {
@@ -705,12 +743,15 @@ pub fn show_timeline_for(
     }
     let can_restore = pane_id.is_none() || is_active_pane;
     let restored = can_restore.then(|| tl.restoring.as_mut().and_then(|r| r.offset.take())).flatten();
-    let given = given_offset(ui, list);
+    let (given, is_moved) = given_offset(ui, list);
     // Output may have grown while the pane was hidden, even if egui stopped sticking mid-scroll.
     let resume_at_end = !was_visible
         && pane_stick
         && !(can_restore && tl.restoring.is_some())
-        && given.is_none();
+        && (given.is_none() || is_moved);
+    let given = given.filter(|_| !resume_at_end);
+    let finds = is_active_pane && find::moves(&state.find);
+    anchor.aside.set(tl.restoring.is_none() && !resume_at_end && !jump_to_end && !finds);
     let offset = restored.or(given).or_else(|| {
         if pane_stick && !resume_at_end && !had_estimated_rows {
             flow::trail(ui, list)
@@ -722,7 +763,7 @@ pub fn show_timeline_for(
         Some(pid) => egui::ScrollArea::vertical().id_salt(("timeline_scroll", pid, &agent_id)),
         None => egui::ScrollArea::vertical().id_salt(("timeline_scroll", &agent_id)),
     }
-    .stick_to_bottom(pane_stick && offset.is_none())
+    .stick_to_bottom(pane_stick && (offset.is_none() || is_moved && restored.is_none()))
     .animated(!resume_at_end && !jump_to_end && !ScrollKey::jumps(ui.ctx()))
     .auto_shrink([false, false]);
     if let Some(offset) = offset {
@@ -782,6 +823,10 @@ pub fn show_timeline_for(
     if toggled.get() && pane_stick {
         anchor.stay(ui, list, &scroll);
     }
+    if execution_jump.get().is_some() {
+        Anchor::glide(ui, list);
+    }
+    anchor.follow(ui, list, &scroll);
     let view = scroll.inner_rect;
     let column_center = view.left() + side_pad + content_w * 0.5;
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
@@ -864,7 +909,7 @@ pub fn show_timeline_for(
         )
     {
         tl.restoring = None;
-        ui.data_mut(|d| d.insert_temp(list.with("offset"), new_offset));
+        ui.data_mut(|d| d.insert_temp(list.with("offset"), new_offset + anchor.later.get()));
         ui.ctx().request_repaint();
         pane_stick = (scroll.content_size.y - view.height() - new_offset) <= 40.0;
         if can_restore {
@@ -1064,16 +1109,18 @@ fn show_provider_subagent_timeline(
         execution_selection: &execution_selection,
         execution_jump: &execution_jump,
     };
-    if std::mem::take(&mut tl.to_end) && !flow::go_to_end(list) {
+    let to_end = std::mem::take(&mut tl.to_end) && !flow::go_to_end(list);
+    if to_end {
         ScrollKey::End(1.0).set(ui.ctx());
     }
+    anchor.aside.set(!to_end);
     let mut area = egui::ScrollArea::vertical()
         .id_salt(("provider_subagent_scroll", parent_id, subagent_id))
         .stick_to_bottom(tl.stick_to_bottom)
         .animated(!ScrollKey::jumps(ui.ctx()))
         .auto_shrink([false, false]);
     let trail = || flow::trail(ui, list).filter(|_| tl.stick_to_bottom);
-    if let Some(offset) = given_offset(ui, list).or_else(trail) {
+    if let Some(offset) = given_offset(ui, list).0.or_else(trail) {
         area = area.vertical_scroll_offset(offset);
     }
     let from = motion::mark(ui);
@@ -1101,6 +1148,10 @@ fn show_provider_subagent_timeline(
     if toggled.get() && tl.stick_to_bottom {
         anchor.stay(ui, list, &scroll);
     }
+    if execution_jump.get().is_some() {
+        Anchor::glide(ui, list);
+    }
+    anchor.follow(ui, list, &scroll);
     let view = scroll.inner_rect;
     let below = scroll.content_size.y - scroll.state.clamped_offset().y - view.height();
     flow::list(ui, list, from, &scroll);
@@ -1404,10 +1455,13 @@ fn show_rows(
     let mut skipped_space = 0.0_f32;
     let turn_header_h = ui_row(TOOL_ROW_HEIGHT);
     const COLD_ROWS_PER_FRAME: usize = if cfg!(test) { 16 } else { 8 };
-    const COLD_ROW_BUDGET: std::time::Duration = std::time::Duration::from_micros(1500);
+    const COLD_ROW_BUDGET: std::time::Duration = std::time::Duration::from_micros(500);
     let cold_start = std::time::Instant::now();
     // A corrective layout pass reuses offscreen estimates to keep its scroll offset valid.
-    let measure_offscreen = ui.ctx().current_pass_index() == 0;
+    let measure_offscreen = ui.ctx().current_pass_index() == 0 && !ctx.anchor.glides;
+    let aside = measure_offscreen && ctx.anchor.aside.get();
+    // The rows to measure aside that are next to the view, and the estimates of those above it.
+    let mut cold = VecDeque::new();
     // Measure the rows the first jump to the bottom will bring into view.
     let tail_start = if measure_offscreen && measure_tail {
         let count = ((clip.height() + 320.0) / turn_header_h).ceil() as usize;
@@ -1507,13 +1561,25 @@ fn show_rows(
             && (row_top > clip.bottom() + 160.0 || row_top < clip.top() - 160.0);
         let cold_budget_left = i >= tail_start
             || (measure_offscreen
+                && !aside
                 && cold_measured < COLD_ROWS_PER_FRAME
                 && (is_untimed() || cold_start.elapsed() < COLD_ROW_BUDGET));
         let (cull_h, precomputed_shown, is_cold_skip) = if last_h > 4.0 {
             (last_h, None, false)
         } else if cold_offscreen && !cold_budget_left {
             let shown = grouped_row_count(rows, i, ctx);
-            (estimated_row_height(rows, i, shown, avail_w, &ctx.opts), Some(shown), true)
+            let height = estimated_row_height(rows, i, shown, avail_w, &ctx.opts);
+            let is_above = row_top + height < clip.top() - 160.0;
+            if aside && (is_above || row_top > clip.bottom() + 160.0) {
+                if is_above && cold.len() == COLD_ROWS_PER_FRAME {
+                    cold.pop_front();
+                }
+                if cold.len() < COLD_ROWS_PER_FRAME {
+                    let turn = Turn { start_secs: turn_start_secs, is_latest: latest_footer == Some(i) };
+                    cold.push_back((i, turn, is_above.then_some(height)));
+                }
+            }
+            (height, Some(shown), true)
         } else {
             if cold_offscreen {
                 cold_measured += 1;
@@ -1610,6 +1676,26 @@ fn show_rows(
     }
     if skipped_space > 0.0 {
         ui.add_space(skipped_space);
+    }
+    // From the view outwards, so that scrolling meets known heights.
+    let above = cold.iter().rev().filter(|(.., estimate)| estimate.is_some());
+    let below = cold.iter().filter(|(.., estimate)| estimate.is_none());
+    let start = std::time::Instant::now();
+    for &(i, turn, estimate) in above.chain(below) {
+        let is_late = !is_untimed() && start.elapsed() >= COLD_ROW_BUDGET;
+        if is_late || ctx.execution_jump.get().is_some() {
+            break;
+        }
+        // Below the view, so that nothing of it shows.
+        let at = Pos2::new(origin_x, clip.bottom() + 320.0);
+        let room = Rect::from_min_size(at, Vec2::new(avail_w, f32::INFINITY));
+        let builder = egui::UiBuilder::new().id_salt(("aside", rows[i].id)).max_rect(room);
+        let mut hidden = ui.new_child(builder);
+        show_next_row(&mut hidden, rows, i, ctx, running, false, turn);
+        if let Some(estimate) = estimate {
+            let grown = hidden.cursor().top() - at.y - estimate;
+            ctx.anchor.later.set(ctx.anchor.later.get() + grown);
+        }
     }
     if cold_skipped {
         crate::render_cache::mark_dynamic_animation();

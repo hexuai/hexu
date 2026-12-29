@@ -3080,6 +3080,107 @@ mod tests {
     }
 
     #[test]
+    fn measuring_history_takes_one_pass_a_frame_and_keeps_the_text_in_place() {
+        for pages_up in [0, 3] {
+            let (ctx, mut state) = test_ctx_and_state();
+            state.config.animate_interface = false;
+            state.select_agent("agent-0".into());
+            let tl = state.timelines.get_mut("agent-0").expect("the timeline");
+            for i in 0..600 {
+                let list = "- an entry\n".repeat(i as usize % 7);
+                let text = format!("Entry {i}\n\n### Heading\n\n{list}\n```rust\nlet a = 1;\n```");
+                tl.push_item(message(&text), "2026-12-27T10:00:00Z", Some(i));
+            }
+            run_pass(&ctx, &mut state, Vec::new());
+            for _ in 0..pages_up {
+                run_pass(&ctx, &mut state, key_press(Key::PageUp));
+            }
+            // Until the keys have scrolled the list.
+            for _ in 0..20 {
+                run_pass(&ctx, &mut state, Vec::new());
+            }
+            let unmeasured = |state: &AppState| {
+                state.timelines["agent-0"].rows.iter().filter(|row| row.last_height == 0.0).count()
+            };
+            assert!(unmeasured(&state) > 200);
+            let mut seen: Option<(String, f32)> = None;
+            let mut frames = 0;
+            while unmeasured(&state) > 0 {
+                let pass = ctx.cumulative_pass_nr();
+                let (shapes, page) = shapes_and_page(&mut state, &ctx);
+                assert_eq!(ctx.cumulative_pass_nr(), pass + 1, "frame {frames}, {pages_up} pages up");
+                let tops: Vec<_> = shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Entry ") => {
+                        let pos = shape.transform_after_tessellation * t.pos;
+                        page.shrink(60.0).contains(pos).then(|| (t.galley.text().to_owned(), pos.y))
+                    }
+                    _ => None,
+                }).collect();
+                let (text, top) = seen.get_or_insert_with(|| tops.first().expect("a message in view").clone());
+                assert_eq!(tops.iter().any(|(text, _)| text == "Entry 599"), pages_up == 0);
+                let now = tops.iter().find(|(other, _)| other == text).expect("it stays in view").1;
+                assert!((now - *top).abs() <= 1.0, "{text} went from {top} to {now}, {pages_up} pages up");
+                frames += 1;
+                assert!(frames < 200);
+            }
+        }
+    }
+
+    #[test]
+    fn the_wheel_moves_the_text_as_far_while_history_is_measured() {
+        let mut runs = Vec::new();
+        for measured in [true, false] {
+            let (ctx, mut state) = test_ctx_and_state();
+            state.config.animate_interface = false;
+            state.select_agent("agent-0".into());
+            let tl = state.timelines.get_mut("agent-0").expect("the timeline");
+            for i in 0..600 {
+                let list = "- an entry\n".repeat(i as usize % 7);
+                let text = format!("Entry {i}\n\n### Heading\n\n{list}\n```rust\nlet a = 1;\n```");
+                tl.push_item(message(&text), "2026-12-27T10:00:00Z", Some(i));
+            }
+            run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(Pos2::new(700.0, 400.0))]);
+            while measured && state.timelines["agent-0"].rows.iter().any(|row| row.last_height == 0.0) {
+                run_pass(&ctx, &mut state, Vec::new());
+            }
+            let mut before: Vec<(String, f32)> = Vec::new();
+            let mut moves = Vec::new();
+            for frame in 0..60 {
+                let pass = ctx.cumulative_pass_nr();
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, 160.0),
+                    source: egui::MouseWheelSource::Wheel,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                };
+                let events = if frame < 30 { vec![wheel] } else { Vec::new() };
+                state.render_cache.invalidate();
+                let mut out = ctx.run_ui(raw_input(events), |ui| render_app(ui, &mut state));
+                out.textures_delta.clear();
+                assert_eq!(ctx.cumulative_pass_nr(), pass + 1, "frame {frame}, measured: {measured}");
+                let tops: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with("Entry ") => {
+                        Some((t.galley.text().to_owned(), (shape.transform_after_tessellation * t.pos).y))
+                    }
+                    _ => None,
+                }).collect();
+                let by = tops.iter().rev().find_map(|(text, top)| {
+                    before.iter().find(|(other, _)| other == text).map(|(_, old)| top - old)
+                });
+                moves.push(by);
+                before = tops;
+            }
+            runs.push(moves);
+        }
+        // The end settles in the first frame.
+        for (frame, (measured, not)) in runs[0].iter().zip(&runs[1]).enumerate().skip(2) {
+            let alike = measured.unwrap_or(0.0) - not.unwrap_or(0.0);
+            assert!(measured.is_some() == not.is_some() && alike.abs() <= 1.0, "frame {frame}: {measured:?}, {not:?}");
+        }
+    }
+
+    #[test]
     fn a_group_that_folds_moves_the_rows_below_it() {
         let (ctx, mut state) = test_ctx_and_state();
         for (id, cwd) in [("a1", "/tmp/aaa"), ("a2", "/tmp/aaa"), ("b1", "/tmp/bbb"), ("b2", "/tmp/bbb")] {
