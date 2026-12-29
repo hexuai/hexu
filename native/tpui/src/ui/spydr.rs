@@ -1686,7 +1686,9 @@ fn model_selects(
             ui.vertical(|ui| {
                 label(ui, "Provider");
                 select(ui, p, "provider", text, style, |ui| {
-                    for provider in providers.iter().filter(|provider| available(provider)) {
+                    let usable = providers.iter().filter(|provider| available(provider));
+                    let is_cloud = |entry: &&ProviderSnapshotEntry| crate::state::is_cloud_provider(&entry.provider);
+                    let count = super::new_workspace::show_cloud_separated(ui, p, usable, is_cloud, |ui, provider| {
                         let label = provider_name(providers, &provider.provider);
                         let brand = BrandIcon::for_provider(&provider.provider);
                         let row = MenuRow {
@@ -1699,8 +1701,8 @@ fn model_selects(
                         if menu_row(ui, p, row).clicked() {
                             picked = Some(provider.provider.clone());
                         }
-                    }
-                    if !providers.iter().any(available) {
+                    });
+                    if count == 0 {
                         menu_message(ui, p, "No enabled providers");
                     }
                 });
@@ -2169,6 +2171,59 @@ mod tests {
         assert_eq!(settings.model_for(Role::Reviewer).provider, "claude");
         app.click("Clear overrides");
         assert!(app.state.spydr.settings().role_models.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn the_provider_menu_lists_cloud_providers_last_without_a_heading() {
+        let (ctx, state) = super::super::tests::test_ctx_and_state();
+        let entry = |(id, label): (&str, &str)| ProviderSnapshotEntry {
+            provider: id.into(),
+            label: Some(label.into()),
+            ..Default::default()
+        };
+        let providers =
+            [("a-cloud", "Alpha"), ("b", "Beta"), ("c-cloud", "Gamma"), ("d", "Delta")].map(entry);
+        let mut choice = ModelChoice::default();
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>| -> Texts {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| model_selects(ui, &state.palette, &providers, "test", &mut choice));
+            out.textures_delta.clear();
+            let text = |shape: &egui::epaint::ClippedShape| match &shape.shape {
+                Shape::Text(text) => {
+                    Some((text.galley.text().to_owned(), Rect::from_min_size(text.pos, text.galley.size())))
+                }
+                _ => None,
+            };
+            out.shapes.iter().filter_map(text).collect()
+        };
+        frame(Vec::new());
+        let closed = frame(Vec::new());
+        let pos = find(&closed, "Choose a provider").expect("the select").center();
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        for _ in 0..10 {
+            frame(Vec::new());
+        }
+        // What the open menu added, from top to bottom.
+        let mut rows = frame(Vec::new());
+        rows.retain(|(text, _)| find(&closed, text).is_none());
+        rows.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        let rows: Vec<_> = rows.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(rows, ["Beta", "Delta", "Alpha", "Gamma"]);
     }
 
     #[test]

@@ -1774,12 +1774,6 @@ async fn run_client_loop(
                                     *cmd_burst.last_mut().unwrap() = next;
                                     continue;
                                 }
-                                if matches!(cmd_burst.last(), Some(UiCommand::SetActiveWorkspace(_)))
-                                    && matches!(next, UiCommand::SetActiveWorkspace(_))
-                                {
-                                    *cmd_burst.last_mut().unwrap() = next;
-                                    continue;
-                                }
                                 if matches!(cmd_burst.last(), Some(UiCommand::SubscribeTimelines { .. }))
                                     && matches!(next, UiCommand::SubscribeTimelines { .. })
                                 {
@@ -2533,6 +2527,14 @@ async fn run_client_loop(
                 for (_, (target, _)) in requests.archives.drain() {
                     emit(&event_tx, &egui_ctx, DaemonEvent::ArchiveAnswered {
                         target, result: Err(CONNECTION_DROPPED.into()),
+                    });
+                }
+                for (_, client_message_id) in requests.immediate_switches.drain() {
+                    emit(&event_tx, &egui_ctx, DaemonEvent::ProviderSwitchAnswered {
+                        client_message_id,
+                        queued: false,
+                        committed: false,
+                        error: Some(CONNECTION_DROPPED.into()),
                     });
                 }
                 for (_, request) in requests.schedules.drain() {
@@ -6164,6 +6166,76 @@ mod tests {
         }
     }
 
+    fn switch_without_a_prompt() -> UiCommand {
+        UiCommand::SwitchProvider(SwitchProviderParams {
+            agent_id: "a".into(),
+            provider: "codex".into(),
+            model: None,
+            mode_id: None,
+            thinking_option_id: None,
+            provider_options: serde_json::Map::new(),
+            text: None,
+            client_message_id: "switch".into(),
+            images: Vec::new(),
+            queue_if_running: false,
+        })
+    }
+
+    /// The daemon goes away after it got the switch. It does not remember the ID of a switch without
+    /// a prompt, so the switch fails and is not sent to the next connection.
+    #[tokio::test]
+    async fn a_switch_without_a_prompt_fails_when_the_connection_drops() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+        const SWITCH: &str = "agent.provider.switch.request";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = unbounded();
+        let client = tokio::spawn(run_client_loop(url, None, cmd_rx, event_tx, egui::Context::default(), None));
+        // Without this answer the client connects again, as to an older daemon.
+        let answer = |_: &Request, mut response: Response| {
+            let headers = response.headers_mut();
+            headers.insert("sec-websocket-protocol", HeaderValue::from_static("turbopaseo"));
+            headers.insert("x-turbopaseo-protocol", HeaderValue::from_static("1"));
+            Ok(response)
+        };
+        let accept = async || {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_hdr_async(stream, answer).await.unwrap()
+        };
+        let test = async {
+            let mut daemon = accept().await;
+            cmd_tx.send(switch_without_a_prompt()).unwrap();
+            while !daemon.next().await.unwrap().unwrap().to_string().contains(SWITCH) {}
+            drop(daemon);
+
+            let mut daemon = accept().await;
+            cmd_tx.send(UiCommand::CancelAgent { agent_id: "last".into() }).unwrap();
+            loop {
+                let message = daemon.next().await.unwrap().unwrap().to_string();
+                assert!(!message.contains(SWITCH), "{message}");
+                if message.contains("\"last\"") {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), test).await.expect("two connections");
+        client.abort();
+        let answers: Vec<_> = event_rx
+            .try_iter()
+            .filter(|event| matches!(event, DaemonEvent::ProviderSwitchAnswered { .. }))
+            .collect();
+        assert!(
+            matches!(&answers[..], [
+                DaemonEvent::ProviderSwitchAnswered { client_message_id, queued: false, committed: false, error: Some(_) },
+            ] if client_message_id == "switch"),
+            "{answers:?}",
+        );
+    }
+
     /// Nothing listens at the address, so the client is between two attempts to connect.
     #[tokio::test]
     async fn commands_without_a_connection_are_answered() {
@@ -6183,10 +6255,11 @@ mod tests {
         send(UiCommand::PauseSchedule { schedule_id: "s".into() });
         send(UiCommand::SaveSchedule(json!({})));
         send(UiCommand::CancelAgent { agent_id: "a".into() });
+        send(switch_without_a_prompt());
 
         let mut answers = Vec::new();
         let wait = async {
-            while answers.len() < 4 {
+            while answers.len() < 5 {
                 match event_rx.try_recv() {
                     Ok(DaemonEvent::Connecting { .. } | DaemonEvent::Disconnected { .. }) => {}
                     Ok(answer) => answers.push(answer),
@@ -6202,7 +6275,8 @@ mod tests {
                 DaemonEvent::ScheduleActionFailed { schedule_id, .. },
                 DaemonEvent::ScheduleSaved(Err(_)),
                 DaemonEvent::ErrorBanner(_),
-            ] if client_message_id == "m" && schedule_id == "s"),
+                DaemonEvent::ProviderSwitchAnswered { client_message_id: switch, committed: false, error: Some(_), .. },
+            ] if client_message_id == "m" && schedule_id == "s" && switch == "switch"),
             "{answers:?}",
         );
     }

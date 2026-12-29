@@ -46,7 +46,7 @@ Leave generated files, third-party files and submodules alone.
 - Bump a store's version when its layout or semantics change. Rebuild caches of other versions; leave non-cache data from newer versions untouched.
 - Open links from agents, plugins, and pages via `browser::open_link` or `browser::open_external_url` (scheme-checked).
 - Under `cfg!(test)`, code writing settings, state, or caches, or playing sound MUST be disabled or use a temporary path. Tests missing a required tool, file, or env var MUST fail or print that they did not run.
-- CI compiles `tpui` on Linux only; report code for other platforms as unchecked unless built for that target. `native/tpui/mobile` compiles `protocol.rs` and `turbopaseo.rs`: after editing either, run `cargo test --locked` there.
+- CI compiles `tpui` and its tests on Linux, Windows and macOS, but runs the tests on Linux only; report behavior on other platforms as untested unless run there. `native/tpui/mobile` compiles `protocol.rs` and `turbopaseo.rs`: after editing either, run `cargo test --locked` there.
 
 # Interface rules (`native/tpui`)
 
