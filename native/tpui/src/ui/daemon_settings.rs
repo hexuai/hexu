@@ -256,49 +256,67 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
         return None;
     };
 
-    section_heading(ui, p, "Running agents", "Applies to everyone who is connected to this daemon.");
-    let mut patch = rows(ui, p, |rows| {
-        if let Some(saved) = &mut config.agent_shell {
-            let inherited = config.default_agent_shell.as_deref();
-            let available = config.available_agent_shells.as_deref().unwrap_or(&[]);
-            show_agent_shell_row(rows, saved, inherited, available, &mut drafts.agent_shell);
+    let has_agents = config.agent_shell.is_some()
+        || config.resume_on_startup.is_some()
+        || config.idle_runtime_cleanup.is_some()
+        || config.auto_archive_after_merge.is_some();
+    let has_prompt = config.default_system_prompt.is_some() || config.append_system_prompt.is_some();
+    if !has_agents && !has_prompt && config.tools.is_none() {
+        let why = "This daemon has no agent settings. Update Paseo to set them up here.";
+        notice(ui, p, Icon::Info, Tone::Warning, why);
+    }
+    // A gap goes before every section but the first.
+    let mut is_below = !has_agents && !has_prompt && config.tools.is_none();
+    let mut gap = |ui: &mut Ui| {
+        if std::mem::replace(&mut is_below, true) {
+            section_gap(ui);
         }
-        rows.switch(
-            &mut config.resume_on_startup,
-            "Resume after a restart",
-            "Agents that worked when the daemon stopped carry on by themselves.",
-            |on| json!({ "resumeOnStartup": on }),
-        );
-        if config.resume_on_startup == Some(true)
-            && let Some(saved) = &mut config.resume_prompt
-        {
-            rows.ui.add_space(8.0);
-            field_label(rows.ui, p, "What they are told");
-            let prompts = (RESUME_PROMPT, RESUME_PROMPT);
-            let draft = &mut drafts.resume_prompt;
-            if let Some(text) = prompt_field(rows.ui, p, "resume_prompt", saved, draft, prompts) {
-                rows.patch = Some(json!({ "resumePrompt": text }));
-            }
-        }
-        rows.switch(
-            &mut config.idle_runtime_cleanup,
-            "Release idle agents",
-            "Stops the process of an agent after an idle hour. A message starts it again.",
-            |on| json!({ "idleRuntimeCleanup": on }),
-        );
-        rows.switch(
-            &mut config.auto_archive_after_merge,
-            "Archive merged workspaces",
-            "Archives a clean workspace once its pull request is merged.",
-            |on| json!({ "autoArchiveAfterMerge": on }),
-        );
-        if rows.empty {
-            rows.ui.label(muted(p, "Requires a connected daemon that supports these settings."));
-        }
-    });
+    };
 
-    if config.default_system_prompt.is_some() || config.append_system_prompt.is_some() {
-        section_gap(ui);
+    let mut patch = None;
+    if has_agents {
+        gap(ui);
+        section_heading(ui, p, "Running agents", "Applies to everyone who is connected to this daemon.");
+        patch = rows(ui, p, |rows| {
+            if let Some(saved) = &mut config.agent_shell {
+                let inherited = config.default_agent_shell.as_deref();
+                let available = config.available_agent_shells.as_deref().unwrap_or(&[]);
+                show_agent_shell_row(rows, saved, inherited, available, &mut drafts.agent_shell);
+            }
+            rows.switch(
+                &mut config.resume_on_startup,
+                "Resume after a restart",
+                "Agents that worked when the daemon stopped carry on by themselves.",
+                |on| json!({ "resumeOnStartup": on }),
+            );
+            if config.resume_on_startup == Some(true)
+                && let Some(saved) = &mut config.resume_prompt
+            {
+                rows.ui.add_space(8.0);
+                field_label(rows.ui, p, "What they are told");
+                let prompts = (RESUME_PROMPT, RESUME_PROMPT);
+                let draft = &mut drafts.resume_prompt;
+                if let Some(text) = prompt_field(rows.ui, p, "resume_prompt", saved, draft, prompts) {
+                    rows.patch = Some(json!({ "resumePrompt": text }));
+                }
+            }
+            rows.switch(
+                &mut config.idle_runtime_cleanup,
+                "Release idle agents",
+                "Stops the process of an agent after an idle hour. A message starts it again.",
+                |on| json!({ "idleRuntimeCleanup": on }),
+            );
+            rows.switch(
+                &mut config.auto_archive_after_merge,
+                "Archive merged workspaces",
+                "Archives a clean workspace once its pull request is merged.",
+                |on| json!({ "autoArchiveAfterMerge": on }),
+            );
+        });
+    }
+
+    if has_prompt {
+        gap(ui);
         section_heading(ui, p, "System prompt", "Added to the instructions of every agent.");
         let changed = rows(ui, p, |rows| {
             rows.switch(
@@ -322,7 +340,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
 
     let has_legacy_browser_tools = config.browser_tools.is_some();
     if let Some(tools) = &mut config.tools {
-        section_gap(ui);
+        gap(ui);
         section_heading(ui, p, "Tools", "What Paseo and its plugins let agents do.");
         let changed = rows(ui, p, |rows| {
             rows.switch(
@@ -372,7 +390,7 @@ pub fn show(ui: &mut Ui, p: &Palette, daemon: DaemonView<'_>) -> Option<Value> {
     }
 
     if !providers.is_empty() {
-        section_gap(ui);
+        gap(ui);
         section_heading(ui, p, "Providers", "Which agents can be started.");
         let changed = rows(ui, p, |rows| {
             for entry in providers {
@@ -598,9 +616,9 @@ mod tests {
         let page = Page::new(Some(DaemonConfig { auto_archive_after_merge: Some(true), ..Default::default() }));
         assert!(page.shows("Archive merged workspaces"));
         assert!(!page.shows("Resume after a restart") && !page.shows("Give tools to agents"));
-        let why = "Requires a connected daemon that supports these settings.";
+        let why = "This daemon has no agent settings. Update Paseo to set them up here.";
         assert!(!page.shows(why));
-        assert!(Page::new(Some(DaemonConfig::default())).shows(why), "an empty card says why");
+        assert!(Page::new(Some(DaemonConfig::default())).shows(why), "a daemon without any says why");
         let page = Page::new(None);
         assert!(!page.shows("Codex"), "without a connection nothing can be changed");
     }

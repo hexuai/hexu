@@ -19,7 +19,7 @@ use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::voice_settings::{self, VoiceAction, VoiceDrafts, VoiceModelsState, VoiceView};
 use crate::ui::widgets::{
     ButtonKind, FieldStyle, IconButton, SelectStyle, TextButton, Tone, card, hairline, menu_row,
-    muted, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
+    muted, notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_truncated_text,
     row_text_top, segmented_control, select, selected_fill, text_field, toggle_switch, tooltip,
     wrapped_galley,
 };
@@ -1498,15 +1498,17 @@ fn show_git_section(
     daemon: Option<&mut DaemonConfig>,
     action: &mut SettingsAction,
 ) {
-    let worktrees = daemon.as_ref().and_then(|config| config.worktrees.clone());
+    let Some(daemon) = daemon else {
+        notice(ui, p, Icon::Info, Tone::Warning, "Not connected. The daemon keeps these settings.");
+        return;
+    };
+    let worktrees = daemon.worktrees.clone();
     section_heading(ui, p, "Git", "What the daemon runs for git commands.");
     card(ui, p, |ui| {
-        let connected = daemon.is_some();
-        let offered = daemon.and_then(|config| config.git.as_mut()?.use_ugit.as_mut());
-        let subtitle = match (&offered, connected) {
-            (Some(_), _) => "Runs ugit in place of git.",
-            (None, true) => "This daemon only runs git.",
-            (None, false) => "Not connected.",
+        let offered = daemon.git.as_mut().and_then(|git| git.use_ugit.as_mut());
+        let subtitle = match &offered {
+            Some(_) => "Runs ugit in place of git.",
+            None => "This daemon only runs git.",
         };
         let mut not_offered = true;
         let (offered, use_ugit) = (offered.is_some(), offered.unwrap_or(&mut not_offered));
@@ -1530,11 +1532,12 @@ fn show_worktree_settings(
     action: &mut SettingsAction,
 ) {
     section_heading(ui, p, "Worktrees", "Where Paseo creates managed worktrees.");
+    let Some(worktrees) = worktrees else {
+        let why = "This daemon has no worktree settings. Update Paseo to set them up here.";
+        notice(ui, p, Icon::Info, Tone::Warning, why);
+        return;
+    };
     card(ui, p, |ui| {
-        let Some(worktrees) = worktrees else {
-            ui.label(muted(p, "Requires a connected daemon that supports this setting."));
-            return;
-        };
         let saved = worktrees.root.as_deref().unwrap_or_default();
         let id = ui.make_persistent_id(("worktrees_root_draft", daemon_url));
         let mut draft = ui.data(|data| data.get_temp::<(String, String)>(id))
