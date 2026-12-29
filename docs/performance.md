@@ -15,7 +15,8 @@
 [TPUI scaling](perf-tpui-scaling.svg), [TPUI speedups](perf-tpui-speedups.svg),
 [runtime comparison](perf-runtime-comparison.svg), [TPUI flamegraphs](perf-flamegraph-tpui.svg),
 [Porffor flamegraph](perf-flamegraph-porffor.svg), and
-[speech & storage](perf-speech-and-storage.svg).
+[speech & storage](perf-speech-and-storage.svg). The README charts ([light](perf-readme-light.svg),
+[dark](perf-readme-dark.svg)) use the full-stack medians in [performance-tpui.md](performance-tpui.md).
 
 ---
 

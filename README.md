@@ -1,15 +1,17 @@
-<p align="center"><img src="docs/logo.png" alt="" width="64" height="64"></p>
+<p align="center"><img src="docs/logo.png" alt="" width="56" height="56"></p>
 <h1 align="center">TurboPaseo</h1>
 
-<p align="center"><strong>A native Rust desktop client for Paseo</strong></p>
+<p align="center"><strong>TPUI, a native Rust desktop client for Paseo</strong><br>and an experimental daemon that runs without Node.js</p>
 
 <div align="center">
 
-[![Latest release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=release&sort=date)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml/badge.svg?branch=main)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml)
+[Quickstart](#quickstart) · [TPUI guide](docs/tpui.md) · [Native daemon guide](docs/daemon.md) · [Benchmarks](#performance)
 
-[TPUI guide](docs/tpui.md) · [Native daemon guide](docs/daemon.md) · [Benchmarks](#performance)
+[![Latest release](https://img.shields.io/github/v/release/maci0/turbopaseo?label=release&sort=date&color=bd5200)](https://github.com/maci0/turbopaseo/releases/latest) [![TPUI cross-platform check](https://img.shields.io/github/actions/workflow/status/maci0/turbopaseo/tpui-check.yml?branch=main&label=TPUI%20checks)](https://github.com/maci0/turbopaseo/actions/workflows/tpui-check.yml?query=branch%3Amain)
 
 </div>
+
+<p align="center"><a href="docs/tpui.md"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/tpui-hero-dark.webp"><img src="docs/tpui-hero-light.webp" alt="TPUI with agents grouped by project on the left, a running conversation in the middle and its diff on the right" width="100%"></picture></a><br><sub>TPUI v0.23.0-tp-6 with demo data</sub></p>
 
 ## Quickstart
 
@@ -27,17 +29,27 @@ curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | 
 
 On Windows x64, [download `tp-windows-x64.exe`](https://github.com/maci0/turbopaseo/releases/latest), rename it to `tp.exe` and run `tp install`.
 
+> [!IMPORTANT]
 > If you already use port 6767 or `~/.paseo`, follow the [migration guide](docs/daemon.md#migrate-from-paseo-or-paseo-bun) before starting the daemon.
 
 Run `tp start`, then open TPUI (`tpui` on Linux x64).
 
 ## TPUI
 
-<p align="center"><img src="docs/tpui-chat.png" alt="TPUI showing a conversation with its tool calls, tasks and background work" width="760"></p>
-
 - **Review agents.** Ctrl+Shift+I opens the next agent who needs attention. Compare chats side by side, comment on diffs and inspect tool calls.
-- **Coordinate work.** Share terminals across clients, open browser tabs and import sessions. Post to the [workspace board](docs/tpui.md#workspace-board), split tasks with [Spydr](docs/tpui.md#spydr) or compare answers in the [Agent arena](docs/tpui.md#agent-arena).
-- **Follow activity.** Inspect processes, disk use and token costs, or watch [Stroll, Vibe mode and the agent graph](docs/tpui.md#ambient-views).
+- **Coordinate work.** Share terminals across clients, open browser tabs, import sessions and post to the [workspace board](docs/tpui.md#workspace-board).
+- **Follow activity.** Inspect processes, disk use and [token costs](docs/tpui.md#statistics), or watch [Stroll and Vibe mode](docs/tpui.md#ambient-views).
+
+<table>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/tpui.md#spydr"><img src="docs/tpui-spydr.png" alt="Spydr showing a task split into subtasks, each with its status"></a><br><strong>Spydr</strong> splits a large task among agents and has each result reviewed.</td>
+    <td width="50%" valign="top"><a href="docs/tpui.md#agent-graph"><img src="docs/tpui-graph.png" alt="Agent graph showing agents as planets joined by their messages"></a><br><strong>Agent graph</strong> maps every agent and the messages between them.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><a href="docs/tpui.md#agent-arena"><img src="docs/tpui-arena.png" alt="Agent arena showing the winner of a round above both answers"></a><br><strong>Agent arena</strong> has two agents answer a question and a third judge them.</td>
+    <td width="50%" valign="top"><a href="docs/tpui.md#resources-and-cleanup"><img src="docs/tpui-resources.png" alt="Resources showing CPU, memory and disk use by project and agent"></a><br><strong>Resources</strong> shows what each project and agent uses.</td>
+  </tr>
+</table>
 
 [Mobile clients](native/tpui/mobile/) · [macOS builds](native/tpui/macos/) · [On-demand Blender and SolidCraft MCP proxy](scripts/mcp-on-demand/README.md)
 
@@ -45,11 +57,18 @@ Run `tp start`, then open TPUI (`tpui` on Linux x64).
 
 Paseo v0.23.0 and TurboPaseo v0.23.0-tp-6 on a four-core Linux VM. Medians from three alternating rounds with a 1200×800 window and software rendering under Xvfb. [Desktop test setup](docs/performance-tpui.md#full-stack-comparison-electron-ui-vs-tpui-sortie-vm)
 
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/perf-readme-dark.svg"><img src="docs/perf-readme-light.svg" alt="Bar chart of the medians in the table below, lower is better: Native + TPUI is lowest in UI startup, cold start and combined memory" width="640"></picture><br><sub>Lower is better</sub></p>
+
+<details>
+<summary>Exact medians, with RSS and PSS</summary>
+
 | Metric | Node + Electron | Node + TPUI | Native + TPUI |
 | --- | ---: | ---: | ---: |
 | UI ready and connected | 1,512.8 ms | 137.9 ms | 133.3 ms |
 | Cold start including daemon | 3,717.6 ms | 2,244.3 ms | 765.1 ms |
 | Combined memory (RSS / PSS) | 1,175.1 / 721.2 MB | 655.2 / 468.3 MB | 355.5 / 299.5 MB |
+
+</details>
 
 On separate runtime tests, warm median `checkoutDiff` took 43.25–43.31 ms on native versus 436.7–438.8 ms on Node across two rounds. Node handled more concurrent `fetchAgents` requests and had lower median `checkoutStatus` latency. [Runtime measurements](docs/performance-runtime.md)
 
