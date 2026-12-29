@@ -37,6 +37,28 @@ otherwise. The two ways differ by one of 256 levels in 4 pixels of a 1145 by 845
 cells takes 0.47 ms more. A terminal is only painted when it changes, but one full of letters is still
 over the budget of 1 ms.
 
+## Crash logs and bug reports
+
+2026-12-29, `bench-fast` builds on a VM, `main` with and without the change (`cf691e0`). Three alternating
+runs of `--bench-scale`, CPU time of a frame:
+
+| Workload | Without | With |
+| --- | ---: | ---: |
+| `message.agent` | 5.6–6.6 µs | 5.6 µs |
+| `switch.seen` | 1,727–1,807 µs | 1,754–1,806 µs |
+| `frame.hover` | 1,038–1,060 µs | 1,027–1,049 µs |
+| `frame.scroll` | 1,168–1,192 µs | 1,161–1,190 µs |
+| `frame.sidebar` | 228–230 µs | 228–230 µs |
+
+The differences are within the spread between runs.
+
+- The crash log setup takes 0.18 ms of the start. The first frame came after 102.1 ms without the change
+  and 103.5 ms with it (12 runs each under Xvfb).
+- `--bench-digest` differs in 15 of 1,345 frames, all in `palette.All`, `palette.Commands` and
+  `view.Settings`, which have new entries. Two runs without the change do not differ.
+- The release keeps function names for the frames in a crash log (`strip = "debuginfo"`), which adds about
+  14.5 MB. It has 120.4 MB.
+
 ## Favorites in the statistics
 
 2026-12-29, Ryzen 9 9950X, shared host at load 44–92. The favorite prompt comes from Paseo's database,
