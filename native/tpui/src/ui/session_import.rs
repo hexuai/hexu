@@ -26,6 +26,8 @@ const PAD: f32 = 14.0;
 const TEXT_LEFT: f32 = 68.0;
 /// The width of "Import", the widest usual button.
 const BUTTON_WIDTH: f32 = 65.0;
+/// The width of a message that a long path leaves free.
+const PREVIEW_LEAST: f32 = 140.0;
 /// Unreadable providers that are named. More are counted.
 const NAMED_FAILURES: usize = 3;
 
@@ -527,8 +529,14 @@ fn show_row(
         let color = p.status_text(p.status_danger, p.surface1);
         write(Pos2::new(left, lower), right - left, &text, small, color);
     } else {
-        // A long path leaves room for the message.
-        let room = if session.preview.is_empty() { right - left } else { (right - left) * 0.5 };
+        // The message is cut first. A path too long for both leaves it a least width.
+        let room = if session.preview.is_empty() {
+            right - left
+        } else {
+            let font = small.clone();
+            let least = truncated_galley(ui.painter(), &session.preview, font, p.foreground_extra_muted, ui_row(PREVIEW_LEAST));
+            right - left - 10.0 - least.size().x
+        };
         let (width, is_folder_cut) =
             paint_path(ui.painter(), left, lower, room, &session.folder, small.clone(), p.foreground_muted);
         let from = left + width + 10.0;
@@ -696,6 +704,21 @@ mod tests {
         let texts = page.frame(Vec::new());
         let place = texts.iter().find(|(text, _)| *text == title).expect("the row is laid out").1;
         assert!((0.0..600.0).contains(&place.y), "{place:?}");
+    }
+
+    #[test]
+    fn a_path_is_cut_only_if_it_does_not_fit_beside_the_message() {
+        let mut page = Page::new(0);
+        let fits = "/srv/projects/clients/acme/storefront/web-app";
+        let long = "/srv/projects/a-long-folder-name".repeat(6);
+        let mut entries = [entry("claude", "fits", 9), entry("claude", "long", 8)];
+        entries[0]["cwd"] = fits.into();
+        entries[1]["cwd"] = long.clone().into();
+        answer(&mut page.state, "claude", &entries);
+        let texts: Vec<String> = page.frame(Vec::new()).into_iter().map(|(text, _)| text).collect();
+        assert!(texts.iter().any(|text| text == fits), "{texts:?}");
+        assert!(!texts.contains(&long), "{texts:?}");
+        assert!(texts.iter().any(|text| text == "last of long"), "{texts:?}");
     }
 
     #[test]
