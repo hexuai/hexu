@@ -100,7 +100,7 @@ First show that streaming works in `transcribe.cpp`, which the benchmark could n
 
 **Adopt** the most accurate one whose first right word comes within 700 ms at p95 and whose text is
 rarely rewritten. The agent gets only the final text. The desktop app must stay within its [frame
-budget](../AGENTS.md#frame-hot-path-and-cache-rules-nativetpui).
+budget](../../AGENTS.md#frame-hot-path-and-cache-rules-nativetpui).
 
 ## D6: hints and number rules
 

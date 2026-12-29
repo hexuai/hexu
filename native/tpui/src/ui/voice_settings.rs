@@ -88,7 +88,7 @@ pub(super) fn best_setup<'a>(
     language: &str,
     graphics: bool,
 ) -> Option<(&'a LocalSpeechModel, &'static str)> {
-    // The best first, as measured in docs/transcription-benchmark.md.
+    // The best first, as measured in docs/research/transcription-benchmark.md.
     const CHOICES: [(&str, bool); 5] =
         [(COHERE, true), (PARAKEET_ENGLISH, false), (PARAKEET_EUROPEAN, false), (COHERE, false), (NEMOTRON, false)];
     let speaks = |model: &&LocalSpeechModel| {

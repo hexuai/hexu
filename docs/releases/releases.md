@@ -1,6 +1,6 @@
 # Porffor releases
 
-[porffor-release.yml](../.github/workflows/porffor-release.yml) builds, verifies, and publishes standalone TurboPaseo releases for Linux x64, macOS arm64/x64, and Windows x64 from pinned Paseo and Porffor sources. Linux and Windows checks gate publication; macOS packaging runs optionally and attaches its assets when it finishes.
+[porffor-release.yml](../../.github/workflows/porffor-release.yml) builds, verifies, and publishes standalone TurboPaseo releases for Linux x64, macOS arm64/x64, and Windows x64 from pinned Paseo and Porffor sources. Linux and Windows checks gate publication; macOS packaging runs optionally and attaches its assets when it finishes.
 
 ## Verification and packaging
 

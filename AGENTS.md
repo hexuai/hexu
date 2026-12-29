@@ -121,4 +121,4 @@ generated files, third-party code, and submodules alone):
   `request_repaint` only while something moves. Nothing animates while the window is hidden. Worker
   threads block on an event instead of polling.
 - Record results, and variants that were tried and rejected with their numbers, in
-  [docs/performance.md](docs/performance.md). Never weaken a test, digest or budget to pass it.
+  [docs/performance/performance.md](docs/performance/performance.md). Never weaken a test, digest or budget to pass it.

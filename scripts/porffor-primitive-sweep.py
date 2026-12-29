@@ -2,8 +2,8 @@
 """CPU cost of runtime primitives over 12 powers of ten: one Porffor build against another and Node.
 
   porffor-primitive-sweep.py --base <old binary> --new <new binary> --load old=a.json new=b.json node=c.json
-      --out-json docs/x.json --out-html docs/x.html
-  porffor-primitive-sweep.py --from-json docs/x.json --out-html docs/x.html
+      --out-json docs/performance/benchmarks/x.json --out-html docs/performance/benchmarks/x.html
+  porffor-primitive-sweep.py --from-json docs/performance/benchmarks/x.json --out-html docs/performance/benchmarks/x.html
 
 The binaries are native builds of porffor-primitives.mjs; the loads are outputs of porffor-load.mjs.
 M is measured, P a linear fit of the measured sizes checked against the largest one, N/A impossible

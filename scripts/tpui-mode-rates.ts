@@ -1,4 +1,4 @@
-// Regenerate with bun scripts/tpui-mode-rates.ts <models.dev api.json>. See docs/model-usage.md.
+// Regenerate with bun scripts/tpui-mode-rates.ts <models.dev api.json>. See docs/guides/model-usage.md.
 import { join } from "node:path";
 
 type Cost = { input?: number; output?: number; reasoning?: number };
