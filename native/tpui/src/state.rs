@@ -240,6 +240,7 @@ pub enum ExplorerTab {
     Changes,
     Disk,
     Processes,
+    Subagents,
     Board,
     Sortie,
     Cua,
@@ -2765,6 +2766,7 @@ pub struct AppState {
     attention_listed_len: usize,
     pub subagents: Subagents,
     pub provider_subagents: HashMap<String, Vec<ProviderSubagentDescriptor>>,
+    pub provider_subagents_version: u64,
     pub provider_subagent_timelines: HashMap<(String, String), AgentTimeline>,
     provider_subagent_listed: HashSet<String>,
     provider_subagent_rate_limit_checked: HashMap<(String, String), String>,
@@ -3131,6 +3133,7 @@ impl AppState {
             attention_listed_len: 0,
             subagents: Subagents::default(),
             provider_subagents: HashMap::new(),
+            provider_subagents_version: 0,
             provider_subagent_timelines: HashMap::new(),
             provider_subagent_listed: HashSet::new(),
             provider_subagent_rate_limit_checked: HashMap::new(),
@@ -6377,9 +6380,13 @@ impl AppState {
                     }
                     active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
                     self.provider_subagents.insert(parent_agent_id.clone(), active);
+                    self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
+                    self.sidebar_tree.mark_dirty();
                     let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
                     self.changes.listed(&parent_agent_id, ws.as_deref());
                     if self.is_agent_visible_or_open(&parent_agent_id) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
                         self.probe_failed_provider_subagents(&parent_agent_id);
                     }
                 }
@@ -6412,8 +6419,14 @@ impl AppState {
                             self.probe_failed_provider_subagents(&parent_id);
                         }
                     }
+                    self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
+                    self.sidebar_tree.mark_dirty();
                     let ws = self.agents.get(&parent_id).and_then(|a| a.snapshot.workspace_id.clone());
                     self.changes.listed(&parent_id, ws.as_deref());
+                    if self.is_agent_visible_or_open(&parent_id) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    }
                 }
                 DaemonEvent::ProviderSubagentRemove {
                     parent_agent_id,
@@ -6426,8 +6439,14 @@ impl AppState {
                     self.provider_subagent_rate_limited.remove(&key);
                     self.provider_subagent_rate_limit_checked.remove(&key);
                     self.provider_subagent_timelines.remove(&key);
+                    self.provider_subagents_version = self.provider_subagents_version.wrapping_add(1);
+                    self.sidebar_tree.mark_dirty();
                     let ws = self.agents.get(&parent_agent_id).and_then(|a| a.snapshot.workspace_id.clone());
                     self.changes.listed(&parent_agent_id, ws.as_deref());
+                    if self.is_agent_visible_or_open(&parent_agent_id) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                        self.changes.pane(crate::pane::Pane::Explorer);
+                    }
                     if self.viewing_provider_subagent.as_ref()
                         == Some(&(parent_agent_id, subagent_id))
                     {
@@ -6449,6 +6468,9 @@ impl AppState {
                         tl.load(&tl_id, page);
                         tl.current = true;
                     }
+                    if self.viewing_provider_subagent.as_ref() == Some(&key) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
+                    }
                 }
                 DaemonEvent::ProviderSubagentTimelineFailed {
                     parent_agent_id,
@@ -6458,6 +6480,9 @@ impl AppState {
                     let key = (parent_agent_id, subagent_id);
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.failed(reason);
+                    }
+                    if self.viewing_provider_subagent.as_ref() == Some(&key) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
                     }
                 }
                 DaemonEvent::ProviderSubagentTimelineItem {
@@ -6473,6 +6498,9 @@ impl AppState {
                     }
                     if let Some(tl) = self.provider_subagent_timelines.get_mut(&key) {
                         tl.push_live(live);
+                    }
+                    if self.viewing_provider_subagent.as_ref() == Some(&key) {
+                        self.changes.pane(crate::pane::Pane::Conversation);
                     }
                 }
                 DaemonEvent::PermissionRequested { agent_id, request } => {
@@ -10482,9 +10510,24 @@ impl AppState {
         });
     }
 
+    pub fn selected_subagent_count(&self) -> usize {
+        let Some(agent_id) = self.selected_agent_id.as_deref() else {
+            return 0;
+        };
+        self.subagents.of(agent_id).len() + self.provider_subagents_of(agent_id).len()
+    }
+
     pub fn open_provider_subagent(&mut self, parent_agent_id: String, subagent_id: String) {
+        if self.selected_agent_id.as_deref() != Some(parent_agent_id.as_str())
+            && self.agents.contains_key(&parent_agent_id)
+        {
+            self.select_agent(parent_agent_id.clone());
+        }
         self.active_view = ActiveView::Conversation;
         self.viewing_provider_subagent = Some((parent_agent_id.clone(), subagent_id.clone()));
+        self.changes.pane(crate::pane::Pane::Sidebar);
+        self.changes.pane(crate::pane::Pane::Conversation);
+        self.changes.pane(crate::pane::Pane::Explorer);
         let key = (parent_agent_id.clone(), subagent_id.clone());
         let needs_fetch = !self
             .provider_subagent_timelines
@@ -10496,7 +10539,11 @@ impl AppState {
     }
 
     pub fn close_provider_subagent(&mut self) {
-        self.viewing_provider_subagent = None;
+        if self.viewing_provider_subagent.take().is_some() {
+            self.changes.pane(crate::pane::Pane::Sidebar);
+            self.changes.pane(crate::pane::Pane::Conversation);
+            self.changes.pane(crate::pane::Pane::Explorer);
+        }
     }
 
     pub fn archive_provider_subagent(&mut self, parent_agent_id: String, subagent_id: String) {
@@ -10959,6 +11006,14 @@ impl AppState {
                     self.local_diff
                         .get_or_insert_with(crate::local_diff::LocalDiffWorker::new)
                         .request_list(epoch, cwd, compare, ignore_whitespace, None);
+                }
+            }
+            ExplorerTab::Subagents => {
+                if let Some(agent_id) = self.selected_agent_id.clone() {
+                    if force {
+                        self.provider_subagent_listed.remove(&agent_id);
+                    }
+                    self.ensure_provider_subagents_listed(&agent_id);
                 }
             }
             ExplorerTab::Board => self.board.refresh |= force,

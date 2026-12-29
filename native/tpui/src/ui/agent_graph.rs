@@ -503,7 +503,7 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
                 && (input.smooth_scroll_delta.y != 0.0 || input.zoom_delta() != 1.0))
     });
     if graph.galaxy.bodies.is_empty() || !steering {
-        graph.sync_when_due(&state.agents, |entry| {
+        graph.sync_when_due_with_subagents(&state.agents, &state.provider_subagents, |entry| {
             state.project_icon_color_for_cwd(&entry.snapshot.cwd).unwrap_or_else(|| entry.identity().0)
         });
     }
@@ -521,7 +521,15 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
     });
     state.graph = graph;
     if let Some(id) = open {
-        state.select_agent(id);
+        let provider_target = state.graph.galaxy.find(&id).and_then(|idx| {
+            let body = state.graph.galaxy.bodies.get(idx)?;
+            Some((body.provider_parent.clone()?, body.provider_subagent_id.clone()?))
+        });
+        if let Some((parent_id, sub_id)) = provider_target {
+            state.open_provider_subagent(parent_id, sub_id);
+        } else {
+            state.select_agent(id);
+        }
     }
 }
 

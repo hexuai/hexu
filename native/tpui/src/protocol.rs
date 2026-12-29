@@ -2006,6 +2006,80 @@ impl ProviderSubagentDescriptor {
     pub fn is_archived(&self) -> bool {
         self.archived_at.as_deref().is_some_and(|s| !s.is_empty())
     }
+
+    /// Parses a structured swarm subtitle (`"Swarm[: <title>] · <state>[ · <model>]"`).
+    fn swarm_parts(&self) -> Option<(Option<&str>, Option<&str>, Option<&str>)> {
+        let raw = self.subtitle.as_deref()?.trim();
+        let mut parts = raw.split(" · ").map(str::trim).filter(|s| !s.is_empty());
+        let first = parts.next()?;
+        let swarm_title = if first == "Swarm" {
+            None
+        } else if let Some(rest) = first.strip_prefix("Swarm:") {
+            let clean = rest.trim();
+            (!clean.is_empty()).then_some(clean)
+        } else {
+            return None;
+        };
+        let second = parts.next();
+        let third = parts.next();
+        let is_state = |s: &str| matches!(s, "working" | "waiting" | "stopped" | "killed");
+        match (second, third) {
+            (Some(s), model) if is_state(s) => Some((swarm_title, Some(s), model)),
+            (model, None) => Some((swarm_title, None, model)),
+            (Some(s), Some(m)) => Some((swarm_title, Some(s), Some(m))),
+            (None, Some(m)) => Some((swarm_title, None, Some(m))),
+        }
+    }
+
+    pub fn is_swarm(&self) -> bool {
+        self.swarm_parts().is_some()
+    }
+
+    pub fn swarm_title(&self) -> Option<&str> {
+        self.swarm_parts()?.0
+    }
+
+    pub fn swarm_state(&self) -> Option<&'static str> {
+        let (_, parsed_state, _) = self.swarm_parts()?;
+        if self.status == "running" {
+            return Some("working");
+        }
+        match parsed_state {
+            Some("killed") => Some("killed"),
+            Some("stopped") => Some("stopped"),
+            Some("waiting") => Some("waiting"),
+            Some("working") => match self.status.as_str() {
+                "canceled" => Some("killed"),
+                "failed" => Some("stopped"),
+                _ => Some("waiting"),
+            },
+            _ => match self.status.as_str() {
+                "canceled" => Some("killed"),
+                "failed" => Some("stopped"),
+                _ => Some("waiting"),
+            },
+        }
+    }
+
+    pub fn swarm_model(&self) -> Option<&str> {
+        self.swarm_parts()?.2
+    }
+
+    pub fn state_label(&self) -> &'static str {
+        if let Some(swarm_state) = self.swarm_state() {
+            if self.status == "failed" {
+                return if self.rate_limited { "rate limited" } else { "failed" };
+            }
+            return swarm_state;
+        }
+        match self.status.as_str() {
+            "running" => "running",
+            "failed" if self.rate_limited => "rate limited",
+            "failed" => "failed",
+            "canceled" => "canceled",
+            _ => "done",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

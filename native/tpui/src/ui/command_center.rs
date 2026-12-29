@@ -277,7 +277,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 80] = [
+    const ALL: [Self; 81] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -323,6 +323,7 @@ impl Command {
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::ExplorerTab(ExplorerTab::Disk),
         Self::ExplorerTab(ExplorerTab::Processes),
+        Self::ExplorerTab(ExplorerTab::Subagents),
         Self::ExplorerTab(ExplorerTab::Board),
         Self::ExplorerTab(ExplorerTab::Sortie),
         Self::ExplorerTab(ExplorerTab::Cua),
@@ -389,6 +390,7 @@ impl Command {
     fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Open(page) => page.is_available(state),
+            Self::ExplorerTab(ExplorerTab::Subagents) => state.selected_subagent_count() > 0,
             Self::ExplorerTab(ExplorerTab::Board) => state.features().workspace_board,
             Self::ExplorerTab(ExplorerTab::Sortie) => state.sortie_available(),
             Self::ExplorerTab(ExplorerTab::Cua) => state.cua_available(),
@@ -501,6 +503,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
             Self::ExplorerTab(ExplorerTab::Processes) => "Explorer: workspace processes",
+            Self::ExplorerTab(ExplorerTab::Subagents) => "Explorer: subagents & swarm",
             Self::ExplorerTab(ExplorerTab::Board) => "Explorer: messaging board",
             Self::ExplorerTab(ExplorerTab::Sortie) => "Explorer: Sortie sessions",
             Self::ExplorerTab(ExplorerTab::Cua) => "Explorer: CUA computer use",
@@ -601,6 +604,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
             Self::ExplorerTab(ExplorerTab::Processes) => "processes running spawned pid port kill",
+            Self::ExplorerTab(ExplorerTab::Subagents) => "subagents swarm workers roster transcripts antigravity",
             Self::ExplorerTab(ExplorerTab::Board) => "workspace agents swarm coordination posts mentions",
             Self::ExplorerTab(ExplorerTab::Sortie) => "workspace sortie vm shell session logs",
             Self::ExplorerTab(ExplorerTab::Cua) => "cua computer use desktop screen control driver private",
@@ -689,6 +693,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
             Self::ExplorerTab(ExplorerTab::Processes) => Icon::Cpu,
+            Self::ExplorerTab(ExplorerTab::Subagents) => Icon::Bot,
             Self::ExplorerTab(ExplorerTab::Board) => Icon::MessageSquare,
             Self::ExplorerTab(ExplorerTab::Sortie) => Icon::Server,
             Self::ExplorerTab(ExplorerTab::Cua) => Icon::Monitor,

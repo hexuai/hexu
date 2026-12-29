@@ -5,7 +5,7 @@
 //! and `y` only lifts agents off it, so 2D is the same picture seen from above.
 
 use crate::compaction;
-use crate::protocol::{AgentStatus, TimelineCursor};
+use crate::protocol::{AgentStatus, ProviderSubagentDescriptor, TimelineCursor};
 use crate::session::state_dir;
 use crate::state::AgentEntry;
 use crossbeam_channel::TryRecvError;
@@ -559,22 +559,35 @@ impl AgentGraph {
         agents: &HashMap<String, AgentEntry>,
         project_color: impl Fn(&AgentEntry) -> Color32,
     ) {
+        let empty = HashMap::new();
+        self.sync_when_due_with_subagents(agents, &empty, project_color);
+    }
+
+    /// Waits longer after an expensive sync, including provider subagents and swarm workers.
+    pub fn sync_when_due_with_subagents(
+        &mut self,
+        agents: &HashMap<String, AgentEntry>,
+        provider_subagents: &HashMap<String, Vec<ProviderSubagentDescriptor>>,
+        project_color: impl Fn(&AgentEntry) -> Color32,
+    ) {
         if self.synced.is_none_or(|(at, took)| at.elapsed() >= took * 20) {
             let start = Instant::now();
-            self.sync_with_colors(agents, project_color);
+            self.sync_with_colors(agents, provider_subagents, project_color);
             self.synced = Some((Instant::now(), start.elapsed()));
         }
     }
 
     #[cfg(test)]
     fn sync(&mut self, agents: &HashMap<String, AgentEntry>) {
-        self.sync_with_colors(agents, |entry| entry.identity().0);
+        let empty = HashMap::new();
+        self.sync_with_colors(agents, &empty, |entry| entry.identity().0);
     }
 
-    /// Brings the galaxy up to date with the agents.
+    /// Brings the galaxy up to date with the agents and provider subagents.
     fn sync_with_colors(
         &mut self,
         agents: &HashMap<String, AgentEntry>,
+        provider_subagents: &HashMap<String, Vec<ProviderSubagentDescriptor>>,
         project_color: impl Fn(&AgentEntry) -> Color32,
     ) {
         self.archived.retain(|id, _| !agents.contains_key(id));
@@ -585,13 +598,32 @@ impl AgentGraph {
                 }
             }
         }
-        let mark = agents.iter().fold(self.revision.wrapping_mul(31), |sum, (id, entry)| {
+        let mut mark = agents.iter().fold(self.revision.wrapping_mul(31), |sum, (id, entry)| {
             let status = entry.snapshot.agent_status() as u64;
             let own = (u64::from(seed_of(id)) << 32) ^ entry.updated_secs.unwrap_or(0) as u64;
             sum.wrapping_add(own.wrapping_mul(0x100_0000_01b3).rotate_left(7) ^ status)
         });
+        for (parent_id, list) in provider_subagents {
+            for desc in list {
+                if desc.is_archived() {
+                    continue;
+                }
+                let status = desc.agent_status() as u64;
+                let updated = seconds(&desc.updated_at).unwrap_or(0) as u64;
+                let own = (u64::from(seed_of(parent_id)) << 32)
+                    ^ u64::from(seed_of(&desc.id))
+                    ^ updated;
+                mark = mark.wrapping_add(own.wrapping_mul(0x100_0000_01b3).rotate_left(11) ^ status);
+            }
+        }
         if self.galaxy.mark != Some(mark) {
-            self.galaxy.rebuild(agents, &self.archived, &self.histories, project_color);
+            self.galaxy.rebuild(
+                agents,
+                &self.archived,
+                provider_subagents,
+                &self.histories,
+                project_color,
+            );
             self.galaxy.mark = Some(mark);
         }
         for (from, to) in std::mem::take(&mut self.arrivals) {
@@ -637,6 +669,12 @@ pub struct Body {
     pub id: String,
     pub title: String,
     pub provider: String,
+    /// When this body represents a provider subagent or swarm worker, the coordinator agent ID.
+    pub provider_parent: Option<String>,
+    /// When this body represents a provider subagent or swarm worker, its subagent session ID.
+    pub provider_subagent_id: Option<String>,
+    /// Graph body ID of the direct parent (coordinator or parent worker) for provider subagents.
+    provider_parent_body: Option<String>,
     pub system: usize,
     pub status: AgentStatus,
     pub archived: bool,
@@ -893,10 +931,26 @@ impl Galaxy {
         &mut self,
         agents: &HashMap<String, AgentEntry>,
         archived: &HashMap<String, AgentEntry>,
+        provider_subagents: &HashMap<String, Vec<ProviderSubagentDescriptor>>,
         histories: &HashMap<String, History>,
         project_color: impl Fn(&AgentEntry) -> Color32,
     ) {
-        let gone = |b: &Body| !agents.contains_key(&b.id) && !archived.contains_key(&b.id);
+        let mut active_provider_ids: HashSet<String> = HashSet::new();
+        for (parent_id, list) in provider_subagents {
+            if !agents.contains_key(parent_id) && !archived.contains_key(parent_id) {
+                continue;
+            }
+            for desc in list {
+                if !desc.is_archived() {
+                    active_provider_ids.insert(provider_subagent_body_id(parent_id, &desc.id));
+                }
+            }
+        }
+        let gone = |b: &Body| {
+            !agents.contains_key(&b.id)
+                && !archived.contains_key(&b.id)
+                && !active_provider_ids.contains(&b.id)
+        };
         if self.bodies.iter().any(gone) {
             self.bodies.retain(|body| !gone(body));
             self.flights.clear();
@@ -969,6 +1023,9 @@ impl Galaxy {
                     id: snap.id.clone(),
                     title: String::new(),
                     provider: String::new(),
+                    provider_parent: None,
+                    provider_subagent_id: None,
+                    provider_parent_body: None,
                     system,
                     status: AgentStatus::Idle,
                     archived: false,
@@ -997,6 +1054,9 @@ impl Galaxy {
             let body = &mut self.bodies[at];
             snap.display_title().clone_into(&mut body.title);
             snap.provider.clone_into(&mut body.provider);
+            body.provider_parent = None;
+            body.provider_subagent_id = None;
+            body.provider_parent_body = None;
             (body.system, body.place) = (system, place);
             body.status = snap.agent_status();
             body.archived = snap.archived_at.is_some();
@@ -1010,6 +1070,92 @@ impl Galaxy {
             body.context = window.zip(used).map(|(most, used)| (used as f32 / most as f32).min(1.0));
             body.compacts = compaction::mark(snap);
             body.tasks = snap.background_tasks();
+        }
+        // Add provider subagents and swarm workers in parent-before-child tree order.
+        let mut parent_keys: Vec<&String> = provider_subagents.keys().collect();
+        parent_keys.sort_unstable();
+        for parent_id in parent_keys {
+            let Some(&parent_agent_idx) = self.index.get(parent_id) else {
+                continue;
+            };
+            let system = self.bodies[parent_agent_idx].system;
+            let parent_created = self.bodies[parent_agent_idx].created;
+            let parent_archived = self.bodies[parent_agent_idx].archived;
+            let descs = &provider_subagents[parent_id];
+            for (_, desc) in crate::subagents::order_provider_subagents_tree(descs) {
+                if desc.is_archived() {
+                    continue;
+                }
+                let body_id = provider_subagent_body_id(parent_id, &desc.id);
+                let direct_parent_body = desc
+                    .parent_subagent_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|pid| !pid.is_empty())
+                    .map(|pid| provider_subagent_body_id(parent_id, pid))
+                    .filter(|key| self.index.contains_key(key))
+                    .unwrap_or_else(|| parent_id.clone());
+                let at = *self.index.entry(body_id.clone()).or_insert(self.bodies.len());
+                let is_new = at == self.bodies.len();
+                let seed = seed_of(&body_id);
+                let parent_body = self.index.get(&direct_parent_body).and_then(|idx| self.bodies.get(*idx));
+                let place = if !is_new && self.bodies[at].system == system {
+                    self.bodies[at].place
+                } else {
+                    let turn = chance(seed) * std::f32::consts::TAU;
+                    let near = parent_body
+                        .filter(|b| b.system == system)
+                        .map_or(Vec3::default(), |b| b.place);
+                    self.free_place(system, near, turn)
+                };
+                let created = seconds(&desc.created_at).unwrap_or(parent_created).max(parent_created);
+                let updated = seconds(&desc.updated_at).unwrap_or(created).max(created);
+                if is_new {
+                    let from = parent_body.filter(|_| !is_filling).map_or(Vec3::default(), |b| b.at);
+                    self.bodies.push(Body {
+                        id: body_id.clone(),
+                        title: String::new(),
+                        provider: String::new(),
+                        provider_parent: Some(parent_id.clone()),
+                        provider_subagent_id: Some(desc.id.clone()),
+                        provider_parent_body: Some(direct_parent_body.clone()),
+                        system,
+                        status: AgentStatus::Idle,
+                        archived: false,
+                        entries: None,
+                        partial: false,
+                        created,
+                        updated,
+                        growth: Vec::new(),
+                        context: None,
+                        compacts: None,
+                        tasks: 0,
+                        seed,
+                        depth: 0,
+                        place,
+                        at: from,
+                        radius: 0.0,
+                        heat: 0.0,
+                        presence: 0.0,
+                        shock: 0.0,
+                        lit: 0.0,
+                        dimmed: 0.0,
+                        named: 0.0,
+                        name_side: NameSide::default(),
+                    });
+                }
+                let body = &mut self.bodies[at];
+                desc.display_title().clone_into(&mut body.title);
+                desc.provider.clone_into(&mut body.provider);
+                body.provider_parent = Some(parent_id.clone());
+                body.provider_subagent_id = Some(desc.id.clone());
+                body.provider_parent_body = Some(direct_parent_body);
+                (body.system, body.place) = (system, place);
+                body.status = desc.agent_status();
+                body.archived = parent_archived;
+                body.created = created;
+                body.updated = updated;
+            }
         }
         // The agents of a renamed project are in another system now.
         if self.only.is_some_and(|only| self.bodies.iter().all(|body| body.system != only)) {
@@ -1059,6 +1205,10 @@ impl Galaxy {
             .iter()
             .enumerate()
             .map(|(at, body)| {
+                if let Some(parent_key) = body.provider_parent_body.as_deref() {
+                    let parent = self.find(parent_key)?;
+                    return (parent != at).then_some(parent);
+                }
                 let entry = agents.get(&body.id).or_else(|| archived.get(&body.id))?;
                 let parent = self.find(crate::subagents::parent_id(&entry.snapshot)?)?;
                 (parent != at).then_some(parent)
@@ -1425,11 +1575,66 @@ fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
 }
 
+/// Stable graph body ID for a provider subagent or swarm worker.
+pub fn provider_subagent_body_id(parent_agent_id: &str, subagent_id: &str) -> String {
+    format!("provider:{parent_agent_id}:{subagent_id}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::protocol::AgentSnapshot;
     use serde_json::json;
+
+    #[test]
+    fn provider_swarm_workers_and_nested_helpers_link_to_their_parents() {
+        let entries = agents(&[("coord", "project", None)]);
+        let mut provider_subagents: HashMap<String, Vec<ProviderSubagentDescriptor>> = HashMap::new();
+        provider_subagents.insert(
+            "coord".into(),
+            vec![
+                ProviderSubagentDescriptor {
+                    id: "w-helper".into(),
+                    parent_agent_id: "coord".into(),
+                    parent_subagent_id: Some("w-lead".into()),
+                    provider: "antigravity".into(),
+                    title: Some("lead-helper".into()),
+                    subtitle: Some("Swarm: Pipeline · working · Model B".into()),
+                    status: "running".into(),
+                    created_at: "2026-01-01T00:05:00Z".into(),
+                    updated_at: "2026-01-01T00:06:00Z".into(),
+                    ..Default::default()
+                },
+                ProviderSubagentDescriptor {
+                    id: "w-lead".into(),
+                    parent_agent_id: "coord".into(),
+                    provider: "antigravity".into(),
+                    title: Some("lead".into()),
+                    subtitle: Some("Swarm: Pipeline · waiting · Model A".into()),
+                    status: "completed".into(),
+                    created_at: "2026-01-01T00:02:00Z".into(),
+                    updated_at: "2026-01-01T00:03:00Z".into(),
+                    ..Default::default()
+                },
+            ],
+        );
+        let mut graph = AgentGraph::default();
+        graph.sync_when_due_with_subagents(&entries, &provider_subagents, |e| e.identity().0);
+        let coord_idx = graph.galaxy.find("coord").expect("coordinator node");
+        let lead_idx = graph
+            .galaxy
+            .find(&provider_subagent_body_id("coord", "w-lead"))
+            .expect("lead swarm worker node");
+        let helper_idx = graph
+            .galaxy
+            .find(&provider_subagent_body_id("coord", "w-helper"))
+            .expect("nested swarm helper node");
+        assert_eq!(graph.galaxy.bodies[lead_idx].provider_parent.as_deref(), Some("coord"));
+        assert_eq!(graph.galaxy.bodies[lead_idx].provider_subagent_id.as_deref(), Some("w-lead"));
+        assert_eq!(graph.galaxy.bodies[helper_idx].status, AgentStatus::Running);
+        assert!(graph.galaxy.links.iter().any(|l| l.kind == LinkKind::Started && l.from == Some(coord_idx) && l.to == lead_idx));
+        assert!(graph.galaxy.links.iter().any(|l| l.kind == LinkKind::Started && l.from == Some(lead_idx) && l.to == helper_idx));
+    }
 
     #[test]
     fn loaded_icon_recolors_the_existing_project() {

@@ -26,6 +26,7 @@ mod daemon_socket;
 mod device_auth;
 mod dictation;
 mod diff_cache;
+mod diff_highlight;
 mod diff_stream;
 mod file_dialog;
 #[cfg(target_os = "linux")]

@@ -3,6 +3,39 @@
 Method, from Rust Anything's whole-application [workflow](https://github.com/erkamyaman/rust-anything/tree/9dde0cbec5d146f7d902fc3a61b66f96f15b92a1#how-it-works):
 record Paseo's observable behavior, replay it against the Porffor AOT build of the same pinned TypeScript tree, fix differences (`app record`, `app replay`, `app lift`).
 
+## Upstream Paseo test suite
+
+The upstream Paseo local CLI test suite (`paseo/packages/cli/tests/run-all.ts`) runs against the installed native Porffor `paseo-tp` executable via [upstream-paseo-tests.ts](../../scripts/upstream-paseo-tests.ts) and populates the README badge from [upstream-paseo-tests.json](../badges/upstream-paseo-tests.json). The [paseo-upstream-tests.yml](../../.github/workflows/paseo-upstream-tests.yml) workflow runs the same suite in CI.
+
+Latest measured Linux x64 run on a 4-core Sortie VM (pinned `paseo` commit `7894c54ff`, Paseo `0.23.0`, TurboPaseo `af4acb8`, `concurrency=2`):
+
+| Metric | Result |
+| --- | --- |
+| Passed | 36 of 38 test files (94.7%) |
+| Failed | 2 (`15-provider`, `44-usage`) |
+| Runner-reported skipped | 0 (see platform notes below) |
+| Wall time | 496.9 s |
+
+Failing and platform-skipped cases:
+
+- `15-provider`: tests 1 to 7 (`--help`, `provider ls`, disabled providers, `claude` and `codex` model listings) pass; test 8 (`paseo provider models opencode --json`) times out at 60 s while OpenCode downloads its packages in a fresh temporary `HOME`.
+- `44-usage`: installs an external directory plugin whose server code Porffor compiles ahead of time with `clang`; on a 4-core VM with a cold plugin cache, the first compile exceeds the 300 s `plugin.directory.install.request` timeout.
+- `36-daemon-status-windows-process-lookup`: Windows-only regression; prints a skip notice on Linux and exits 0 (counted as passed by `run-all.ts`).
+- `46-daemon-terminal-worker-upgrade`: passes on Linux; skips its `zsh` shell-integration sub-check when `zsh` is absent.
+
+To reproduce from a built native release (requires `clang` plus `libuv`, OpenSSL, brotli, zstd, and zlib headers for external plugin compilation, and the upstream agent CLIs `@anthropic-ai/claude-code`, `@openai/codex@0.105.0`, and `opencode-ai` on `PATH`):
+
+```sh
+make porffor-deps
+make dist UI= CC=clang CXX=clang++
+TP_PREFIX=/tmp/paseo-install ./dist/tp-linux-x64 install dist/paseo-tp-linux-x64
+bun scripts/upstream-paseo-tests.ts \
+  --cli "$(readlink -f /tmp/paseo-install/bin/paseo-tp)" \
+  --concurrency 2 \
+  --badge-out docs/badges/upstream-paseo-tests.json \
+  --summary-out /tmp/upstream-paseo-summary.json
+```
+
 ## Porffor alpha 30
 
 2026-12-28. The pin moved from alpha 28 to alpha 30 (`ec1cba0`). Checked against unpatched alpha 30, 8 of 23 patches stayed and 3 are new (4,101 lines before, about 760 now).
