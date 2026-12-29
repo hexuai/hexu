@@ -1,6 +1,123 @@
+--- a/egui/src/containers/tooltip.rs
++++ b/egui/src/containers/tooltip.rs
+@@ -260,6 +260,8 @@
+         if response.ctx.memory(|mem| mem.everything_is_visible()) {
+             return true;
+         }
++        // Also where something else keeps it from being shown for now.
++        crate::PointerReads::widget(response.id);
+ 
+         if response.ctx.is_inspecting_widgets() && response.is_tooltip_open() {
+             // Keep the tooltip open so the user can move the pointer over it to inspect it.
+@@ -358,6 +360,9 @@
+             // Similarly, clicking should hide the existing tooltip.
+             // Only hovering should lead to a tooltip, not clicking.
+             // The offset is only to allow small movement just right after the click.
++            if response.has_pointer() {
++                crate::PointerReads::note(|reads| reads.moves.push(response.interact_rect));
++            }
+             return false;
+         }
+ 
+@@ -370,21 +375,6 @@
+             }
+         }
+ 
+-        let already_open_tooltip = response
+-            .ctx
+-            .prev_pass_state(|fs| fs.layers.get(&response.layer_id)?.widget_with_tooltip);
+-        let is_other_tooltip_open = already_open_tooltip.is_some_and(|already_open_tooltip| {
+-            already_open_tooltip != response.id
+-                // A widget may take over the tooltip from a container it is inside of:
+-                && !response.ctx.viewport(|vp| {
+-                    is_descendant_of(&vp.this_pass.widgets, response.id, already_open_tooltip)
+-                })
+-        });
+-        if is_other_tooltip_open {
+-            // We only allow one tooltip per layer. First one wins. It is up to that tooltip to close itself.
+-            return false;
+-        }
+-
+         // Fast early-outs:
+         if response.enabled() {
+             // A container (e.g. `ui.horizontal(…).response`) is not hovered when the pointer
+@@ -405,6 +395,23 @@
+             return false;
+         }
+ 
++        let already_open_tooltip = response
++            .ctx
++            .prev_pass_state(|fs| fs.layers.get(&response.layer_id)?.widget_with_tooltip);
++        let is_other_tooltip_open = already_open_tooltip.is_some_and(|already_open_tooltip| {
++            already_open_tooltip != response.id
++                // A widget may take over the tooltip from a container it is inside of:
++                && !response.ctx.viewport(|vp| {
++                    is_descendant_of(&vp.this_pass.widgets, response.id, already_open_tooltip)
++                })
++        });
++        if is_other_tooltip_open {
++            // We only allow one tooltip per layer. First one wins. It is up to that tooltip to close itself.
++            // By the next frame it has.
++            response.ctx.request_repaint();
++            return false;
++        }
++
+         // There is a tooltip_delay before showing the first tooltip,
+         // but once one tooltip is show, moving the mouse cursor to
+         // another widget should show the tooltip for that widget right away.
+@@ -414,23 +421,23 @@
+             Self::seconds_since_last_tooltip(&response.ctx) < tooltip_grace_time;
+ 
+         if !tooltip_was_recently_shown && !is_our_tooltip_open {
++            let time_since_last_interaction = time_since_last_scroll
++                .min(time_since_last_pointer_movement)
++                .min(time_since_last_click);
++            let time_til_tooltip = tooltip_delay - time_since_last_interaction;
++
+             if style.interaction.show_tooltips_only_when_still {
+                 // We only show the tooltip when the mouse pointer is still.
+                 if !response
+                     .ctx
+                     .input(|i| i.pointer.is_still() && !i.is_scrolling())
+                 {
+-                    // wait for mouse to stop
+-                    response.ctx.request_repaint();
++                    // Wait for the mouse to stop. The tooltip does not come before `time_til_tooltip`.
++                    response.ctx.request_repaint_after_secs(time_til_tooltip.max(0.0));
+                     return false;
+                 }
+             }
+ 
+-            let time_since_last_interaction = time_since_last_scroll
+-                .min(time_since_last_pointer_movement)
+-                .min(time_since_last_click);
+-            let time_til_tooltip = tooltip_delay - time_since_last_interaction;
+-
+             if 0.0 < time_til_tooltip {
+                 // Wait until the mouse has been still for a while
+                 response.ctx.request_repaint_after_secs(time_til_tooltip);
 --- a/egui/src/context.rs
 +++ b/egui/src/context.rs
-@@ -1523,6 +1523,58 @@
+@@ -19,7 +19,7 @@
+     Align2, CursorIcon, DeferredViewportUiCallback, FontDefinitions, FontProvider, GlyphRasterizer,
+     Grid, Id, ImmediateViewport, ImmediateViewportRendererCallback, Key, KeyboardShortcut, Label,
+     LayerId, Memory, MissingGlyphPolicy, ModifierNames, Modifiers, NumExt as _, Order, Painter,
+-    RawInput, Response, RichText, SafeAreaInsets, ScrollArea, Sense, Style, TextStyle,
++    PointerReads, RawInput, Response, RichText, SafeAreaInsets, ScrollArea, Sense, Style, TextStyle,
+     TextureHandle, TextureOptions, Ui, UiBuilder, ViewportBuilder, ViewportCommand, ViewportId,
+     ViewportIdMap, ViewportIdPair, ViewportIdSet, ViewportOutput, Visuals, Widget as _, WidgetRect,
+     WidgetText,
+@@ -453,6 +453,9 @@
+     viewport_parents: ViewportIdMap<ViewportId>,
+     viewports: ViewportIdMap<ViewportState>,
+ 
++    /// See [`Context::set_painted_before`].
++    painted_before: Option<u64>,
++
+     embed_viewports: bool,
+ 
+     is_accesskit_enabled: bool,
+@@ -1523,6 +1526,58 @@
  
      // ---------------------------------------------------------------------
  
@@ -59,10 +176,54 @@
      /// Create a widget and check for interaction.
      ///
      /// If this is not called, the widget doesn't exist.
-@@ -2290,6 +2342,19 @@
+@@ -1572,7 +1627,7 @@
+         let res = self.get_response(w);
+ 
+         #[cfg(debug_assertions)]
+-        if res.contains_pointer() {
++        if res.has_pointer() {
+             let plugins = self.read(|ctx| ctx.plugins.ordered_plugins());
+             plugins.on_widget_under_pointer(self, &w);
+         }
+@@ -1866,7 +1921,7 @@
+                 SurrenderFocusOn::Never => false,
+             };
+ 
+-            let pointer_clicked_elsewhere = should_surrender_focus && !res.hovered();
++            let pointer_clicked_elsewhere = should_surrender_focus && !res.is_hovered();
+             if pointer_clicked_elsewhere && memory.has_focus(id) {
+                 memory.surrender_focus(id);
+             }
+@@ -1973,6 +2028,7 @@
+     /// ```
+     pub fn set_cursor_icon(&self, cursor_icon: CursorIcon) {
+         self.output_mut(|o| o.cursor_icon = cursor_icon);
++        PointerReads::note(|reads| reads.cursors.push((None, cursor_icon)));
+     }
+ 
+     /// Request that the integration display this RGBA bitmap as the OS
+@@ -2069,6 +2125,17 @@
+         }
+     }
+ 
++    /// Tells that what is painted from now on was painted in this frame ([`Self::cumulative_frame_nr`])
++    /// for the last time, and that its picture was shown in all frames since.
++    pub fn set_painted_before(&self, frame_nr: Option<u64>) {
++        self.write(|ctx| ctx.painted_before = frame_nr);
++    }
++
++    /// See [`Self::set_painted_before`].
++    pub fn painted_before(&self) -> Option<u64> {
++        self.read(|ctx| ctx.painted_before)
++    }
++
+     /// The total number of completed frames.
+     ///
+     /// Starts at zero, and is incremented once at the end of each call to [`Self::run_ui`].
+@@ -2292,6 +2359,19 @@
          self.write(|ctx| ctx.request_repaint_callback = Some(callback));
      }
-
+ 
 +    /// Wraps the current [`Self::set_request_repaint_callback`] so an app can adjust
 +    /// repaint delays without replacing the integration's callback.
 +    pub fn map_request_repaint_callback(
@@ -79,6 +240,32 @@
      /// For integrations: this observer will be called for every repaint request,
      /// i.e. every call to [`Self::request_repaint`], [`Self::request_repaint_after`] and their variants,
      /// including the ones egui makes itself.
+@@ -3698,6 +3778,7 @@
+         if !rect.is_positive() {
+             return false;
+         }
++        PointerReads::note(|reads| reads.rects.push(rect));
+ 
+         let pointer_pos = self.input(|i| i.pointer.interact_pos());
+         let Some(pointer_pos) = pointer_pos else {
+--- a/egui/src/lib.rs
++++ b/egui/src/lib.rs
+@@ -419,6 +419,7 @@
+ pub mod pass_state;
+ pub(crate) mod placer;
+ pub mod plugin;
++mod pointer_reads;
+ pub mod response;
+ mod sense;
+ pub mod style;
+@@ -520,6 +521,7 @@
+     memory::{Areas, FocusDirection, Memory, Options, Theme, ThemePreference},
+     painter::Painter,
+     plugin::Plugin,
++    pointer_reads::PointerReads,
+     response::{InnerResponse, Response},
+     sense::Sense,
+     style::{
 --- a/egui/src/memory/mod.rs
 +++ b/egui/src/memory/mod.rs
 @@ -672,7 +672,14 @@
@@ -110,26 +297,212 @@
      }
  
      /// Move keyboard focus in a specific direction.
+--- a/egui/src/pointer_reads.rs
++++ b/egui/src/pointer_reads.rs
+@@ -0,0 +1,51 @@
++//! What was asked about the pointer while something was painted.
++
++use std::cell::RefCell;
++
++use crate::{CursorIcon, Id, Rect};
++
++/// Tells a caller that keeps what it painted over frames when it would look different, see
++/// [`PointerReads::replace`].
++#[derive(Clone, Debug, Default)]
++pub struct PointerReads {
++    /// The widgets that were asked whether the pointer is over them.
++    pub widgets: Vec<Id>,
++
++    /// The cursors in the order they were set, with the widget that has to be hovered for it. These widgets
++    /// are not in `widgets`.
++    pub cursors: Vec<(Option<Id>, CursorIcon)>,
++
++    /// The areas on the screen that were asked whether the pointer is in them.
++    pub rects: Vec<Rect>,
++
++    /// The areas in which any movement of the pointer counts.
++    pub moves: Vec<Rect>,
++}
++
++thread_local! {
++    static READS: RefCell<Option<PointerReads>> = const { RefCell::new(None) };
++}
++
++impl PointerReads {
++    /// Records into `reads` what this thread asks from now on. Returns what it recorded into before.
++    pub fn replace(reads: Option<Self>) -> Option<Self> {
++        READS.replace(reads)
++    }
++
++    /// Adds to what is recorded, if anything is.
++    pub fn note(note: impl FnOnce(&mut Self)) {
++        READS.with_borrow_mut(|reads| {
++            if let Some(reads) = reads {
++                note(reads);
++            }
++        });
++    }
++
++    pub(crate) fn widget(id: Id) {
++        Self::note(|reads| {
++            if reads.widgets.last() != Some(&id) {
++                reads.widgets.push(id);
++            }
++        });
++    }
++}
+--- a/egui/src/response.rs
++++ b/egui/src/response.rs
+@@ -2,7 +2,7 @@
+ use core::any::Any;
+ 
+ use crate::{
+-    Context, CursorIcon, Id, LayerId, PointerButton, Popup, PopupKind, Sense, SetOpenCommand,
++    Context, CursorIcon, Id, LayerId, PointerButton, PointerReads, Popup, PopupKind, Sense, SetOpenCommand,
+     Tooltip, Ui, WidgetRect, WidgetText,
+     emath::{Align, Pos2, Rect, Vec2},
+     pass_state,
+@@ -331,6 +331,13 @@
+     /// which is what you want for highlighting something like a drag handle.
+     #[inline(always)]
+     pub fn hovered(&self) -> bool {
++        PointerReads::widget(self.id);
++        self.is_hovered()
++    }
++
++    /// [`Self::hovered`] for what does not change how anything is painted.
++    #[inline(always)]
++    pub(crate) fn is_hovered(&self) -> bool {
+         self.flags.contains(Flags::HOVERED)
+     }
+ 
+@@ -344,9 +351,24 @@
+     /// [`Self::contains_pointer`] also checks that no other widget is covering this response rectangle.
+     #[inline(always)]
+     pub fn contains_pointer(&self) -> bool {
++        PointerReads::widget(self.id);
++        self.has_pointer()
++    }
++
++    /// [`Self::contains_pointer`] for what does not change how anything is painted.
++    #[inline(always)]
++    pub(crate) fn has_pointer(&self) -> bool {
+         self.flags.contains(Flags::CONTAINS_POINTER)
+     }
+ 
++    /// Sets the cursor if the pointer is over this widget.
++    pub(crate) fn hover_cursor(&self, cursor: CursorIcon) {
++        if self.is_hovered() {
++            self.ctx.output_mut(|o| o.cursor_icon = cursor);
++        }
++        PointerReads::note(|reads| reads.cursors.push((Some(self.id), cursor)));
++    }
++
+     /// Does this widget or any widget inside of it contain the pointer?
+     ///
+     /// This is meant for responses of containers, e.g. from [`Ui::response`] or [`Ui::scope`]:
+@@ -870,16 +892,15 @@
+     /// When hovered, use this icon for the mouse cursor.
+     #[inline]
+     pub fn on_hover_cursor(self, cursor: CursorIcon) -> Self {
+-        if self.hovered() {
+-            self.ctx.set_cursor_icon(cursor);
+-        }
++        self.hover_cursor(cursor);
+         self
+     }
+ 
+     /// When hovered or dragged, use this icon for the mouse cursor.
+     #[inline]
+     pub fn on_hover_and_drag_cursor(self, cursor: CursorIcon) -> Self {
+-        if self.hovered() || self.dragged() {
++        self.hover_cursor(cursor);
++        if self.dragged() {
+             self.ctx.set_cursor_icon(cursor);
+         }
+         self
+@@ -1229,6 +1250,9 @@
+             self.layer_id == other.layer_id,
+             "It makes no sense to combine Responses from two different layers"
+         );
++        // The result goes by the id of `self` alone.
++        PointerReads::widget(self.id);
++        PointerReads::widget(other.id);
+         Self {
+             ctx: other.ctx,
+             layer_id: self.layer_id,
+--- a/egui/src/text_selection/label_text_selection.rs
++++ b/egui/src/text_selection/label_text_selection.rs
+@@ -641,11 +641,9 @@
+         let galley_from_global = galley_from_layer * layer_from_global;
+         let global_from_galley = global_from_layer * layer_from_galley;
+ 
+-        if response.hovered() {
+-            ui.set_cursor_icon(CursorIcon::Text);
+-        }
++        response.hover_cursor(CursorIcon::Text);
+ 
+-        self.any_hovered |= response.hovered();
++        self.any_hovered |= response.is_hovered();
+         self.is_dragging |= response.is_pointer_button_down_on(); // we don't want the initial latency of drag vs click decision
+ 
+         let old_selection = self.selection;
+@@ -655,7 +653,7 @@
+         let old_range = cursor_state.range(galley);
+ 
+         if let Some(pointer_pos) = ui.ctx().pointer_interact_pos()
+-            && response.contains_pointer()
++            && response.has_pointer()
+         {
+             let cursor_at_pointer =
+                 galley.cursor_from_pos((galley_from_global * pointer_pos).to_vec2());
+--- a/egui/src/text_selection/text_cursor_state.rs
++++ b/egui/src/text_selection/text_cursor_state.rs
+@@ -159,7 +159,7 @@
+             self.set_char_range(Some(ccursor_range));
+             true
+         } else if response.sense.senses_drag() {
+-            if response.hovered() && ui.input(|i| i.pointer.any_pressed()) {
++            if response.is_hovered() && ui.input(|i| i.pointer.any_pressed()) {
+                 // The start of a drag (or a click).
+                 // Clicks are counted on release, but for double-click-and-drag
+                 // we need to select the word (or line) already on the second (or third) press:
 --- a/egui/src/ui.rs
 +++ b/egui/src/ui.rs
-@@ -1095,6 +1095,25 @@
+@@ -982,11 +982,12 @@
+         let frame_nr = ctx.cumulative_frame_nr();
+         let (now, dt) = self.input(|i| (i.time, i.stable_dt));
+ 
+-        // Forget state that wasn't updated last frame,
++        // Forget state that wasn't updated the last time that this was painted,
+         // e.g. if the thing was hidden while hovered:
++        let last = ctx.painted_before().unwrap_or(u64::MAX).min(frame_nr.saturating_sub(1));
+         let previous = ctx
+             .data(|data| data.get_temp::<DelayedHighlightState>(state_id))
+-            .filter(|state| frame_nr <= state.frame_nr + 1)
++            .filter(|state| last <= state.frame_nr)
+             .unwrap_or_default();
+ 
+         let hover_start =
+@@ -1095,6 +1096,26 @@
          )
      }
  
-+    /// [`Self::interact`] for each of `widgets`, for callers that need no [`Response`].
++    /// [`Self::interact`] for each of `widgets`, for callers that need no [`Response`]. The last value tells
++    /// whether the widget is enabled.
 +    /// `widgets` must not use the context, which is locked while they are read.
-+    pub fn interact_many(&self, widgets: impl IntoIterator<Item = (Rect, Id, Sense)>) {
++    pub fn interact_many(&self, widgets: impl IntoIterator<Item = (Rect, Id, Sense, bool)>) {
 +        let clip_rect = self.clip_rect();
 +        let (parent_id, layer_id) = (self.unique_id, self.layer_id());
-+        let (enabled, visible) = (self.enabled, self.is_visible());
-+        let widgets = widgets.into_iter().map(|(rect, id, sense)| WidgetRect {
++        let (all_enabled, visible) = (self.enabled, self.is_visible());
++        let widgets = widgets.into_iter().map(|(rect, id, sense, enabled)| WidgetRect {
 +            id,
 +            parent_id,
 +            layer_id,
 +            rect,
 +            interact_rect: clip_rect.intersect(rect),
 +            sense,
-+            enabled,
++            enabled: enabled && all_enabled,
 +            visible,
 +        });
 +        self.ctx().create_widgets(layer_id, widgets);

@@ -38,27 +38,130 @@ else
   exit 1
 fi
 
-base_url="https://github.com/$REPO/releases/latest/download"
-asset="tp-$host"
+releases="${TP_GITHUB:-https://github.com}/$REPO/releases"
 
 tmp_dir="$(mktemp -d)"
 new_tp="$BIN_DIR/.tp.$$"
-trap 'rm -rf "$tmp_dir" "$new_tp"' EXIT INT TERM
+new_app=""
+disk=""
+cleanup() {
+  if [ -n "$disk" ]; then hdiutil detach -quiet -force "$disk" </dev/null || true; fi
+  rm -rf "$tmp_dir" "$new_tp"
+  if [ -n "$new_app" ]; then rm -rf "$new_app"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-printf 'Downloading %s...\n' "$asset"
-curl -fsSL "$base_url/$asset" -o "$tmp_dir/$asset"
-curl -fsSL "$base_url/$asset.sha256" -o "$tmp_dir/$asset.sha256"
+# Whether release $1 has file $2. Ends the script if GitHub gives no clear answer.
+has_file() {
+  code="$(curl -sSL -o /dev/null -w '%{http_code}' "$releases/download/$1/$2.sha256")" || exit 1
+  case "$code" in
+    200) return 0 ;;
+    404) return 1 ;;
+  esac
+  printf '%s/download/%s/%s.sha256: HTTP %s\n' "$releases" "$1" "$2" "$code" >&2
+  exit 1
+}
 
-(
-  cd "$tmp_dir"
-  sha256_check "$asset.sha256"
-)
+# Prints the latest release that has file $1, or nothing. The macOS files are added to a release
+# later than the others, or never, so an older release can be the latest one with them.
+release_with() {
+  if has_file "$latest" "$1"; then
+    printf '%s\n' "$latest"
+    return
+  fi
+  if [ "$os" != Darwin ]; then return; fi
+  curl -fsSL "$releases.atom" -o "$tmp_dir/releases.atom" || exit 1
+  seen=""
+  for tag in $(sed -n 's|.*href="[^"]*/releases/tag/\([A-Za-z0-9._-]*\)".*|\1|p' "$tmp_dir/releases.atom"); do
+    if [ "$tag" = "$latest" ]; then seen=1; continue; fi
+    if [ -n "$seen" ] && has_file "$tag" "$1"; then
+      printf '%s\n' "$tag"
+      return
+    fi
+  done
+}
+
+# Downloads file $2 of release $1 into $tmp_dir and checks its sum.
+fetch() {
+  printf 'Downloading %s from %s...\n' "$2" "$1"
+  curl -fsSL "$releases/download/$1/$2" -o "$tmp_dir/$2" &&
+    curl -fsSL "$releases/download/$1/$2.sha256" -o "$tmp_dir/$2.sha256" &&
+    (cd "$tmp_dir" && sha256_check "$2.sha256")
+}
+
+# Installs TPUI.app, over the one that is there or into ~/Applications.
+install_app() {
+  image=tpui-macos.dmg
+  app_tag="$(release_with "$image")" || return 1
+  if [ -z "$app_tag" ]; then
+    printf 'No release has TPUI for macOS yet. Run this script again later.\n' >&2
+    return 1
+  fi
+  fetch "$app_tag" "$image" || return 1
+
+  app="$HOME/Applications/TPUI.app"
+  if [ ! -d "$app" ] && [ -d /Applications/TPUI.app ]; then app=/Applications/TPUI.app; fi
+  folder="${app%/*}"
+  mkdir -p "$folder" "$tmp_dir/disk" || return 1
+  new_app="$folder/.TPUI.app.$$"
+  disk="$tmp_dir/disk"
+  if ! hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$disk" "$tmp_dir/$image" </dev/null; then
+    disk=""
+    return 1
+  fi
+  ditto "$disk/TPUI.app" "$new_app" || return 1
+  if ! "$new_app/Contents/MacOS/TPUI" --version </dev/null >/dev/null; then
+    printf 'TPUI does not start on this Mac. It needs macOS 13 or newer.\n' >&2
+    return 1
+  fi
+  if [ -d "$app" ]; then mv "$app" "$tmp_dir/old.app" || return 1; fi
+  if ! mv "$new_app" "$app"; then
+    if [ -d "$tmp_dir/old.app" ]; then mv "$tmp_dir/old.app" "$app"; fi
+    return 1
+  fi
+
+  # Tells tp which release the app is from.
+  record="$PREFIX/opt/turbopaseo/tpui-macos.json"
+  path="$(printf '%s' "$app" | sed 's/[\\"]/\\&/g')"
+  read -r sum _ <"$tmp_dir/$image.sha256"
+  mkdir -p "${record%/*}" &&
+    printf '{"tag":"%s","sha256":"%s","path":"%s"}\n' "$app_tag" "$sum" "$path" >"$record" || return 1
+  printf 'Installed TPUI %s in %s\n' "$app_tag" "$app"
+}
+
+latest="$(curl -fsS -o /dev/null -w '%{redirect_url}' "$releases/latest")"
+latest="${latest##*/releases/tag/}"
+case "$latest" in
+  '' | */*)
+    printf 'No release found at %s/latest\n' "$releases" >&2
+    exit 1
+    ;;
+esac
+
+asset="tp-$host"
+tp_tag="$(release_with "$asset")"
+if [ -z "$tp_tag" ]; then
+  printf 'No release has %s yet\n' "$asset" >&2
+  exit 1
+fi
+fetch "$tp_tag" "$asset"
 
 mkdir -p "$BIN_DIR"
 install -m 755 "$tmp_dir/$asset" "$new_tp"
 mv -f "$new_tp" "$BIN_DIR/tp"
 
-TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install
+app_missing=""
+if [ "$os" = Darwin ] && ! install_app; then app_missing=1; fi
+
+if [ "$tp_tag" = "$latest" ]; then
+  TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install </dev/null
+else
+  # tp itself takes only the latest release or a file.
+  fetch "$tp_tag" "paseo-$asset"
+  TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install "$tmp_dir/paseo-$asset" </dev/null
+fi
 
 case ":${PATH:-}:" in
   *":$BIN_DIR:"*) ;;
@@ -66,3 +169,8 @@ case ":${PATH:-}:" in
     printf '\nAdd %s to your PATH:\n  export PATH="%s:$PATH"\n' "$BIN_DIR" "$BIN_DIR"
     ;;
 esac
+
+if [ -n "$app_missing" ]; then
+  printf '\ntp and the daemon are installed, but TPUI is not\n' >&2
+  exit 1
+fi

@@ -112,7 +112,8 @@ impl AssistantQuote {
     fn observe_row(ui: &Ui, row: egui::Id, body: Rect) {
         let ctx = ui.ctx();
         let id = Self::id(ctx);
-        let under_pointer = ui.rect_contains_pointer(body);
+        // Only counts in a frame with a click, which paints everything.
+        let under_pointer = crate::pane::aside(|| ui.rect_contains_pointer(body));
         let active = ui.data_mut(|data| {
             let selection = data.get_temp_mut_or_default::<Self>(id);
             if under_pointer {
@@ -1035,14 +1036,39 @@ fn show_provider_subagent_timeline(
     let content_w = column_width(opts.content_width, avail_w);
     let side_pad = ((avail_w - content_w) * 0.5).floor();
 
+    let provider_tag = sub_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| format!("{} subagent", crate::state::provider_label_cow(id)))
+        .unwrap_or_else(|| "Internal subagent".to_owned());
     let about = desc.as_ref().and_then(|d| d.subtitle.as_deref().or(d.description.as_deref()));
     let about = about.map(|about| single_line_summary(about, SUMMARY_LENGTH)).unwrap_or_default();
     // Untitled subagents use description as title.
-    let about = if about.starts_with(&sub_title) { String::new() } else { about.into() };
+    let about = if about.starts_with(&sub_title) || about.is_empty() {
+        provider_tag
+    } else {
+        format!("{provider_tag} · {about}")
+    };
+    let parent_bar_title = desc
+        .as_ref()
+        .and_then(|d| d.parent_subagent_id.as_deref())
+        .and_then(|pid| {
+            state
+                .provider_subagents_of(parent_id)
+                .iter()
+                .find(|d| d.id == pid)
+                .map(|d| d.display_title().to_owned())
+        })
+        .unwrap_or_else(|| parent_title.clone());
     ui.spacing_mut().item_spacing.y = 0.0;
     let column = Rangef::new(ui.cursor().left() + side_pad, ui.cursor().left() + side_pad + content_w);
-    if show_subagent_bar(ui, &p, &parent_title, sub_status, [&sub_title, &about], anim_time, column) {
-        state.close_provider_subagent();
+    if show_subagent_bar(ui, &p, &parent_bar_title, sub_status, [&sub_title, &about], anim_time, column) {
+        if let Some(pid) = desc.as_ref().and_then(|d| d.parent_subagent_id.clone()) {
+            state.open_provider_subagent(parent_id.to_owned(), pid);
+        } else {
+            state.close_provider_subagent();
+        }
         return;
     }
 
@@ -3518,19 +3544,36 @@ fn tool_icon(label: &str, detail: Option<&ToolCallDetail>) -> Icon {
         "edit" | "write" => Icon::Pencil,
         "search" => Icon::Search,
         "fetch" => Icon::Globe,
-        "sub_agent" => Icon::Bot,
-        "plan" => Icon::ListChecks,
-        _ => match detail.and_then(|d| d.icon.as_deref()).unwrap_or_default() {
-            "square_terminal" => Icon::SquareTerminal,
-            "eye" => Icon::Eye,
-            "pencil" => Icon::Pencil,
-            "search" => Icon::Search,
-            "bot" => Icon::Bot,
-            "sparkles" => Icon::Sparkles,
-            "brain" => Icon::Brain,
-            "mic_vocal" => Icon::MicVocal,
-            _ => named_tool_icon(label),
+        "sub_agent" => match crate::subagents::classify_internal_subagent_call(label, detail)
+            .map(|call| call.action)
+        {
+            Some(crate::subagents::InternalSubagentAction::Message) => Icon::MessageSquare,
+            Some(crate::subagents::InternalSubagentAction::Wait) => Icon::Clock,
+            Some(crate::subagents::InternalSubagentAction::Stop) => Icon::CircleStop,
+            _ => Icon::Bot,
         },
+        "plan" => Icon::ListChecks,
+        _ => {
+            if let Some(call) = crate::subagents::classify_internal_subagent_call(label, detail) {
+                return match call.action {
+                    crate::subagents::InternalSubagentAction::Message => Icon::MessageSquare,
+                    crate::subagents::InternalSubagentAction::Wait => Icon::Clock,
+                    crate::subagents::InternalSubagentAction::Stop => Icon::CircleStop,
+                    _ => Icon::Bot,
+                };
+            }
+            match detail.and_then(|d| d.icon.as_deref()).unwrap_or_default() {
+                "square_terminal" => Icon::SquareTerminal,
+                "eye" => Icon::Eye,
+                "pencil" => Icon::Pencil,
+                "search" => Icon::Search,
+                "bot" => Icon::Bot,
+                "sparkles" => Icon::Sparkles,
+                "brain" => Icon::Brain,
+                "mic_vocal" => Icon::MicVocal,
+                _ => named_tool_icon(label),
+            }
+        }
     }
 }
 
@@ -3541,7 +3584,7 @@ fn named_tool_icon(label: &str) -> Icon {
         .split(|c: char| !c.is_alphanumeric())
         .find_map(|word| {
             Some(match word {
-                "agent" | "agents" => Icon::Bot,
+                "agent" | "agents" | "subagent" | "subagents" | "swarm" | "delegate" => Icon::Bot,
                 "message" => Icon::MessageSquare,
                 "browser" | "web" => Icon::Globe,
                 "terminal" | "terminals" | "script" | "scripts" | "execute" => Icon::SquareTerminal,
@@ -3631,19 +3674,25 @@ impl<'a> LinkedSubagent<'a> {
     }
 }
 
-/// Provider subagents started by `call_id` or referenced by `detail.child_session_id`.
+/// Provider subagents started by `call_id` or referenced by `detail.child_session_id` or internal
+/// subagent tool arguments/outputs (e.g. `send_message`, `SendMessage`, `send_input`, `wait_agent`,
+/// `close_agent`, `TaskOutput`, `manage_subagents`).
 pub(super) fn linked_subagents<'a>(
     provider_subagents: &'a [ProviderSubagentDescriptor],
     call_id: &str,
+    name: &str,
     detail: Option<&'a ToolCallDetail>,
 ) -> Vec<LinkedSubagent<'a>> {
-    let is_sub_agent = detail.is_some_and(|d| d.kind == "sub_agent");
+    let is_sub_agent = detail.is_some_and(|d| d.kind == "sub_agent")
+        || crate::subagents::classify_internal_subagent_call(name, detail).is_some();
     let child_session_id = detail
         .and_then(|d| d.child_session_id.as_deref())
         .filter(|id| !id.is_empty());
+    let referenced_ids = crate::subagents::referenced_subagent_ids(name, detail);
     let mut found = Vec::new();
     for desc in provider_subagents {
-        let matches_session = child_session_id == Some(desc.id.as_str());
+        let matches_session = child_session_id == Some(desc.id.as_str())
+            || referenced_ids.iter().any(|id| *id == desc.id);
         let matches_call = !call_id.is_empty()
             && (desc.tool_call_id.as_deref() == Some(call_id)
                 || (is_sub_agent && desc.id == call_id));
@@ -3756,7 +3805,7 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
     let kind = detail.as_ref().map_or("", |d| d.kind.as_str());
     let is_path = matches!(kind, "read" | "edit" | "write");
     let failed = status == "failed" || error.is_some();
-    let linked = linked_subagents(ctx.provider_subagents, call_id, detail.as_ref());
+    let linked = linked_subagents(ctx.provider_subagents, call_id, name, detail.as_ref());
     let single_desc = match linked.as_slice() {
         [LinkedSubagent::Descriptor(desc)] => Some(*desc),
         _ => None,
@@ -3772,12 +3821,14 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
     } else {
         *expanded
     };
-    let effective_label = if kind == "sub_agent"
-        && matches!(name.as_str(), "Sub-agent" | "Task")
+    let is_internal_subagent = kind == "sub_agent"
+        || crate::subagents::classify_internal_subagent_call(name, detail.as_ref()).is_some();
+    let effective_label = if is_internal_subagent
+        && crate::subagents::is_generic_subagent_label(name)
         && let Some(title) = single_desc
             .and_then(|d| d.title.as_deref())
             .map(str::trim)
-            .filter(|t| !t.is_empty() && !matches!(*t, "Sub-agent" | "Task" | "Codex subagent"))
+            .filter(|t| !t.is_empty() && !crate::subagents::is_generic_subagent_label(t))
     {
         title
     } else {
@@ -4944,7 +4995,7 @@ mod tests {
         let list = [codex, second, opencode];
 
         let detail = ToolCallDetail { kind: "sub_agent".into(), ..Default::default() };
-        let ids: Vec<_> = linked_subagents(&list, "call-1", Some(&detail))
+        let ids: Vec<_> = linked_subagents(&list, "call-1", "Sub-agent", Some(&detail))
             .into_iter()
             .map(|item| item.id())
             .collect();
@@ -4955,7 +5006,7 @@ mod tests {
             child_session_id: Some("ses-child".into()),
             ..Default::default()
         };
-        let ids: Vec<_> = linked_subagents(&list, "call-oc", Some(&oc_detail))
+        let ids: Vec<_> = linked_subagents(&list, "call-oc", "Task", Some(&oc_detail))
             .into_iter()
             .map(|item| item.id())
             .collect();
@@ -4966,11 +5017,51 @@ mod tests {
             child_session_id: Some("ses-unlisted".into()),
             ..Default::default()
         };
-        let ids: Vec<_> = linked_subagents(&list, "call-other", Some(&fallback_detail))
+        let ids: Vec<_> = linked_subagents(&list, "call-other", "Task", Some(&fallback_detail))
             .into_iter()
             .map(|item| item.id())
             .collect();
         assert_eq!(ids, ["ses-unlisted"]);
+
+        // Follow-up message and control calls link to active descriptors by referenced ID.
+        let agy_send = ToolCallDetail {
+            kind: "plain_text".into(),
+            label: Some("To thread-2".into()),
+            ..Default::default()
+        };
+        let ids: Vec<_> = linked_subagents(&list, "call-msg", "send_message", Some(&agy_send))
+            .into_iter()
+            .map(|item| item.id())
+            .collect();
+        assert_eq!(ids, ["thread-2"]);
+
+        let codex_send = ToolCallDetail {
+            kind: "unknown".into(),
+            input: Some(serde_json::json!({ "thread_id": "thread-1", "message": "Status?" }).into()),
+            ..Default::default()
+        };
+        let ids: Vec<_> = linked_subagents(&list, "call-inp", "send_input", Some(&codex_send))
+            .into_iter()
+            .map(|item| item.id())
+            .collect();
+        assert_eq!(ids, ["thread-1"]);
+    }
+
+    #[test]
+    fn internal_subagent_tool_icons_cover_all_providers() {
+        assert_eq!(tool_icon("Agent", None), Icon::Bot);
+        assert_eq!(tool_icon("spawn_agent", None), Icon::Bot);
+        assert_eq!(tool_icon("invoke_subagent", None), Icon::Bot);
+        assert_eq!(tool_icon("subagent", None), Icon::Bot);
+        assert_eq!(tool_icon("delegate_to_agent", None), Icon::Bot);
+        assert_eq!(tool_icon("run_workflow", None), Icon::Bot);
+        assert_eq!(tool_icon("swarm", None), Icon::Bot);
+        assert_eq!(tool_icon("SendMessage", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("send_input", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("send_message", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("wait_agent", None), Icon::Clock);
+        assert_eq!(tool_icon("close_agent", None), Icon::CircleStop);
+        assert_eq!(tool_icon("TaskStop", None), Icon::CircleStop);
     }
 
     #[test]

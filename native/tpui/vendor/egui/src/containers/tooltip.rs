@@ -260,6 +260,8 @@ impl Tooltip<'_> {
         if response.ctx.memory(|mem| mem.everything_is_visible()) {
             return true;
         }
+        // Also where something else keeps it from being shown for now.
+        crate::PointerReads::widget(response.id);
 
         if response.ctx.is_inspecting_widgets() && response.is_tooltip_open() {
             // Keep the tooltip open so the user can move the pointer over it to inspect it.
@@ -358,6 +360,9 @@ impl Tooltip<'_> {
             // Similarly, clicking should hide the existing tooltip.
             // Only hovering should lead to a tooltip, not clicking.
             // The offset is only to allow small movement just right after the click.
+            if response.has_pointer() {
+                crate::PointerReads::note(|reads| reads.moves.push(response.interact_rect));
+            }
             return false;
         }
 
@@ -368,21 +373,6 @@ impl Tooltip<'_> {
                 // Handle the case of a big tooltip that covers the widget:
                 return true;
             }
-        }
-
-        let already_open_tooltip = response
-            .ctx
-            .prev_pass_state(|fs| fs.layers.get(&response.layer_id)?.widget_with_tooltip);
-        let is_other_tooltip_open = already_open_tooltip.is_some_and(|already_open_tooltip| {
-            already_open_tooltip != response.id
-                // A widget may take over the tooltip from a container it is inside of:
-                && !response.ctx.viewport(|vp| {
-                    is_descendant_of(&vp.this_pass.widgets, response.id, already_open_tooltip)
-                })
-        });
-        if is_other_tooltip_open {
-            // We only allow one tooltip per layer. First one wins. It is up to that tooltip to close itself.
-            return false;
         }
 
         // Fast early-outs:
@@ -405,6 +395,23 @@ impl Tooltip<'_> {
             return false;
         }
 
+        let already_open_tooltip = response
+            .ctx
+            .prev_pass_state(|fs| fs.layers.get(&response.layer_id)?.widget_with_tooltip);
+        let is_other_tooltip_open = already_open_tooltip.is_some_and(|already_open_tooltip| {
+            already_open_tooltip != response.id
+                // A widget may take over the tooltip from a container it is inside of:
+                && !response.ctx.viewport(|vp| {
+                    is_descendant_of(&vp.this_pass.widgets, response.id, already_open_tooltip)
+                })
+        });
+        if is_other_tooltip_open {
+            // We only allow one tooltip per layer. First one wins. It is up to that tooltip to close itself.
+            // By the next frame it has.
+            response.ctx.request_repaint();
+            return false;
+        }
+
         // There is a tooltip_delay before showing the first tooltip,
         // but once one tooltip is show, moving the mouse cursor to
         // another widget should show the tooltip for that widget right away.
@@ -414,22 +421,22 @@ impl Tooltip<'_> {
             Self::seconds_since_last_tooltip(&response.ctx) < tooltip_grace_time;
 
         if !tooltip_was_recently_shown && !is_our_tooltip_open {
+            let time_since_last_interaction = time_since_last_scroll
+                .min(time_since_last_pointer_movement)
+                .min(time_since_last_click);
+            let time_til_tooltip = tooltip_delay - time_since_last_interaction;
+
             if style.interaction.show_tooltips_only_when_still {
                 // We only show the tooltip when the mouse pointer is still.
                 if !response
                     .ctx
                     .input(|i| i.pointer.is_still() && !i.is_scrolling())
                 {
-                    // wait for mouse to stop
-                    response.ctx.request_repaint();
+                    // Wait for the mouse to stop. The tooltip does not come before `time_til_tooltip`.
+                    response.ctx.request_repaint_after_secs(time_til_tooltip.max(0.0));
                     return false;
                 }
             }
-
-            let time_since_last_interaction = time_since_last_scroll
-                .min(time_since_last_pointer_movement)
-                .min(time_since_last_click);
-            let time_til_tooltip = tooltip_delay - time_since_last_interaction;
 
             if 0.0 < time_til_tooltip {
                 // Wait until the mouse has been still for a while
