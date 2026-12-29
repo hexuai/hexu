@@ -123,6 +123,89 @@ TPUI_SLOW_FRAMES=3 TPUI_SCRIPT=... <bench build>              # lists the frames
 TPUI_FILM=key.ctrl+K TPUI_SHOTS=<folder> TPUI_SCRIPT=... <bench build>   # saves the frames of a part
 ```
 
+### Second pass (`b3b9a09`)
+
+2026-12-29, same machine, window and stand-in daemon. `release` builds in turns, host load 7 to 21. By then
+[drawing on a thread](#drawing-without-vsync) and shared spinners were on `main`.
+
+The first opening of each of 18 pages, the palette and Vibe Mode, three runs each. It is the slowest frame, as
+the median of the runs:
+
+| First opening | Before | After |
+| --- | ---: | ---: |
+| Agent graph | 46.0 M, 9.4 ms | 34.2 M, 4.9 ms |
+| Task board | 43.6 M, 5.4 ms | 33.5 M, 5.4 ms |
+| Settings | 36.5 M, 6.6 ms | 21.3 M, 4.1 ms |
+| First letter in the palette | 35.0 M, 3.6 ms | 19.4 M, 4.5 ms |
+| Vibe Mode | 34.4 M, 3.4 ms | 33.5 M, 4.3 ms |
+| YOLO mode | 22.8 M, 3.4 ms | 17.2 M, 2.8 ms |
+| The other 14 pages | 10.1–19.7 M, 2.0–3.7 ms | 5.4–13.0 M, 1.5–4.8 ms |
+
+The same action again, four runs with 4 to 8 repetitions each, slowest frame of each:
+
+| Action | Instructions before | After | Median, ms | Slowest of all, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Open the agent graph | 32.9 M | 14.1 M | 4.8 → 2.5 | 9.6 → 10.4 |
+| Close a tab | 30.8 M | 19.2 M | 3.7 → 2.7 | 6.7 → 4.7 |
+| Change the theme | 24.1 M | 13.9 M | 3.4 → 2.6 | 4.6 → 3.9 |
+| Next tab | 23.1 M | 16.1 M | 4.0 → 3.0 | 5.6 → 5.5 |
+| Open the task board | 20.7 M | 14.2 M | 2.7 → 2.9 | 5.8 → 6.9 |
+| First letter in the palette | 18.5 M | 16.4 M | 4.2 → 3.8 | 8.5 → 7.1 |
+| Vibe Mode | 14.5 M | 13.9 M | 2.2 → 1.9 | 5.6 → 5.7 |
+| Click a workspace | 13.6 M | 10.0 M | 2.1 → 2.1 | 5.9 → 5.0 |
+| Open the command palette | 11.7 M | 7.5 M | 2.5 → 2.4 | 3.5 → 7.4 |
+| Open the settings | 10.5 M | 6.2 M | 2.1 → 1.5 | 8.3 → 2.9 |
+
+After the first 12 s one of 24,319 refreshes had no new frame, in the agent graph. Before, none of 24,313 had.
+Both builds miss one to two per run in the first 12 s.
+
+What goes on by itself, eight pairs of short runs at a load of 3 to 9. Medians of p50 / p95 / p99 of the whole
+frame of the UI thread, and the p50 of the instructions:
+
+| Part | Before | After |
+| --- | ---: | ---: |
+| Pointer over rows | 0.19 / 0.60 / 0.84 ms, 0.6 M | 0.13 / 0.27 / 0.44 ms, 0.6 M |
+| Scroll the sidebar | 0.26 / 0.55 / 0.73 ms, 1.4 M | 0.21 / 0.37 / 0.45 ms, 1.4 M |
+| Scroll a conversation | 0.30 / 1.00 / 1.21 ms, 1.4 M | 0.29 / 0.69 / 1.01 ms, 1.4 M |
+| Type a message | 0.31 / 1.87 / 2.32 ms, 1.0 M | 0.28 / 1.65 / 1.97 ms, 0.6 M |
+| Task board with spinners | 0.51 / 1.46 / 1.95 ms, 4.2 M | 0.44 / 0.84 / 1.25 ms, 4.1 M |
+| Agent graph turning | 2.15 / 3.56 / 5.10 ms, 18.4 M | 0.68 / 1.56 / 2.15 ms, 4.9 M |
+
+All p50 are below the budget of 1 ms. The p95 of typing and of the agent graph is above it. After the warm-up
+none of 11,377 refreshes was without a new frame, before 9 of 11,368. One run took 2.4 s of CPU time instead
+of 3.5 s (median). Peak memory in the runs above was 260–273 MiB, before 274–282.
+
+What changed:
+
+- The [agent graph](#on-the-gpu) is drawn by a shader of its own.
+- A click or key drops the kept panels. In the frame after it, a panel whose shapes come out the same takes
+  its triangles on the GPU over instead of making and copying them again.
+- When a panel asks for a second pass of a frame, only that panel is painted again.
+- A loaded history, a compact update of an agent or a workspace, terminal output and what the graph reads mark
+  only the panels that show them. Each had the whole window painted.
+- The layout of a text no longer depends on its color, so another theme lays out no text again.
+- [`epaint`](../../native/tpui/vendor/README.md) keeps the plans that `harfrust` shapes texts with. It made one
+  for each new text. Its glyph atlas starts four times as high, because a frame in which it grows is laid out
+  twice.
+- `memcpy`, `roundf` and the like come from glibc. `zig cc` links those of its compiler runtime, which do not
+  use the vector instructions of the CPU. Alone it saves 1 to 2% of the instructions.
+
+Rejected:
+
+- Sine and cosine from glibc: their last bit differs, and so did 4 frames of the digest.
+- To keep the other rows of a panel that asks for a second pass: rows measured in the first one got another
+  height, in 70 frames of the digest.
+
+Checks:
+
+- 1,643 tests passed, and 104 of `epaint`. With 14 faults planted one at a time behind the new ones, each made
+  a test fail that was written for it.
+- `--bench-digest`: none of 1,345 frames differs. The compared build had the old height of the glyph atlas,
+  which changes all texture coordinates. Four frames of the sidebar show a time and differ between runs hours
+  apart, on `main` too.
+- Pictures of the window on the GPU differ from those of `main` by more than 2% in at most 241 of 2.25 million
+  pixels, where something moves.
+
 ## Painting a full terminal
 
 2026-12-29, 4-core cloud VM, `bench-fast` build, median of 349 frames: 200 by 50 cells, each with a letter,
@@ -368,13 +451,27 @@ What changed:
   scale, the tessellation options or the activity change.
 - All lines share one list of points, and the mesh takes over the memory of the last one.
 
-The whole frame is still about four times the budget of 1 ms. The UI thread has 120,000 cache misses
-per frame. The triangles are written, copied by the tessellator and copied again for the GPU. Drawing
-planets, lights and lines as instances with an own shader would avoid most of that. GPU time was not
-measured.
+The whole frame was still about four times the budget of 1 ms. The UI thread had 120,000 cache misses
+per frame. The triangles are written, copied by the tessellator and copied again for the GPU. The
+[shader](#on-the-gpu) avoids that. GPU time was not measured.
 
 Tried and rejected: inlining the projection of a point, and writing a sprite at once without sine and
 cosine when it is not turned. Instructions rose by 2–4 %, cycles stayed within the noise.
+
+### On the GPU
+
+2026-12-29, on `b3b9a09`. The UI thread writes one entry of 64 bytes per light, link, ring and planet, and
+[`graph.wgsl`](../../native/tpui/src/ui/agent_graph/graph.wgsl) works out the triangles. The table of the [second
+pass](#second-pass-b3b9a09) has the times: 18.4 M instructions become 4.9 M, and a p50 of 2.15 ms becomes 0.68
+ms, with 320 agents at 3840×2160. The p50 of the drawing thread went from 0.74 to 0.30 ms. The time of the GPU
+itself was not measured.
+
+OpenGL and a graph that fades in or out are drawn from triangles of the CPU as before.
+
+The picture is not bit for bit the same, because the GPU rounds in other places. A test draws six views both
+ways on a software renderer: the mean difference is 0.0003 to 0.0012 of 255 steps, and at most 93 of 4.2
+million values are off by more than 3. Links 7% wider, glows 4% larger or 4% dimmer each make it fail. It
+needs a Vulkan driver and says so when there is none.
 
 ## Sidebar with one-row projects and bundles
 

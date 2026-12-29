@@ -1,17 +1,18 @@
 //! The textures of the agent graph, computed once: lights, nebulae and the surfaces of planets.
 //! One texture holds them all, so the whole sky is a few draw calls.
 
+use super::gpu::Picture;
 use crate::agent_graph::{Vec3, chance};
 use egui::epaint::Vertex;
 use egui::{Color32, ColorImage, Mesh, Pos2, TextureId, Vec2};
 use std::f32::consts::{PI, TAU};
 use std::sync::{Arc, LazyLock};
 
-const WIDTH: usize = 1024;
-const HEIGHT: usize = 768;
+pub(super) const WIDTH: usize = 1024;
+pub(super) const HEIGHT: usize = 768;
 /// Pixels around a planet. The texture holds two turns, so that any half of one lies in a row.
-const TURN: usize = 256;
-const SURFACE_HEIGHT: usize = 128;
+pub(super) const TURN: usize = 256;
+pub(super) const SURFACE_HEIGHT: usize = 128;
 pub const SURFACES: usize = 6;
 
 /// A part of the texture, in pixels.
@@ -32,9 +33,18 @@ pub const BALL: Cell = Cell { x: 0, y: 640, size: 128 };
 /// A thin circle.
 pub const CIRCLE: Cell = Cell { x: 128, y: 640, size: 128 };
 /// A line of light, bright along its middle.
-const BEAM: Cell = Cell { x: 256, y: 640, size: 128 };
+pub(super) const BEAM: Cell = Cell { x: 256, y: 640, size: 128 };
 
 impl Cell {
+    pub(super) fn pixels(self) -> [usize; 3] {
+        [self.x, self.y, self.size]
+    }
+
+    /// Its place and size in one number, ten bits each.
+    pub(super) fn packed(self) -> u32 {
+        (self.x | self.y << 10 | self.size << 20) as u32
+    }
+
     /// The texture coordinates of a point in the cell, whose sides are 0 and 1.
     fn uv(self, x: f32, y: f32) -> Pos2 {
         // Half-pixel inset prevents neighbor bleed.
@@ -236,6 +246,8 @@ fn lit(x: f32, y: f32) -> f32 {
 /// Batches atlas-textured primitives in draw order.
 pub struct Canvas {
     pub mesh: Mesh,
+    /// Takes what is drawn instead of `mesh`, if the GPU makes the triangles.
+    pub picture: Option<Picture>,
     line: Vec<(Pos2, f32, Color32)>,
 }
 
@@ -249,12 +261,20 @@ impl Canvas {
         let mut mesh = Arc::try_unwrap(last).unwrap_or_default();
         mesh.clear();
         mesh.texture_id = texture;
-        Self { mesh, line: Vec::new() }
+        Self { mesh, picture: None, line: Vec::new() }
+    }
+
+    pub fn for_gpu(picture: Picture) -> Self {
+        Self { mesh: Mesh::default(), picture: Some(picture), line: Vec::new() }
     }
 
     pub fn sprite(&mut self, cell: Cell, at: Pos2, half: Vec2, turn: f32, color: Color32) {
-        let first = self.mesh.vertices.len() as u32;
         let (sin, cos) = turn.sin_cos();
+        if let Some(picture) = &mut self.picture {
+            picture.sprite(cell, at, half, (cos, sin), color);
+            return;
+        }
+        let first = self.mesh.vertices.len() as u32;
         for (x, y) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             let (dx, dy) = (x * half.x, y * half.y);
             self.mesh.vertices.push(Vertex {
@@ -282,16 +302,25 @@ impl Canvas {
 
     /// A line of light through `points`, each with its width and colour.
     pub fn beam(&mut self, points: &[(Pos2, f32, Color32)]) {
-        let first = self.mesh.vertices.len() as u32;
         let last = points.len().saturating_sub(1);
-        let ends = [BEAM.uv(0.5, 0.0), BEAM.uv(0.5, 1.0)];
-        self.mesh.vertices.extend(points.iter().enumerate().flat_map(|(i, &(at, width, color))| {
+        let edges = points.iter().enumerate().map(|(i, &(at, width, color))| {
             let way = points[(i + 1).min(last)].0 - points[i.saturating_sub(1)].0;
             let far = length(way);
             let way = if far > 0.0 { way / far } else { way };
             // The texture is dark at its edges, so the quad is wider than the line.
             let side = way.rot90() * width * 1.4;
-            [Vertex { pos: at + side, uv: ends[0], color }, Vertex { pos: at - side, uv: ends[1], color }]
+            ([at + side, at - side], color)
+        });
+        if let Some(picture) = &mut self.picture {
+            for (from, to) in edges.clone().zip(edges.skip(1)) {
+                picture.piece(from, to);
+            }
+            return;
+        }
+        let first = self.mesh.vertices.len() as u32;
+        let ends = [BEAM.uv(0.5, 0.0), BEAM.uv(0.5, 1.0)];
+        self.mesh.vertices.extend(edges.flat_map(|([left, right], color)| {
+            [Vertex { pos: left, uv: ends[0], color }, Vertex { pos: right, uv: ends[1], color }]
         }));
         self.mesh.indices.extend((1..points.len() as u32).flat_map(|i| {
             let at = first + i * 2;
@@ -301,7 +330,11 @@ impl Canvas {
 
     /// A turning ball. `heat` makes it shine by itself. `wrap` keeps what only its spin moves.
     pub fn planet(&mut self, at: Pos2, radius: f32, look: &Planet, wrap: &mut Wrap) {
-        let face = &FACES[if radius > 70.0 { 2 } else if radius > 28.0 { 1 } else { 0 }];
+        if let Some(picture) = &mut self.picture {
+            picture.planet(at, radius, look);
+            return;
+        }
+        let face = &FACES[face_for(radius)];
         wrap.fit(face, look);
         let left = surface_origin(look.surface).0 as f32;
         let spin = look.spin.rem_euclid(1.0);
@@ -340,6 +373,30 @@ const RINGS: [f32; 7] = [0.0, 0.3, 0.55, 0.75, 0.89, 0.97, 1.0];
 
 /// The points of a planet for its size on the screen.
 static FACES: LazyLock<[Face; 3]> = LazyLock::new(|| [22, 36, 56].map(Face::new));
+
+/// Which of the [`FACES`] a planet of this radius has.
+pub(super) fn face_for(radius: f32) -> usize {
+    if radius > 70.0 {
+        2
+    } else if radius > 28.0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// The points and triangles of a planet for the shader: the way from the middle, how far out, 1 at the
+/// clear edge, the height towards the viewer, the light, and how white it is when it shines.
+pub(super) fn face(size: usize) -> (Vec<[f32; 8]>, Vec<u32>) {
+    let face = &FACES[size];
+    let points = face.points.iter().enumerate().map(|(i, point)| {
+        let ring = i / face.sectors;
+        let edge = f32::from(u8::from(ring == RINGS.len()));
+        let out = RINGS[ring.min(RINGS.len() - 1)];
+        [point.way.x, point.way.y, out, edge, point.normal[2], point.lit, point.white, 0.0]
+    });
+    (points.collect(), face.triangles.clone())
+}
 
 struct Face {
     sectors: usize,

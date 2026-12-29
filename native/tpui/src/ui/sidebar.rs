@@ -1406,7 +1406,7 @@ fn show_list(
                             for id in members {
                                 (state.workspace_status(id) as u8).hash(&mut look);
                             }
-                            false
+                            members.iter().any(|id| pane::is_listed_changed(id))
                         }
                     };
                     let part = Part {
