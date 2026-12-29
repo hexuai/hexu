@@ -1,6 +1,6 @@
 mod themes;
 
-use crate::config::{AlertMode, DensityPreset, SidebarSort, SidebarTrailing};
+use crate::config::{AlertMode, DensityPreset, SavedHost, SidebarSort, SidebarTrailing};
 use crate::diff_cache::format_file_size;
 use crate::flow;
 use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
@@ -2460,7 +2460,19 @@ fn footer_host_label(state: &AppState) -> &str {
         .map_or("Select host", |host| host.label.as_str())
 }
 
+/// What a row of the host menu says after its label. `connected` is the name of the current host.
+fn host_detail<'a>(host: &SavedHost, connected: Option<&'a str>) -> &'a str {
+    if host.is_relay {
+        return "relay";
+    }
+    connected.filter(|name| *name != host.label).unwrap_or_default()
+}
+
 fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f32) {
+    let connected = match &state.connection {
+        ConnectionState::Connected(info) => Some(info.hostname.as_str()),
+        _ => None,
+    };
     let (label, tip) = match &state.connection {
         ConnectionState::Connected(info) => {
             let host = if info.hostname.is_empty() {
@@ -2496,7 +2508,7 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
             let row = MenuRow {
                 icon: Some(Icon::Server),
                 label: &host.label,
-                detail: if host.is_relay { "relay" } else { "" },
+                detail: host_detail(host, connected.filter(|_| current)),
                 selected: current,
                 ..Default::default()
             };
@@ -2519,5 +2531,26 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     if let Some(host) = switch_to {
         state.connect_to(host.ws_url, host.password);
         state.show_toast(format!("Switching to {}", host.label));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_host_menu_names_the_computer_behind_a_label() {
+        let host = |label: &str, is_relay| SavedHost {
+            id: "h".into(),
+            label: label.into(),
+            ws_url: "ws://127.0.0.1:6767/ws".into(),
+            password: None,
+            is_relay,
+            status: String::new(),
+        };
+        assert_eq!(host_detail(&host("Local daemon", false), Some("devbox")), "devbox");
+        assert_eq!(host_detail(&host("devbox", false), Some("devbox")), "");
+        assert_eq!(host_detail(&host("Office", false), None), "");
+        assert_eq!(host_detail(&host("Office", true), Some("devbox")), "relay");
     }
 }
