@@ -647,10 +647,11 @@ fn disk_space(path: &Path) -> Option<DiskSpace> {
             }
             stat.assume_init()
         };
-        let free = stat.f_bavail.saturating_mul(stat.f_frsize);
+        // Block counts have 32 bits on macOS.
+        let bytes = |blocks: libc::fsblkcnt_t| (blocks as u64).saturating_mul(stat.f_frsize);
         Some(DiskSpace {
-            total: stat.f_blocks.saturating_mul(stat.f_frsize),
-            free,
+            total: bytes(stat.f_blocks),
+            free: bytes(stat.f_bavail),
         })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]

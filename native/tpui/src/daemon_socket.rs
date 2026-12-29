@@ -639,7 +639,12 @@ fn recv_scm_rights_fds(sock_fd: i32) -> Option<Vec<i32>> {
     msg.msg_control = cbuf.as_mut_ptr().cast();
     msg.msg_controllen = cbuf.len() as _;
 
-    let n = unsafe { libc::recvmsg(sock_fd, &mut msg, libc::MSG_CMSG_CLOEXEC) };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let flags = libc::MSG_CMSG_CLOEXEC;
+    // Apple systems have no such flag: each descriptor is marked below.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let flags = 0;
+    let n = unsafe { libc::recvmsg(sock_fd, &mut msg, flags) };
     if n <= 0 {
         return None;
     }
@@ -652,7 +657,10 @@ fn recv_scm_rights_fds(sock_fd: i32) -> Option<Vec<i32>> {
                 let count = (data_len / std::mem::size_of::<i32>()).min(4);
                 let ptr = libc::CMSG_DATA(cmsg) as *const i32;
                 for i in 0..count {
-                    out.push(std::ptr::read_unaligned(ptr.add(i)));
+                    let fd = std::ptr::read_unaligned(ptr.add(i));
+                    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    out.push(fd);
                 }
                 break;
             }
