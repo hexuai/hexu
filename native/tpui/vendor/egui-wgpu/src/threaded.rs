@@ -254,7 +254,7 @@ impl Painter {
         let mut primitives = core::mem::take(&mut self.spare);
         copy(clipped_primitives, &mut primitives);
         // Here, not on the thread: the event loop holds back the next redraw from now on.
-        window.pre_present_notify();
+        self.surface_config.pace(window);
         let job = Job {
             painter,
             viewport_id,

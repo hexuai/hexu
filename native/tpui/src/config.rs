@@ -922,6 +922,9 @@ pub struct AppConfig {
     /// Moves the dust and the mark on the empty page of a new conversation.
     #[serde(default = "default_true")]
     pub animate_home: bool,
+    /// Draws no more frames than the display shows. Off, motion is drawn as fast as it can be.
+    #[serde(default = "default_true")]
+    pub vsync: bool,
     /// Downloads and installs new releases, in a build that updates itself.
     #[serde(default = "default_true")]
     pub download_updates: bool,
@@ -1010,6 +1013,7 @@ impl Default for AppConfig {
             zen_mode: false,
             animate_interface: true,
             animate_home: true,
+            vsync: true,
             download_updates: true,
             restart_on_update: true,
             experimental_plugin_catalog: false,

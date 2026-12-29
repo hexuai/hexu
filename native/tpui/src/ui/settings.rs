@@ -603,6 +603,15 @@ fn show_appearance_section(
             action.config_changed |= toggle_switch(ui, p, &mut config.animate_home, title);
         });
     });
+    section_gap(ui);
+    section_heading(ui, p, "Frame rate", "How often the window is drawn while something moves.");
+    card(ui, p, |ui| {
+        let title = "VSync";
+        let detail = "Match the refresh rate of the display. Off draws as many frames as possible, which uses more power and may tear.";
+        setting_row(ui, p, title, detail, |ui| {
+            action.config_changed |= toggle_switch(ui, p, &mut config.vsync, title);
+        });
+    });
 }
 
 /// A miniature of the app in the colours of a theme above its name. A theme that is light or dark

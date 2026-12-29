@@ -258,6 +258,28 @@
  pub mod winit;
  
  use std::sync::Arc;
+@@ -100,6 +105,21 @@
+     };
+ }
+ 
++#[cfg(feature = "winit")]
++impl SurfaceConfig {
++    /// Holds the next redraw of `window` back until the Wayland compositor asks for a frame. A
++    /// focused window without vsync does not wait.
++    pub(crate) fn pace(&self, window: &::winit::window::Window) {
++        let waits = !matches!(
++            self.present_mode,
++            wgpu::PresentMode::AutoNoVsync | wgpu::PresentMode::Immediate | wgpu::PresentMode::Mailbox
++        );
++        if waits || !window.has_focus() {
++            window.pre_present_notify();
++        }
++    }
++}
++
+ /// Access to the render state for egui.
+ #[derive(Clone)]
+ pub struct RenderState {
 --- a/egui-wgpu/src/renderer.rs
 +++ b/egui-wgpu/src/renderer.rs
 @@ -140,6 +140,13 @@
@@ -562,7 +584,7 @@
 +        let mut primitives = core::mem::take(&mut self.spare);
 +        copy(clipped_primitives, &mut primitives);
 +        // Here, not on the thread: the event loop holds back the next redraw from now on.
-+        window.pre_present_notify();
++        self.surface_config.pace(window);
 +        let job = Job {
 +            painter,
 +            viewport_id,
@@ -710,7 +732,14 @@
                          // Because of ownership, I could not find an easy way to do a full recovery here,
                          // as that would involve dropping the old surface and creating a new one.
                          // For now, we defer the recreation to the beginning of the next frame (which
-@@ -1099,6 +1115,7 @@
+@@ -1093,12 +1109,13 @@
+         };
+ 
+         if let Some(output_frame) = output_frame {
+-            window.pre_present_notify();
++            self.config.surface.pace(window);
+ 
+             profiling::scope!("present");
              // wgpu doesn't document where vsync can happen. Maybe here?
              let start = web_time::Instant::now();
              render_state.queue.present(output_frame);

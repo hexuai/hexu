@@ -1109,7 +1109,7 @@ impl Painter {
         };
 
         if let Some(output_frame) = output_frame {
-            window.pre_present_notify();
+            self.config.surface.pace(window);
 
             profiling::scope!("present");
             // wgpu doesn't document where vsync can happen. Maybe here?

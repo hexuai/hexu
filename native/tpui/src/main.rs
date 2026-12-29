@@ -305,6 +305,7 @@ impl PaseoApp {
         }
         // After the eframe and GPU driver threads have spawned, so that only the UI thread is
         // promoted.
+        perf::set_frame_threads_realtime(state.config.vsync);
         perf::promote_ui_thread_realtime();
         startup_perf::mark("app_new_end");
         Self {
@@ -388,6 +389,16 @@ impl PaseoApp {
     }
 }
 
+/// `surface` with frames that wait for the display, or do not. Without support for the latter they wait.
+fn with_vsync(
+    surface: eframe::egui_wgpu::SurfaceConfig,
+    vsync: bool,
+) -> eframe::egui_wgpu::SurfaceConfig {
+    use eframe::wgpu::PresentMode;
+    let present_mode = if vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync };
+    eframe::egui_wgpu::SurfaceConfig { present_mode, ..surface }
+}
+
 impl eframe::App for PaseoApp {
     #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
@@ -426,6 +437,14 @@ impl eframe::App for PaseoApp {
             startup_perf::mark("first_ui_start");
         }
         self.shown_at = Some(ui.input(|i| i.time));
+        if let Some(surface) = frame.wgpu_surface_config() {
+            let vsync = self.state.config.vsync;
+            let wanted = with_vsync(surface, vsync);
+            if wanted != surface {
+                frame.set_wgpu_surface_config(wanted);
+                perf::set_frame_threads_realtime(vsync);
+            }
+        }
         crash::set_page(self.state.active_view);
         #[cfg(target_os = "ios")]
         ios_host::poll(&mut self.state);
@@ -1197,6 +1216,11 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: args.renderer.unwrap_or_default(),
         wgpu_options,
+        #[cfg(not(target_os = "ios"))]
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: config.vsync,
+            ..Default::default()
+        },
         viewport,
         clipboard_shortcuts: false,
         ..Default::default()
@@ -1237,4 +1261,21 @@ fn main() -> eframe::Result {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod vsync_tests {
+    use super::with_vsync;
+    use eframe::{egui_wgpu::SurfaceConfig, wgpu::PresentMode};
+
+    #[test]
+    fn vsync_is_on_unless_turned_off_and_changes_only_the_present_mode() {
+        let old: crate::config::AppConfig = serde_json::from_str("{}").expect("an old config");
+        assert!(old.vsync);
+        let surface = SurfaceConfig::HIGH_THROUGHPUT;
+        assert_eq!(with_vsync(surface, true), surface);
+        let off = with_vsync(surface, false);
+        assert_eq!(off, SurfaceConfig { present_mode: PresentMode::AutoNoVsync, ..surface });
+        assert_eq!(with_vsync(off, true), surface);
+    }
 }

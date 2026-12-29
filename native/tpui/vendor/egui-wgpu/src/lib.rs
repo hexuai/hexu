@@ -105,6 +105,21 @@ impl SurfaceConfig {
     };
 }
 
+#[cfg(feature = "winit")]
+impl SurfaceConfig {
+    /// Holds the next redraw of `window` back until the Wayland compositor asks for a frame. A
+    /// focused window without vsync does not wait.
+    pub(crate) fn pace(&self, window: &::winit::window::Window) {
+        let waits = !matches!(
+            self.present_mode,
+            wgpu::PresentMode::AutoNoVsync | wgpu::PresentMode::Immediate | wgpu::PresentMode::Mailbox
+        );
+        if waits || !window.has_focus() {
+            window.pre_present_notify();
+        }
+    }
+}
+
 /// Access to the render state for egui.
 #[derive(Clone)]
 pub struct RenderState {

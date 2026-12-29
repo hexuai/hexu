@@ -9,6 +9,8 @@
   of its own.
 - `egui-wgpu` can paint on a thread of its own ([`threaded.rs`](egui-wgpu/src/threaded.rs)), so that the UI
   thread does not wait for the driver. `main.rs` turns it on for Linux with `winit::use_thread`.
+- `egui-wgpu` draws a focused window without waiting for the Wayland compositor when vsync is off. Otherwise
+  winit holds each redraw back until the next refresh.
 
 The tests of `tpui` do not include those in these crates. Run them with
 `cargo test --manifest-path vendor/egui-wgpu/Cargo.toml --features winit,x11 --lib`, and delete the

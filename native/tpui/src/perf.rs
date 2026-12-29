@@ -29,26 +29,53 @@ pub fn boost_ui_thread_priority() {
     }
 }
 
+/// The threads that draw frames, and whether they are real-time.
+#[cfg(target_os = "linux")]
+static FRAME_THREADS: std::sync::Mutex<(bool, Vec<libc::pid_t>)> = std::sync::Mutex::new((true, Vec::new()));
+
 /// Promotes the calling thread to Linux real-time round-robin (`SCHED_RR | SCHED_RESET_ON_FORK`)
 /// so typing, navigation, and scrolling preempt normal CFS/EEVDF workloads in < 50 µs even under
 /// extreme system load (500+). Call after `eframe`/GPU driver threads are created so only the UI
 /// thread and the one that draws hold real-time priority. Falls back to `boost_ui_thread_priority` when unprivileged.
+/// While [`set_frame_threads_realtime`] is off, the promotion waits until it is on.
 pub fn promote_ui_thread_realtime() {
     boost_ui_thread_priority();
     #[cfg(target_os = "linux")]
     {
-        // Priority 5 sits well below kernel audio/compositor RT threads while strictly preempting
-        // every SCHED_OTHER / SCHED_BATCH / SCHED_IDLE task. `SCHED_RESET_ON_FORK` ensures
-        // spawned child processes never inherit real-time scheduling.
-        let param = libc::sched_param { sched_priority: 5 };
-        // SAFETY: valid policy/param for calling thread (pid 0); failures are ignored.
-        unsafe {
-            let _ = libc::sched_setscheduler(
-                0,
-                libc::SCHED_RR | libc::SCHED_RESET_ON_FORK,
-                &param,
-            );
+        // SAFETY: takes no arguments and cannot fail.
+        let thread = unsafe { libc::gettid() };
+        let mut threads = FRAME_THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        threads.1.push(thread);
+        set_realtime(thread, threads.0);
+    }
+}
+
+/// Turns real-time scheduling of the promoted threads on or off. Without vsync they hardly ever
+/// wait, and a real-time thread that does not wait starves every normal thread on its core.
+pub fn set_frame_threads_realtime(on: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        let mut threads = FRAME_THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        threads.0 = on;
+        for thread in &threads.1 {
+            set_realtime(*thread, on);
         }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = on;
+}
+
+#[cfg(target_os = "linux")]
+fn set_realtime(thread: libc::pid_t, on: bool) {
+    // Priority 5 sits well below kernel audio/compositor RT threads while strictly preempting
+    // every SCHED_OTHER / SCHED_BATCH / SCHED_IDLE task. `SCHED_RESET_ON_FORK` ensures
+    // spawned child processes never inherit real-time scheduling, and only a privileged thread
+    // may clear it.
+    let (policy, sched_priority) = if on { (libc::SCHED_RR, 5) } else { (libc::SCHED_OTHER, 0) };
+    let param = libc::sched_param { sched_priority };
+    // SAFETY: valid policy/param for a thread of this process; failures are ignored.
+    unsafe {
+        let _ = libc::sched_setscheduler(thread, policy | libc::SCHED_RESET_ON_FORK, &param);
     }
 }
 
@@ -258,6 +285,19 @@ mod tests {
             }
             libc::munmap(at, PAGES * PAGE);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_thread_that_draws_leaves_realtime_from_another_thread() {
+        let thread = unsafe { libc::gettid() };
+        set_realtime(thread, true);
+        if unsafe { libc::sched_getscheduler(0) } & !libc::SCHED_RESET_ON_FORK != libc::SCHED_RR {
+            eprintln!("did not run: real-time scheduling is not allowed here");
+            return;
+        }
+        std::thread::spawn(move || set_realtime(thread, false)).join().expect("the other thread finished");
+        assert_eq!(unsafe { libc::sched_getscheduler(0) } & !libc::SCHED_RESET_ON_FORK, libc::SCHED_OTHER);
     }
 
     #[cfg(target_os = "linux")]

@@ -19,6 +19,27 @@
 
 ---
 
+## Drawing without VSync
+
+2026-12-29, Ryzen 9 9950X with a Radeon RX 7900, `release` build, a window of 2322×1528 at 120 Hz in headless
+KWin, 320 agents (24 working). One binary with **Settings → Appearance → VSync** on, off, off and on again, 6 s
+per part, host load 3 to 23. Frames drawn per second:
+
+| Part | VSync on | VSync off |
+| --- | ---: | ---: |
+| Only spinners move | 120, 120 | 7,277, 5,241 |
+| Pointer over the conversation | 120, 120 | 5,676, 3,858 |
+| Scrolling | 120, 120 | 3,373, 4,155 |
+| Pointer over the sidebar | 120, 120 | 2,522, 3,119 |
+| Typing | 120, 120 | 2,629, 2,671 |
+| Process CPU, share of a core | 7, 6% | 143, 147% |
+| GPU time (`drm-engine-gfx`) | 2, 2% | 41, 40% |
+
+The display still shows 120 of them. The two threads that draw hardly wait then, so they are not real-time:
+they would starve the other threads on their cores. A window without the focus keeps to the refreshes on
+Wayland. A click on the switch changed the rate and the priority of both threads in the running window, in both
+directions. Power and input latency were not measured.
+
 ## Motion and interactions at 120 Hz
 
 2026-12-29, Ryzen 9 9950X with a Radeon RX 7900, `release` builds, a window of 3840×2160 at 120 Hz in
