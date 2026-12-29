@@ -7,7 +7,7 @@ A native [Paseo](https://github.com/getpaseo/paseo) v0.23.0 port using Porffor.
 The Porffor daemon started by `tp start` is experimental. You can run [tpui](#tpui)
 with regular Paseo or Paseo Bun.
 
-The `paseo` submodule tracks `maci0/paseo` (`0.23.0-tp`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and candidate archives to `dist/`.
+The `paseo` submodule tracks `maci0/paseo` (`0.23.0-tp`), which carries the guarded Porffor runtime paths. Builds apply patches from `patches/porffor/` (compiler) and `patches/porffor-node-modules/` (dependencies). Native binaries go to `builds/` (Paseo to `builds/porffor/`) and release files to `dist/`.
 
 The `native/transcribe-cpp` submodule pins `transcribe.cpp` v0.6.0. Only the [transcription benchmark](docs/transcription-benchmark.md) uses it, for its audio samples, so `git submodule update --init` skips it.
 
@@ -24,15 +24,27 @@ On Windows, download `tp-windows-x64.exe` from the
 The script installs `tp`, which installs the latest
 [release](https://github.com/maci0/turbopaseo/releases). Both verify each file against its
 `.sha256` asset. Under `~/.local` (override with `TP_PREFIX`), `tp` places the release in
-`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`. On Linux x64 the release
-includes [tpui](#tpui), which `tp` links as `bin/tpui` and adds to the desktop's menu.
+`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`. On Linux x64 it also
+installs [tpui](#tpui), links it as `bin/tpui` and adds it to the desktop's menu.
+
+A release has one file for each program:
+
+| File | Contents | Needs on Linux |
+|---|---|---|
+| `tp-<host>` | the installer | nothing, it is static |
+| `paseo-tp-<host>` | the daemon and the `paseo` command | nothing, its programs are static |
+| `tpui-linux-x64` | the desktop client | glibc 2.28 or newer and the graphics driver, which works only with the system's C library |
+
+`paseo-tp` also runs without `tp`: `./paseo-tp-linux-x64 daemon start`. On its first start it
+unpacks its programs to `~/.local/share/paseo-tp`, or the folder in `PASEO_TP_DIR`. Git and the
+agents you use have to be installed.
 
 ```
 tp status        # installed release, link target, daemon and its limits
 tp update        # update tp and Paseo to the latest release; also tp upgrade
 tp start         # start the daemon within limits; also tp stop, tp restart
 tp config        # show the limits; change one with tp config set
-tp install dist/paseo-0.23.0-porffor-linux-x64.tar.gz   # a local build
+tp install dist/paseo-tp-linux-x64   # a local build
 tp remove        # delete the release and its links; ~/.paseo and tp stay
 tp doctor        # check the install, launchers and daemon target
 tp logs -n 50 -f # follow the daemon log after showing its last 50 lines
@@ -43,7 +55,7 @@ tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases
 
 `tp doctor`, `tp logs` and the lifecycle commands accept `--home`. They default to `PASEO_HOME` or `~/.paseo`. `tp stop` and `tp restart` require `--force` when they detect a daemon from another installation.
 
-`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
+`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. With a `tp` of v0.22.4-13 or older, run `tp update` twice: the first run updates only `tp`. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets. The native daemon uses `~/.paseo` and port 6767 like Node Paseo, so stop a Node daemon first or pass `--home` to another directory. Tested against a local stand-in for GitHub releases: download through a redirect, checksum mismatch, install, update and remove. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
 
 ### Memory limit
 
@@ -191,7 +203,7 @@ text errors, not JSON ones. `make tp-check` tests a build.
 
 ## tpui
 
-`tpui` is a native desktop client for Paseo, in development. It is in the Linux x64 release and
+`tpui` is a native desktop client for Paseo, in development. `tp` installs it on Linux x64. It
 needs OpenGL and Wayland or X11. To build the client standalone, run `make tpui` with Rust 1.98
 and Zig 0.17 or newer. The source is in [native/tpui](native/tpui) and the binary is at
 `builds/tpui/tpui`.

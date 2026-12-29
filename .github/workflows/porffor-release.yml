@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       compare_performance:
-        description: Compare the installed archive with npm Paseo
+        description: Compare the installed release with npm Paseo
         type: boolean
         default: false
       tpui_only:
@@ -157,15 +157,23 @@ jobs:
           - host: linux-x64
             label: Linux x64
             runner: ubuntu-24.04
+            zig: x86_64-linux-0.17.1.tar.xz
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
           - host: darwin-arm64
             label: macOS arm64
             runner: macos-15
+            zig: aarch64-macos-0.17.1.tar.xz
+            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
           - host: darwin-x64
             label: macOS x64
             runner: macos-15-intel
+            zig: x86_64-macos-0.17.1.tar.xz
+            zig_sha256: 9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7
           - host: windows-x64
             label: Windows x64
             runner: windows-2022
+            zig: x86_64-windows-0.17.1.zip
+            zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
@@ -184,21 +192,29 @@ jobs:
           version=$(node -p 'require("./paseo/packages/server/package.json").version')
           # Optional -tp and -N suffixes mark TurboPaseo builds of the same Paseo version.
           [[ "$GITHUB_REF_NAME" =~ ^"v$version"(-tp)?(-[1-9][0-9]*)?$ ]]
+      - name: Install Zig
+        shell: bash
+        env:
+          ZIG_ARCHIVE: zig-${{ matrix.zig }}
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL "https://ziglang.org/download/0.17.1/$ZIG_ARCHIVE" -o "$ZIG_ARCHIVE"
+          printf '%s  %s\n' "$ZIG_SHA256" "$ZIG_ARCHIVE" | shasum -a 256 -c -
+          case "$ZIG_ARCHIVE" in
+            *.zip) unzip -q "$ZIG_ARCHIVE" ;;
+            *) tar -xf "$ZIG_ARCHIVE" ;;
+          esac
+          folder=${ZIG_ARCHIVE%.zip}
+          printf '%s\n' "$RUNNER_TEMP/${folder%.tar.xz}" >> "$GITHUB_PATH"
       - name: Install native build dependencies (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libuv1-dev libssl-dev \
-            libbrotli-dev libzstd-dev zlib1g-dev libsqlite3-0
+          sudo apt-get install -y build-essential cmake pkg-config zstd libsqlite3-0
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
-          zig_tar="$RUNNER_TEMP/zig-x86_64-linux-0.17.1.tar.xz"
-          curl -fsSL https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o "$zig_tar"
-          printf '%s  %s\n' 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a "$zig_tar" | sha256sum -c -
-          tar -xf "$zig_tar" -C "$RUNNER_TEMP"
-          printf '%s\n' "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/zig-x86_64-linux-0.17.1/zig" version
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Install native build dependencies (macOS)
         if: runner.os == 'macOS'
@@ -263,6 +279,11 @@ jobs:
           key: porffor-units-${{ matrix.host }}-${{ hashFiles('porffor-revision', 'patches/**', 'Makefile') }}
           restore-keys: porffor-units-${{ matrix.host }}-
           save-always: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.os == 'Linux'
+        with:
+          path: builds/static
+          key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
       - name: Prepare pinned Porffor compiler
         shell: bash
         run: make porffor-compiler
@@ -298,7 +319,7 @@ jobs:
             if [[ "$HOST_NAME" == windows-* ]]; then exe=".exe"; fi
             cd dist
             version=$(node -p 'require("../paseo/packages/server/package.json").version')
-            archive="paseo-$version-porffor-$HOST_NAME.tar.gz"
+            archive="paseo-tp-$HOST_NAME$exe"
             sha256_check "$archive.sha256" "tp-$HOST_NAME$exe.sha256"
             prefix="${RUNNER_TEMP//\\//}/installed"
             if [[ "$HOST_NAME" == windows-* ]]; then
@@ -314,6 +335,15 @@ jobs:
                 grep -qi display "$RUNNER_TEMP/tpui.log"
               fi
               candidate=$(readlink -f "$prefix/bin/paseo")
+            fi
+            if [ "$HOST_NAME" = linux-x64 ]; then
+              # All but tpui, which loads the graphics driver, run without the system's libraries.
+              for bin in "tp-$HOST_NAME" "$archive" "${candidate%/*}"/{paseo*,plugin-runtime/{porf,paseo-plugin-compiler}}; do
+                if readelf -lW "$bin" | grep INTERP; then
+                  echo "$bin is not static" >&2
+                  exit 1
+                fi
+              done
             fi
             cd ..
             if [ "$(uname -s)" = "Darwin" ]; then
@@ -355,9 +385,10 @@ jobs:
         with:
           name: porffor-${{ matrix.host }}
           path: |
-            dist/paseo-*-porffor-${{ matrix.host }}.tar.gz
-            dist/paseo-*-porffor-${{ matrix.host }}.tar.gz.sha256
+            dist/paseo-tp-${{ matrix.host }}*
             dist/tp-${{ matrix.host }}*
+            dist/tpui-${{ matrix.host }}*
+            dist/licenses-${{ matrix.host }}.txt
           if-no-files-found: error
 
       - name: Compare with Node Paseo

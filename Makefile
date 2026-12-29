@@ -15,7 +15,7 @@ PORFFOR_REPO ?= https://github.com/CanadaHonk/porffor.git
 PORFFOR_REVISION := $(shell cat "$(ROOT)/porffor-revision")
 PORFFOR_KEY := $(shell cat "$(ROOT)/porffor-revision" "$(PATCH_DIR)"/porffor/*.patch | git hash-object --stdin | cut -c1-12)
 PORFFOR_DIR ?= $(ROOT)/.scratch/porffor/$(PORFFOR_KEY)
-PORF ?= $(NODE) --max-old-space-size=8192 $(if $(EXE),,--stack-size=4096) --experimental-import-text $(PORFFOR_DIR)/runtime/index.js
+PORF ?= $(PORF_ENV) $(NODE) --max-old-space-size=8192 $(if $(EXE),,--stack-size=4096) --experimental-import-text $(PORFFOR_DIR)/runtime/index.js
 PORFFOR_JOBS ?= 4
 # CLI and helper workers use uncompressed -Oz for small binaries and demand-paged startup.
 PORFFOR_OPT ?= -Oz -s -j=$(PORFFOR_JOBS)
@@ -25,6 +25,8 @@ PORFFOR_SUPERVISOR_OPT ?= -Os -s -j=$(PORFFOR_JOBS)
 PORFFOR_WORKER_OPT ?= -O2 -s -j=$(PORFFOR_JOBS) --compress-data
 NPM ?= npm
 NODE ?= node
+ZIG ?= zig
+PYTHON ?= python3
 SHA256SUM := $(if $(shell command -v sha256sum 2>/dev/null),sha256sum,shasum -a 256)
 
 # Host platform for archive and installer names.
@@ -56,16 +58,41 @@ else ifneq ($(filter Windows_NT MINGW% MSYS%,$(UNAME_S)),)
 endif
 EXE ?=
 ROOT_NATIVE := $(if $(EXE),$(shell cygpath -m "$(ROOT)"),$(ROOT))
+DIST_DIR_NATIVE := $(if $(EXE),$(shell cygpath -m "$(DIST_DIR)"),$(DIST_DIR))
 BUILD_DIR_NATIVE := $(if $(EXE),$(shell cygpath -m "$(BUILD_DIR)"),$(BUILD_DIR))
 
 ifndef HOST_TARGET
   $(error unsupported host $(UNAME_S)/$(UNAME_M); set HOST_TARGET and HOST_NAME)
 endif
 
+# Programs for Linux are static. Zig compiles them against musl, with libraries built from source.
+ifeq ($(UNAME_S),Linux)
+  STATIC_KEY := $(shell cat "$(ROOT)/native/static/sources.sha256" "$(ROOT)/scripts/static-libs.sh" | git hash-object --stdin | cut -c1-12)
+  MUSL_TARGET := $(HOST_TARGET:-gnu=-musl)
+  MUSL_LIBS := $(BUILD_DIR)/static/$(MUSL_TARGET)-$(STATIC_KEY)
+  LINKED_LIB := $(MUSL_LIBS)/lib/libporf-linked.a
+  MUSL_CC := ZIG="$(ZIG)" ZIG_TARGET="$(MUSL_TARGET)" "$(ROOT)/scripts/zig-cc.sh"
+  PORF_ENV = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$(MUSL_LIBS)/lib/pkgconfig" ZIG="$(ZIG)" ZIG_TARGET="$(MUSL_TARGET)" \
+    CC="$(ROOT)/scripts/zig-cc.sh" CXX="$(ROOT)/scripts/zig-cc.sh c++" CC_FLAGS=-DPORF_FFI_LINKED \
+    CC_LIBS="-static -L$(MUSL_LIBS)/lib -lporf-linked -lsqlite3"
+
+$(MUSL_LIBS)/.ready:
+	ZIG="$(ZIG)" ZIG_TARGET="$(MUSL_TARGET)" CC="$(ROOT)/scripts/zig-cc.sh" \
+	  "$(ROOT)/scripts/static-libs.sh" "$(MUSL_LIBS)" libuv openssl zlib brotli zstd sqlite licenses
+	touch "$@"
+
+# What node:ffi finds in a static program.
+$(LINKED_LIB): $(ROOT)/native/static/programs.c $(ROOT)/native/pty/pty.c $(MUSL_LIBS)/.ready
+	rm -rf "$@" "$(@D)/linked"
+	mkdir -p "$(@D)/linked"
+	cd "$(@D)/linked" && $(MUSL_CC) -std=c11 -O2 -Wall -Wextra -c "$(ROOT)/native/static/programs.c" "$(ROOT)/native/pty/pty.c"
+	ar rcs "$@" "$(@D)"/linked/*.o
+endif
+
 .PHONY: help host daemon tp tp-check dist FORCE patches paseo-build paseo-deps paseo-check clean distclean
 
 .PHONY: porffor-compiler porffor-latest porffor-smoke
-porffor-compiler: $(PORFFOR_DIR)/.ready
+porffor-compiler: $(PORFFOR_DIR)/.ready $(LINKED_LIB)
 $(PORFFOR_DIR)/.ready:
 	git init -q "$(PORFFOR_DIR)"
 	git -C "$(PORFFOR_DIR)" config core.autocrlf false
@@ -116,7 +143,7 @@ help:
 	@echo "make porffor-parity-check  check CLI replay, daemon lifecycle and local ACP using installed binaries"
 	@echo "make porffor-worker-c  compile the daemon worker to C"
 	@echo "make porffor-cli-c    compile the pinned CLI to C for porting checks"
-	@echo "make dist             Porffor archive and checksum in $(DIST_DIR)"
+	@echo "make dist             release files tp, paseo-tp and tpui in $(DIST_DIR) (needs zig and zstd)"
 	@echo "make patches          apply the Porffor dependency patches"
 	@echo "make paseo-deps       npm install $(PASEO) and build its packages"
 	@echo "make paseo-build      rebuild the workspace packages and server dist/ (native builds run it)"
@@ -216,16 +243,14 @@ else ifneq ($(EXE),)
   PORFFOR_PTY_LIB := libpaseo-pty.dll
   PORFFOR_PTY_LINK := -shared
   PORFFOR_PTY_FLAGS :=
-else
-  PORFFOR_PTY_LIB := libpaseo-pty.so
-  PORFFOR_PTY_LINK := -shared
-  PORFFOR_PTY_FLAGS := -pthread -fPIC
-  PORFFOR_PTY_LIBS := -lutil
 endif
 
-$(BUILD_DIR)/porffor/$(PORFFOR_PTY_LIB): $(ROOT)/native/pty/pty.c
+ifdef PORFFOR_PTY_LIB
+PORFFOR_PTY_FILE := $(BUILD_DIR)/porffor/$(PORFFOR_PTY_LIB)
+$(PORFFOR_PTY_FILE): $(ROOT)/native/pty/pty.c
 	mkdir -p "$(BUILD_DIR)/porffor"
-	$(CC) -std=c11 -O2 -Wall -Wextra $(PORFFOR_PTY_FLAGS) $(PORFFOR_PTY_LINK) "$<" $(PORFFOR_PTY_LIBS) -o "$@"
+	$(CC) -std=c11 -O2 -Wall -Wextra $(PORFFOR_PTY_FLAGS) $(PORFFOR_PTY_LINK) "$<" -o "$@"
+endif
 
 .PHONY: libghostty-replay-check libghostty-xterm-replay-check
 libghostty-replay-check:
@@ -242,13 +267,13 @@ libghostty-xterm-replay-check: libghostty-replay-check
 .PHONY: porffor-terminal-worker porffor-terminal-check porffor-pty-check porffor-xterm
 porffor-xterm:
 	$(NODE) "$(PASEO)/node_modules/typescript/bin/tsc" -p "$(ROOT)/native/xterm/tsconfig.json" --noEmit false --outDir "$(BUILD_DIR)/porffor/xterm"
-porffor-pty-check: porffor-compiler $(BUILD_DIR)/porffor/$(PORFFOR_PTY_LIB)
+porffor-pty-check: porffor-compiler $(PORFFOR_PTY_FILE)
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/pty-smoke.mjs" -o "$(BUILD_DIR)/porffor/pty-smoke$(EXE)"
 	"$(BUILD_DIR)/porffor/pty-smoke$(EXE)"
 
 ifeq ($(EXE),)
 .PHONY: porffor-pty-bench
-porffor-pty-bench: porffor-compiler $(BUILD_DIR)/porffor/$(PORFFOR_PTY_LIB)
+porffor-pty-bench: porffor-compiler $(PORFFOR_PTY_FILE)
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/pty-bench.mjs" -o "$(BUILD_DIR)/porffor/pty-bench"
 	@"$(BUILD_DIR)/porffor/pty-bench"
 endif
@@ -279,7 +304,7 @@ porffor-event-loop-delay-check: porffor-compiler
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/native/porffor/event-loop-delay-smoke.mjs" -o "$(BUILD_DIR)/porffor/event-loop-delay-smoke$(EXE)"
 	"$(BUILD_DIR)/porffor/event-loop-delay-smoke$(EXE)"
 
-porffor-terminal-worker: porffor-build porffor-xterm $(BUILD_DIR)/porffor/$(PORFFOR_PTY_LIB)
+porffor-terminal-worker: porffor-build porffor-xterm $(PORFFOR_PTY_FILE)
 	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) $(PORFFOR_TERMINAL_ALIASES) packages/server/src/terminal/terminal-worker-process.ts -o "$(BUILD_DIR)/porffor/paseo-terminal-worker$(EXE)"
 	cp -R "$(PASEO)/packages/server/src/terminal/shell-integration" "$(BUILD_DIR)/porffor/"
 
@@ -311,14 +336,14 @@ else ifneq ($(EXE),)
   PORFFOR_SPEECH_LINK := -shared -Wl,--export-all-symbols
   PORFFOR_SPEECH_LINK_LIBS := "$(SHERPA_PLATFORM_PKG)/sherpa-onnx-c-api.dll"
   PORFFOR_SPEECH_GLOBS := sherpa-onnx-c-api.dll onnxruntime.dll onnxruntime_providers_shared.dll
-else
-  SHERPA_PLATFORM_PKG := $(PASEO)/node_modules/sherpa-onnx-$(HOST_NAME)
-  PORFFOR_SPEECH_LIB := libpaseo-sherpa.so
-  PORFFOR_SPEECH_LINK := -fPIC -shared -Wl,-rpath,'$$ORIGIN' -pthread
-  PORFFOR_SPEECH_LINK_LIBS := -L"$(SHERPA_PLATFORM_PKG)" -lsherpa-onnx-c-api
-  PORFFOR_SPEECH_GLOBS := libsherpa-onnx-c-api.so libonnxruntime.so
 endif
-PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB)
+PORFFOR_SPEECH_FILES := paseo-speech-worker$(EXE) $(PORFFOR_SPEECH_LIB) $(PORFFOR_SPEECH_GLOBS)
+PORFFOR_SPEECH_ALIAS := "--alias:./sherpa-onnx-node-loader.js=$(ROOT_NATIVE)/native/sherpa/porffor.ts"
+PORFFOR_SPEECH_ENTRY := packages/server/src/server/speech/providers/local/worker-process.ts
+define copy_speech_assets
+	mkdir -p "$(BUILD_DIR)/porffor/assets"
+	cp "$(PASEO)/packages/server/src/server/speech/providers/local/sherpa/assets/silero_vad.onnx" "$(BUILD_DIR)/porffor/assets/"
+endef
 
 $(SHERPA_HEADER):
 	mkdir -p "$(@D)"
@@ -328,15 +353,30 @@ $(SHERPA_HEADER):
 	  mv "$$tmp" "$@"
 
 .PHONY: porffor-speech-worker porffor-speech-check
+ifeq ($(UNAME_S),Linux)
+# Its libraries are published for glibc only, so the system's compiler links this one, with the
+# static C library.
+GLIBC_LIBS := $(BUILD_DIR)/static/$(HOST_TARGET)-$(STATIC_KEY)
+$(GLIBC_LIBS)/.ready:
+	"$(ROOT)/scripts/static-libs.sh" "$(GLIBC_LIBS)" libuv openssl zlib brotli zstd sherpa-onnx
+	touch "$@"
+
+porffor-speech-worker: PORF_ENV = PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$(GLIBC_LIBS)/lib/pkgconfig" \
+  CC="$(ROOT)/scripts/zig-cc.sh" CXX="$(ROOT)/scripts/zig-cc.sh c++" CC_FLAGS=-DPORF_FFI_LINKED \
+  CC_LIBS="-static -Wl,--start-group $(GLIBC_LIBS)/speech.o $(GLIBC_LIBS)/sherpa_shim.o $(GLIBC_LIBS)/lib/*.a -Wl,--end-group -lstdc++ -lm"
+porffor-speech-worker: porffor-build $(SHERPA_HEADER) $(GLIBC_LIBS)/.ready
+	$(CC) -O2 -c "$(ROOT)/native/static/speech.c" -o "$(GLIBC_LIBS)/speech.o"
+	$(CXX) -std=c++17 -O2 -I"$(SHERPA_INCLUDE)" -c "$(ROOT)/native/sherpa/sherpa_shim.cc" -o "$(GLIBC_LIBS)/sherpa_shim.o"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) $(PORFFOR_SPEECH_ALIAS) $(PORFFOR_SPEECH_ENTRY) -o "$(BUILD_DIR)/porffor/paseo-speech-worker"
+	$(copy_speech_assets)
+else
 porffor-speech-worker: porffor-build $(SHERPA_HEADER)
 	$(CXX) -std=c++17 -O2 $(PORFFOR_SPEECH_LINK) -I"$(SHERPA_INCLUDE)" "$(ROOT)/native/sherpa/sherpa_shim.cc" \
 	  $(PORFFOR_SPEECH_LINK_LIBS) -o "$(BUILD_DIR)/porffor/$(PORFFOR_SPEECH_LIB)"
 	cp -P $(addprefix "$(SHERPA_PLATFORM_PKG)"/,$(PORFFOR_SPEECH_GLOBS)) "$(BUILD_DIR)/porffor/"
-	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) \
-	  "--alias:./sherpa-onnx-node-loader.js=$(ROOT_NATIVE)/native/sherpa/porffor.ts" \
-	  packages/server/src/server/speech/providers/local/worker-process.ts -o "$(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)"
-	mkdir -p "$(BUILD_DIR)/porffor/assets"
-	cp "$(PASEO)/packages/server/src/server/speech/providers/local/sherpa/assets/silero_vad.onnx" "$(BUILD_DIR)/porffor/assets/"
+	cd "$(PASEO)" && $(PORF) native $(PORFFOR_OPT) $(PORFFOR_SPEECH_ALIAS) $(PORFFOR_SPEECH_ENTRY) -o "$(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)"
+	$(copy_speech_assets)
+endif
 
 porffor-speech-check: porffor-compiler
 	$(PORF) native $(PORFFOR_OPT) "$(ROOT)/scripts/porffor-speech-check.mjs" -o "$(BUILD_DIR)/porffor/speech-check$(EXE)"
@@ -373,7 +413,6 @@ PORFFOR_TEST_CLI ?= $(BUILD_DIR)/porffor/paseo$(EXE)
 PORFFOR_TEST_RUNTIME_PATH ?= $(if $(EXE),$(PATH),/usr/bin:/bin)
 PORFFOR_DAEMON_TEST_FLAGS ?= --terminal-restart
 PORFFOR_TEST_SPEECH_WORKER ?= $(BUILD_DIR)/porffor/paseo-speech-worker$(EXE)
-PYTHON ?= python3
 
 .PHONY: porffor-parity-check porffor-cli-suite porffor-sqlite-check porffor-async-return-check porffor-web-stream-check porffor-stdio-check porffor-signal-check porffor-fs-watch-check porffor-readline-check porffor-child-process-check porffor-generator-gc-check
 porffor-web-stream-check: porffor-compiler
@@ -450,7 +489,6 @@ TPUI_GHOSTTY_REVISION := 83fb95624b0439ee660c2679b43b38c8b63769cd
 TPUI_GHOSTTY_SOURCE ?= $(BUILD_DIR)/ghostty-$(TPUI_GHOSTTY_REVISION)
 TPUI_GHOSTTY_DIR ?= ghostty-vt
 TPUI_GHOSTTY_PREFIX ?= $(BUILD_DIR)/$(TPUI_GHOSTTY_DIR)
-ZIG ?= zig
 # On Linux, `zig cc` links the client against a glibc of 2018, so that one build runs on every
 # common distribution.
 TPUI_ZIG_TARGET ?= $(if $(filter Linux,$(UNAME_S)),$(HOST_TARGET).2.28)
@@ -564,14 +602,16 @@ tpui-dmg:
 	  hdiutil create -quiet -ov -volname TurboPaseo -srcfolder "$$stage" -format ULFO "$(TPUI_PACKAGE).dmg"
 	$(call sha256_beside,$(TPUI_PACKAGE).dmg)
 
+# A release has one file for each program: tp, paseo-tp and, on Linux, tpui.
 dist: porffor-dist
 porffor-dist: porffor-cli porffor-supervisor porffor-worker tp $(UI)
 	$(MAKE) porffor-package
 	cp "$(BUILD_DIR)/tp-$(HOST_NAME)$(EXE)" "$(DIST_DIR)/"
-	cd "$(DIST_DIR)" && $(SHA256SUM) "tp-$(HOST_NAME)$(EXE)" > "tp-$(HOST_NAME)$(EXE).sha256"
+	$(call sha256_beside,tp-$(HOST_NAME)$(EXE))
+	$(if $(MUSL_LIBS),tail -n +1 "$(PORFFOR_DIR)/LICENSE" "$(MUSL_LIBS)/licenses"/* | sed 's|^==> .*/|==> |' > "$(DIST_DIR)/licenses-$(HOST_NAME).txt")
+	$(if $(UI),cp "$(BUILD_DIR)/tpui/tpui" "$(DIST_DIR)/tpui-$(HOST_NAME)")
+	$(if $(UI),$(call sha256_beside,tpui-$(HOST_NAME)))
 
-PASEO_VERSION = $(shell $(NODE) -p 'require(process.argv[1]).version' "$(PASEO)/packages/server/package.json")
-PORFFOR_PACKAGE_NAME = paseo-$(PASEO_VERSION)-porffor-$(HOST_NAME)
 PORFFOR_WEB_UI_DIR ?= $(PASEO)/packages/server/dist/server/web-ui
 
 .PHONY: porffor-web-ui
@@ -580,22 +620,30 @@ porffor-web-ui: $(PASEO)/package.json
 	cd "$(PASEO)" && $(NPM) run build:daemon-web-ui
 	test -f "$(PORFFOR_WEB_UI_DIR)/index.html"
 
+# Zig names the systems its own way.
+SINGLE_TARGET := $(or $(MUSL_TARGET),$(if $(EXE),x86_64-windows-gnu,$(patsubst %-apple-darwin,%-macos.13.0,$(HOST_TARGET))))
+
+# paseo-tp carries the programs and files as a compressed archive. The window has to stay within the
+# 8 MB that native/single/paseo-tp.zig keeps.
 porffor-package: porffor-web-ui
 	@mkdir -p "$(DIST_DIR)"
 	@set -eu; \
 	  stage=$$(mktemp -d "$(DIST_DIR)/.porffor-package.XXXXXX"); \
 	  trap 'rm -rf "$$stage"' EXIT; \
-	  dest="$$stage/$(PORFFOR_PACKAGE_NAME)"; \
+	  dest="$$stage/files"; \
 	  $(call copy_porffor_assets,$$dest) \
 	  cp -R "$(PORFFOR_WEB_UI_DIR)" "$$dest/web-ui"; \
 	  cp -R "$(BUILD_DIR)/porffor/plugin-runtime" "$$dest/"; \
-	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo$(EXE) paseo-daemon$(EXE) paseo-worker$(EXE) paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) $(if $(PORFFOR_SPEECH_GLOBS),$(addprefix "$(BUILD_DIR)/porffor"/,$(PORFFOR_SPEECH_GLOBS))) "$$dest/"; \
+	  cp -P $(addprefix "$(BUILD_DIR)/porffor/",paseo$(EXE) paseo-daemon$(EXE) paseo-worker$(EXE) paseo-terminal-worker$(EXE) $(PORFFOR_PTY_LIB) $(PORFFOR_SPEECH_FILES)) "$$dest/"; \
 	  if [ -n "$(EXE)" ] && [ -f "$(BUILD_DIR)/porffor/libsqlite3-0.dll" ]; then cp "$(BUILD_DIR)/porffor/libsqlite3-0.dll" "$$dest/"; fi; \
-	  if [ -n "$(UI)" ]; then cp "$(BUILD_DIR)/tpui/"tpui* "$$dest/"; fi; \
+	  $(if $(MUSL_LIBS),cp -R "$(MUSL_LIBS)/licenses" "$$dest/"; cp "$(GLIBC_LIBS)/licenses"/* "$$dest/licenses/"; cp "$(PORFFOR_DIR)/LICENSE" "$$dest/licenses/porffor-LICENSE";) \
+	  cp "$(ROOT)/native/single/paseo-tp.zig" "$$stage/"; \
+	  tar -C "$$dest" -cf - . | zstd -q -19 --long=23 -T$(PORFFOR_JOBS) -o "$$stage/payload"; \
+	  $(SHA256SUM) < "$$stage/payload" | cut -c1-16 > "$$stage/payload-id"; \
 	  cd "$$stage"; \
-	  tar -czf "$(PORFFOR_PACKAGE_NAME).tar.gz" "$(PORFFOR_PACKAGE_NAME)"; \
-	  $(SHA256SUM) "$(PORFFOR_PACKAGE_NAME).tar.gz" > "$(PORFFOR_PACKAGE_NAME).tar.gz.sha256"; \
-	  mv "$(PORFFOR_PACKAGE_NAME).tar.gz" "$(PORFFOR_PACKAGE_NAME).tar.gz.sha256" "$(DIST_DIR)/"
+	  $(ZIG) build-exe paseo-tp.zig -target $(SINGLE_TARGET) -O ReleaseFast -fstrip -fsingle-threaded \
+	    --cache-dir "$$stage/cache" -femit-bin="$(DIST_DIR_NATIVE)/paseo-tp-$(HOST_NAME)$(EXE)"
+	$(call sha256_beside,paseo-tp-$(HOST_NAME)$(EXE))
 
 SERVER_DIST := $(PASEO)/packages/server/dist/server
 OPENCODE_DIST := $(SERVER_DIST)/server/agent/providers/opencode

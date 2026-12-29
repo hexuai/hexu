@@ -1,16 +1,119 @@
 #!/usr/bin/env python3
 """Checks that a built tp keeps to clig.dev and clispec.dev, with a home and prefix of its own."""
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+
+PASEO = """#!/bin/sh
+case "$1" in --unpack=*) ;; *) exit 1 ;; esac
+mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1
+printf '#!/bin/sh\\necho %s\\n' > paseo
+chmod 755 paseo
+printf '{"version":"1.2.3"}' > package.json
+"""
+UI = """#!/bin/sh
+[ "$1" = desktop-files ] || exit 1
+printf '[Desktop Entry]\\nExec=tpui\\nIcon=tpui\\n' > "$2/tpui.desktop"
+: > "$2/tpui.png"
+"""
+
+
+def check_install(tp: str) -> None:
+    """Installs and updates from a stand-in for GitHub whose programs are shell scripts."""
+    host = Path(tp).name.removeprefix("tp-")
+    names = [f"paseo-tp-{host}"] + (["tpui-linux-x64"] if host == "linux-x64" else [])
+    files: dict[str, bytes] = {}
+    latest = "v1.2.3-1"
+
+    def release(tag: str, *programs: str) -> None:
+        for name, program in zip(names, programs):
+            digest = hashlib.sha256(program.encode()).hexdigest()
+            files[f"/download/{tag}/{name}"] = program.encode()
+            files[f"/download/{tag}/{name}.sha256"] = f"{digest}  {name}\n".encode()
+
+    class GitHub(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            path = self.path.removeprefix("/maci0/turbopaseo/releases")
+            body = files.get(path, b"")
+            self.send_response(302 if path == "/latest" else 200 if path in files else 404)
+            if path == "/latest":
+                self.send_header("Location", self.path.replace("latest", f"tag/{latest}"))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), GitHub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory() as root:
+        env = {
+            **os.environ,
+            "HOME": root,
+            "XDG_CONFIG_HOME": root,
+            "TP_PREFIX": root,
+            "PASEO_HOME": f"{root}/daemon",
+            "TP_GITHUB": f"http://127.0.0.1:{server.server_port}",
+        }
+
+        def run(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [tp, *args], check=False, env=env, capture_output=True, text=True, timeout=60
+            )
+
+        def installed() -> tuple[str, bool]:
+            paseo = subprocess.run(
+                [f"{root}/bin/paseo"], check=True, capture_output=True, text=True, timeout=60
+            )
+            entry = Path(root) / "share/applications/tpui.desktop"
+            assert entry.exists() == (Path(root) / "bin/tpui").exists()
+            return paseo.stdout.strip(), entry.exists()
+
+        has_ui = len(names) > 1
+        release("v1.2.3-1", PASEO % "one", UI)
+        done = run("install")
+        assert done.returncode == 0 and json.loads(done.stdout)["changed"], done
+        assert installed() == ("one", has_ui)
+        assert json.loads(run("install").stdout)["changed"] is False
+
+        latest = "v1.2.3-2"
+        release(latest, PASEO % "two", "#!/bin/sh\nexit 127\n")
+        done = run("install")
+        assert done.returncode == 0 and ("left out tpui" in done.stderr) == has_ui, done
+        assert installed() == ("two", False)
+
+        latest = "v1.2.3-3"
+        release(latest, PASEO % "three", UI)
+        files[f"/download/{latest}/{names[-1]}"] += b"#"
+        done = run("install")
+        assert done.returncode != 0 and "checksum mismatch" in done.stderr, done
+        release(latest, "#!/bin/sh\nexit 1\n", UI)
+        done = run("install")
+        assert done.returncode != 0 and "could not unpack itself" in done.stderr, done
+        assert installed() == ("two", False)
+
+        local = Path(root) / names[0]
+        local.write_text(PASEO % "local", encoding="utf-8")
+        assert "does not exist" in run("install", str(local)).stderr
+        digest = hashlib.sha256(local.read_bytes()).hexdigest()
+        Path(f"{local}.sha256").write_text(f"{digest}  {names[0]}\n", encoding="utf-8")
+        assert run("install", str(local)).returncode == 0
+        assert installed() == ("local", False)
+    server.shutdown()
 
 
 def main() -> None:
     tp = str(Path(sys.argv[1]).resolve())
+    if not tp.endswith(".exe"):
+        check_install(tp)
     with tempfile.TemporaryDirectory() as root:
         # Nothing listens on port 9, so no command reaches GitHub.
         env = {

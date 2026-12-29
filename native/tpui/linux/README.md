@@ -5,8 +5,8 @@ They need Rust 1.98 and Zig 0.17 or newer, the first also `mksquashfs` and the s
 `flatpak-builder` with `org.freedesktop.Sdk//26.08`. Neither contains a daemon.
 
 `zig cc` links the client against glibc 2.28, so a build from any distribution runs on those since
-2018. [appimage-parts.sha256](appimage-parts.sha256) pins what else goes into the AppImage: its
-runtime, and keyboard libraries that TPUI loads on X11 if the system has none.
+2018. It carries keyboard libraries that it loads on X11 if the system has none.
+[parts.sha256](parts.sha256) pins them and the runtime of the AppImage.
 
 ## AppImage
 

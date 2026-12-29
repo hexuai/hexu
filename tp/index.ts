@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -41,6 +42,10 @@ const IS_WIN = process.platform === "win32";
 const EXE = IS_WIN ? ".exe" : "";
 const OS_NAME = IS_WIN ? "windows" : process.platform;
 const HOST = `${OS_NAME}-${process.arch}`;
+/** The daemon and its command line, one file that unpacks itself. */
+const PASEO_FILE = `paseo-tp-${HOST}${EXE}`;
+/** The desktop client, for Linux only. The one for macOS is a disk image. */
+const UI_FILE = HOST === "linux-x64" ? `tpui-${HOST}` : undefined;
 
 /** Fetches a page or file. The signal ends it if the server does not answer in time. */
 async function get(url: string, redirect: "follow" | "manual" = "follow", signal = AbortSignal.timeout(STALL_MS)): Promise<Response> {
@@ -64,11 +69,6 @@ async function latestTag(): Promise<string> {
   const tag = /\/releases\/tag\/([\w.-]+)$/.exec(response.headers.get("location") ?? "")?.[1];
   if (tag === undefined) fail("not_found", `${url}: no release found (HTTP ${response.status})`);
   return tag;
-}
-
-/** The release's Paseo tarball. `v0.23.0-tp-1` and `v0.22.4-12` map to Paseo `0.23.0` and `0.22.4`. */
-function tarballName(tag: string): string {
-  return `paseo-${tag.replace(/^v/, "").replace(/-\d+$/, "").replace(/-tp$/, "")}-porffor-${HOST}.tar.gz`;
 }
 
 function sha256(bytes: Uint8Array): string {
@@ -136,7 +136,6 @@ function installedTag(): string | undefined {
 const PASEO_LINK = join(BIN, IS_WIN ? "paseo.cmd" : "paseo");
 const WIN_SHIM_MARKER = "REM turbopaseo";
 
-/** Desktop client, bundled only on Linux. */
 const UI_LINK = join(BIN, "tpui");
 const UI_ENTRY = join(PREFIX, "share", "applications", "tpui.desktop");
 const UI_MARKER = "X-Turbopaseo-Managed=true";
@@ -201,26 +200,41 @@ function removeUi(): boolean {
   return linked || listed;
 }
 
-/** Unpacks a Paseo tarball into OPT and makes it current. */
-function unpack(tarball: string, tag: string): void {
+/** Makes a release from the files that `put` writes into the folder it is given, and makes it current. */
+async function unpack(tag: string, put: (folder: string) => Promise<void>): Promise<void> {
   checkPaseoLink();
-  const name = basename(tarball).replace(/\.tar\.gz$/, "");
   const stage = join(OPT, ".stage");
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(stage, { recursive: true });
-  // tar(1): the runtime has no tar or gzip reader. On Windows prefer System32 bsdtar over MSYS GNU tar.
-  const winTar = IS_WIN ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "";
-  const tarBin = IS_WIN && existsSync(winTar) ? winTar : "tar";
-  const tar = spawnSync(tarBin, ["-xzf", tarball, "-C", stage], { stdio: ["ignore", "ignore", "inherit"] });
-  if (tar.status !== 0) fail("io", `tar failed on ${tarball}`);
-  if (!existsSync(join(stage, name, `paseo${EXE}`))) fail("not_found", `${tarball} holds no ${name}/paseo${EXE}`);
+  await put(stage);
+  const file = join(stage, PASEO_FILE);
+  const files = join(stage, "files");
+  if (!IS_WIN) chmodSync(file, 0o755);
+  note(`unpacking ${PASEO_FILE}`);
+  const run = spawnSync(file, [`--unpack=${files}`], { stdio: ["ignore", "ignore", "inherit"] });
+  if (run.status !== 0) fail("io", `${PASEO_FILE} could not unpack itself`);
+  if (!existsSync(join(files, `paseo${EXE}`))) fail("not_found", `${PASEO_FILE} holds no paseo${EXE}`);
+  if (UI_FILE !== undefined && existsSync(join(stage, UI_FILE))) unpackUi(join(stage, UI_FILE), files);
+  const { version } = JSON.parse(readFileSync(join(files, "package.json"), "utf8")) as { version: string };
+  if (!/^[\w.-]+$/.test(version)) fail("parse", `${PASEO_FILE} has no usable version`);
   // Running daemons can still load files from their original release directory.
+  const name = `paseo-${version}-porffor-${HOST}`;
   let release = name;
   for (let revision = 2; existsSync(join(OPT, release)); revision++) release = `${name}-${revision}`;
-  writeFileSync(join(stage, name, ".tp-tag"), `${tag}\n`);
-  renameSync(join(stage, name), join(OPT, release));
+  writeFileSync(join(files, ".tp-tag"), `${tag}\n`);
+  renameSync(files, join(OPT, release));
   rmSync(stage, { recursive: true, force: true });
   activateRelease(release);
+}
+
+/** Puts tpui, its menu entry, icon and licenses among the files. Paseo works without them. */
+function unpackUi(file: string, files: string): void {
+  const target = join(files, "tpui");
+  renameSync(file, target);
+  chmodSync(target, 0o755);
+  if (spawnSync(target, ["desktop-files", files], { stdio: "ignore" }).status === 0) return;
+  rmSync(target);
+  warn("left out tpui, which does not run here: it needs glibc 2.28 or newer");
 }
 
 function activateRelease(release: string): void {
@@ -290,24 +304,28 @@ async function install(tag: string): Promise<boolean> {
     // A tp from before tpui unpacked it without linking it.
     return !IS_WIN && linkUi();
   }
-  const name = tarballName(tag);
-  const bytes = await download(tag, name);
-  mkdirSync(OPT, { recursive: true });
-  const path = join(OPT, name);
-  writeFileSync(path, bytes);
-  note(`unpacking ${name}`);
-  unpack(path, tag);
-  rmSync(path, { force: true });
+  await unpack(tag, async (folder) => {
+    for (const name of UI_FILE === undefined ? [PASEO_FILE] : [PASEO_FILE, UI_FILE]) {
+      writeFileSync(join(folder, name), await download(tag, name));
+    }
+  });
   return true;
 }
 
-/** Installs a tarball of `make dist`. Returns its tag. */
-function installLocal(tarball: string): string {
-  for (const file of [tarball, `${tarball}.sha256`]) if (!existsSync(file)) fail("not_found", `${file} does not exist`);
-  const sum = readFileSync(`${tarball}.sha256`, "utf8").split(/\s/)[0];
-  if (sha256(readFileSync(tarball)) !== sum) fail("checksum", `checksum mismatch for ${tarball}`, "build it again: make dist");
-  const tag = `local:${basename(tarball)}`;
-  unpack(tarball, tag);
+/** Installs the files of `make dist`: a paseo-tp, and the tpui beside it if there is one. Returns their tag. */
+async function installLocal(file: string): Promise<string> {
+  const ui = UI_FILE === undefined ? undefined : join(dirname(file), UI_FILE);
+  const files = ui !== undefined && existsSync(ui) ? [file, ui] : [file];
+  for (const path of files) {
+    for (const needed of [path, `${path}.sha256`]) if (!existsSync(needed)) fail("not_found", `${needed} does not exist`);
+    const sum = readFileSync(`${path}.sha256`, "utf8").split(/\s/)[0];
+    if (sha256(readFileSync(path)) !== sum) fail("checksum", `checksum mismatch for ${path}`, "build it again: make dist");
+  }
+  const tag = `local:${basename(file)}`;
+  await unpack(tag, async (folder) => {
+    copyFileSync(file, join(folder, PASEO_FILE));
+    if (files.length > 1) copyFileSync(files[1], join(folder, UI_FILE!));
+  });
   return tag;
 }
 
@@ -527,9 +545,9 @@ async function run({ command, args, words }: Invocation): Promise<void> {
   const home = ["--home", directory];
   switch (command) {
     case "install": {
-      const { tarball } = args;
-      const tag = tarball === undefined ? await latestTag() : `local:${basename(tarball)}`;
-      const changed = await locked(async () => (tarball === undefined ? install(tag) : installLocal(tarball) === tag));
+      const { file } = args;
+      const tag = file === undefined ? await latestTag() : `local:${basename(file)}`;
+      const changed = await locked(async () => (file === undefined ? install(tag) : (await installLocal(file)) === tag));
       const path = join(OPT, currentRelease() ?? "current");
       result({ tag, path, changed }, changed ? `installed Paseo ${tag} in ${path}` : `Paseo ${tag} is installed already`);
       if (changed && existsSync(join(OPT, "current", "tpui"))) note("open the desktop client: tpui");
