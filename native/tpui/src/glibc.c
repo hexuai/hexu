@@ -17,7 +17,7 @@
 #define FROM_GLIBC(version, result, name, params, args) \
   extern result glibc_##name params; \
   __asm__(".symver glibc_" #name ", " #name "@" version); \
-  result name params { return glibc_##name args; }
+  __attribute__((visibility("hidden"))) result name params { return glibc_##name args; }
 
 FROM_GLIBC(MEMCPY, void *, memcpy, (void *to, const void *from, size_t size), (to, from, size))
 FROM_GLIBC(BASE, void *, memmove, (void *to, const void *from, size_t size), (to, from, size))
