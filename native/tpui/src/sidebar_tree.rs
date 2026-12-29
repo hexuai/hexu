@@ -638,7 +638,7 @@ impl SidebarTree {
                     }
                 }
 
-                // Keep each project header, even when its workspaces are all in Pinned.
+                // 2. Group remaining unpinned workspaces by real project
                 self.build_workspace_projects(state, &matches_ws, has_filter, nested, first_section);
             }
         }
@@ -659,23 +659,22 @@ impl SidebarTree {
         let mut unowned: Vec<&String> = Vec::new();
 
         for id in &state.sorted_workspace_ids {
-            if !matches_ws(id) {
+            if state.workspace_is_pinned(id) || !matches_ws(id) {
                 continue;
             }
             let Some(ws) = state.workspaces.get(id) else {
                 continue;
             };
-            let unpinned = (!state.workspace_is_pinned(id)).then_some(id);
             let pid = ws.project_id.as_deref().filter(|p| !p.is_empty());
             let root = ws.project_root_path.as_deref().filter(|p| !p.is_empty());
             if pid.is_none() && root.is_none() {
-                unowned.extend(unpinned);
+                unowned.push(id);
                 continue;
             }
             // Fast path: borrow the project key without allocating on HashMap hits.
             if let Some(pid) = pid {
                 if let Some(&idx) = group_map.get(pid) {
-                    projects[idx].item_ids.extend(unpinned);
+                    projects[idx].item_ids.push(id);
                     continue;
                 }
             } else if let Some(raw_root) = root {
@@ -683,13 +682,13 @@ impl SidebarTree {
                 if !norm.is_empty()
                     && let Some(&idx) = group_map.get(norm.as_ref())
                 {
-                    projects[idx].item_ids.extend(unpinned);
+                    projects[idx].item_ids.push(id);
                     continue;
                 }
             }
             let (group_id, label, norm_dir, collapse_key) = workspace_project_identity(state, ws);
             if let Some(&idx) = group_map.get(&group_id) {
-                projects[idx].item_ids.extend(unpinned);
+                projects[idx].item_ids.push(id);
             } else {
                 let idx = projects.len();
                 group_map.insert(group_id, idx);
@@ -699,7 +698,7 @@ impl SidebarTree {
                     scope: OWN_HOST_SCOPE.to_owned(),
                     norm_dir,
                     collapse_key,
-                    item_ids: unpinned.into_iter().collect(),
+                    item_ids: vec![id],
                 });
             }
         }
@@ -711,6 +710,11 @@ impl SidebarTree {
                 let norm_dir = normalize_folder_path(&prj.project_root_path);
                 if group_map.contains_key(&prj.project_id)
                     || (!norm_dir.is_empty() && group_map.contains_key(&norm_dir))
+                    || state.workspaces.values().any(|ws| {
+                        ws.project_id.as_deref() == Some(prj.project_id.as_str())
+                            || (!norm_dir.is_empty()
+                                && ws.project_root_path.as_deref().is_some_and(|p| normalize_folder_path_cow(p) == norm_dir))
+                    })
                 {
                     continue;
                 }
@@ -2164,18 +2168,143 @@ mod tests {
     }
 
     #[test]
-    fn pinning_every_workspace_keeps_the_project_and_its_create_action() {
+    fn pinning_every_workspace_hides_project_header_but_keeps_explicit_empty_projects() {
         let mut state = make_workspace_state();
+        state.empty_projects.push(crate::protocol::ProjectDescriptor {
+            project_id: "prj_empty".into(),
+            project_root_path: "/home/u/empty".into(),
+            project_display_name: "Empty".into(),
+            ..Default::default()
+        });
         state.toggle_workspace_pin("ws_main".into());
         state.toggle_workspace_pin("ws_wt".into());
         let mut tree = SidebarTree::default();
         tree.ensure_fresh(&state, true);
 
         assert_eq!(tree.workspace_count(), 2);
-        assert!(matches!(
-            &tree.rows().last().unwrap().kind,
-            SidebarRowKind::GroupHeader { label, project_root: Some(_), .. } if label == "App"
-        ));
+        let headers: Vec<(&str, &str)> = tree
+            .rows()
+            .iter()
+            .filter_map(|row| match &row.kind {
+                SidebarRowKind::GroupHeader { label, count_label, .. } => {
+                    Some((label.as_str(), count_label.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headers, [("Pinned", "2"), ("Empty", "0")]);
+
+        // Unpinning one workspace restores it in the lower list without duplicating the pinned one.
+        state.toggle_workspace_pin("ws_wt".into());
+        tree.mark_dirty();
+        tree.ensure_fresh(&state, true);
+        let ws_ids: Vec<&str> = tree
+            .rows()
+            .iter()
+            .filter_map(|row| match &row.kind {
+                SidebarRowKind::Workspace { workspace_id, .. } => Some(workspace_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ws_ids, ["ws_main", "ws_wt"]);
+
+        // Unpinning the last pinned workspace removes Pinned and restores the project header.
+        state.toggle_workspace_pin("ws_main".into());
+        tree.mark_dirty();
+        tree.ensure_fresh(&state, true);
+        let headers: Vec<(&str, &str)> = tree
+            .rows()
+            .iter()
+            .filter_map(|row| match &row.kind {
+                SidebarRowKind::GroupHeader { label, count_label, .. } => {
+                    Some((label.as_str(), count_label.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(headers, [("App", "2"), ("Empty", "0")]);
+    }
+
+    #[test]
+    fn pinned_workspace_is_never_duplicated_across_sidebar_modes() {
+        let listed_ids = |state: &AppState, nested: bool| -> Vec<String> {
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(state, nested);
+            let mut ids = Vec::new();
+            for row in tree.rows() {
+                match &row.kind {
+                    SidebarRowKind::Workspace { workspace_id, .. } => ids.push(workspace_id.clone()),
+                    SidebarRowKind::Bundle { members, collapsed: true, .. } => ids.extend(members.iter().cloned()),
+                    _ => {}
+                }
+            }
+            ids
+        };
+        let assert_unique = |ids: &[String], expected_len: usize, ctx: &str| {
+            let unique: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            assert_eq!(ids.len(), expected_len, "{ctx}: expected {expected_len} workspaces, got {ids:?}");
+            assert_eq!(unique.len(), ids.len(), "{ctx}: duplicate workspace in {ids:?}");
+        };
+
+        // Grouped by project (nested and non-nested): single-workspace project pinned leaves no
+        // 0-count header lower in the list.
+        let mut state = make_named_state(&[
+            ("Alpha", "Main"),
+            ("Beta", "Main"),
+            ("Beta", "Feature"),
+        ]);
+        state.toggle_workspace_pin("Alpha/Main".into());
+        for nested in [true, false] {
+            let ids = listed_ids(&state, nested);
+            assert_unique(&ids, 3, "ByProject single-ws pinned");
+            let mut tree = SidebarTree::default();
+            tree.ensure_fresh(&state, nested);
+            assert!(
+                !tree.rows().iter().any(|r| matches!(&r.kind, SidebarRowKind::GroupHeader { label, .. } if label == "Alpha")),
+                "pinned single-workspace project Alpha must not leave an empty header lower in the list"
+            );
+        }
+
+        // Search filter: pinned workspace appears only in Pinned, no orphaned project header below.
+        state.sidebar_filter = "alpha".into();
+        let mut tree = SidebarTree::default();
+        tree.ensure_fresh(&state, true);
+        assert_eq!(outline(&state), ["# Pinned 1", " Main · Alpha"]);
+        assert_eq!(tree.workspace_count(), 1);
+        state.sidebar_filter.clear();
+
+        // Nested projects: pinning parent's only workspace does not leave an empty parent header.
+        let mut nested_state = make_named_state(&[("app", "Main"), ("api", "Main")]);
+        nested_state.workspaces.get_mut("api/Main").unwrap().project_root_path = Some("/home/u/app/api".into());
+        nested_state.toggle_workspace_pin("app/Main".into());
+        assert_eq!(outline(&nested_state), ["# Pinned 1", " Main · app", "api"]);
+        // Unpinning restores parent with nested child.
+        nested_state.toggle_workspace_pin("app/Main".into());
+        assert_eq!(outline(&nested_state), ["# app 1", " Main", " api"]);
+
+        // Bundled workspaces: pinning one member removes it from the lower project bundle.
+        let mut bundled = make_named_state(&[
+            ("Data", "Films: Flora"),
+            ("Data", "Films: Look"),
+            ("Data", "Films: Shore"),
+            ("Data", "Films: Waves"),
+            ("Data", "Music"),
+        ]);
+        bundled.config.bundle_workspaces = true;
+        bundled.toggle_workspace_pin("Data/Films: Flora".into());
+        assert_eq!(outline(&bundled), ["# Pinned 1", " Films: Flora", "# Data 4", " + Films 3", " Music"]);
+        assert_unique(&listed_ids(&bundled, true), 5, "ByProject bundled");
+
+        // Flat, ByStatus, and ByActivity modes never duplicate pinned workspaces.
+        for grouping in [SidebarGrouping::Flat, SidebarGrouping::ByStatus, SidebarGrouping::ByActivity] {
+            state.sidebar_grouping = grouping;
+            state.collapsed_groups.insert("Quiet".into());
+            let ids = listed_ids(&state, true);
+            assert_unique(&ids, 3, grouping.label());
+        }
+        // Flat with bundling on.
+        bundled.sidebar_grouping = SidebarGrouping::Flat;
+        assert_unique(&listed_ids(&bundled, true), 5, "Flat bundled");
     }
 
     #[test]
