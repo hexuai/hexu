@@ -577,6 +577,15 @@ pub struct System {
     pub named: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NameSide {
+    #[default]
+    Below,
+    Above,
+    Right,
+    Left,
+}
+
 #[derive(Clone, Debug)]
 pub struct Body {
     pub id: String,
@@ -618,6 +627,7 @@ pub struct Body {
     pub dimmed: f32,
     /// How much of its name shows.
     pub named: f32,
+    pub name_side: NameSide,
 }
 
 impl Body {
@@ -897,6 +907,7 @@ impl Galaxy {
                     lit: 0.0,
                     dimmed: 0.0,
                     named: 0.0,
+                    name_side: NameSide::default(),
                 });
             }
             let body = &mut self.bodies[at];

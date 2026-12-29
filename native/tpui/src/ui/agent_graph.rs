@@ -6,7 +6,7 @@ pub(in crate::ui) mod atlas;
 mod skybox;
 
 use crate::agent_graph::{
-    AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, MOST_LINES, System, Vec3, chance, radius_of,
+    AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, MOST_LINES, NameSide, System, Vec3, chance, radius_of,
 };
 use crate::icons::Icon;
 use crate::motion;
@@ -418,7 +418,7 @@ impl Scene<'_> {
             painter.add(Shape::mesh(canvas.mesh));
         }
         is_fading |= self.place_names(&painter, &mut shown, selected, fade);
-        let system = self.draw_names(ui, &painter, &shown, hovered);
+        let system = self.draw_names(ui, &painter, &shown, selected, hovered);
         if let Some(shown) = shown.iter().find(|shown| Some(shown.body) == lit && lit != selected) {
             let mut painter = painter.clone();
             painter.multiply_opacity(self.graph.galaxy.bodies[shown.body].lit);
@@ -958,19 +958,19 @@ impl Scene<'_> {
         ];
         // A name that shows keeps its place, and a new one needs some more room than it takes, or names that
         // are close to each other would take turns while the view moves.
-        let discs: Vec<_> = shown.iter().map(|s| (s.seen.at, (s.radius + 4.0).powi(2))).collect();
-        let mut fits = |rect: Rect, named: f32, avoid_discs: bool| {
+        let discs: Vec<_> = shown.iter().map(|s| (s.body, s.seen.at, (s.radius + 4.0).powi(2))).collect();
+        let mut fits = |rect: Rect, named: f32, body: Option<usize>| {
             let room = if named > 0.0 { rect } else { rect.expand(4.0) };
             let is_free = view.contains_rect(rect)
                 && !taken.iter().any(|t| t.intersects(room))
-                && (!avoid_discs || misses_discs(rect, &discs));
+                && body.is_none_or(|id| misses_discs(room, &discs, id));
             if is_free {
                 taken.push(rect.expand(3.0));
             }
             is_free
         };
         if let Some((rect, _)) = self.your_name(painter) {
-            fits(rect, 1.0, false);
+            fits(rect, 1.0, None);
         }
         let galaxy = &self.graph.galaxy;
         let mut systems: Vec<usize> = (0..galaxy.systems.len()).filter(|at| galaxy.systems[*at].members > 0).collect();
@@ -986,7 +986,7 @@ impl Scene<'_> {
             if now.see(view, system.at).is_some_and(|middle| system.radius * middle.scale >= least)
                 && let Some((rect, _)) = self.system_name(painter, system)
             {
-                system_named[at] = fits(rect, system.named, false);
+                system_named[at] = fits(rect, system.named, None);
             }
         }
         // First those one looks for, then those that show, then the largest.
@@ -1001,7 +1001,7 @@ impl Scene<'_> {
             })
             .collect();
         order.sort_by(|(a, x), (b, y)| b.cmp(a).then(y.radius.total_cmp(&x.radius)));
-        let mut body_named = vec![false; galaxy.bodies.len()];
+        let mut body_sides = vec![None; galaxy.bodies.len()];
         let mut names = 0;
         for ((is_selected, is_near, _, is_named), shown) in order {
             if names == MOST_NAMES {
@@ -1011,11 +1011,14 @@ impl Scene<'_> {
             let is_large = shown.radius >= if is_named { 8.0 } else { 9.0 };
             if is_near || !is_dim && (is_large || self.calls(body)) {
                 let (spots, galley) = self.body_name(painter, shown, is_selected);
-                if let Some(rect) = spots.into_iter().find(|&rect| fits(rect, body.named, true)) {
-                    shown.name = Some((rect, galley));
-                    body_named[shown.body] = true;
+                let side = name_side(body.name_side, |side| {
+                    fits(spots[side as usize], body.named, Some(shown.body))
+                });
+                if let Some(side) = side {
+                    shown.name = Some((spots[side as usize], galley));
+                    body_sides[shown.body] = Some(side);
+                    names += 1;
                 }
-                names += usize::from(body_named[shown.body]);
             }
         }
         let galaxy = &mut self.graph.galaxy;
@@ -1023,8 +1026,13 @@ impl Scene<'_> {
         for (system, named) in galaxy.systems.iter_mut().zip(system_named) {
             is_fading |= ease(&mut system.named, named, fade);
         }
-        for (body, named) in galaxy.bodies.iter_mut().zip(body_named) {
-            is_fading |= ease(&mut body.named, named, fade);
+        let fade_out = 1.0 - (1.0 - fade).sqrt();
+        for (body, side) in galaxy.bodies.iter_mut().zip(body_sides) {
+            if let Some(side) = side {
+                body.name_side = side;
+            }
+            let fade = if side.is_some() { fade } else { fade_out };
+            is_fading |= ease(&mut body.named, side.is_some(), fade);
         }
         is_fading
     }
@@ -1076,6 +1084,7 @@ impl Scene<'_> {
         ui: &Ui,
         painter: &Painter,
         shown: &[Shown],
+        selected: Option<usize>,
         pointer: Option<Pos2>,
     ) -> Option<usize> {
         let galaxy = &self.graph.galaxy;
@@ -1103,14 +1112,17 @@ impl Scene<'_> {
             if body.named == 0.0 {
                 continue;
             }
-            let Some((rect, galley)) = &shown.name else { continue };
+            let (rect, galley) = shown.name.clone().unwrap_or_else(|| {
+                let (spots, galley) = self.body_name(painter, shown, Some(shown.body) == selected);
+                (spots[body.name_side as usize], galley)
+            });
             let mut left = rect.left();
             if self.calls(body) {
                 let (icon, color, _) = self.status(body);
                 paint_icon(ui, icon, Pos2::new(left + 6.0, rect.center().y), 12.0, color.gamma_multiply(body.named));
                 left += 16.0;
             }
-            write(painter, Pos2::new(left, rect.top()), galley.clone(), (shown.clear + 0.2).min(0.92) * body.named);
+            write(painter, Pos2::new(left, rect.top()), galley, (shown.clear + 0.2).min(0.92) * body.named);
         }
         found
     }
@@ -1675,10 +1687,17 @@ fn ease(value: &mut f32, is_on: bool, by: f32) -> bool {
     *value != to
 }
 
+fn name_side(previous: NameSide, mut fits: impl FnMut(NameSide) -> bool) -> Option<NameSide> {
+    use NameSide::{Above, Below, Left, Right};
+    std::iter::once(previous)
+        .chain([Below, Above, Right, Left].into_iter().filter(|&side| side != previous))
+        .find(|&side| fits(side))
+}
+
 /// Text on a soft shadow, readable on any part of the sky.
-fn misses_discs(rect: Rect, discs: &[(Pos2, f32)]) -> bool {
-    discs.iter().all(|&(center, radius_squared)| {
-        rect.clamp(center).distance_sq(center) >= radius_squared
+fn misses_discs(rect: Rect, discs: &[(usize, Pos2, f32)], own: usize) -> bool {
+    discs.iter().all(|&(id, center, radius_squared)| {
+        id == own || rect.clamp(center).distance_sq(center) >= radius_squared
     })
 }
 
@@ -1803,13 +1822,24 @@ mod tests {
     }
 
     #[test]
+    fn a_label_keeps_its_side_when_an_earlier_side_opens() {
+        use NameSide::{Above, Below, Right};
+        let side = name_side(Below, |side| matches!(side, Above | Right)).unwrap();
+        assert_eq!(side, Above);
+        assert_eq!(name_side(side, |_| true), Some(Above));
+        assert_eq!(name_side(side, |side| side == Right), Some(Right));
+        assert_eq!(name_side(side, |_| false), None);
+    }
+
+    #[test]
     fn a_disc_blocks_labels_within_four_points() {
         let center = Pos2::new(20.0, 20.0);
-        let discs = [(center, (10.0_f32 + 4.0).powi(2))];
+        let discs = [(0, center, (10.0_f32 + 4.0).powi(2))];
         let label = |x, y| Rect::from_min_size(Pos2::new(x, y), Vec2::new(20.0, 10.0));
-        assert!(!misses_discs(label(15.0, 33.0), &discs));
-        assert!(misses_discs(label(15.0, 34.0), &discs));
-        assert!(misses_discs(label(31.0, 31.0), &discs));
+        assert!(!misses_discs(label(15.0, 33.0), &discs, 1));
+        assert!(misses_discs(label(15.0, 34.0), &discs, 1));
+        assert!(misses_discs(label(31.0, 31.0), &discs, 1));
+        assert!(misses_discs(label(15.0, 33.0), &discs, 0));
     }
 
     #[test]
@@ -2188,7 +2218,10 @@ mod tests {
 
     #[test]
     fn names_do_not_blink_while_the_view_turns() {
-        let blinks = blinks(&mut crowd());
+        let mut app = crowd();
+        let texts = app.frame(Vec::new());
+        assert!(texts.iter().any(|(text, _)| text.starts_with("Name of")));
+        let blinks = blinks(&mut app);
         assert!(blinks < 5, "{blinks} blinks");
     }
 
