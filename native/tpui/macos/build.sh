@@ -26,7 +26,8 @@ for arch in ${TPUI_ARCHS:-$(uname -m)}; do
         "$target/$cpu-apple-darwin/$profile/examples/libtpui_appkit.a" -o "$out/TPUI-$arch" \
         -Xlinker -dead_strip \
         -framework CoreText -framework OpenGL -framework ApplicationServices \
-        -framework CoreVideo -framework Carbon -framework QuartzCore -framework Metal -liconv
+        -framework CoreVideo -framework Carbon -framework QuartzCore -framework Metal \
+        -framework AudioToolbox -framework AVFoundation -liconv
     slices+=("$out/TPUI-$arch")
 done
 lipo -create "${slices[@]}" -output "$bundle/Contents/MacOS/TPUI"

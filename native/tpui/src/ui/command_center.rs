@@ -118,6 +118,7 @@ enum Page {
     Statistics,
     Map,
     Sweep,
+    ImportSessions,
 }
 
 impl Page {
@@ -137,6 +138,7 @@ impl Page {
             Self::Statistics => ActiveView::Statistics,
             Self::Map => ActiveView::Map,
             Self::Sweep => ActiveView::Sweep,
+            Self::ImportSessions => ActiveView::ImportSessions,
         }
     }
 
@@ -153,6 +155,7 @@ impl Page {
             }
             Self::Map => state.config.builtin_plugin_uis.use_map(),
             Self::Sweep => state.config.builtin_plugin_uis.use_sweep(),
+            Self::ImportSessions => state.config.builtin_plugin_uis.use_import_sessions(),
             Self::Subscriptions => {
                 state.use_builtin_subscriptions() && state.has_plugin("paseo-subscriptions")
             }
@@ -166,7 +169,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 72] = [
+    const ALL: [Self; 73] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -203,6 +206,7 @@ impl Command {
         Self::Open(Page::Statistics),
         Self::Open(Page::Map),
         Self::Open(Page::Sweep),
+        Self::Open(Page::ImportSessions),
         Self::StepWorkspace { back: true },
         Self::StepWorkspace { back: false },
         Self::NextFocusSet,
@@ -361,6 +365,7 @@ impl Command {
             Self::Open(Page::Statistics) => "Statistics",
             Self::Open(Page::Map) => "Map of workspaces",
             Self::Open(Page::Sweep) => "Sweep quiet workspaces",
+            Self::Open(Page::ImportSessions) => "Import sessions",
             Self::StepWorkspace { back: true } => "Back to previous workspace",
             Self::StepWorkspace { back: false } => "Forward to next workspace",
             Self::NextFocusSet => "Next focus set",
@@ -446,6 +451,7 @@ impl Command {
             Self::Open(Page::Statistics) => "token usage cost price spend lines of code activity",
             Self::Open(Page::Map) => "workspaces overview tiles grid projects all",
             Self::Open(Page::Sweep) => "archive old quiet stale workspaces tidy triage",
+            Self::Open(Page::ImportSessions) => "claude code codex opencode cli terminal history resume continue past conversation",
             Self::StepWorkspace { back: true } => "previous last history navigate return",
             Self::StepWorkspace { back: false } => "next history navigate",
             Self::NextFocusSet => "group limit switch projects sidebar",
@@ -519,6 +525,7 @@ impl Command {
             Self::Open(Page::Statistics) => Icon::ChartColumn,
             Self::Open(Page::Map) => Icon::LayoutGrid,
             Self::Open(Page::Sweep) => Icon::Hourglass,
+            Self::Open(Page::ImportSessions) => Icon::Import,
             Self::StepWorkspace { back: true } => Icon::ArrowLeft,
             Self::StepWorkspace { back: false } => Icon::ArrowRight,
             Self::NextFocusSet => Icon::Group,
@@ -1040,7 +1047,8 @@ impl PaletteStateKey {
             | (u32::from(state.config.builtin_plugin_uis.use_schedules()) << 14)
             | (u32::from(state.config.builtin_plugin_uis.use_agent_graph()) << 15)
             | (u32::from(state.config.builtin_plugin_uis.use_agent_arena()) << 16)
-            | (u32::from(state.config.builtin_plugin_uis.use_resources()) << 17);
+            | (u32::from(state.config.builtin_plugin_uis.use_resources()) << 17)
+            | (u32::from(state.config.builtin_plugin_uis.use_import_sessions()) << 18);
         let selected_pinned = state
             .selected_workspace_id
             .as_deref()

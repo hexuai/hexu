@@ -61,9 +61,12 @@ mod render_cache;
 mod scratch;
 mod search;
 mod session;
+mod session_import;
 mod sidebar_tree;
 mod smooth_scroll;
 mod sound;
+#[cfg(any(target_os = "macos", windows))]
+mod sound_device;
 mod spydr;
 mod startup_perf;
 mod statistics;

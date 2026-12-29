@@ -623,6 +623,9 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     if state.config.builtin_plugin_uis.use_sweep() {
         row(ui, Icon::Hourglass, "Sweep", count(0), ActiveView::Sweep);
     }
+    if state.config.builtin_plugin_uis.use_import_sessions() {
+        row(ui, Icon::Import, "Import sessions", count(0), ActiveView::ImportSessions);
+    }
     // Plugins report after the connection opens. Until then every row stays, so none pops in.
     let loading = state.plugins.is_empty();
     if state.use_builtin_subscriptions() && (loading || state.has_plugin("paseo-subscriptions")) {

@@ -391,6 +391,21 @@ The sidebar is made for hundreds of workspaces:
 The **Conversations** search in the palette takes a half-remembered sentence. The daemon finds only
 exact phrases, so tpui drops words such as "the one where" and searches for the two longest others.
 
+#### Importing sessions
+
+**Tools → Import sessions** lists the conversations that Claude Code, Codex, OpenCode, Pi, Copilot and
+other agents kept on the daemon's host and Paseo does not have, latest first. Search them, or limit
+them to one agent or to the open workspace.
+
+- **Import** makes an agent of a session and opens it. It joins the workspace of its folder. If there
+  is none, the daemon makes one.
+- Tick several to import them together. They come in one at a time, and **Stop** keeps the rest ticked.
+- With the keyboard: arrows choose, Space ticks, Enter imports.
+- A session whose agent you archived is listed again, and importing it brings that agent back.
+
+The page is also behind **Import a session** on the New workspace page and in the palette. Turn it off
+in **Settings → Plugins**.
+
 #### Agents and changes
 
 - Ctrl+Shift+I opens the next agent needing attention without answering a request.
@@ -510,7 +525,9 @@ choose which UI the app shows, open the plugin's page, read its log, or restart 
 
 Choose a sound in the top bar or press **S** to cycle through nine styles. They crossfade
 over two seconds. Vibe plays [recorded notes](native/tpui/assets/instruments) and synthesizes
-other instruments locally.
+other instruments locally. On macOS and Windows, music and dictation use the default sound devices
+and need no other program. On Linux they use the programs of PipeWire, PulseAudio or ALSA, or
+FFmpeg. macOS asks once whether TPUI may use the microphone.
 
 | Style | Sound |
 | --- | --- |

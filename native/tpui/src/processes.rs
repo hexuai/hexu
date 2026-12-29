@@ -791,11 +791,12 @@ fn disk_space(path: &Path) -> Option<DiskSpace> {
             }
             stat.assume_init()
         };
-        // Block counts have 32 bits on macOS.
-        let bytes = |blocks: libc::fsblkcnt_t| (blocks as u64).saturating_mul(stat.f_frsize);
+        // The counts have 32 bits on macOS.
+        #[allow(clippy::useless_conversion, reason = "they have 64 bits on Linux")]
+        let (blocks, available) = (u64::from(stat.f_blocks), u64::from(stat.f_bavail));
         Some(DiskSpace {
-            total: bytes(stat.f_blocks),
-            free: bytes(stat.f_bavail),
+            total: blocks.saturating_mul(stat.f_frsize),
+            free: available.saturating_mul(stat.f_frsize),
         })
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]

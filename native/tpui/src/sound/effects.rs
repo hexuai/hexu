@@ -2,6 +2,7 @@
 
 use super::{BLOCK, Player, RATE, play, samples, write_block};
 use crossbeam_channel::{Receiver, Sender};
+use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -55,7 +56,7 @@ fn mix(active: &mut Vec<Sample>, frames: &mut [[f32; 2]; BLOCK]) {
     });
 }
 
-fn stream(receiver: &Receiver<Sample>, stop: &AtomicBool, mut pipe: impl std::io::Write) -> std::io::Result<()> {
+fn stream(receiver: &Receiver<Sample>, stop: &AtomicBool, pipe: &mut dyn Write) -> std::io::Result<()> {
     let mut active = Vec::new();
     let mut frames = [[0.0; 2]; BLOCK];
     let mut next = Instant::now();
@@ -74,7 +75,7 @@ fn stream(receiver: &Receiver<Sample>, stop: &AtomicBool, mut pipe: impl std::io
                 *frame = frame.map(|sample| sample * fade);
             }
         }
-        write_block(&mut pipe, &frames)?;
+        write_block(pipe, &frames)?;
         if ending {
             return pipe.flush();
         }

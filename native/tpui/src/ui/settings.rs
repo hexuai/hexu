@@ -185,6 +185,10 @@ pub fn open_connection_section() {
     remember(SECTION_KEY, SettingsSection::Connection);
 }
 
+pub fn open_agents_section() {
+    remember(SECTION_KEY, SettingsSection::Agents);
+}
+
 pub fn open_budgets_section() {
     remember(SECTION_KEY, SettingsSection::Budgets);
 }

@@ -581,6 +581,8 @@ pub struct BuiltinPluginUisConfig {
     pub map: bool,
     #[serde(default = "default_true")]
     pub sweep: bool,
+    #[serde(default = "default_true")]
+    pub import_sessions: bool,
 }
 
 impl Default for BuiltinPluginUisConfig {
@@ -604,6 +606,7 @@ impl Default for BuiltinPluginUisConfig {
             resources: true,
             map: true,
             sweep: true,
+            import_sessions: true,
         }
     }
 }
@@ -673,6 +676,10 @@ impl BuiltinPluginUisConfig {
         self.enabled && self.sweep
     }
 
+    pub const fn use_import_sessions(&self) -> bool {
+        self.enabled && self.import_sessions
+    }
+
     pub fn has_builtin(plugin_id: &str) -> bool {
         matches!(
             plugin_id,
@@ -693,6 +700,7 @@ impl BuiltinPluginUisConfig {
                 | "tpui-resources"
                 | "tpui-map"
                 | "tpui-sweep"
+                | "tpui-import-sessions"
         )
     }
 
@@ -715,6 +723,7 @@ impl BuiltinPluginUisConfig {
             "tpui-resources" => self.use_resources(),
             "tpui-map" => self.use_map(),
             "tpui-sweep" => self.use_sweep(),
+            "tpui-import-sessions" => self.use_import_sessions(),
             _ => false,
         }
     }
@@ -738,6 +747,7 @@ impl BuiltinPluginUisConfig {
             "tpui-resources" => self.resources = enabled,
             "tpui-map" => self.map = enabled,
             "tpui-sweep" => self.sweep = enabled,
+            "tpui-import-sessions" => self.import_sessions = enabled,
             _ => return false,
         }
         true
@@ -1053,6 +1063,7 @@ impl AppConfig {
                         resources: false,
                         map: false,
                         sweep: false,
+                        import_sessions: false,
                     };
                 }
                 self.builtin_plugin_uis.set_builtin_for(plugin_id, true);

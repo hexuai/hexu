@@ -122,6 +122,7 @@ pub enum ActiveView {
     Statistics,
     Map,
     Sweep,
+    ImportSessions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2475,6 +2476,7 @@ pub struct AppState {
     pub sweep_later: crate::navigate::SweepLater,
     pub workspace_map: crate::ui::workspace_map::WorkspaceMap,
     pub sweep: crate::ui::sweep::Sweep,
+    pub session_import: crate::session_import::SessionImport,
     pub inbox_open: bool,
     pub working_open: bool,
     pub tools_open: bool,
@@ -2784,6 +2786,7 @@ impl AppState {
             sweep_later: crate::navigate::SweepLater::default(),
             workspace_map: crate::ui::workspace_map::WorkspaceMap::default(),
             sweep: crate::ui::sweep::Sweep::default(),
+            session_import: Default::default(),
             inbox_open: false,
             working_open: false,
             tools_open: false,
@@ -3123,6 +3126,7 @@ impl AppState {
             ActiveView::Processes => !self.config.builtin_plugin_uis.use_resources(),
             ActiveView::Map => !self.config.builtin_plugin_uis.use_map(),
             ActiveView::Sweep => !self.config.builtin_plugin_uis.use_sweep(),
+            ActiveView::ImportSessions => !self.config.builtin_plugin_uis.use_import_sessions(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins
@@ -4119,6 +4123,7 @@ impl AppState {
                 return;
             }
             ActiveView::Schedules => return self.refresh_schedules(),
+            ActiveView::ImportSessions => return self.session_import.refresh(),
             ActiveView::Subscriptions => (
                 "paseo-subscriptions",
                 "subscriptions.state",
@@ -7656,7 +7661,7 @@ impl AppState {
     }
 
     /// An agent under the name its project has here, which can differ from that of its folder.
-    fn agent_entry(&self, snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> AgentEntry {
+    pub(crate) fn agent_entry(&self, snapshot: AgentSnapshot, project: Option<ProjectPlacement>) -> AgentEntry {
         let mut entry = AgentEntry::from_snapshot(snapshot, project);
         if let Some(name) = self.custom_project_name_for_cwd(&entry.snapshot.cwd) {
             entry.project_label = name.to_owned();
@@ -7745,6 +7750,7 @@ impl AppState {
         self.cleanup = CleanupState::default();
         self.cleanup_initial_scanned = false;
         self.schedules = SchedulesState::default();
+        self.session_import.reset();
         self.on_agents = OnAgents::OpenFirst;
         self.open_first_later = false;
         self.workspace_panels.clear();

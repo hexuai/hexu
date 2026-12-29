@@ -224,6 +224,17 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         standalone: true,
     },
     BuiltinUi {
+        id: "tpui-import-sessions",
+        name: "Import sessions",
+        summary: "Goes on with conversations from Claude Code, Codex and other agents that Paseo does not list.",
+        adds: &[
+            (Place::Page, "Page to find and import sessions"),
+            (Place::Page, "Button on the New workspace page"),
+        ],
+        page: Some(ActiveView::ImportSessions),
+        standalone: true,
+    },
+    BuiltinUi {
         id: "quick-terminal",
         name: "Quick terminal",
         summary: "Ctrl+` slides the workspace shell down and back up. Outside text fields, ` is enough.",
@@ -1301,6 +1312,7 @@ mod tests {
             "tpui-resources",
             "tpui-map",
             "tpui-sweep",
+            "tpui-import-sessions",
             "windows-2000-theme",
         ] {
             let builtin = BuiltinPluginUisConfig::has_builtin(id);
@@ -1502,6 +1514,7 @@ mod tests {
             ("tpui-resources", "Resources"),
             ("tpui-map", "Map"),
             ("tpui-sweep", "Sweep"),
+            ("tpui-import-sessions", "Import sessions"),
             ("paseo-statistics", "Statistics"),
         ] {
             section.changed = false;

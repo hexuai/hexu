@@ -15,7 +15,7 @@ use crate::icons::Icon;
 use crate::motion;
 use crate::protocol::{AgentPermissionRequest, AgentStatus, PermissionAnswer};
 use crate::session::{recall, remember};
-use crate::sound::Player;
+use crate::sound::{NO_PLAYER, Player};
 use crate::state::{ActiveView, AppState, ConnectionState, TimelineRowKind, tool_label};
 use crate::theme::{Palette, identity_color, ui_font};
 use crate::ui::tabs;
@@ -1387,7 +1387,7 @@ fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: 
         return;
     }
     if state.vibe.player.as_ref().is_some_and(Player::has_failed) {
-        line("No program here can play the music. Install PipeWire's pw-cat, or ffplay.", Weight::Regular, 13.0, c.muted);
+        line(NO_PLAYER, Weight::Regular, 13.0, c.muted);
     }
     if is_record && state.vibe.potato && now - state.vibe.entered < INTRO {
         line("Each column follows an agent. Flip its numbered switch to select it.", Weight::Medium, 15.0, c.text);

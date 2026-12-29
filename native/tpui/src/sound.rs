@@ -1,9 +1,11 @@
-//! Plays the [`Band`] and arena effects through the system's audio player.
+//! Plays the [`Band`] and arena effects through the system's audio player, or on macOS and Windows
+//! straight on the sound device.
 
 use crate::band::{Band, Load, Mood, Note, Score, SoundStyle, Touch, hz};
 use std::f32::consts::{FRAC_PI_4, TAU};
-use std::io::Write as _;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::Write;
+#[cfg(not(any(target_os = "macos", windows)))]
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -863,12 +865,21 @@ impl Synth {
 // Player
 // ---------------------------------------------------------------------------
 
+/// What to tell the user when [`Player::has_failed`].
+pub const NO_PLAYER: &str = if cfg!(target_os = "linux") {
+    "No program here can play the music. Install PipeWire's pw-cat, or ffplay."
+} else {
+    "The music cannot play. Check that this computer has a sound output."
+};
+
+#[cfg(not(any(target_os = "macos", windows)))]
 struct PlayerSpec {
     program: &'static str,
     args: &'static [&'static str],
 }
 
 /// Programs that play 48 kHz stereo `s16le` from their input.
+#[cfg(not(any(target_os = "macos", windows)))]
 const PLAYERS: &[PlayerSpec] = &[
     #[cfg(target_os = "linux")]
     PlayerSpec {
@@ -937,7 +948,7 @@ impl Player {
         Self { stop, failed }
     }
 
-    /// Whether no program on this machine could play it.
+    /// Whether nothing on this machine could play it.
     pub fn has_failed(&self) -> bool {
         self.failed.load(Ordering::Relaxed)
     }
@@ -950,7 +961,24 @@ impl Drop for Player {
 }
 
 /// Plays until `stop`. Returns `false` when nothing here can play.
-fn play(stop: &AtomicBool, mut stream: impl FnMut(ChildStdin) -> std::io::Result<()>) -> bool {
+#[cfg(any(target_os = "macos", windows))]
+fn play(stop: &AtomicBool, mut stream: impl FnMut(&mut dyn Write) -> std::io::Result<()>) -> bool {
+    while !stop.load(Ordering::Relaxed) {
+        let began = Instant::now();
+        let result = crate::sound_device::Speaker::open().and_then(|mut speaker| stream(&mut speaker));
+        let Err(err) = result else { return true };
+        log::warn!("the sound output stopped: {err}");
+        // One that did play lost its device, so the next default device gets a try.
+        if began.elapsed() <= PLAYS {
+            return false;
+        }
+    }
+    true
+}
+
+/// Plays until `stop`. Returns `false` when nothing here can play.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn play(stop: &AtomicBool, mut stream: impl FnMut(&mut dyn Write) -> std::io::Result<()>) -> bool {
     let mut next = 0;
     while let Some(spec) = PLAYERS.get(next) {
         if stop.load(Ordering::Relaxed) {
@@ -971,7 +999,7 @@ fn play(stop: &AtomicBool, mut stream: impl FnMut(ChildStdin) -> std::io::Result
             }
         };
         let began = Instant::now();
-        let result = child.stdin.take().map(&mut stream);
+        let result = child.stdin.take().map(|mut pipe| stream(&mut pipe));
         end(&mut child);
         match result {
             Some(Ok(())) => return true,
@@ -987,6 +1015,7 @@ fn play(stop: &AtomicBool, mut stream: impl FnMut(ChildStdin) -> std::io::Result
 }
 
 /// Waits for a player to play what it has, but not for long.
+#[cfg(not(any(target_os = "macos", windows)))]
 fn end(child: &mut Child) {
     let until = Instant::now() + Duration::from_secs(1);
     while Instant::now() < until {
@@ -999,7 +1028,7 @@ fn end(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn write_block(pipe: &mut impl std::io::Write, frames: &[[f32; 2]; BLOCK]) -> std::io::Result<()> {
+fn write_block(pipe: &mut dyn Write, frames: &[[f32; 2]; BLOCK]) -> std::io::Result<()> {
     let mut bytes = [0; BLOCK * 4];
     for (sample, pair) in frames.iter().flatten().zip(bytes.chunks_exact_mut(2)) {
         pair.copy_from_slice(&((sample * f32::from(i16::MAX)) as i16).to_le_bytes());
@@ -1007,7 +1036,7 @@ fn write_block(pipe: &mut impl std::io::Write, frames: &[[f32; 2]; BLOCK]) -> st
     pipe.write_all(&bytes)
 }
 
-fn stream(band: &Band, stop: &AtomicBool, mut pipe: ChildStdin) -> std::io::Result<()> {
+fn stream(band: &Band, stop: &AtomicBool, pipe: &mut dyn Write) -> std::io::Result<()> {
     let mut synth = Synth::new();
     let mut clock = band.now();
     let mut frames = [[0.0f32; 2]; BLOCK];
@@ -1027,7 +1056,7 @@ fn stream(band: &Band, stop: &AtomicBool, mut pipe: ChildStdin) -> std::io::Resu
         synth.render(clock, score, &mut frames);
         clock += BLOCK as f64 / RATE as f64;
         band.set_level(synth.level);
-        write_block(&mut pipe, &frames)?;
+        write_block(pipe, &frames)?;
         if is_ending && synth.gain < 1e-3 {
             return pipe.flush();
         }

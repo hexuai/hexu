@@ -79,6 +79,7 @@ fastframe_icons::icons! {
         Hourglass => "lucide/hourglass",
         Image => "lucide/image",
         ImageOff => "lucide/image-off",
+        Import => "lucide/import",
         Info => "lucide/info",
         KeyRound => "lucide/key-round",
         LayoutGrid => "lucide/layout-grid",

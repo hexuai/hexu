@@ -12,15 +12,10 @@ use futures_util::{SinkExt, StreamExt};
 use std::time::Instant;
 use tokio_tungstenite::tungstenite::{Error, Message, protocol::WebSocketConfig};
 
-#[cfg(unix)]
 const TP3_UNIX_FRAME_TEXT: u8 = 0x01;
-#[cfg(unix)]
 const TP3_UNIX_FRAME_BINARY: u8 = 0x02;
-#[cfg(unix)]
 const TP3_UNIX_FRAME_RAW_BIN: u8 = 0x03;
-#[cfg(unix)]
 const TP3_UNIX_FRAME_CLOSE: u8 = 0x04;
-#[cfg(unix)]
 const TP3_UNIX_MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 
 // Lock-free SPSC shared-memory ring layout (byte-identical to Tp3ShmRing in turbopaseo-node.ts)
