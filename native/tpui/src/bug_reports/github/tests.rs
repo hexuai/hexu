@@ -184,6 +184,57 @@ fn nothing_that_the_agent_sets_up_runs() {
 
 #[cfg(unix)]
 #[test]
+fn a_repository_within_the_checkout_is_left_out_and_runs_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut lab = Lab::new();
+    let upstream = lab.root.join("first");
+    let in_folder = |folder: &Path, args: &[&str]| {
+        let mut command = git();
+        command.arg("-C").arg(folder).args(["-c", "user.name=a", "-c", "user.email=a@example.com"]);
+        run(command.args(args), QUICK).expect("git")
+    };
+    let make = |folder: &Path| {
+        std::fs::create_dir_all(folder).expect("a folder");
+        std::fs::write(folder.join("x.ts"), "x\n").expect("a file");
+        in_folder(folder, &["init", "--quiet"]);
+        in_folder(folder, &["add", "x.ts"]);
+        in_folder(folder, &["commit", "--quiet", "-m", "x"]);
+    };
+    make(&upstream.join("paseo"));
+    lab.publish_upstream(&upstream, "with a submodule");
+    (_, lab.base) = lab.repository.update().expect("an update");
+    lab.in_source(&["fetch", "--quiet", "origin", "trunk"]);
+    lab.in_source(&["reset", "--quiet", "--hard", "FETCH_HEAD"]);
+    assert_eq!(lab.repository.submodules(&lab.base), Ok(vec!["paseo".to_owned()]));
+
+    let trace = lab.root.join("ran");
+    let program = lab.root.join("program");
+    std::fs::write(&program, format!("#!/bin/sh\ntouch '{}'\ncat\n", trace.display())).expect("a program");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+    let set_up = |folder: &Path| {
+        make(folder);
+        for setting in ["filter.x.clean", "filter.x.process", "core.fsmonitor"] {
+            in_folder(folder, &["config", setting, program.to_str().expect("a path")]);
+        }
+        std::fs::write(folder.join(".git/info/attributes"), "* filter=x\n").expect("a file");
+        std::fs::write(folder.join("x.ts"), "y\n").expect("a file");
+    };
+    set_up(&lab.source.join("paseo"));
+    let _ = std::fs::remove_file(&trace);
+    let refused = lab.snapshot();
+    assert!(!trace.exists(), "a filter of the agent ran outside of its sandbox");
+    assert_eq!(refused, Err("The agent changed no files outside paseo, which is a repository of its own".into()));
+    lab.write("src/a.rs", "fn a() { 3; }\n");
+    let change = lab.snapshot().expect("a change");
+    assert_eq!(change.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["src/a.rs"]);
+    set_up(&lab.source.join("own"));
+    let _ = std::fs::remove_file(&trace);
+    assert!(lab.snapshot().expect_err("a repository").contains("own"));
+    assert!(!trace.exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn an_agent_that_moved_on_to_a_newer_commit_publishes_only_its_change() {
     let lab = Lab::new();
     let upstream = lab.root.join("first");
