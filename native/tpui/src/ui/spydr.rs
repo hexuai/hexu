@@ -104,6 +104,7 @@ pub struct View {
     asking: Option<Asking>,
     notes: String,
     draft: Option<Draft>,
+    pub(crate) pending_workspace: Option<String>,
 }
 
 impl View {
@@ -952,7 +953,9 @@ impl Page<'_> {
         let state = self.state;
         let mut draft = self.view.draft.take().unwrap_or_else(|| recall(DRAFT_KEY).unwrap_or_default());
         let before = draft.clone();
-        if draft.workspace.as_ref().is_none_or(|id| !state.workspaces.contains_key(id)) {
+        if let Some(id) = self.view.pending_workspace.take().filter(|id| state.workspaces.contains_key(id)) {
+            draft.workspace = Some(id);
+        } else if draft.workspace.as_ref().is_none_or(|id| !state.workspaces.contains_key(id)) {
             draft.workspace.clone_from(&state.selected_workspace_id);
         }
         let mut settings = state.spydr.settings().clone();
@@ -1146,9 +1149,13 @@ impl Page<'_> {
     fn workspace_select(&self, ui: &mut Ui, draft: &mut Draft, width: f32) {
         let (state, p) = (self.state, &self.p);
         let chosen = draft.workspace.as_ref().and_then(|id| state.workspaces.get(id));
-        let text = chosen.map_or("Choose a workspace", |workspace| workspace.display_name());
+        let workspace_label = |ws: &crate::protocol::WorkspaceDescriptor| {
+            format!("{} · {}", ws.effective_project_name(), ws.display_name())
+        };
+        let text = chosen.map(workspace_label);
         let style = SelectStyle { width: Some(width), ..Default::default() };
         let mut picked = None;
+        let text = text.as_deref().unwrap_or("Choose a workspace");
         select(ui, p, "spydr_workspace", text, style, |ui| {
             let mut is_empty = true;
             for id in &state.sorted_workspace_ids {
@@ -1156,7 +1163,7 @@ impl Page<'_> {
                 let Some(workspace) = workspace else { continue };
                 is_empty = false;
                 let row = MenuRow {
-                    label: workspace.display_name(),
+                    label: &workspace_label(workspace),
                     selected: draft.workspace.as_ref() == Some(id),
                     ..Default::default()
                 };
@@ -1639,6 +1646,32 @@ mod tests {
 
     fn find(texts: &Texts, text: &str) -> Option<Rect> {
         texts.iter().rev().find(|(shown, _)| shown == text).map(|(_, rect)| *rect)
+    }
+
+    #[test]
+    fn opening_spydr_defaults_to_the_active_workspace_once() {
+        let mut app = App::new(vec2(1280.0, 820.0));
+        let state = &mut app.state;
+        state.workspaces.insert("other".into(), WorkspaceDescriptor {
+            id: "other".into(),
+            workspace_directory: Some("/other".into()),
+            ..Default::default()
+        });
+        state.sorted_workspace_ids.push("other".into());
+        state.spydr.view.draft = Some(Draft {
+            title: "Keep this".into(),
+            workspace: Some("other".into()),
+            ..Default::default()
+        });
+        state.selected_workspace_id = Some("ws".into());
+        state.open_view(ActiveView::Spydr);
+        app.settle();
+        let draft = app.state.spydr.view.draft.as_mut().unwrap();
+        assert_eq!(draft.workspace.as_deref(), Some("ws"));
+        assert_eq!(draft.title, "Keep this");
+        draft.workspace = Some("other".into());
+        app.settle();
+        assert_eq!(app.state.spydr.view.draft.as_ref().unwrap().workspace.as_deref(), Some("other"));
     }
 
     #[test]

@@ -4193,6 +4193,10 @@ impl AppState {
         self.active_view = view;
         self.enforce_active_view_enabled();
         let (plugin_id, method, input) = match self.active_view {
+            ActiveView::Spydr => {
+                self.spydr.view.pending_workspace.clone_from(&self.selected_workspace_id);
+                return;
+            }
             ActiveView::Arena => {
                 self.arena.open_in_workspace(self.selected_workspace_id.as_deref());
                 return;
