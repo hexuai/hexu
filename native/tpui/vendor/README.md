@@ -3,7 +3,8 @@
 `egui`, `egui-wgpu` and `egui_glow` 0.38.1 from crates.io, with [`local.patch`](local.patch):
 
 - `egui` gets `Ui::interact_many`, which registers the widgets of a kept panel together instead of one by
-  one. `pane.rs` does it in every frame.
+  one (`pane.rs` does it in every frame), and `Context::map_request_repaint_callback`, which lets `frame_pacer.rs`
+  pace continuous repaint delays without replacing `eframe`'s callback.
 - Both renderers get `set_greyscale`, which makes the fragment shader draw every mesh in shades of grey:
   text, icons, pictures, browser pages and plugins alike. Zen mode uses it. egui has no hook for a shader
   of its own.

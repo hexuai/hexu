@@ -30,6 +30,7 @@ mod file_dialog;
 mod flatpak_portal;
 mod flow;
 mod folder_sizes;
+mod frame_pacer;
 mod frame_stats;
 mod fs_stats;
 mod gpu;
@@ -196,6 +197,7 @@ struct PaseoApp {
     /// The time of the last frame that was shown.
     shown_at: Option<f64>,
     first_ui_finished: bool,
+    frame_pacer: frame_pacer::SharedFramePacer,
     #[cfg(feature = "bench")]
     script: Option<bench::Script>,
 }
@@ -319,6 +321,14 @@ impl PaseoApp {
         // promoted.
         perf::set_frame_threads_realtime(state.config.vsync);
         perf::promote_ui_thread_realtime();
+        let frame_pacer = frame_pacer::SharedFramePacer::new(state.config.max_fps);
+        {
+            let pacer = frame_pacer.clone();
+            cc.egui_ctx.map_request_repaint_callback(move |mut info| {
+                info.delay = pacer.pace_delay(info.delay);
+                info
+            });
+        }
         startup_perf::mark("app_new_end");
         Self {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -341,6 +351,7 @@ impl PaseoApp {
             first_ui_started: false,
             shown_at: None,
             first_ui_finished: false,
+            frame_pacer,
             #[cfg(feature = "bench")]
             script: bench::Script::from_env(),
         }
@@ -413,6 +424,7 @@ fn with_vsync(
 
 impl eframe::App for PaseoApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.frame_pacer.begin_frame();
         if self.state.palette.win2k {
             win2k::steer_scroll_bars(ctx, input);
         }
@@ -473,6 +485,7 @@ impl eframe::App for PaseoApp {
         }
         #[cfg(not(target_os = "ios"))]
         ui::render_app(ui, &mut self.state);
+        self.frame_pacer.set_max_fps(self.state.config.max_fps);
         #[cfg(not(target_os = "ios"))]
         self.poll_update();
         if let Some(session) = &mut self.session
