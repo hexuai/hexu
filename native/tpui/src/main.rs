@@ -98,6 +98,9 @@ mod turbopaseo;
 mod ui;
 mod units;
 mod update;
+#[cfg(test)]
+#[path = "../windows/resource.rs"]
+mod win_resource;
 mod wayland_dnd;
 mod win2k;
 mod worktrees;

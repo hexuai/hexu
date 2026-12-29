@@ -207,6 +207,9 @@ jobs:
           grep -E 'Subsystem.*Windows GUI' "$RUNNER_TEMP/tpui.txt"
           grep 'DLL Name' "$RUNNER_TEMP/tpui.txt"
           if grep -iE 'DLL Name: (vcruntime|msvcp|libgcc|libstdc)' "$RUNNER_TEMP/tpui.txt"; then exit 1; fi
+          # Embedded PE resources (.rsrc): app icon, VS_VERSION_INFO, and DPI/UAC manifest.
+          objdump -h dist/tpui-windows-x64.exe | grep -E '[[:space:]]\.rsrc[[:space:]]'
+          grep -E 'Entry 2 [0-9a-fA-F]+ [0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]* Resource Directory \(\.rsrc\)' "$RUNNER_TEMP/tpui.txt"
       - name: Test the replacement of a running program (Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -214,20 +217,20 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/builds/tpui-target
         run: |
-          cargo test --locked -- update:: releases:: | tee "$RUNNER_TEMP/tests.txt"
+          cargo test --locked -- update:: releases:: win_resource:: session:: config:: | tee "$RUNNER_TEMP/tests.txt"
           grep -E 'a_running_program_is_replaced_and_removed_later \.\.\. ok' "$RUNNER_TEMP/tests.txt"
       - name: Verify that the program updates itself (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           mkdir "$RUNNER_TEMP/installed"
-          exe="$RUNNER_TEMP/installed/tpui.exe"
+          exe="$RUNNER_TEMP/installed/TurboPaseo.exe"
           cp dist/tpui-windows-x64.exe "$exe"
           # Windows itself does not set HOME.
           env -u HOME node scripts/tpui-update-check.ts dist/tpui-windows-x64.exe \
             "$exe" --url ws://127.0.0.1:1/ws
-          # The replaced program is gone.
-          test "$(ls -A "$RUNNER_TEMP/installed")" = tpui.exe
+          # The replaced program is gone and the renamed executable stays in place.
+          test "$(ls -A "$RUNNER_TEMP/installed")" = TurboPaseo.exe
           powershell -NoProfile -ExecutionPolicy Bypass -File native/tpui/windows/window-check.ps1 \
             "$exe" "$RUNNER_TEMP\\tpui-updated.png"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

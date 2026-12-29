@@ -130,10 +130,10 @@ const DOWNLOADS = [
   {
     system: "Windows x64",
     files: [
-      ["tpui-windows-x64.exe", "TPUI program"],
+      ["tpui-windows-x64.exe", "Standalone TPUI executable (single file, no installer or DLLs)"],
       ["tp-windows-x64.exe", "tp, rename it to tp.exe and run tp install"],
     ],
-    note: "TPUI needs Windows 10 or newer. It is not signed: choose More info, then Run anyway. Keep it in a folder you may write to, so it can update itself.",
+    note: "TPUI needs Windows 10 or newer. Place the single .exe anywhere writable (including your Desktop) and double-click to run: no console window, no stray files, and automatic SHA-256 self-updates in place. It is not signed: choose More info, then Run anyway.",
   },
 ];
 
