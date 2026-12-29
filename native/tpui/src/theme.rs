@@ -409,18 +409,6 @@ impl Palette {
         if self.win2k { Self::windows_2000() } else { self }
     }
 
-    /// The palette for what is drawn on the desktop of the Windows 2000 theme.
-    pub const fn on_desktop(self) -> Self {
-        Self {
-            dark: true,
-            surface0: win2k::DESKTOP,
-            foreground: Color32::WHITE,
-            foreground_muted: Color32::from_rgb(0xE4, 0xEC, 0xF6),
-            accent_bright: Color32::from_rgb(0xA6, 0xCA, 0xF0),
-            ..self
-        }
-    }
-
     /// Builds a full `Palette` from a plugin-contributed theme (such as `win2k-theme`).
     pub fn from_plugin_theme(theme: &crate::plugin_aot::AotPluginTheme) -> Self {
         let dark = !theme.appearance.eq_ignore_ascii_case("light");

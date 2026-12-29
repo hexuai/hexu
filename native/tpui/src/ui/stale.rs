@@ -182,7 +182,7 @@ enum RowAction {
 }
 
 fn show_row(ui: &mut Ui, p: &Palette, kind: StaleKind, item: &StaleItem, row: Rect, asks: bool) -> Option<RowAction> {
-    let id = ui.id().with(("stale", kind, &item.id));
+    let id = ui.scope_id().with(("stale", kind, &item.id));
     let mut action = None;
     let opens = kind != StaleKind::Project;
     let mut right = row.right() - 14.0;

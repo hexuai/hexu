@@ -2,7 +2,7 @@
 //! uses a banked reset.
 
 use crate::accounts::{AccountDialog, AccountTask, LONGEST_NAME, SIGN_IN_FAMILIES};
-use crate::icons::Icon;
+use crate::icons::{BrandIcon, Icon};
 use crate::plugins::{LoginView, SubscriptionAccount, UsageResets};
 use crate::state::{AppState, clock_time, provider_label};
 use crate::theme::{Palette, ui_font};
@@ -247,7 +247,8 @@ pub fn add_button(ui: &mut Ui, p: &Palette) -> Option<&'static str> {
         ui.spacing_mut().item_spacing.y = 0.0;
         for family in SIGN_IN_FAMILIES {
             let label = provider_label(family);
-            if menu_row(ui, p, MenuRow { label: &label, ..Default::default() }).clicked() {
+            let (icon, brand) = (Some(Icon::for_provider(family)), BrandIcon::for_provider(family));
+            if menu_row(ui, p, MenuRow { icon, brand, label: &label, ..Default::default() }).clicked() {
                 picked = Some(family);
             }
         }

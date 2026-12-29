@@ -1342,7 +1342,7 @@ mod tests {
 
     #[test]
     fn an_alert_that_only_warns_is_no_error() {
-        let p = Palette::for_theme(ThemeChoice::Windows2000);
+        let p = crate::theme::Palette::for_theme(crate::theme::ThemeKind::Windows2000);
         let art = |tint| match drawing_in(Icon::CircleX, tint) {
             Drawing::Art(art) => art,
             _ => panic!("no drawing"),
