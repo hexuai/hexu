@@ -196,6 +196,33 @@ impl WorkspaceIsolation {
     }
 }
 
+/// Where web links open when clicked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkOpenTarget {
+    BuiltInBrowser,
+    #[default]
+    ExternalBrowser,
+}
+
+impl LinkOpenTarget {
+    pub const ALL: [Self; 2] = [Self::BuiltInBrowser, Self::ExternalBrowser];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BuiltInBrowser => "Built-in Browser",
+            Self::ExternalBrowser => "External Browser",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::BuiltInBrowser => "Open web links in a Paseo Browser tab.",
+            Self::ExternalBrowser => "Open web links in your system browser.",
+        }
+    }
+}
+
 /// Official Paseo workspace sort modes plus Alphabetical A–Z / Z–A.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -922,6 +949,9 @@ pub struct AppConfig {
     pub project_location: String,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
+    /// Where web links open when clicked.
+    #[serde(default)]
+    pub link_open_target: LinkOpenTarget,
     /// Desktop notification when an unfocused agent needs attention.
     #[serde(default = "default_true")]
     pub desktop_alerts: bool,
@@ -1050,6 +1080,7 @@ impl Default for AppConfig {
             project_location: String::new(),
             send_shortcut: SendShortcut::Enter,
             send_behavior: SendBehavior::Steer,
+            link_open_target: LinkOpenTarget::default(),
             desktop_alerts: true,
             alerts: AlertsConfig::default(),
             budgets: crate::budgets::BudgetSettings::default(),
@@ -2187,6 +2218,19 @@ mod tests {
                 serde_json::from_str(&format!("{{\"theme\":\"{raw}\"}}")).expect(raw);
             assert_eq!(cfg.theme, expected, "{raw}");
         }
+    }
+
+    #[test]
+    fn link_open_target_defaults_to_external_and_roundtrips() {
+        let legacy: AppConfig = serde_json::from_str("{}").expect("legacy config");
+        assert_eq!(legacy.link_open_target, LinkOpenTarget::ExternalBrowser);
+
+        let built_in: AppConfig =
+            serde_json::from_str(r#"{"linkOpenTarget":"builtInBrowser"}"#).expect("built-in");
+        assert_eq!(built_in.link_open_target, LinkOpenTarget::BuiltInBrowser);
+        let serialized = serde_json::to_string(&built_in).expect("serialize");
+        let reparsed: AppConfig = serde_json::from_str(&serialized).expect("reparse");
+        assert_eq!(reparsed.link_open_target, LinkOpenTarget::BuiltInBrowser);
     }
 
     #[test]

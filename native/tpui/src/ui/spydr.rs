@@ -1562,9 +1562,15 @@ fn ranked_presets(ui: &mut Ui, p: &Palette, providers: &[&ProviderSnapshotEntry]
     ui.label(muted(p, "Artificial Analysis · 29 Dec 2026. Best value picks the lowest cost within 10 percentage points of the best worker score or 100 Elo for other roles. Benchmark costs may differ from your bill."));
     ui.horizontal_wrapped(|ui| {
         for (label, url) in [("Terminal-Bench 4.1", benchmarks::TERMINAL), ("GDPval-AA 2.1", benchmarks::GDPVAL)] {
-            if ui.link(label).clicked() && !cfg!(test) {
-                crate::browser::request_open_in_paseo_browser(ui.ctx(), url.into());
+            let resp = ui.link(label);
+            if resp.clicked() && !cfg!(test) {
+                let external = ui.input(|i| i.modifiers.ctrl || i.modifiers.mac_cmd);
+                if let Err(err) = crate::browser::open_link(ui.ctx(), url, None, external) {
+                    log::warn!("failed to open benchmark link {url}: {err}");
+                    crate::browser::request_toast(ui.ctx(), format!("Could not open link: {err}"));
+                }
             }
+            crate::ui::link_menu::show_link_context_menu(&resp, p, url, None);
         }
     });
 }
