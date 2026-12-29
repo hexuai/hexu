@@ -39,37 +39,37 @@ struct RecommendedSetup {
 const RECOMMENDED_SETUPS: &[RecommendedSetup] = &[
     RecommendedSetup {
         scenario: "Best overall (GPU)",
-        summary: "Cohere 2.0 Nano · 14 languages, 0% WER in noise, ~225x RT on Vulkan/Metal/CUDA.",
+        summary: "Cohere 2.0 Nano · 14 languages, no word errors in noise, 225x real time on Vulkan/Metal/CUDA.",
         model_id: "gguf-cohere-transcribe-2.0-nano-q8",
         device: "gpu",
     },
     RecommendedSetup {
         scenario: "Fastest English (GPU)",
-        summary: "Parakeet v2 (GGUF) · English, 0% WER down to -5 dB, ~245x RT, lowest RAM.",
+        summary: "Parakeet v2 (GGUF) · English, no word errors to -5 dB, 245x real time, least RAM.",
         model_id: "gguf-parakeet-tdt-0.6b-v2-q8",
         device: "gpu",
     },
     RecommendedSetup {
         scenario: "Best English (CPU only)",
-        summary: "Parakeet v2 (sherpa-onnx) · 0% WER in noise, ~11–14x RT on CPU without a GPU.",
+        summary: "Parakeet v2 (sherpa-onnx) · no word errors in noise, 11–14x real time without a GPU.",
         model_id: "parakeet-tdt-0.6b-v2-int8",
         device: "cpu",
     },
     RecommendedSetup {
         scenario: "Fastest lightweight (CPU)",
-        summary: "Moonshine Streaming Medium · 296 MB, ~31 ms cold start, ~18x RT on CPU.",
+        summary: "Moonshine Streaming Medium · 296 MB, starts cold in ~31 ms, ~18x real time on CPU.",
         model_id: "gguf-moonshine-streaming-medium-q8",
         device: "cpu",
     },
     RecommendedSetup {
         scenario: "European multilingual (CPU)",
-        summary: "Parakeet v3 (sherpa-onnx) · 25 European languages with auto-detect, ~18x RT on CPU.",
+        summary: "Parakeet v3 (sherpa-onnx) · 25 European languages, auto-detected, 18x real time on CPU.",
         model_id: "parakeet-tdt-0.6b-v3-int8",
         device: "cpu",
     },
     RecommendedSetup {
         scenario: "Multilingual streaming (40 locales)",
-        summary: "Nemotron 3.5 Streaming (GGUF) · 40 locales, 5.5x faster than ONNX on CPU, GPU-ready.",
+        summary: "Nemotron 3.5 Streaming (GGUF) · 40 locales, 5.5x faster than ONNX on a CPU, runs on a GPU too.",
         model_id: "gguf-nemotron-3.5-asr-streaming-0.6b-q8",
         device: "auto",
     },
@@ -310,7 +310,7 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
         ui,
         p,
         "Dictation",
-        "Transcription used for composer dictation and Vibe Mode.",
+        "Speech to text for the message box and Vibe mode.",
     );
     card(ui, p, |ui| {
         let enabled_env = env_overrides.get("features.dictation.enabled");
@@ -434,9 +434,9 @@ pub fn show(ui: &mut Ui, p: &Palette, voice: VoiceView<'_>) -> VoiceOutcome {
         );
         section_gap(ui);
         let subtitle = model_env
-            .map(|v| format!("Locked by {v}. Choose between sherpa-onnx (CPU) and transcribe.cpp (GPU/CPU GGUF)."))
+            .map(|v| format!("Locked by {v}. sherpa-onnx runs on the CPU, transcribe.cpp on a GPU or CPU."))
             .unwrap_or_else(|| {
-                "Choose between sherpa-onnx (ONNX/CPU) and transcribe.cpp (GGUF, Vulkan/Metal/CUDA GPU or CPU)."
+                "sherpa-onnx: ONNX on CPU. transcribe.cpp: GGUF on CPU or a Vulkan/Metal/CUDA GPU."
                     .to_owned()
             });
         section_heading(ui, p, "Local transcription model", &subtitle);
@@ -715,7 +715,7 @@ fn show_local_device_row(
     let hint = device_env
         .map(|v| format!("Set by {v}"))
         .unwrap_or_else(|| {
-            "Hardware backend for transcribe.cpp GGUF models (sherpa-onnx always runs on CPU)."
+            "Runs transcribe.cpp (GGUF) models. sherpa-onnx always uses the CPU."
                 .to_owned()
         });
     setting_row(ui, p, "Compute device", &hint, |ui| {
@@ -801,7 +801,7 @@ fn show_recommended_setups(
         ui,
         p,
         "Recommended setups",
-        "Benchmark-tested combinations of runtime, model, and compute device for common hosts.",
+        "Engine, model and device sets for common computers, tested with benchmarks.",
     );
     card(ui, p, |ui| {
         for (index, preset) in available.iter().enumerate() {
