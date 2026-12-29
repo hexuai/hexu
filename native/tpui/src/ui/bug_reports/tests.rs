@@ -1,0 +1,388 @@
+use super::*;
+use crate::bug_reports::prompts::{self, FollowUp};
+use crate::bug_reports::{Draft, Run, needs};
+use crate::crash::CrashLog;
+use egui::{Event, Key, Modifiers};
+
+const ID: &str = "tpui-0123456789abcdef";
+
+struct Screen {
+    ctx: egui::Context,
+    state: AppState,
+    size: Vec2,
+    time: f64,
+    /// Seconds between two frames.
+    pace: f64,
+    /// What the last frame says to a screen reader, and whether it can be used.
+    nodes: Vec<(egui::accesskit::Role, String, Pos2, bool)>,
+    /// The texts of the last frame.
+    texts: String,
+}
+
+fn case(step: Step, stage: Stage) -> Case {
+    let now = jiff::Timestamp::now().as_second();
+    let mut case = Case::default();
+    (case.id, case.title, case.is_crash) = (ID.into(), "index out of bounds".into(), true);
+    (case.step, case.stage, case.updated, case.created) = (step, stage, now, now);
+    case
+}
+
+impl Screen {
+    fn new(cases: Vec<Case>) -> Self {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let (_, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.config.animate_interface = false;
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+        let provider = serde_json::json!({"provider": "claude", "models": [{"id": "m", "label": "M"}], "modes": [{"id": "auto"}]});
+        state.providers = vec![serde_json::from_value(provider).expect("a provider")];
+        let log = CrashLog { message: "index out of bounds".into(), count: 2, times: vec![jiff::Timestamp::now().as_second()], ended: true, ..CrashLog::default() };
+        state.bug_reports = BugReports::with(cases, vec![(ID.into(), log)], Vec::new());
+        Self { ctx, state, size: Vec2::new(900.0, 2400.0), time: 1.0, pace: 0.5, nodes: Vec::new(), texts: String::new() }
+    }
+
+    fn frame(&mut self, events: Vec<Event>, content: impl FnMut(&mut Ui, &mut AppState)) {
+        let mut content = content;
+        self.time += self.pace;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let mut output = self.ctx.run_ui(input, |ui| content(ui, &mut self.state));
+        let update = output.platform_output.accesskit_update.take().expect("accesskit");
+        self.texts = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(format!("{}\n", text.galley.text())),
+            _ => None,
+        }).collect();
+        output.drop_without_applying_deltas();
+        self.nodes.clear();
+        for (_, node) in &update.nodes {
+            let label = node.label().or_else(|| node.value()).unwrap_or_default().to_owned();
+            let center = node.bounds().map_or(Pos2::ZERO, |at| Pos2::new((at.x0 + at.x1) as f32, (at.y0 + at.y1) as f32) * 0.5);
+            self.nodes.push((node.role(), label, center, !node.is_disabled()));
+        }
+    }
+
+    fn page(&mut self, events: Vec<Event>) {
+        self.frame(events, show);
+    }
+
+    fn question(&mut self, events: Vec<Event>) {
+        self.frame(events, |ui, state| show_question(&ui.ctx().clone(), state, false));
+    }
+
+    fn find(&self, label: &str) -> Option<(Pos2, bool)> {
+        let is_text = |role| matches!(role, egui::accesskit::Role::Label | egui::accesskit::Role::TextRun);
+        let node = self.nodes.iter().find(|node| node.1 == label && !is_text(node.0));
+        node.or_else(|| self.nodes.iter().find(|node| node.1 == label)).map(|node| (node.2, node.3))
+    }
+
+    fn click(&mut self, label: &str, content: fn(&mut Self, Vec<Event>)) {
+        for _ in 0..2 {
+            content(self, Vec::new());
+        }
+        let (pos, is_enabled) = self.find(label).unwrap_or_else(|| panic!("no {label} in {:?}", self.nodes));
+        assert!(is_enabled, "{label} cannot be used");
+        content(self, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            content(self, vec![Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+    }
+
+    fn actions(&mut self) -> Vec<Action> {
+        let actions = self.state.bug_reports.take_actions();
+        actions.into_iter().filter(|action| !matches!(action, Action::Check)).collect()
+    }
+}
+
+/// The whole window.
+fn window(screen: &mut Screen, events: Vec<Event>) {
+    screen.frame(events, crate::ui::render_app);
+}
+
+fn escape() -> Vec<Event> {
+    [true, false].map(|pressed| Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }).to_vec()
+}
+
+#[test]
+fn the_question_offers_a_way_out_and_remembers_the_tick() {
+    let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
+    screen.state.bug_reports.ask_about(ID);
+    screen.question(escape());
+    assert!(screen.actions().is_empty(), "a key that was meant for something else");
+    // A window gets its size in a frame of its own.
+    screen.question(Vec::new());
+    assert!(screen.texts.contains("TPUI crashed") && screen.texts.contains("Crash, 2 times"), "{}", screen.texts);
+    screen.click("Don’t ask again for this crash", Screen::question);
+    assert!(screen.actions().is_empty());
+    screen.click("Not now", Screen::question);
+    assert!(matches!(screen.actions().as_slice(), [Action::NotNow { mute: true, .. }]));
+
+    let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
+    screen.state.bug_reports.ask_about(ID);
+    screen.question(Vec::new());
+    screen.question(escape());
+    assert!(matches!(screen.actions().as_slice(), [Action::NotNow { mute: false, .. }]));
+
+    let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
+    screen.state.bug_reports.ask_about(ID);
+    screen.click("Find the cause", Screen::question);
+    assert!(matches!(screen.actions().as_slice(), [Action::Begin { step: Step::Cause, .. }]));
+}
+
+#[test]
+fn keys_go_to_the_question_and_not_to_the_window_behind_it() {
+    let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
+    screen.size = Vec2::new(1280.0, 820.0);
+    screen.state.bug_reports.ask_about(ID);
+    for _ in 0..3 {
+        window(&mut screen, Vec::new());
+    }
+    let key = |key, modifiers| vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
+    window(&mut screen, key(Key::K, Modifiers::COMMAND));
+    assert!(!screen.state.command_center.open && screen.actions().is_empty());
+    window(&mut screen, key(Key::Escape, Modifiers::NONE));
+    assert!(matches!(screen.actions().as_slice(), [Action::NotNow { mute: false, .. }]));
+}
+
+#[test]
+fn the_question_says_what_is_missing() {
+    let mut screen = Screen::new(vec![case(Step::Cause, Stage::New)]);
+    screen.state.bug_reports.ask_about(ID);
+    screen.state.connection = crate::state::ConnectionState::Disconnected(String::new());
+    for _ in 0..2 {
+        screen.question(Vec::new());
+    }
+    assert_eq!(screen.find("Find the cause").map(|found| found.1), Some(false));
+    assert_eq!(screen.find("Not now").map(|found| found.1), Some(true));
+    screen.frame(Vec::new(), |ui, state| show_question(&ui.ctx().clone(), state, true));
+    assert!(screen.find("Not now").is_none(), "another question comes first");
+}
+
+#[test]
+fn every_stage_says_what_the_user_can_do() {
+    for (step, stage, button) in [
+        (Step::Cause, Stage::New, "Find the cause"),
+        (Step::Cause, Stage::Busy, "Stop"),
+        (Step::Cause, Stage::Working, "Stop"),
+        (Step::Cause, Stage::Answer, "Start over"),
+        (Step::Issue, Stage::Ready, "File the issue"),
+        (Step::Issue, Stage::Busy, "Stop"),
+        (Step::Fix, Stage::Ready, "Write a fix"),
+        (Step::Pull, Stage::Ready, "Open the pull request"),
+        (Step::Pull, Stage::Stopped, "Try again"),
+    ] {
+        for width in [380.0, 900.0] {
+            let mut open = case(step, stage);
+            open.note = "a note".into();
+            open.run = Some(Run::of("agent-0"));
+            open.issue = Draft { title: "the title".into(), body: "the text".into(), removed: Some("1 path".into()) };
+            open.pull = open.issue.clone();
+            let mut screen = Screen::new(vec![open]);
+            screen.size.x = width;
+            screen.page(Vec::new());
+            let row = screen.nodes.iter().any(|node| node.1.starts_with("index out of bounds, "));
+            assert!(row, "the list has a row with a name and the stage");
+            screen.state.bug_reports.open_case = Some(ID.into());
+            screen.page(Vec::new());
+            assert_eq!(screen.find(button).map(|found| found.1), Some(true), "{step:?} {stage:?}");
+            for (role, label, at, _) in &screen.nodes {
+                if matches!(role, egui::accesskit::Role::Button | egui::accesskit::Role::CheckBox) {
+                    assert!(!label.is_empty(), "a control without a name");
+                    assert!(at.x < width, "{label} is outside of a page of {width}");
+                }
+            }
+            screen.actions();
+            screen.click(button, Screen::page);
+            if button == "Stop" {
+                assert!(screen.actions().is_empty(), "it asks first");
+                screen.click(button, Screen::page);
+            }
+            assert_eq!(screen.actions().len(), 1, "{button}");
+        }
+    }
+}
+
+#[test]
+fn a_double_click_neither_stops_nor_publishes() {
+    let mut open = case(Step::Issue, Stage::Working);
+    open.issue = Draft { title: "the title".into(), body: "the text".into(), removed: None };
+    let mut screen = Screen::new(vec![open.clone()]);
+    screen.state.bug_reports.open_case = Some(ID.into());
+    screen.page(Vec::new());
+    let pos = screen.find("Stop").expect("the button").0;
+    screen.pace = 0.02;
+    for pressed in [true, false, true, false] {
+        screen.page(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+    }
+    screen.page(Vec::new());
+    assert!(screen.actions().is_empty() && screen.find("Keep").is_some(), "the question stays");
+
+    open.stage = Stage::Ready;
+    let mut screen = Screen::new(vec![open]);
+    screen.state.bug_reports.open_case = Some(ID.into());
+    screen.page(Vec::new());
+    let pos = screen.find("File the issue").expect("the button").0;
+    screen.pace = 0.02;
+    // The first half was on what was there before.
+    for pressed in [true, false] {
+        screen.frame(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }], |_, _| {});
+    }
+    screen.click("File the issue", Screen::page);
+    assert!(screen.actions().is_empty());
+}
+
+#[test]
+fn turning_the_plugin_off_asks_before_it_stops_an_agent() {
+    let off = |screen: &mut Screen| {
+        screen.state.config.builtin_plugin_uis.bug_reports = false;
+        // The window looks at the reports of tests only with a folder.
+        screen.state.bug_reports.dir = Some(std::env::temp_dir().join("tpui-no-such-state"));
+        window(screen, Vec::new());
+    };
+    let mut screen = Screen::new(vec![case(Step::Cause, Stage::Working)]);
+    screen.size = Vec2::new(1280.0, 900.0);
+    off(&mut screen);
+    screen.click("Cancel", window);
+    assert!(screen.state.config.builtin_plugin_uis.use_bug_reports());
+    off(&mut screen);
+    screen.click("Stop the work", window);
+    window(&mut screen, Vec::new());
+    assert!(!screen.state.config.builtin_plugin_uis.use_bug_reports());
+    assert_eq!(screen.state.bug_reports.case(ID).map(|case| case.stage), Some(Stage::Stopped));
+}
+
+#[test]
+fn a_text_that_was_edited_is_what_is_published() {
+    let mut open = case(Step::Issue, Stage::Ready);
+    open.issue = Draft { title: "the title".into(), body: "the text".into(), removed: None };
+    let mut screen = Screen::new(vec![open]);
+    screen.state.bug_reports.open_case = Some(ID.into());
+    screen.page(Vec::new());
+    let (pos, _) = screen.nodes.iter().find(|node| node.1 == "the title").map(|node| (node.2, node.3)).expect("the field");
+    for pressed in [true, false] {
+        screen.page(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+    }
+    screen.page(vec![Event::Key { key: Key::End, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }, Event::Text(" and more".into())]);
+    screen.click("File the issue", Screen::page);
+    assert!(matches!(screen.actions().as_slice(), [Action::Begin { step: Step::Issue, .. }]));
+    let draft = screen.state.bug_reports.case(ID).map(|case| &case.issue).expect("a draft");
+    assert_eq!(draft.title, "the title and more");
+}
+
+#[test]
+fn a_pull_request_has_buttons_for_more() {
+    let mut open = case(Step::Pull, Stage::Done);
+    open.push();
+    open.pull_link = Some(Link { number: 8, url: "https://github.com/o/n/pull/8".into(), ..Link::default() });
+    open.status = Some(crate::bug_reports::github::PullStatus { failed: vec!["build".into()], ..Default::default() });
+    open.triage = Some(prompts::Triage::default());
+    open.run = Some(Run::of("agent-0"));
+    let mut screen = Screen::new(vec![open]);
+    screen.state.bug_reports.open_case = Some(ID.into());
+    screen.click("Fix the failed checks", Screen::page);
+    let is_asked = |action: &Action| matches!(action, Action::FollowUp { what: FollowUp::Checks, .. });
+    assert!(screen.actions().iter().any(is_asked));
+}
+
+#[test]
+fn a_step_that_is_done_again_does_not_say_done() {
+    let mut open = case(Step::Fix, Stage::Working);
+    open.do_all();
+    let mut screen = Screen::new(vec![open]);
+    screen.state.bug_reports.open_case = Some(ID.into());
+    screen.page(Vec::new());
+    let track = "Find the cause: Done, File an issue: Done, Write a fix: Working, Open a pull request: Done";
+    assert!(screen.find(track).is_some(), "{:?}", screen.nodes);
+}
+
+#[test]
+fn a_bug_can_be_described_without_a_crash() {
+    let mut screen = Screen::new(Vec::new());
+    screen.click("Report a bug", Screen::page);
+    assert!(screen.state.bug_reports.form.open);
+    screen.page(Vec::new());
+    assert_eq!(screen.find("Start").map(|found| found.1), Some(false), "there is nothing to say yet");
+    assert_eq!(screen.ctx.memory(|memory| memory.focused()), Some(report_field()));
+    screen.page(vec![Event::Text("The tabs jump".into())]);
+    screen.click("Start", Screen::page);
+    assert!(matches!(screen.actions().as_slice(), [Action::Report]));
+    assert_eq!(screen.state.bug_reports.form.text, "The tabs jump");
+    let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND };
+    screen.page(vec![enter.clone()]);
+    assert!(screen.actions().is_empty(), "the field does not have the keyboard");
+    screen.ctx.memory_mut(|memory| memory.request_focus(report_field()));
+    screen.page(Vec::new());
+    screen.page(vec![enter]);
+    assert!(matches!(screen.actions().as_slice(), [Action::Report]));
+    assert_eq!(screen.state.bug_reports.form.text, "The tabs jump");
+}
+
+fn settings_page(screen: &mut Screen, events: Vec<Event>) {
+    screen.frame(events, |ui, state| {
+        let p = state.palette;
+        let mut settings = state.config.bug_reports.clone();
+        let mut is_on = state.config.builtin_plugin_uis.bug_reports;
+        let view = SettingsView { reports: &state.bug_reports, obstacle: None };
+        let (is_changed, action) = show_settings(ui, &p, &mut is_on, &mut settings, &state.providers, view);
+        if is_changed {
+            (state.config.bug_reports, state.config.builtin_plugin_uis.bug_reports) = (settings, is_on);
+        }
+        if let Some(action) = action {
+            state.bug_reports.act(action);
+        }
+    });
+}
+
+#[test]
+fn full_auto_is_confirmed_first() {
+    let mut screen = Screen::new(Vec::new());
+    let before = screen.state.config.bug_reports.clone();
+    assert!(!before.publishes_alone());
+    screen.click("Full auto", settings_page);
+    assert_eq!(screen.state.config.bug_reports, before);
+    settings_page(&mut screen, Vec::new());
+    settings_page(&mut screen, escape());
+    settings_page(&mut screen, Vec::new());
+    assert!(screen.find("Publish without asking").is_none());
+    assert_eq!(screen.state.config.bug_reports, before);
+    screen.click("Full auto", settings_page);
+    screen.click("Publish without asking", settings_page);
+    assert_eq!(screen.state.config.bug_reports.level(), Some(Level::FullAuto));
+    screen.click("Triage", settings_page);
+    assert_eq!(screen.state.config.bug_reports.level(), Some(Level::Triage), "less needs no question");
+}
+
+#[test]
+fn escape_closes_the_confirmation_and_not_the_settings() {
+    let mut screen = Screen::new(Vec::new());
+    screen.size = Vec2::new(1280.0, 900.0);
+    crate::ui::settings::open_bug_reports();
+    screen.state.open_view(crate::state::ActiveView::Settings);
+    screen.click("Full auto", window);
+    window(&mut screen, Vec::new());
+    assert!(is_confirming(&screen.ctx));
+    window(&mut screen, escape());
+    window(&mut screen, Vec::new());
+    assert!(!is_confirming(&screen.ctx));
+    assert_eq!(screen.state.active_view, crate::state::ActiveView::Settings);
+}
+
+#[test]
+fn the_settings_turn_the_plugin_off_and_show_what_is_missing() {
+    let mut screen = Screen::new(Vec::new());
+    let check = needs::Check { need: needs::Need::Account, met: false, text: "Not signed in".into(), command: Some("gh auth login".into()) };
+    screen.state.bug_reports = BugReports::with(Vec::new(), Vec::new(), vec![check]);
+    settings_page(&mut screen, Vec::new());
+    assert!(screen.texts.contains("gh auth login") && screen.texts.contains("Not signed in"), "{}", screen.texts);
+    screen.click("Check again", settings_page);
+    assert!(matches!(screen.state.bug_reports.take_actions().as_slice(), [Action::Check]));
+    screen.click("Make a test crash", settings_page);
+    assert!(matches!(screen.actions().as_slice(), [Action::TestCrash]));
+    screen.click("Bug reports", settings_page);
+    assert!(!screen.state.config.builtin_plugin_uis.bug_reports);
+    settings_page(&mut screen, Vec::new());
+    assert!(screen.find("Full auto").is_none());
+}

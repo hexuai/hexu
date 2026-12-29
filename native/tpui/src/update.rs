@@ -80,10 +80,20 @@ fn running_file() -> PathBuf {
     }
 }
 
+/// When the file of a build was written, in Unix seconds.
+pub fn made_at(file: &Path) -> Option<i64> {
+    let modified = std::fs::metadata(file).ok()?.modified().ok()?;
+    Some(jiff::Timestamp::try_from(modified).ok()?.as_second())
+}
+
+/// When this build was made, in Unix seconds.
+pub fn built_at() -> Option<i64> {
+    made_at(&running_file())
+}
+
 /// When this build was made, in local time.
 pub fn build_time() -> Option<String> {
-    let modified = std::fs::metadata(running_file()).ok()?.modified().ok()?;
-    let at = jiff::Timestamp::try_from(modified).ok()?;
+    let at = jiff::Timestamp::from_second(built_at()?).ok()?;
     let at = at.to_zoned_datetime(jiff::tz::TimeZone::system());
     Some(at.strftime("%b %-d %Y, %H:%M").to_string())
 }

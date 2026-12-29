@@ -319,6 +319,8 @@ In **Settings → Skills**, use **Install TPUI skills** to install these skills 
   needs Bun, Node.js and a checkout of this repository.
 - [paseo-tidy](native/tpui/skills/paseo-tidy/SKILL.md) gives projects, workspaces and agents on all
   online hosts clear names, and adds missing project icons. It needs Bun.
+- [tpui-bug-triage](native/tpui/skills/tpui-bug-triage/SKILL.md) finds the cause of a TPUI bug, and
+  [tpui-bug-fix](native/tpui/skills/tpui-bug-fix/SKILL.md) fixes it. **Bug reports** gives both to its agents.
 
 On Linux and macOS, you can also install the TPUI skills with
 `tpui tabbar install-skill "$HOME/.agents/skills"`. Reload your agent's skills after installation.
@@ -551,6 +553,28 @@ when you open it again. Chats of finished agents are archived unless **Keep chat
 Spydr off in **Settings → Plugins**.
 
 ![A task split into subtasks in a spider web, with a spider for each agent at work](docs/tpui-spydr.png)
+
+**Bug reports** keeps a log when TPUI crashes and asks whether an agent should look for the cause. It
+takes the agent, model and thinking level that you use most, gives it a checkout of the source in
+`~/turbopaseo-bugs`, and can go on to a GitHub issue, a fix with a test, and a pull request. **Report a
+bug** in **Tools → Bug reports** starts the same work from your own words and pictures. If the agent has a
+question, it asks in its chat.
+
+**Settings → Bug reports** sets how far it goes: **Triage**, **Issue**, **Pull request** or **Full
+auto**. Finding the cause asks first or runs by itself. Each later step can also be off. TPUI does the
+publishing, not the agent, and takes out secrets and personal data first. When it asks, you see the exact
+text and change. In Full auto it still asks if the agent is not sure of the cause, the bug was not
+reproduced, a check failed, or the change touches build files. Pictures go only to the agent. TPUI cannot
+hide what is private in them.
+
+Each crash has a Bug ID that stays the same when it happens again. TPUI does not ask about a crash that
+has an open pull request, or one that you ticked **Don’t ask again** for. The page lists what the steps
+need, such as Git, Rust and a signed-in [GitHub CLI](https://cli.github.com), with the commands to set
+them up. The daemon has to run on this computer. Crashes of the daemon are not covered, and a crash that
+ends the app is asked about at the next start. The agent has the permissions of its mode, and nothing else
+confines it. Turn Bug reports off in its settings or in **Settings → Plugins**.
+
+![A fix that waits for approval, with its files and the text of the pull request](docs/tpui-bug-reports.png)
 
 Double-click the edge of the sidebar, the explorer or another side panel to fit it to the texts in
 view.

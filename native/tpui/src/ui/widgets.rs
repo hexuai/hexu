@@ -1150,8 +1150,13 @@ pub fn growing_field(
     hint: &str,
     width: f32,
 ) -> Response {
-    const PAD_X: f32 = FIELD_PADDING;
     let id = ui.make_persistent_id(id_salt);
+    growing_field_with_id(ui, p, id, text, hint, width)
+}
+
+/// A [`growing_field`] that others find by its `id`.
+pub fn growing_field_with_id(ui: &mut Ui, p: &Palette, id: Id, text: &mut String, hint: &str, width: f32) -> Response {
+    const PAD_X: f32 = FIELD_PADDING;
     let font = ui_font(Weight::Regular, 13.0);
     let line = message_line(ui, font.size);
     // One line is as tall as a control and stands where a `text_field` puts it. The margin of the
@@ -2687,7 +2692,9 @@ pub fn confirm_dialog(
         content(ui);
         ui.add_space(12.0);
         dialog_buttons(ui, |ui| {
-            confirmed = confirm.show(ui, p).clicked();
+            let confirm = confirm.show(ui, p);
+            // The dialog can open under the pointer, so the second half of a double click is no answer.
+            confirmed = confirm.clicked() && !confirm.double_clicked();
             cancel |= TextButton::new(ButtonKind::Secondary, "Cancel").show(ui, p).clicked();
         });
     };

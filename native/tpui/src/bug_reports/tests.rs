@@ -1,0 +1,700 @@
+use super::*;
+use crate::client::{DaemonClientHandle, DaemonEvent};
+use crate::config::AppConfig;
+use serde_json::json;
+
+struct App {
+    ctx: egui::Context,
+    state: AppState,
+    reports: BugReports,
+    settings: Settings,
+}
+
+const ID: &str = "tpui-0123456789abcdef";
+
+/// For the tests of the page.
+impl Run {
+    pub fn of(agent: &str) -> Self {
+        Self { agent: agent.into(), created: true, seen: true, ..Self::default() }
+    }
+}
+
+impl Case {
+    pub fn push(&mut self) {
+        self.pushed = "c".repeat(40);
+    }
+
+    pub const fn do_all(&mut self) {
+        self.progress = [Progress::Done; 4];
+    }
+}
+
+impl BugReports {
+    pub fn with(cases: Vec<Case>, crashes: Vec<(String, CrashLog)>, checks: Vec<Check>) -> Self {
+        let used = vec![AgentChoice { provider: "claude".into(), model: Some("m".into()), thinking: None }];
+        let saved = Saved { cases, ..Saved::default() };
+        Self { opened: true, listed: true, used, saved, checks, crashes: crashes.into_iter().collect(), ..Self::default() }
+    }
+
+    pub fn ask_about(&mut self, id: &str) {
+        self.questions.push_back(id.to_owned());
+    }
+
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.todo)
+    }
+}
+
+fn log(count: u32) -> CrashLog {
+    CrashLog { message: "index out of bounds".into(), count, times: vec![now()], ..CrashLog::default() }
+}
+
+fn triage(verdict: Verdict, confidence: Confidence) -> Outcome {
+    let triage = Triage { verdict, confidence, title: "t".into(), cause: "c".into(), fixable: true, ..Triage::default() };
+    Outcome::Triage(Ok((triage, Draft { title: "t".into(), body: "b".into(), removed: None })))
+}
+
+fn fix(failed_before: bool, file: &str) -> Outcome {
+    let check = prompts::Check { command: "cargo test".into(), passed: true, note: String::new() };
+    let fix = Fix { fixed: true, title: "f".into(), summary: "s".into(), failed_before, checks: vec![check], ..Fix::default() };
+    let files = vec![github::FileChange { path: file.into(), added: 1, removed: 0 }];
+    let change = Change { parent: "a".repeat(40), tree: "b".repeat(40), files };
+    Outcome::Fix(Ok((fix, Draft { title: "f".into(), body: "b".into(), removed: None }, Some(change))))
+}
+
+fn link(number: u64, state: LinkState) -> Link {
+    Link { number, url: format!("https://github.com/o/n/pull/{number}"), state }
+}
+
+fn prepared() -> Outcome {
+    let folder = Some((PathBuf::from("/work/bug"), "a".repeat(40), "find it".to_owned()));
+    Outcome::Prepared(Ok(Prepared { found: Found::default(), folder, images: Vec::new() }))
+}
+
+fn published(commit: char) -> Outcome {
+    let commit = commit.to_string().repeat(40);
+    Outcome::Pull(Ok(Published { link: link(8, LinkState::Open), target: "o/n".into(), branch: "fix".into(), commit }))
+}
+
+impl App {
+    fn new(level: Level) -> Self {
+        let mut state = AppState::new(
+            "ws://127.0.0.1:1/ws".into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            AppConfig::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        let provider = json!({
+            "provider": "claude", "models": [{"id": "m", "label": "M", "thinkingOptions": [{"id": "high"}]}],
+            "modes": [{"id": "default"}, {"id": "auto"}],
+        });
+        state.providers = vec![serde_json::from_value(provider).expect("a provider")];
+        let used = vec![AgentChoice { provider: "claude".into(), model: Some("m".into()), thinking: Some("high".into()) }];
+        let mut settings = Settings { look_up: false, ..Settings::default() };
+        settings.set_level(level);
+        let reports = BugReports { opened: true, listed: true, used, ..BugReports::default() };
+        Self { ctx: egui::Context::default(), state, reports, settings }
+    }
+
+    fn crash(&mut self, count: u32) {
+        self.reports.take_crashes(vec![(ID.into(), log(count))], &self.settings, &self.state, &self.ctx);
+        self.reports.ask_about_found();
+    }
+
+    fn known(&mut self, found: Found) {
+        self.reports.on_known(ID, Ok(found), &self.settings, &self.state, &self.ctx);
+        self.reports.ask_about_found();
+    }
+
+    fn act(&mut self, action: Action) {
+        self.reports.perform(action, &self.settings, &self.state, &self.ctx);
+    }
+
+    fn answer(&mut self, outcome: Outcome) {
+        self.answer_with(outcome, false);
+    }
+
+    fn answer_with(&mut self, outcome: Outcome, is_cancelled: bool) {
+        let answer = Answer { id: ID.into(), outcome, cancelled: Arc::new(AtomicBool::new(is_cancelled)) };
+        self.reports.apply(answer, &self.settings, &self.state, &self.ctx);
+    }
+
+    fn begin(&mut self, step: Step) {
+        self.act(Action::Begin { id: ID.into(), step, wish: String::new() });
+    }
+
+    fn follow(&mut self) {
+        self.reports.follow(&self.state.agents, "", &self.settings, &self.ctx);
+    }
+
+    fn case(&self) -> &Case {
+        self.reports.case(ID).expect("the case")
+    }
+
+    fn at(&self) -> (Step, Stage) {
+        (self.case().step, self.case().stage)
+    }
+
+    fn run(&mut self) -> &mut Run {
+        self.reports.case_mut(ID).and_then(|case| case.run.as_mut()).expect("a run")
+    }
+
+    /// Lets the daemon say something about the agent of the case.
+    fn agent(&mut self, status: &str) {
+        let id = self.run().agent.clone();
+        let snapshot: AgentSnapshot = serde_json::from_value(json!({"id": id, "status": status})).expect("an agent");
+        self.state.agents.insert(id, AgentEntry::from_snapshot(snapshot, None));
+        self.follow();
+    }
+
+    fn commands(&mut self) -> Vec<UiCommand> {
+        std::mem::take(&mut self.reports.outbox)
+    }
+
+    /// Goes from a new crash to an agent at work.
+    fn start(&mut self) {
+        self.crash(1);
+        self.begin(Step::Cause);
+        self.answer(prepared());
+        self.agent("running");
+        assert_eq!(self.at(), (Step::Cause, Stage::Working));
+        self.commands();
+    }
+}
+
+#[test]
+fn settings_that_make_no_sense_are_repaired() {
+    let text = r#"{"cause": "off", "fix": "off", "pull": "automatic", "repository": "a;b", "daily": 900, "minutes": 0}"#;
+    let mut settings: Settings = serde_json::from_str(text).expect("settings");
+    settings.clamp();
+    assert_eq!((settings.cause, settings.pull), (Consent::Ask, Consent::Off));
+    assert_eq!((settings.repository.as_str(), settings.daily, settings.minutes), (HOME_REPOSITORY, 20, 10));
+    for (level, _) in Level::ALL {
+        settings.set_level(level);
+        assert_eq!(settings.level(), Some(level));
+    }
+    settings.set_consent(Step::Fix, Consent::Off);
+    assert_eq!((settings.pull, settings.level()), (Consent::Off, None), "without a fix there is no pull request");
+    settings.set_consent(Step::Pull, Consent::Automatic);
+    assert_eq!(settings.fix, Consent::Ask);
+    let folder = |folder: &str| Settings { folder: folder.into(), ..Settings::default() }.folder();
+    let home = crate::plugins::real_user_home();
+    assert_eq!(folder(" "), home.join("turbopaseo-bugs"));
+    assert_eq!((folder("~/x"), folder("/tmp/x")), (home.join("x"), PathBuf::from("/tmp/x")));
+}
+
+#[test]
+fn the_user_is_asked_once_for_each_time_it_happens() {
+    let mut app = App::new(Level::Pull);
+    app.crash(1);
+    assert_eq!(app.reports.question().map(|case| case.id.as_str()), Some(ID));
+    assert_eq!(app.reports.waiting(), 1);
+    app.act(Action::NotNow { id: ID.into(), mute: false });
+    assert!(app.reports.question().is_none() && app.reports.waiting() == 0);
+    app.crash(1);
+    assert!(app.reports.question().is_none(), "it did not happen again");
+    app.crash(2);
+    assert!(app.reports.question().is_some());
+    app.act(Action::NotNow { id: ID.into(), mute: true });
+    app.crash(3);
+    assert!(app.reports.question().is_none(), "the user does not want to be asked");
+    app.act(Action::Mute { id: ID.into(), mute: false });
+    app.crash(4);
+    assert!(app.reports.question().is_some());
+}
+
+#[test]
+fn the_latest_crash_is_asked_about_first() {
+    let mut app = App::new(Level::Pull);
+    let logs = [("old", 100), ("new", 300), ("middle", 200)].map(|(id, at)| (id.to_owned(), CrashLog { times: vec![at], ..log(1) }));
+    app.reports.take_crashes(logs.to_vec(), &Settings { look_up: false, ..app.settings.clone() }, &app.state, &app.ctx);
+    // GitHub answers in any order.
+    app.reports.found = ["middle", "old", "new"].map(str::to_owned).to_vec();
+    app.reports.jobs.insert("old".into(), Arc::default());
+    app.reports.ask_about_found();
+    assert!(app.reports.question().is_none(), "one is still looked up");
+    app.reports.jobs.clear();
+    app.reports.ask_about_found();
+    assert_eq!(app.reports.questions, ["new", "middle", "old"]);
+}
+
+#[test]
+fn a_crash_with_a_pull_request_needs_no_question() {
+    let mut app = App::new(Level::Pull);
+    app.crash(1);
+    app.reports.questions.clear();
+    app.known(Found { pull: Some(link(7, LinkState::Open)), ..Found::default() });
+    assert!(app.reports.question().is_none());
+    assert_eq!(app.case().stage, Stage::Done);
+    app.crash(2);
+    assert!(app.reports.question().is_none());
+
+    // Merged, and this build does not have it.
+    app.known(Found { pull: Some(link(7, LinkState::Merged)), has_fix: Some(false), ..Found::default() });
+    assert!(app.reports.question().is_none() && app.case().note.contains("newer version"));
+    // This build has the fix, so it did not help.
+    app.known(Found { pull: Some(link(7, LinkState::Merged)), has_fix: Some(true), ..Found::default() });
+    assert_eq!(app.reports.question().map(|case| case.stage), Some(Stage::New));
+    app.reports.questions.clear();
+    // Nobody wanted that one.
+    app.known(Found { pull: Some(link(7, LinkState::Closed)), ..Found::default() });
+    assert!(app.reports.question().is_some());
+}
+
+#[test]
+fn each_step_waits_for_the_user() {
+    let mut app = App::new(Level::Pull);
+    app.crash(1);
+    app.begin(Step::Cause);
+    assert_eq!(app.at(), (Step::Cause, Stage::Busy));
+    assert!(app.reports.question().is_none());
+    app.answer(prepared());
+    let commands = app.commands();
+    let [UiCommand::ArenaCreate { request_id, params }] = commands.as_slice() else { panic!("{} commands", commands.len()) };
+    assert!(request_id.starts_with("arena-"), "the client treats others as chats that the user starts");
+    assert_eq!((params.provider.as_str(), params.model.as_deref(), params.thinking_option_id.as_deref()), ("claude", Some("m"), Some("high")));
+    assert_eq!((params.mode_id.as_deref(), params.cwd.as_str()), (Some("auto"), "/work/bug"));
+    app.reports.on_created(&request_id.clone(), params.agent_id.clone().as_deref(), None);
+    app.agent("running");
+    app.agent("idle");
+    assert!(app.reports.reading.contains(ID));
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.at(), (Step::Issue, Stage::Ready));
+    assert_eq!(app.reports.waiting(), 1);
+    app.begin(Step::Issue);
+    app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
+    assert_eq!(app.at(), (Step::Fix, Stage::Ready));
+    app.begin(Step::Fix);
+    app.answer(Outcome::Asked(Ok("fix it".into())));
+    assert!(matches!(app.commands().as_slice(), [UiCommand::SendMessage { text, .. }] if text == "fix it"), "the same agent goes on");
+    app.agent("running");
+    app.agent("idle");
+    app.answer(fix(true, "src/a.rs"));
+    assert_eq!(app.at(), (Step::Pull, Stage::Ready));
+    app.begin(Step::Pull);
+    app.answer(published('c'));
+    assert_eq!((app.at().1, app.case().pushed.len()), (Stage::Done, 40));
+    assert!(Step::ALL.iter().all(|step| app.case().progress(*step) == Progress::Done));
+
+    // More work on the same pull request ends in an update of it.
+    app.act(Action::FollowUp { id: ID.into(), what: FollowUp::Review, wish: String::new() });
+    assert_eq!(app.at(), (Step::Fix, Stage::Busy));
+    app.answer(Outcome::Asked(Ok("more".into())));
+    app.agent("running");
+    app.agent("idle");
+    app.answer(fix(true, "src/a.rs"));
+    assert_eq!(app.at(), (Step::Pull, Stage::Ready));
+    assert!(app.case().is_update());
+}
+
+#[test]
+fn full_auto_goes_through_without_the_user() {
+    let mut app = App::new(Level::FullAuto);
+    app.crash(1);
+    assert_eq!((app.at(), app.case().alone), ((Step::Cause, Stage::Busy), true));
+    app.answer(prepared());
+    app.agent("running");
+    app.agent("idle");
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.at(), (Step::Issue, Stage::Busy));
+    app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
+    assert_eq!(app.at(), (Step::Fix, Stage::Busy));
+    app.answer(Outcome::Asked(Ok("fix it".into())));
+    app.agent("running");
+    app.agent("idle");
+    app.answer(fix(true, "src/a.rs"));
+    assert_eq!(app.at(), (Step::Pull, Stage::Busy));
+    app.answer(published('c'));
+    assert_eq!(app.case().stage, Stage::Done);
+    assert!(app.reports.question().is_none() && app.reports.talks.is_empty());
+}
+
+#[test]
+fn full_auto_asks_when_it_is_not_sure() {
+    let mut app = App::new(Level::FullAuto);
+    app.start();
+    app.answer(triage(Verdict::Bug, Confidence::Medium));
+    assert_eq!(app.at(), (Step::Issue, Stage::Ready));
+    assert!(!app.case().note.is_empty());
+
+    for (failed_before, file) in [(false, "src/a.rs"), (true, "build.rs")] {
+        let mut app = App::new(Level::FullAuto);
+        app.start();
+        app.answer(triage(Verdict::Bug, Confidence::High));
+        app.answer(Outcome::Issue(Ok(link(5, LinkState::Open))));
+        app.answer(Outcome::Asked(Ok("fix it".into())));
+        app.agent("running");
+        app.answer(fix(failed_before, file));
+        assert_eq!(app.at(), (Step::Pull, Stage::Ready), "{file}");
+    }
+}
+
+#[test]
+fn full_auto_starts_only_so_many_agents_a_day() {
+    let mut app = App::new(Level::FullAuto);
+    app.reports.saved.starts = vec![now() - 90_000, now() - 10, now() - 5, now()];
+    app.crash(1);
+    assert_eq!(app.case().stage, Stage::New);
+    assert!(app.reports.question().is_some(), "the user decides about the rest");
+}
+
+#[test]
+fn what_is_no_bug_ends_after_the_cause() {
+    for verdict in [Verdict::AlreadyFixed, Verdict::Duplicate, Verdict::Outside, Verdict::NoBug, Verdict::Unclear] {
+        let mut app = App::new(Level::FullAuto);
+        app.start();
+        app.answer(triage(verdict, Confidence::High));
+        assert_eq!(app.case().stage, Stage::Done, "{verdict:?}");
+        assert_eq!(app.case().extra_steps().count(), 0);
+    }
+}
+
+#[test]
+fn a_level_ends_where_it_says_and_the_user_can_go_on() {
+    let mut app = App::new(Level::Triage);
+    app.start();
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.case().stage, Stage::Done);
+    assert_eq!(app.case().extra_steps().collect::<Vec<_>>(), [Step::Issue, Step::Fix]);
+    app.act(Action::Review { id: ID.into(), step: Step::Issue });
+    assert_eq!(app.at(), (Step::Issue, Stage::Ready));
+}
+
+#[test]
+fn a_test_crash_is_never_published() {
+    let mut app = App::new(Level::FullAuto);
+    let test = CrashLog { message: crash::TEST_MESSAGE.into(), ..log(1) };
+    app.reports.take_crashes(vec![(ID.into(), test)], &Settings { look_up: true, ..app.settings.clone() }, &app.state, &app.ctx);
+    app.reports.ask_about_found();
+    assert!(app.reports.question().is_some(), "it is asked about, whatever the settings are");
+    app.begin(Step::Cause);
+    app.answer(prepared());
+    app.agent("running");
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.case().stage, Stage::Done);
+    assert!(app.case().issue_link.is_none());
+}
+
+#[test]
+fn an_agent_without_results_has_a_question_or_gets_a_reminder() {
+    let missing = || Outcome::Triage(Err("triage.json is missing".into()));
+    let mut app = App::new(Level::Pull);
+    app.start();
+    app.answer(missing());
+    assert_eq!(app.case().stage, Stage::Answer);
+    // The user answers in the chat.
+    app.agent("running");
+    assert_eq!(app.at(), (Step::Cause, Stage::Working));
+
+    app.answer(Outcome::Triage(Err("triage.json has a mistake: x".into())));
+    assert!(matches!(app.commands().as_slice(), [UiCommand::SendMessage { text, .. }] if text.contains("has a mistake")));
+    app.agent("running");
+    app.answer(Outcome::Triage(Err("triage.json has a mistake: x".into())));
+    assert_eq!(app.case().stage, Stage::Stopped, "one reminder is enough");
+
+    let mut app = App::new(Level::Pull);
+    app.start();
+    app.reports.case_mut(ID).expect("the case").alone = true;
+    app.answer(missing());
+    assert_eq!((app.case().stage, app.commands().len()), (Stage::Working, 1));
+    app.agent("running");
+    app.answer(missing());
+    assert_eq!(app.case().stage, Stage::Stopped);
+}
+
+#[test]
+fn the_user_can_go_on_with_the_agent_before_deciding() {
+    let mut app = App::new(Level::Pull);
+    app.start();
+    app.agent("idle");
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.at(), (Step::Issue, Stage::Ready));
+    app.agent("running");
+    assert_eq!(app.at(), (Step::Cause, Stage::Working), "the draft is not final");
+    app.agent("idle");
+    app.answer(triage(Verdict::NoBug, Confidence::High));
+    assert_eq!(app.case().stage, Stage::Done);
+}
+
+#[test]
+fn what_the_user_stops_stays_stopped() {
+    let mut app = App::new(Level::FullAuto);
+    app.start();
+    app.act(Action::Stop(ID.into()));
+    assert!(matches!(app.commands().as_slice(), [UiCommand::CancelAgent { .. }]));
+    // The agent needs a moment, and results that were being read come late.
+    app.agent("running");
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.at(), (Step::Cause, Stage::Stopped));
+    app.agent("idle");
+    app.agent("running");
+    assert_eq!(app.case().stage, Stage::Working, "the user took it up again in the chat");
+
+    let mut app = App::new(Level::FullAuto);
+    app.crash(1);
+    app.begin(Step::Cause);
+    app.answer_with(prepared(), true);
+    assert_eq!((app.case().stage, app.commands().len()), (Stage::Stopped, 0), "no agent starts");
+
+    let mut app = App::new(Level::FullAuto);
+    app.start();
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    app.answer_with(Outcome::Issue(Ok(link(5, LinkState::Open))), true);
+    assert_eq!(app.case().stage, Stage::Stopped);
+    assert!(app.case().issue_link.is_some(), "what was published is known");
+}
+
+#[test]
+fn an_agent_that_takes_too_long_is_stopped() {
+    let mut app = App::new(Level::Pull);
+    app.start();
+    app.run().begun -= i64::from(app.settings.minutes) * 60 + 1;
+    app.follow();
+    assert_eq!(app.case().stage, Stage::Stopped);
+    assert!(matches!(app.commands().as_slice(), [UiCommand::CancelAgent { .. }]));
+
+    let mut app = App::new(Level::Pull);
+    app.crash(1);
+    app.begin(Step::Cause);
+    app.answer(prepared());
+    app.agent("idle");
+    assert_eq!(app.case().stage, Stage::Working, "it did not begin yet");
+    app.run().sent -= PATIENCE + 1;
+    app.follow();
+    assert_eq!(app.case().stage, Stage::Stopped);
+}
+
+#[test]
+fn a_lost_connection_asks_for_the_same_agent_again() {
+    let mut app = App::new(Level::Pull);
+    app.crash(1);
+    app.begin(Step::Cause);
+    app.answer(prepared());
+    let agent = app.run().agent.clone();
+    app.commands();
+    app.follow();
+    assert_eq!(app.commands().len(), 0);
+    app.reports.disconnected();
+    app.reports.on_listed();
+    app.follow();
+    let commands = app.commands();
+    assert!(matches!(commands.as_slice(), [UiCommand::ArenaCreate { params, .. }] if params.agent_id.as_ref() == Some(&agent)));
+    app.reports.on_created(&format!("{CREATE}{agent}"), None, Some("no such provider".into()));
+    assert_eq!((app.case().stage, app.case().note.as_str()), (Stage::Stopped, "no such provider"));
+}
+
+#[test]
+fn a_restart_of_the_app_repeats_nothing_by_itself_unless_it_works_alone() {
+    let mut app = App::new(Level::Pull);
+    app.start();
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    app.begin(Step::Issue);
+    app.reports.resume();
+    assert_eq!(app.case().stage, Stage::Stopped);
+    assert!(app.reports.resuming.is_empty());
+
+    let case = app.reports.case_mut(ID).expect("the case");
+    (case.stage, case.alone) = (Stage::Busy, true);
+    app.reports.resume();
+    assert_eq!(app.reports.resuming, [ID]);
+    let case = app.reports.case_mut(ID).expect("the case");
+    (case.stage, case.resumed) = (Stage::Busy, true);
+    app.reports.resuming.clear();
+    app.reports.resume();
+    assert!(app.reports.resuming.is_empty(), "a job that ends the app is not tried for ever");
+}
+
+#[test]
+fn a_step_begins_only_with_what_it_needs() {
+    let mut app = App::new(Level::Pull);
+    let missing = |need| Check { need, met: false, text: "Not installed".into(), command: None };
+    app.reports.checks = vec![missing(needs::Need::Gh)];
+    app.crash(1);
+    assert_eq!(app.reports.problem(Step::Cause, &app.settings, &app.state), None);
+    assert_eq!(app.reports.problem(Step::Pull, &app.settings, &app.state).as_deref(), Some("GitHub CLI: Not installed"));
+    app.reports.used.clear();
+    app.begin(Step::Cause);
+    assert_eq!(app.case().stage, Stage::Stopped);
+    assert!(app.case().note.contains("Choose an agent"), "{}", app.case().note);
+}
+
+#[test]
+fn an_agent_only_works_on_this_computer() {
+    let mut app = App::new(Level::Pull);
+    assert_eq!(obstacle(&app.state), None);
+    let info = |host: &str| ConnectionState::Connected(serde_json::from_value(json!({"hostname": host})).expect("a server"));
+    app.state.connection = info(&crate::redact::host_name());
+    assert_eq!(obstacle(&app.state), None);
+    app.state.connection = info("some-other-computer");
+    assert!(obstacle(&app.state).is_some(), "a tunnel");
+    app.state.connection = info("");
+    app.state.daemon_url = "wss://relay.paseo.sh/ws".into();
+    assert!(obstacle(&app.state).is_some());
+    app.state.connection = ConnectionState::Disconnected(String::new());
+    assert!(obstacle(&app.state).is_some());
+}
+
+#[test]
+fn a_text_that_the_user_made_private_again_is_not_published() {
+    let folder = std::env::temp_dir().join(format!("tpui-desk-{}", crate::browser::new_uuid_v4()));
+    let rules = Rules { personal: true, homes: vec!["/home/jane".into()], ..Rules::default() };
+    let desk = Desk { state: folder.clone(), settings: Settings::default(), rules, saved: None, cancelled: Arc::default() };
+    let case = Case { id: ID.into(), ..Case::default() };
+    let draft = desk.draft("Panic in /home/jane/x", "See @jane at jane@example.com. Fixes #3");
+    assert_eq!((draft.title.as_str(), draft.body.as_str()), ("Panic in <path>", "See `@jane` at <email>. see #3"));
+    assert_eq!(draft.removed.as_deref(), Some("1 path and 1 email"));
+    let file = desk.final_text(&case, &draft, "Fixes #9\n\n").expect("a file");
+    let text = std::fs::read_to_string(file).expect("the text");
+    assert_eq!(text, format!("See `@jane` at <email>. see #3\n\nFixes #9\n\nBug ID: `{ID}`\n"));
+    let edited = Draft { body: "from /home/jane/x".into(), ..draft };
+    assert!(desk.final_text(&case, &edited, "").expect_err("a refusal").contains("1 path"));
+    std::fs::remove_dir_all(folder).expect("the folder");
+}
+
+#[test]
+fn only_a_folder_of_this_app_is_deleted() {
+    let root = std::env::temp_dir().join(format!("tpui-delete-{}", crate::browser::new_uuid_v4()));
+    let desk = Desk { state: root.clone(), settings: Settings::default(), rules: Rules::default(), saved: None, cancelled: Arc::default() };
+    let case = |name: &str| Case { id: ID.into(), place: root.join(name), ..Case::default() };
+    for name in ["documents", ID] {
+        std::fs::create_dir_all(root.join(name)).expect("a folder");
+        assert!(desk.delete(&case(name)).is_err(), "{name}");
+        assert!(root.join(name).is_dir());
+    }
+    std::fs::create_dir_all(root.join(ID).join("skills/tpui-bug-triage")).expect("a folder");
+    std::fs::write(root.join(ID).join("skills/tpui-bug-triage/SKILL.md"), "").expect("a file");
+    desk.delete(&case(ID)).expect("it goes");
+    assert!(!root.join(ID).exists() && root.join("documents").is_dir());
+    assert!(desk.delete(&Case { id: ID.into(), ..Case::default() }).is_ok(), "there is nothing to delete");
+    std::fs::remove_dir_all(root).expect("the folder");
+}
+
+#[test]
+fn the_report_for_the_agent_has_nothing_private() {
+    let rules = Rules { personal: true, homes: vec!["/home/jane".into()], ..Rules::default() };
+    let desk = Desk { state: PathBuf::new(), settings: Settings::default(), rules, saved: None, cancelled: Arc::default() };
+    let case = Case { id: ID.into(), alone: true, ..Case::default() };
+    let log = CrashLog { message: "cannot open \"/home/jane/x\": `run this` ```".into(), ..log(1) };
+    let text = desk.report(&case, Some(&log));
+    assert!(text.contains(ID) && !text.contains("jane") && !text.contains("run this"), "{text}");
+    let told = Case { report: "It broke in /home/jane/x".into(), alone: false, ..case };
+    let text = desk.report(&told, None);
+    assert!(text.contains("It broke in <path>"), "{text}");
+}
+
+#[test]
+fn old_cases_go_but_not_those_that_would_come_back() {
+    let mut app = App::new(Level::Pull);
+    app.crash(1);
+    for at in 0..MOST_CASES {
+        app.reports.saved.cases.push(Case { id: format!("tpui-{at}"), stage: Stage::Done, updated: at as i64 + now(), ..Case::default() });
+    }
+    app.reports.trim();
+    assert_eq!(app.reports.cases().len(), MOST_CASES);
+    assert!(app.reports.case(ID).is_some(), "its crash log is still there");
+    assert!(app.reports.case("tpui-0").is_none());
+}
+
+#[test]
+fn the_state_survives_a_restart() {
+    let dir = std::env::temp_dir().join(format!("tpui-cases-{}", crate::browser::new_uuid_v4()));
+    let mut app = App::new(Level::Pull);
+    app.reports.dir = Some(dir.clone());
+    app.reports.lock = take_lock(&dir.join(FOLDER));
+    assert!(app.reports.lock.is_some() && take_lock(&dir.join(FOLDER)).is_none(), "one window at a time");
+    app.crash(1);
+    app.act(Action::NotNow { id: ID.into(), mute: true });
+    let (sender, written) = crossbeam_channel::bounded(1);
+    app.reports.writer.as_ref().expect("a writer").send(Write::Barrier(sender)).expect("a writer");
+    assert_eq!(written.recv(), Ok(Ok(())));
+    let read = |lock: bool| {
+        let desk = Desk { state: dir.clone(), settings: Settings::default(), rules: Rules::default(), saved: None, cancelled: Arc::default() };
+        let Outcome::Opened(opened) = desk.open(false) else { panic!("it was not opened") };
+        assert_eq!(opened.lock.is_some(), lock);
+        opened.saved.cases
+    };
+    assert!(read(false).iter().any(|case| case.id == ID && case.muted));
+    app.reports.lock = None;
+    std::fs::write(dir.join(FOLDER).join(FILE), "{").expect("a file");
+    assert!(read(true).is_empty());
+    assert!(dir.join(FOLDER).join(format!("{FILE}.broken")).exists(), "an unreadable file is kept");
+    std::fs::remove_dir_all(dir).expect("the folder");
+}
+
+#[test]
+fn a_window_takes_over_once_the_one_before_is_gone() {
+    let dir = std::env::temp_dir().join(format!("tpui-lock-{}", crate::browser::new_uuid_v4()));
+    let before = take_lock(&dir.join(FOLDER)).expect("the lock");
+    let mut app = App::new(Level::Pull);
+    app.state.bug_reports.dir = Some(dir.clone());
+    let wait_until = |app: &mut App, is_done: fn(&BugReports) -> bool| {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !is_done(&app.state.bug_reports) {
+            assert!(std::time::Instant::now() < end, "it takes too long");
+            tick(&mut app.state, &app.ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_until(&mut app, |reports| reports.opened && reports.working == 0);
+    assert!(app.state.bug_reports.is_elsewhere());
+    let agents = HashMap::new();
+    assert!(matches!(app.state.bug_reports.has_work(true, &agents, 60), Err(Some(_))), "it tries again later");
+    app.state.bug_reports.next_try = 0;
+    wait_until(&mut app, |reports| reports.next_try > 0 && reports.working == 0);
+    assert!(app.state.bug_reports.is_elsewhere());
+    drop(before);
+    app.state.bug_reports.next_try = 0;
+    wait_until(&mut app, |reports| !reports.is_elsewhere());
+    std::fs::remove_dir_all(dir).expect("the folder");
+}
+
+#[test]
+fn nothing_happens_while_nothing_changes() {
+    let mut app = App::new(Level::Pull);
+    app.crash(1);
+    let limit = i64::from(app.settings.minutes) * 60;
+    assert_eq!(app.reports.has_work(true, &app.state.agents, limit), Err(None));
+    app.start();
+    let wait = app.reports.has_work(true, &app.state.agents, limit).expect_err("the agent works").expect("a time limit");
+    assert!(wait.as_secs().abs_diff(limit as u64) < 5, "{wait:?}");
+    app.agent("idle");
+    app.reports.working = 0;
+    assert!(app.reports.has_work(true, &app.state.agents, limit).is_err(), "the results are being read");
+    app.answer(triage(Verdict::Bug, Confidence::High));
+    assert_eq!(app.reports.has_work(true, &app.state.agents, limit), Err(None));
+    app.act(Action::Stop(ID.into()));
+    app.reports.act(Action::Check);
+    assert_eq!(app.reports.has_work(true, &app.state.agents, limit), Ok(()));
+}
+
+#[test]
+fn the_plugin_stops_its_agents_when_it_is_turned_off() {
+    let (cmd_tx, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let (events, event_rx) = crossbeam_channel::unbounded();
+    let mut app = App::new(Level::Pull);
+    app.start();
+    app.state.client = Some(DaemonClientHandle { cmd_tx, event_rx });
+    // A folder that nothing is written to, as there is no lock.
+    app.reports.dir = Some(std::env::temp_dir().join("tpui-no-such-state"));
+    app.reports.next_try = i64::MAX;
+    app.state.bug_reports = std::mem::take(&mut app.reports);
+    app.state.config.builtin_plugin_uis.bug_reports = false;
+    events.send(DaemonEvent::AgentsSnapshot(Vec::new())).expect("a client");
+    let mut has_cancelled = |app: &mut App| {
+        tick(&mut app.state, &app.ctx);
+        std::iter::from_fn(|| sent.try_recv().ok()).any(|command| matches!(command, UiCommand::CancelAgent { .. }))
+    };
+    assert!(!has_cancelled(&mut app), "the user is asked first");
+    assert!(app.state.bug_reports.asks_to_stop());
+    app.state.config.builtin_plugin_uis.bug_reports = true;
+    assert!(!has_cancelled(&mut app) && !app.state.bug_reports.asks_to_stop(), "it goes on");
+    app.state.config.builtin_plugin_uis.bug_reports = false;
+    assert!(!has_cancelled(&mut app) && app.state.bug_reports.asks_to_stop(), "it is asked each time");
+    app.state.bug_reports.stop_all();
+    assert!(has_cancelled(&mut app));
+    assert_eq!(app.state.bug_reports.case(ID).map(|case| case.stage), Some(Stage::Stopped));
+    assert_eq!(app.state.bug_reports.has_work(false, &app.state.agents, 60), Err(None));
+}

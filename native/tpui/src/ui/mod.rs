@@ -37,6 +37,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod split;
 pub mod spydr;
+pub mod bug_reports;
 pub mod statistics;
 mod storage;
 pub mod stroll;
@@ -123,6 +124,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);
+    crate::bug_reports::tick(state, &ctx);
     state.poll_browser_events(&ctx);
     state.report_presence(ctx.input(|i| i.focused), input_snap.has_user_input);
     let pending_procs = state.processes.has_pending() || state.fs_stats.has_pending();
@@ -370,6 +372,9 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     show_yolo_confirm_modal(&ctx, state);
     show_detach_confirm_modal(&ctx, state);
     show_loss_question(&ctx, state);
+    let is_covered = state.loss_question.is_some() || state.yolo_confirm_open || state.detach_confirm_agent.is_some() || state.command_center.open;
+    bug_reports::show_question(&ctx, state, is_covered);
+    bug_reports::show_stop_question(&ctx, state, is_covered);
     crate::markdown::show_file_preview(
         &ctx,
         &p,
@@ -596,6 +601,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
         ActiveView::Map => workspace_map::show(ui, state),
         ActiveView::Sweep => sweep::show(ui, state),
         ActiveView::ImportSessions => session_import::show(ui, state),
+        ActiveView::BugReports => bug_reports::show(ui, state),
         ActiveView::AotPlugin => plugins::show_aot_plugin_screen(ui, state),
         ActiveView::Settings => show_settings(ui, state, p),
         ActiveView::Conversation => {
@@ -728,6 +734,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         &state.connection,
         ConnectionState::Connected(info) if info.features.speech_settings
     );
+    let bug_obstacle = crate::bug_reports::obstacle(state);
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -755,7 +762,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             aot_themes: &aot_themes,
         },
         paseo_skills_host,
+        bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref() },
     );
+    if let Some(action) = action.bug_report {
+        state.bug_reports.act(action);
+        ui.ctx().request_repaint();
+    }
     state.restart_requested |= action.restart;
     if let Some(patch) = action.daemon_patch {
         state.send_cmd(UiCommand::SetDaemonConfig(patch));
@@ -1292,6 +1304,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
     let field = match state.active_view {
         ActiveView::Conversation if state.selected_agent_id.is_some() => composer::composer_id(),
         ActiveView::NewWorkspace if !state.creating => new_workspace::prompt_id(),
+        ActiveView::BugReports if state.bug_reports.form.open => bug_reports::report_field(),
         _ => return false,
     };
     if state.command_center.open
@@ -1299,6 +1312,7 @@ fn can_paste_image_to_chat(ctx: &egui::Context, state: &AppState) -> bool {
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
+        || bug_reports::is_question_open(state)
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)
         || mermaid::is_fullscreen_open(ctx)
@@ -1533,6 +1547,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
+        || bug_reports::is_question_open(state)
+        || (state.active_view == ActiveView::Settings && bug_reports::is_confirming(ctx))
         || (state.active_view == ActiveView::Skills && state.skills.pending.is_some())
         || explorer::is_diff_open(state)
         || media::is_lightbox_open(ctx)

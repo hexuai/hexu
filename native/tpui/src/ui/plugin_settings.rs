@@ -250,6 +250,17 @@ const BUILTIN_UIS: &[BuiltinUi] = &[
         page: Some(ActiveView::Statistics),
         standalone: true,
     },
+    BuiltinUi {
+        id: crate::bug_reports::PLUGIN_ID,
+        name: "Bug reports",
+        summary: "Keeps crash logs and has an agent find the cause, file an issue and open a pull request.",
+        adds: &[
+            (Place::Page, "Page with crashes and the bugs you report"),
+            (Place::Chat, "Question after a crash"),
+        ],
+        page: Some(ActiveView::BugReports),
+        standalone: true,
+    },
 ];
 
 fn builtin_ui(plugin_id: &str) -> Option<&'static BuiltinUi> {
@@ -1313,6 +1324,7 @@ mod tests {
             "tpui-map",
             "tpui-sweep",
             "tpui-import-sessions",
+            "tpui-bug-reports",
             "windows-2000-theme",
         ] {
             let builtin = BuiltinPluginUisConfig::has_builtin(id);
@@ -1515,6 +1527,7 @@ mod tests {
             ("tpui-map", "Map"),
             ("tpui-sweep", "Sweep"),
             ("tpui-import-sessions", "Import sessions"),
+            ("tpui-bug-reports", "Bug reports"),
             ("paseo-statistics", "Statistics"),
         ] {
             section.changed = false;

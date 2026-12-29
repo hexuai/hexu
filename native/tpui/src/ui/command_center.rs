@@ -120,6 +120,7 @@ enum Page {
     Map,
     Sweep,
     ImportSessions,
+    BugReports,
 }
 
 impl Page {
@@ -140,6 +141,7 @@ impl Page {
             Self::Map => ActiveView::Map,
             Self::Sweep => ActiveView::Sweep,
             Self::ImportSessions => ActiveView::ImportSessions,
+            Self::BugReports => ActiveView::BugReports,
         }
     }
 
@@ -165,12 +167,13 @@ impl Page {
             Self::Yolo => state.config.builtin_plugin_uis.use_yolo(),
             Self::Spydr => state.config.builtin_plugin_uis.use_spydr(),
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
+            Self::BugReports => state.config.builtin_plugin_uis.use_bug_reports(),
         }
     }
 }
 
 impl Command {
-    const ALL: [Self; 74] = [
+    const ALL: [Self; 75] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -211,6 +214,7 @@ impl Command {
         Self::StepWorkspace { back: true },
         Self::StepWorkspace { back: false },
         Self::NextFocusSet,
+        Self::Open(Page::BugReports),
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::ExplorerTab(ExplorerTab::Disk),
@@ -372,6 +376,7 @@ impl Command {
             Self::StepWorkspace { back: true } => "Back to previous workspace",
             Self::StepWorkspace { back: false } => "Forward to next workspace",
             Self::NextFocusSet => "Next focus set",
+            Self::Open(Page::BugReports) => "Bug reports",
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
@@ -459,6 +464,7 @@ impl Command {
             Self::StepWorkspace { back: true } => "previous last history navigate return",
             Self::StepWorkspace { back: false } => "next history navigate",
             Self::NextFocusSet => "group limit switch projects sidebar",
+            Self::Open(Page::BugReports) => "report a bug crash log problem issue pull request fix broken",
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
@@ -534,6 +540,7 @@ impl Command {
             Self::StepWorkspace { back: true } => Icon::ArrowLeft,
             Self::StepWorkspace { back: false } => Icon::ArrowRight,
             Self::NextFocusSet => Icon::Group,
+            Self::Open(Page::BugReports) => Icon::Bug,
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
@@ -1056,7 +1063,8 @@ impl PaletteStateKey {
             | (u32::from(state.config.builtin_plugin_uis.use_agent_graph()) << 15)
             | (u32::from(state.config.builtin_plugin_uis.use_agent_arena()) << 16)
             | (u32::from(state.config.builtin_plugin_uis.use_resources()) << 17)
-            | (u32::from(state.config.builtin_plugin_uis.use_import_sessions()) << 18);
+            | (u32::from(state.config.builtin_plugin_uis.use_import_sessions()) << 18)
+            | (u32::from(state.config.builtin_plugin_uis.use_bug_reports()) << 19);
         let selected_pinned = state
             .selected_workspace_id
             .as_deref()

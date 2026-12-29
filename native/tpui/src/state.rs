@@ -123,6 +123,35 @@ pub enum ActiveView {
     Map,
     Sweep,
     ImportSessions,
+    BugReports,
+}
+
+impl ActiveView {
+    #[cfg(test)]
+    pub const ALL: [Self; 22] = [
+        Self::Conversation,
+        Self::NewWorkspace,
+        Self::BetterPaseoTasks,
+        Self::Schedules,
+        Self::Processes,
+        Self::Skills,
+        Self::Subscriptions,
+        Self::Aliases,
+        Self::Cleanup,
+        Self::Yolo,
+        Self::AotPlugin,
+        Self::Settings,
+        Self::AgentGraph,
+        Self::Arena,
+        Self::Spydr,
+        Self::Terminal,
+        Self::Browser,
+        Self::Statistics,
+        Self::Map,
+        Self::Sweep,
+        Self::ImportSessions,
+        Self::BugReports,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2394,6 +2423,7 @@ pub struct TerminalDock {
 pub struct AppState {
     pub arena: crate::arena::Arena,
     pub spydr: crate::spydr::Spydr,
+    pub bug_reports: crate::bug_reports::BugReports,
     pub client: Option<DaemonClientHandle>,
     pub daemon_url: String,
     pub daemon_password: Option<String>,
@@ -2835,6 +2865,7 @@ impl AppState {
             creating: false,
             arena: crate::arena::Arena::default(),
             spydr: crate::spydr::Spydr::default(),
+            bug_reports: crate::bug_reports::BugReports::default(),
             toast: None,
             frame_stats: FrameStats::new(show_hud),
             render_cache: crate::render_cache::RetainedFrameCache::default(),
@@ -3122,6 +3153,7 @@ impl AppState {
             ActiveView::Map => !self.config.builtin_plugin_uis.use_map(),
             ActiveView::Sweep => !self.config.builtin_plugin_uis.use_sweep(),
             ActiveView::ImportSessions => !self.config.builtin_plugin_uis.use_import_sessions(),
+            ActiveView::BugReports => !self.config.builtin_plugin_uis.use_bug_reports(),
             // A page stays while its plugin compiles or waits for the daemon's list.
             ActiveView::AotPlugin => {
                 !self.config.experimental_aot_plugins
@@ -3657,6 +3689,13 @@ impl AppState {
         let target = match self.active_view {
             ActiveView::NewWorkspace if !self.creating => &mut self.new_workspace_images,
             ActiveView::Conversation if self.selected_agent_id.is_some() => &mut self.pasted_images,
+            ActiveView::BugReports if self.bug_reports.form.open => {
+                for image in images {
+                    self.bug_reports.form.pictures.push(image);
+                    self.next_pasted_image_id += 1;
+                }
+                return;
+            }
             _ => return,
         };
         for image in images {
@@ -3693,6 +3732,8 @@ impl AppState {
         let uri = format!("bytes://paseo-dropped-img-{id}.png");
         let target = if self.active_view == ActiveView::NewWorkspace && !self.creating {
             &mut self.new_workspace_images
+        } else if self.active_view == ActiveView::BugReports && self.bug_reports.form.open {
+            &mut self.bug_reports.form.pictures
         } else {
             &mut self.pasted_images
         };
@@ -3712,6 +3753,7 @@ impl AppState {
         let mut attached_imgs = 0usize;
         let mut attached_paths = 0usize;
         let in_new_workspace = self.active_view == ActiveView::NewWorkspace && !self.creating;
+        let in_report = self.active_view == ActiveView::BugReports && self.bug_reports.form.open;
         let agent = self.selected_agent_id.as_ref().and_then(|id| self.agents.get(id)).filter(|_| !in_new_workspace);
         // An agent knows the files of its own folder by a shorter path.
         let home = agent.map(|agent| agent.snapshot.cwd.clone()).filter(|cwd| !cwd.is_empty());
@@ -3728,6 +3770,9 @@ impl AppState {
                 && self.attach_image_bytes(raw, ext == "png")
             {
                 attached_imgs += 1;
+                continue;
+            }
+            if in_report {
                 continue;
             }
             let within = home.as_ref().and_then(|home| path.strip_prefix(home).ok());
@@ -3748,6 +3793,12 @@ impl AppState {
             }
         }
 
+        if in_report {
+            if attached_imgs < paths.len() {
+                self.show_toast("Only pictures can go with a bug report");
+            }
+            return;
+        }
         if attached_imgs > 0 || attached_paths > 0 {
             if !in_new_workspace {
                 self.active_view = ActiveView::Conversation;
@@ -4683,6 +4734,7 @@ impl AppState {
                 DaemonEvent::Disconnected { reason } => {
                     self.arena.disconnected();
                     self.spydr.disconnected();
+                    self.bug_reports.disconnected();
                     self.connection = ConnectionState::Disconnected(reason);
                     self.terminal_dock.observing = None;
                     self.terminal_dock.ready = false;
@@ -4897,6 +4949,7 @@ impl AppState {
                 DaemonEvent::AgentsSnapshot(list) => {
                     budget_snapshot = budgets_enabled;
                     self.spydr.on_listed();
+                    self.bug_reports.on_listed();
                     self.agents.clear();
                     // What the contexts did while disconnected is unknown.
                     self.compacting = compaction::Compacting::default();
@@ -5101,6 +5154,7 @@ impl AppState {
                     let agent = agent.filter(|snapshot| !snapshot.id.is_empty());
                     let agent_id = agent.as_ref().map(|snapshot| snapshot.id.as_str());
                     self.spydr.on_created(&request_id, agent_id, error.clone());
+                    self.bug_reports.on_created(&request_id, agent_id, error.clone());
                     if let Some(command) = self.arena.on_created(
                         &request_id, agent.as_ref().map(|snapshot| snapshot.id.as_str()), error,
                     ) {
