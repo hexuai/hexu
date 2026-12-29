@@ -501,19 +501,20 @@ Three profile-guided `release` builds ran at the same moment, 8 s per part, thre
 below. These two share a profile that is older than `31c1a82`, so code that changed since then has none. Each value
 is the median of the three runs for p50 / p95 / p99.
 
-CPU time of the UI thread per frame, in ms:
+CPU time of the UI thread per frame, in ms. The last column has three later runs at load 8 to 10, with these changes
+on `ea02afb`:
 
-| Part | Before | Draw thread | Now |
-| --- | ---: | ---: | ---: |
-| Only spinners move | 0.80 / 1.07 / 1.48 | 0.42 / 0.69 / 0.97 | 0.40 / 0.68 / 0.88 |
-| Pointer over the conversation | 0.55 / 1.10 / 1.36 | 0.41 / 0.77 / 0.94 | 0.38 / 0.72 / 0.96 |
-| Scrolling | 0.97 / 1.34 / 1.87 | 0.60 / 0.92 / 1.46 | 0.60 / 0.89 / 1.35 |
-| Pointer over the sidebar | 0.92 / 1.76 / 2.72 | 0.59 / 1.06 / 2.21 | 0.37 / 0.89 / 1.55 |
-| Typing | 0.85 / 1.30 / 1.69 | 0.63 / 1.01 / 1.23 | 0.63 / 1.01 / 1.45 |
+| Part | Before | Draw thread | Now | Now, less load |
+| --- | ---: | ---: | ---: | ---: |
+| Only spinners move | 0.80 / 1.07 / 1.48 | 0.42 / 0.69 / 0.97 | 0.40 / 0.68 / 0.88 | 0.19 / 0.44 / 0.70 |
+| Pointer over the conversation | 0.55 / 1.10 / 1.36 | 0.41 / 0.77 / 0.94 | 0.38 / 0.72 / 0.96 | 0.33 / 0.68 / 0.97 |
+| Scrolling | 0.97 / 1.34 / 1.87 | 0.60 / 0.92 / 1.46 | 0.60 / 0.89 / 1.35 | 0.58 / 0.89 / 1.26 |
+| Pointer over the sidebar | 0.92 / 1.76 / 2.72 | 0.59 / 1.06 / 2.21 | 0.37 / 0.89 / 1.55 | 0.40 / 0.76 / 1.09 |
+| Typing | 0.85 / 1.30 / 1.69 | 0.63 / 1.01 / 1.23 | 0.63 / 1.01 / 1.45 | 0.28 / 0.67 / 0.90 |
 
 The whole frame by the clock, which the popup of the frame counter shows, is at most 0.55 / 0.93 / 1.46 ms now.
-In single runs, the p95 of scrolling, of the pointer over the sidebar and of typing reached 1.02 to 1.14 ms of CPU
-time. The thread that draws takes another 0.23–0.39 / 0.47–0.64 / 0.57–0.88 ms, which is outside of the budget.
+In single runs at load 9 to 13, the p95 of scrolling, of the pointer over the sidebar and of typing reached 1.02 to
+1.14 ms of CPU time. At load 8 to 10 no run had a p95 above 0.91 ms. The thread that draws takes another 0.23–0.39 / 0.47–0.64 / 0.57–0.88 ms, which is outside of the budget.
 
 Times follow the load of the host. At load 40 to 50 the p95 was 1.1 to 2.2 ms with most of these changes, and 1.9
 to 3.4 ms before. At load 27 it was 1.1 to 2.2 ms. The budget is therefore met on a host with some work, not on a

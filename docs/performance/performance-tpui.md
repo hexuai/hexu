@@ -45,7 +45,7 @@ On Linux, a thread of its own uploads, submits and presents. A kept part is pain
 | Pointer over the sidebar | 0.37 ms | 0.89 ms | 1.55 ms | 0.51 M |
 | Typing | 0.63 ms | 1.01 ms | 1.45 ms | 0.83 M |
 
-Typing is at the budget. On a host at load 27 or more, the p95 was 1.1 to 2.2 ms. Method, work per frame, the time of the other thread and rejected variants: [performance.md](performance.md#tpui-frame-time-with-a-thread-that-draws).
+Typing is at the budget here. At load 8 to 10 every part had a p95 of 0.91 ms or less in each of three runs, and at load 27 or more it was 1.1 to 2.2 ms. Method, work per frame, the time of the other thread and rejected variants: [performance.md](performance.md#tpui-frame-time-with-a-thread-that-draws).
 
 ### Before the thread that draws
 
