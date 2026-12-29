@@ -15,7 +15,7 @@ use crate::ui::plugins::{PAGE_WIDTH, list_card};
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, IconButton, TextButton, Tone, card, empty_state, hairline, lines_tooltip, muted,
-    notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_meter,
+    notice, page, page_header, paint_cached_text, paint_hover, paint_icon, paint_meter, TILE_GAP, TILE_PAD,
     paint_project_icon, paint_spinner, paint_truncated_text, segmented_control, wrapped_galley,
 };
 use egui::{
@@ -549,13 +549,13 @@ fn show_tiles(ui: &mut Ui, p: &Palette, own: &StatisticsPage, report: &Report) {
     ];
     let least = ui_row(148.0);
     let width = ui.available_width();
-    let fits = (((width + GAP) / (least + GAP)) as usize).clamp(2, tiles.len());
+    let fits = (((width + TILE_GAP) / (least + TILE_GAP)) as usize).clamp(2, tiles.len());
     for row in tiles.chunks(fits) {
-        let tile = ((width - GAP * (fits - 1) as f32) / fits as f32).floor();
+        let tile = ((width - TILE_GAP * (fits - 1) as f32) / fits as f32).floor();
         let height = ui_row(84.0);
         let (rect, slot) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
         for (at, (title, value, detail, more)) in row.iter().enumerate() {
-            let left = rect.left() + (tile + GAP) * at as f32;
+            let left = rect.left() + (tile + TILE_GAP) * at as f32;
             // The last one takes what rounding has left.
             let right = if at + 1 == fits { rect.right() } else { left + tile };
             let tile = Rect::from_x_y_ranges(left..=right, rect.y_range());
@@ -565,14 +565,14 @@ fn show_tiles(ui: &mut Ui, p: &Palette, own: &StatisticsPage, report: &Report) {
                 lines_tooltip(resp, p, &[(more.clone(), false)]);
             }
         }
-        ui.add_space(GAP - ui.spacing().item_spacing.y);
+        ui.add_space(TILE_GAP - ui.spacing().item_spacing.y);
     }
 }
 
 fn paint_tile(ui: &Ui, p: &Palette, rect: Rect, title: &str, value: &str, detail: &str) {
     let stroke = Stroke::new(1.0, p.border);
     ui.painter().rect(rect, CornerRadius::same(8), p.surface1, stroke, StrokeKind::Inside);
-    let (left, room) = (rect.left() + 12.0, rect.width() - 24.0);
+    let (left, room) = (rect.left() + TILE_PAD, rect.width() - 2.0 * TILE_PAD);
     let line = |y: f32, text: &str, weight: Weight, size: f32, color: Color32| {
         let y = rect.top() + rect.height() * y;
         paint_truncated_text(ui.painter(), left, y, room, text, ui_font(weight, size), color);

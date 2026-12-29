@@ -18,6 +18,9 @@ use std::sync::Arc;
 
 /// Height of buttons, fields, selects and segmented controls.
 pub const CONTROL_HEIGHT: f32 = 28.0;
+/// The inner margin of a tile with a figure, and the space between two of them.
+pub const TILE_PAD: f32 = 16.0;
+pub const TILE_GAP: f32 = 12.0;
 pub const CONTROL_RADIUS: CornerRadius = CornerRadius::same(6);
 pub const MENU_ROW_HEIGHT: f32 = 28.0;
 pub const MENU_SEPARATOR_HEIGHT: f32 = 9.0;

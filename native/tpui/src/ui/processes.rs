@@ -31,7 +31,7 @@ use crate::ui::widgets::{
     paint_project_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     paint_vertical_rule, pointer_in, row_galley_top, search_field, segmented_control, text_tooltip,
     tooltip, truncated_galley, MenuRow, context_menu, has_open_menu, menu_caption, menu_note, menu_row, menu_separator,
-    submenu_row,
+    submenu_row, TILE_GAP, TILE_PAD,
 };
 use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
@@ -1591,7 +1591,6 @@ fn show_summary(
     mode: ResourceMode,
     storage: &mut super::storage::StoragePage,
 ) {
-    const GAP: f32 = 12.0;
     let snapshot = &state.processes.snapshot;
     let cpu: f32 = snapshot.processes.iter().map(|p| p.cpu).sum();
     let memory: u64 = snapshot.processes.iter().map(|p| p.memory).sum();
@@ -1960,13 +1959,13 @@ fn show_summary(
     let mut cards = Vec::with_capacity(tiles.len());
     for (i, row_tiles) in tiles.chunks(in_row).enumerate() {
         if i > 0 {
-            ui.add_space(GAP - ui.spacing().item_spacing.y);
+            ui.add_space(TILE_GAP - ui.spacing().item_spacing.y);
         }
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-        let width = ((row.width() + GAP) / row_tiles.len() as f32 - GAP).floor();
+        let width = ((row.width() + TILE_GAP) / row_tiles.len() as f32 - TILE_GAP).floor();
         for (i, tile) in row_tiles.iter().enumerate() {
-            let left = row.left() + i as f32 * (width + GAP);
+            let left = row.left() + i as f32 * (width + TILE_GAP);
             let right = if i + 1 == row_tiles.len() {
                 row.right()
             } else {
@@ -2579,8 +2578,8 @@ fn paint_tile(
         border,
         egui::StrokeKind::Inside,
     );
-    let x = rect.left() + 16.0;
-    let max = rect.width() - 32.0;
+    let x = rect.left() + TILE_PAD;
+    let max = rect.width() - 2.0 * TILE_PAD;
     let muted = p.foreground_muted;
     let small = ui_font(Weight::Medium, 12.0);
     let label_y = rect.top() + ui_row(20.0);
@@ -2596,7 +2595,7 @@ fn paint_tile(
     // The detail is left out where only a stub of it would fit.
     let regular = ui_font(Weight::Regular, 12.0);
     let detail_x = x + value.size().x + 8.0;
-    let detail_max = rect.right() - 16.0 - detail_x;
+    let detail_max = rect.right() - TILE_PAD - detail_x;
     if !tile.detail.is_empty() && detail_max > 0.0 {
         let full = painter.layout_no_wrap(tile.detail.clone(), regular.clone(), muted);
         let detail = if full.size().x <= detail_max {
@@ -2628,7 +2627,7 @@ fn paint_tile(
         if foot_top - graph_top >= 12.0 {
             let graph_rect = Rect::from_min_max(
                 Pos2::new(x, graph_top),
-                Pos2::new(rect.right() - 16.0, foot_top),
+                Pos2::new(rect.right() - TILE_PAD, foot_top),
             );
             crate::render_cache::record_scrub_rect(graph_rect);
             let pointer = ui.ctx().pointer_hover_pos();
