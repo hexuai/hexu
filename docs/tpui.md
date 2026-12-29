@@ -1,6 +1,6 @@
 # TPUI
 
-TPUI is a native Rust desktop client for Paseo, currently in development. Connect it to an existing Paseo 0.23.0, Paseo Bun, or TurboPaseo native daemon to manage workspaces, agents, diffs, terminals, and embedded browser tabs. The screenshots below show demo data.
+TPUI is a full, fresh native Rust rewrite of the Paseo desktop interface (`egui`/`wgpu`, not an Electron or WebView wrapper), currently in development. Connect it to an existing Paseo 0.23.0, Paseo Bun, or TurboPaseo native daemon to manage workspaces, agents, diffs, terminals, and embedded browser tabs. The screenshots below show demo data.
 
 [Install](#install-or-build) · [Setup](#setup-wizard) · [Connect](#connect-to-a-daemon) · [Workspaces](#workspaces-and-agents) · [Import sessions](#importing-sessions) · [Resources](#resources-and-cleanup) · [Plugins](#plugins-and-yolo-mode) · [Bug reports](#bug-reports) · [Ambient views](#ambient-views) · [Appearance](#appearance-and-motion)
 
@@ -125,6 +125,8 @@ posts that came in meanwhile. Click a post to read all of it. The board keeps th
 workspace and deletes older ones, so search covers only those.
 **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.0-tp/skills/paseo-board/SKILL.md),
 a companion to the Paseo orchestration skill.
+
+![Workspace board in the right pane showing posts grouped by day and author, @mentions, and a New divider](tpui-board.png)
 
 ### Finding a workspace
 

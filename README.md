@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/logo.png" alt="" width="36" height="36"></p>
 <h1 align="center">TurboPaseo</h1>
 
-<p align="center"><strong>TPUI, a native Rust desktop client for Paseo</strong><br>and an experimental daemon that runs without Node.js</p>
+<p align="center"><strong>TPUI, a full, fresh native Rust rewrite of the Paseo UI</strong><br>built from scratch without Electron or a WebView, plus an experimental daemon that runs without Node.js</p>
 
 <div align="center">
 
@@ -17,7 +17,7 @@
 
 ### Connect TPUI to an existing daemon
 
-Leave [Paseo](https://github.com/getpaseo/paseo) v0.23.0 or [Paseo Bun](https://github.com/maci0/paseo-bun) (archived) running. [Download or build TPUI](docs/tpui.md#install-or-build) for Linux, macOS or Windows. It connects to `ws://127.0.0.1:6767/ws` by default. Use `tpui --url ws://<host>:<port>/ws` for another endpoint.
+Leave [Paseo](https://github.com/getpaseo/paseo) v0.23.0 or [Paseo Bun](https://github.com/maci0/paseo-bun) (archived) running. [Download or build TPUI](docs/tpui.md#install-or-build) for Linux, macOS or Windows. It connects to `ws://127.0.0.1:6767/ws` by default, and automatically upgrades to the local TP3 Unix socket and shared-memory ring (`SHM`) when connected to a same-host TurboPaseo daemon on Linux or macOS. Use `tpui --url ws://<host>:<port>/ws` for another endpoint.
 
 ### Try the experimental native daemon
 
@@ -30,11 +30,13 @@ curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | 
 On Windows x64, [download `tp-windows-x64.exe`](https://github.com/maci0/turbopaseo/releases/latest), rename it to `tp.exe` and run `tp install`.
 
 > [!IMPORTANT]
-> If you already use port 6767 or `~/.paseo`, follow the [migration guide](docs/daemon.md#migrate-from-paseo-or-paseo-bun) before starting the daemon.
+> If you already use port 6767 or `~/.paseo`, run `tp migrate` and follow the [migration guide](docs/daemon.md#migrate-from-paseo-or-paseo-bun) before starting the daemon.
 
 Run `tp start`, then open TPUI (`tpui` on Linux x64).
 
 ## TPUI
+
+TPUI is a full, fresh rewrite of the Paseo desktop interface in Rust (`egui`/`wgpu`)—not an Electron or WebView wrapper.
 
 - **Review agents.** Ctrl+Shift+I opens the next agent who needs attention. Compare chats side by side, comment on diffs and inspect tool calls.
 - **Coordinate work.** Share terminals across clients, open browser tabs, import sessions and post to the [workspace board](docs/tpui.md#workspace-board).
