@@ -33,6 +33,13 @@ pub fn boost_ui_thread_priority() {
 #[cfg(target_os = "linux")]
 static FRAME_THREADS: std::sync::Mutex<(bool, Vec<libc::pid_t>)> = std::sync::Mutex::new((true, Vec::new()));
 
+/// The id of the calling thread. `libc::gettid` needs glibc 2.30, and releases are linked for 2.28.
+#[cfg(target_os = "linux")]
+fn thread_id() -> libc::pid_t {
+    // SAFETY: takes no arguments and cannot fail.
+    unsafe { libc::syscall(libc::SYS_gettid) as libc::pid_t }
+}
+
 /// Promotes the calling thread to Linux real-time round-robin (`SCHED_RR | SCHED_RESET_ON_FORK`)
 /// so typing, navigation, and scrolling preempt normal CFS/EEVDF workloads in < 50 µs even under
 /// extreme system load (500+). Call after `eframe`/GPU driver threads are created so only the UI
@@ -42,8 +49,7 @@ pub fn promote_ui_thread_realtime() {
     boost_ui_thread_priority();
     #[cfg(target_os = "linux")]
     {
-        // SAFETY: takes no arguments and cannot fail.
-        let thread = unsafe { libc::gettid() };
+        let thread = thread_id();
         let mut threads = FRAME_THREADS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         threads.1.push(thread);
         set_realtime(thread, threads.0);
@@ -290,7 +296,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_thread_that_draws_leaves_realtime_from_another_thread() {
-        let thread = unsafe { libc::gettid() };
+        let thread = thread_id();
         set_realtime(thread, true);
         if unsafe { libc::sched_getscheduler(0) } & !libc::SCHED_RESET_ON_FORK != libc::SCHED_RR {
             eprintln!("did not run: real-time scheduling is not allowed here");
