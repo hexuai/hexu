@@ -1,6 +1,49 @@
+--- a/egui/src/containers/tooltip.rs
++++ b/egui/src/containers/tooltip.rs
+@@ -414,23 +414,23 @@
+             Self::seconds_since_last_tooltip(&response.ctx) < tooltip_grace_time;
+ 
+         if !tooltip_was_recently_shown && !is_our_tooltip_open {
++            let time_since_last_interaction = time_since_last_scroll
++                .min(time_since_last_pointer_movement)
++                .min(time_since_last_click);
++            let time_til_tooltip = tooltip_delay - time_since_last_interaction;
++
+             if style.interaction.show_tooltips_only_when_still {
+                 // We only show the tooltip when the mouse pointer is still.
+                 if !response
+                     .ctx
+                     .input(|i| i.pointer.is_still() && !i.is_scrolling())
+                 {
+-                    // wait for mouse to stop
+-                    response.ctx.request_repaint();
++                    // Wait for the mouse to stop. The tooltip does not come before `time_til_tooltip`.
++                    response.ctx.request_repaint_after_secs(time_til_tooltip.max(0.0));
+                     return false;
+                 }
+             }
+ 
+-            let time_since_last_interaction = time_since_last_scroll
+-                .min(time_since_last_pointer_movement)
+-                .min(time_since_last_click);
+-            let time_til_tooltip = tooltip_delay - time_since_last_interaction;
+-
+             if 0.0 < time_til_tooltip {
+                 // Wait until the mouse has been still for a while
+                 response.ctx.request_repaint_after_secs(time_til_tooltip);
 --- a/egui/src/context.rs
 +++ b/egui/src/context.rs
-@@ -1523,6 +1523,58 @@
+@@ -453,6 +453,9 @@
+     viewport_parents: ViewportIdMap<ViewportId>,
+     viewports: ViewportIdMap<ViewportState>,
+ 
++    /// See [`Context::set_painted_before`].
++    painted_before: Option<u64>,
++
+     embed_viewports: bool,
+ 
+     is_accesskit_enabled: bool,
+@@ -1523,6 +1526,58 @@
  
      // ---------------------------------------------------------------------
  
@@ -59,10 +102,28 @@
      /// Create a widget and check for interaction.
      ///
      /// If this is not called, the widget doesn't exist.
-@@ -2290,6 +2342,19 @@
+@@ -2069,6 +2124,17 @@
+         }
+     }
+ 
++    /// Tells that what is painted from now on was painted in this frame ([`Self::cumulative_frame_nr`])
++    /// for the last time, and that its picture was shown in all frames since.
++    pub fn set_painted_before(&self, frame_nr: Option<u64>) {
++        self.write(|ctx| ctx.painted_before = frame_nr);
++    }
++
++    /// See [`Self::set_painted_before`].
++    pub fn painted_before(&self) -> Option<u64> {
++        self.read(|ctx| ctx.painted_before)
++    }
++
+     /// The total number of completed frames.
+     ///
+     /// Starts at zero, and is incremented once at the end of each call to [`Self::run_ui`].
+@@ -2292,6 +2358,19 @@
          self.write(|ctx| ctx.request_repaint_callback = Some(callback));
      }
-
+ 
 +    /// Wraps the current [`Self::set_request_repaint_callback`] so an app can adjust
 +    /// repaint delays without replacing the integration's callback.
 +    pub fn map_request_repaint_callback(
@@ -112,7 +173,22 @@
      /// Move keyboard focus in a specific direction.
 --- a/egui/src/ui.rs
 +++ b/egui/src/ui.rs
-@@ -1095,6 +1095,25 @@
+@@ -982,11 +982,12 @@
+         let frame_nr = ctx.cumulative_frame_nr();
+         let (now, dt) = self.input(|i| (i.time, i.stable_dt));
+ 
+-        // Forget state that wasn't updated last frame,
++        // Forget state that wasn't updated the last time that this was painted,
+         // e.g. if the thing was hidden while hovered:
++        let last = ctx.painted_before().unwrap_or(u64::MAX).min(frame_nr.saturating_sub(1));
+         let previous = ctx
+             .data(|data| data.get_temp::<DelayedHighlightState>(state_id))
+-            .filter(|state| frame_nr <= state.frame_nr + 1)
++            .filter(|state| last <= state.frame_nr)
+             .unwrap_or_default();
+ 
+         let hover_start =
+@@ -1095,6 +1096,25 @@
          )
      }
  

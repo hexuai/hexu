@@ -453,6 +453,9 @@ struct ContextImpl {
     viewport_parents: ViewportIdMap<ViewportId>,
     viewports: ViewportIdMap<ViewportState>,
 
+    /// See [`Context::set_painted_before`].
+    painted_before: Option<u64>,
+
     embed_viewports: bool,
 
     is_accesskit_enabled: bool,
@@ -2119,6 +2122,17 @@ impl Context {
         } else {
             shortcut.format(&ModifierNames::NAMES, is_mac)
         }
+    }
+
+    /// Tells that what is painted from now on was painted in this frame ([`Self::cumulative_frame_nr`])
+    /// for the last time, and that its picture was shown in all frames since.
+    pub fn set_painted_before(&self, frame_nr: Option<u64>) {
+        self.write(|ctx| ctx.painted_before = frame_nr);
+    }
+
+    /// See [`Self::set_painted_before`].
+    pub fn painted_before(&self) -> Option<u64> {
+        self.read(|ctx| ctx.painted_before)
     }
 
     /// The total number of completed frames.

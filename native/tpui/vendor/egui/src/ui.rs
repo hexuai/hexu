@@ -982,11 +982,12 @@ impl Ui {
         let frame_nr = ctx.cumulative_frame_nr();
         let (now, dt) = self.input(|i| (i.time, i.stable_dt));
 
-        // Forget state that wasn't updated last frame,
+        // Forget state that wasn't updated the last time that this was painted,
         // e.g. if the thing was hidden while hovered:
+        let last = ctx.painted_before().unwrap_or(u64::MAX).min(frame_nr.saturating_sub(1));
         let previous = ctx
             .data(|data| data.get_temp::<DelayedHighlightState>(state_id))
-            .filter(|state| frame_nr <= state.frame_nr + 1)
+            .filter(|state| last <= state.frame_nr)
             .unwrap_or_default();
 
         let hover_start =

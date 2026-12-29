@@ -699,8 +699,9 @@ fn count_draws(groups: &[gpu::Group]) {
 struct Kept {
     pane: Pane,
     parent: Option<Id>,
-    /// The pass that painted it.
+    /// The pass that painted it, and the frame that this was in.
     painted: u64,
+    frame: u64,
     /// The last pass that showed it.
     shown: Cell<u64>,
     place: Rect,
@@ -1144,6 +1145,8 @@ struct Recording {
     before: Option<Rc<Kept>>,
     owner: Option<Id>,
     since: Option<u64>,
+    /// See [`egui::Context::set_painted_before`].
+    frame: Option<u64>,
     /// What a part that is kept needs on top.
     kept: Option<Box<Around>>,
 }
@@ -1193,8 +1196,10 @@ fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
     count(|| format!("{name} painted"));
     // One that was out of view does not go on from where it was.
     let (_, seen) = flow::pass();
-    let last = before.as_ref().filter(|part| part.shown.get() >= seen).map(|part| part.painted);
-    let since = flow::begin_part(last);
+    let last = before.as_ref().filter(|part| part.shown.get() >= seen);
+    let since = flow::begin_part(last.map(|part| part.painted));
+    let frame = ui.ctx().painted_before();
+    ui.ctx().set_painted_before(last.map(|part| part.frame).or(frame));
     let owner = OWNER.replace(Some(id));
     let kept = (!is_direct).then(|| {
         let (ctx, layer) = (ui.ctx(), ui.layer_id());
@@ -1210,7 +1215,7 @@ fn find(ui: &Ui, what: Part) -> Result<Rc<Kept>, Recording> {
             animated: widgets::take_animated(),
         })
     });
-    Err(Recording { part: what, before, owner, since, kept })
+    Err(Recording { part: what, before, owner, since, frame, kept })
 }
 
 impl Recording {
@@ -1218,6 +1223,7 @@ impl Recording {
     fn finish(self, ui: &Ui, area: Rect, clips: [Rect; 2], answer: f32) {
         let Part { pane, id, place, key, .. } = self.part;
         flow::end_part(self.since);
+        ui.ctx().set_painted_before(self.frame);
         OWNER.set(self.owner);
         let Some(around) = self.kept.map(|around| *around) else {
             return;
@@ -1304,6 +1310,7 @@ impl Recording {
             pane,
             parent: self.owner,
             painted: f.pass,
+            frame: ctx.cumulative_frame_nr(),
             shown: Cell::new(f.pass),
             place,
             clip: wide,

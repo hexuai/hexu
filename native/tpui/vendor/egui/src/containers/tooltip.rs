@@ -414,22 +414,22 @@ impl Tooltip<'_> {
             Self::seconds_since_last_tooltip(&response.ctx) < tooltip_grace_time;
 
         if !tooltip_was_recently_shown && !is_our_tooltip_open {
+            let time_since_last_interaction = time_since_last_scroll
+                .min(time_since_last_pointer_movement)
+                .min(time_since_last_click);
+            let time_til_tooltip = tooltip_delay - time_since_last_interaction;
+
             if style.interaction.show_tooltips_only_when_still {
                 // We only show the tooltip when the mouse pointer is still.
                 if !response
                     .ctx
                     .input(|i| i.pointer.is_still() && !i.is_scrolling())
                 {
-                    // wait for mouse to stop
-                    response.ctx.request_repaint();
+                    // Wait for the mouse to stop. The tooltip does not come before `time_til_tooltip`.
+                    response.ctx.request_repaint_after_secs(time_til_tooltip.max(0.0));
                     return false;
                 }
             }
-
-            let time_since_last_interaction = time_since_last_scroll
-                .min(time_since_last_pointer_movement)
-                .min(time_since_last_click);
-            let time_til_tooltip = tooltip_delay - time_since_last_interaction;
 
             if 0.0 < time_til_tooltip {
                 // Wait until the mouse has been still for a while

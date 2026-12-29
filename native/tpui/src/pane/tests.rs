@@ -383,6 +383,62 @@ fn a_row_the_pointer_left_is_not_painted_again_while_its_fill_fades() {
     }
 }
 
+/// A panel is painted once for one reason, not again until the scroll bar is highlighted anew.
+#[test]
+fn a_kept_scroll_bar_stays_highlighted() {
+    let mut window = Window::new();
+    let painted = Cell::new(0);
+    let body = |ui: &mut Ui| {
+        show(ui, Pane::Sidebar, VIEW, |ui| {
+            painted.set(painted.get() + 1);
+            egui::ScrollArea::vertical().show(ui, |ui| ui.allocate_space(vec2(300.0, 2000.0)));
+            0.0
+        });
+    };
+    window.frame(vec![Event::PointerMoved(pos2(50.0, 50.0))], body);
+    (0..50).for_each(|_| window.frame(Vec::new(), body));
+    painted.set(0);
+    window.changes.pane(Pane::Sidebar);
+    (0..50).for_each(|_| window.frame(Vec::new(), body));
+    assert_eq!(painted.get(), 1);
+}
+
+#[test]
+fn a_tooltip_waits_for_the_pointer_without_painting_its_part() {
+    let button = |ui: &mut Ui| drop(ui.add_sized([200.0, 40.0], egui::Button::new("Button")).on_hover_text("Tooltip"));
+    // How often a second of movement painted it, and how long after that the tooltip came.
+    let run = |kept: bool| {
+        let mut window = Window::new();
+        let painted = Cell::new(0);
+        let body = |ui: &mut Ui| {
+            if !kept {
+                return button(ui);
+            }
+            show(ui, Pane::Sidebar, VIEW, |ui| {
+                painted.set(painted.get() + 1);
+                button(ui);
+                0.0
+            });
+        };
+        let moves = |window: &mut Window, x| window.frame(vec![Event::PointerMoved(pos2(x, 20.0))], body);
+        window.settle(body);
+        moves(&mut window, 20.0);
+        window.settle(body);
+        painted.set(0);
+        (0..100).for_each(|i| moves(&mut window, 20.0 + i as f32));
+        assert_eq!(window.top_of("Tooltip"), None);
+        let (painted, rests) = (painted.get(), window.time);
+        while window.top_of("Tooltip").is_none() {
+            window.frame(Vec::new(), body);
+            assert!(window.time < rests + 5.0, "no tooltip");
+        }
+        (painted, window.time - rests)
+    };
+    let ((painted, kept), (_, plain)) = (run(true), run(false));
+    assert!(painted <= 3, "painted {painted} times in a second of movement");
+    assert!((kept - plain).abs() < 0.025, "it came after {kept} s instead of {plain} s");
+}
+
 #[test]
 fn a_button_in_a_kept_part_takes_a_click() {
     let mut window = Window::new();
