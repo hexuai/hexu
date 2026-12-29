@@ -2,7 +2,7 @@
 
 Run the experimental Porffor-compiled Paseo daemon (`paseo-tp`) and its launcher (`tp`) without Node.js on Linux x64, macOS and Windows x64. It shares `~/.paseo` and port `6767` with Paseo: if you already run Paseo or Paseo Bun, [migrate](#migrate-from-paseo-or-paseo-bun).
 
-[Quickstart](../../README.md#quickstart) · [Installation](#installation) · [Use with Paseo](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon) · [Migration](#migrate-from-paseo-or-paseo-bun) · [Commands](#commands) · [Daemon limits](#memory-and-cpu-limits) · [Workspace limits](#per-workspace-containment) · [Auto I/O](#automatic-disk-io-limits-on-linux) · [Mounts](#temporary-filesystem) · [Worktrees](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
+[Quickstart](../../README.md#quickstart) · [Installation](#installation) · [Bundled plugins](#bundled-plugins) · [Use with Paseo](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon) · [Migration](#migrate-from-paseo-or-paseo-bun) · [Commands](#commands) · [Daemon limits](#memory-and-cpu-limits) · [Workspace limits](#per-workspace-containment) · [Auto I/O](#automatic-disk-io-limits-on-linux) · [Mounts](#temporary-filesystem) · [Worktrees](#worktrees-on-xfs) · [Scripts](#scripts-and-agents)
 
 ## Installation
 
@@ -40,6 +40,19 @@ once no daemon runs from it. Install Git and your agents yourself, and `clang` f
 [plugins with server code](porffor-port.md#external-plugins-without-nodejs).
 
 Static programs resolve hosts only through `/etc/hosts` and DNS, not Avahi `.local` names.
+
+## Bundled plugins
+
+`paseo-tp` releases carry seven default server-backed Paseo plugins under `plugins/`: `cua-driver`, `paseo-alias`, `paseo-cleanup`, `paseo-daybreak`, `paseo-subscriptions`, `paseo-yolo` and `sortie`.
+
+`tp install`, `tp update` and `tp plugins sync` copy bundled plugins into `<PASEO_HOME>/plugins/<id>/` and register newly seeded ones as directory plugins in `<PASEO_HOME>/config.json`:
+
+- **Fresh installs:** seeds every bundled plugin, marks each directory with `.turbopaseo-bundled`, records seeded IDs in `<PASEO_HOME>/plugins/.turbopaseo-seeded.json` (mode `0600`) and enables plugins if `pluginsEnabled` is unset.
+- **Updates:** refreshes directories that carry `.turbopaseo-bundled` to the new release while keeping existing `config.json` flags (such as `enabled: false`).
+- **User-installed plugins:** skips any plugin ID already present without `.turbopaseo-bundled`, tracked in `sources.json`, or configured in `config.json` at another path.
+- **User removals:** skips any previously seeded plugin whose directory was deleted or whose entry was removed from `config.json`.
+
+Run `tp plugins sync --home <path>` to seed or refresh another Paseo home. Syncing does not restart a running daemon; run `tp restart` to load updated plugins.
 
 ## Use `tpui` with an existing Paseo or Paseo Bun daemon
 
@@ -104,9 +117,10 @@ tp logs -n 50 -f # follow the daemon log after showing its last 50 lines
 tp releases      # list the active release and rollback target
 tp rollback      # switch to the previous release, or pass a tag from tp releases
 tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases on Linux
+tp plugins sync  # seed or refresh bundled plugins in PASEO_HOME/plugins
 ```
 
-`tp doctor`, `tp migrate`, `tp logs` and the lifecycle commands accept `--home` (default `PASEO_HOME` or `~/.paseo`). `tp stop` and `tp restart` need `--force` for a daemon of another installation. `tp migrate` stops or restarts a running daemon only with `--include-daemon` and confirmation.
+`tp doctor`, `tp migrate`, `tp logs`, `tp plugins sync` and the lifecycle commands accept `--home` (default `PASEO_HOME` or `~/.paseo`). `tp stop` and `tp restart` need `--force` for a daemon of another installation. `tp migrate` stops or restarts a running daemon only with `--include-daemon` and confirmation.
 
 `tp install` also downloads the precompiled `transcribe.cpp` library (Vulkan and CPU on Linux and Windows, Metal on Apple Silicon, CPU on Intel Macs) and checks its SHA-256. Each build records the latest upstream release in `transcribe.json`.
 

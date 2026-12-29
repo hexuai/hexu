@@ -168,7 +168,7 @@ export const COMMANDS: Command[] = [
   {
     name: "install",
     description: "Install the latest release, or a local build",
-    notes: "Installs the native CLI as paseo-tp and, on Linux x64 and Windows x64, the tpui desktop client. Pass --appimage on Linux x64 to install tpui as an AppImage. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
+    notes: "Installs the native CLI as paseo-tp, seeds bundled plugins in PASEO_HOME/plugins, and on Linux x64 and Windows x64 installs the tpui desktop client. Pass --appimage on Linux x64 to install tpui as an AppImage. A local build needs its .sha256 file beside it and is always installed, with the tpui beside it if there is one.",
     examples: ["tp install", "tp install --appimage", "tp install dist/paseo-tp-linux-x64"],
     effects: "idempotent",
     args: [{ name: "file", type: "path", description: "paseo-tp from make dist" }, APPIMAGE],
@@ -324,6 +324,29 @@ export const COMMANDS: Command[] = [
     args: [DRY_RUN],
     errors: ["unsupported", "io", "locked"],
     output: { cardinality: "single", fields: [RELEASES, { name: "dry_run", type: "boolean" }, CHANGED] },
+  },
+  {
+    name: "plugins sync",
+    description: "Seed or refresh bundled Paseo plugins for the selected home",
+    notes: "Copies bundled plugins from the active release into <home>/plugins and registers newly seeded ones in config.json. Existing user-installed plugins and removed bundled plugins are left untouched.",
+    examples: ["tp plugins sync", "tp plugins sync --home ~/.paseo-test"],
+    effects: "idempotent",
+    args: [HOME],
+    errors: ["not_found", "io", "locked"],
+    output: {
+      cardinality: "single",
+      fields: [
+        { name: "home", type: "string" },
+        { name: "release", type: "string" },
+        { name: "tag", type: "string", nullable: true },
+        { name: "seeded", type: "array", items: { type: "string" } },
+        { name: "updated", type: "array", items: { type: "string" } },
+        { name: "unchanged", type: "array", items: { type: "string" } },
+        { name: "skipped_user", type: "array", items: { type: "string" } },
+        { name: "skipped_removed", type: "array", items: { type: "string" } },
+        CHANGED,
+      ],
+    },
   },
   {
     name: "start",

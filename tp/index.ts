@@ -26,6 +26,8 @@ import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } fr
 import { fail } from "./errors.ts";
 import { flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
 import { defaultMigrateContext, emitMigrateReport, runMigrate } from "./migrate.ts";
+import { syncBundledPlugins } from "./plugins.ts";
+import type { SyncBundledPluginsResult } from "./plugins.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import type { DaemonSettingName } from "./settings.ts";
 import {
@@ -950,6 +952,28 @@ function saveDaemonSetting(name: DaemonSettingName, value: string, home: string[
   if (name === "worktrees-root") note("restart the daemon to use the new worktree directory");
 }
 
+function reportPluginSyncNotes(paseoHome: string, sync: SyncBundledPluginsResult): void {
+  for (const warning of sync.warnings) warn(warning);
+  const parts: string[] = [];
+  if (sync.seeded.length > 0) {
+    parts.push(`seeded ${sync.seeded.length} bundled plugin${sync.seeded.length === 1 ? "" : "s"}`);
+  }
+  if (sync.updated.length > 0) {
+    parts.push(`updated ${sync.updated.length} bundled plugin${sync.updated.length === 1 ? "" : "s"}`);
+  }
+  if (parts.length > 0) note(`${parts.join(", ")} in ${join(paseoHome, "plugins")}`);
+}
+
+function syncActiveReleasePlugins(paseoHome: string, tagOverride?: string): SyncBundledPluginsResult | undefined {
+  const current = currentRelease();
+  if (current === undefined) return undefined;
+  const releaseDir = join(OPT, current);
+  const tag = tagOverride ?? installedTag() ?? current;
+  const sync = syncBundledPlugins({ releaseDir, paseoHome, tag });
+  reportPluginSyncNotes(paseoHome, sync);
+  return sync;
+}
+
 async function run({ command, args, words }: Invocation): Promise<void> {
   const directory = daemonHome(args.home);
   const home = ["--home", directory];
@@ -960,9 +984,15 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       if (appImage && HOST !== "linux-x64") fail("unsupported", "--appimage is supported on Linux x64 only");
       const tag = file === undefined ? await latestTag() : `local:${basename(file)}`;
       const changed = await locked(async () => {
-        if (file !== undefined) return (await installLocal(file, appImage)) === tag;
-        const { paseoChanged, tpuiChanged } = await install(tag, { appImage });
-        return paseoChanged || tpuiChanged;
+        let installedChanged: boolean;
+        if (file !== undefined) {
+          installedChanged = (await installLocal(file, appImage)) === tag;
+        } else {
+          const { paseoChanged, tpuiChanged } = await install(tag, { appImage });
+          installedChanged = paseoChanged || tpuiChanged;
+        }
+        const pluginsSync = syncActiveReleasePlugins(directory, tag);
+        return installedChanged || pluginsSync?.changed === true;
       });
       const path = join(OPT, currentRelease() ?? "current");
       result({ tag, path, changed }, changed ? `installed Paseo ${tag} in ${path}` : `Paseo ${tag} is installed already`);
@@ -1018,15 +1048,26 @@ async function run({ command, args, words }: Invocation): Promise<void> {
 
       let paseoChanged = false;
       let tpuiChanged = false;
+      let pluginsChanged = false;
       if (only === "tpui") {
         tpuiChanged = await locked(() => updateUiOnly(tag, appImage));
       } else if (only === "paseo-tp") {
-        const res = await locked(() => install(tag, { appImage: false, includeUi: false }));
+        const res = await locked(async () => {
+          const updated = await install(tag, { appImage: false, includeUi: false });
+          const pluginsSync = syncActiveReleasePlugins(directory, tag);
+          return { ...updated, pluginsChanged: pluginsSync?.changed === true };
+        });
         paseoChanged = res.paseoChanged;
+        pluginsChanged = res.pluginsChanged;
       } else if (only === undefined) {
-        const res = await locked(() => install(tag, { appImage, includeUi: true }));
+        const res = await locked(async () => {
+          const updated = await install(tag, { appImage, includeUi: true });
+          const pluginsSync = syncActiveReleasePlugins(directory, tag);
+          return { ...updated, pluginsChanged: pluginsSync?.changed === true };
+        });
         paseoChanged = res.paseoChanged;
         tpuiChanged = res.tpuiChanged;
+        pluginsChanged = res.pluginsChanged;
       }
 
       const line = (name: string, changed: boolean) => `${name} ${changed ? "updated to" : "is up to date:"} ${tag}`;
@@ -1040,11 +1081,11 @@ async function run({ command, args, words }: Invocation): Promise<void> {
           tp_changed: tpChanged,
           paseo_changed: paseoChanged,
           tpui_changed: tpuiChanged,
-          changed: tpChanged || paseoChanged || tpuiChanged,
+          changed: tpChanged || paseoChanged || tpuiChanged || pluginsChanged,
         },
         lines.join("\n"),
       );
-      if (paseoChanged) note("switch a running daemon to the update with tp restart");
+      if (paseoChanged || pluginsChanged) note("switch a running daemon to the update with tp restart");
       return;
     }
     case "remove": {
@@ -1098,6 +1139,37 @@ async function run({ command, args, words }: Invocation): Promise<void> {
     case "prune":
       if (args["dry-run"]) return prune(true);
       return locked(async () => prune(false));
+    case "plugins sync":
+      return locked(async () => {
+        neededPaseo();
+        const release = currentRelease()!;
+        const releaseDir = join(OPT, release);
+        const tag = installedTag() ?? null;
+        const sync = syncBundledPlugins({ releaseDir, paseoHome: directory, tag: tag ?? release });
+        for (const warning of sync.warnings) warn(warning);
+        const lines: string[] = [];
+        if (sync.seeded.length > 0) lines.push(`seeded: ${sync.seeded.join(", ")}`);
+        if (sync.updated.length > 0) lines.push(`updated: ${sync.updated.join(", ")}`);
+        if (sync.unchanged.length > 0) lines.push(`up to date: ${sync.unchanged.join(", ")}`);
+        if (sync.skippedUser.length > 0) lines.push(`preserved user-installed: ${sync.skippedUser.join(", ")}`);
+        if (sync.skippedRemoved.length > 0) lines.push(`skipped removed: ${sync.skippedRemoved.join(", ")}`);
+        if (lines.length === 0) lines.push("no bundled plugins in the active release");
+        result(
+          {
+            home: directory,
+            release,
+            tag,
+            seeded: sync.seeded,
+            updated: sync.updated,
+            unchanged: sync.unchanged,
+            skipped_user: sync.skippedUser,
+            skipped_removed: sync.skippedRemoved,
+            changed: sync.changed,
+          },
+          lines.join("\n"),
+        );
+        if (sync.changed) note("switch a running daemon to the synced plugins with tp restart");
+      });
     case "start":
     case "stop":
     case "restart":
