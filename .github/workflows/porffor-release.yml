@@ -437,17 +437,17 @@ jobs:
             prefix="${RUNNER_TEMP//\\//}/installed"
             if [[ "$HOST_NAME" == windows-* ]]; then
               TP_PREFIX="$prefix" "./tp-$HOST_NAME$exe" install "$archive"
-              candidate="$prefix/opt/turbopaseo/paseo-$version-porffor-$HOST_NAME/paseo.exe"
+              candidate="$prefix/opt/turbopaseo/paseo-$version-porffor-$HOST_NAME/paseo-tp.exe"
               test "$("$candidate" --version)" = "$version"
             else
               PATH=/usr/bin:/bin TP_PREFIX="$prefix" "./tp-$HOST_NAME" install "$archive"
-              test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo" --version)" = "$version"
+              test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo-tp" --version)" = "$version"
               if [ "$HOST_NAME" = linux-x64 ]; then
                 # Without a display it has to start, load its libraries and say so.
                 (env -u DISPLAY -u WAYLAND_DISPLAY "$prefix/bin/tpui" 2>&1 || true) | tee "$RUNNER_TEMP/tpui.log"
                 grep -qi display "$RUNNER_TEMP/tpui.log"
               fi
-              candidate=$(readlink -f "$prefix/bin/paseo")
+              candidate=$(readlink -f "$prefix/bin/paseo-tp")
             fi
             if [ "$HOST_NAME" = linux-x64 ]; then
               # All but tpui and paseo-transcribe, which load the graphics driver, run without the
@@ -512,7 +512,7 @@ jobs:
       - name: Compare with Node Paseo
         if: ${{ !cancelled() && inputs.compare_performance && steps.archive_verification.outputs.smoke_passed == 'true' }}
         run: |
-          candidate=$(readlink -f "$RUNNER_TEMP/installed/bin/paseo")
+          candidate=$(readlink -f "$RUNNER_TEMP/installed/bin/paseo-tp")
           web="$(dirname "$candidate")/web-ui"
           version=$(node -p 'require("./paseo/packages/cli/package.json").version')
           baseline="$RUNNER_TEMP/paseo-node"

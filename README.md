@@ -8,7 +8,7 @@
 
 **With an existing daemon**, leave Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) (archived) running. Download [TPUI](https://github.com/maci0/turbopaseo/releases/latest) for Linux, macOS or Windows and [open it](docs/tpui.md#install-or-build). The default address is `ws://127.0.0.1:6767/ws`. Use `tpui --url ws://<host>:<port>/ws` to connect elsewhere.
 
-**For the native daemon**, install `tp`, native `paseo` and, on Linux x64, `tpui`. If another installation owns `~/.local/bin/paseo`, [choose a separate prefix](docs/daemon.md#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon) first.
+**For the native daemon**, install `tp`, `paseo-tp` and, on Linux x64, `tpui`. You can keep your existing `paseo` command.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh

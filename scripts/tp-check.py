@@ -17,8 +17,8 @@ from pathlib import Path
 PASEO = """#!/bin/sh
 case "$1" in --unpack=*) ;; *) exit 1 ;; esac
 mkdir "${1#--unpack=}" && cd "${1#--unpack=}" || exit 1
-printf '#!/bin/sh\\necho %s\\n' > paseo
-chmod 755 paseo
+printf '#!/bin/sh\\necho %s\\n' > paseo-tp
+chmod 755 paseo-tp
 printf '{"version":"1.2.3"}' > package.json
 """
 UI = """#!/bin/sh
@@ -74,28 +74,39 @@ def check_install(tp: str) -> None:
 
         def installed() -> tuple[str, bool]:
             paseo = subprocess.run(
-                [f"{root}/bin/paseo"], check=True, capture_output=True, text=True, timeout=60
+                [f"{root}/bin/paseo-tp"], check=True, capture_output=True, text=True, timeout=60
             )
             entry = Path(root) / "share/applications/tpui.desktop"
             assert entry.exists() == (Path(root) / "bin/tpui").exists()
             return paseo.stdout.strip(), entry.exists()
 
         opt, links = Path(root) / "opt/turbopaseo", Path(root) / "bin"
+        links.mkdir()
+        other = links / "paseo"
+        other.write_text("other install", encoding="utf-8")
         has_ui = len(names) > 1
         release("v1.2.3-1", PASEO % "one", UI)
         done = run("install")
         assert done.returncode == 0 and json.loads(done.stdout)["changed"], done
         assert installed() == ("one", has_ui)
-        assert sorted(os.listdir(links)) == ["paseo", "tpui"][: len(names)], "a draft stays"
-        for command in os.listdir(links):
+        assert other.read_text(encoding="utf-8") == "other install"
+        commands = ["paseo-tp", "tpui"][: len(names)]
+        assert sorted(os.listdir(links)) == ["paseo", *commands], "a draft stays"
+        for command in commands:
             assert os.readlink(links / command) == str(opt / "current" / command)
         assert json.loads(run("install").stdout)["changed"] is False
 
         latest = "v1.2.3-2"
-        release(latest, PASEO % "two", "#!/bin/sh\nexit 127\n")
+        release(latest, PASEO.replace("paseo-tp", "paseo") % "two", "#!/bin/sh\nexit 127\n")
         done = run("install")
         assert done.returncode == 0 and ("left out tpui" in done.stderr) == has_ui, done
         assert installed() == ("two", False)
+        assert other.read_text(encoding="utf-8") == "other install"
+        other.unlink()
+        (links / "paseo-tp").rename(other)
+        assert json.loads(run("install").stdout)["changed"] is True
+        assert installed() == ("two", False) and not other.is_symlink()
+        other.symlink_to("/another/installation/paseo")
 
         latest = "v1.2.3-3"
         release(latest, PASEO % "three", UI)
@@ -120,8 +131,11 @@ def check_install(tp: str) -> None:
         assert (opt / "previous").read_text() == f"{kept[1]}\n"
         assert run("rollback").returncode == 0
         assert os.readlink(opt / "current") == kept[1] and installed() == ("two", False)
-        assert os.listdir(links) == ["paseo"], "a draft stays"
+        assert sorted(os.listdir(links)) == ["paseo", "paseo-tp"], "a draft stays"
         assert sorted(os.listdir(opt)) == ["current", *kept, "previous", "release"]
+        assert run("remove").returncode == 0
+        assert os.readlink(other) == "/another/installation/paseo"
+        assert not (links / "paseo-tp").is_symlink()
     server.shutdown()
 
 
@@ -241,6 +255,27 @@ def main() -> None:
         assert data("releases")["items"] == []
         assert data("prune", "--dry-run")["changed"] is False
         fails("not_found", "rollback")
+        links = Path(root) / "bin"
+        links.mkdir()
+        cli = links / ("paseo-tp.cmd" if os.name == "nt" else "paseo-tp")
+        original = links / ("paseo.cmd" if os.name == "nt" else "paseo")
+        for path in (cli, original):
+            path.write_text("other install", encoding="utf-8")
+        release = Path(root) / "opt/turbopaseo/old"
+        release.mkdir(parents=True)
+        (release / ".tp-tag").write_text("legacy", encoding="utf-8")
+        (release / ("paseo.exe" if os.name == "nt" else "paseo")).touch()
+        fails("conflict", "rollback", "legacy")
+        assert cli.read_text(encoding="utf-8") == "other install"
+        cli.unlink()
+        assert data("rollback", "legacy")["changed"]
+        if os.name == "nt":
+            assert str(release / "paseo.exe") in cli.read_text(encoding="utf-8")
+        else:
+            assert cli.resolve() == release / "paseo"
+        assert data("remove")["changed"]
+        assert original.read_text(encoding="utf-8") == "other install"
+        assert not cli.exists() and not cli.is_symlink()
         fails("usage", "status", "--follow")
         fails("usage", "logs", "--lines=abc")
         fails("not_found", "logs")

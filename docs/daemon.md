@@ -4,7 +4,7 @@
 
 ## Installation
 
-On Linux x64 and macOS, run the installer to get `tp` and native `paseo`. If you have another `~/.local/bin/paseo`, use [a separate prefix](#use-tpui-with-an-existing-paseo-or-paseo-bun-daemon).
+On Linux x64 and macOS, install `tp` and the native CLI, `paseo-tp`, alongside any existing Paseo installation.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
@@ -17,7 +17,7 @@ On Windows, download `tp-windows-x64.exe` from the
 The script installs `tp`, which installs the latest
 [release](https://github.com/maci0/turbopaseo/releases). Both verify each file against its
 `.sha256` asset. Under `~/.local` (override with `TP_PREFIX`), `tp` places the release in
-`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo`. On Linux x64 it also
+`opt/turbopaseo/paseo-<version>-porffor-<host>/` and links `bin/paseo-tp` (`bin/paseo-tp.cmd` on Windows). On Linux x64 it also
 installs [tpui](tpui.md), links it as `bin/tpui` and adds it to the desktop's menu.
 
 Each program ships as a separate file.
@@ -25,7 +25,7 @@ Each program ships as a separate file.
 | File | Contents | Needs on Linux |
 |---|---|---|
 | `tp-<host>` | the installer | nothing, it is static |
-| `paseo-tp-<host>` | the daemon and the `paseo` command | nothing, its programs are static |
+| `paseo-tp-<host>` | the daemon and the `paseo-tp` command | nothing, its programs are static |
 | `tpui-linux-x64` | the desktop client | glibc 2.28 or newer and the graphics driver, which works only with the system's C library |
 
 `paseo-tp` also runs without `tp`: `./paseo-tp-linux-x64 daemon start`. On its first start it
@@ -38,19 +38,14 @@ for other programs does not work in them.
 
 ## Use `tpui` with an existing Paseo or Paseo Bun daemon
 
-Keep your current Node Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) daemon running and
-use only `tpui`. If `~/.local/bin/paseo` already belongs to another installation, install into a
-separate prefix (`TP_PREFIX`) so `tp` leaves your existing `paseo` link untouched:
+Keep Node Paseo or [Paseo Bun](https://github.com/maci0/paseo-bun) running. On Linux x64, install and launch TPUI with `~/.local/bin` on `PATH`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | \
-  TP_PREFIX="$HOME/.local/turbopaseo" sh
-
-# Connect tpui to your existing daemon on port 6767:
-"$HOME/.local/turbopaseo/bin/tpui" --url ws://127.0.0.1:6767/ws
+curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh
+tpui
 ```
 
-On Linux x64, a default installation puts `tpui` in `~/.local/bin`. Add that folder to `PATH` and run `tpui` directly. Use `--url ws://<host>:<port>/ws` for another host or port.
+TPUI connects to `ws://127.0.0.1:6767/ws` by default. Use `tpui --url ws://<host>:<port>/ws` for another host or port.
 
 You can also [install TPUI alone](tpui.md#install-or-build).
 
@@ -59,18 +54,18 @@ After installing `tp`, use the [setup wizard](tpui.md#setup-wizard) to switch da
 
 TurboPaseo shares `~/.paseo` and port `6767`, importing agents and workspaces on startup. A switch interrupts running agents.
 
-1. **Install or update:** `curl -fsSL https://raw.githubusercontent.com/maci0/turbopaseo/main/install.sh | sh` (or `tp update`). If `~/.local/bin/paseo` belongs to another install (e.g., `/usr/bin/paseo-bun`), install with `TP_PREFIX="$HOME/.local/turbopaseo"` and switch the link when ready: `ln -sfn "$HOME/.local/turbopaseo/bin/paseo" "$HOME/.local/bin/paseo"`.
+1. [Install](#installation) or run `tp update`. If an older `tp` refuses to update because another installation owns `bin/paseo`, rerun the installer.
 2. **Switch the daemon:**
    - **Manual:** `paseo daemon stop` (or `paseo-bun daemon stop`), then `tp start`.
-   - **Existing systemd user service (`paseo.service`):** point `ExecStart` at `~/.local/bin/paseo` (or `%h/.local/turbopaseo/bin/paseo`), then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`:
+   - For an existing systemd user service (`paseo.service`), set `ExecStart` as shown, then run `systemctl --user daemon-reload && systemctl --user restart paseo.service`.
      ```ini
      [Service]
      ExecStart=
-     ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo daemon run --home %h/.paseo"
+     ExecStart=/bin/zsh -ilc "exec %h/.local/bin/paseo-tp daemon run --home %h/.paseo"
      ```
-3. **Verify:** `tp doctor && tp status && paseo --version`.
+3. Verify with `tp doctor && tp status && paseo-tp --version`.
 
-To test side by side, use a separate home and a free port, for example `PASEO_LISTEN=127.0.0.1:6770 tp start --home ~/.paseo-native`. To roll back, stop the native daemon (`tp stop` or revert `ExecStart`), restore your previous `paseo` link, and restart it on `~/.paseo`.
+To test side by side, use a separate home and a free port, for example `PASEO_LISTEN=127.0.0.1:6770 tp start --home ~/.paseo-native`. To roll back, stop the native daemon (`tp stop` or revert `ExecStart`) and restart your previous daemon on `~/.paseo`.
 
 ## Commands
 
@@ -92,7 +87,9 @@ tp prune --dry-run # preview cleanup; omit --dry-run to delete eligible releases
 
 `tp install` also downloads the precompiled `transcribe.cpp` library for the machine (Vulkan and CPU on Linux and Windows, Metal on Apple Silicon, CPU on Intel Macs) and checks its SHA-256. Each TurboPaseo build records the latest upstream release in `transcribe.json`.
 
-`tp` refuses to replace a `bin/paseo` that is not its own symlink, such as an npm-installed Paseo. With a `tp` of v0.22.4-13 or older, run `tp update` twice: the first run updates only `tp`. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets.
+`tp` removes only its own old `bin/paseo` launcher. Update scripts and services that used it to call `paseo-tp`. The new name also works after rollback to an older release.
+
+With `tp` v0.22.4-13 or older, run `tp update` twice because the first run updates only `tp`. Use `tp restart` after `tp update`, `tp install`, or `tp rollback` to switch a running daemon to the selected release. Updates retain old release files so running daemons can still load their assets.
 
 Tests against a local stand-in for GitHub releases covered redirects, checksum mismatches, install, update and removal. A package installed this way runs `daemon config set`, `daemon start`, `status`, `ls`, `provider ls` and `daemon stop` with the repo hidden.
 
@@ -120,8 +117,8 @@ tp restart                # apply and keep terminals
 
 `tp restart` saves daemon state in the same Paseo home, leaves terminal processes running, and waits for the replacement daemon to be ready. Clients briefly disconnect. Agent history and queued messages survive. Terminals that stay running keep their existing resource limits. In-flight agent turns are interrupted and eligible sessions receive a resume prompt when `agents.resumeOnStartup` is enabled.
 
-`none` sets no limits. These daemon-wide limits apply only on Linux. `paseo daemon start` sets none itself,
-while `paseo daemon restart` keeps those of `tp start`. Without
+`none` sets no limits. These daemon-wide limits apply only on Linux. `paseo-tp daemon start` sets none itself,
+while `paseo-tp daemon restart` keeps those of `tp start`. Without
 `loginctl enable-linger`, systemd stops the daemon at logout. `tp start` does not start it at boot.
 
 ## Per-workspace containment
