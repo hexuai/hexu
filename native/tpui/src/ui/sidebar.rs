@@ -62,6 +62,8 @@ struct ListActions {
     rename: Option<(RenameTarget, String)>,
     open_workspace: Option<String>,
     open_agent: Option<String>,
+    open_provider_subagent: Option<(String, String)>,
+    archive_provider_subagent: Option<(String, String)>,
     beside: Option<String>,
     close_tab: Option<String>,
     new_agent_in_workspace: Option<String>,
@@ -1607,6 +1609,12 @@ fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
         }
         SidebarRowKind::Agent { agent_id, .. } => {
             state.selected_agent_id.as_deref() == Some(agent_id)
+                && state.viewing_provider_subagent.is_none()
+        }
+        SidebarRowKind::ProviderSubagent { parent_agent_id, subagent_id, .. } => {
+            state.viewing_provider_subagent.as_ref().is_some_and(|(parent, sub)| {
+                parent == parent_agent_id && sub == subagent_id
+            })
         }
         SidebarRowKind::Bundle { members, collapsed, .. } => {
             *collapsed && state.selected_workspace_id.as_ref().is_some_and(|id| members.contains(id))
@@ -1752,7 +1760,10 @@ fn show_list(
                             false
                         }
                         SidebarRowKind::Workspace { workspace_id: id, .. }
-                        | SidebarRowKind::Agent { agent_id: id, .. } => pane::is_listed_changed(id),
+                        | SidebarRowKind::Agent { agent_id: id, .. }
+                        | SidebarRowKind::ProviderSubagent { parent_agent_id: id, .. } => {
+                            pane::is_listed_changed(id)
+                        }
                         SidebarRowKind::Bundle { members, .. } => {
                             for id in members {
                                 (state.workspace_status(id) as u8).hash(&mut look);
@@ -1796,13 +1807,23 @@ fn paint_jump_number(ui: &Ui, p: &Palette, slot: Rect, cy: f32, number: usize) -
 }
 
 fn row_key(row: &SidebarRow) -> egui::Id {
-    let (kind, id) = match &row.kind {
-        SidebarRowKind::GroupHeader { collapse_key, .. } => (0, collapse_key),
-        SidebarRowKind::Workspace { workspace_id, .. } => (1, workspace_id),
-        SidebarRowKind::Agent { agent_id, .. } => (2, agent_id),
-        SidebarRowKind::Bundle { collapse_key, .. } => (3, collapse_key),
-    };
-    egui::Id::unique(("sidebar_row", kind, id))
+    match &row.kind {
+        SidebarRowKind::GroupHeader { collapse_key, .. } => {
+            egui::Id::unique(("sidebar_row", 0u8, collapse_key))
+        }
+        SidebarRowKind::Workspace { workspace_id, .. } => {
+            egui::Id::unique(("sidebar_row", 1u8, workspace_id))
+        }
+        SidebarRowKind::Agent { agent_id, .. } => {
+            egui::Id::unique(("sidebar_row", 2u8, agent_id))
+        }
+        SidebarRowKind::Bundle { collapse_key, .. } => {
+            egui::Id::unique(("sidebar_row", 3u8, collapse_key))
+        }
+        SidebarRowKind::ProviderSubagent { parent_agent_id, subagent_id, .. } => {
+            egui::Id::unique(("sidebar_row", 4u8, parent_agent_id, subagent_id))
+        }
+    }
 }
 
 fn apply_actions(
@@ -1817,10 +1838,16 @@ fn apply_actions(
     if let Some(id) = actions.open_workspace {
         state.select_workspace(id);
     }
-    if let Some(id) = actions.beside {
+    if let Some((parent_id, sub_id)) = actions.open_provider_subagent {
+        state.open_provider_subagent(parent_id, sub_id);
+    } else if let Some(id) = actions.beside {
         state.split_active(crate::tabs_layout::SplitAxis::Horizontal, Some(id));
     } else if let Some(id) = actions.open_agent {
         state.select_agent(id);
+    }
+    if let Some((parent_id, sub_id)) = actions.archive_provider_subagent {
+        state.archive_provider_subagent(parent_id, sub_id);
+        tree.mark_dirty();
     }
     if let Some(id) = actions.close_tab {
         state.ask_to_close_tab(&id);
@@ -1879,7 +1906,8 @@ fn row_depth(row: &SidebarRow) -> u16 {
         SidebarRowKind::GroupHeader { depth, .. } => *depth,
         SidebarRowKind::Workspace { guide_depth, .. }
         | SidebarRowKind::Bundle { guide_depth, .. }
-        | SidebarRowKind::Agent { guide_depth, .. } => *guide_depth,
+        | SidebarRowKind::Agent { guide_depth, .. }
+        | SidebarRowKind::ProviderSubagent { guide_depth, .. } => *guide_depth,
     }
     .into()
 }
@@ -2019,6 +2047,9 @@ fn draw_row(
             draw_workspace_row(ui, state, row, jump, slot, p, pill, lines, actions);
         }
         SidebarRowKind::Agent { .. } => draw_agent_row(ui, state, row, jump, slot, p, pill, lines, actions),
+        SidebarRowKind::ProviderSubagent { .. } => {
+            draw_provider_subagent_row(ui, state, row, slot, p, pill, lines, actions);
+        }
         SidebarRowKind::Bundle { .. } => draw_bundle_row(ui, state, row, slot, p, pill, lines, actions),
     }
 }
@@ -2743,6 +2774,170 @@ fn draw_agent_row(
     });
     if resp.clicked() && actions.toggle_pin_agent.is_none() && actions.archive_agent.is_none() {
         actions.open_agent = Some(agent_id.clone());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_provider_subagent_row(
+    ui: &Ui,
+    state: &AppState,
+    row: &SidebarRow,
+    slot: Rect,
+    p: &Palette,
+    pill: &Pill,
+    lines: u32,
+    actions: &mut ListActions,
+) {
+    let SidebarRowKind::ProviderSubagent {
+        parent_agent_id,
+        subagent_id,
+        title,
+        meta,
+        guide_depth,
+        is_swarm,
+    } = &row.kind
+    else {
+        return;
+    };
+    let Some(desc) = state
+        .provider_subagents_of(parent_agent_id)
+        .iter()
+        .find(|d| d.id == *subagent_id)
+    else {
+        return;
+    };
+    let id = ui.scope_id().with(("provider_subagent", parent_agent_id, subagent_id));
+    let resp = ui.interact(slot, id, Sense::click());
+    crate::render_cache::record_widget(&resp);
+    let hovered = resp.hovered() || resp.has_focus() || pointer_in(ui, slot);
+    let selected = state.active_view == ActiveView::Conversation
+        && state.viewing_provider_subagent.as_ref().is_some_and(|(parent, sub)| {
+            parent == parent_agent_id && sub == subagent_id
+        });
+    let p = &p.in_row(selected);
+    let density = state.config.density;
+    let compact = density == DensityPreset::Compact;
+    let lit = hovered || has_open_menu(ui, &resp);
+    paint_row_fill(ui, p, pill, id, beside_tree(slot, *guide_depth, p), selected, lit, compact);
+
+    let status = desc.agent_status();
+    let state_label = desc.state_label();
+    let two_line = density.is_two_line_sidebar() && !meta.is_empty();
+    let title_y = if two_line {
+        slot.center().y - ui_row(8.0)
+    } else {
+        slot.center().y
+    };
+    paint_tree_guides(ui, slot, title_y, *guide_depth, density.sidebar_row_spacing(), lines, p);
+    let indent = f32::from(*guide_depth) * INDENT_STEP;
+    let icon_center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, title_y);
+    paint_status_indicator(ui.painter(), icon_center, status, p, state.anim_time());
+
+    let can_archive = status != AgentStatus::Running;
+    let mut right = slot.right() - TRAILING_X;
+    let mut archived = false;
+    if hovered && can_archive {
+        let step = if compact { 20.0 } else { 24.0 };
+        let edge = if compact { 11.0 } else { 14.0 };
+        right = slot.right() - ROW_INSET_X - if compact { 4.0 } else { 6.0 } - step;
+        let archive = row_action_button(Icon::Archive, "Archive subagent", compact).danger();
+        let archive_at = Pos2::new(slot.right() - ROW_INSET_X - edge, title_y);
+        if archive.show_at(ui, p, archive_at, id.with("archive")).clicked() {
+            actions.archive_provider_subagent = Some((parent_agent_id.clone(), subagent_id.clone()));
+            archived = true;
+        }
+    } else if !two_line {
+        let state_color = match status {
+            AgentStatus::Running => p.dot_running,
+            AgentStatus::Failed => p.dot_danger,
+            AgentStatus::RateLimited => p.dot_rate_limit,
+            _ => p.foreground_extra_muted,
+        };
+        let painted = paint_cached_text(
+            ui.painter(),
+            Pos2::new(right, title_y),
+            Align2::RIGHT_CENTER,
+            state_label,
+            ui_font(Weight::Regular, 11.0),
+            state_color,
+        );
+        right -= painted.width() + 8.0;
+    }
+
+    let left = slot.left() + TEXT_COLUMN_X + indent;
+    let title_color = if selected || hovered {
+        p.foreground
+    } else {
+        p.foreground_muted
+    };
+    fit::paint_text(
+        ui.painter(),
+        left,
+        title_y,
+        (right - left).max(0.0),
+        title,
+        ui_font(if selected { Weight::Medium } else { Weight::Regular }, 12.0),
+        title_color,
+    );
+    if two_line {
+        let meta_color = match status {
+            AgentStatus::Running => p.dot_running,
+            AgentStatus::Failed => p.dot_danger,
+            AgentStatus::RateLimited => p.dot_rate_limit,
+            _ => p.foreground_extra_muted,
+        };
+        fit::paint_text(
+            ui.painter(),
+            left,
+            slot.center().y + ui_row(9.0),
+            (slot.right() - TRAILING_X - left).max(0.0),
+            meta,
+            ui_font(Weight::Regular, 11.0),
+            meta_color,
+        );
+    }
+    resp.widget_info(|| {
+        let kind = if *is_swarm { "swarm worker" } else { "subagent" };
+        let spoken = match desc.swarm_model() {
+            Some(model) => format!("{title} ({kind}, {state_label}, {model})"),
+            None => format!("{title} ({kind}, {state_label})"),
+        };
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, &spoken)
+    });
+    context_menu(&resp, |ui| {
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                icon: Some(Icon::MessageSquare),
+                label: "Open transcript",
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            actions.open_provider_subagent = Some((parent_agent_id.clone(), subagent_id.clone()));
+        }
+        if can_archive {
+            menu_separator(ui, p);
+            if menu_row(
+                ui,
+                p,
+                MenuRow {
+                    icon: Some(Icon::Archive),
+                    label: "Archive subagent",
+                    danger: true,
+                    ..Default::default()
+                },
+            )
+            .clicked()
+            {
+                actions.archive_provider_subagent = Some((parent_agent_id.clone(), subagent_id.clone()));
+            }
+        }
+    });
+    if resp.clicked() && !archived {
+        actions.open_provider_subagent = Some((parent_agent_id.clone(), subagent_id.clone()));
     }
 }
 

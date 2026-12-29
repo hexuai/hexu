@@ -1,6 +1,7 @@
 mod board;
 mod processes;
 mod sortie;
+mod subagents;
 
 use crate::flow;
 use crate::client::UiCommand;
@@ -126,6 +127,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ExplorerTab::Changes => show_changes_tab(ui, state),
         ExplorerTab::Disk => show_disk_tab(ui, state),
         ExplorerTab::Processes => processes::show(ui, state),
+        ExplorerTab::Subagents => subagents::show(ui, state, p),
         ExplorerTab::Board => board::show(ui, state, p),
         ExplorerTab::Sortie => sortie::show(ui, state, p),
         ExplorerTab::Cua => crate::ui::cua::show(ui, state, p),
@@ -159,19 +161,24 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
     sub_bar(ui, p, BAR_HEIGHT, |ui| {
         let changes = state.explorer.diff_files.len();
         let processes = state.workspace_spawned_processes().len();
+        let subagent_count = state.selected_subagent_count();
+        let show_subagents = subagent_count > 0 || state.explorer.active_tab == ExplorerTab::Subagents;
         let board = state.features().workspace_board || state.explorer.active_tab == ExplorerTab::Board;
         let sortie = state.sortie_available() || state.explorer.active_tab == ExplorerTab::Sortie;
         let cua = state.cua_available() || state.explorer.active_tab == ExplorerTab::Cua;
-        let extra = usize::from(board) + usize::from(sortie) + usize::from(cua);
+        let extra = usize::from(show_subagents)
+            + usize::from(board)
+            + usize::from(sortie)
+            + usize::from(cua);
         let width = ui.available_width();
         let compact = width < match extra {
             0 => 380.0,
             1 if board => ui_row(445.0),
             1 => ui_row(500.0),
-            _ => ui_row(520.0),
+            _ => ui_row(540.0),
         };
         // Where not all names fit, no tab has one.
-        let icons = width < [0.0, 300.0, 390.0, 440.0].map(ui_row)[extra];
+        let icons = width < [0.0, 300.0, 390.0, 440.0, 490.0].map(ui_row)[extra.min(4)];
         if compact {
             ui.spacing_mut().item_spacing.x = 2.0;
         }
@@ -181,11 +188,13 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             (ExplorerTab::Changes, "Changes", changes, Icon::FileDiff),
             (ExplorerTab::Disk, "Disk", 0, Icon::HardDrive),
             (ExplorerTab::Processes, "Processes", processes, Icon::Cpu),
+            (ExplorerTab::Subagents, "Subagents", subagent_count, Icon::Bot),
             (ExplorerTab::Board, "Board", 0, Icon::MessageSquare),
             (ExplorerTab::Sortie, "Sortie", 0, Icon::Server),
             (ExplorerTab::Cua, "CUA", 0, Icon::Monitor),
         ] {
-            if tab == ExplorerTab::Board && !board
+            if tab == ExplorerTab::Subagents && !show_subagents
+                || tab == ExplorerTab::Board && !board
                 || tab == ExplorerTab::Sortie && !sortie
                 || tab == ExplorerTab::Cua && !cua
             {
@@ -193,6 +202,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             }
             let active = state.explorer.active_tab == tab;
             let tip = match tab {
+                ExplorerTab::Subagents => "Subagents & swarm workers",
                 ExplorerTab::Board => "Messaging board",
                 ExplorerTab::Cua => "CUA computer use",
                 _ => label,
@@ -202,7 +212,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
             } else {
                 let count = if extra > 0 && compact { 0 } else { count };
                 let button = tab_button(ui, p, &pill, label, count, active, compact);
-                if matches!(tab, ExplorerTab::Board | ExplorerTab::Cua) {
+                if matches!(tab, ExplorerTab::Subagents | ExplorerTab::Board | ExplorerTab::Cua) {
                     tooltip(button, p, tip, None)
                 } else {
                     button

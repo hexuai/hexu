@@ -1046,13 +1046,32 @@ fn show_provider_subagent_timeline(
     let overview_shown = crate::ui::overview::is_shown(state, avail_w);
     let (side_pad, content_w) = conversation_column(opts.content_width, avail_w, overview_shown);
 
-    let provider_tag = sub_provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|id| format!("{} subagent", crate::state::provider_label_cow(id)))
-        .unwrap_or_else(|| "Internal subagent".to_owned());
-    let about = desc.as_ref().and_then(|d| d.subtitle.as_deref().or(d.description.as_deref()));
+    let provider_tag = if desc.as_ref().is_some_and(ProviderSubagentDescriptor::is_swarm) {
+        let d = desc.as_ref().unwrap();
+        let mut parts = Vec::new();
+        if let Some(title) = d.swarm_title() {
+            parts.push(format!("Swarm: {title}"));
+        } else {
+            parts.push("Swarm worker".to_owned());
+        }
+        parts.push(d.state_label().to_owned());
+        if let Some(model) = d.swarm_model() {
+            parts.push(model.to_owned());
+        }
+        parts.join(" · ")
+    } else {
+        sub_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|id| format!("{} subagent", crate::state::provider_label_cow(id)))
+            .unwrap_or_else(|| "Internal subagent".to_owned())
+    };
+    let about = if desc.as_ref().is_some_and(ProviderSubagentDescriptor::is_swarm) {
+        desc.as_ref().and_then(|d| d.description.as_deref())
+    } else {
+        desc.as_ref().and_then(|d| d.subtitle.as_deref().or(d.description.as_deref()))
+    };
     let about = about.map(|about| single_line_summary(about, SUMMARY_LENGTH)).unwrap_or_default();
     // Untitled subagents use description as title.
     let about = if about.starts_with(&sub_title) || about.is_empty() {
@@ -3816,6 +3835,7 @@ pub(super) fn linked_subagents<'a>(
         .and_then(|d| d.child_session_id.as_deref())
         .filter(|id| !id.is_empty());
     let referenced_ids = crate::subagents::referenced_subagent_ids(name, detail);
+    let referenced_names = crate::subagents::referenced_swarm_names(name, detail);
     let mut found = Vec::new();
     for desc in provider_subagents {
         let matches_session = child_session_id == Some(desc.id.as_str())
@@ -3823,7 +3843,17 @@ pub(super) fn linked_subagents<'a>(
         let matches_call = !call_id.is_empty()
             && (desc.tool_call_id.as_deref() == Some(call_id)
                 || (is_sub_agent && desc.id == call_id));
-        if (matches_session || matches_call)
+        let matches_swarm_name = !referenced_names.is_empty()
+            && desc.title.as_deref().map(str::trim).is_some_and(|title| {
+                referenced_names.iter().any(|wanted| {
+                    title.eq_ignore_ascii_case(wanted)
+                        || title
+                            .strip_prefix(wanted)
+                            .and_then(|rest| rest.strip_prefix('-'))
+                            .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+                })
+            });
+        if (matches_session || matches_call || matches_swarm_name)
             && !found.iter().any(|item: &LinkedSubagent<'_>| item.id() == desc.id)
         {
             found.push(LinkedSubagent::Descriptor(desc));
@@ -3876,6 +3906,7 @@ pub(super) fn show_linked_subagents(
                 ui.horizontal(|ui| {
                     ui.set_min_height(ui_row(CONTROL_HEIGHT));
                     ui.spacing_mut().item_spacing.x = 8.0;
+                    let mut button_label = "Open subagent";
                     if let LinkedSubagent::Descriptor(desc) = item {
                         let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                         paint_status_indicator(
@@ -3892,6 +3923,7 @@ pub(super) fn show_linked_subagents(
                             .map(str::trim)
                             .is_some_and(|t| !t.is_empty());
                         let show_title = linked.len() > 1
+                            || desc.is_swarm()
                             || (explicit_title && title != row_label && title != desc.id);
                         if show_title {
                             let label = single_line_summary(title, SUMMARY_LENGTH);
@@ -3901,8 +3933,26 @@ pub(super) fn show_linked_subagents(
                                     .color(p.foreground),
                             );
                         }
+                        if desc.is_swarm() {
+                            button_label = "Open worker";
+                            let meta = match desc.swarm_model() {
+                                Some(model) => format!("{} · {}", desc.state_label(), model),
+                                None => desc.state_label().to_owned(),
+                            };
+                            let meta_color = match desc.agent_status() {
+                                AgentStatus::Running => p.dot_running,
+                                AgentStatus::Failed => p.dot_danger,
+                                AgentStatus::RateLimited => p.dot_rate_limit,
+                                _ => p.foreground_muted,
+                            };
+                            ui.label(
+                                egui::RichText::new(meta)
+                                    .font(ui_font(Weight::Regular, 12.0))
+                                    .color(meta_color),
+                            );
+                        }
                     }
-                    if TextButton::new(ButtonKind::Secondary, "Open subagent")
+                    if TextButton::new(ButtonKind::Secondary, button_label)
                         .show(ui, p)
                         .clicked()
                     {
