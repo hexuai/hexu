@@ -332,8 +332,10 @@ Turn off pages you do not use in **Settings → Plugins**. Schedules still run w
 - In **Changes**, click a file to open its diff over the window. Esc or a click outside closes it.
 - **Disk**, beside **Changes**, lists the git worktrees of the repository with their size, when each was
   last used and who works in it. Below are the files that agents of the workspace left in `/tmp`,
-  `.scratch`, `~/.scratch` and `~/.cache`, the largest first. Click a row to open its workspace or
-  agent. The tab needs the daemon to run on this computer.
+  `/var/tmp`, `.scratch`, `~/.scratch`, `~/.cache` and the scratch folders of Antigravity sessions, the
+  largest first. A folder in `~/.cache` counts if an agent named it within an hour of its creation, except
+  for caches that tools share, such as `uv`. Click a row to open its workspace or agent. The tab needs the
+  daemon to run on this computer.
 - Click a workspace diff line to append its location and text to the draft.
   Add feedback and repeat for other lines before sending. **Turn edits** shows patches
   recorded by tools for a single turn. The arrows switch turns.

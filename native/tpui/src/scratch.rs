@@ -1,7 +1,8 @@
-//! Which workspace made what is in `/tmp`, in `~/.cache` and in the `.scratch` folders of projects and
-//! of the home folder. Files do not record it, so entries are linked through the tool calls in the
-//! daemon's history that name them.
+//! Which workspace made what is in `/tmp`, `/var/tmp` and `~/.cache`, and in the scratch folders of
+//! projects, sessions and the home folder. Files do not record it, so entries are linked through the
+//! tool calls in the daemon's history that name them.
 
+use crate::agent_data::session_id;
 use crate::folder_sizes::Measured;
 use crate::paseo_tables;
 use crate::perf;
@@ -22,15 +23,24 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const TMP: &str = "/tmp";
+const VAR_TMP: &str = "/var/tmp";
 const SCRATCH: &str = ".scratch";
 const CACHE: &str = ".cache";
 /// What the names of entries in the cache folder start with.
 const SHOWN_CACHE: &str = "~/.cache/";
+/// What tools that agents run keep in the cache folder for everyone. An agent that only looks at one
+/// soon after it was made would pass for its maker.
+const TOOL_CACHES: [&str; 16] = [
+    "ccache", "deno", "go-build", "huggingface", "ms-playwright", "ms-playwright-mcp", "node-gyp", "pip",
+    "pnpm", "pre-commit", "puppeteer", "sccache", "torch", "uv", "yarn", "zig",
+];
+/// Antigravity gives each session a folder `brain/<session>/scratch`.
+const SHOWN_SESSION: &str = "Antigravity/scratch";
 /// Where agents leave files, as [`Entry::shown`] starts.
-pub const PLACES: [&str; 4] = [TMP, SCRATCH, "~/.scratch", "~/.cache"];
+pub const PLACES: [&str; 6] = [TMP, VAR_TMP, SCRATCH, "~/.scratch", "~/.cache", SHOWN_SESSION];
 const INDEX_FILE: &str = "scratch-links.json";
 /// Raised when more is recognised in the history, so that it is read again.
-const RULES: u32 = 2;
+const RULES: u32 = 3;
 /// How close in birth time two `/tmp` siblings must be to share a link by stem prefix.
 const SIBLING_WINDOW_SECS: u64 = 600;
 const SIBLING_PENALTY_SECS: u64 = 1800;
@@ -106,7 +116,7 @@ impl Link {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub path: String,
-    /// What the path is shown as: from `/tmp`, `.scratch`, `~/.scratch` or `~/.cache` on.
+    /// What the path is shown as. It starts with one of the [`PLACES`].
     pub shown: String,
     /// The workspace, worktree or project folder that holds the `.scratch` folder, or the home folder.
     pub folder: Option<String>,
@@ -115,12 +125,30 @@ pub struct Entry {
     pub bytes: Option<u64>,
     pub link: Option<Link>,
     pub is_dir: bool,
+    /// Goes before the path when the daemon has a filesystem of its own there.
+    pub root: Option<Arc<str>>,
 }
 
 impl Entry {
+    /// Where this process finds it. Agents know it by `path`.
+    pub fn on_disk(&self) -> String {
+        format!("{}{}", self.root.as_deref().unwrap_or_default(), self.path)
+    }
+
+    fn is_cache(&self) -> bool {
+        self.shown.starts_with(SHOWN_CACHE)
+    }
+
+    /// The link to what made it. Agents also name the caches of other programs.
+    fn made_by(&self) -> Option<&Link> {
+        let link = self.link.as_ref()?;
+        let name = self.path.rsplit('/').next().unwrap_or_default();
+        let is_maker = !self.is_cache() || link.distance <= CACHE_SECS && !TOOL_CACHES.contains(&name);
+        is_maker.then_some(link)
+    }
+
     fn is_listed(&self) -> bool {
-        let is_made = |link: &Link| link.distance <= CACHE_SECS;
-        !self.shown.starts_with(SHOWN_CACHE) || self.link.as_ref().is_some_and(is_made)
+        !self.is_cache() || self.folder.is_some() || self.made_by().is_some()
     }
 }
 
@@ -201,9 +229,7 @@ impl Listing {
         let is_counted = |entry: &&Entry| {
             let path = entry.path.as_str();
             let can_be_inside = entry.folder.is_some()
-                && (path.starts_with("/tmp/")
-                    || path.contains("/.cache/")
-                    || path.matches("/.scratch/").count() > 1);
+                && (is_shared(path) || path.matches("/.scratch/").count() > 1);
             !can_be_inside || !path.match_indices('/').any(|(at, _)| paths.contains(&path[..at]))
         };
         entries().filter(is_counted).filter_map(|entry| entry.bytes).sum()
@@ -245,7 +271,7 @@ impl Listing {
     }
 
     fn owner_of(&self, entry: &Entry, worktrees: &HashMap<String, String>) -> Owner {
-        if let Some(link) = &entry.link {
+        if let Some(link) = entry.made_by() {
             let agent = self.agents.get(&link.agent);
             let workspace = agent.and_then(|agent| agent.workspace.as_ref());
             if let Some(id) = workspace.filter(|id| self.workspaces.contains_key(*id)) {
@@ -280,7 +306,7 @@ impl Listing {
         // Thousands of entries share a few agents and folders.
         let mut by_source: HashMap<(Option<&str>, Option<&str>), usize> = HashMap::new();
         for (at, entry) in self.entries.iter().enumerate() {
-            let agent = entry.link.as_ref().map(|link| link.agent.as_str());
+            let agent = entry.made_by().map(|link| link.agent.as_str());
             let folder = entry.folder.as_deref().filter(|_| agent.is_none());
             let group = *by_source.entry((agent, folder)).or_insert_with(|| {
                 let owner = self.owner_of(entry, worktrees);
@@ -591,8 +617,9 @@ impl Worker {
         let mut began = Instant::now();
         store.turn_to(server);
         let expanded_places = places::with_worktrees(places);
+        let daemon = server.and_then(|_| daemon_root());
         let mut listing = Listing {
-            entries: list_entries(&expanded_places, &self.home),
+            entries: list_entries(&expanded_places, &self.home, &session_folders(), daemon.as_deref()),
             ..Listing::default()
         };
         store.index.keep_only(&listing.entries);
@@ -614,7 +641,7 @@ impl Worker {
                 listing.problem = Some(problem);
                 // The names of their agents and workspaces are in the history.
                 listing.entries.iter_mut().for_each(|entry| entry.link = None);
-                link_tmp_git_dirs(&mut listing.entries, &expanded_places);
+                link_git_dirs(&mut listing.entries, &expanded_places);
                 self.send(&listing);
             }
         }
@@ -637,7 +664,7 @@ impl Worker {
         }
         history.link_direct(&mut listing.entries, places)?;
         link_live_process_refs(&mut listing.entries, &self.live_refs);
-        link_tmp_git_dirs(&mut listing.entries, places);
+        link_git_dirs(&mut listing.entries, places);
         history.read_names(listing)?;
         self.send(listing);
 
@@ -772,10 +799,11 @@ impl Worker {
         drop(worktrees);
         // Sizes that are not known yet go first.
         due.sort_by_key(|(_, entry)| (entry.bytes.is_some(), std::cmp::Reverse(entry.born)));
-        let due: Vec<_> = due.into_iter().map(|(at, entry)| (at, entry.path.clone())).collect();
+        let due: Vec<_> =
+            due.into_iter().map(|(at, entry)| (at, entry.path.clone(), entry.on_disk())).collect();
         let measure = |(): &mut (), at: usize| {
             let began = Instant::now();
-            let bytes = size_of(Path::new(&due[at].1), &self.stop)?;
+            let bytes = size_of(Path::new(&due[at].2), &self.stop)?;
             Some((bytes, i64::try_from(began.elapsed().as_secs()).unwrap_or(i64::MAX)))
         };
         let (mut left, mut began, mut reported) = (due.len(), Instant::now(), Instant::now());
@@ -783,7 +811,7 @@ impl Worker {
             let Some((bytes, took_secs)) = size else {
                 return false;
             };
-            let (entry, path) = &due[at];
+            let (entry, path, _) = &due[at];
             let at = jiff::Timestamp::now().as_second();
             store.index.sizes.insert(path.clone(), Measured { bytes, at, took_secs });
             listing.entries[*entry].bytes = Some(bytes);
@@ -843,10 +871,17 @@ pub(crate) fn unix_secs(time: std::io::Result<std::time::SystemTime>) -> Option<
     i64::try_from(since.as_secs()).ok()
 }
 
-/// Adds what `dir` holds, and shows it below `shown`.
-fn list_into(entries: &mut Vec<Entry>, dir: &Path, shown: &str, folder: Option<&str>) {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
+/// Adds what `dir` holds, and shows it below `shown`. It is read below `root`.
+fn list_into(
+    entries: &mut Vec<Entry>,
+    dir: &Path,
+    shown: &str,
+    folder: Option<&str>,
+    root: Option<&Arc<str>>,
+) {
+    let read = root.map_or_else(|| dir.to_owned(), |root| below(root, dir));
+    for entry in std::fs::read_dir(read).into_iter().flatten().flatten() {
+        let path = dir.join(entry.file_name());
         let (Ok(meta), Some(name), Some(text)) =
             (entry.metadata(), path.file_name(), path.to_str())
         else {
@@ -864,16 +899,84 @@ fn list_into(entries: &mut Vec<Entry>, dir: &Path, shown: &str, folder: Option<&
             bytes: (!meta.is_dir()).then_some(bytes),
             link: None,
             is_dir: meta.is_dir(),
+            root: root.cloned(),
         });
     }
 }
 
-/// Everything of this user in `/tmp`, in the cache folder, and in `.scratch` of every place and of the
-/// home folder.
-fn list_entries(places: &Places, home: &Path) -> Vec<Entry> {
-    let mut entries = Vec::new();
-    let tmp = Path::new(TMP).canonicalize().unwrap_or_else(|_| TMP.into());
-    list_into(&mut entries, &tmp, TMP, None);
+/// The absolute path `folder` inside `root`.
+fn below(root: &str, folder: &Path) -> PathBuf {
+    Path::new(root).join(folder.strip_prefix("/").unwrap_or(folder))
+}
+
+/// The folders that agents of all projects share: as they are written, and with links followed.
+fn shared_folders(home: &Path) -> [(PathBuf, PathBuf); 3] {
+    [TMP.into(), VAR_TMP.into(), home.join(CACHE)].map(|folder: PathBuf| {
+        let real = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+        (folder, real)
+    })
+}
+
+/// Whether `path` is in a folder that agents of all projects share, or looks like it.
+fn is_shared(path: &str) -> bool {
+    path.starts_with("/tmp/") || path.starts_with("/var/tmp/") || path.contains("/.cache/")
+}
+
+/// The session of Antigravity that `path` is a scratch file of.
+fn session_of(path: &str) -> Option<&str> {
+    let (before, _) = path.split_once("/scratch/")?;
+    let (folder, session) = before.rsplit_once('/')?;
+    folder.ends_with("/brain").then_some(session)
+}
+
+/// Whether `path` can be an entry, or in one.
+pub(crate) fn can_be_entry(path: &str) -> bool {
+    is_shared(path) || path.contains("/.scratch/") || session_of(path).is_some()
+}
+
+/// The folders with a folder for each session of Antigravity, of all accounts.
+fn session_folders() -> Vec<PathBuf> {
+    let homes = crate::agent_data::homes().into_iter();
+    homes.filter(|(provider, _)| *provider == "antigravity").map(|(_, home)| home.join("brain")).collect()
+}
+
+/// The root folder as the daemon sees it. It can have filesystems of its own for shared folders.
+fn daemon_root() -> Option<String> {
+    #[derive(Deserialize)]
+    struct Running {
+        pid: u32,
+    }
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let text = std::fs::read(places::paseo_home()?.join("paseo.pid")).ok()?;
+    let Running { pid } = serde_json::from_slice(&text).ok()?;
+    Some(format!("/proc/{pid}/root"))
+}
+
+/// Whether `folder` is another one below `root`. Not when either cannot be read.
+#[cfg(unix)]
+fn is_replaced(root: &str, folder: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let id = |path: &Path| std::fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()));
+    id(&below(root, folder)).zip(id(folder)).is_some_and(|(theirs, ours)| theirs != ours)
+}
+
+#[cfg(not(unix))]
+fn is_replaced(_: &str, _: &Path) -> bool {
+    false
+}
+
+/// Everything of this user in the shared folders as the daemon sees them, in `.scratch` of every place
+/// and of the home folder, and in the scratch folders of `sessions`.
+fn list_entries(places: &Places, home: &Path, sessions: &[PathBuf], daemon: Option<&str>) -> Vec<Entry> {
+    let (mut entries, mut seen) = (Vec::new(), HashSet::new());
+    for ((_, real), shown) in shared_folders(home).into_iter().zip([TMP, VAR_TMP, "~/.cache"]) {
+        if seen.insert(real.clone()) {
+            let root = daemon.filter(|root| is_replaced(root, &real)).map(Arc::from);
+            list_into(&mut entries, &real, shown, None, root.as_ref());
+        }
+    }
     // Claude Code keeps one folder per session in `claude-<user>/<folder>/`.
     let is_claude = |entry: &Entry| {
         let user = entry.shown.strip_prefix("/tmp/claude-");
@@ -881,29 +984,35 @@ fn list_entries(places: &Places, home: &Path) -> Vec<Entry> {
     };
     let (claude, mut entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(is_claude);
     for claude in claude {
-        let mut folders = Vec::new();
-        list_into(&mut folders, Path::new(&claude.path), &claude.shown, None);
+        let (mut folders, root) = (Vec::new(), claude.root.as_ref());
+        list_into(&mut folders, Path::new(&claude.path), &claude.shown, None, root);
         for folder in folders {
             if folder.is_dir {
-                list_into(&mut entries, Path::new(&folder.path), &folder.shown, None);
+                list_into(&mut entries, Path::new(&folder.path), &folder.shown, None, root);
             } else {
                 entries.push(folder);
             }
         }
     }
-    let mut seen = HashSet::new();
     for folder in places.keys() {
         if let Ok(dir) = Path::new(folder).join(SCRATCH).canonicalize()
             && seen.insert(dir.clone())
         {
-            list_into(&mut entries, &dir, SCRATCH, Some(folder));
+            list_into(&mut entries, &dir, SCRATCH, Some(folder), None);
         }
     }
-    for name in [SCRATCH, CACHE] {
-        if let Ok(dir) = home.join(name).canonicalize()
-            && seen.insert(dir.clone())
-        {
-            list_into(&mut entries, &dir, &format!("~/{name}"), home.to_str());
+    if let Ok(dir) = home.join(SCRATCH).canonicalize()
+        && seen.insert(dir.clone())
+    {
+        list_into(&mut entries, &dir, "~/.scratch", home.to_str(), None);
+    }
+    for folder in sessions {
+        // Accounts can share it through a link.
+        let Ok(folder) = folder.canonicalize() else { continue };
+        if seen.insert(folder.clone()) {
+            for session in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                list_into(&mut entries, &session.path().join("scratch"), SHOWN_SESSION, None, None);
+            }
         }
     }
     entries
@@ -1009,30 +1118,27 @@ impl Call {
 /// What the entries are called.
 struct Names {
     home: String,
-    tmp: String,
-    /// The cache folder as written, and with links followed.
-    cache: (String, String),
+    /// The folders that agents of all projects share, as they are written and with links followed.
+    shared: [(String, String); 3],
     /// The position of each entry and when it was made, by its path.
     entries: BTreeMap<String, (usize, i64)>,
 }
 
 impl Names {
     fn new(home: &Path, entries: &[Entry]) -> Self {
-        let tmp = Path::new(TMP).canonicalize().unwrap_or_else(|_| TMP.into());
-        let cache = home.join(CACHE);
-        let real_cache = cache.canonicalize().unwrap_or_else(|_| cache.clone());
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
         let entries = entries.iter().enumerate();
         Self {
-            cache: (format!("{}/", cache.display()), real_cache.to_string_lossy().into_owned()),
             home: home.to_string_lossy().into_owned(),
-            tmp: tmp.to_string_lossy().into_owned(),
+            shared: shared_folders(home).map(|(folder, real)| (text(folder), text(real))),
             entries: entries.map(|(at, e)| (e.path.clone(), (at, e.born))).collect(),
         }
     }
 
     /// `word` as an absolute path.
     fn absolute(&self, word: &str, cwd: &str) -> String {
-        match word.strip_prefix("~/").or_else(|| word.strip_prefix("$HOME/")) {
+        let in_home = ["~/", "$HOME/", "${HOME}/"].iter().find_map(|home| word.strip_prefix(home));
+        match in_home {
             Some(rest) => format!("{}/{rest}", self.home),
             None if word.starts_with('/') => format!("/{}", word.trim_start_matches('/')),
             None => format!("{cwd}/{word}"),
@@ -1068,12 +1174,12 @@ impl Names {
 
 /// Whether names without a folder are entries there.
 fn holds_entries(cwd: &str) -> bool {
-    cwd == TMP || cwd.ends_with("/.scratch") || cwd.ends_with("/.cache")
+    [TMP, VAR_TMP].contains(&cwd) || cwd.ends_with("/.scratch") || cwd.ends_with("/.cache")
 }
 
 /// Whether `text` can name an entry from outside the folders that hold them.
 fn can_name(text: &str) -> bool {
-    text.contains("/tmp") || text.contains(".scratch") || text.contains(".cache")
+    ["/tmp", ".scratch", ".cache", "/scratch/"].iter().any(|part| text.contains(part))
 }
 
 /// Finds the entries that tool calls name.
@@ -1090,7 +1196,7 @@ impl<'a> Linker<'a> {
         Self { names, resolved: HashMap::new(), links: HashMap::new() }
     }
 
-    /// `path` with the links to its scratch folder followed, when it is in one.
+    /// `path` with the links to the folder that holds entries followed, when it is in one.
     fn resolve(&mut self, path: &str) -> Option<String> {
         if let Some((before, rest)) = path.split_once("/.scratch/") {
             let resolved = self.resolved.entry(before.to_owned()).or_insert_with_key(|folder| {
@@ -1099,7 +1205,12 @@ impl<'a> Linker<'a> {
             });
             return Some(format!("{}/{rest}", resolved.as_ref()?));
         }
-        Some(format!("{}/{}", self.names.tmp, path.strip_prefix("/tmp/")?))
+        // The home folder can be in `/tmp`, so the cache folder goes first.
+        let mut shared = self.names.shared.iter().rev();
+        let within = shared.find_map(|(folder, real)| {
+            Some(format!("{real}/{}", path.strip_prefix(folder.as_str())?.strip_prefix('/')?))
+        });
+        within.or_else(|| session_of(path).map(|_| path.to_owned()))
     }
 
     /// Adds the entries that `text` names. It is read as a shell would, so that names after `cd`
@@ -1121,22 +1232,17 @@ impl<'a> Linker<'a> {
                 cwd = self.names.absolute(word, &cwd);
             }
             if after_mktemp_t && !word.contains('/') {
-                let candidate = format!("{}/{word}", self.names.tmp);
+                let candidate = format!("{}/{word}", self.names.shared[0].1);
                 self.names.find(&candidate, at, named);
             }
             after_mktemp_t = word == "t" && text.contains("mktemp");
             after_cd = word == "cd" || word == "pushd";
             let is_name =
                 holds_entries(&cwd) && word.len() >= 4 && word.contains(['.', '-', '_', '/']);
-            if !is_name && !["tmp/", ".scratch/", ".cache/"].iter().any(|part| word.contains(part)) {
-                continue;
-            }
-            let path = self.names.absolute(word, &cwd);
-            let (written, real) = &self.names.cache;
-            if let Some(rest) = path.strip_prefix(written) {
-                self.names.find(&format!("{real}/{rest}"), at, named);
-            }
-            if let Some(path) = self.resolve(&path) {
+            let folders = ["tmp/", ".cache/", "scratch/"];
+            if (is_name || folders.iter().any(|part| word.contains(part)))
+                && let Some(path) = self.resolve(&self.names.absolute(word, &cwd))
+            {
                 self.names.find(&path, at, named);
             }
         }
@@ -1436,9 +1542,9 @@ impl History {
             let handle: String = row.get(0)?;
             let provider: String = row.get(1)?;
             let agent_id: String = row.get(2)?;
-            if handle.len() < 4 {
+            let Some(handle) = session_id(&handle).filter(|id| id.len() >= 4) else {
                 continue;
-            }
+            };
             let action = if provider == "claude" {
                 "Session files of Claude Code".to_owned()
             } else {
@@ -1493,7 +1599,15 @@ impl History {
                 matched = Some((agent.clone(), subagent.clone(), action.clone(), 0));
             }
 
-            // B. Direct token match on basename or embedded UUID/subagent/provider handle.
+            // B. Scratch folder of a session.
+            if matched.is_none()
+                && let Some((agent, subagent, action)) =
+                    session_of(&entry.path).and_then(|session| by_token.get(session))
+            {
+                matched = Some((agent.clone(), subagent.clone(), action.clone(), 0));
+            }
+
+            // C. Direct token match on basename or embedded UUID/subagent/provider handle.
             if matched.is_none() {
                 let base = entry.path.rsplit('/').next().unwrap_or_default();
                 if let Some((agent, subagent, action)) = by_token.get(base) {
@@ -1516,7 +1630,7 @@ impl History {
                 }
             }
 
-            // C. Claude Code `/tmp/claude-<uid>/<encoded-cwd>/<item>` fallback when session handle isn't known.
+            // D. Claude Code `/tmp/claude-<uid>/<encoded-cwd>/<item>` fallback when session handle isn't known.
             if matched.is_none()
                 && let Some(rest) = entry.shown.strip_prefix("/tmp/claude-")
                 && let Some((_, after_uid)) = rest.split_once('/')
@@ -1601,6 +1715,7 @@ pub fn unlinked(path: &str, bytes: u64, folder: Option<&str>) -> Entry {
         bytes: Some(bytes),
         link: None,
         is_dir: false,
+        root: None,
     }
 }
 
@@ -1619,8 +1734,8 @@ pub fn linked(path: &str, bytes: u64, agent: &str, action: &str) -> Entry {
     Entry { link: Some(link), ..unlinked(path, bytes, None) }
 }
 
-/// Extracts live `/tmp` and `.scratch` file references + cwds held by currently running tracked
-/// agent processes, catching temp files created by child tools (e.g. rustc, vitest, ffmpeg).
+/// Extracts live references to scratch files + cwds held by currently running tracked agent
+/// processes, catching temp files created by child tools (e.g. rustc, vitest, ffmpeg).
 fn collect_live_process_scratch_refs(state: &AppState) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     for proc in &state.processes.snapshot.processes {
@@ -1628,7 +1743,7 @@ fn collect_live_process_scratch_refs(state: &AppState) -> Vec<(String, String, S
             continue;
         };
         if let Some(cwd) = proc.live_cwd.as_deref()
-            && (cwd.starts_with("/tmp/") || cwd.contains("/.scratch/") || cwd.contains("/.cache/"))
+            && can_be_entry(cwd)
         {
             out.push((cwd.to_owned(), agent_id.to_owned(), format!("Live cwd of {}", proc.name)));
         }
@@ -1644,7 +1759,10 @@ fn link_live_process_refs(entries: &mut [Entry], live_refs: &[(String, String, S
     if live_refs.is_empty() {
         return;
     }
+    let now = jiff::Timestamp::now().as_second();
     for entry in entries.iter_mut() {
+        // A process that has a file of a cache open need not have made the cache.
+        let age = if entry.is_cache() { now.abs_diff(entry.born) } else { 0 };
         let ep = entry.path.as_str();
         for (path, agent_id, action) in live_refs {
             let matches = path == ep
@@ -1659,7 +1777,7 @@ fn link_live_process_refs(entries: &mut [Entry], live_refs: &[(String, String, S
                 subagent: None,
                 at: entry.born,
                 action: action.clone(),
-                distance: 15,
+                distance: age.max(15),
                 born: entry.born,
                 others: BTreeSet::new(),
             };
@@ -1678,15 +1796,16 @@ pub(crate) fn encode_claude_cwd(path: &str) -> String {
     path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
-/// Zero-walk O(1) linking for `/tmp` directories that are git worktrees (`.git` back-pointer) or
-/// local clones (`.git/config` pointing at a known project path).
-fn link_tmp_git_dirs(entries: &mut [Entry], places: &Places) {
+/// Zero-walk O(1) linking for directories outside projects that are git worktrees (`.git`
+/// back-pointer) or local clones (`.git/config` pointing at a known project path).
+fn link_git_dirs(entries: &mut [Entry], places: &Places) {
     let known_projects: HashSet<&str> = places.values().map(String::as_str).collect();
     for entry in entries.iter_mut() {
-        if !entry.is_dir || entry.folder.is_some() || !entry.path.starts_with("/tmp/") {
+        if !entry.is_dir || entry.folder.is_some() {
             continue;
         }
-        let dir = Path::new(&entry.path);
+        let on_disk = entry.on_disk();
+        let dir = Path::new(&on_disk);
         let dot_git = dir.join(".git");
         let Ok(meta) = std::fs::symlink_metadata(&dot_git) else {
             continue;
@@ -1718,7 +1837,7 @@ fn link_tmp_git_dirs(entries: &mut [Entry], places: &Places) {
                 }
             }
         } else if meta.is_dir() {
-            // Local clone in `/tmp`: inspect `.git/config` `url = ...` (max 4 KiB).
+            // Local clone: inspect `.git/config` `url = ...` (max 4 KiB).
             let cfg_path = dot_git.join("config");
             if let Ok(cfg_meta) = std::fs::metadata(&cfg_path)
                 && cfg_meta.len() <= 4096
@@ -1880,6 +1999,9 @@ mod tests {
         std::os::unix::fs::symlink(home.join("app"), home.join("link")).unwrap();
         let run = home.join("app/.scratch/run").to_str().unwrap().to_owned();
         let note = home.join("lib/.scratch/note.md").to_str().unwrap().to_owned();
+        let shots = home.join(".cache/app-shots").to_str().unwrap().to_owned();
+        let session = home.join(".gemini/antigravity-cli/brain/one/scratch/wt");
+        let session = session.to_str().unwrap().to_owned();
         let entries = [
             entry("/tmp/build-1", 100),
             entry("/tmp/build-2", 9000),
@@ -1887,6 +2009,9 @@ mod tests {
             entry("/tmp/a.txt", 100),
             entry(&run, 100),
             entry(&note, 100),
+            entry(&shots, 100),
+            entry("/var/tmp/batch.log", 100),
+            entry(&session, 100),
         ];
         let names = Names::new(&home, &entries);
         let named = |text: &str| {
@@ -1905,6 +2030,17 @@ mod tests {
         ] {
             assert_eq!(named(text), [run.as_str()], "{text}");
         }
+        for text in [
+            "mkdir -p ~/.cache/app-shots/deep",
+            "OUT=${HOME}/.cache/app-shots; make",
+            "cd ~/.cache && mkdir app-shots",
+            "mktemp -d $HOME/.cache/app-XXXX",
+        ] {
+            assert_eq!(named(text), [shots.as_str()], "{text}");
+        }
+        assert_eq!(named("ls app/.cache/app-shots .cache/app-shots"), Vec::<&str>::new());
+        assert_eq!(named("make 2> /var/tmp/batch.log"), ["/var/tmp/batch.log"]);
+        assert_eq!(named(&format!("cd {session}/src && make")), [session.as_str()]);
         assert_eq!(named("cd ~/lib/.scratch && touch note.md"), [note.as_str()]);
         assert_eq!(named("cd /tmp && curl -o a.txt x.org"), ["/tmp/a.txt"]);
         assert_eq!(named("open file:///tmp/a.txt"), ["/tmp/a.txt"]);
@@ -1929,7 +2065,8 @@ mod tests {
              INSERT INTO agent_catalog_records VALUES
                  (1, 'a', '{\"title\":\"Task a\",\"cwd\":\"/w/app\"}', 'w1'),
                  (2, 'b', '{\"title\":null,\"cwd\":\"/w/lib\"}', '');
-             INSERT INTO agent_catalog_provider_handles VALUES ('claude', 'session', 2, 0);
+             INSERT INTO agent_catalog_provider_handles VALUES ('claude', 'session', 2, 0),
+                 ('antigravity', 'plugin:{\"version\":1,\"data\":{\"conversationId\":\"talk\"}}', 1, 0);
              INSERT INTO workspace_registry_records VALUES
                  ('w1', '/w/app', '{\"title\":null,\"displayName\":\"app\",\"archivedAt\":\"x\"}');",
         )
@@ -1978,7 +2115,11 @@ mod tests {
         assert_eq!(history.time_of(4), Ok(None));
 
         let mut listing = Listing {
-            entries: vec![entry("/tmp/one", 5), entry("/tmp/claude-1/w/session", 7)],
+            entries: vec![
+                entry("/tmp/one", 5),
+                entry("/tmp/claude-1/w/session", 7),
+                entry("/h/.gemini/antigravity-cli/brain/talk/scratch/wt", 9),
+            ],
             ..Listing::default()
         };
         let worker = worker();
@@ -1989,6 +2130,7 @@ mod tests {
         assert_eq!((links[0].agent.as_str(), links[0].action.as_str()), ("a", "touch /tmp/one"));
         assert_eq!(index.links.get("/tmp/one"), Some(links[0]));
         assert_eq!((links[1].agent.as_str(), links[1].at), ("b", 7));
+        assert_eq!((links[2].agent.as_str(), links[2].at), ("a", 9));
         assert_eq!(listing.agents["a"].workspace.as_deref(), Some("w1"));
         assert_eq!(listing.agents["b"], AgentName { cwd: "/w/lib".into(), ..AgentName::default() });
         let app = WorkspaceName { title: "app".into(), cwd: "/w/app".into(), archived: true };
@@ -2164,15 +2306,13 @@ mod tests {
         let folder = |path: &Path| path.to_str().unwrap().to_owned();
         let places = Places::from([&app, &root.0.join("link")].map(|f| (folder(f), folder(&app))));
         let home = root.0.join("home");
-        for folder in [".scratch/notes", ".cache/app"] {
-            std::fs::create_dir_all(home.join(folder)).unwrap();
-        }
-        let entries = list_entries(&places, &home);
+        std::fs::create_dir_all(home.join(".scratch/notes")).unwrap();
+        let entries = list_entries(&places, &home, &[], None);
         let shown = |of: &Path| {
             let mine = entries.iter().filter(|e| e.folder.as_deref() == of.to_str());
             mine.map(|e| e.shown.as_str()).collect::<Vec<_>>()
         };
-        assert_eq!(shown(&home), ["~/.scratch/notes", "~/.cache/app"]);
+        assert_eq!(shown(&home), ["~/.scratch/notes"]);
         assert_eq!(shown(&app), [".scratch/run"]);
         let own: Vec<_> = entries.iter().filter(|e| e.folder.as_deref() == app.to_str()).collect();
         assert_eq!(own[0].shown, ".scratch/run");
@@ -2225,8 +2365,14 @@ mod tests {
             is_dir: true,
             ..entry(home.join("disk/caches").join(name).to_str().unwrap(), born)
         };
-        let mut entries =
-            vec![cache("build-one", 9000), cache("two_x", 9000), cache("fontconfig", 100), cache("other", 9000)];
+        let mut entries = vec![
+            cache("build-one", 9000),
+            cache("two_x", 9000),
+            cache("fontconfig", 100),
+            cache("other", 9000),
+            cache("uv", 9000),
+            Entry { folder: Some("/w".into()), ..cache("worktree", 9000) },
+        ];
         let names = Names::new(&home, &entries);
         let mut linker = Linker::new(&names);
         let by = agent("a", Path::new("/w"));
@@ -2234,17 +2380,45 @@ mod tests {
         linker.add(&by, &shell(9001, "cd $HOME/.cache && git clone x two_x"));
         // It was there long before.
         linker.add(&by, &shell(9000, "ls ~/.cache/fontconfig"));
+        linker.add(&by, &shell(9000, "du -sh ~/.cache/uv"));
         let links = std::mem::take(&mut linker.links);
         for (at, link) in links {
             entries[at].link = Some(link);
         }
-        assert!(entries[2].link.is_some());
+        // The agent of a process that uses an old cache did not make it.
+        let used = home.join("disk/caches/other/data").to_str().unwrap().to_owned();
+        link_live_process_refs(&mut entries, &[(used, "a".into(), "Open".into())]);
+        assert!(entries[2..5].iter().all(|entry| entry.link.is_some()));
         let worker = worker();
         worker.send(&Listing { entries, ..Listing::default() });
         let sent = worker.untaken.try_recv().unwrap();
         let shown: Vec<&str> = sent.entries.iter().map(|entry| entry.shown.as_str()).collect();
-        assert_eq!(shown, ["~/.cache/build-one", "~/.cache/two_x"]);
-        assert_eq!(sent.groups.iter().map(|group| group.entries.len()).sum::<usize>(), 2);
+        assert_eq!(shown, ["~/.cache/build-one", "~/.cache/two_x", "~/.cache/worktree"]);
+        assert_eq!(sent.groups.iter().map(|group| group.entries.len()).sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn caches_and_scratch_folders_of_sessions_are_listed_as_the_daemon_sees_them() {
+        let root = TempDir::new("scratch-shared");
+        let base = root.0.canonicalize().unwrap();
+        let (home, daemon) = (base.join("home"), base.join("daemon"));
+        let brain = home.join("brain");
+        let inside = below(daemon.to_str().unwrap(), &home.join(".cache"));
+        for folder in [home.join(".cache/ours"), inside.join("theirs"), brain.join("one/scratch/wt")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let own = |daemon: Option<&str>| {
+            let entries = list_entries(&Places::new(), &home, &[brain.clone(), brain.clone()], daemon);
+            let own = entries.into_iter().filter(|entry| Path::new(&entry.path).starts_with(&home));
+            own.map(|entry| (entry.shown.clone(), entry.on_disk())).collect::<Vec<_>>()
+        };
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        let session = ("Antigravity/scratch/wt".to_owned(), text(&brain.join("one/scratch/wt")));
+        let ours = ("~/.cache/ours".to_owned(), text(&home.join(".cache/ours")));
+        let theirs = ("~/.cache/theirs".to_owned(), text(&inside.join("theirs")));
+        assert_eq!(own(None), [ours.clone(), session.clone()]);
+        assert_eq!(own(Some("/")), [ours, session.clone()]);
+        assert_eq!(own(daemon.to_str()), [theirs, session]);
     }
 
     #[test]
@@ -2277,8 +2451,9 @@ mod tests {
             bytes: None,
             link: None,
             is_dir: true,
+            root: None,
         }];
-        link_tmp_git_dirs(&mut dir_entries, &Places::new());
+        link_git_dirs(&mut dir_entries, &Places::new());
         let expected = repo.canonicalize().unwrap().to_string_lossy().into_owned();
         assert_eq!(dir_entries[0].folder.as_deref(), Some(expected.as_str()));
         let _ = std::fs::remove_dir_all(&tmp_wt);

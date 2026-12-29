@@ -900,7 +900,7 @@ fn collect_agent_data_suggestions(state: &AppState, out: &mut Vec<Suggestion>) {
 }
 
 fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Vec<Suggestion>) {
-    let scratch_warning = "The agent may delete these files from /tmp, .scratch and ~/.cache.";
+    let scratch_warning = "The agent may delete these files from /tmp, /var/tmp, ~/.cache and scratch folders.";
 
     for group in &listing.groups {
         let count = group.entries.len();
@@ -961,7 +961,7 @@ fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Ve
                     });
                 } else if !archived && group.bytes >= ACTIVE_SCRATCH_MIN {
                     let title = format!("Large scratch files: {title_name}");
-                    let detail = format!("{} in /tmp, .scratch and ~/.cache", plural(count, "item"));
+                    let detail = format!("{} in /tmp, /var/tmp, ~/.cache and scratch folders", plural(count, "item"));
                     let figure = format_memory(group.bytes);
                     let tip = format!("{title}\n{detail}\nClick to show them in Scratch files");
                     let cleanup = target_agent.map(|entry| {
@@ -1025,7 +1025,7 @@ fn collect_scratch_suggestions(state: &AppState, listing: &Listing, out: &mut Ve
             }
             scratch::Owner::Unknown if group.bytes >= UNLINKED_SCRATCH_MIN => {
                 let title = "Unlinked scratch files".to_owned();
-                let detail = format!("{} in /tmp", plural(count, "item"));
+                let detail = format!("{} that no agent named", plural(count, "item"));
                 let figure = format_memory(group.bytes);
                 let tip = format!("{title}\n{detail}\nClick to show them in Scratch files");
                 out.push(Suggestion {
