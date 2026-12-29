@@ -17,7 +17,7 @@ use crate::ui::settings::{
 use crate::ui::widgets::{
     CONTROL_HEIGHT, ButtonKind, IconButton, TextButton, Tone, card, confirm_removal, copy_button, hairline, muted,
     paint_cached_text, paint_hover, paint_icon, paint_truncated_text, pointer_in, search_field,
-    segmented_control, single_line_summary, titled_block, toggle_switch, tooltip, wrapped_galley,
+    segmented_control, single_line_summary, titled_block, elided_galley, toggle_switch, tooltip, wrapped_galley,
 };
 use egui::{
     Align, Align2, Color32, CornerRadius, Id, Layout, Pos2, Rect, Role, Sense, Stroke, StrokeKind,
@@ -564,7 +564,21 @@ fn show_row(
     open: &mut Open,
     action: &mut SettingsAction,
 ) -> Option<String> {
-    let size = Vec2::new(ui.available_width(), ui_row(58.0));
+    let summary = entry.summary(shown);
+    let problem = shown.problem.as_ref().filter(|problem| !problem.failed);
+    let detail = problem.map_or(summary.as_str(), |problem| &problem.text).to_owned();
+    let small = ui_font(Weight::Regular, 12.0);
+    let tile = Vec2::new(ui_row(50.0), ui_row(34.0));
+    // The height of the row depends on the room its controls leave the description, which they
+    // tell only once laid out: the last frame's is used.
+    let controls_id = ui.make_persistent_id(("plugin_controls", entry.id));
+    let controls_wide = ui.data(|data| data.get_temp::<f32>(controls_id)).unwrap_or(40.0);
+    let room = ui.available_width() - 2.0 * ROW_PAD - tile.x - 14.0 - 20.0 - controls_wide - 16.0;
+    let mut job = egui::text::LayoutJob::simple(detail, small, p.foreground_muted, room.max(0.0));
+    job.wrap.max_rows = 2;
+    let detail = elided_galley(ui.painter(), job);
+    let extra = detail.size().y - detail.rows.first().map_or(0.0, |row| row.size.y);
+    let size = Vec2::new(ui.available_width(), ui_row(58.0) + extra);
     // Opens at once. [`flow::opens`] would carry the list of sections beside the rows along.
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if resp.clicked() {
@@ -592,9 +606,13 @@ fn show_row(
     let mut controls = ui.new_child(controls);
     controls.spacing_mut().item_spacing.x = 12.0;
     show_row_controls(&mut controls, config, p, entry, shown, action);
+    let wide = controls.min_rect().width();
+    if (wide - controls_wide).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(controls_id, wide));
+        ui.ctx().request_repaint();
+    }
     let right = controls.min_rect().left() - 16.0;
 
-    let tile = Vec2::new(ui_row(50.0), ui_row(34.0));
     let at = Pos2::new(rect.left() + ROW_PAD, cy - tile.y * 0.5).round();
     let tile = Rect::from_min_size(at, tile);
     let failed = entry.plugin.is_some_and(|plugin| failure(plugin).is_some());
@@ -613,17 +631,14 @@ fn show_row(
     }
 
     let left = tile.right() + 14.0;
-    let line = |y: f32, text: &str, font, color| {
-        paint_truncated_text(ui.painter(), left, cy + ui_row(y), right - left, text, font, color)
-    };
-    line(-9.0, entry.title, ui_font(Weight::Medium, 13.0), p.foreground);
-    let summary = entry.summary(shown);
-    let small = ui_font(Weight::Regular, 12.0);
-    let problem = shown.problem.as_ref().filter(|problem| !problem.failed);
-    let detail = problem.map_or(summary.as_str(), |problem| &problem.text);
-    line(9.0, detail, small.clone(), p.foreground_muted);
-    let full = ui.painter().layout_no_wrap(summary.clone(), small, p.foreground_muted).size().x;
-    (problem.is_some() || full > right - left).then_some(summary)
+    let title_y = cy - extra * 0.5 - ui_row(9.0);
+    let font = ui_font(Weight::Medium, 13.0);
+    paint_truncated_text(ui.painter(), left, title_y, right - left, entry.title, font, p.foreground);
+    let first = detail.rows.first().map_or(0.0, |row| row.size.y);
+    let top = cy - extra * 0.5 + ui_row(9.0) - first * 0.5;
+    let cut = detail.elided;
+    ui.painter().galley(Pos2::new(left, top), detail, p.foreground_muted);
+    (problem.is_some() || cut).then_some(summary)
 }
 
 /// What a row holds at its right end: the switch, and the way out of a problem.
