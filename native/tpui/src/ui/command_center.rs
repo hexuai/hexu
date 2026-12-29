@@ -2283,6 +2283,11 @@ fn matching_items(state: &AppState, query: &str) -> Vec<(&'static str, Vec<Item>
         .collect()
 }
 
+/// Whether the palette listed themes when it was last shown. An arrow key may preview one of them.
+pub fn lists_themes() -> bool {
+    PALETTE_CACHE.with_borrow(|cache| cache.sections.iter().any(|(title, rows)| *title == "Themes" && !rows.is_empty()))
+}
+
 /// The ID of the field to search in.
 pub fn field_id() -> egui::Id {
     egui::Id::unique("paseo_cmd_query")

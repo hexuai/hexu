@@ -1,6 +1,6 @@
 use super::*;
 use crate::state::CommandScope;
-use crate::ui::command_center::show_command_center;
+use crate::ui::command_center::{lists_themes, show_command_center};
 use crate::ui::composer::composer_id;
 use egui::{Modifiers, MouseWheelUnit, PointerButton, RawInput, Sense, TouchPhase, ViewportId, vec2};
 
@@ -864,8 +864,9 @@ fn writing_and_moving_in_the_palette_paints_no_panel() {
     for (events, query, at) in [
         (vec![key(egui::Key::S), Event::Text("s".into())], "s", 0),
         (vec![key(egui::Key::Backspace)], "", 0),
-        (vec![key(egui::Key::ArrowDown)], "", 1),
-        (vec![key(egui::Key::PageDown)], "", 9),
+        (vec![Event::Text("session".into())], "session", 0),
+        (vec![key(egui::Key::ArrowDown)], "session", 1),
+        (vec![key(egui::Key::ArrowUp)], "session", 0),
     ] {
         painted.set(0);
         let what = format!("{events:?}");
@@ -879,6 +880,26 @@ fn writing_and_moving_in_the_palette_paints_no_panel() {
     painted.set(0);
     window.frame(vec![key(egui::Key::Escape)], body);
     assert!(!state.borrow().command_center.open && painted.get() == 2);
+
+    // An arrow key may reach a theme, and preview it.
+    state.borrow_mut().command_center.open_with_scope(CommandScope::All);
+    window.settle(body);
+    assert!(lists_themes() && state.borrow().command_center.preview_theme.is_none());
+    painted.set(0);
+    window.frame(vec![key(egui::Key::ArrowDown)], body);
+    assert_eq!(painted.get(), 2);
+
+    // With one previewed, a letter may end that.
+    state.borrow_mut().command_center.open_with_scope(CommandScope::Themes);
+    window.settle(body);
+    for event in [key(egui::Key::ArrowDown), Event::Text("m".into())] {
+        painted.set(0);
+        window.state.command_center.preview_theme = state.borrow().command_center.preview_theme.clone();
+        assert!(window.state.command_center.preview_theme.is_some());
+        window.frame(vec![event], body);
+        assert_eq!(painted.get(), 2);
+        window.settle(body);
+    }
 }
 
 #[test]

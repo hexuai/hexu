@@ -12,7 +12,8 @@
 //! - it, or a part in it, asked for a frame itself, once that frame is due,
 //! - it is the message box, and the user types in it.
 //!
-//! Keys that only write or move in the field of the palette change no part: the palette is none.
+//! Keys that only write or move in the palette change no part, as it is none, unless they may change the
+//! theme that it previews.
 //!
 //! Otherwise it is painted from before. With wgpu its geometry stays on the GPU and nothing is
 //! copied. Its widgets are registered again, so that hits do not depend on what was kept. Shimmers
@@ -506,7 +507,11 @@ impl Panes {
         let atlas = ctx.fonts(|f| f.font_image_resolution());
         let focused = ctx.memory(|m| m.focused());
         let in_composer = focused == Some(crate::ui::composer::composer_id());
-        let in_palette = focused == Some(crate::ui::command_center::field_id());
+        // A theme gives way to another only after a frame that paints everything. A key that may change the
+        // preview has one, or it would show a refresh later.
+        let in_palette = focused == Some(crate::ui::command_center::field_id())
+            && state.command_center.preview_theme.is_none();
+        let moves = in_palette && !crate::ui::command_center::lists_themes();
         let writes = in_composer || in_palette;
         let (now, pointer, wheel, typed, discrete, look) = ctx.input(|i| {
             let mut typed = false;
@@ -520,7 +525,7 @@ impl Panes {
                 Event::Key { key, modifiers, .. } => {
                     typed = true;
                     let is_plain = !(modifiers.alt || modifiers.ctrl || modifiers.command);
-                    is_plain && (writes && only_writes(*key) || in_palette && only_moves(*key))
+                    is_plain && (writes && only_writes(*key) || moves && only_moves(*key))
                 }
                 _ => false,
             };
