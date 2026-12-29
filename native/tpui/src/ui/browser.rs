@@ -70,11 +70,12 @@ pub fn show_browser_tab(ui: &mut Ui, state: &mut AppState) {
 
     show_navigation_bar(ui, state, &p, active_tab.as_ref());
 
-    if let Some(err) = state.browser.error.clone() {
+    let tab_error = active_tab.as_ref().and_then(|tab| tab.error.as_ref());
+    if let Some(err) = state.browser.error.as_ref().or(tab_error) {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
-                notice(ui, &p, Icon::CircleAlert, Tone::Danger, &err);
+                notice(ui, &p, Icon::CircleAlert, Tone::Danger, err);
             });
     }
 
@@ -548,5 +549,35 @@ fn map_egui_key(
         Key::Z if has_cmd => Some(("z", "KeyZ", 90, None)),
         Key::R if has_cmd => Some(("r", "KeyR", 82, None)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::test_ctx_and_state;
+
+    #[test]
+    fn a_failed_navigation_shows_only_in_its_own_tab() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let error = "Navigation failed: net::ERR_CONNECTION_REFUSED";
+        let tab = |id: &str, error: Option<&str>| BrowserTabSummary {
+            browser_id: id.into(),
+            url: "http://localhost:3000/".into(),
+            error: error.map(Into::into),
+            ..BrowserTabSummary::default()
+        };
+        state.browser.tabs = vec![tab("refused", Some(error)), tab("loaded", None)];
+        for (id, shown) in [("refused", true), ("loaded", false)] {
+            state.browser.selected_tab_id = Some(id.into());
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0)));
+            let input = egui::RawInput { screen_rect, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| show_browser_tab(ui, &mut state));
+            out.textures_delta.clear();
+            let found = out.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == error)
+            });
+            assert_eq!(found, shown, "{id}");
+        }
     }
 }

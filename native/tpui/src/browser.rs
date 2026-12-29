@@ -17,6 +17,8 @@ use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 const DEFAULT_VIEWPORT_WIDTH: u32 = 1280;
 const DEFAULT_VIEWPORT_HEIGHT: u32 = 860;
+/// Queued by the engine itself, among the events of Chromium.
+const NAVIGATION_FAILED: &str = "tpui.navigationFailed";
 const MAX_CONSOLE_LOGS: usize = 200;
 const MAX_DIALOG_EVENTS: usize = 32;
 const MAX_RENDERED_SNAPSHOT_LEN: usize = 80_000;
@@ -52,6 +54,8 @@ pub struct BrowserTabSummary {
     pub url: String,
     pub title: String,
     pub is_loading: bool,
+    /// Why the last navigation failed, until a page loads.
+    pub error: Option<String>,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub width: u32,
@@ -1003,6 +1007,7 @@ struct BrowserTab {
     url: String,
     title: String,
     is_loading: bool,
+    error: Option<String>,
     can_go_back: bool,
     can_go_forward: bool,
     width: u32,
@@ -1022,6 +1027,7 @@ impl BrowserTab {
             url: self.url.clone(),
             title: self.title.clone(),
             is_loading: self.is_loading,
+            error: self.error.clone(),
             can_go_back: self.can_go_back,
             can_go_forward: self.can_go_forward,
             width: self.width,
@@ -1199,6 +1205,7 @@ impl Engine {
             url: target_url.clone(),
             title: String::new(),
             is_loading: target_url != "about:blank",
+            error: None,
             can_go_back: false,
             can_go_forward: false,
             width: DEFAULT_VIEWPORT_WIDTH,
@@ -1410,20 +1417,33 @@ impl Engine {
         if let Some(tab) = self.tabs.get_mut(browser_id) {
             tab.refs.clear();
             tab.is_loading = true;
+            tab.error = None;
             tab.url = url.to_owned();
         }
         self.emit_tabs();
-        let res = self
+        let failure = match self
             .cdp_call(Some(&sid), "Page.navigate", json!({ "url": url }))
-            .await?;
-        if let Some(err) = res.get("errorText").and_then(Value::as_str)
-            && !err.is_empty()
+            .await
         {
+            Ok(res) => res
+                .get("errorText")
+                .and_then(Value::as_str)
+                .filter(|err| !err.is_empty())
+                .map(|err| format!("Navigation failed: {err}")),
+            Err(err) => Some(err),
+        };
+        if let Some(err) = failure {
             if let Some(tab) = self.tabs.get_mut(browser_id) {
                 tab.is_loading = false;
             }
             self.emit_tabs();
-            return Err(format!("Navigation failed: {err}"));
+            // Events of the page before may still wait, and a loaded page clears the error.
+            let _ = self.cdp_event_tx.send(CdpIncomingEvent {
+                session_id: Some(sid),
+                method: NAVIGATION_FAILED.to_owned(),
+                params: json!(err),
+            });
+            return Err(err);
         }
         self.wait_for_navigation_settle(browser_id, url != "about:blank", Duration::from_secs(8))
             .await;
@@ -1585,6 +1605,16 @@ impl Engine {
                     // The refs stay: this may come after a snapshot of the new page, and the
                     // page itself refuses refs of the one before.
                     tab.url = url.to_owned();
+                    // Chromium's own page about a failure names the address it could not reach.
+                    if event.params.pointer("/frame/unreachableUrl").is_none() {
+                        tab.error = None;
+                    }
+                    self.emit_tabs();
+                }
+            }
+            NAVIGATION_FAILED => {
+                if let Some(tab) = self.tabs.get_mut(&browser_id) {
+                    tab.error = event.params.as_str().map(ToOwned::to_owned);
                     self.emit_tabs();
                 }
             }
@@ -2683,8 +2713,9 @@ async fn browser_engine_loop(
                         let _ = engine.ensure_cdp().await;
                     }
                     BrowserCommand::OpenTab { workspace_id, url, activate } => {
-                        if let Err(err) = engine.open_tab(workspace_id, url, activate).await {
-                            engine.last_error = Some(err);
+                        let failure = engine.open_tab(workspace_id, url, activate).await.err();
+                        if engine.last_error != failure {
+                            engine.last_error = failure;
                             engine.emit_status();
                         }
                     }
@@ -2699,12 +2730,7 @@ async fn browser_engine_loop(
                         }
                     }
                     BrowserCommand::Navigate { browser_id, url } => {
-                        if let Err(err) = engine.navigate_tab(&browser_id, &url).await
-                            && !engine.is_closing(&browser_id)
-                        {
-                            engine.last_error = Some(err);
-                            engine.emit_status();
-                        }
+                        let _ = engine.navigate_tab(&browser_id, &url).await;
                     }
                     BrowserCommand::Back { browser_id } => {
                         let _ = engine.navigate_history(&browser_id, -1).await;
@@ -3708,5 +3734,67 @@ mod tests {
         while !next_tabs().is_empty() {}
         let took = closed_at.elapsed();
         assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+
+    #[test]
+    fn a_failed_navigation_is_forgotten_once_a_page_loads() {
+        if find_browser_binary().is_none() {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let good = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let page = "<title>Works</title>";
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
+            let response = format!("{head}\r\nContent-Length: {}\r\n\r\n{page}", page.len());
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0u8; 512]);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let refused = format!("http://{}/", closed.local_addr().unwrap());
+        drop(closed);
+
+        let profile = std::env::temp_dir().join(format!("tpui-cdp-test-{}", new_uuid_v4()));
+        let (handle, events) =
+            spawn_browser_engine_with_profile(egui::Context::default(), Some(profile.clone()));
+        let _stopped = StopsBrowser { handle: handle.clone(), profile };
+        let wait = |what: &str, done: &dyn Fn(&BrowserTabSummary) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let mut last = None;
+            loop {
+                match events.recv_deadline(deadline) {
+                    Ok(BrowserEvent::TabsChanged(tabs)) => last = tabs.into_iter().next(),
+                    Ok(BrowserEvent::Status { error, .. }) => assert_eq!(error, None, "{what}"),
+                    Ok(_) => {}
+                    Err(err) => panic!("{what}: {err}, last {last:?}"),
+                }
+                if let Some(tab) = last.as_ref().filter(|tab| done(tab)) {
+                    return tab.clone();
+                }
+            }
+        };
+        let works = |tab: &BrowserTabSummary| tab.title == "Works" && !tab.is_loading && tab.error.is_none();
+        // The title changes once Chromium shows its own page about the failure.
+        let failed = |tab: &BrowserTabSummary| tab.title != "Works" && !tab.is_loading && tab.error.is_some();
+
+        handle.send(BrowserCommand::OpenTab { workspace_id: "ws".into(), url: good.clone(), activate: false });
+        let browser_id = wait("first page", &works).browser_id;
+        let navigate = |url: &str| {
+            handle.send(BrowserCommand::Navigate { browser_id: browser_id.clone(), url: url.to_owned() });
+        };
+
+        navigate(&refused);
+        let error = wait("refused", &failed).error;
+        assert_eq!(error.as_deref(), Some("Navigation failed: net::ERR_CONNECTION_REFUSED"));
+        handle.send(BrowserCommand::Back { browser_id: browser_id.clone() });
+        wait("back", &works);
+
+        navigate(&refused);
+        wait("refused again", &failed);
+        navigate(&good);
+        wait("another address", &works);
     }
 }
