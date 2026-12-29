@@ -429,9 +429,12 @@ impl Palette {
     }
 
     /// The colours for a row that may be selected. Its fill needs stronger quiet text.
-    pub const fn in_row(&self, selected: bool) -> Self {
+    pub fn in_row(&self, selected: bool) -> Self {
         let mut row = *self;
         if selected {
+            let under = self.surface_sidebar.blend(crate::ui::widgets::selected_fill(self));
+            row.status_warning = self.status_text(self.status_warning, under);
+            row.status_danger = self.status_text(self.status_danger, under);
             row.foreground_extra_muted = self.foreground_muted;
         }
         row
@@ -995,6 +998,18 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn status_text_on_a_selected_row_meets_aa() {
+        for theme in ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            let row = p.in_row(true);
+            let under = p.surface_sidebar.blend(crate::ui::widgets::selected_fill(&p));
+            for color in [row.status_warning, row.status_danger] {
+                assert!(contrast(color, under) >= 4.5, "{theme:?} {color:?}");
             }
         }
     }
