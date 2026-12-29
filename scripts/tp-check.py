@@ -300,7 +300,46 @@ def main() -> None:
         assert original.read_text(encoding="utf-8") == "other install"
         assert not cli.exists() and not cli.is_symlink()
         fails("usage", "status", "--follow")
+        fails("usage", "status", "--fix")
         fails("usage", "logs", "--lines=abc")
+
+        # Exercise tp migrate in non-interactive JSON mode (dry-run, fix, idempotency).
+        mig_release = Path(root) / "opt/turbopaseo/paseo-0.23.0-porffor-test"
+        mig_release.mkdir(parents=True)
+        (mig_release / ".tp-tag").write_text("v0.23.0-test\n", encoding="utf-8")
+        mig_bin = mig_release / ("paseo-tp.exe" if os.name == "nt" else "paseo-tp")
+        mig_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+        if os.name == "nt":
+            (Path(root) / "opt/turbopaseo/current").write_text(f"{mig_release.name}\n", encoding="utf-8")
+        else:
+            os.symlink(mig_release.name, Path(root) / "opt/turbopaseo/current")
+            os.symlink(str(Path(root) / "opt/turbopaseo/current/paseo-tp"), cli)
+        # original (bin/paseo) currently holds "other install"
+        dry_mig = data("migrate", "--dry-run", "--apply")
+        assert dry_mig["dry_run"] is True and dry_mig["changed"] is False
+        assert dry_mig["applied"] == []
+        assert any(f["id"] == "links.foreign_paseo" for f in dry_mig["findings"]), dry_mig
+        assert original.read_text(encoding="utf-8") == "other install"
+        if os.name == "posix":
+            unit_dir = Path(root) / "systemd/user"
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            unit_file = unit_dir / "paseo.service"
+            unit_file.write_text(
+                "[Service]\nExecStart=/usr/bin/paseo daemon run --home %h/.paseo\n",
+                encoding="utf-8",
+            )
+            fix_mig = data("migrate", "--fix")
+            assert fix_mig["changed"] is True
+            assert (links / "paseo.pre-tp-migrate.bak").read_text(encoding="utf-8") == "other install"
+            assert original.resolve() == mig_bin.resolve()
+            assert (unit_dir / "paseo.service.pre-tp-migrate.bak").exists()
+            assert "paseo-tp daemon run" in unit_file.read_text(encoding="utf-8")
+            again_mig = data("migrate", "--fix")
+            assert again_mig["changed"] is False and again_mig["applied"] == []
+            unit_file.unlink()
+            (unit_dir / "paseo.service.pre-tp-migrate.bak").unlink()
+            (links / "paseo.pre-tp-migrate.bak").unlink()
+        assert data("remove")["changed"]
         fails("not_found", "logs")
         home = Path(env["PASEO_HOME"])
         home.mkdir()
