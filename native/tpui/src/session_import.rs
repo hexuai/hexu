@@ -67,7 +67,13 @@ impl From<Entry> for Session {
         let title = title.unwrap_or_else(|| "Untitled session".to_owned());
         let preview = [last, first].into_iter().find(|text| !text.is_empty() && *text != title).unwrap_or_default();
         let is_paseo = is_paseo_folder(&entry.cwd)
+            || is_antigravity_swarm_worktree(&entry.cwd)
             || has_paseo_marker(
+                entry.title.as_deref(),
+                entry.first_prompt_preview.as_deref(),
+                entry.last_prompt_preview.as_deref(),
+            )
+            || has_antigravity_swarm_worker_marker(
                 entry.title.as_deref(),
                 entry.first_prompt_preview.as_deref(),
                 entry.last_prompt_preview.as_deref(),
@@ -193,6 +199,27 @@ fn is_paseo_folder_in(folder: &str, paseo_home: Option<&str>) -> bool {
     }
     let path = folder[2..].replace('\\', "/").to_lowercase();
     has_segment(&path, |seg| seg == ".paseo")
+}
+
+/// Whether `folder` is an Antigravity swarm worker worktree (`.../.gemini/antigravity-cli/worktrees/<id>/swarm-...`).
+fn is_antigravity_swarm_worktree(folder: &str) -> bool {
+    let normalized = folder.replace('\\', "/").to_lowercase();
+    let Some(pos) = normalized.find("/.gemini/antigravity-cli/worktrees/") else {
+        return false;
+    };
+    let rest = &normalized[pos + "/.gemini/antigravity-cli/worktrees/".len()..];
+    rest.split('/').nth(1).is_some_and(|seg| seg.starts_with("swarm-"))
+}
+
+/// Whether raw session metadata carries an Antigravity internal swarm worker marker.
+fn has_antigravity_swarm_worker_marker(
+    title: Option<&str>,
+    first: Option<&str>,
+    last: Option<&str>,
+) -> bool {
+    [title, first, last].into_iter().flatten().any(|text| {
+        text.contains("<swarm_worker") || text.contains("[swarm] new board message")
+    })
 }
 
 /// Whether raw session metadata carries a Paseo-injected prompt or envelope marker.
@@ -1456,5 +1483,18 @@ pub mod tests {
             assert_eq!(*workspace_id, expected);
             state.take_import(key, made(key));
         }
+    }
+
+    #[test]
+    fn hides_antigravity_swarm_workers_from_import_list() {
+        let (mut state, _) = connected(&["antigravity"]);
+        follow(&mut state);
+        let mut worktree_worker = entry("antigravity", "wt-1", 10);
+        worktree_worker["cwd"] = json!("/home/user/.gemini/antigravity-cli/worktrees/abc/swarm-fixer-1234");
+        let mut marker_worker = entry("antigravity", "mk-1", 9);
+        marker_worker["firstPromptPreview"] = json!("<swarm_worker>You own parser.rs</swarm_worker>");
+        let coordinator = entry("antigravity", "coord-1", 8);
+        answer(&mut state, "antigravity", &[worktree_worker, marker_worker, coordinator]);
+        assert_eq!(titles(&mut state), ["Session coord-1"]);
     }
 }

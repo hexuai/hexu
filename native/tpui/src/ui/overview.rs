@@ -13,7 +13,9 @@ use crate::state::{
 };
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::composer::{changed_lines, conversation_column, latest_todos, usage_tone};
-use crate::ui::subagents::{ARCHIVE_FINISHED, Link, child_row, provider_child_row};
+use crate::ui::subagents::{
+    ARCHIVE_FINISHED, Link, child_row, provider_child_row_indented,
+};
 use crate::ui::timeline::{paint_diff_stats, show_todo_items};
 use crate::ui::widgets::{
     FxHasher, IconButton, menu_row_height, menu_separator, paint_cached_text, paint_hover, paint_icon, paint_meter,
@@ -346,6 +348,19 @@ fn show_sections(
     if total_children > 0 {
         menu_separator(ui, p);
         heading(ui, p, "Subagents", &total_children.to_string());
+        if let Some(swarm_title) = crate::subagents::swarm_title_of(provider_children) {
+            let size = Vec2::new(ui.available_width(), ui_row(20.0));
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            paint_truncated_text(
+                ui.painter(),
+                rect.left() + 8.0,
+                rect.center().y,
+                (rect.width() - 16.0).max(0.0),
+                &format!("Swarm: {swarm_title}"),
+                ui_font(Weight::Medium, 11.0),
+                p.foreground_muted,
+            );
+        }
         let mut shown = 0;
         // The newest are at the end.
         for id in children.iter().rev() {
@@ -357,16 +372,23 @@ fn show_sections(
             }
             shown += 1;
         }
-        for desc in provider_children.iter().rev() {
+        for (depth, desc) in crate::subagents::order_provider_subagents_tree(provider_children) {
             if shown >= LISTED {
                 break;
             }
-            if let Some(link) = provider_child_row(ui, state, p, desc) {
+            if let Some(link) = provider_child_row_indented(ui, state, p, desc, depth) {
                 *action = Some(Action::Link(link));
             }
             shown += 1;
         }
-        more(ui, p, total_children.saturating_sub(shown));
+        let omitted = total_children.saturating_sub(shown);
+        if omitted > 0 {
+            if link_row(ui, p, Icon::Bot, &format!("{omitted} more in Explorer"), (0, 0)) {
+                *action = Some(Action::Explorer(ExplorerTab::Subagents));
+            }
+        } else if link_row(ui, p, Icon::Bot, "Inspect all subagents", (0, 0)) {
+            *action = Some(Action::Explorer(ExplorerTab::Subagents));
+        }
         // Place last so its appearance doesn't move rows above.
         if state.has_finished_subagents(agent_id)
             && link_row(ui, p, Icon::Archive, ARCHIVE_FINISHED, (0, 0))

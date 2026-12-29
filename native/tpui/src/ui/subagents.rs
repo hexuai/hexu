@@ -154,8 +154,21 @@ fn show_children(
                 if !children.is_empty() && !provider_children.is_empty() {
                     menu_separator(ui, p);
                 }
-                for desc in provider_children.iter().rev() {
-                    if let Some(picked) = provider_child_row(ui, state, p, desc) {
+                if let Some(swarm_title) = crate::subagents::swarm_title_of(provider_children) {
+                    let size = Vec2::new(ui.available_width(), ui_row(22.0));
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    paint_truncated_text(
+                        ui.painter(),
+                        rect.left() + 10.0,
+                        rect.center().y,
+                        (rect.width() - 20.0).max(0.0),
+                        &format!("Swarm: {swarm_title}"),
+                        ui_font(Weight::Medium, 11.0),
+                        p.foreground_muted,
+                    );
+                }
+                for (depth, desc) in crate::subagents::order_provider_subagents_tree(provider_children) {
+                    if let Some(picked) = provider_child_row_indented(ui, state, p, desc, depth) {
                         if matches!(picked, Link::OpenProvider { .. }) {
                             ui.close();
                         }
@@ -340,18 +353,35 @@ pub fn provider_child_row(
     p: &Palette,
     desc: &ProviderSubagentDescriptor,
 ) -> Option<Link> {
+    let depth = usize::from(desc.parent_subagent_id.as_deref().is_some_and(|s| !s.is_empty()));
+    provider_child_row_indented(ui, state, p, desc, depth)
+}
+
+/// Renders a provider-owned subagent or swarm worker row at nesting `depth`.
+pub fn provider_child_row_indented(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    desc: &ProviderSubagentDescriptor,
+    depth: usize,
+) -> Option<Link> {
     let size = Vec2::new(ui.available_width(), menu_row_height());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.has_focus() || pointer_in(ui, rect);
-    paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hovered);
-    let cy = rect.center().y;
-    let indent = if desc.parent_subagent_id.as_deref().is_some_and(|s| !s.is_empty()) {
-        12.0
+    let selected = state.viewing_provider_subagent.as_ref().is_some_and(|(parent, sub)| {
+        parent == &desc.parent_agent_id && sub == &desc.id
+    });
+    if selected {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(5), p.surface_sidebar_selected);
     } else {
-        0.0
-    };
+        paint_hover(ui, p, resp.id, rect, CornerRadius::same(5), hovered);
+    }
+    let cy = rect.center().y;
+    let indent = (depth.min(4) as f32) * 12.0;
     let mark_at = Pos2::new(rect.left() + 15.0 + indent, cy);
     let status = desc.agent_status();
+    let state_label = desc.state_label();
     paint_status_indicator(ui.painter(), mark_at, status, p, state.anim_time());
     let mut right = rect.right() - 8.0;
     let mut archive = false;
@@ -375,10 +405,22 @@ pub fn provider_child_row(
             let painted = paint_cached_text(ui.painter(), at, Align2::RIGHT_CENTER, text, font, color);
             right -= painted.width() + 8.0;
         }
-        let provider_tag = if desc.provider.trim().is_empty() {
+        let trailing_tag: std::borrow::Cow<'_, str> = if desc.is_swarm() {
+            std::borrow::Cow::Borrowed(state_label)
+        } else if desc.provider.trim().is_empty() {
             std::borrow::Cow::Borrowed("Internal")
         } else {
             crate::state::provider_label_cow(desc.provider.trim())
+        };
+        let tag_color = if desc.is_swarm() {
+            match status {
+                AgentStatus::Running => p.dot_running,
+                AgentStatus::Failed => p.dot_danger,
+                AgentStatus::RateLimited => p.dot_rate_limit,
+                _ => p.foreground_extra_muted,
+            }
+        } else {
+            p.foreground_extra_muted
         };
         let font = ui_font(Weight::Medium, 11.0);
         let at = Pos2::new(right, cy);
@@ -386,9 +428,9 @@ pub fn provider_child_row(
             ui.painter(),
             at,
             Align2::RIGHT_CENTER,
-            provider_tag.as_ref(),
+            trailing_tag.as_ref(),
             font,
-            p.foreground_extra_muted,
+            tag_color,
         );
         right -= painted.width() + 8.0;
     }
@@ -400,33 +442,37 @@ pub fn provider_child_row(
         cy,
         (right - left).max(0.0),
         title,
-        ui_font(Weight::Regular, 13.0),
+        ui_font(if selected { Weight::Medium } else { Weight::Regular }, 13.0),
         p.foreground,
     );
-    let resp = match desc
-        .subtitle
-        .as_deref()
-        .or(desc.description.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(tip) => tooltip(resp, p, tip, None),
+    let tip = match (
+        desc.subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        desc.description.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(sub), Some(body)) if body != sub => Some(format!("{sub}\n{body}")),
+        (Some(sub), _) => Some(sub.to_owned()),
+        (None, Some(body)) => Some(body.to_owned()),
+        (None, None) => None,
+    };
+    let resp = match tip {
+        Some(tip) => tooltip(resp, p, &tip, None),
         None => resp,
     };
     let spoken = {
-        let provider_name = if desc.provider.trim().is_empty() {
-            std::borrow::Cow::Borrowed("internal")
+        let kind = if desc.is_swarm() {
+            std::borrow::Cow::Borrowed("swarm worker")
+        } else if desc.provider.trim().is_empty() {
+            std::borrow::Cow::Borrowed("internal subagent")
         } else {
-            crate::state::provider_label_cow(desc.provider.trim())
+            std::borrow::Cow::Owned(format!(
+                "{} subagent",
+                crate::state::provider_label_cow(desc.provider.trim())
+            ))
         };
-        let state_label = match status {
-            AgentStatus::Running => "running",
-            AgentStatus::Failed => "failed",
-            AgentStatus::RateLimited => "rate limited",
-            AgentStatus::NeedsInput => "needs input",
-            AgentStatus::Idle | AgentStatus::Unread => "idle",
-        };
-        format!("{title} ({provider_name} subagent, {state_label})")
+        match desc.swarm_model() {
+            Some(model) => format!("{title} ({kind}, {state_label}, {model})"),
+            None => format!("{title} ({kind}, {state_label})"),
+        }
     };
     resp.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &spoken));
     if archive {
@@ -636,5 +682,53 @@ mod tests {
             .collect();
         assert!(texts.iter().any(|t| t == "Explorer"), "texts={texts:?}");
         assert!(texts.iter().any(|t| t == "Codex"), "texts={texts:?}");
+    }
+
+    #[test]
+    fn overview_and_swarm_rows_render_swarm_title_and_worker_state() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.provider_subagents.insert(
+            "agent-0".into(),
+            vec![
+                ProviderSubagentDescriptor {
+                    id: "sw-1".into(),
+                    parent_agent_id: "agent-0".into(),
+                    provider: "antigravity".into(),
+                    title: Some("parser".into()),
+                    subtitle: Some("Swarm: Parser rewrite · working · Model A".into()),
+                    status: "running".into(),
+                    ..Default::default()
+                },
+                ProviderSubagentDescriptor {
+                    id: "sw-2".into(),
+                    parent_agent_id: "agent-0".into(),
+                    parent_subagent_id: Some("sw-1".into()),
+                    provider: "antigravity".into(),
+                    title: Some("parser-helper".into()),
+                    subtitle: Some("Swarm: Parser rewrite · waiting · Model B".into()),
+                    status: "completed".into(),
+                    ..Default::default()
+                },
+            ],
+        );
+        let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(view), ..Default::default() },
+            |ui| show_overview(ui, &mut state, view),
+        );
+        out.textures_delta.clear();
+        let texts: Vec<String> = out
+            .shapes
+            .into_iter()
+            .filter_map(|clipped| match clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t == "Swarm: Parser rewrite"), "texts={texts:?}");
+        assert!(texts.iter().any(|t| t == "parser"), "texts={texts:?}");
+        assert!(texts.iter().any(|t| t == "working"), "texts={texts:?}");
+        assert!(texts.iter().any(|t| t == "parser-helper"), "texts={texts:?}");
+        assert!(texts.iter().any(|t| t == "waiting"), "texts={texts:?}");
     }
 }
