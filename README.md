@@ -394,10 +394,12 @@ a groove and a typeface, and its actions become notes. Move the pointer to bend 
 the record. Old captions drift into the distance while the current one stays in place.
 A repeating phrase means an agent has a question. Press **J** to go to it. A resolving chord
 marks a finished turn, and silence means nobody is working.
-Space lets you talk to the chosen agent through Paseo's dictation, which hushes the music. Every
-other message box takes dictation too, with Ctrl+D or its microphone button. With the built-in
-YOLO UI selected, Vibe mode enables auto-approval on entry and turns it off on exit if Vibe mode
-turned it on.
+Hold Space to talk to the chosen agent through Paseo's dictation, and let go to send. A short tap
+keeps the microphone open until you press Enter. The music goes on at half its level meanwhile.
+Your words stand large below the record as you speak, fly into its label when you let go, and make
+it pulse once the message goes out. Every other message box takes dictation too, with Ctrl+D or its
+microphone button. With the built-in YOLO UI selected, Vibe mode enables auto-approval on entry and
+turns it off on exit if Vibe mode turned it on.
 
 Open **YOLO mode** in the sidebar to control built-in auto-approval. Its switch in
 **Settings → Plugins** removes the built-in UI. To use the UI of an installed `paseo-yolo`, open its

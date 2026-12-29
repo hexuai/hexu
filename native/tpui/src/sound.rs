@@ -1102,7 +1102,7 @@ mod tests {
     }
 
     #[test]
-    fn the_music_is_gone_while_the_user_speaks() {
+    fn no_gain_is_silence() {
         let mut synth = Synth::new();
         peaks(&mut synth, 0.0, 5, |_| score(3, 1.0, Vec::new()));
         let hushed = peaks(&mut synth, 5.0, 2, |_| score(3, 0.0, Vec::new()));

@@ -5,6 +5,7 @@
 
 mod panel;
 mod sky;
+mod speech;
 
 pub use sky::set_target_format;
 
@@ -44,6 +45,10 @@ const HUD_FADED: f32 = 0.12;
 /// How long the explanation shows after opening.
 const INTRO: f64 = 9.0;
 const ECHO_STAYS: f64 = 2.6;
+/// Space held longer than this sends when it is let go. A shorter tap leaves the microphone open.
+const TAP: f64 = 0.35;
+/// The microphone stays open for this long after that, since its sound arrives late.
+const TAIL: f64 = 0.18;
 /// A key answers a request only after its card was in view for this long.
 const CARD_SEEN: f64 = 0.5;
 /// Where the choices are kept across restarts.
@@ -116,6 +121,11 @@ pub struct VibeState {
     is_resting: bool,
     entered: f64,
     sent_echo: Option<SentEcho>,
+    speech: speech::Speech,
+    /// Since when Space is held to talk.
+    held: Option<f64>,
+    /// When the microphone closes after it was let go.
+    ends: Option<f64>,
     exit_fade: Option<(f64, Color32)>,
 }
 
@@ -153,6 +163,9 @@ impl VibeState {
             is_resting: false,
             entered: 0.0,
             sent_echo: None,
+            speech: speech::Speech::default(),
+            held: None,
+            ends: None,
             exit_fade: None,
         }
     }
@@ -332,7 +345,13 @@ fn voice_command(text: &str, has_request: bool) -> Option<VoiceCommand> {
 
 /// Runs a spoken command, or sends what was said to the chosen agent.
 pub fn handle_final_transcript(ctx: &egui::Context, state: &mut AppState, text: String, now: f64) {
-    let Some(command) = voice_command(&text, waiting_request(state).is_some()) else {
+    let command = voice_command(&text, waiting_request(state).is_some());
+    if command.is_some() || state.selected_agent_id.is_some() {
+        state.vibe.speech.finish(&text, now);
+    } else {
+        state.vibe.speech.drop_all();
+    }
+    let Some(command) = command else {
         send(state, text, now);
         return;
     };
@@ -445,9 +464,27 @@ fn toggle_hands_free(ctx: &egui::Context, state: &mut AppState) {
 }
 
 fn talk(ctx: &egui::Context, state: &mut AppState) {
+    state.vibe.ends = None;
     let connected = matches!(state.connection, ConnectionState::Connected(_));
     let actions = state.dictation.toggle_primary_action(Some(ctx.clone()), connected);
     state.apply_dictation_actions(ctx, actions);
+}
+
+/// Ends the message once Space is let go, unless that was only a tap.
+fn release_talk(ctx: &egui::Context, state: &mut AppState, now: f64) {
+    if let Some(since) = state.vibe.held
+        && !ctx.input(|i| i.key_down(Key::Space))
+    {
+        state.vibe.held = None;
+        if now - since > TAP && state.dictation.is_recording() {
+            state.vibe.speech.launch(now);
+            state.vibe.ends = Some(now + TAIL);
+        }
+    }
+    if state.vibe.ends.is_some_and(|at| now >= at) {
+        state.vibe.ends = None;
+        state.finish_dictation(ctx);
+    }
 }
 
 /// Chooses the next agent on the record, or the next tab when there is only one.
@@ -546,6 +583,7 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
         Bank(isize),
         Asking,
     }
+    release_talk(ctx, state, now);
     if state.yolo_confirm_open {
         return;
     }
@@ -562,6 +600,11 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
     let can_answer = seen.is_some() && seen == request;
     let can_open = seen.is_some() && request.is_none() && state.vibe.layout == VibeLayout::Record;
     let act = ctx.input_mut(|i| {
+        // A held Space repeats, and must neither end the message nor press what has the focus.
+        let is_repeat = |event: &egui::Event| matches!(event, egui::Event::Key { key: Key::Space, repeat: true, .. });
+        if !typing {
+            i.events.retain(|event| !is_repeat(event));
+        }
         let mut pressed = |modifiers: Modifiers, key: Key| i.consume_key(modifiers, key);
         if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::J) {
             return Some(Act::Leave);
@@ -628,8 +671,16 @@ fn take_keys(ctx: &egui::Context, state: &mut AppState, now: f64) {
             state.vibe.typing = false;
             state.vibe.typed.clear();
         }
-        Some(Act::CancelTalk) => state.cancel_dictation(ctx),
-        Some(Act::Talk) => talk(ctx, state),
+        Some(Act::CancelTalk) => {
+            (state.vibe.held, state.vibe.ends) = (None, None);
+            state.vibe.speech.drop_all();
+            state.cancel_dictation(ctx);
+        }
+        Some(Act::Talk) => {
+            talk(ctx, state);
+            let holds = state.dictation.is_recording() && state.dictation.listen_mode == ListenMode::TapToTalk;
+            state.vibe.held = holds.then_some(now);
+        }
         Some(Act::SendTalk) => state.finish_dictation(ctx),
         Some(Act::Mood) => next_mood(state),
         Some(Act::Style) => {
@@ -683,6 +734,12 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
     let actions = state.dictation.poll(dt, connected);
     state.apply_dictation_actions(&ctx, actions);
     state.vibe.band.hush(state.dictation.is_recording());
+    if state.vibe.speech.hear(&state.dictation, now, state.vibe.potato)
+        && let Some(echo) = &mut state.vibe.sent_echo
+    {
+        // It takes the place of the words once they have arrived.
+        echo.started = now;
+    }
     follow_working(state);
     if now >= state.vibe.next_sample || state.processes.has_pending() {
         state.vibe.next_sample = now + 1.0;
@@ -760,6 +817,12 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 }
                 let caption = Rect::from_min_max(Pos2::new(rect.left(), stage.bottom() + 10.0), rect.max);
                 show_caption(ui, state, caption, &c, now, connected);
+                if !state.vibe.potato {
+                    let radius = (stage.height().min(stage.width() - 48.0) * 0.5 - 14.0).clamp(60.0, 460.0);
+                    let vibe = &state.vibe;
+                    let record = (stage.center(), radius, label_radius(radius, true));
+                    vibe.speech.paint(ui.painter(), &vibe.sky, record, &c, p.dark, now);
+                }
                 if state.vibe.card.is_none() && !state.vibe.typing {
                     let at = Pos2::new(rect.center().x, rect.bottom() - 28.0);
                     let room = (counter.left() - at.x - 10.0) * 2.0;
@@ -781,6 +844,11 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
                 }
                 let caption = Rect::from_min_max(above.left_bottom(), Pos2::new(rect.right(), rect.bottom() - dock));
                 show_caption(ui, state, caption, &c, now, connected);
+                if !state.vibe.potato {
+                    let vibe = &state.vibe;
+                    let record = (center, radius, label_radius(radius, false));
+                    vibe.speech.paint(ui.painter(), &vibe.sky, record, &c, p.dark, now);
+                }
                 let mut at = center + Vec2::new(radius + 36.0, 0.0);
                 at.y = at.y.min(counter.top() - 22.0);
                 show_asking(ui, state, at, Align::Min, rect.right() - at.x - 16.0, &c);
@@ -807,7 +875,8 @@ pub fn render_vibe_mode(ui: &mut Ui, state: &mut AppState) {
         ctx.request_repaint_after(Duration::from_millis(ms));
         return;
     }
-    let moving = !is_still || state.vibe.sky.surging() || (hud - state.vibe.hud_alpha).abs() > 0.01;
+    let is_lit = state.vibe.sky.surging() || state.vibe.speech.moves();
+    let moving = !is_still || is_lit || (hud - state.vibe.hud_alpha).abs() > 0.01;
     if motion::is_on() && ctx.input(|i| i.focused) && (moving || state.vibe.band.is_busy()) {
         ctx.request_repaint();
     } else {
@@ -935,6 +1004,11 @@ fn fade(turned: f32) -> f32 {
     (1.0 - 0.5 * turned) * ((0.84 - turned) / 0.14).clamp(0.0, 1.0)
 }
 
+/// How large the label is on a record.
+fn label_radius(radius: f32, is_large: bool) -> f32 {
+    if is_large { (radius * 0.2).clamp(40.0, 84.0) } else { 25.0 }
+}
+
 /// Shows the record and lets the user choose an agent on it, or talk with a click in the middle.
 fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_large: bool, c: &Colors, now: f64) {
     let all = grooves(state);
@@ -943,10 +1017,12 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
     let p = state.palette;
     let clock = clock(&state.vibe);
     let level = if motion::is_on() { state.vibe.band.level() } else { 0.0 };
-    let label = if is_large { (radius * 0.2).clamp(40.0, 84.0) } else { 25.0 };
+    let label = label_radius(radius, is_large);
     let painter = ui.painter().clone();
 
-    let record = sky::Record { center, radius, label, large: is_large, edge: c.label, mood: c.mood, dark: p.dark };
+    let (heat, ring) = (state.vibe.speech.heat, state.vibe.speech.ring(now, label, radius));
+    let record =
+        sky::Record { center, radius, label, large: is_large, edge: c.label, mood: c.mood, dark: p.dark, heat, ring };
     state.vibe.sky.paint(&painter, record, &all, clock, level);
     let lens = state.vibe.sky.lens;
 
@@ -983,11 +1059,15 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
             resp.on_hover_cursor(CursorIcon::PointingHand);
             highlighted
         };
+        // The ring of a message brightens each groove it passes, and stays with the agent it is for.
+        let passing = ring.map_or(0.0, |(r, power)| (1.0 - (r - at).abs() / 26.0).max(0.0) * power);
+        let lit = if is_selected { state.vibe.speech.lit(now, at, label, radius) } else { 0.0 };
         let strength = match (is_selected || is_hovered, is_busy) {
             (true, _) => 0.55,
             (_, true) => 0.32,
             _ => 0.14,
         };
+        let strength = f32::min(strength + 0.45 * passing.max(lit), 1.0);
         if is_selected {
             cue = Some((lens.pull(around(center, at, 0.0)), groove.color));
             let points = arc(center, at, 0.0, 0.62 * TAU, lens);
@@ -998,7 +1078,11 @@ fn show_record(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_
         for (from, to, part) in [(0.0, 0.62, 1.0), (0.62, 0.70, 0.7), (0.70, 0.77, 0.4), (0.77, 0.83, 0.15)] {
             let color = groove.color.gamma_multiply(strength * part);
             let points = arc(center, at, from * TAU, to * TAU, lens);
-            painter.add(Shape::line(points, Stroke::new(if is_selected { 1.6 } else { 1.0 }, color)));
+            if lit > 0.0 {
+                let glow = groove.color.gamma_multiply(0.42 * lit * part);
+                painter.add(Shape::line(points.clone(), Stroke::new(if is_large { 13.0 } else { 7.0 }, glow)));
+            }
+            painter.add(Shape::line(points, Stroke::new(if is_selected { 1.6 + 1.4 * lit } else { 1.0 }, color)));
         }
         for note in &groove.notes {
             let age = clock - note.at;
@@ -1151,6 +1235,7 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
     let phase = state.dictation.phase.clone();
     let hands_free = state.dictation.listen_mode == ListenMode::HandsFree;
     let energy = state.dictation.energy;
+    let heat = state.vibe.speech.heat;
     let is_recording = phase == DictationPhase::Recording;
     let is_open = is_recording || phase == DictationPhase::Listening;
     let painter = ui.painter();
@@ -1170,6 +1255,8 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
         _ if resp.hovered() => c.label.lerp_to_gamma(Color32::WHITE, 0.18),
         _ => c.label,
     };
+    let fill = fill.lerp_to_gamma(Color32::WHITE, 0.8 * heat);
+    let radius = radius * (1.0 + 0.09 * heat);
     let keycap = state.vibe.potato && state.vibe.panel.is_some() && !is_recording;
     let pressed = resp.is_pointer_button_down_on();
     let depth = if motion::is_on() {
@@ -1204,12 +1291,14 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
     let lift = if is_large { 8.0 } else { 0.0 };
     paint_icon(ui, icon, center - Vec2::new(0.0, lift), if is_large { 22.0 } else { 16.0 }, c.on_label);
     let (word, tip) = match &phase {
+        DictationPhase::Recording if state.vibe.ends.is_some() => ("Wait", "Turning speech into text"),
+        DictationPhase::Recording if state.vibe.held.is_some() => ("Release", "Let go of Space to send what you said"),
         DictationPhase::Recording => ("Enter", "Send what you said"),
         DictationPhase::Transcribing => ("Wait", "Turning speech into text"),
         DictationPhase::Listening => ("On", "The microphone is open and sends when you pause. Click to close it."),
         DictationPhase::Error(_) => ("Retry", "Try the microphone again"),
         DictationPhase::Muted if hands_free => ("Off", "Open the microphone"),
-        DictationPhase::Muted => ("Space", "Talk to the chosen agent"),
+        DictationPhase::Muted => ("Space", "Talk to the chosen agent. Hold Space and let go to send, or tap it and press Enter."),
     };
     if is_large {
         let font = ui_font(Weight::SemiBold, 11.5);
@@ -1217,7 +1306,8 @@ fn show_label(ui: &mut Ui, state: &mut AppState, center: Pos2, radius: f32, is_l
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), tip));
     let shortcut = match phase {
-        DictationPhase::Recording => Some("Enter"),
+        DictationPhase::Recording if state.vibe.held.is_none() => Some("Enter"),
+        DictationPhase::Recording => None,
         DictationPhase::Transcribing => None,
         _ => Some("Space"),
     };
@@ -1266,6 +1356,13 @@ fn show_legend(ui: &Ui, state: &AppState, rect: Rect, c: &Colors) {
 /// What the user says, what the chosen agent said last, or what this is.
 fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: f64, connected: bool) {
     let is_record = state.vibe.layout == VibeLayout::Record;
+    if state.dictation.is_recording() || state.dictation.is_transcribing() || state.vibe.speech.has_words() {
+        show_speech(ui, state, rect, c, now);
+        return;
+    }
+    if state.vibe.speech.is_flying() {
+        return;
+    }
     let width = (rect.width() - 80.0).clamp(240.0, 720.0);
     let area = Rect::from_center_size(rect.center(), Vec2::new(width, rect.height()));
     let layout = Layout::top_down(Align::Center);
@@ -1276,18 +1373,6 @@ fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: 
         ui.add(egui::Label::new(text).wrap().selectable(false));
     };
 
-    let partial = state.dictation.partial_text.trim();
-    if state.dictation.is_recording() || state.dictation.is_transcribing() {
-        let words = match partial {
-            "" if state.dictation.is_recording() => "Listening",
-            "" => "Turning speech into text",
-            partial => partial,
-        };
-        line(tail(words, 170), Weight::Medium, 18.0, c.text);
-        let keys = if state.dictation.is_recording() { "Enter sends, Esc cancels" } else { "Esc cancels" };
-        line(keys, Weight::Regular, 12.5, c.muted);
-        return;
-    }
     if let Some(echo) = &state.vibe.sent_echo {
         let left = 1.0 - ((now - echo.started) / ECHO_STAYS) as f32;
         line(&head(&echo.text, 170), Weight::Medium, 16.0, c.text.gamma_multiply((left * 3.0).clamp(0.0, 1.0)));
@@ -1306,7 +1391,7 @@ fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: 
     }
     if is_record && state.vibe.potato && now - state.vibe.entered < INTRO {
         line("Each column follows an agent. Flip its numbered switch to select it.", Weight::Medium, 15.0, c.text);
-        line("Space to talk  ·  P to switch back to the record", Weight::Regular, 13.0, c.muted);
+        line("Hold Space to talk  ·  P to switch back to the record", Weight::Regular, 13.0, c.muted);
         return;
     }
     if is_record && now - state.vibe.entered < INTRO {
@@ -1344,6 +1429,38 @@ fn show_caption(ui: &mut Ui, state: &mut AppState, rect: Rect, c: &Colors, now: 
         if !state.vibe.potato && motion::is_on() {
             state.vibe.sky.caption(words);
         }
+    }
+}
+
+/// What the user says, in large words above the keys that end it.
+fn show_speech(ui: &Ui, state: &mut AppState, rect: Rect, c: &Colors, now: f64) {
+    let is_record = state.vibe.layout == VibeLayout::Record;
+    let (size, rows) = if is_record { ((rect.width() / 34.0).clamp(20.0, 30.0), 3) } else { (22.0, 2) };
+    let is_recording = state.dictation.is_recording() && !state.vibe.speech.has_left();
+    let painter = ui.painter();
+    if !is_record {
+        // The conversation fades out behind the words.
+        let top = rect.top() - 20.0;
+        fade_out(painter, rect.with_min_y(top - 36.0).with_max_y(top), Color32::TRANSPARENT, c.bg);
+        painter.rect_filled(rect.with_min_y(top).with_max_y(rect.top()), 0.0, c.bg);
+    }
+    let keys = Pos2::new(rect.center().x, rect.bottom() - if is_record { 20.0 } else { 10.0 });
+    let hint = match (is_recording, state.vibe.held.is_some()) {
+        (true, true) => "Let go of Space to send, Esc cancels",
+        (true, false) => "Enter sends, Esc cancels",
+        _ if state.dictation.is_active() => "Esc cancels",
+        _ => "",
+    };
+    painter.text(keys, Align2::CENTER_CENTER, hint, ui_font(Weight::Regular, 12.5), c.muted);
+    let width = (rect.width() - 80.0).clamp(240.0, 34.0 * size);
+    let high = size * 1.26 * rows as f32;
+    let area = Rect::from_center_size(Pos2::new(rect.center().x, keys.y - 12.0 - high * 0.5), Vec2::new(width, high));
+    if state.vibe.speech.has_words() {
+        let dt = ui.input(|i| i.stable_dt).min(0.1);
+        state.vibe.speech.show(painter, area, size, rows, c, dt, now);
+    } else if !state.vibe.speech.has_left() {
+        let text = if is_recording { "Listening" } else { "Turning speech into text" };
+        painter.text(area.center(), Align2::CENTER_CENTER, text, ui_font(Weight::Medium, size), c.muted);
     }
 }
 
@@ -2132,6 +2249,102 @@ mod tests {
         assert!(state.vibe.active && !state.dictation.is_transcribing());
         frame(&ctx, &mut state, 1.1, &[Key::Escape]);
         assert!(!state.vibe.active);
+    }
+
+    /// Vibe Mode with an open microphone that has no recorder behind it.
+    fn open_microphone(ctx: &egui::Context) -> (AppState, Sent) {
+        let (mut state, sent) = window();
+        state.config.animate_interface = true;
+        state.connection = ConnectionState::Connected(Default::default());
+        state.enter_vibe_mode(ctx);
+        state.vibe.entered = -20.0;
+        state.dictation.phase = DictationPhase::Listening;
+        (state, sent)
+    }
+
+    fn space(ctx: &egui::Context, state: &mut AppState, time: f64, pressed: bool) -> Vec<ClippedShape> {
+        let modifiers = Modifiers::NONE;
+        draw(ctx, state, time, vec![egui::Event::Key { key: Key::Space, physical_key: None, pressed, repeat: false, modifiers }])
+    }
+
+    /// Lets the microphone hear a word, and the daemon the text so far.
+    fn speak(state: &mut AppState, text: &str) {
+        let pcm: Vec<u8> = (0..2560i32).flat_map(|i| (((i % 40) * 400) as i16).to_le_bytes()).collect();
+        for part in pcm.chunks(1280) {
+            let _ = state.dictation.ingest_frame(crate::dictation::analyze_pcm16_frame(part), true);
+        }
+        state.dictation.partial_text = text.to_owned();
+    }
+
+    #[test]
+    fn a_held_space_sends_when_it_is_let_go_and_a_tap_keeps_the_microphone_open() {
+        let ctx = egui::Context::default();
+        let (mut state, _sent) = open_microphone(&ctx);
+        space(&ctx, &mut state, 1.0, true);
+        assert!(state.dictation.is_recording());
+        for i in 1..5 {
+            space(&ctx, &mut state, 1.0 + 0.2 * f64::from(i), true);
+            assert!(state.dictation.is_recording(), "a held key repeats");
+        }
+        speak(&mut state, "fix it");
+        space(&ctx, &mut state, 2.0, false);
+        assert!(state.dictation.is_recording(), "the last sound still comes in");
+        frame(&ctx, &mut state, 2.0 + TAIL + 0.01, &[]);
+        assert!(state.dictation.is_transcribing());
+
+        let (mut state, _sent) = open_microphone(&ctx);
+        space(&ctx, &mut state, 3.0, true);
+        space(&ctx, &mut state, 3.1, false);
+        frame(&ctx, &mut state, 5.0, &[]);
+        assert!(state.dictation.is_recording(), "that was a tap");
+        speak(&mut state, "fix it");
+        space(&ctx, &mut state, 5.1, true);
+        assert!(state.dictation.is_transcribing());
+        space(&ctx, &mut state, 5.2, false);
+    }
+
+    #[test]
+    fn spoken_words_stand_large_then_fly_to_the_label_and_light_it_up_when_sent() {
+        for layout in [VibeLayout::Record, VibeLayout::Stream] {
+            let ctx = egui::Context::default();
+            let (mut state, _sent) = open_microphone(&ctx);
+            state.vibe.layout = layout;
+            space(&ctx, &mut state, 1.0, true);
+            speak(&mut state, "fix the build");
+            let word = |shapes: &[ClippedShape]| {
+                shapes.iter().find_map(|shape| match &shape.shape {
+                    Shape::Text(text) if text.galley.text() == "build" => {
+                        let rect = shape.shape.visual_bounding_rect();
+                        assert!(shape.clip_rect.intersects(rect));
+                        Some((rect.center(), text.galley.size().y))
+                    }
+                    _ => None,
+                })
+            };
+            let mut shapes = Vec::new();
+            for i in 1..30 {
+                shapes = frame(&ctx, &mut state, 1.0 + f64::from(i) / 60.0, &[]);
+            }
+            let (stood, height) = word(&shapes).expect("the words are on screen");
+            assert!(height > 24.0, "{height}");
+            space(&ctx, &mut state, 1.6, false);
+            let shapes = frame(&ctx, &mut state, 2.1, &[]);
+            let (flew, _) = word(&shapes).expect("the word is on its way");
+            let middle = ctx.read_response(Id::unique("vibe_label")).unwrap().rect.center();
+            assert!((flew - middle).length() < (stood - middle).length() - 5.0);
+            for i in 0..60 {
+                frame(&ctx, &mut state, 2.2 + f64::from(i) / 60.0, &[]);
+            }
+            assert!(state.vibe.speech.heat < 0.7, "nothing went out yet");
+            handle_final_transcript(&ctx, &mut state, "Fix the build.".to_owned(), 3.2);
+            state.dictation.phase = DictationPhase::Muted;
+            frame(&ctx, &mut state, 3.21, &[]);
+            assert!(state.vibe.speech.heat > 0.8);
+            for i in 0..200 {
+                frame(&ctx, &mut state, 3.3 + f64::from(i) / 60.0, &[]);
+            }
+            assert!(!state.vibe.speech.moves(), "the light goes out again");
+        }
     }
 
     #[test]

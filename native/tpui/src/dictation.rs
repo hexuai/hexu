@@ -380,7 +380,8 @@ pub fn analyze_pcm16_frame(pcm: &[u8]) -> AudioFrame {
 pub enum ListenMode {
     /// Mic stays armed; speech automatically opens dictation and a pause sends it.
     HandsFree,
-    /// Space or a click starts, and the same ends and sends. The microphone is closed in between.
+    /// Space or a click starts, and the same ends and sends, as does letting go of a held Space.
+    /// The microphone is closed in between.
     TapToTalk,
 }
 
@@ -436,6 +437,8 @@ pub struct DictationController {
     pub phase: DictationPhase,
     pub backend_name: Option<String>,
     pub partial_text: String,
+    /// How many messages were begun, which tells one from the next.
+    pub messages: u64,
     /// Smoothed overall vocal energy in `0.0..=1.0`.
     pub energy: f32,
     /// Smoothed 24-band spectrum for radial/ribbon visualizers.
@@ -465,6 +468,7 @@ impl DictationController {
             phase: DictationPhase::Muted,
             backend_name: None,
             partial_text: String::new(),
+            messages: 0,
             energy: 0.0,
             bands: [0.0; BAND_COUNT],
             keep_mic_warm: false,
@@ -693,6 +697,7 @@ impl DictationController {
             self.pre_roll.clear();
         }
         self.partial_text.clear();
+        self.messages += 1;
         self.phase = DictationPhase::Recording;
         self.stream = Some(ActiveStream {
             id: id.clone(),
@@ -806,8 +811,10 @@ impl DictationController {
 
         let frame_dt = FRAME_SAMPLES as f32 / SAMPLE_RATE;
         // The speech threshold follows the noise floor of the room.
-        let speech_start_thresh = (self.noise_floor * 2.5 + 0.095).clamp(0.11, 0.38) + self.playback * 0.5;
-        let speech_keep_thresh = (self.noise_floor * 1.9 + 0.065).clamp(0.08, 0.28);
+        // The music goes on meanwhile, and must not pass for speech either way.
+        let music = self.playback * 0.5;
+        let speech_start_thresh = (self.noise_floor * 2.5 + 0.095).clamp(0.11, 0.38) + music;
+        let speech_keep_thresh = (self.noise_floor * 1.9 + 0.065).clamp(0.08, 0.28) + music;
 
         match self.phase {
             DictationPhase::Listening => {
@@ -1083,6 +1090,27 @@ mod tests {
         assert!(ctrl.ingest_frame(heard.clone(), true).is_empty());
         ctrl.playback = 0.0;
         assert!(!ctrl.ingest_frame(heard, true).is_empty());
+    }
+
+    #[test]
+    fn music_from_the_loudspeakers_does_not_keep_a_message_open() {
+        let heard = synthetic_frame(0.05, 440.0);
+        let is_open = |playback| {
+            let mut ctrl = DictationController::new();
+            ctrl.listen_mode = ListenMode::HandsFree;
+            ctrl.phase = DictationPhase::Listening;
+            ctrl.playback = playback;
+            for _ in 0..8 {
+                let _ = ctrl.ingest_frame(synthetic_frame(0.6, 440.0), true);
+            }
+            assert!(ctrl.is_recording());
+            for _ in 0..42 {
+                let _ = ctrl.ingest_frame(heard.clone(), true);
+            }
+            ctrl.is_recording()
+        };
+        assert!(is_open(0.0), "a voice as loud as that keeps it open");
+        assert!(!is_open(0.6));
     }
 
     /// An open microphone without a recorder behind it, and what tells it to stop.
