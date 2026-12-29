@@ -179,6 +179,8 @@ const INTERN_DYNAMIC_START: usize = 128;
 const INTERN_TABLE_SIZE: usize = 4096;
 const INTERN_MIN_BYTES: usize = 2;
 const INTERN_MAX_BYTES: usize = 256;
+/// Interned bytes that the decoder may hold before it drops those of evicted strings.
+const INTERN_ARENA_COMPACT_BYTES: usize = 2 * 1024 * 1024;
 
 const COMPACT_STATUS: [&str; 14] = [
     "idle",
@@ -1769,13 +1771,28 @@ impl InternDecoder {
         }
     }
 
+    /// Drops the bytes of evicted strings once the arena is large. This moves the live strings, so
+    /// call it only between frames, when no `InternSlotRef` is held.
+    #[inline]
+    fn compact_arena(&mut self) {
+        if self.arena.len() <= INTERN_ARENA_COMPACT_BYTES {
+            return;
+        }
+        // Slots are filled in ring order, so the live strings are the end of the arena, and the
+        // next slot to overwrite holds the first of them.
+        let Some(&(live_start, _)) = self.dyn_ranges.get(self.next_slot - INTERN_DYNAMIC_START) else {
+            return;
+        };
+        self.arena.drain(..live_start as usize);
+        for (start, end) in &mut self.dyn_ranges {
+            *start -= live_start;
+            *end -= live_start;
+        }
+    }
+
     #[inline(always)]
     fn push_dynamic(&mut self, raw: &str) -> usize {
         let idx = self.next_slot - INTERN_DYNAMIC_START;
-        // Reset arena when wrapping full 3,968-slot ring and arena grows large
-        if self.arena.len() > 2 * 1024 * 1024 && idx == 0 {
-            self.arena.clear();
-        }
         let start = self.arena.len() as u32;
         self.arena.extend_from_slice(raw.as_bytes());
         let end = self.arena.len() as u32;
@@ -3200,6 +3217,7 @@ impl TurbopaseoClientSession {
         is_batch: bool,
         out: &mut Vec<TpInboundMessage>,
     ) -> Result<(), &'static str> {
+        self.rx_intern.compact_arena();
         if is_batch {
             let count = r.varuint()? as usize;
             if count > 4096 {
@@ -3336,6 +3354,7 @@ impl TurbopaseoClientSession {
         is_batch: bool,
         on_msg: &mut impl FnMut(TpInboundRef<'_>),
     ) -> Result<(), &'static str> {
+        self.rx_intern.compact_arena();
         if is_batch {
             let count = r.varuint()? as usize;
             if count > 4096 {
@@ -5999,6 +6018,77 @@ mod tests {
             assert_eq!(dec.read_str(&mut r).unwrap(), expected);
         }
         assert_eq!(r.remaining(), 0);
+    }
+
+    #[test]
+    fn timeline_reads_interned_key_after_the_arena_is_full() {
+        fn decode(dec: &mut TurbopaseoClientSession, frame: &[u8]) -> TpInboundMessage {
+            let mut decoded = None;
+            dec.decode_frame_ref(frame, |m| {
+                if let TpInboundRef::Owned(msg) = m {
+                    decoded = Some(msg);
+                }
+            })
+            .unwrap();
+            decoded.expect("an owned message")
+        }
+        let object = |key: &str| Value::Object(Map::from_iter([(key.to_owned(), Value::Null)]));
+        // The third round starts with more than 2 MiB of strings.
+        let key = |i: usize| {
+            let digits = match i {
+                0..=184 => 5,
+                185 => 224,
+                _ => 255,
+            };
+            format!("k{i:0digits$}")
+        };
+        let slots = INTERN_TABLE_SIZE - INTERN_DYNAMIC_START;
+        let mut enc = InternEncoder::new();
+        let mut dec = TurbopaseoClientSession::with_version(3);
+        for key in (0..3 * slots).map(key).chain(["new-key-1".to_owned()]) {
+            let mut frame = vec![TP_MAGIC, TP_FLAG_V3, s2c::GENERIC_TOP];
+            write_tpv(&mut frame, &mut enc, &object(&key));
+            let TpInboundMessage::GenericTop(value) = decode(&mut dec, &frame) else {
+                panic!("expected GenericTop");
+            };
+            assert_eq!(value, object(&key));
+        }
+
+        let live = object(&key(2 * slots + 1));
+        let mut frame = vec![TP_MAGIC, TP_FLAG_V3, s2c::FETCH_TIMELINE_RESP];
+        frame.extend_from_slice(&[0, 0, 0, 1]); // flags, flags2, empty agent id, one entry
+        frame.extend_from_slice(&[(1 << 2) | (1 << 3), 0]); // implied seq range, empty timestamp
+        frame.extend_from_slice(&[9, 0, 0, 0]); // plugin item with empty ids and kind
+        let data_start = frame.len();
+        write_tpv(&mut frame, &mut enc, &live);
+        assert_eq!(frame.len() - data_start, 4, "the key must be an intern reference");
+        let TpInboundMessage::FetchTimelineResponse { entries, .. } = decode(&mut dec, &frame) else {
+            panic!("expected FetchTimelineResponse");
+        };
+        assert!(matches!(&entries[0].item, TimelineItem::Plugin { data, .. } if *data == live));
+    }
+
+    #[test]
+    fn intern_arena_stays_bounded_and_keeps_every_live_string() {
+        let slots = INTERN_TABLE_SIZE - INTERN_DYNAMIC_START;
+        let path = |i: usize| format!("é{i:0254}");
+        let mut enc = InternEncoder::new();
+        let mut dec = TurbopaseoClientSession::with_version(3);
+        for i in 0..6 * slots {
+            // A new string, then the oldest one that the encoder still references.
+            for expected in [path(i), path((i + 1).saturating_sub(slots))] {
+                let mut frame = vec![TP_MAGIC, TP_FLAG_V3, s2c::DIFF_CHUNK, 1];
+                enc.write(&mut frame, &expected);
+                write_varuint(&mut frame, 0);
+                let mut matches = false;
+                dec.decode_frame_ref(&frame, |m| {
+                    matches = matches!(m, TpInboundRef::DiffChunk { path, .. } if path == expected);
+                })
+                .unwrap();
+                assert!(matches, "string {i}");
+            }
+            assert!(dec.rx_intern.arena.len() <= INTERN_ARENA_COMPACT_BYTES + INTERN_MAX_BYTES);
+        }
     }
 
     #[test]
