@@ -377,6 +377,8 @@ The sidebar is made for hundreds of workspaces:
 - A project with one workspace takes one row. Workspaces with one kind of name, such as
   "Films: Shore" and "Films: Flora", share a row with a dot for the status of each. Three or more
   make a bundle. Click it to open it, or turn off **Bundle related** in the menu of the list.
+- A blue dashed ring with a number at the right of a workspace counts what its agents wait for:
+  background tasks and other agents.
 - Each word of the filter can match the name, project, branch or an agent, so `holiday films` finds
   "Films: Shore" in the project Holiday.
 - **Group by → Activity** sorts by when you last visited a workspace or wrote to it, and folds what
@@ -619,7 +621,7 @@ Click to save or press Esc to cancel. **Afterburner** pairs navy panels with amb
 
 Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. While an agent works, a light circles its message box. It closes into a ring when the turn ends: green when done, amber for a question, red for a failure. Changes are in place and clickable from the first frame. Disable animation in **Settings → Motion**.
 
-**Low dopamine mode** shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine and the sidebar its traffic graph, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
+**Zen mode** shows the whole window in shades of grey, pictures and browser pages included, and holds it still. Spinners, pulses, the text cursor and scrolling stop moving, the empty page loses its turbine and the sidebar its traffic graph, Vibe Mode keeps to the Potato panel, and a failed, rate limited, finished or idle agent has a mark of its own shape instead of a coloured dot. Turn it on in **Settings → Appearance** or from the command palette (Ctrl+K). Your theme and motion settings return when you turn it off. Pages in the browser still play their own animations.
 
 Tabs open when the mouse button goes down. On Linux with an unlimited `ulimit -l`, the app keeps its
 memory out of swap, so that switching stays fast while other programs need the memory. It stops doing

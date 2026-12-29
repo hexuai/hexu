@@ -306,7 +306,7 @@ pub fn stays_live() {
 }
 
 /// Paints something that looks different in each frame, and stays in `area`. Only this is painted
-/// again while the part around it is kept. Keeps frames coming while it is in view. In low dopamine mode
+/// again while the part around it is kept. Keeps frames coming while it is in view. In Zen mode
 /// it is a still picture like everything else.
 pub fn moving(painter: &Painter, area: Rect, time: f64, paint: impl Fn(&Painter, f64) + 'static) {
     if motion::is_calm() {

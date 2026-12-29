@@ -2251,6 +2251,8 @@ pub struct WorkspaceIndex {
     pub all_agent_count: usize,
     pub best_agent_status: Option<AgentStatus>,
     pub latest_agent_updated_secs: Option<i64>,
+    /// Background tasks and other agents that its agents wait to hear from.
+    pub waiting_on: usize,
 }
 
 /// What the compiled plugins last got to see of the app.
@@ -6827,6 +6829,11 @@ impl AppState {
         }
     }
 
+    /// How many background tasks and other agents the agents of a workspace wait for. O(1) indexed lookup.
+    pub fn workspace_waiting_on(&self, workspace_id: &str) -> usize {
+        self.workspace_index.get(workspace_id).map_or(0, |index| index.waiting_on)
+    }
+
     /// Most recent activity timestamp (Unix seconds) across a workspace and its agents. O(1) indexed lookup.
     pub fn workspace_updated_secs(&self, workspace_id: &str) -> Option<i64> {
         let ws_secs = self.workspace_own_updated_secs.get(workspace_id).copied();
@@ -7305,6 +7312,8 @@ impl AppState {
             || self.subagents.is_orphan(&snap.id)
             || !self.subagents.of(&snap.id).is_empty()
             || crate::subagents::parent_id(&snap).is_some()
+            // The index has to be right by the time the workspace arrives.
+            || snap.workspace_id.as_ref().is_some_and(|id| !self.workspaces.contains_key(id))
         {
             return Err((snap, proj));
         }
@@ -7444,7 +7453,9 @@ impl AppState {
             if let Some(slot) = ws_index.get_mut(&ws_id) {
                 let mut best = None;
                 let mut latest = None;
+                slot.waiting_on = 0;
                 for aid in &slot.top_level_agents {
+                    slot.waiting_on += self.agents.get(aid).map_or(0, |e| e.snapshot.workspace_waits_for());
                     let st = self.agent_status(aid);
                     best = Some(match best {
                         Some(prev) => AgentStatus::min(prev, st),
@@ -7613,6 +7624,7 @@ impl AppState {
             slot.all_agent_count = 0;
             slot.best_agent_status = None;
             slot.latest_agent_updated_secs = None;
+            slot.waiting_on = 0;
         }
         ws_index.reserve(self.workspaces.len().saturating_sub(ws_index.len()));
         for (id, entry) in &self.agents {
@@ -7626,6 +7638,7 @@ impl AppState {
                 ws_index.entry(ws_id.to_owned()).or_default()
             };
             slot.all_agent_count += 1;
+            slot.waiting_on += entry.snapshot.workspace_waits_for();
             slot.best_agent_status = Some(match slot.best_agent_status {
                 Some(prev) => prev.min(status),
                 None => status,
@@ -12815,6 +12828,63 @@ mod tests {
         let mut expected = crate::pane::Changes::default();
         expected.everything();
         assert_eq!(changes(&other, &mut state), expected);
+    }
+
+    #[test]
+    fn a_workspace_adds_up_what_its_agents_wait_for() {
+        let (cmd_tx, _sent) = tokio::sync::mpsc::unbounded_channel();
+        let (events, event_rx) = crossbeam_channel::unbounded();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            Some(DaemonClientHandle { cmd_tx, event_rx }),
+            AppConfig::default(),
+        );
+        let ctx = egui::Context::default();
+        let agent = |id: &str, more: serde_json::Value| -> AgentSnapshot {
+            let mut agent = serde_json::json!({ "id": id, "status": "idle", "workspaceId": "ws" });
+            agent.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(agent).expect("an agent")
+        };
+        let waits_after = |state: &mut AppState, event: DaemonEvent| {
+            events.send(event).unwrap();
+            state.drain_daemon_events(&ctx);
+            let kept = state.workspace_waiting_on("ws");
+            state.rebuild_sorted_agents();
+            assert_eq!(kept, state.workspace_waiting_on("ws"), "an update and a rebuild agree");
+            kept
+        };
+        let upsert = |agent: AgentSnapshot| DaemonEvent::AgentUpsert(agent, None);
+
+        assert_eq!(state.workspace_waiting_on("ws"), 0);
+        assert_eq!(waits_after(&mut state, upsert(agent("a", serde_json::json!({ "waitingOn": 3 })))), 3);
+        // An older daemon reports no more than background tasks, of which only the running ones count.
+        let tasks = serde_json::json!({ "backgroundWork": { "count": 5, "runningCount": 1 } });
+        assert_eq!(waits_after(&mut state, upsert(agent("b", tasks))), 4);
+        // Its agents can be known before the workspace is, and change until then.
+        assert_eq!(waits_after(&mut state, upsert(agent("a", serde_json::json!({ "waitingOn": 6 })))), 7);
+        assert_eq!(waits_after(&mut state, upsert(agent("a", serde_json::json!({ "waitingOn": 3 })))), 4);
+        let ws = serde_json::json!({ "id": "ws", "name": "harbour", "workspaceDirectory": "/tmp/repo" });
+        let ws = serde_json::from_value(ws).expect("a workspace");
+        assert_eq!(waits_after(&mut state, DaemonEvent::WorkspaceUpsert(ws)), 4);
+        // The daemon's own number includes the tasks.
+        let both = serde_json::json!({ "waitingOn": 2, "backgroundWork": { "count": 2 } });
+        assert_eq!(waits_after(&mut state, upsert(agent("b", both))), 5);
+        let delta = crate::turbopaseo::AgentFastDelta { id: "a".into(), waiting_on: Some(1), ..Default::default() };
+        assert_eq!(waits_after(&mut state, DaemonEvent::AgentFastDelta(delta)), 3);
+        // A background agent reports to its creator, a subagent counts like any other agent.
+        let hidden = serde_json::json!({ "waitingOn": 9, "background": true });
+        assert_eq!(waits_after(&mut state, upsert(agent("c", hidden))), 3);
+        let child = serde_json::json!({ "waitingOn": 4, "labels": { "paseo.parent-agent-id": "a" } });
+        assert_eq!(waits_after(&mut state, upsert(agent("d", child))), 7);
+        let other = serde_json::json!({ "waitingOn": 8, "workspaceId": "elsewhere" });
+        assert_eq!(waits_after(&mut state, upsert(agent("e", other))), 7);
+        for id in ["a", "b", "d"] {
+            waits_after(&mut state, upsert(agent(id, serde_json::json!({ "waitingOn": 0 }))));
+        }
+        assert_eq!(state.workspace_waiting_on("ws"), 0);
     }
 
     #[test]

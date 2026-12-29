@@ -527,16 +527,16 @@ fn show_appearance_section(
     section_gap(ui);
     section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
-        let title = "Low dopamine mode";
+        let title = "Zen mode";
         let detail = "Shades of grey, no animations and no effects. Your theme and motion settings return when you turn it off.";
         setting_row(ui, p, title, detail, |ui| {
-            action.config_changed |= toggle_switch(ui, p, &mut config.low_dopamine, title);
+            action.config_changed |= toggle_switch(ui, p, &mut config.zen_mode, title);
         });
     });
     section_gap(ui);
-    let calm = config.low_dopamine;
+    let calm = config.zen_mode;
     let detail =
-        if calm { "Off in low dopamine mode." } else { "Clicks and keys act at once, with or without motion." };
+        if calm { "Off in Zen mode." } else { "Clicks and keys act at once, with or without motion." };
     section_heading(ui, p, "Motion", detail);
     card(ui, p, |ui| {
         if calm {

@@ -933,7 +933,7 @@ pub fn apply_palette(
     apply_calm(ctx);
 }
 
-/// Lets views jump to their place and the text cursor stand still in low dopamine mode.
+/// Lets views jump to their place and the text cursor stand still in Zen mode.
 pub fn apply_calm(ctx: &egui::Context) {
     let calm = crate::motion::is_calm();
     ctx.all_styles_mut(|style| {
