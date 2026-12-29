@@ -113,6 +113,11 @@ fn beside(avail: f32) -> Option<Beside> {
     (column >= 600.0).then(|| Beside { column, preview, shift: ((preview + GAP) * 0.5).round() })
 }
 
+/// Opens the wizard with the settings as they are.
+pub(super) fn open(state: &mut AppState) {
+    state.setup = Some(Box::new(Wizard::new(&state.config)));
+}
+
 impl Wizard {
     pub(crate) fn new(config: &AppConfig) -> Self {
         Self {

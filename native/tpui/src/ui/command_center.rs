@@ -96,6 +96,7 @@ enum Command {
     ZoomReset,
     Refresh,
     Settings,
+    SetupWizard,
     ToggleHud,
     Stroll,
     ToggleVibeMode,
@@ -270,7 +271,7 @@ pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
 }
 
 impl Command {
-    const ALL: [Self; 79] = [
+    const ALL: [Self; 80] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -355,6 +356,7 @@ impl Command {
     /// Secondary system commands appended after primary commands.
     const SYSTEM: [Self; 6] = [
         Self::Settings,
+        Self::SetupWizard,
         Self::ToggleHud,
         Self::Stroll,
         Self::ToggleVibeMode,
@@ -522,6 +524,7 @@ impl Command {
             Self::ZoomReset => "Reset zoom",
             Self::Refresh => "Refresh",
             Self::Settings => "Settings",
+            Self::SetupWizard => "Setup wizard",
             Self::ToggleHud => "Toggle frame timing",
             Self::Stroll => "Go for a paseo",
             Self::ToggleVibeMode => "Vibe mode",
@@ -605,6 +608,7 @@ impl Command {
             Self::ZoomReset => "scale 100% default",
             Self::Refresh => "reload sync daemon reconnect",
             Self::Settings => "preferences config options",
+            Self::SetupWizard => "first run welcome onboarding presets daemon dictation migrate",
             Self::ToggleHud => "fps performance benchmark stats overlay",
             Self::Stroll => "walk promenade easter egg animation",
             Self::ToggleVibeMode => "vibe fullscreen voice music record sound ambient hands free",
@@ -682,6 +686,7 @@ impl Command {
             Self::ZoomIn | Self::ZoomOut | Self::ZoomReset => Icon::Type,
             Self::Refresh => Icon::RefreshCw,
             Self::Settings => Icon::Settings,
+            Self::SetupWizard => Icon::Sparkles,
             Self::ToggleHud => Icon::Gauge,
             Self::Stroll => Icon::Bot,
             Self::ToggleVibeMode => Icon::Disc3,
@@ -3778,6 +3783,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::Refresh => state.refresh(),
         Command::Settings => state.active_view = ActiveView::Settings,
+        Command::SetupWizard => super::setup::open(state),
         Command::Restart => state.restart_requested = true,
         Command::ToggleVibeMode => state.toggle_vibe_mode(ctx),
         Command::ToggleYoloMode => state.request_toggle_yolo_mode(),

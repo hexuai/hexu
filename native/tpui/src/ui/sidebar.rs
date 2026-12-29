@@ -2843,7 +2843,10 @@ mod tests {
                 });
                 out.textures_delta.clear();
                 let color = out.shapes.iter().find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.galley.job.sections[0].format.color),
+                    egui::Shape::Text(text) if text.galley.text() == label => {
+                        let own = text.galley.job.sections[0].format.color;
+                        Some(if own == egui::Color32::PLACEHOLDER { text.fallback_color } else { own })
+                    }
                     _ => None,
                 });
                 let color = color.unwrap_or_else(|| panic!("no {label}"));

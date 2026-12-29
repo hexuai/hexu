@@ -954,7 +954,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ui.ctx().request_repaint();
     }
     if action.start_setup {
-        state.setup = Some(Box::new(setup::Wizard::new(&state.config)));
+        setup::open(state);
         ui.ctx().request_repaint();
     }
     state.restart_requested |= action.restart;
