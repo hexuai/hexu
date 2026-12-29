@@ -1145,7 +1145,7 @@ fn apply_actions(
         state.select_agent(id);
     }
     if let Some(id) = actions.close_tab {
-        state.close_tab(&id);
+        state.ask_to_close_tab(&id);
     }
     if let Some(ws_id) = actions.new_agent_in_workspace {
         state.open_new_agent_in_workspace(Some(ws_id));

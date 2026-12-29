@@ -164,16 +164,13 @@ impl AppState {
                     Err(reason) => self.show_toast(format!("Project not removed: {reason}")),
                 }
             }
-            Ask::BackgroundWork { agent_id } => {
-                if let Ok(answer) = output {
-                    self.background_work.insert(agent_id, list(&answer, "items"));
-                }
-            }
-            Ask::StopBackgroundWork { item_id, .. } => {
+            Ask::BackgroundWork { agent_id } => match output {
+                Ok(answer) => self.take_background_work(agent_id, list(&answer, "items")),
+                Err(reason) => self.keep_unchecked_tab(&agent_id, &reason),
+            },
+            Ask::StopBackgroundWork { agent_id, item_id, .. } => {
                 self.stopping_work.remove(&item_id);
-                if let Err(reason) = output {
-                    self.show_toast(format!("Not stopped: {reason}"));
-                }
+                self.take_stop(&agent_id, &item_id, output.err());
             }
             // The daemon sends the list with the new name.
             Ask::RenameTerminal { .. } => {
@@ -190,6 +187,7 @@ impl AppState {
         self.file_hits = FileHits::default();
         self.slash_commands.clear();
         self.stopping_work.clear();
+        self.closing_tabs.clear();
         self.loss_question = None;
     }
 

@@ -1155,6 +1155,17 @@ pub struct BackgroundWorkItem {
     pub stop_token: Option<String>,
 }
 
+impl BackgroundWorkItem {
+    /// Whether it counts in [`AgentSnapshot::background_tasks`]. A heartbeat only waits for its time.
+    pub fn is_running(&self) -> bool {
+        self.kind != "heartbeat"
+    }
+
+    pub const fn is_stoppable(&self) -> bool {
+        self.can_stop && self.stop_token.is_some()
+    }
+}
+
 /// Something a plugin tells the user.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]

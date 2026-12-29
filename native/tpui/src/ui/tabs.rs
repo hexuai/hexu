@@ -2134,7 +2134,7 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
         }
         Some(Action::CloseOthers(id)) => state.close_other_tabs(&id),
         Some(Action::CloseRight(id)) => state.close_tabs_to_right(&id),
-        Some(Action::Close(id)) => state.close_tab(&id),
+        Some(Action::Close(id)) => state.ask_to_close_tab(&id),
         Some(Action::Select(id)) => state.select_agent(id),
         Some(Action::TogglePin(id)) => {
             state.tab_groups.toggle_pin(&id);
@@ -3191,19 +3191,24 @@ mod tests {
 
     /// The shapes of the tabs on the left once they are at rest, with the pointer at `pointer`.
     fn left_tabs(ctx: &egui::Context, state: &mut AppState, pointer: Pos2) -> Vec<egui::Shape> {
-        let mut shapes = Vec::new();
-        for frame in 0..60 {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 400.0))),
-                time: Some(ctx.input(|i| i.time) + 0.05),
-                events: if frame == 0 { vec![egui::Event::PointerMoved(pointer)] } else { Vec::new() },
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| show_left_tabs(ui, state));
-            out.textures_delta.clear();
-            shapes = out.shapes.into_iter().map(|clipped| clipped.shape).collect();
+        let mut shapes = left_tabs_after(ctx, state, vec![egui::Event::PointerMoved(pointer)]);
+        for _ in 1..60 {
+            shapes = left_tabs_after(ctx, state, Vec::new());
         }
         shapes
+    }
+
+    /// The shapes of the tabs on the left in the frame that gets `events`.
+    fn left_tabs_after(ctx: &egui::Context, state: &mut AppState, events: Vec<egui::Event>) -> Vec<egui::Shape> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 400.0))),
+            time: Some(ctx.input(|i| i.time) + 0.05),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| show_left_tabs(ui, state));
+        out.textures_delta.clear();
+        out.shapes.into_iter().map(|clipped| clipped.shape).collect()
     }
 
     fn texts(shapes: &[egui::Shape]) -> Vec<&str> {
@@ -3233,6 +3238,40 @@ mod tests {
             texts(&shapes),
             ["Open tabs", "2", "main task 0", "App", "fix-login task 0", "fix-login · App"]
         );
+    }
+
+    #[test]
+    fn a_tab_with_background_work_asks_before_a_click_closes_it() {
+        use egui::PointerButton::{Middle, Primary};
+        let (ctx, mut state) = state_with_workspaces(1);
+        let id = "ws-main-0";
+        let shapes = left_tabs(&ctx, &mut state, Pos2::new(900.0, 300.0));
+        let tab = shapes.iter().find_map(|shape| match shape {
+            egui::Shape::Rect(shape) if shape.rect.width() > 100.0 && shape.rect.height() == LEFT_TAB_HEIGHT => Some(shape.rect),
+            _ => None,
+        });
+        let tab = tab.expect("the selected tab");
+        let cross = Pos2::new(tab.right() - 14.0, tab.center().y);
+        let click = |state: &mut AppState, pos, button| {
+            left_tabs(&ctx, state, pos);
+            for pressed in [true, false] {
+                let event = egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+                left_tabs_after(&ctx, state, vec![event]);
+            }
+        };
+        let work = crate::protocol::BackgroundWorkSummary { count: 1, running_count: None };
+        for (pos, button) in [(tab.center(), Middle), (cross, Primary)] {
+            state.agents.get_mut(id).expect("the agent").snapshot.background_work = Some(work);
+            click(&mut state, pos, button);
+            let asked = state.loss_question.take().map(|question| question.removal);
+            assert_eq!(asked, Some(crate::loss::Removal::Tab(id.into())), "{button:?}");
+            assert!(!state.closed_tabs.contains(id));
+
+            state.agents.get_mut(id).expect("the agent").snapshot.background_work = None;
+            click(&mut state, pos, button);
+            assert!(state.loss_question.is_none() && state.closed_tabs.contains(id), "{button:?}");
+            state.select_agent(id.into());
+        }
     }
 
     #[test]

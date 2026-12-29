@@ -2519,6 +2519,8 @@ pub struct AppState {
     pub background_work: HashMap<String, Vec<crate::protocol::BackgroundWorkItem>>,
     /// Background work that was asked to stop.
     pub stopping_work: HashSet<String>,
+    /// The background work that has to stop before the tab of an agent closes, by agent.
+    pub closing_tabs: HashMap<String, HashSet<String>>,
     /// Agents with a desktop notification.
     pub alerted: HashSet<String>,
     pub presence: crate::answers::PresenceReport,
@@ -2793,6 +2795,7 @@ impl AppState {
             file_hits: crate::answers::FileHits::default(),
             background_work: HashMap::new(),
             stopping_work: HashSet::new(),
+            closing_tabs: HashMap::new(),
             alerted: HashSet::new(),
             presence: crate::answers::PresenceReport::default(),
             plugin_events: Vec::new(),
@@ -4513,7 +4516,7 @@ impl AppState {
                 DaemonEvent::Answered { ask, output } => self.take_answer(ask, output),
                 DaemonEvent::QueueUpdate(update) => self.update_queue(&update),
                 DaemonEvent::BackgroundWork { agent_id, items } => {
-                    self.background_work.insert(agent_id, items);
+                    self.take_background_work(agent_id, items);
                 }
                 DaemonEvent::AttentionRequired { agent_id, reason, body } => {
                     self.alert(agent_id, reason, body);
@@ -7504,6 +7507,7 @@ impl AppState {
         self.open_tabs.clear();
         self.tab_order.clear();
         self.closed_tabs.clear();
+        self.closing_tabs.clear();
         self.tab_groups = TabGroupsState::default();
         self.split_layout = None;
         self.broadcast.clear();
@@ -7650,6 +7654,7 @@ impl AppState {
     /// Takes a tab out of the strip. Its draft stays, as the sidebar can open it again.
     fn drop_tab(&mut self, id: &str) {
         self.closed_tabs.insert(id.to_owned());
+        self.closing_tabs.remove(id);
         self.open_tabs.retain(|t| t != id);
         self.tab_groups.remove_tab(id);
         self.tab_groups.unpin(id);

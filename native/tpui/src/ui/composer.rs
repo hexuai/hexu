@@ -1374,7 +1374,7 @@ fn show_background_work(ui: &mut Ui, state: &AppState, p: &Palette, agent_id: &s
             let height = (items.len() as f32 * ui_row(WORK_ROW_HEIGHT)).min(320.0);
             egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
                 for item in items {
-                    let can_stop = features.agent_background_work_stop && item.can_stop && item.stop_token.is_some();
+                    let can_stop = features.agent_background_work_stop && item.is_stoppable();
                     let stopping = state.stopping_work.contains(&item.id);
                     if show_background_item(ui, state, p, item, can_stop, stopping) {
                         action = Some(PillAction::StopBackgroundWork(item.clone()));

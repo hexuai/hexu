@@ -1600,7 +1600,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             if state.active_view == ActiveView::Browser {
                 browser::close_active_tab(state);
             } else if let Some(cur) = state.selected_agent_id.clone() {
-                state.close_tab(&cur);
+                state.ask_to_close_tab(&cur);
             }
         }
         if i.consume_key(Modifiers::COMMAND, Key::B) {
@@ -4258,6 +4258,18 @@ mod tests {
         run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND));
 
         assert!(state.workspace_tabs().iter().any(|id| id == "tab-0"));
+    }
+
+    #[test]
+    fn close_shortcut_asks_about_background_work() {
+        let (ctx, mut state) = state_with_tabs(1);
+        state.select_agent("tab-0".into());
+        let work = crate::protocol::BackgroundWorkSummary { count: 1, running_count: None };
+        state.agents.get_mut("tab-0").expect("the agent").snapshot.background_work = Some(work);
+
+        run_pass(&ctx, &mut state, press_with(Key::W, Modifiers::COMMAND));
+
+        assert!(state.loss_question.is_some() && !state.closed_tabs.contains("tab-0"));
     }
 
     #[test]

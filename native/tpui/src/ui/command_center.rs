@@ -3310,7 +3310,7 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         }
         Command::CloseTab => {
             if let Some(id) = state.selected_agent_id.clone() {
-                state.close_tab(&id);
+                state.ask_to_close_tab(&id);
             }
         }
         Command::CloseOtherTabs => {
