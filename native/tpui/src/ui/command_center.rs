@@ -187,7 +187,7 @@ impl Page {
 }
 
 impl Command {
-    const ALL: [Self; 75] = [
+    const ALL: [Self; 76] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -232,6 +232,7 @@ impl Command {
         Self::ExplorerTab(ExplorerTab::Files),
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::ExplorerTab(ExplorerTab::Disk),
+        Self::ExplorerTab(ExplorerTab::Processes),
         Self::TerminalTabs,
         Self::BrowserTabs,
         Self::NextAttention,
@@ -394,6 +395,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Files) => "Explorer: files",
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
+            Self::ExplorerTab(ExplorerTab::Processes) => "Explorer: workspace processes",
             Self::TerminalTabs => "Workspace terminals",
             Self::BrowserTabs => "Workspace browsers",
             Self::NextAttention => "Next agent needing attention",
@@ -482,6 +484,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Files) => "tree browse code",
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
+            Self::ExplorerTab(ExplorerTab::Processes) => "processes running spawned pid port kill",
             Self::TerminalTabs => "shell console bash",
             Self::BrowserTabs => "web browser tab preview url page",
             Self::NextAttention => "inbox unread failed waiting question approval",
@@ -558,6 +561,7 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Files) => Icon::FolderOpen,
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
+            Self::ExplorerTab(ExplorerTab::Processes) => Icon::Cpu,
             Self::TerminalTabs => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
             Self::NextAttention => Icon::Bell,
@@ -662,6 +666,10 @@ impl Command {
             )),
             Self::ExplorerTab(ExplorerTab::Changes) if !state.explorer.diff_files.is_empty() => {
                 Some((format!("{} changed", state.explorer.diff_files.len()), false))
+            }
+            Self::ExplorerTab(ExplorerTab::Processes) => {
+                let count = state.workspace_spawned_processes().len();
+                (count > 0).then(|| (format!("{count} running"), false))
             }
             Self::BrowserTabs if !state.browser.tabs.is_empty() => {
                 Some((format!("{} open", state.browser.tabs.len()), false))

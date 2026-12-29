@@ -12,19 +12,28 @@ use crate::diff_cache::{
 use crate::highlight::{append_line, is_ready};
 use crate::icons::{FileIcon, Icon};
 use crate::markdown::line_height;
+use crate::processes::{Owner, ProcessInfo};
 use crate::session::kept_scroll;
-use crate::state::{AppState, ConnectionState, ExplorerTab};
-use crate::theme::{Palette, ui_font, ui_row};
+use crate::state::{
+    ActiveView, AppState, ConnectionState, ExplorerTab, error_text, home_relative, plural,
+};
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::disk::show_disk_tab;
+use crate::ui::processes::{
+    cpu_tone, disk_text, end_button, format_cpu, format_memory, format_uptime, net_split,
+    paint_command,
+};
 use crate::ui::sidebar::BAR_HEIGHT;
 use crate::ui::fit::{self, FitPanel};
 use crate::ui::{CARD_MARGIN, frame_stats};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, TextButton, cached_no_wrap_galley,
-    context_menu, copy_button, dialog_backdrop, diff_sign_width, empty_state, hairline, has_open_menu, label_at, menu_row,
-    menu_separator, muted, neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon,
-    paint_meter, paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
-    row_galley_top, scroll_with_key, search_field, segmented_control, show_with_end_fades, tooltip,
+    ButtonKind, CONTROL_HEIGHT, IconButton, MenuRow, ScrollKey, TextButton, Tone,
+    cached_no_wrap_galley, context_menu, copy_button, dialog_backdrop, diff_sign_width,
+    empty_state, hairline, has_open_menu, hover_fill, label_at, menu_row, menu_separator, muted,
+    neutral_fill, paint_cached_text, paint_file_icon, paint_hover, paint_icon, paint_meter,
+    paint_path, paint_spinner, paint_text_fades, paint_truncated_text, paint_vertical_rule,
+    pointer_in, row_galley_top, scroll_with_key, search_field, segmented_control,
+    show_with_end_fades, text_tooltip, tooltip, truncated_galley,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -32,6 +41,9 @@ use egui::{
     Rangef, Rect, Response, Sense, Stroke, TextFormat, Ui, UiBuilder, Vec2, text::LayoutJob,
 };
 use fastframe_fonts::Weight;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -101,6 +113,7 @@ fn show_explorer(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ExplorerTab::Files => show_files_tab(ui, state),
         ExplorerTab::Changes => show_changes_tab(ui, state),
         ExplorerTab::Disk => show_disk_tab(ui, state),
+        ExplorerTab::Processes => show_processes_tab(ui, state),
     }
 }
 
@@ -130,14 +143,20 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, p: &Palette) -> TabAction {
     // The rule continues the top edge of the page beside it.
     sub_bar(ui, p, BAR_HEIGHT, |ui| {
         let changes = state.explorer.diff_files.len();
+        let processes = state.workspace_spawned_processes().len();
+        let compact = ui.available_width() < 380.0;
+        if compact {
+            ui.spacing_mut().item_spacing.x = 2.0;
+        }
         let pill = Pill::new(ui, Id::unique("explorer_pill"));
         for (tab, label, count) in [
             (ExplorerTab::Files, "Files", 0),
             (ExplorerTab::Changes, "Changes", changes),
             (ExplorerTab::Disk, "Disk", 0),
+            (ExplorerTab::Processes, "Processes", processes),
         ] {
             let active = state.explorer.active_tab == tab;
-            if tab_button(ui, p, &pill, label, count, active).clicked() && !active {
+            if tab_button(ui, p, &pill, label, count, active, compact).clicked() && !active {
                 state.explorer.active_tab = tab;
                 action = TabAction::Switch;
             }
@@ -186,6 +205,7 @@ fn tab_button(
     label: &str,
     count: usize,
     active: bool,
+    compact: bool,
 ) -> Response {
     let font = ui_font(Weight::Medium, 13.0);
     let label_galley =
@@ -198,9 +218,11 @@ fn tab_button(
             p.foreground_extra_muted,
         )
     });
+    let pad = if compact { 6.0 } else { 10.0 };
+    let gap = if compact { 4.0 } else { 6.0 };
     let label_w = label_galley.size().x;
-    let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + 6.0);
-    let size = Vec2::new((label_w + count_w + 20.0).ceil(), CONTROL_HEIGHT);
+    let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + gap);
+    let size = Vec2::new((label_w + count_w + pad * 2.0).ceil(), CONTROL_HEIGHT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered() || resp.has_focus();
     let bare = !active || pill.select(ui, resp.id, rect);
@@ -211,12 +233,12 @@ fn tab_button(
         p.foreground_muted
     };
     let cy = rect.center().y;
-    let left = rect.left() + 10.0;
+    let left = rect.left() + pad;
     let at = Pos2::new(left, row_galley_top(ui.painter(), cy, &label_galley));
     ui.painter()
         .galley_with_override_text_color(at, label_galley, color);
     if let Some(galley) = count_galley {
-        let at = Pos2::new(left + label_w + 6.0, row_galley_top(ui.painter(), cy, &galley));
+        let at = Pos2::new(left + label_w + gap, row_galley_top(ui.painter(), cy, &galley));
         ui.painter().galley(at, galley, p.foreground_extra_muted);
     }
     resp.widget_info(|| {
@@ -3022,6 +3044,802 @@ impl DiffLayout<'_> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Processes (spawned by agents in the active workspace)
+// ---------------------------------------------------------------------------
+
+const PROCESS_ROW_HEIGHT: f32 = 30.0;
+const PROCESS_INDENT: f32 = 14.0;
+const PROCESS_FIRST_X: f32 = 14.0;
+
+struct WorkspaceProcessNode {
+    info: ProcessInfo,
+    key: String,
+    total_cpu: f32,
+    total_memory: u64,
+    listening_ports: Vec<u16>,
+    children: Vec<Self>,
+}
+
+impl WorkspaceProcessNode {
+    fn new(info: ProcessInfo, children: Vec<Self>) -> Self {
+        let mut listening_ports = info.listening_ports.clone();
+        for child in &children {
+            listening_ports.extend_from_slice(&child.listening_ports);
+        }
+        listening_ports.sort_unstable();
+        listening_ports.dedup();
+        let total_cpu = info.cpu + children.iter().map(|c| c.total_cpu).sum::<f32>();
+        let total_memory = info.memory + children.iter().map(|c| c.total_memory).sum::<u64>();
+        let key = format!("{}:{}", info.pid, info.started);
+        Self {
+            info,
+            key,
+            total_cpu,
+            total_memory,
+            listening_ports,
+            children,
+        }
+    }
+
+    fn matches(&self, query: &str, state: &AppState) -> bool {
+        let port_query = query.strip_prefix(':').unwrap_or(query);
+        let port_match = port_query
+            .parse::<u16>()
+            .ok()
+            .is_some_and(|p| self.info.listening_ports.contains(&p));
+        if port_match
+            || self.info.name.to_lowercase().contains(query)
+            || self.info.args.to_lowercase().contains(query)
+            || self.info.pid.to_string() == query
+        {
+            return true;
+        }
+        process_agent_label(state, &self.info.owner)
+            .is_some_and(|label| label.to_lowercase().contains(query))
+    }
+
+    fn filter(mut self, query: &str, state: &AppState) -> Option<Self> {
+        if self.matches(query, state) {
+            return Some(self);
+        }
+        let children = std::mem::take(&mut self.children);
+        self.children = children
+            .into_iter()
+            .filter_map(|c| c.filter(query, state))
+            .collect();
+        (!self.children.is_empty()).then_some(self)
+    }
+
+    fn sort(&mut self) {
+        self.children.sort_by(Self::cmp_order);
+        for child in &mut self.children {
+            child.sort();
+        }
+    }
+
+    fn cmp_order(a: &Self, b: &Self) -> Ordering {
+        (b.total_cpu.round() as u32)
+            .cmp(&(a.total_cpu.round() as u32))
+            .then_with(|| b.total_memory.cmp(&a.total_memory))
+            .then_with(|| a.info.name.to_lowercase().cmp(&b.info.name.to_lowercase()))
+            .then_with(|| a.info.pid.cmp(&b.info.pid))
+    }
+
+    fn push_rows(
+        self,
+        depth: u8,
+        force_open: bool,
+        collapsed: &BTreeSet<String>,
+        out: &mut Vec<WorkspaceProcessRow>,
+    ) {
+        let has_children = !self.children.is_empty();
+        let open = has_children.then(|| force_open || !collapsed.contains(&self.key));
+        out.push(WorkspaceProcessRow {
+            info: self.info,
+            key: self.key,
+            depth,
+            total_cpu: self.total_cpu,
+            total_memory: self.total_memory,
+            listening_ports: self.listening_ports,
+            open,
+            has_children,
+        });
+        if open == Some(true) {
+            for child in self.children {
+                child.push_rows(depth.saturating_add(1), force_open, collapsed, out);
+            }
+        }
+    }
+}
+
+struct WorkspaceProcessRow {
+    info: ProcessInfo,
+    key: String,
+    depth: u8,
+    total_cpu: f32,
+    total_memory: u64,
+    listening_ports: Vec<u16>,
+    open: Option<bool>,
+    has_children: bool,
+}
+
+enum ProcessRowAction {
+    ToggleCollapse(String),
+    ToggleInspect(String),
+    Confirm(u32, u64),
+    End(u32, String),
+    CopyToast(String, String),
+    OpenResources,
+}
+
+fn process_agent_label(state: &AppState, owner: &Owner) -> Option<String> {
+    let Owner::Agent { id, .. } = owner else {
+        return None;
+    };
+    if let Some(entry) = state.agents.get(id) {
+        return Some(entry.snapshot.display_title().to_owned());
+    }
+    Some("Archived agent".to_owned())
+}
+
+fn build_workspace_process_rows(
+    state: &AppState,
+    spawned: &[&ProcessInfo],
+    query: &str,
+    collapsed: &BTreeSet<String>,
+) -> Vec<WorkspaceProcessRow> {
+    fn build_node(
+        process: &ProcessInfo,
+        children: &BTreeMap<u32, Vec<&ProcessInfo>>,
+        depth: usize,
+    ) -> WorkspaceProcessNode {
+        let below = children.get(&process.pid).filter(|_| depth < 64);
+        let nodes = below
+            .into_iter()
+            .flatten()
+            .map(|child| build_node(child, children, depth + 1))
+            .collect();
+        WorkspaceProcessNode::new(process.clone(), nodes)
+    }
+
+    let pids: HashSet<u32> = spawned.iter().map(|p| p.pid).collect();
+    let mut children: BTreeMap<u32, Vec<&ProcessInfo>> = BTreeMap::new();
+    let mut roots = Vec::new();
+    for &process in spawned {
+        if pids.contains(&process.parent) && process.parent != process.pid {
+            children.entry(process.parent).or_default().push(process);
+        } else {
+            roots.push(process);
+        }
+    }
+    let query = query.trim().to_lowercase();
+    let mut nodes: Vec<WorkspaceProcessNode> = roots
+        .into_iter()
+        .map(|p| build_node(p, &children, 0))
+        .collect();
+    if !query.is_empty() {
+        nodes = nodes
+            .into_iter()
+            .filter_map(|n| n.filter(&query, state))
+            .collect();
+    }
+    nodes.sort_by(WorkspaceProcessNode::cmp_order);
+    for node in &mut nodes {
+        node.sort();
+    }
+    let mut rows = Vec::new();
+    for node in nodes {
+        node.push_rows(0, !query.is_empty(), collapsed, &mut rows);
+    }
+    rows
+}
+
+fn show_processes_tab(ui: &mut Ui, state: &mut AppState) {
+    let p = state.palette;
+    if state.selected_workspace_id.is_none() && state.selected_agent_id.is_none() {
+        empty_state(
+            ui,
+            &p,
+            Icon::Cpu,
+            "No workspace open",
+            "Open a workspace to inspect processes spawned by its agents.",
+            None,
+        );
+        return;
+    }
+    if !state.has_resources_view() {
+        let hint = state
+            .remote_resources
+            .unsupported
+            .as_deref()
+            .unwrap_or("Process inspection is not available for this daemon.");
+        empty_state(ui, &p, Icon::Cpu, "Processes unavailable", hint, None);
+        return;
+    }
+    let has_sample = if state.sees_processes() {
+        state.processes.snapshot.cores > 0
+    } else {
+        state.remote_resources.received_any || !state.processes.snapshot.processes.is_empty()
+    };
+    if !has_sample {
+        ui.add_space((ui.available_height() * 0.46 - 20.0).max(24.0));
+        ui.vertical_centered(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+            let time = ui.input(|i| i.time);
+            paint_spinner(ui.painter(), rect.center(), 8.0, p.foreground_muted, time);
+            ui.add_space(8.0);
+            ui.label(muted(&p, "Loading processes"));
+        });
+        return;
+    }
+
+    let mut action: Option<ProcessRowAction> = None;
+    let can_end = state.sees_processes();
+    let cores = state.processes.snapshot.cores.max(1);
+
+    let (spawned_count, total_cpu, total_memory, rows) = {
+        let spawned = state.workspace_spawned_processes();
+        let spawned_count = spawned.len();
+        let total_cpu: f32 = spawned.iter().map(|proc| proc.cpu).sum();
+        let total_memory: u64 = spawned.iter().map(|proc| proc.memory).sum();
+        let rows = with_explorer_state(view_id(), |view| {
+            sub_bar(ui, &p, sub_bar_height(), |ui| {
+                let width = ui.available_width();
+                search_field(
+                    ui,
+                    &p,
+                    "explorer_process_filter",
+                    &mut view.process_filter,
+                    "Filter processes",
+                    width,
+                );
+            });
+            build_workspace_process_rows(state, &spawned, &view.process_filter, &view.process_collapsed)
+        });
+        (spawned_count, total_cpu, total_memory, rows)
+    };
+
+    if spawned_count == 0 {
+        empty_state(
+            ui,
+            &p,
+            Icon::Cpu,
+            "No spawned processes",
+            "Processes started by agents in this workspace appear here.",
+            None,
+        );
+        return;
+    }
+
+    // Compact summary strip with shortcut to full Resources view.
+    let strip_h = ui_row(26.0);
+    let (strip_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), strip_h), Sense::hover());
+    let cy = strip_rect.center().y;
+    let count_text = if rows.len() < spawned_count {
+        format!("{} of {}", rows.len(), plural(spawned_count, "process"))
+    } else {
+        plural(spawned_count, "process")
+    };
+    let summary = format!(
+        "{count_text} \u{b7} {} CPU \u{b7} {}",
+        format_cpu(total_cpu),
+        format_memory(total_memory),
+    );
+    let btn_center = Pos2::new(strip_rect.right() - MARGIN - 12.0, cy);
+    paint_truncated_text(
+        ui.painter(),
+        strip_rect.left() + MARGIN + 4.0,
+        cy,
+        (btn_center.x - 16.0 - (strip_rect.left() + MARGIN + 4.0)).max(0.0),
+        &summary,
+        ui_font(Weight::Regular, 11.5),
+        p.foreground_muted,
+    );
+    if IconButton::new(Icon::ArrowRight, "Open Resources")
+        .small()
+        .show_at(ui, &p, btn_center, ui.scope_id().with("open_resources"))
+        .clicked()
+    {
+        action = Some(ProcessRowAction::OpenResources);
+    }
+    hairline(ui, &p);
+
+    if rows.is_empty() {
+        empty_state(ui, &p, Icon::Search, "No matching processes", "", None);
+        return;
+    }
+
+    let mut still_asking = false;
+    with_explorer_state(view_id(), |view| {
+        let confirming = view.process_confirming;
+        let inspected_key = view.process_inspected.clone();
+        let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        let key = format!("processes/{}", state.explorer.current_cwd);
+        tab_scroll(ui, &key, area, |ui, area| {
+            area.show(ui, |ui| {
+                ui.add_space(4.0);
+                for row in &rows {
+                    let inspected = inspected_key.as_deref() == Some(row.key.as_str());
+                    if let Some(picked) = show_workspace_process_row(
+                        ui,
+                        state,
+                        &p,
+                        row,
+                        inspected,
+                        confirming,
+                        can_end,
+                        cores,
+                        &mut still_asking,
+                    ) {
+                        action = Some(picked);
+                    }
+                    if inspected
+                        && let Some(picked) =
+                            show_workspace_process_inspector(ui, state, &p, &row.info, row.depth)
+                    {
+                        action = Some(picked);
+                    }
+                }
+                ui.add_space(8.0);
+            })
+        });
+        if !still_asking {
+            view.process_confirming = None;
+        }
+        if let Some(ref open_key) = view.process_inspected
+            && !rows.iter().any(|r| r.key == *open_key)
+        {
+            view.process_inspected = None;
+        }
+    });
+
+    match action {
+        Some(ProcessRowAction::ToggleCollapse(key)) => {
+            with_explorer_state(view_id(), |view| {
+                if !view.process_collapsed.remove(&key) {
+                    view.process_collapsed.insert(key);
+                }
+            });
+        }
+        Some(ProcessRowAction::ToggleInspect(key)) => {
+            with_explorer_state(view_id(), |view| {
+                if view.process_inspected.as_deref() == Some(key.as_str()) {
+                    view.process_inspected = None;
+                } else {
+                    view.process_inspected = Some(key);
+                }
+            });
+        }
+        Some(ProcessRowAction::Confirm(pid, started)) => {
+            with_explorer_state(view_id(), |view| {
+                view.process_confirming = Some((pid, started));
+            });
+        }
+        Some(ProcessRowAction::End(pid, name)) => {
+            with_explorer_state(view_id(), |view| {
+                view.process_confirming = None;
+            });
+            let message = match state.processes.end_tree(pid) {
+                Ok(()) => {
+                    state.changes.everything();
+                    format!("Ended {name}")
+                }
+                Err(error) => format!("Could not end {name}: {}", error_text(&error)),
+            };
+            state.show_toast(message);
+        }
+        Some(ProcessRowAction::CopyToast(text, msg)) => {
+            write_clipboard_text(ui.ctx(), &text);
+            state.show_toast(msg);
+        }
+        Some(ProcessRowAction::OpenResources) => {
+            state.active_view = ActiveView::Processes;
+            state.changes.everything();
+        }
+        None => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_workspace_process_row(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    row: &WorkspaceProcessRow,
+    inspected: bool,
+    confirming: Option<(u32, u64)>,
+    can_end: bool,
+    cores: usize,
+    still_asking: &mut bool,
+) -> Option<ProcessRowAction> {
+    let size = Vec2::new(ui.available_width(), ui_row(PROCESS_ROW_HEIGHT));
+    let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
+    if !ui.is_rect_visible(slot) {
+        return None;
+    }
+    let rect = slot.shrink2(Vec2::new(MARGIN, 0.0));
+    let id = ui.scope_id().with(&row.key);
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = resp.has_focus() || pointer_in(ui, rect);
+    let menu_open = has_open_menu(ui, &resp);
+
+    if inspected {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), p.accent.gamma_multiply(0.08));
+    }
+    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hovered || menu_open);
+    flow::opens(&resp);
+
+    let cy = rect.center().y;
+    let vis_depth = row.depth.min(6);
+    for level in 0..vis_depth {
+        let x = rect.left() + PROCESS_FIRST_X + f32::from(level) * PROCESS_INDENT;
+        paint_vertical_rule(ui, x.floor(), rect.y_range(), p.tree_guide);
+    }
+
+    let mut action = None;
+    let chevron_x = rect.left() + PROCESS_FIRST_X + f32::from(vis_depth) * PROCESS_INDENT;
+    if let Some(open) = row.open {
+        let chevron_rect = Rect::from_center_size(Pos2::new(chevron_x, cy), Vec2::splat(20.0));
+        let chev_resp = ui.interact(chevron_rect, id.with("chev"), Sense::click());
+        let chevron = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        let tint = if hovered || chev_resp.hovered() {
+            p.foreground
+        } else {
+            p.foreground_muted
+        };
+        paint_icon(ui, chevron, Pos2::new(chevron_x, cy), 13.0, tint);
+        chev_resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::DisclosureTriangle,
+                ui.is_enabled(),
+                open,
+                &row.info.name,
+            )
+        });
+        if chev_resp.clicked() {
+            action = Some(ProcessRowAction::ToggleCollapse(row.key.clone()));
+        }
+    } else if hovered || inspected {
+        let dot_col = if inspected { p.accent_bright } else { p.foreground_extra_muted };
+        ui.painter().circle_filled(Pos2::new(chevron_x, cy), 2.2, dot_col);
+    }
+
+    let left = chevron_x + 12.0;
+    let mut right = rect.right() - 8.0;
+
+    // Two-step kill button on hover for local processes.
+    let proc_id = (row.info.pid, row.info.started);
+    let asked = can_end && hovered && confirming == Some(proc_id);
+    if can_end && hovered {
+        *still_asking |= asked;
+        if end_button(ui, p, rect, asked, row.has_children, id.with("end")) {
+            action = Some(if asked {
+                ProcessRowAction::End(row.info.pid, row.info.name.clone())
+            } else {
+                ProcessRowAction::Confirm(proc_id.0, proc_id.1)
+            });
+        }
+        right = if asked {
+            (rect.right() - 78.0).max(left)
+        } else {
+            (rect.right() - 36.0).max(left)
+        };
+    }
+
+    // Metrics: subtree totals when collapsed, own metrics when expanded or leaf.
+    let collapsed = row.open == Some(false);
+    let shown_cpu = if collapsed { row.total_cpu } else { row.info.cpu };
+    let shown_mem = if collapsed { row.total_memory } else { row.info.memory };
+    let shown_ports = if collapsed {
+        row.listening_ports.as_slice()
+    } else {
+        row.info.listening_ports.as_slice()
+    };
+
+    if !asked {
+        let mem_text = format_memory(shown_mem);
+        let mem_galley = ui
+            .painter()
+            .layout_no_wrap(mem_text, ui_mono(11.0), p.foreground_muted);
+        let mem_w = mem_galley.size().x;
+        if right - mem_w - 6.0 > left + 60.0 {
+            let at = Pos2::new(right - mem_w, row_galley_top(ui.painter(), cy, &mem_galley));
+            ui.painter().galley(at, mem_galley, p.foreground_muted);
+            right -= mem_w + 8.0;
+        }
+        if shown_cpu >= 0.5 || rect.width() >= 340.0 {
+            let cpu_text = format_cpu(shown_cpu);
+            let cpu_color = cpu_tone(shown_cpu, cores)
+                .map_or_else(|| {
+                    if shown_cpu >= 0.5 {
+                        p.foreground
+                    } else {
+                        p.foreground_extra_muted
+                    }
+                }, |t| t.color(p));
+            let cpu_galley = ui.painter().layout_no_wrap(cpu_text, ui_mono(11.0), cpu_color);
+            let cpu_w = cpu_galley.size().x;
+            if right - cpu_w - 6.0 > left + 60.0 {
+                let at = Pos2::new(right - cpu_w, row_galley_top(ui.painter(), cy, &cpu_galley));
+                ui.painter().galley(at, cpu_galley, cpu_color);
+                right -= cpu_w + 8.0;
+            }
+        }
+    }
+
+    // Listening TCP port pill.
+    if !shown_ports.is_empty() && right - left >= 110.0 {
+        let port_text = match shown_ports {
+            [a] => format!(":{a}"),
+            [a, b] => format!(":{a} :{b}"),
+            [a, rest @ ..] => format!(":{a} +{}", rest.len()),
+            [] => String::new(),
+        };
+        let tone = Tone::Info;
+        let galley = truncated_galley(ui.painter(), &port_text, ui_mono(10.5), tone.color(p), 84.0);
+        let pw = (galley.size().x + 8.0).ceil();
+        if right - pw - 6.0 > left + 56.0 {
+            let prect = Rect::from_min_size(
+                Pos2::new(right - pw, (cy - 8.0).round_to_pixels(ui.pixels_per_point())),
+                Vec2::new(pw, 16.0),
+            );
+            ui.painter()
+                .rect_filled(prect, CornerRadius::same(4), tone.fill(p).gamma_multiply(0.14));
+            ui.painter()
+                .galley(prect.center() - galley.size() * 0.5, galley, tone.color(p));
+            right -= pw + 6.0;
+        }
+    }
+
+    let cut = paint_command(ui, p, left, cy, right, &row.info.name, row.info.args.trim());
+    if action.is_none() && resp.clicked() {
+        action = Some(ProcessRowAction::ToggleInspect(row.key.clone()));
+    }
+
+    let full_cmd = if row.info.args.trim().is_empty() {
+        row.info.name.clone()
+    } else {
+        format!("{} {}", row.info.name, row.info.args.trim())
+    };
+    context_menu(&resp, |ui| {
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                icon: Some(Icon::Copy),
+                label: "Copy command",
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            action = Some(ProcessRowAction::CopyToast(
+                full_cmd.clone(),
+                "Copied command line".to_owned(),
+            ));
+            ui.close();
+        }
+        if menu_row(
+            ui,
+            p,
+            MenuRow {
+                icon: Some(Icon::Copy),
+                label: "Copy PID",
+                ..Default::default()
+            },
+        )
+        .clicked()
+        {
+            action = Some(ProcessRowAction::CopyToast(
+                row.info.pid.to_string(),
+                format!("Copied PID {}", row.info.pid),
+            ));
+            ui.close();
+        }
+        if !shown_ports.is_empty() {
+            let ports_str = shown_ports
+                .iter()
+                .map(|port| format!(":{port}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if menu_row(
+                ui,
+                p,
+                MenuRow {
+                    icon: Some(Icon::Copy),
+                    label: "Copy ports",
+                    ..Default::default()
+                },
+            )
+            .clicked()
+            {
+                action = Some(ProcessRowAction::CopyToast(
+                    ports_str,
+                    "Copied listening ports".to_owned(),
+                ));
+                ui.close();
+            }
+        }
+    });
+
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &row.info.name)
+    });
+    if cut {
+        let mut tip = full_cmd;
+        if let Some(agent) = process_agent_label(state, &row.info.owner) {
+            tip.push_str(&format!("\nPID {} \u{b7} {agent}", row.info.pid));
+        }
+        text_tooltip(resp, p, &tip, ui_mono(11.5));
+    }
+    action
+}
+
+fn show_workspace_process_inspector(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    info: &ProcessInfo,
+    depth: u8,
+) -> Option<ProcessRowAction> {
+    let mut action = None;
+    let indent_left = (MARGIN + PROCESS_FIRST_X + f32::from(depth.min(6)) * PROCESS_INDENT + 10.0)
+        .round()
+        .clamp(0.0, 96.0) as i8;
+    let full_cmd = if info.args.trim().is_empty() {
+        info.name.clone()
+    } else {
+        format!("{} {}", info.name, info.args.trim())
+    };
+    let mut meta = vec![format!("PID {}", info.pid)];
+    if let Some(up) = format_uptime(info.started_at) {
+        meta.push(format!("up {up}"));
+    }
+    if info.threads > 0 {
+        meta.push(plural(info.threads as usize, "thread"));
+    }
+    if info.open_fds > 0 {
+        meta.push(plural(info.open_fds as usize, "fd"));
+    }
+    if let Some(agent) = process_agent_label(state, &info.owner) {
+        meta.push(format!("by {agent}"));
+    }
+
+    let frame = egui::Frame::new()
+        .fill(neutral_fill(p).gamma_multiply(0.65))
+        .corner_radius(CornerRadius::same(6))
+        .outer_margin(egui::Margin {
+            left: indent_left,
+            right: MARGIN as i8,
+            top: 2,
+            bottom: 4,
+        })
+        .inner_margin(egui::Margin::symmetric(8, 6));
+    let out = frame.show(ui, |ui| {
+        ui.set_width((ui.available_width()).max(80.0));
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(&full_cmd)
+                    .font(ui_mono(11.0))
+                    .color(p.foreground),
+            )
+            .wrap(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            let pill = |ui: &mut Ui, label: &str| -> Response {
+                let g = ui
+                    .painter()
+                    .layout_no_wrap(label.to_owned(), ui_mono(10.5), p.foreground_muted);
+                let size = Vec2::new((g.size().x + 10.0).ceil(), 18.0);
+                let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(4),
+                    if resp.hovered() || resp.has_focus() {
+                        hover_fill(p)
+                    } else {
+                        p.surface1
+                    },
+                    Stroke::new(1.0, p.border),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter()
+                    .galley(rect.center() - g.size() * 0.5, g, p.foreground_muted);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                });
+                resp
+            };
+            if pill(ui, "Copy cmd").clicked() {
+                action = Some(ProcessRowAction::CopyToast(
+                    full_cmd.clone(),
+                    "Copied command line".to_owned(),
+                ));
+            }
+            if pill(ui, "Copy PID").clicked() {
+                action = Some(ProcessRowAction::CopyToast(
+                    info.pid.to_string(),
+                    format!("Copied PID {}", info.pid),
+                ));
+            }
+        });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(meta.join(" \u{b7} "))
+                    .font(ui_font(Weight::Regular, 11.0))
+                    .color(p.foreground_muted),
+            )
+            .wrap(),
+        );
+        if let Some(cwd) = info.live_cwd.as_deref().filter(|c| !c.is_empty()) {
+            let short = home_relative(Path::new(cwd));
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("cwd {short}"))
+                        .font(ui_mono(10.5))
+                        .color(p.foreground_extra_muted),
+                )
+                .wrap(),
+            );
+        }
+        if !info.listening_ports.is_empty() {
+            let ports = info
+                .listening_ports
+                .iter()
+                .map(|port| format!("localhost:{port}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("listening {ports}"))
+                        .font(ui_mono(10.5))
+                        .color(Tone::Info.color(p)),
+                )
+                .wrap(),
+            );
+        }
+        let mut io_parts = Vec::new();
+        if info.disk.total() >= 512 {
+            io_parts.push(format!("disk {}", disk_text(info.disk)));
+        }
+        if info.net.total() >= 512 {
+            io_parts.push(format!("net {}", net_split(info.net.rx, info.net.tx)));
+        }
+        if info.gpu > 0.0 || info.vram > 0 {
+            let mut g = format!("GPU {:.0}%", info.gpu.round());
+            if info.vram > 0 {
+                g.push_str(&format!(" ({})", format_memory(info.vram)));
+            }
+            io_parts.push(g);
+        }
+        if !io_parts.is_empty() {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(io_parts.join(" \u{b7} "))
+                        .font(ui_mono(10.5))
+                        .color(p.foreground_extra_muted),
+                )
+                .wrap(),
+            );
+        }
+    });
+    // Left accent rule linking inspector to its process row.
+    ui.painter().vline(
+        out.response.rect.left() - 4.0,
+        (out.response.rect.top() + 3.0)..=(out.response.rect.bottom() - 3.0),
+        Stroke::new(2.0, p.accent.gamma_multiply(0.65)),
+    );
+    action
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3375,5 +4193,199 @@ mod tests {
             shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1/2 reviewed")),
             "tree view should show reviewed progress strip"
         );
+    }
+
+    fn test_process(
+        pid: u32,
+        parent: u32,
+        name: &str,
+        args: &str,
+        owner: Owner,
+        cpu: f32,
+        ports: Vec<u16>,
+    ) -> ProcessInfo {
+        ProcessInfo {
+            live_cwd: Some("/repo".into()),
+            pid,
+            parent,
+            started: 1,
+            started_at: 1_000,
+            name: name.into(),
+            args: args.into(),
+            owner,
+            cpu,
+            memory: 64 * 1024 * 1024,
+            disk: crate::processes::DiskUse::default(),
+            net: crate::processes::NetUse::default(),
+            gpu: 0.0,
+            vram: 0,
+            listening_ports: ports,
+            active_connections: Vec::new(),
+            open_scratch_paths: Vec::new(),
+            threads: 2,
+            open_fds: 12,
+        }
+    }
+
+    fn test_agent_entry(id: &str, workspace_id: Option<&str>, cwd: &str, title: &str) -> crate::state::AgentEntry {
+        let snap: crate::protocol::AgentSnapshot = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "workspaceId": workspace_id,
+            "provider": "claude",
+            "cwd": cwd,
+            "title": title,
+            "status": "running",
+        }))
+        .unwrap();
+        crate::state::AgentEntry::from_snapshot(snap, None)
+    }
+
+    #[test]
+    fn workspace_spawned_processes_excludes_agent_itself_and_keeps_children_and_detached() {
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        let ws1 = serde_json::json!({ "id": "ws-1", "workspaceDirectory": "/repo" });
+        let ws2 = serde_json::json!({ "id": "ws-2", "workspaceDirectory": "/repo" });
+        state.workspaces.insert("ws-1".into(), serde_json::from_value(ws1).unwrap());
+        state.workspaces.insert("ws-2".into(), serde_json::from_value(ws2).unwrap());
+        state.agents.insert("a1".into(), test_agent_entry("a1", Some("ws-1"), "/repo", "Main agent"));
+        state.agents.insert("a2".into(), test_agent_entry("a2", Some("ws-2"), "/repo", "Other ws agent"));
+        state.selected_workspace_id = Some("ws-1".into());
+        state.selected_agent_id = Some("a1".into());
+
+        let agent1 = Owner::Agent { id: "a1".into(), cwd: Some("/repo".into()), workspace: Some("ws-1".into()) };
+        let agent2 = Owner::Agent { id: "a2".into(), cwd: Some("/repo".into()), workspace: Some("ws-2".into()) };
+        let archived1 = Owner::Agent { id: "old".into(), cwd: Some("/repo".into()), workspace: Some("ws-1".into()) };
+        state.processes.snapshot.cores = 8;
+        state.processes.snapshot.processes = vec![
+            // Paseo daemon itself.
+            test_process(10, 1, "paseo-bun", "daemon-worker.js", Owner::Paseo, 1.0, vec![]),
+            // Agent 1 itself (direct child of daemon) -> excluded.
+            test_process(20, 10, "claude", "--output-format stream-json", agent1.clone(), 5.0, vec![]),
+            // Child and grandchild spawned by Agent 1 -> included.
+            test_process(21, 20, "cargo", "build --locked", agent1.clone(), 42.0, vec![]),
+            test_process(22, 21, "rustc", "--crate-name tpui", agent1.clone(), 80.0, vec![]),
+            // Detached server spawned by Agent 1 (reparented to init) -> included.
+            test_process(30, 1, "vite", "--port 5173", agent1, 2.0, vec![5173]),
+            // Detached process from an archived agent in the same workspace -> included.
+            test_process(31, 1, "node", "server.mjs", archived1, 1.0, vec![3000]),
+            // Agent 2 in a different workspace sharing /repo -> excluded.
+            test_process(40, 10, "claude", "", agent2.clone(), 2.0, vec![]),
+            test_process(41, 40, "bun", "test", agent2, 15.0, vec![]),
+            // Workspace terminal and script -> excluded.
+            test_process(50, 10, "zsh", "", Owner::Terminal { workspace: Some("ws-1".into()) }, 0.0, vec![]),
+            test_process(51, 10, "npm", "run dev", Owner::Script { workspace: Some("ws-1".into()), name: "dev".into() }, 3.0, vec![]),
+        ];
+
+        let spawned = state.workspace_spawned_processes();
+        let pids: Vec<u32> = spawned.iter().map(|p| p.pid).collect();
+        assert_eq!(pids, vec![21, 22, 30, 31]);
+
+        let rows = build_workspace_process_rows(&state, &spawned, "", &BTreeSet::new());
+        let order: Vec<(u32, u8)> = rows.iter().map(|r| (r.info.pid, r.depth)).collect();
+        // cargo subtree (42+80=122% CPU) comes first with rustc nested at depth 1.
+        assert_eq!(order, vec![(21, 0), (22, 1), (30, 0), (31, 0)]);
+    }
+
+    #[test]
+    fn explorer_processes_tab_renders_spawned_tree_filters_and_empty_states() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            "ws://127.0.0.1:6767/ws".into(),
+            None,
+            crate::theme::ThemeKind::Light,
+            fastframe_text::detect(),
+            None,
+            crate::config::AppConfig::default(),
+        );
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        state.connection = ConnectionState::Connected(
+            serde_json::from_value(serde_json::json!({ "hostname": host })).unwrap(),
+        );
+        state.show_right_explorer = true;
+        state.right_explorer_width = 360.0;
+        state.explorer.active_tab = ExplorerTab::Processes;
+
+        let render = |state: &mut AppState| -> Vec<String> {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 480.0));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| show_right_explorer(ui, state));
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // 1. No workspace open.
+        let texts = render(&mut state);
+        assert!(texts.iter().any(|t| t == "No workspace open"), "{texts:?}");
+
+        // 2. Workspace open, waiting for first sample.
+        let ws = serde_json::json!({ "id": "ws-1", "workspaceDirectory": "/repo" });
+        state.workspaces.insert("ws-1".into(), serde_json::from_value(ws).unwrap());
+        state.agents.insert("a1".into(), test_agent_entry("a1", Some("ws-1"), "/repo", "Builder"));
+        state.selected_workspace_id = Some("ws-1".into());
+        state.selected_agent_id = Some("a1".into());
+        let texts = render(&mut state);
+        assert!(texts.iter().any(|t| t == "Loading processes"), "{texts:?}");
+
+        // 3. Only the agent itself is running -> empty state.
+        let owner = Owner::Agent { id: "a1".into(), cwd: Some("/repo".into()), workspace: Some("ws-1".into()) };
+        state.processes.snapshot.cores = 8;
+        state.processes.snapshot.processes = vec![
+            test_process(10, 1, "paseo-bun", "daemon-worker.js", Owner::Paseo, 0.5, vec![]),
+            test_process(20, 10, "claude", "--stream", owner.clone(), 4.0, vec![]),
+        ];
+        with_explorer_state(view_id(), |view| view.process_filter.clear());
+        let texts = render(&mut state);
+        assert!(texts.iter().any(|t| t == "No spawned processes"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("claude")), "agent itself must not be listed: {texts:?}");
+
+        // 4. Spawned child + detached server -> rendered with badge count and port, agent excluded.
+        state.processes.snapshot.processes.push(test_process(
+            21,
+            20,
+            "cargo",
+            "test --locked",
+            owner.clone(),
+            50.0,
+            vec![],
+        ));
+        state.processes.snapshot.processes.push(test_process(
+            30,
+            1,
+            "vite",
+            "--port 5173",
+            owner,
+            3.0,
+            vec![5173],
+        ));
+        let texts = render(&mut state);
+        assert!(texts.iter().any(|t| t == "Processes"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "2"), "tab count badge should show 2: {texts:?}");
+        assert!(texts.iter().any(|t| t == "cargo"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "vite"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == ":5173"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "claude"), "{texts:?}");
+
+        // 5. Filtering by port shows only vite.
+        with_explorer_state(view_id(), |view| view.process_filter = ":5173".into());
+        let texts = render(&mut state);
+        assert!(texts.iter().any(|t| t == "vite"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "cargo"), "{texts:?}");
+        with_explorer_state(view_id(), |view| view.process_filter.clear());
     }
 }

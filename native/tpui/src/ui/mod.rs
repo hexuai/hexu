@@ -209,6 +209,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     // navigation or scrolling.
     let defer_bg = input_snap.has_user_input || state.scrolling.is_active();
     if matches!(state.active_view, ActiveView::Processes | ActiveView::Cleanup)
+        || (!phone && state.explorer_shows_processes())
         || state.fs_stats.is_active()
         || (!defer_bg
             && (state.config.show_cpu_use || state.processes.is_active() || state.shows_disk_tab())

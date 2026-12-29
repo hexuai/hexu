@@ -237,6 +237,7 @@ pub enum ExplorerTab {
     Files,
     Changes,
     Disk,
+    Processes,
 }
 
 #[derive(Clone, Debug)]
@@ -4409,6 +4410,92 @@ impl AppState {
         self.show_right_explorer && !self.focus_mode && self.explorer.active_tab == ExplorerTab::Disk
     }
 
+    /// True if the right explorer is open on the Processes tab.
+    pub fn explorer_shows_processes(&self) -> bool {
+        self.show_right_explorer
+            && !self.focus_mode
+            && self.explorer.active_tab == ExplorerTab::Processes
+    }
+
+    /// Effective workspace ID for the active selection (workspace or its selected agent).
+    pub fn explorer_workspace_id(&self) -> Option<&str> {
+        self.selected_workspace_id.as_deref().or_else(|| {
+            self.selected_agent_id
+                .as_deref()
+                .and_then(|id| self.agents.get(id))
+                .and_then(|a| a.snapshot.workspace_id.as_deref())
+        })
+    }
+
+    /// Processes spawned by agents in the active workspace, excluding each agent's own process.
+    pub fn workspace_spawned_processes(&self) -> Vec<&crate::processes::ProcessInfo> {
+        let ws_id = self.explorer_workspace_id();
+        let ws_cwd = self.selected_directory();
+        if ws_id.is_none() && ws_cwd.is_none() && self.selected_agent_id.is_none() {
+            return Vec::new();
+        }
+        let procs = &self.processes.snapshot.processes;
+        let paseo_pids: std::collections::HashSet<u32> = procs
+            .iter()
+            .filter(|p| matches!(p.owner, Owner::Paseo))
+            .map(|p| p.pid)
+            .collect();
+        fn norm_dir(s: &str) -> &str {
+            let t = s.trim_end_matches(['/', '\\']);
+            if t.is_empty() && !s.is_empty() { "/" } else { t }
+        }
+        let same_dir = |a: &str, b: &str| norm_dir(a) == norm_dir(b);
+        let selected_root = self
+            .selected_agent_id
+            .as_deref()
+            .map(|id| self.listed_agent(id));
+
+        procs
+            .iter()
+            .filter(|p| {
+                let Owner::Agent { id, cwd, workspace } = &p.owner else {
+                    return false;
+                };
+                // Exclude the agent process itself (direct child of the Paseo daemon/launcher).
+                if paseo_pids.contains(&p.parent) {
+                    return false;
+                }
+                let entry = self.agents.get(id);
+                let agent_ws = entry
+                    .and_then(|a| a.snapshot.workspace_id.as_deref())
+                    .or_else(|| {
+                        let listed = self.listed_agent(id);
+                        (listed != id.as_str())
+                            .then(|| self.agents.get(listed))
+                            .flatten()
+                            .and_then(|a| a.snapshot.workspace_id.as_deref())
+                    })
+                    .or(workspace.as_deref());
+                let agent_cwd = entry
+                    .map(|a| a.snapshot.cwd.as_str())
+                    .or(cwd.as_deref());
+
+                if let Some(target_ws) = ws_id {
+                    if let Some(proc_ws) = agent_ws {
+                        proc_ws == target_ws
+                    } else if let (Some(proc_cwd), Some(target_cwd)) = (agent_cwd, ws_cwd) {
+                        same_dir(proc_cwd, target_cwd)
+                    } else {
+                        false
+                    }
+                } else {
+                    if let Some(sel) = selected_root
+                        && (id == sel || self.listed_agent(id) == sel)
+                    {
+                        return true;
+                    }
+                    agent_ws.is_none()
+                        && agent_cwd.zip(ws_cwd).is_some_and(|(a, b)| same_dir(a, b))
+                }
+            })
+            .collect()
+    }
+
     /// Reads and measures the worktrees of the selected workspace while the explorer lists them.
     pub fn poll_worktrees(&mut self, ctx: &egui::Context) {
         if !self.shows_disk_tab() || !self.sees_processes() {
@@ -4424,13 +4511,15 @@ impl AppState {
 
     /// Runs the process sampler while a view uses its data and takes its latest sample.
     pub fn poll_processes(&mut self, ctx: &egui::Context) -> bool {
+        let explorer_procs = self.explorer_shows_processes();
         let shown = matches!(self.active_view, ActiveView::Processes | ActiveView::Cleanup)
             || self.config.show_cpu_use
-            || self.vibe.tracks_resources();
+            || self.vibe.tracks_resources()
+            || explorer_procs;
         let active = shown && self.sees_processes();
         self.processes.set_active(active, active && self.active_view == ActiveView::Processes, ctx);
 
-        // Remote host Resources: strictly on-demand polling ONLY while Resources screen is open.
+        // Remote host Resources: poll on-demand while Resources screen or explorer Processes tab is open.
         if !self.sees_processes() {
             let mut fs_stats = std::mem::take(&mut self.fs_stats);
             fs_stats.set_mode(SampleMode::Idle, self, ctx);
@@ -4438,7 +4527,9 @@ impl AppState {
             self.folder_sizes.stop();
             self.agent_data.stop();
             self.scratch.stop();
-            if self.active_view == ActiveView::Processes && self.is_remote_resources() {
+            if (self.active_view == ActiveView::Processes || explorer_procs)
+                && self.is_remote_resources()
+            {
                 const REMOTE_POLL_INTERVAL: Duration = Duration::from_secs(2);
                 let now = Instant::now();
                 if !self.remote_resources.in_flight {
@@ -4447,10 +4538,11 @@ impl AppState {
                         .last_requested
                         .is_none_or(|t| now.saturating_duration_since(t) >= REMOTE_POLL_INTERVAL);
                     if due {
-                        let include_fs = matches!(
-                            self.process_page.view(),
-                            ProcessView::Filesystem | ProcessView::Suggestions
-                        );
+                        let include_fs = self.active_view == ActiveView::Processes
+                            && matches!(
+                                self.process_page.view(),
+                                ProcessView::Filesystem | ProcessView::Suggestions
+                            );
                         self.remote_resources.in_flight = true;
                         self.remote_resources.last_requested = Some(now);
                         self.send_cmd(UiCommand::FetchHostResources { include_fs });
@@ -9407,6 +9499,15 @@ impl AppState {
             }
             // [`Self::poll_worktrees`] reads them.
             ExplorerTab::Disk => {}
+            ExplorerTab::Processes => {
+                if force {
+                    if self.sees_processes() {
+                        self.processes.request_refresh();
+                    } else if self.is_remote_resources() {
+                        self.remote_resources.last_requested = None;
+                    }
+                }
+            }
         }
     }
 
@@ -10497,6 +10598,10 @@ fn parse_remote_resources_payload(
                         .to_owned(),
                     cwd: item
                         .get("ownerCwd")
+                        .and_then(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned),
+                    workspace: item
+                        .get("ownerWorkspace")
                         .and_then(serde_json::Value::as_str)
                         .map(ToOwned::to_owned),
                 },
@@ -11681,7 +11786,7 @@ mod tests {
                 started_at: 0,
                 name: "vite".into(),
                 args: String::new(),
-                owner: Owner::Agent { id: "archived".into(), cwd: None },
+                owner: Owner::Agent { id: "archived".into(), cwd: None, workspace: None },
                 cpu,
                 memory: 0,
                 disk: Default::default(),

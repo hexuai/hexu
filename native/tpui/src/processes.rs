@@ -129,6 +129,8 @@ pub enum Owner {
     Agent {
         id: String,
         cwd: Option<String>,
+        #[serde(default)]
+        workspace: Option<String>,
     },
     Terminal {
         workspace: Option<String>,
@@ -321,7 +323,7 @@ impl ProcessSnapshot {
         let mut found: Vec<LongRunning> = Vec::new();
         let mut index: HashMap<(&str, &str, &str), usize> = HashMap::new();
         for process in &self.processes {
-            let Owner::Agent { id, cwd } = &process.owner else { continue };
+            let Owner::Agent { id, cwd, .. } = &process.owner else { continue };
             if process.started_at == 0 || now - process.started_at < LONG_RUNNING_SECS {
                 continue;
             }
@@ -450,7 +452,7 @@ impl Ids {
         let workspace = self.workspace.clone();
         if let Some(id) = self.agent.clone().filter(|_| self.agent != parent.agent) {
             let cwd = self.agent_cwd.clone();
-            Some(Owner::Agent { id, cwd })
+            Some(Owner::Agent { id, cwd, workspace })
         } else if self.terminal.is_some() && self.terminal != parent.terminal {
             Some(Owner::Terminal { workspace })
         } else if let Some(name) = self.script.clone().filter(|_| self.script != parent.script) {
@@ -536,8 +538,9 @@ struct Known {
 
 impl Known {
     fn is_daemon(&self) -> bool {
-        (self.name.contains("paseo") || self.args.contains("paseo"))
-            && DAEMON_MARKS.iter().any(|mark| self.args.contains(mark))
+        self.name == "paseo-daemon"
+            || ((self.name.contains("paseo") || self.args.contains("paseo"))
+                && DAEMON_MARKS.iter().any(|mark| self.args.contains(mark)))
     }
 
     fn total_time(&self) -> u64 {
@@ -1652,6 +1655,7 @@ mod tests {
         Some(Owner::Agent {
             id: id.into(),
             cwd: None,
+            workspace: None,
         })
     }
 
@@ -1680,8 +1684,8 @@ mod tests {
         let known = HashMap::from([
             (1, process(0, 0, 0, "", "init")),
             (10, process(1, 0, 0, "", "paseo-bun daemon run")),
-            (20, process(10, 0, 0, "PASEO_AGENT_ID=a", "claude")),
-            (21, process(20, 0, 0, "PASEO_AGENT_ID=a", "zsh")),
+            (20, process(10, 0, 0, "PASEO_AGENT_ID=a PASEO_WORKSPACE_ID=ws-1", "claude")),
+            (21, process(20, 0, 0, "PASEO_AGENT_ID=a PASEO_WORKSPACE_ID=ws-1", "zsh")),
             // Its environment was cleared, or cannot be read.
             (22, process(21, 0, 0, "", "cargo")),
             // Its parent ended.
@@ -1689,9 +1693,14 @@ mod tests {
             (40, process(1, 0, 0, "", "firefox")),
         ]);
         let owners = find_owners(&known);
+        let agent_a = Some(Owner::Agent {
+            id: "a".into(),
+            cwd: None,
+            workspace: Some("ws-1".into()),
+        });
         assert_eq!(owners[&10], Some(Owner::Paseo));
-        assert_eq!(owners[&20], agent("a"));
-        assert_eq!(owners[&22], agent("a"));
+        assert_eq!(owners[&20], agent_a);
+        assert_eq!(owners[&22], agent_a);
         assert_eq!(owners[&30], agent("b"));
         assert_eq!(owners[&40], None);
     }
@@ -1929,7 +1938,7 @@ mod tests {
                 open_fds: 0,
             }
         };
-        let of = |id: &str| Owner::Agent { id: id.into(), cwd: None };
+        let of = |id: &str| Owner::Agent { id: id.into(), cwd: None, workspace: None };
         let terminal = Owner::Terminal { workspace: None };
         let snapshot = ProcessSnapshot {
             processes: vec![

@@ -494,7 +494,7 @@ fn build_tree(state: &AppState) -> Vec<Node> {
             continue;
         }
         let (key, cwd) = match &process.owner {
-            Owner::Agent { id, cwd } => (id.as_str(), cwd.as_deref()),
+            Owner::Agent { id, cwd, .. } => (id.as_str(), cwd.as_deref()),
             Owner::Terminal { .. } => ("Terminal", None),
             Owner::Script { name, .. } => (name.as_str(), None),
             Owner::Paseo => {
@@ -660,7 +660,7 @@ impl ProcessPage {
 }
 
 /// Amber from one whole core, red from half of the machine.
-fn cpu_tone(cpu: f32, cores: usize) -> Option<Tone> {
+pub(crate) fn cpu_tone(cpu: f32, cores: usize) -> Option<Tone> {
     if cpu >= (cores as f32 * 50.0).max(200.0) {
         Some(Tone::Danger)
     } else if cpu >= 100.0 {
@@ -2773,13 +2773,13 @@ fn share(part: u64, whole: u64) -> f32 {
     }
 }
 
-fn disk_text(disk: DiskUse) -> String {
+pub(crate) fn disk_text(disk: DiskUse) -> String {
     let (read, written) = (format_rate(disk.read), format_rate(disk.written));
     format!("{read} read, {written} written")
 }
 
 /// Both directions in the unit of the larger one.
-fn net_split(received: u64, sent: u64) -> String {
+pub(crate) fn net_split(received: u64, sent: u64) -> String {
     let (unit, size) = rate_unit(received.max(sent));
     format!("↓ {}  ↑ {} {unit}", rate_figure(received, size), rate_figure(sent, size))
 }
@@ -3423,7 +3423,7 @@ fn show_folder_footprint_bar(
     action
 }
 
-fn format_uptime(started_at: i64) -> Option<String> {
+pub(crate) fn format_uptime(started_at: i64) -> Option<String> {
     if started_at <= 0 {
         return None;
     }
@@ -4242,7 +4242,7 @@ pub fn paint_name(
 }
 
 /// Paints a program and its arguments. Returns whether they did not fit.
-fn paint_command(
+pub(crate) fn paint_command(
     ui: &Ui,
     p: &Palette,
     left: f32,
@@ -4413,6 +4413,7 @@ mod tests {
             owner: Owner::Agent {
                 id: agent.into(),
                 cwd: Some("/w/old".into()),
+                workspace: None,
             },
             cpu,
             memory: 1_048_576,

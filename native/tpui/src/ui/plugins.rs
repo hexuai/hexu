@@ -2152,7 +2152,7 @@ mod tests {
             started_at: now - hours * 3600,
             name: name.into(),
             args: String::new(),
-            owner: Owner::Agent { id: agent.into(), cwd: Some("/w/old".into()) },
+            owner: Owner::Agent { id: agent.into(), cwd: Some("/w/old".into()), workspace: None },
             cpu: 0.0,
             memory: 0,
             disk: Default::default(),

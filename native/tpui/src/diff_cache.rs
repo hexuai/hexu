@@ -1770,6 +1770,10 @@ pub struct ExplorerViewState {
     pub file_filter: String,
     pub file_filter_cache: FileFilterCache,
     pub preview_cache: FilePreviewCache,
+    pub process_filter: String,
+    pub process_collapsed: BTreeSet<String>,
+    pub process_inspected: Option<String>,
+    pub process_confirming: Option<(u32, u64)>,
 }
 
 impl ExplorerViewState {

@@ -1338,6 +1338,7 @@ mod tests {
                 Owner::Agent {
                     id: "archived".into(),
                     cwd: Some("/w/old".into()),
+                    workspace: None,
                 },
                 120.0,
                 200 * MIB,
@@ -1347,6 +1348,7 @@ mod tests {
                 Owner::Agent {
                     id: "a-idle".into(),
                     cwd: Some("/w/app".into()),
+                    workspace: None,
                 },
                 80.0,
                 700 * MIB,
@@ -1356,6 +1358,7 @@ mod tests {
                 Owner::Agent {
                     id: "a-run".into(),
                     cwd: Some("/w/app".into()),
+                    workspace: None,
                 },
                 80.0,
                 300 * MIB,
