@@ -326,7 +326,8 @@ fn note(note: impl FnOnce(&mut Notes)) {
     });
 }
 
-/// The part looks different depending on whether the pointer is in `rect`. Widgets need no zone.
+/// The part looks different depending on whether the pointer is in `rect`. Widgets and
+/// [`Ui::rect_contains_pointer`] need no zone.
 pub fn zone(rect: Rect) {
     note(|n| n.zones.push((rect, FRAME.get().pointer.is_some_and(|pos| rect.contains(pos)))));
 }
