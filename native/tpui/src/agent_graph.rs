@@ -1847,7 +1847,7 @@ mod tests {
         assert_eq!(graph.progress(&agents), (2, 2));
         let _ = agents.get_mut("a");
         assert!(syncs(&mut graph, &agents), "an agent may have changed");
-        agents.extend(self::agents(&[("c", "p", None)]).into_map());
+        agents.extend(self::agents(&[("c", "p", None)]).into_inner());
         assert_eq!(graph.progress(&agents), (2, 3));
         assert!(syncs(&mut graph, &agents));
         graph.learn("c".into(), Some(HistoryRead { entries: 5, ..Default::default() }));
@@ -1856,6 +1856,32 @@ mod tests {
         graph.invalidate_projects();
         assert!(syncs(&mut graph, &agents), "a project may have another color");
         assert!(!syncs(&mut graph, &agents));
+    }
+
+    #[test]
+    fn provider_subagents_that_change_reach_the_galaxy() {
+        let agents = agents(&[("coord", "p", None)]);
+        let mut workers = ProviderSubagents::default();
+        let mut graph = AgentGraph::default();
+        let mut status = |workers: &ProviderSubagents| {
+            graph.synced = None;
+            graph.sync_when_due_with_subagents(&agents, workers, |_| Color32::WHITE);
+            let galaxy = &graph.galaxy;
+            galaxy.find(&provider_subagent_body_id("coord", "w")).map(|at| galaxy.bodies[at].status)
+        };
+        assert_eq!(status(&workers), None);
+        let worker = ProviderSubagentDescriptor {
+            id: "w".into(),
+            parent_agent_id: "coord".into(),
+            status: "running".into(),
+            ..Default::default()
+        };
+        workers.insert("coord".into(), vec![worker]);
+        assert_eq!(status(&workers), Some(AgentStatus::Running));
+        workers.get_mut("coord").unwrap()[0].status = "failed".into();
+        assert_eq!(status(&workers), Some(AgentStatus::Failed));
+        workers.clear();
+        assert_eq!(status(&workers), None);
     }
 
     #[test]
