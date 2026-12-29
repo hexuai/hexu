@@ -1249,6 +1249,15 @@ fn emit(tx: &Sender<DaemonEvent>, ctx: &egui::Context, ev: DaemonEvent) {
     crate::pane::wake_for_events(ctx);
 }
 
+/// [`emit`] for all that came at once. It takes one frame.
+pub fn deliver(tx: &Sender<DaemonEvent>, ctx: &egui::Context, mut batch: Vec<DaemonEvent>) {
+    match batch.len() {
+        0 => {}
+        1 => emit(tx, ctx, batch.remove(0)),
+        _ => emit(tx, ctx, DaemonEvent::Batch(batch)),
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct CachedAgentRow {
     id: String,
@@ -2135,7 +2144,6 @@ async fn run_client_loop(
                                 Some(Ok(InboundMsg::ScratchBinary)) => {
                                     let mut follow_ups = Vec::new();
                                     let mut batch: Vec<DaemonEvent> = Vec::new();
-                                    let mut direct_emitted = false;
                                     let mut proto_err: Option<&'static str> = None;
                                     let mut drained = 0usize;
                                     loop {
@@ -2145,7 +2153,6 @@ async fn run_client_loop(
                                                 if let Some(mut more) = handle_inbound_tp_ref(
                                                     msg,
                                                     &mut batch,
-                                                    &mut direct_emitted,
                                                     &event_tx,
                                                     &egui_ctx,
                                                     &mut requests,
@@ -2168,16 +2175,7 @@ async fn run_client_loop(
                                             Some(Err(_)) | None => break,
                                         }
                                     }
-                                    // Deliver all burst-drained frames in 1 channel send + 1 repaint wake
-                                    let sent_batch = !batch.is_empty();
-                                    if batch.len() == 1 {
-                                        let _ = event_tx.send(batch.pop().unwrap());
-                                    } else if batch.len() > 1 {
-                                        let _ = event_tx.send(DaemonEvent::Batch(batch));
-                                    }
-                                    if sent_batch || direct_emitted {
-                                        egui_ctx.request_repaint();
-                                    }
+                                    deliver(&event_tx, &egui_ctx, batch);
                                     if let Some(err) = proto_err {
                                         log::warn!("turbopaseo decode failed: {err}");
                                         emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected {
@@ -2195,12 +2193,10 @@ async fn run_client_loop(
                                     if socket.is_turbopaseo() && TurbopaseoClientSession::is_tp_frame(&frame) {
                                         let mut follow_ups = Vec::new();
                                         let mut batch: Vec<DaemonEvent> = Vec::new();
-                                        let mut direct_emitted = false;
                                         match socket.decode_tp_frame_ref(&frame, |msg| {
                                             if let Some(mut more) = handle_inbound_tp_ref(
                                                 msg,
                                                 &mut batch,
-                                                &mut direct_emitted,
                                                 &event_tx,
                                                 &egui_ctx,
                                                 &mut requests,
@@ -2209,16 +2205,7 @@ async fn run_client_loop(
                                             }
                                         }) {
                                             Ok(()) => {
-                                                // Deliver whole TP3 super-frame in 1 channel send + 1 repaint wake
-                                                let sent_batch = !batch.is_empty();
-                                                if batch.len() == 1 {
-                                                    let _ = event_tx.send(batch.pop().unwrap());
-                                                } else if batch.len() > 1 {
-                                                    let _ = event_tx.send(DaemonEvent::Batch(batch));
-                                                }
-                                                if sent_batch || direct_emitted {
-                                                    egui_ctx.request_repaint();
-                                                }
+                                                deliver(&event_tx, &egui_ctx, batch);
                                                 if !follow_ups.is_empty()
                                                     && socket.send_json_batch(&follow_ups).await.is_err()
                                                 {
@@ -2767,7 +2754,6 @@ fn emit_timeline_result(
 fn handle_inbound_tp_ref(
     msg: TpInboundRef<'_>,
     batch: &mut Vec<DaemonEvent>,
-    direct_emitted: &mut bool,
     tx: &Sender<DaemonEvent>,
     ctx: &egui::Context,
     requests: &mut Requests,
@@ -2802,7 +2788,6 @@ fn handle_inbound_tp_ref(
             None
         }
         TpInboundRef::RawBinary(bytes) => {
-            *direct_emitted = true;
             handle_inbound_frame(bytes, tx, ctx, requests).map(|release| vec![release])
         }
         TpInboundRef::AgentStreamText {
@@ -2880,7 +2865,6 @@ fn handle_inbound_tp_ref(
             None
         }
         TpInboundRef::Owned(owned) => {
-            *direct_emitted = true;
             handle_inbound_tp_message(owned, tx, ctx, requests)
         }
     }

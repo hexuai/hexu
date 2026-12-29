@@ -835,8 +835,18 @@ fn auto_discover_local_unix_socket(input: &str) -> Option<String> {
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| std::env::var("HOME").ok().map(|h| format!("{h}/.paseo")))?;
-    let sock = format!("{home}/tp3.sock");
-    std::path::Path::new(&sock).exists().then_some(sock)
+    socket_in(std::path::Path::new(&home), trimmed)
+}
+
+/// The socket of the daemon in `home`, if that is the one at the address `url`. Another daemon on this
+/// computer has another port.
+#[cfg(unix)]
+fn socket_in(home: &std::path::Path, url: &str) -> Option<String> {
+    let port = |authority: &str| authority.rsplit_once(':')?.1.parse::<u16>().ok();
+    let asked = port(url.split_once("://")?.1.split(['/', '?', '#']).next()?)?;
+    let lock: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("paseo.pid")).ok()?).ok()?;
+    let sock = home.join("tp3.sock");
+    (port(lock.get("listen")?.as_str()?)? == asked && sock.exists()).then(|| sock.to_str().map(str::to_owned))?
 }
 
 #[cfg(unix)]
@@ -1760,6 +1770,30 @@ fn decode_zstd_ruzstd(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn the_socket_of_a_daemon_is_not_used_for_the_address_of_another_one() {
+        let home = std::env::temp_dir().join(format!("tpui-socket-in-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let sock = home.join("tp3.sock");
+        std::fs::write(&sock, "").unwrap();
+        assert_eq!(socket_in(&home, "ws://127.0.0.1:6767/ws"), None, "nobody tells whose it is");
+        for (listen, url, is_same) in [
+            ("127.0.0.1:6767", "ws://127.0.0.1:6767/ws", true),
+            ("0.0.0.0:6767", "ws://localhost:6767", true),
+            ("[::1]:6767", "ws://[::1]:6767/ws?x=1:2", true),
+            ("127.0.0.1:6767", "ws://127.0.0.1:21234/ws", false),
+            ("/run/paseo.sock", "ws://127.0.0.1:6767/ws", false),
+        ] {
+            std::fs::write(home.join("paseo.pid"), serde_json::json!({ "listen": listen }).to_string()).unwrap();
+            let found = is_same.then(|| sock.to_str().unwrap().to_owned());
+            assert_eq!(socket_in(&home, url), found, "{listen} for {url}");
+        }
+        std::fs::remove_file(&sock).unwrap();
+        assert_eq!(socket_in(&home, "ws://127.0.0.1:6767/ws"), None, "the daemon has none");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn shm_spsc_ring_roundtrips_and_wraps_cleanly() {

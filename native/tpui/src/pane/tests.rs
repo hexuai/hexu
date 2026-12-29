@@ -158,13 +158,16 @@ fn a_thread_that_asks_for_a_frame_has_everything_painted() {
         });
     };
     window.settle(body);
-    for (is_event, expected) in [(true, 0), (false, 1)] {
+    let event = || crate::client::DaemonEvent::RttMs(1);
+    for (events, expected) in [(vec![event()], 0), (vec![event(), event()], 0), (Vec::new(), 1)] {
         painted.set(0);
-        let ctx = window.ctx.clone();
-        let ask = move || if is_event { wake_for_events(&ctx) } else { ctx.request_repaint() };
+        let (ctx, sent) = (window.ctx.clone(), events.len());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let ask = move || if events.is_empty() { ctx.request_repaint() } else { crate::client::deliver(&tx, &ctx, events) };
         std::thread::spawn(ask).join().expect("a thread that asks");
         window.frame(Vec::new(), body);
-        assert_eq!(painted.get(), expected, "for daemon events: {is_event}");
+        assert_eq!(painted.get(), expected, "for {sent} daemon events");
+        assert_eq!(rx.try_iter().count(), sent.min(1));
     }
 }
 
