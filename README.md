@@ -32,7 +32,7 @@ tp status        # installed release, link target, daemon and its limits
 tp update        # update tp and Paseo to the latest release; also tp upgrade
 tp start         # start the daemon within limits; also tp stop, tp restart
 tp config        # show the limits; change one with tp config set
-tp install dist/paseo-0.22.4-porffor-linux-x64.tar.gz   # a local build
+tp install dist/paseo-0.23.0-porffor-linux-x64.tar.gz   # a local build
 tp remove        # delete the release and its links; ~/.paseo and tp stay
 tp doctor        # check the install, launchers and daemon target
 tp logs -n 50 -f # follow the daemon log after showing its last 50 lines
@@ -256,6 +256,8 @@ Expand **Execution timeline** below a prompt to see the turn's messages, tool ca
 failures. Select an event to jump to it in the chat. When only one timestamp is available,
 the timeline shows a milestone. Enable **Reply details** to see provider-reported metrics
 on completed turns. Select the gauge for **Turn statistics** and available session totals.
+The context meter marks where each provider compacts context, and **?** in the sidebar footer
+shows live latency, layout time and network protocol.
 
 In **Tools → Agent arena**, write a question and pick the provider and model of agent A,
 agent B and the judge. Outside a workspace, choose one as well. The judge receives the question
@@ -269,7 +271,7 @@ The round is shown as a duel in one of five settings: **Gladiators**, **Pirates*
 tool call into a special move that carries the tool's name. Damage, HP and MP are decoration. The
 first line of the judge's reply names the winner, and the loser goes to the lions, sharks,
 dragons, aliens or crocodiles. After a tie both live. The picture flashes and shakes: turn off
-**Settings → Appearance → Animate the interface** for a still one.
+**Settings → Motion → Animate the interface** for a still one.
 
 Each arena starts muted. Use the speaker button in the header to hear the fighters,
 announcer, crowd and battle effects. With animation off, you hear only the result and
@@ -290,9 +292,11 @@ between local models (`sherpa-onnx` and `transcribe.cpp` GGUF) and OpenAI-compat
 choose a compute device (`Auto`, `GPU`, or `CPU`), apply benchmark-backed scenario presets in one
 click, and download or remove local models.
 
-**Resources** shows the CPU, memory and disk use of every process that agents, terminals and
-scripts started, grouped by project and agent. Other tabs list disk space per project, leftover
-systemd units and scratch files, the sessions and memories of agents, and what to clean up.
+**Resources** shows CPU, memory, disk, network and database activity alongside every process
+started by agents, terminals and scripts, grouped by project and agent with Simple, Standard
+and Expert views. Other tabs list disk space per project, filesystem and SQLite storage stats,
+leftover systemd units and scratch files, the sessions and memories of agents, and what to
+clean up.
 
 ![Processes of each agent with their CPU, memory and disk use](docs/tpui-resources.png)
 
@@ -401,7 +405,7 @@ Spydr off in **Settings → Plugins**.
 Open the palette icon at the bottom of the sidebar and hover over a theme to preview it.
 Click to save or press Esc to cancel. **Afterburner** pairs navy panels with amber buttons and ice-blue links.
 
-Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. While an agent works, a light circles its message box. It closes into a ring when the turn ends: green when done, amber for a question, red for a failure. Changes are in place and clickable from the first frame. Disable animation in **Settings > Motion**.
+Panels slide, folds open and close, rows and tabs glide into place, conversations glide as text streams in, and themes open like a curtain from the pointer. While an agent works, a light circles its message box. It closes into a ring when the turn ends: green when done, amber for a question, red for a failure. Changes are in place and clickable from the first frame. Disable animation in **Settings → Motion**.
 
 **Settings** also change the daemon: which providers can be started, which tools agents get, what
 happens to them after a restart or an idle hour, and a system prompt for all of them. Everyone
@@ -414,6 +418,42 @@ connected to that daemon gets the change.
 | Task board | Schedules and heartbeats |
 |---|---|
 | ![Agents in columns by what they need](docs/tpui-tasks.png) | ![Agents that run on a timer](docs/tpui-schedules.png) |
+
+## Performance
+
+TurboPaseo is profiled across the full stack with load-independent Linux hardware counters
+(`perf_event_open` `instructions:u`), allocator tracking, 12-decade scaling sweeps (`N = 1` to
+`100,000+`), paired alternating runs, and differential CPU flamegraphs. Every chart below is
+generated directly from saved measurement data (`bun scripts/perf-charts.ts`).
+
+### Headline Measurements
+
+| Layer | Benchmark | Before / Baseline | After / TurboPaseo | Gain | Report |
+| --- | --- | ---: | ---: | ---: | --- |
+| **TPUI UI thread** | Whole frame (p50, 320 agents, 2419x1623 @ 60 fps) | 1.47-2.06 ms (6.15-6.50 M ins) | 0.47-1.44 ms (1.50-2.89 M ins) | 2.2-4.1x fewer ins | [performance-tpui.md](docs/performance-tpui.md) |
+| **TPUI scaling** | `update.agent` / `update.workspace` @ 10K agents | 179.1 M / 131.3 M ins | 1.43 M / 1.33 M ins | 125x / 99x (O(log N)) | [tpui-perf.html](docs/tpui-perf.html) |
+| **TPUI pickers** | Empty split / `@` mention @ 10K agents | 1,160.3 M / 37.4 M ins | 3.05 M / 4.77 M ins | 381x / 7.8x | [picker-performance.md](docs/picker-performance.md) |
+| **TPUI search & skills** | Find (10K rows) / warm `inotify` skills rescan | 226.1 M ins / 63.15 ms | 6.50 M ins / 0.029 ms | 34.8x / 2,155x | [performance-tpui.md](docs/performance-tpui.md) |
+| **Native daemon** | Cold start wall / idle RSS vs Node `v24.22.3` | 5.83 s / 474.0 MB | 1.24 s / 144.9 MB | 4.7x faster / 3.3x less RAM | [performance-runtime.md](docs/performance-runtime.md) |
+| **CLI & HTTP/Git** | `--version` / Brotli 2.52 MB / Git `checkoutDiff` | 93.1 ms / 10.25 ms / 490.4 ms | 9.2 ms / 1.60 ms / 46.2 ms | 10.2x / 7.0x (31x CPU) / 10.6x | [performance-runtime.md](docs/performance-runtime.md) |
+| **Native PTY** | 1 MB burst / echo median / idle CPU | 2,570 ms / 6.33 ms / 6.59 ms/s | 115.4 ms / 0.36 ms / 0.034 ms/s | 22.3x / 17.6x / 194x | [performance-runtime.md](docs/performance-runtime.md) |
+| **Local STT (GPU)** | 11 s speech (`transcribe.cpp` Vulkan vs `sherpa-onnx` CPU) | 763 ms (1,617 MB RSS) | 45 ms (346 MB RSS, 245x RT) | 17x faster / 4.7x less RAM | [transcription-benchmark.md](docs/transcription-benchmark.md) |
+| **Embedded storage** | 16-reader WAL throughput (SQLite 3.55 vs libSQL / Turso) | 79K / 296K reads (4 s) | 987K reads (37.6 us p50) | 12.5x / 3.3x | [turso-vs-sqlite.md](docs/turso-vs-sqlite.md) |
+
+![TPUI whole-frame cost: retained GPU panels](docs/perf-tpui-frametime.svg)
+
+![TPUI algorithmic scaling curves across 5 decades](docs/perf-tpui-scaling.svg)
+
+![Native Porffor daemon vs Node.js and runtime subsystem gains](docs/perf-runtime-comparison.svg)
+
+### Performance Document Set
+
+- **[TPUI Frame Budgets, Scaling & Flamegraphs](docs/performance-tpui.md)**: retained GPU geometry, 12-decade log-log scaling ([tpui-perf.html](docs/tpui-perf.html)), and [differential CPU flamegraphs](docs/perf-flamegraph-tpui.svg)
+- **[Native Porffor Runtime & Subsystems](docs/performance-runtime.md)**: 3-way quiet-host comparison, Porffor patches 24-26 ([porffor-primitive-sweep.html](docs/porffor-primitive-sweep.html), [differential flamegraph](docs/perf-flamegraph-porffor.svg)), PTY readiness pipe, `node:sqlite` cache, and `native/xterm`
+- **[Desktop Pickers & Web Turn Timing](docs/picker-performance.md)**: bounded selection, `deriveStreamTurnTiming`, 25-workload desktop regression check ([tpui-desktop-check.html](docs/tpui-desktop-check.html)), and SVG profiles
+- **[SQLite 3.55.0 vs libSQL vs Turso 0.8.4](docs/turso-vs-sqlite.md)**: 1 -> 100B row scaling ([turso-vs-sqlite.html](docs/turso-vs-sqlite.html)), 52-query audit, and WAL contention study
+- **[Transcription Benchmark Lab](docs/transcription-benchmark.md)**: `sherpa-onnx` v2.0.4 vs `transcribe.cpp` v0.6.0 across speed ramps, pink noise (-5 dB), acoustic torture, and CJK/multilingual accuracy
+- **[Chronological Performance Log](docs/performance.md)**: full historical record, tried-and-rejected experiments, and raw JSON datasets
 
 ## Porffor port
 
@@ -443,9 +483,9 @@ compilers (default 4).
 
 ## Status
 
-The Linux x64 build of v0.22.4 matches Node on the recorded CLI cases, runs the daemon
-with its built-in plugins, and keeps terminals across a daemon restart. On one machine it
-started the daemon in 0.8 s (Node: 3.2 s) with about half the memory.
+The Linux x64 build matches Node on the recorded CLI cases, runs the daemon
+with its built-in plugins, and keeps terminals across a daemon restart. On one machine
+(measured on v0.22.4), it started the daemon in 0.8 s (Node: 3.2 s) with about half the memory.
 
 Claude and OpenCode agents, relay, speech and the browser app work natively. Plugins
 run natively without Node.js. An external plugin with server code is compiled on first load,
@@ -459,7 +499,7 @@ checks Linux x64 (Ubuntu 24.04), macOS arm64 and x64, and Windows x64.
 
 ## Docs
 
+- [Performance](docs/performance.md): master benchmark index ([TPUI](docs/performance-tpui.md), [runtime](docs/performance-runtime.md), [pickers](docs/picker-performance.md), [SQLite vs Turso](docs/turso-vs-sqlite.md), [transcription](docs/transcription-benchmark.md))
 - [Ideas](docs/ideas.md) for model comparison, verified changes and configuration recovery
-- [Performance](docs/performance.md): benchmarks
 - [Transcription benchmark](docs/transcription-benchmark.md): head-to-head comparison of `sherpa-onnx` v2.0.4 and `transcribe.cpp` v0.6.0
 - [Upstream candidates](docs/upstream.md): fixes worth sending to other projects

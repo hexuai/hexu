@@ -1,6 +1,23 @@
 # Performance
 
-See [desktop picker and web turn benchmarks](picker-performance.md) for the optimization pass starting at `4d7c17e`, including the [25-workload desktop check](tpui-desktop-check.html).
+## Performance Document Set
+
+| Document | Scope | Interactive / Raw Artifacts |
+| --- | --- | --- |
+| [TPUI Frame Budgets, Scaling & Flamegraphs](performance-tpui.md) | Retained GPU panels (`pane.rs`), 12-decade scaling (`N = 1` to `100K`), Find, Markdown, skills scanning, differential CPU flamegraphs | [tpui-perf.html](tpui-perf.html) ([JSON](tpui-perf.json)), [7 HTML flamegraphs](performance-tpui.md#interactive-flamegraph-and-regression-index) |
+| [Native Porffor Runtime & Subsystems](performance-runtime.md) | Quiet-host 3-way Porffor vs Node comparison, Porffor patches 24-26, PTY pipe & coalescing, `node:sqlite` cache, `native/xterm`, 3-hour soak | [porffor-flamegraph.html](porffor-flamegraph.html), [porffor-primitive-sweep.html](porffor-primitive-sweep.html), [porffor-pty-bench.json](porffor-pty-bench.json) |
+| [Desktop Pickers & Web Turn Timing](picker-performance.md) | Empty split picker (381x), `@` / `@task` mentions (7.8x / 5.5x), `deriveStreamTurnTiming` (13.7x), 25-workload desktop regression sweep | [tpui-pickers.html](tpui-pickers.html), [tpui-desktop-check.html](tpui-desktop-check.html), [picker-profiles/](picker-profiles/) |
+| [SQLite 3.55.0 vs libSQL vs Turso 0.8.4](turso-vs-sqlite.md) | 1 -> 100B row scaling, 52-query Paseo SQL audit, 14 `vitest` suites, 16-reader WAL contention | [turso-vs-sqlite.html](turso-vs-sqlite.html) ([JSON](turso-vs-sqlite.json)) |
+| [Transcription Benchmark Lab](transcription-benchmark.md) | `sherpa-onnx` v2.0.4 vs `transcribe.cpp` v0.6.0 (CPU & Vulkan GPU): latency, xRT, WER across speed/noise/torture, peak RSS | [scripts/stt-benchmark-lab.ts](../scripts/stt-benchmark-lab.ts) |
+
+Static SVG figures for GitHub rendering are regenerated directly from saved JSON data via
+`bun scripts/perf-charts.ts`: [frame time](perf-tpui-frametime.svg),
+[TPUI scaling](perf-tpui-scaling.svg), [TPUI speedups](perf-tpui-speedups.svg),
+[runtime comparison](perf-runtime-comparison.svg), [TPUI flamegraphs](perf-flamegraph-tpui.svg),
+[Porffor flamegraph](perf-flamegraph-porffor.svg), and
+[speech & storage](perf-speech-and-storage.svg).
+
+---
 
 ## Agent graph label placement
 
