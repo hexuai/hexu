@@ -174,6 +174,18 @@ fn thread_cpu_us() -> f64 {
     }
 }
 
+fn monotonic_ns() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: the call fills `time`.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) };
+        time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+    }
+    #[cfg(not(target_os = "linux"))]
+    0
+}
+
 /// Lets `perf record --delay=-1 --control=fifo:$TPUI_PERF_CTL,$TPUI_PERF_ACK` see only what is
 /// measured.
 struct Profiler {
@@ -322,6 +334,9 @@ impl Bench {
 ///
 /// `first_us` holds the whole frames from the one that takes the action in, `gaps_ms` the time from one
 /// frame to the next while something moves, and `late` how many of them missed a refresh of the display.
+///
+/// `TPUI_SLOW_FRAMES=3` also writes when each frame of more than 3 ms began and ended, to look only at
+/// these in what `perf record -k CLOCK_MONOTONIC` saw.
 pub struct Script {
     parts: Vec<(String, f64)>,
     part: usize,
@@ -337,6 +352,9 @@ pub struct Script {
     frame_at: Option<Instant>,
     gaps: Vec<f32>,
     refresh_ms: f32,
+    /// From how many microseconds of CPU time a frame is listed, and when the last one began.
+    slow_us: Option<f64>,
+    frame_ns: u64,
     report: Vec<serde_json::Value>,
 }
 
@@ -443,6 +461,8 @@ impl Script {
             frame_at: None,
             gaps: Vec::new(),
             refresh_ms: 1000.0 / 60.0,
+            slow_us: std::env::var("TPUI_SLOW_FRAMES").ok().map(|ms| ms.parse::<f64>().expect("milliseconds") * 1e3),
+            frame_ns: 0,
             report: Vec::new(),
         })
     }
@@ -452,6 +472,12 @@ impl Script {
         let events = self.counters.as_ref().map_or([0; 4], counters::Counters::stop);
         let cpu_us = thread_cpu_us();
         let allocs = ALLOCS.load(Relaxed);
+        if self.slow_us.is_some_and(|slow| cpu_us - self.cpu_us > slow)
+            && self.step >= ACTS_AT
+            && let Some((name, _)) = self.parts.get(self.part)
+        {
+            eprintln!("slow {} {} {name}", self.frame_ns, monotonic_ns());
+        }
         let Some((name, seconds)) = self.parts.get(self.part).cloned() else {
             return;
         };
@@ -459,7 +485,7 @@ impl Script {
         let now = Instant::now();
         let before = self.frame_at.replace(now);
         // After a longer gap nothing moved.
-        if self.step > ACTS_AT
+        if self.step >= ACTS_AT
             && let Some(before) = before
             && now - before < std::time::Duration::from_millis(100)
         {
@@ -552,6 +578,7 @@ impl Script {
             ctx.request_repaint();
         }
         self.cpu_us = thread_cpu_us();
+        self.frame_ns = monotonic_ns();
         self.allocs = ALLOCS.load(Relaxed);
         if self.counters.is_none() {
             self.counters = counters::Counters::open();
