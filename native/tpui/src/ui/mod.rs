@@ -1156,6 +1156,7 @@ fn show_detach_confirm_modal(ctx: &egui::Context, state: &mut AppState) {
 fn show_loss_question(ctx: &egui::Context, state: &mut AppState) {
     /// Most checks are over sooner, and a dialog that goes at once would only flash.
     const PATIENCE: Duration = Duration::from_millis(300);
+    state.poll_terminal_check();
     let Some(question) = &state.loss_question else {
         return;
     };

@@ -75,6 +75,8 @@ const DAEMON_MARKS: [&str; 5] = [
     "terminal-worker",
 ];
 
+const SHELLS: [&str; 9] = ["bash", "dash", "elvish", "fish", "ksh", "nu", "sh", "tcsh", "zsh"];
+
 /// What a process was started for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Owner {
@@ -767,6 +769,33 @@ fn disk_space(path: &Path) -> Option<DiskSpace> {
     }
 }
 
+/// Whether the terminal has a shell that waits for commands and has no child process, by the proc
+/// file system at `root`. Closing a terminal hangs up its shell, which passes that on to its jobs. A
+/// process that left the shell stays, and does not count. False if the shell is not found.
+pub fn terminal_is_idle(root: &Path, terminal_id: &str) -> bool {
+    let mut shells = HashSet::new();
+    let mut parents = HashSet::new();
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let read = |name: &str| std::fs::read(entry.path().join(name)).unwrap_or_default();
+        let Some(stat) = parse_stat(&String::from_utf8_lossy(&read("stat"))) else {
+            continue;
+        };
+        // Counts for programs of other users too, such as `sudo`, whose environment is not readable.
+        parents.insert(stat.parent);
+        if SHELLS.contains(&stat.comm.as_str())
+            && Ids::parse(&read("environ")).terminal.as_deref() == Some(terminal_id)
+            // Anything but an option is a script or a command to run.
+            && read("cmdline").split(|b| *b == 0).skip(1).all(|arg| arg.is_empty() || arg[0] == b'-')
+        {
+            shells.insert(pid);
+        }
+    }
+    !shells.is_empty() && shells.is_disjoint(&parents)
+}
+
 /// Clock ticks per second and the memory page size.
 fn system_units() -> (f64, u64) {
     #[cfg(target_os = "linux")]
@@ -1395,6 +1424,40 @@ mod tests {
         let space = disk_space(Path::new("/")).expect("the root is mounted");
         assert!(space.total > 0 && space.free <= space.total);
         assert_eq!(disk_space(Path::new("/nonexistent/path")), None);
+    }
+
+    #[test]
+    fn a_terminal_is_idle_while_its_shell_has_no_child() {
+        let root = std::env::temp_dir().join(format!("tpui-idle-terminal-{}", std::process::id()));
+        let idle = |processes: &[(u32, u32, &str, &str, Option<&str>)]| {
+            let _ = std::fs::remove_dir_all(&root);
+            for (pid, parent, comm, cmdline, terminal) in processes {
+                let dir = root.join(pid.to_string());
+                std::fs::create_dir_all(&dir).expect("a folder");
+                let stat = format!("{pid} ({comm}) S {parent}{}", " 0".repeat(20));
+                std::fs::write(dir.join("stat"), stat).expect("stat");
+                std::fs::write(dir.join("cmdline"), cmdline.replace(' ', "\0") + "\0").expect("cmdline");
+                if let Some(terminal) = terminal {
+                    let environ = format!("HOME=/\0PASEO_TERMINAL_ID={terminal}\0");
+                    std::fs::write(dir.join("environ"), environ).expect("environ");
+                }
+            }
+            terminal_is_idle(&root, "t1")
+        };
+        let shell = (10, 1, "zsh", "-zsh", Some("t1"));
+        assert!(idle(&[shell]));
+        assert!(idle(&[(10, 1, "bash", "/bin/bash -l", Some("t1"))]));
+        // Work in another terminal, and a process that left the shell.
+        assert!(idle(&[shell, (20, 1, "zsh", "zsh", Some("t2")), (21, 20, "vim", "vim", Some("t2"))]));
+        assert!(idle(&[shell, (11, 1, "ssh-agent", "ssh-agent", Some("t1"))]));
+
+        assert!(!idle(&[shell, (11, 10, "cargo", "cargo build", Some("t1"))]));
+        assert!(!idle(&[shell, (11, 10, "sudo", "sudo pacman -Syu", None)]), "an unreadable environment");
+        assert!(!idle(&[(10, 1, "vim", "vim", Some("t1"))]), "a program instead of the shell");
+        assert!(!idle(&[(10, 1, "bash", "bash build.sh", Some("t1"))]), "a script");
+        assert!(!idle(&[(20, 1, "zsh", "zsh", Some("t2"))]), "a terminal that is not found");
+        std::fs::remove_dir_all(&root).expect("the folder goes");
+        assert!(!terminal_is_idle(&root, "t1"));
     }
 
     #[cfg(target_os = "linux")]

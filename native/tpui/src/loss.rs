@@ -3,8 +3,11 @@
 use crate::ask::Ask;
 use crate::client::UiCommand;
 use crate::icons::Icon;
+use crate::processes::terminal_is_idle;
 use crate::state::{AppState, ConnectionState, plural};
+use crossbeam_channel::{Receiver, TryRecvError};
 use serde_json::Value;
+use std::path::Path;
 use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +48,10 @@ impl Loss {
 
     const fn files(text: String) -> Self {
         Self::new(Icon::Trash, text)
+    }
+
+    fn terminal() -> Self {
+        Self::work("What runs in this terminal will be stopped".to_owned())
     }
 
     const fn other(text: String) -> Self {
@@ -116,15 +123,33 @@ fn read_losses(answer: &Value, workspace_id: &str) -> Vec<Loss> {
     losses
 }
 
-/// A question that waits for the user, or for the daemon to say whether it has to be asked.
+/// A question that waits for the user, or for a check of whether it has to be asked.
 pub struct LossQuestion {
     pub removal: Removal,
     pub name: String,
     pub losses: Vec<Loss>,
     /// What the user may fear to lose, but keeps.
     pub kept: Option<&'static str>,
-    /// When the daemon was asked what would be lost, until it answers.
+    /// When the check of what would be lost began, until it ends.
     pub checking: Option<Instant>,
+    /// Gets whether nothing runs in the terminal in question.
+    idle: Option<Receiver<bool>>,
+}
+
+/// Looks on a thread for processes in a terminal of this computer. Sends whether there are none.
+fn check_terminal(terminal_id: String, ctx: egui::Context) -> Option<Receiver<bool>> {
+    let (tx, idle) = crossbeam_channel::bounded(1);
+    let spawned = std::thread::Builder::new().name("paseo-terminal-check".into()).spawn(move || {
+        let _ = tx.send(terminal_is_idle(Path::new("/proc"), &terminal_id));
+        ctx.request_repaint();
+    });
+    match spawned {
+        Ok(_) => Some(idle),
+        Err(error) => {
+            log::warn!("cannot check the terminal: {error}");
+            None
+        }
+    }
 }
 
 impl LossQuestion {
@@ -155,6 +180,7 @@ impl AppState {
             losses,
             kept: None,
             checking: None,
+            idle: None,
         });
     }
 
@@ -172,7 +198,7 @@ impl AppState {
         if self.features().workspace_archive_warnings {
             let checking = Some(Instant::now());
             let ask = Ask::InspectArchive { removal: removal.clone(), workspace_ids: vec![workspace_id] };
-            self.loss_question = Some(LossQuestion { removal, name, losses: Vec::new(), kept: None, checking });
+            self.loss_question = Some(LossQuestion { removal, name, losses: Vec::new(), kept: None, checking, idle: None });
             self.ask(ask);
             return;
         }
@@ -180,7 +206,7 @@ impl AppState {
         if losses.is_empty() {
             self.archive_workspace(workspace_id, false);
         } else {
-            self.loss_question = Some(LossQuestion { removal, name, losses, kept: None, checking: None });
+            self.loss_question = Some(LossQuestion { removal, name, losses, kept: None, checking: None, idle: None });
         }
     }
 
@@ -210,21 +236,45 @@ impl AppState {
             losses,
             kept: Some("The project folder stays on disk."),
             checking: checks.then(Instant::now),
+            idle: None,
         });
         if checks {
             self.ask(Ask::InspectArchive { removal, workspace_ids });
         }
     }
 
-    /// Closes a terminal after a question. The daemon does not say whether anything runs in it.
-    pub fn ask_to_close_terminal(&mut self, terminal_id: String, name: String) {
+    /// Closes a terminal, after a question unless nothing runs in it. The daemon does not say, so
+    /// this is known only for terminals on this computer, and only on Linux.
+    pub fn ask_to_close_terminal(&mut self, terminal_id: String, name: String, ctx: &egui::Context) {
+        let here = cfg!(target_os = "linux") && self.sees_processes();
+        let idle = here.then(|| check_terminal(terminal_id.clone(), ctx.clone())).flatten();
         self.loss_question = Some(LossQuestion {
             removal: Removal::Terminal(terminal_id),
             name,
-            losses: vec![Loss::work("What runs in this terminal will be stopped".to_owned())],
+            losses: if idle.is_some() { Vec::new() } else { vec![Loss::terminal()] },
             kept: None,
-            checking: None,
+            checking: idle.is_some().then(Instant::now),
+            idle,
         });
+    }
+
+    /// Takes the result of the check of a terminal, and closes the terminal if nothing runs in it.
+    pub fn poll_terminal_check(&mut self) {
+        let Some(question) = &mut self.loss_question else {
+            return;
+        };
+        let idle = match question.idle.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return,
+            Some(Ok(idle)) => idle,
+            Some(Err(TryRecvError::Disconnected)) => false,
+        };
+        question.idle = None;
+        question.checking = None;
+        if idle {
+            self.answer_loss_question(true);
+        } else {
+            question.losses.push(Loss::terminal());
+        }
     }
 
     pub(crate) fn take_inspection(
@@ -479,10 +529,60 @@ mod tests {
     fn a_terminal_closes_after_a_yes() {
         let (mut state, mut sent) = state(true);
         for (yes, closed) in [(false, 0), (true, 1)] {
-            state.ask_to_close_terminal("t1".into(), "zsh".into());
+            state.ask_to_close_terminal("t1".into(), "zsh".into(), &egui::Context::default());
+            assert_eq!(texts(&state), ["What runs in this terminal will be stopped"], "on another computer");
             state.answer_loss_question(yes);
             assert_eq!(all(&mut sent).len(), closed);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_terminal_on_this_computer_is_asked_about_only_if_something_runs_in_it() {
+        use std::io::Write;
+        use std::time::Duration;
+        fn wait_for(mut done: impl FnMut() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "it takes too long");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let (mut state, mut sent) = state(true);
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").expect("a name");
+        let info = ServerInfo { hostname: hostname.trim().to_owned(), ..Default::default() };
+        state.connection = ConnectionState::Connected(info);
+        let id = format!("tpui-test-{}", std::process::id());
+        let mut shell = std::process::Command::new("sh")
+            .env("PASEO_TERMINAL_ID", &id)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("sh starts");
+        let check = |state: &mut AppState| {
+            state.ask_to_close_terminal(id.clone(), "sh".into(), &egui::Context::default());
+            assert!(texts(state).is_empty(), "nothing is known yet");
+            state.answer_loss_question(true);
+            wait_for(|| {
+                state.poll_terminal_check();
+                state.loss_question.as_ref().is_none_or(|question| question.checking.is_none())
+            });
+        };
+        let proc = Path::new("/proc");
+        // The child is a copy of this test until it has become the shell.
+        wait_for(|| terminal_is_idle(proc, &id));
+        check(&mut state);
+        assert!(state.loss_question.is_none());
+        assert!(matches!(&all(&mut sent)[..], [UiCommand::CloseTerminal { terminal_id }] if *terminal_id == id));
+
+        let mut input = shell.stdin.take().expect("its input");
+        // `read` ends with the input, and `sleep` with it.
+        input.write_all(b"sleep 60 & read _; kill $!\n").expect("a command");
+        wait_for(|| !terminal_is_idle(proc, &id));
+        check(&mut state);
+        assert_eq!(texts(&state), ["What runs in this terminal will be stopped"]);
+        assert!(all(&mut sent).is_empty());
+        drop(input);
+        shell.wait().expect("the shell ends");
     }
 
     #[test]
