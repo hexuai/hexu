@@ -12,7 +12,7 @@ use crate::motion::{self, Pill};
 use crate::protocol::{AgentStatus, AgentUsage, WorkspaceDescriptor};
 use crate::session::{kept_scroll, recall, remember};
 use crate::state::{
-    ActiveView, AgentEntry, AppState, TimelineRowKind, format_compact_count, model_name,
+    AgentEntry, AppState, TimelineRowKind, format_compact_count, model_name,
     plural, provider_name, relative_time,
 };
 use crate::tabs_layout::{SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
@@ -320,10 +320,7 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             let entries = state.tab_groups.ordered_strip(&raw_tabs);
             let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
-            let selected = state
-                .selected_agent_id
-                .as_deref()
-                .filter(|_| state.active_view == ActiveView::Conversation);
+            let selected = state.selected_agent_tab();
 
             let density = state.config.density;
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -655,9 +652,7 @@ pub fn show_tabs(
     if raw_tabs.is_empty() || right - left < 40.0 {
         return left;
     }
-    let selected = (state.active_view == ActiveView::Conversation)
-        .then(|| state.selected_agent_id.clone())
-        .flatten();
+    let selected = state.selected_agent_tab().map(str::to_owned);
     let split_visible: HashSet<String> = state.split_visible_agents().into_iter().collect();
 
     let entries = state.tab_groups.ordered_strip(&raw_tabs);

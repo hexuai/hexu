@@ -1531,6 +1531,12 @@ mod tests {
         names.remove(1);
         assert_eq!(names, ["“Main Agent”", "“Frontend”", "“CUA”"], "the menus name the panes by what they show");
 
+        for (pane, tab) in [(0, Some("ag-0")), (1, None)] {
+            let id = state.split_layout.as_ref().unwrap().pane_ids()[pane];
+            state.focus_split_pane(id);
+            assert_eq!(state.selected_agent_tab(), tab, "one tab looks selected, the one of the active pane");
+        }
+
         // With Explorer also on CUA, rendering shows the placeholder in Explorer and avoids double-rendering.
         state.show_right_explorer = true;
         state.explorer.active_tab = ExplorerTab::Cua;
