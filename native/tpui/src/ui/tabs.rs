@@ -602,6 +602,26 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
     apply_action(ui, state, action);
 }
 
+/// The room in which every open tab shows its whole title.
+pub fn whole_width(ui: &Ui, state: &AppState, p: &Palette) -> f32 {
+    let mut width = 0.0;
+    for entry in state.tab_groups.ordered_strip(&state.displayed_workspace_tabs()) {
+        match entry {
+            StripEntry::Tab(id) => width += tab_width(ui, state, &id) + GAP,
+            StripEntry::Group { group_id, members } => {
+                let Some(group) = state.tab_groups.get(&group_id) else {
+                    continue;
+                };
+                width += measure_group_chip(ui, p, group, members.len()) + GAP;
+                if !group.collapsed {
+                    width += members.iter().map(|id| tab_width(ui, state, id) + GAP).sum::<f32>();
+                }
+            }
+        }
+    }
+    width
+}
+
 /// Draws the open tabs within `span` and returns the right edge of what it took. A wheel anywhere
 /// over `bar` scrolls them.
 pub fn show_tabs(
@@ -629,20 +649,14 @@ pub fn show_tabs(
     let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
 
     // Flatten visible slots so group chips keep their exact width and visible tabs share the rest.
-    let font = ui_font(Weight::Regular, 13.0);
     let mut slots: Vec<StripSlot> = Vec::with_capacity(raw_tabs.len() + state.tab_groups.groups.len());
     let mut tab_widths: Vec<f32> = Vec::with_capacity(raw_tabs.len());
     let mut chip_total_w = 0.0f32;
     for entry in &entries {
         match entry {
             StripEntry::Tab(id) => {
-                let title = state.agents[id].snapshot.display_title();
-                let text = cached_no_wrap_galley(ui.painter(), title, font.clone(), p.foreground);
-                let w = (MARK_W + text.size().x + tab_trailing_width(state, id))
-                    .ceil()
-                    .min(ui_row(WIDEST));
                 let tab_idx = tab_widths.len();
-                tab_widths.push(w);
+                tab_widths.push(tab_width(ui, state, id));
                 slots.push(StripSlot::Tab {
                     id: id.clone(),
                     group_id: None,
@@ -666,14 +680,8 @@ pub fn show_tabs(
                 });
                 if !collapsed {
                     for id in members {
-                        let title = state.agents[id].snapshot.display_title();
-                        let text =
-                            cached_no_wrap_galley(ui.painter(), title, font.clone(), p.foreground);
-                        let w = (MARK_W + text.size().x + tab_trailing_width(state, id))
-                            .ceil()
-                            .min(ui_row(WIDEST));
                         let tab_idx = tab_widths.len();
-                        tab_widths.push(w);
+                        tab_widths.push(tab_width(ui, state, id));
                         slots.push(StripSlot::Tab {
                             id: id.clone(),
                             group_id: Some(group_id.clone()),
@@ -2659,6 +2667,12 @@ pub(super) fn cover_title_end(ui: &Ui, tab: Rect, fill: Color32) {
     let fade = Rect::from_x_y_ranges(solid.left() - 14.0..=solid.left(), tab.y_range());
     paint_fade(ui, fade, fill.gamma_multiply(0.0), fill);
     ui.painter().rect_filled(solid, radius, fill);
+}
+
+fn tab_width(ui: &Ui, state: &AppState, id: &str) -> f32 {
+    let title = state.agents[id].snapshot.display_title();
+    let text = cached_no_wrap_galley(ui.painter(), title, ui_font(Weight::Regular, 13.0), Color32::PLACEHOLDER);
+    (MARK_W + text.size().x + tab_trailing_width(state, id)).ceil().min(ui_row(WIDEST))
 }
 
 fn tab_trailing_width(state: &AppState, id: &str) -> f32 {

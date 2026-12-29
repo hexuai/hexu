@@ -1041,8 +1041,10 @@ fn show_tab_rail(
     const NEW_TAB_WIDTH: f32 = 32.0;
     let room = (right - left - NEW_TAB_WIDTH).max(0.0);
     let arenas = arena::rail(ui, state, room);
-    let browsers = browser::rail(ui, state, room - arenas.width);
-    let terminals = terminal::rail(ui, state, room - arenas.width - browsers.width);
+    let agents = || if tabs_on_left { 0.0 } else { tabs::whole_width(ui, state, p) };
+    let agents_and_terminals = || agents() + terminal::rail(ui, state, f32::INFINITY, || 0.0).width;
+    let browsers = browser::rail(ui, state, room - arenas.width, agents_and_terminals);
+    let terminals = terminal::rail(ui, state, room - arenas.width - browsers.width, agents);
     let reserve = terminals.width + browsers.width;
     let arena_right = arena::show_rail(ui, state, p, left, &arenas, cy);
     let agent_right = if tabs_on_left {

@@ -1034,9 +1034,9 @@ fn full_title(terminal: &TerminalInfo) -> &str {
     terminal.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&terminal.name)
 }
 
-pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
+pub fn rail(ui: &Ui, state: &AppState, available: f32, others: impl FnOnce() -> f32) -> Rail {
     let titles = visible_tabs(state).map(|terminal| short_title(full_title(terminal)));
-    Rail::new(ui, titles, false, available)
+    Rail::new(ui, titles, false, available, others)
 }
 
 pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {

@@ -46,15 +46,25 @@ pub struct Rail {
 }
 
 impl Rail {
-    /// Sizes the tabs to their titles. The strip takes at most half of `available`.
-    pub fn new<T: AsRef<str>>(ui: &Ui, titles: impl Iterator<Item = T>, pinned: bool, available: f32) -> Self {
+    /// Sizes the tabs to their titles. The strip takes at most half of `available`, or what the
+    /// `others` beside it leave of that.
+    pub fn new<T: AsRef<str>>(
+        ui: &Ui,
+        titles: impl Iterator<Item = T>,
+        pinned: bool,
+        available: f32,
+        others: impl FnOnce() -> f32,
+    ) -> Self {
         let around = MARK_W + CLOSE_W + if pinned { PIN_W } else { 0.0 };
         let mut tabs: Vec<f32> = titles
             .map(|title| {
                 (around + title_width(ui, title.as_ref())).ceil().min(ui_row(WIDEST))
             })
             .collect();
-        let most = available * 0.5;
+        let mut most = available * 0.5;
+        if tabs.iter().map(|width| GAP + width).sum::<f32>() > most {
+            most = most.max(available - others());
+        }
         if tabs.is_empty() || most < NARROWEST {
             return Self::default();
         }
@@ -297,6 +307,22 @@ fn reveal_selection(ui: &Ui, id: Id, tab_id: &str, rect: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_strip_uses_the_room_that_the_tabs_beside_it_leave() {
+        let (ctx, _) = super::super::tests::test_ctx_and_state();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let width = |available, others| {
+                Rail::new(ui, ["dev server", "Quick Terminal", "tests"].iter(), false, available, || others).width
+            };
+            let whole = width(f32::INFINITY, 0.0);
+            let bar = whole * 1.5;
+            assert_eq!(width(bar, whole * 0.4), whole);
+            assert!(width(bar, whole * 0.6) < whole);
+            assert!((whole * 0.7..=whole * 0.75).contains(&width(bar, bar)), "half of it is sure");
+        });
+        out.textures_delta.clear();
+    }
 
     #[test]
     fn tabs_that_fit_use_the_room_that_the_next_one_cannot() {

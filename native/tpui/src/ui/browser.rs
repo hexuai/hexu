@@ -109,8 +109,8 @@ fn show_blank_tab(ui: &mut Ui, state: &AppState, p: &Palette, tab: &BrowserTabSu
     }
 }
 
-pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
-    Rail::new(ui, visible_tabs(state).map(tab_label), false, available)
+pub fn rail(ui: &Ui, state: &AppState, available: f32, others: impl FnOnce() -> f32) -> Rail {
+    Rail::new(ui, visible_tabs(state).map(tab_label), false, available, others)
 }
 
 pub fn open_blank_tab(state: &mut AppState) {

@@ -42,7 +42,7 @@ pub fn rail(ui: &Ui, state: &AppState, available: f32) -> Rail {
     let pinned = state
         .arena
         .is_pinned_for_active(state.selected_workspace_id.as_deref());
-    Rail::new(ui, pinned.then_some(TITLE).into_iter(), true, available)
+    Rail::new(ui, pinned.then_some(TITLE).into_iter(), true, available, || available)
 }
 
 pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail: &Rail, cy: f32) -> f32 {
