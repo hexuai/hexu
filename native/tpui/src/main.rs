@@ -1271,6 +1271,10 @@ fn main() -> eframe::Result {
     // Before each frame the driver is called some 40 times, and `wgpu` checks all draws.
     #[cfg(target_os = "linux")]
     eframe::egui_wgpu::winit::use_thread(perf::promote_ui_thread_realtime, wayland_dnd::commit_window);
+    // To compare with what is drawn when only the parts that changed are.
+    if std::env::var_os("TPUI_DAMAGE").is_some_and(|v| v == "0") {
+        eframe::egui_wgpu::winit::draw_whole(true);
+    }
 
     let bench_startup = args.bench_startup;
     #[cfg(target_os = "linux")]

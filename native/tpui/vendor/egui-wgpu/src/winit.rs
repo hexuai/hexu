@@ -3,7 +3,9 @@
 #![expect(unsafe_code)]
 
 use crate::{RenderState, SurfaceConfig, SurfaceErrorAction, WgpuConfiguration, renderer};
+use crate::damage::{self, Item, Notes};
 use crate::{RendererOptions, capture::CaptureState};
+use core::sync::atomic::Ordering::Relaxed;
 use core::num::NonZeroU32;
 use egui::{Context, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::sync::Arc;
@@ -39,6 +41,78 @@ struct SurfaceState {
 
     needs_reconfigure: bool,
     needs_recreate: bool,
+
+    /// What the images of the swapchain show, by the number of the image. `wgpu-core` keeps it, see
+    /// `drawn` in its `present.rs`, and forgets it when the surface is configured.
+    shown: Vec<(u64, Shown)>,
+    /// For so many frames the parts of what differs are not looked at, see [`damage::Damage::is_worth_it`].
+    without_parts: u32,
+    /// How many frames in a row changed too much, and for how many the changes are not looked for.
+    large: u32,
+    resting: u32,
+}
+
+/// What an image of the swapchain shows.
+struct Shown {
+    look: Look,
+    items: Vec<Item>,
+}
+
+/// What every pixel of a frame depends on.
+#[derive(Clone, Copy, PartialEq)]
+struct Look {
+    clear_color: [f32; 4],
+    size: [u32; 2],
+    pixels_per_point: f32,
+    greyscale: bool,
+}
+
+/// A frame that changes more than this share of the window is drawn whole. With half of it, as when a
+/// conversation scrolls, the GPU took as long as for all.
+const MOST_AGAIN: f32 = 0.3;
+/// After so many such frames, the changes of the next [`REST`] are not looked for.
+const LARGE: u32 = 2;
+const REST: u32 = 24;
+/// While all of a panel moves, its parts are looked at once in so many frames.
+const PARTS_AGAIN: u32 = 16;
+
+/// Tells the images of a swapchain apart. `None` where they do not keep what was drawn on them.
+fn image_of(texture: &wgpu::Texture) -> Option<u64> {
+    cfg_select! {
+        target_os = "linux" => {
+            use ash::vk::Handle as _;
+            // SAFETY: Only the number of the image is used.
+            unsafe {
+                let texture = texture.as_hal::<wgpu::hal::api::Vulkan>()?;
+                Some(texture.raw_handle().as_raw())
+            }
+        }
+        _ => {
+            _ = texture;
+            None
+        }
+    }
+}
+
+/// `wgpu-hal` creates swapchains with `clipped`, so a driver may lose the pixels that another window
+/// covered. The drivers of Mesa keep them. No other driver was tried.
+fn keeps_images(adapter: &wgpu::Adapter) -> bool {
+    static KEEPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KEEPS.get_or_init(|| adapter.get_info().driver_info.starts_with("Mesa"))
+}
+
+static DRAWN: [core::sync::atomic::AtomicU64; 2] = [const { core::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// How many pixels were drawn again since the start, and how many frames were drawn whole.
+pub fn drawn() -> [u64; 2] {
+    DRAWN.each_ref().map(|count| count.load(core::sync::atomic::Ordering::Relaxed))
+}
+
+static IS_WHOLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Draws all of each frame, also what did not change.
+pub fn draw_whole(on: bool) {
+    IS_WHOLE.store(on, core::sync::atomic::Ordering::Relaxed);
 }
 
 impl SurfaceState {
@@ -337,11 +411,12 @@ impl Painter {
     }
 
     fn configure_surface(
-        surface_state: &SurfaceState,
+        surface_state: &mut SurfaceState,
         render_state: &RenderState,
         config: &SurfaceConfig,
     ) {
         profiling::function_scope!();
+        surface_state.shown.clear();
 
         let SurfaceConfig {
             present_mode,
@@ -647,6 +722,10 @@ impl Painter {
                 present_with_transaction: false,
                 needs_reconfigure: false,
                 needs_recreate: false,
+                shown: Vec::new(),
+                without_parts: 0,
+                large: 0,
+                resting: 0,
             },
         );
         let Some(width) = NonZeroU32::new(width) else {
@@ -882,6 +961,20 @@ impl Painter {
             pixels_per_point,
         };
 
+        let look = Look {
+            clear_color,
+            size: screen_descriptor.size_in_pixels,
+            pixels_per_point,
+            greyscale: renderer::is_greyscale(),
+        };
+        // Glyphs are added to the atlas where nothing was. Any other change of a texture may show
+        // in places that are otherwise the same.
+        if textures_delta.set.iter().any(|(id, deltas)| {
+            *id != epaint::TextureId::Managed(0) || deltas.iter().any(|delta| delta.is_whole())
+        }) {
+            surface_state.shown.clear();
+        }
+
         let user_cmd_bufs = {
             let mut renderer = render_state.renderer.write();
             #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
@@ -954,6 +1047,57 @@ impl Painter {
             }
         };
 
+        let is_resting = surface_state.resting > 0;
+        surface_state.resting = surface_state.resting.saturating_sub(1);
+        let can_keep = !is_resting
+            && keeps_images(&render_state.adapter)
+            && !capture
+            && self.options.msaa_samples <= 1 && self.options.depth_stencil_format.is_none();
+        let image = output_frame.as_ref().and_then(|frame| image_of(&frame.texture));
+        let before = surface_state.shown.last().map_or(&[][..], |(_, shown)| &shown.items);
+        let mut notes = Notes { items: Vec::with_capacity(before.len()), jobs: Vec::with_capacity(clipped_primitives.len()), before };
+        let is_noted = can_keep
+            && image.is_some()
+            && renderer::Renderer::note(clipped_primitives, &screen_descriptor, &mut notes);
+        let Notes { items, jobs, .. } = notes;
+        // Gone from the list until the new frame is presented.
+        let shown = image
+            .and_then(|image| surface_state.shown.iter().position(|(of, _)| *of == image))
+            .map(|at| surface_state.shown.swap_remove(at).1);
+        let whole = f64::from(surface_state.width) * f64::from(surface_state.height);
+        let again = shown
+            .filter(|shown| is_noted && shown.look == look && !IS_WHOLE.load(Relaxed))
+            .map(|shown| {
+                let in_parts = surface_state.without_parts == 0;
+                let found = damage::between(&shown.items, &items, in_parts);
+                if !in_parts {
+                    surface_state.without_parts -= 1;
+                } else if !found.is_worth_it && !found.areas.is_empty() {
+                    surface_state.without_parts = PARTS_AGAIN;
+                }
+                found.areas
+            })
+            .filter(|areas| {
+                let is_large = damage::covered(areas) as f64 > whole * f64::from(MOST_AGAIN);
+                surface_state.large = if is_large { surface_state.large + 1 } else { 0 };
+                if surface_state.large == LARGE {
+                    (surface_state.large, surface_state.resting) = (0, REST);
+                }
+                !is_large
+            });
+        match &again {
+            Some(areas) => {
+                DRAWN[0].fetch_add(damage::covered(areas) as u64, Relaxed);
+                render_state.renderer.write().prepare_fill(
+                    &render_state.device,
+                    &render_state.queue,
+                    render_state.target_format,
+                    clear_color,
+                );
+            }
+            None => _ = DRAWN[1].fetch_add(1, Relaxed),
+        }
+
         let mut capture_buffer = None;
         {
             let renderer = render_state.renderer.read();
@@ -1008,12 +1152,15 @@ impl Painter {
                     view,
                     resolve_target,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_color[0] as f64,
-                            g: clear_color[1] as f64,
-                            b: clear_color[2] as f64,
-                            a: clear_color[3] as f64,
-                        }),
+                        load: match again {
+                            Some(_) => wgpu::LoadOp::Load,
+                            None => wgpu::LoadOp::Clear(wgpu::Color {
+                                r: clear_color[0] as f64,
+                                g: clear_color[1] as f64,
+                                b: clear_color[2] as f64,
+                                a: clear_color[3] as f64,
+                            }),
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -1053,11 +1200,18 @@ impl Painter {
             // Forgetting the pass' lifetime means that we are no longer compile-time protected from
             // runtime errors caused by accessing the parent encoder before the render pass is dropped.
             // Since we don't pass it on to the renderer, we should be perfectly safe against this mistake here!
-            renderer.render(
-                &mut render_pass.forget_lifetime(),
-                clipped_primitives,
-                &screen_descriptor,
-            );
+            let mut render_pass = render_pass.forget_lifetime();
+            match &again {
+                Some(areas) => renderer.render_again(
+                    &mut render_pass,
+                    clipped_primitives,
+                    &screen_descriptor,
+                    &jobs,
+                    areas,
+                ),
+                None => renderer.render(&mut render_pass, clipped_primitives, &screen_descriptor),
+            }
+            drop(render_pass);
 
             if capture && let Some(capture_state) = &mut self.screen_capture_state {
                 capture_buffer = Some(capture_state.copy_textures(
@@ -1116,6 +1270,9 @@ impl Painter {
             let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
             self.presented = true;
+            if let Some(image) = image.filter(|_| is_noted) {
+                surface_state.shown.push((image, Shown { look, items }));
+            }
             vsync_sec += start.elapsed().as_secs_f32();
         }
 
