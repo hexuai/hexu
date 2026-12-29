@@ -67,6 +67,23 @@ What remains: the frame goes over all rows of the history twice, at about 500 in
 its cost follows the length of the history. Switches of the real window, with upload and GPU time, were
 not measured.
 
+## Spoken words in Vibe Mode
+
+2026-12-29, Ryzen 9 9950X, Xvfb at 1440×900 with a software Vulkan renderer, six invented agents and a
+stand-in microphone. `TPUI_SCRIPT` counted each frame of a `bench-fast` build in parts of half a second.
+The two runs overlapped, at a host load of about 65.
+
+| Part | Instructions per frame, p50 of each half second | Layout p50 |
+| --- | ---: | ---: |
+| Music only | 3.80–3.83 M | 0.50–0.67 ms |
+| Space held, words on screen | 3.84–4.05 M | 0.56–0.82 ms |
+| Words fly, label pulses | 4.06–4.37 M | 0.61–0.86 ms |
+| Two seconds and more afterwards | 4.07–4.25 M | 0.48–0.68 ms |
+
+The count also rises with the notes on the record, so the words and the pulse cost less than the
+difference between the parts. The UI thread used 1.5 to 2.8 ms of CPU per frame in every part, music only
+included, which is above the budget of 1 ms. Neither a build without the change nor a real GPU was measured.
+
 ## Agent graph label placement
 
 2026-12-29, Ryzen 9 9950X, Xvfb at 1440×900 with the 15-agent stand-in daemon. The graph places
