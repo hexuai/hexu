@@ -402,7 +402,8 @@ fn show_card(ui: &mut Ui, p: &Palette, target: &Target) {
         Content::Image(texture) => {
             let size = texture.resolution_vec2();
             let scale = (width / size.x).min(1.0);
-            ui.add(egui::Image::new(texture).fit_to_exact_size(size * scale).corner_radius(6));
+            let radius = if p.win2k { 0 } else { 6 };
+            ui.add(egui::Image::new(texture).fit_to_exact_size(size * scale).corner_radius(radius));
         }
         Content::Text(excerpt) => show_excerpt(ui, p, excerpt, &name, width),
         _ => {}

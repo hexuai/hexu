@@ -13,7 +13,10 @@ use crate::ui::widgets::{
     confirm_removal, copy_button, empty_state, fold_row, hairline, menu_row, menu_row_height, middle_elided_galley, muted,
     notice, paint_cached_text, paint_icon, paint_truncated_text, segmented_control, text_field, tooltip,
 };
-use egui::{Align, Align2, Layout, Pos2, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2};
+use egui::{
+    Align, Align2, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    Vec2,
+};
 use fastframe_fonts::Weight;
 use serde_json::json;
 
@@ -143,14 +146,15 @@ pub fn show_in_pane(ui: &mut Ui, state: &mut AppState, p: &Palette, pane_id: Opt
 
 /// The title of a card, with `end` at its right.
 fn heading(ui: &mut Ui, p: &Palette, icon: Option<Icon>, title: &str, end: impl FnOnce(&mut Ui)) {
-    let size = Vec2::new(ui.available_width(), ui_row(24.0));
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), ui_row(24.0)));
     let mut slot = ui.new_child(
         UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)),
     );
     end(&mut slot);
-    // A button is higher than the row and hangs below it.
-    let cy = rect.center().y.max(slot.min_rect().center().y);
+    // A button is higher than the row and makes it grow.
+    let rect = rect.union(slot.min_rect());
+    ui.advance_cursor_after_rect(rect);
+    let cy = rect.center().y;
     let mut left = rect.left();
     if let Some(icon) = icon {
         paint_icon(ui, icon, Pos2::new(left + 8.0, cy), 16.0, p.foreground);
@@ -645,7 +649,11 @@ fn show_preview_card(
                 let aspect = tex_size.y / tex_size.x;
                 let display_h = (avail_w * aspect).min(240.0).floor();
                 let display_w = (display_h / aspect).min(avail_w).floor();
-                ui.add(egui::Image::new((handle.id(), Vec2::new(display_w, display_h))));
+                let radius = if p.win2k { 0 } else { 6 };
+                let picture = egui::Image::new((handle.id(), Vec2::new(display_w, display_h)));
+                let shown = ui.add(picture.corner_radius(radius).alt_text("Screen preview"));
+                let edge = Stroke::new(1.0, p.border);
+                ui.painter().rect_stroke(shown.rect, radius, edge, StrokeKind::Inside);
             }
             if let (Some(w), Some(h)) = (state.cua.preview.width, state.cua.preview.height) {
                 let target = match state.cua.preview.target.as_deref() {
@@ -690,10 +698,13 @@ fn show_diagnostics_card(
 
         hairline(ui, p);
 
-        if let Some(bin) = &status.local.binary_path {
-            path_row(ui, p, "Binary", "Copy binary path", bin);
-        }
-        path_row(ui, p, "Socket", "Copy socket path", &status.local.socket_path);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(bin) = &status.local.binary_path {
+                path_row(ui, p, "Binary", "Copy binary path", bin);
+            }
+            path_row(ui, p, "Socket", "Copy socket path", &status.local.socket_path);
+        });
 
         if !status.local.features.is_empty() {
             let enabled: Vec<_> = status
@@ -701,7 +712,7 @@ fn show_diagnostics_card(
                 .features
                 .iter()
                 .filter(|(_, on)| **on)
-                .map(|(k, _)| k.as_str())
+                .map(|(k, _)| k.replace('_', " "))
                 .collect();
             let list = if enabled.is_empty() {
                 "none".to_owned()
@@ -722,7 +733,7 @@ fn show_diagnostics_card(
                 badge(ui, p, tone, label);
                 ui.label(
                     RichText::new(&probe.label)
-                        .font(ui_font(Weight::Medium, 12.0))
+                        .font(ui_font(Weight::Medium, 13.0))
                         .color(p.foreground),
                 );
                 ui.label(muted(p, &probe.message));
