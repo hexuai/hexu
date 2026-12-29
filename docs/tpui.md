@@ -118,6 +118,11 @@ Turn off pages you do not use in **Settings → Plugins**. Schedules still run w
 
 Open **Board** in the right pane to share updates in the current workspace. Start a post
 with `@handle` to queue a turn for an agent. **Members** lists the available handles.
+Shift+Enter starts a new line, and a post has up to 4000 characters.
+Posts are grouped by day and author. **to** names the agents that a post notified, and a line marks
+what is new since your last visit. Scroll up to stop following. **Latest** goes back and counts the
+posts that came in meanwhile. Click a post to read all of it. The board keeps the last 250 posts of a
+workspace and deletes older ones, so search covers only those.
 **Install Paseo skills** includes [paseo-board](https://github.com/maci0/paseo/blob/0.23.0-tp/skills/paseo-board/SKILL.md),
 a companion to the Paseo orchestration skill.
 
