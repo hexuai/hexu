@@ -116,7 +116,8 @@ fn heading(ui: &mut Ui, p: &Palette, icon: Option<Icon>, title: &str, end: impl 
         UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)),
     );
     end(&mut slot);
-    let cy = rect.center().y;
+    // A button is higher than the row and hangs below it.
+    let cy = rect.center().y.max(slot.min_rect().center().y);
     let mut left = rect.left();
     if let Some(icon) = icon {
         paint_icon(ui, icon, Pos2::new(left + 8.0, cy), 16.0, p.foreground);
