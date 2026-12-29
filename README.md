@@ -445,7 +445,8 @@ and failures take priority.
 **Agent graph** shows all agents as a galaxy around you, in 3D or 2D. Each project is a system of
 its own, and the longer an agent's history, the larger its planet. A working agent shines as a star,
 and a comet flies for every message between agents. Click an agent for its figures and whom it
-wrote to, or press Space to replay how it all grew. Agents that the graph has read are kept in
+wrote to, or press Space to replay how it all grew. The filter button shows one project without the
+others, with its own counts and time line. Agents that the graph has read are kept in
 `~/.local/state/tpui/agent-graph.db`. They stay in it when their folders are deleted or Paseo no
 longer lists them, and the 2,000 that were active last are shown.
 

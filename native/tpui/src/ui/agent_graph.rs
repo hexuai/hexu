@@ -280,8 +280,9 @@ impl View {
     /// Eases the camera to where it should be.
     fn glide(&mut self, galaxy: &Galaxy, dt: f32) {
         if !self.moved {
-            self.goal.target = Vec3::default();
-            self.goal.dist = fitting(self.rect, galaxy.radius(), self.is_flat);
+            let (middle, radius) = galaxy.extent();
+            self.goal.target = middle;
+            self.goal.dist = fitting(self.rect, radius, self.is_flat);
         }
         if self.follows
             && let Some(at) = self.selected.as_ref().and_then(|id| galaxy.find(id))
@@ -536,7 +537,7 @@ impl Scene<'_> {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let by = pinch * (scroll * 0.0024).exp();
             if by != 1.0 {
-                let most = fitting(view, self.graph.galaxy.radius(), look.is_flat) * 2.5;
+                let most = fitting(view, self.graph.galaxy.extent().1, look.is_flat) * 2.5;
                 let dist = (look.goal.dist / by).clamp(24.0, most.max(400.0));
                 if look.follows {
                     look.goal.dist = dist;
@@ -588,7 +589,7 @@ impl Scene<'_> {
     /// The bodies in view, those furthest away first.
     fn project(&self) -> Vec<Shown> {
         let (camera, galaxy) = (self.graph.view.now, &self.graph.galaxy);
-        let reach = galaxy.radius().max(1.0);
+        let reach = galaxy.extent().1.max(1.0);
         let mut shown: Vec<Shown> = galaxy
             .bodies
             .iter()
@@ -1181,7 +1182,11 @@ impl Scene<'_> {
     fn show_title(&self, painter: &Painter) {
         let galaxy = &self.graph.galaxy;
         let at = self.view.min + Vec2::new(MARGIN + 4.0, MARGIN);
-        let title = cached_no_wrap_galley(painter, "Agent graph", ui_font(Weight::SemiBold, 17.0), INK);
+        // The controls are to the right of it.
+        let room = (self.view.width() - 282.0).max(60.0);
+        let only = galaxy.only().map(|only| format!("Agent graph · {}", galaxy.systems[only].name));
+        let title = only.as_deref().unwrap_or("Agent graph");
+        let title = truncated_galley(painter, title, ui_font(Weight::SemiBold, 17.0), INK, room);
         let below = at.y + title.size().y + 3.0;
         write(painter, at, title, 1.0);
         let (read, all) = self.graph.progress(&self.state.agents);
@@ -1200,7 +1205,6 @@ impl Scene<'_> {
             ]
             .join(" · ")
         };
-        let room = (self.view.width() - 250.0).max(120.0);
         let line = truncated_galley(painter, &text, ui_font(Weight::Regular, 12.5), SOFT_INK, room);
         write(painter, Pos2::new(at.x, below), line, 1.0);
     }
@@ -1208,7 +1212,7 @@ impl Scene<'_> {
     fn show_controls(&mut self, ui: &mut Ui, now: f64) {
         let (p, tips) = (self.p, &self.state.palette);
         let room = Rect::from_min_max(
-            Pos2::new(self.view.right() - 240.0, self.view.top() + MARGIN),
+            Pos2::new(self.view.right() - 272.0, self.view.top() + MARGIN),
             Pos2::new(self.view.right() - MARGIN, self.view.top() + MARGIN + 32.0),
         );
         let background = ui.painter().add(Shape::Noop);
@@ -1235,6 +1239,8 @@ impl Scene<'_> {
                         look.follows = false;
                     }
                 }
+                self.show_project_filter(ui, now);
+                let look = &mut self.graph.view;
                 let tip = if look.legend { "Hide the legend" } else { "Show the legend" };
                 if IconButton::new(Icon::Info, tip).tooltip_palette(tips).active(look.legend).show(ui, &p).clicked() {
                     look.legend = !look.legend;
@@ -1248,9 +1254,81 @@ impl Scene<'_> {
     }
 
     fn focus_system(&mut self, index: usize, now: f64) {
-        let system = &self.graph.galaxy.systems[index];
-        self.graph.view.look_at(system.at, system.radius * 1.25);
+        let (middle, radius) = self.graph.galaxy.systems[index].extent();
+        self.graph.view.look_at(middle, radius);
         self.graph.view.touched = now;
+    }
+
+    /// Shows one project without the others, or all of them again, and looks at all that is left.
+    fn show_only(&mut self, only: Option<usize>, now: f64) {
+        let (galaxy, view) = (&mut self.graph.galaxy, &mut self.graph.view);
+        galaxy.show_only(only);
+        // One that is hidden cannot stay chosen.
+        view.selected.take_if(|id| galaxy.find(id).is_some_and(|at| !galaxy.is_inside(None, at)));
+        (view.moved, view.follows) = (false, false);
+        // The time line of a project begins with its first agent.
+        view.time = view.time.map(|time| time.max(galaxy.span.0 as f64));
+        view.touched = now;
+    }
+
+    /// The projects by name, with how many agents each has at `time`.
+    fn projects(&self, time: i64) -> Vec<(usize, usize)> {
+        let galaxy = &self.graph.galaxy;
+        let mut projects: Vec<_> = (0..galaxy.systems.len()).map(|at| (at, 0)).collect();
+        for body in &galaxy.bodies {
+            if body.created <= time && (self.graph.view.archived || !body.archived) {
+                projects[body.system].1 += 1;
+            }
+        }
+        projects.sort_by(|(a, _), (b, _)| galaxy.systems[*a].name.cmp(&galaxy.systems[*b].name));
+        projects
+    }
+
+    fn show_project_filter(&mut self, ui: &mut Ui, now: f64) {
+        let only = self.graph.galaxy.only();
+        let button = IconButton::new(Icon::ListFilter, "Filter by project").tooltip_palette(&self.state.palette);
+        let response = button.active(only.is_some()).show(ui, &self.p);
+        let mut choice = None;
+        egui::Popup::menu(&response).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
+            let p = &self.state.palette;
+            ui.set_width(250.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            menu_caption(ui, p, "Filter by project");
+            // A replay does not change what there is to choose from.
+            let mut projects = self.projects(i64::MAX);
+            projects.retain(|(at, count)| *count != 0 || only == Some(*at));
+            let detail = plural(projects.iter().map(|(_, count)| count).sum(), "agent");
+            let row = MenuRow {
+                icon: Some(Icon::Globe),
+                label: "All projects",
+                detail: &detail,
+                selected: only.is_none(),
+                ..Default::default()
+            };
+            if menu_row(ui, p, row).clicked() {
+                choice = Some(None);
+            }
+            menu_separator(ui, p);
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                for (at, count) in projects {
+                    let system = &self.graph.galaxy.systems[at];
+                    let detail = plural(count, "agent");
+                    let row = MenuRow {
+                        label: &system.name,
+                        detail: &detail,
+                        swatch: Some([system.color; 2]),
+                        selected: only == Some(at),
+                        ..Default::default()
+                    };
+                    if menu_row(ui, p, row).clicked() {
+                        choice = Some(Some(at));
+                    }
+                }
+            });
+        });
+        if let Some(only) = choice {
+            self.show_only(only, now);
+        }
     }
 
     fn show_project_atlas(&mut self, ui: &mut Ui, now: f64) {
@@ -1263,23 +1341,15 @@ impl Scene<'_> {
             ui.spacing_mut().item_spacing.y = 0.0;
             menu_caption(ui, p, "Project atlas");
             let galaxy = &self.graph.galaxy;
-            let time = self.time();
-            let mut counts = vec![0; galaxy.systems.len()];
-            for body in &galaxy.bodies {
-                if body.created <= time && (self.graph.view.archived || !body.archived) {
-                    counts[body.system] += 1;
-                }
-            }
-            let mut projects: Vec<_> = galaxy.systems.iter().enumerate()
-                .filter(|(index, _)| counts[*index] != 0)
-                .collect();
-            projects.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
+            let mut projects = self.projects(self.time());
+            projects.retain(|(at, count)| *count != 0 && galaxy.only().is_none_or(|only| only == *at));
             if projects.is_empty() {
                 menu_note(ui, p, "No visible projects");
             }
             egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                for (index, system) in projects {
-                    let detail = plural(counts[index], "agent");
+                for (index, count) in projects {
+                    let system = &galaxy.systems[index];
+                    let detail = plural(count, "agent");
                     let row = MenuRow {
                         label: &system.name,
                         detail: &detail,
@@ -1612,6 +1682,9 @@ impl Scene<'_> {
             let Some(from) = link.from.filter(|_| count > 0) else {
                 continue;
             };
+            if !galaxy.is_inside(Some(from), link.to) {
+                continue;
+            }
             let (other, is_out) = if from == at {
                 (link.to, true)
             } else if link.to == at {
@@ -2273,5 +2346,120 @@ mod tests {
         view.aim(Some("a"), true, 4.0);
         assert_eq!(view.lit.as_deref(), Some("a"));
         assert!(!view.orbiting(100.0), "it holds still while one looks at an agent");
+    }
+
+    #[test]
+    fn the_filter_shows_one_project_and_all_of_them_again() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.key(Key::Num2);
+        app.settle();
+        app.click(app.place("a"));
+        assert_eq!(app.state.graph.view.selected.as_deref(), Some("a"));
+        let filter = app.state.graph.view.rect.right_top() + Vec2::new(-178.0, 30.0);
+        let middle = |app: &App| app.state.graph.view.now.target;
+        // The sidebar lists them too.
+        let is_drawn = |app: &App, texts: &[(String, Pos2)], text: &str| {
+            texts.iter().any(|(t, at)| t == text && app.state.graph.view.rect.contains(*at))
+        };
+
+        let texts = app.click(filter);
+        assert!(find(&texts, "All projects").is_some() && find(&texts, "3 agents").is_some(), "{texts:?}");
+        // The name in the sky comes before the row in the menu.
+        let row = texts.iter().rfind(|(text, _)| text == "q").expect("a row for each project").1;
+        app.click(row);
+        let texts = app.settle();
+        for text in ["Agent graph · q", "1 agent · 0 messages · 0 history entries"] {
+            assert!(find(&texts, text).is_some(), "{text} in {texts:?}");
+        }
+        assert!(is_drawn(&app, &texts, "Agent c") && !is_drawn(&app, &texts, "Agent a"), "{texts:?}");
+        let galaxy = &app.state.graph.galaxy;
+        let q = galaxy.systems[galaxy.only().unwrap()].at;
+        assert!((middle(&app) - q).length() < 1.0, "the camera goes there");
+        assert_eq!(app.state.graph.view.selected, None, "one that is hidden is no longer chosen");
+        assert_eq!(body_at_place(&mut app, "a"), None, "and cannot be chosen");
+
+        // Back to all of the project after looking elsewhere.
+        app.state.graph.view.look_at(Vec3::default(), 50.0);
+        app.settle();
+        app.key(Key::F);
+        app.settle();
+        assert!((middle(&app) - q).length() < 1.0);
+
+        let texts = app.click(filter);
+        app.click(find(&texts, "All projects").expect("the way back"));
+        let texts = app.settle();
+        assert!(find(&texts, "Agent graph · q").is_none() && is_drawn(&app, &texts, "Agent a"), "{texts:?}");
+        assert!(app.state.graph.galaxy.only().is_none() && middle(&app).length() < 1.0);
+    }
+
+    /// The agent that a click where `id` is chooses.
+    fn body_at_place(app: &mut App, id: &str) -> Option<String> {
+        let at = app.place(id);
+        if app.state.graph.view.rect.contains(at) {
+            app.click(at);
+        }
+        app.state.graph.view.selected.clone()
+    }
+
+    #[test]
+    fn a_project_chosen_before_it_began_shows_its_beginning() {
+        let mut app = App::new();
+        let late = AgentSnapshot {
+            id: "late".into(),
+            title: Some("Agent late".into()),
+            cwd: "/work/late".into(),
+            status: "idle".into(),
+            created_at: Some("2026-01-05T00:00:00Z".into()),
+            updated_at: Some("2026-01-06T00:00:00Z".into()),
+            ..Default::default()
+        };
+        app.state.agents.insert("late".into(), AgentEntry::from_snapshot(late, None));
+        app.state.rebuild_sorted_agents();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.settle();
+        let galaxy = &app.state.graph.galaxy;
+        let created = galaxy.bodies[galaxy.find("late").unwrap()].created;
+        app.state.graph.view.time = Some(galaxy.span.0 as f64);
+        let filter = app.state.graph.view.rect.right_top() + Vec2::new(-178.0, 30.0);
+        let texts = app.click(filter);
+        let row = texts.iter().rfind(|(text, _)| text == "late").expect("a row for a project of later").1;
+        assert!(app.state.graph.view.rect.contains(row), "in the menu, not in the sidebar");
+        app.click(row);
+        let graph = &app.state.graph;
+        assert_eq!((graph.galaxy.span.0, graph.view.time), (created, Some(created as f64)));
+    }
+
+    #[test]
+    fn the_title_ends_before_the_controls_in_a_narrow_window() {
+        for width in [1280.0, 640.0, 390.0, 360.0] {
+            let mut app = App::new();
+            app.size = Vec2::new(width, 800.0);
+            app.state.show_left_sidebar = false;
+            app.state.open_view(ActiveView::AgentGraph);
+            app.settle();
+            app.state.graph.galaxy.show_only(Some(0));
+            app.frame(Vec::new());
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, app.size)),
+                time: Some(app.time + 0.1),
+                ..Default::default()
+            };
+            let state = &mut app.state;
+            let mut out = app.ctx.run_ui(input, |ui| crate::ui::render_app(ui, state));
+            out.textures_delta.clear();
+            let rects = |is_it: &dyn Fn(&Galley) -> bool| -> Vec<Rect> {
+                out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    Shape::Text(text) if is_it(&text.galley) => Some(text.galley.rect.translate(text.pos.to_vec2())),
+                    _ => None,
+                }).collect()
+            };
+            // The only text of this size, which a narrow window cuts.
+            let title = rects(&|galley| galley.job.sections.first().is_some_and(|part| part.format.font_id.size == 17.0));
+            let switch = rects(&|galley| galley.text() == "3D");
+            // Five buttons are to the left of the switch.
+            let controls = switch[0].left() - 10.0 - 4.0 - 5.0 * 32.0;
+            assert!(!title.is_empty() && title.iter().all(|title| title.right() <= controls), "{width}: {title:?} {controls}");
+        }
     }
 }

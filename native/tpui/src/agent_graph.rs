@@ -577,6 +577,13 @@ pub struct System {
     pub named: f32,
 }
 
+impl System {
+    /// Its middle, and how far to look around it to have it all in view.
+    pub fn extent(&self) -> (Vec3, f32) {
+        (self.at, self.radius * 1.25)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NameSide {
     #[default]
@@ -765,6 +772,8 @@ pub struct Galaxy {
     pub span: (i64, i64),
     mark: Option<u64>,
     pub hide_archived: bool,
+    /// The only project to show. Systems are never removed, so it keeps its index.
+    only: Option<usize>,
     /// How strongly the layout still draws everything together.
     energy: f32,
     /// Steps left to push apart what overlaps, once `energy` is spent.
@@ -784,9 +793,39 @@ impl Galaxy {
         self.systems.iter().map(reach).fold(150.0, f32::max)
     }
 
+    /// The middle of what is shown, and how far that reaches.
+    pub fn extent(&self) -> (Vec3, f32) {
+        self.only.map_or_else(|| (Vec3::default(), self.radius()), |only| self.systems[only].extent())
+    }
+
+    /// The only project that is shown, if there is one.
+    pub fn only(&self) -> Option<usize> {
+        self.only
+    }
+
+    /// Shows one project without the others, or all of them again.
+    pub fn show_only(&mut self, only: Option<usize>) {
+        if self.only == only {
+            return;
+        }
+        self.only = only;
+        let mut flights = std::mem::take(&mut self.flights);
+        flights.retain(|flight| self.is_inside(flight.from, flight.to));
+        self.flights = flights;
+        let order = self.busiest_links();
+        self.rank(&order);
+        self.measure_activity();
+    }
+
+    /// Whether both ends are in what `show_only` left. The user always is.
+    pub fn is_inside(&self, from: Option<usize>, to: usize) -> bool {
+        let is_inside = |at: usize| self.only.is_none_or(|only| self.bodies[at].system == only);
+        is_inside(to) && from.is_none_or(is_inside)
+    }
+
     /// What there is at `time`, without what is hidden.
     pub fn totals(&self, time: i64) -> Totals {
-        let is_shown = |at: usize| !(self.hide_archived && self.bodies[at].archived);
+        let is_shown = |at: usize| !(self.hide_archived && self.bodies[at].archived) && self.is_inside(None, at);
         let mut totals = Totals::default();
         for (_, body) in self.bodies.iter().enumerate().filter(|(at, b)| is_shown(*at) && b.created <= time) {
             totals.agents += 1;
@@ -927,6 +966,10 @@ impl Galaxy {
             body.compacts = compaction::mark(snap);
             body.tasks = snap.background_tasks();
         }
+        // The agents of a renamed project are in another system now.
+        if self.only.is_some_and(|only| self.bodies.iter().all(|body| body.system != only)) {
+            self.only = None;
+        }
         self.connect(agents, archived, histories);
         self.measure_activity();
         if is_filling {
@@ -1022,11 +1065,8 @@ impl Galaxy {
         for link in &mut self.links {
             link.times.sort_unstable();
         }
-        let mut order: Vec<usize> = (start..self.links.len()).collect();
-        order.sort_unstable_by_key(|at| (std::cmp::Reverse(self.links[*at].times.len()), *at));
-        for (rank, at) in order.iter().enumerate() {
-            self.links[*at].rank = u32::try_from(rank).unwrap_or(u32::MAX);
-        }
+        let order = self.busiest_links();
+        self.rank(&order);
         let most = self.bodies.len() * SPRINGS;
         let inside = |at: &usize| {
             let link = &self.links[*at];
@@ -1049,13 +1089,32 @@ impl Galaxy {
         }
     }
 
+    /// The links of messages, those with the most first.
+    fn busiest_links(&self) -> Vec<usize> {
+        let is_message = |at: &usize| self.links[*at].kind == LinkKind::Wrote;
+        let mut order: Vec<usize> = (0..self.links.len()).filter(is_message).collect();
+        order.sort_unstable_by_key(|at| (std::cmp::Reverse(self.links[*at].times.len()), *at));
+        order
+    }
+
+    /// Ranks the links in `order`, but those that are not shown last.
+    fn rank(&mut self, order: &[usize]) {
+        let is_shown = |at: &usize| self.is_inside(self.links[*at].from, self.links[*at].to);
+        let (shown, hidden): (Vec<usize>, Vec<usize>) = order.iter().copied().partition(is_shown);
+        for (rank, at) in shown.into_iter().chain(hidden).enumerate() {
+            self.links[at].rank = u32::try_from(rank).unwrap_or(u32::MAX);
+        }
+    }
+
+    /// Measures when the agents that are shown worked, from the first of them until now.
     fn measure_activity(&mut self) {
         let now = jiff::Timestamp::now().as_second();
-        let first = self.bodies.iter().map(|b| b.created).filter(|at| *at > 0).min();
+        let shown = || self.bodies.iter().filter(|body| self.only.is_none_or(|only| body.system == only));
+        let first = shown().map(|b| b.created).filter(|at| *at > 0).min();
         self.span = (first.unwrap_or(now - 3600).min(now - 60), now);
         let mut sums = vec![0.0_f32; BUCKETS];
         let bucket = |at: i64| self.bucket(at);
-        for body in &self.bodies {
+        for body in shown() {
             let mut before = 0;
             for &(at, entries) in &body.growth {
                 sums[bucket(at)] += entries.saturating_sub(before) as f32;
@@ -1076,6 +1135,7 @@ impl Galaxy {
     fn fly(&mut self, from: &Speaker, to: &str) {
         if let Some(to) = self.find(to)
             && let Some(from) = self.speaker(from, to).filter(|from| *from != Some(to))
+            && self.is_inside(from, to)
         {
             self.launch(from, to);
         }
@@ -1093,10 +1153,13 @@ impl Galaxy {
         if to <= from || slots == 0 {
             return;
         }
-        let due = self.links.iter()
+        let due: Vec<Flight> = self.links.iter()
             .filter(|link| link.kind == LinkKind::Wrote && link.count_at(to) > link.count_at(from))
-            .take(slots);
-        self.flights.extend(due.map(|link| Flight { from: link.from, to: link.to, launched: to, way: 0.0 }));
+            .filter(|link| self.is_inside(link.from, link.to))
+            .take(slots)
+            .map(|link| Flight { from: link.from, to: link.to, launched: to, way: 0.0 })
+            .collect();
+        self.flights.extend(due);
     }
 
     /// Moves everything on by `dt` seconds. `time` is the past moment to show, if any.
@@ -1136,7 +1199,8 @@ impl Galaxy {
                 ),
                 Some(time) => (body.entries_at(time), body.created <= time, body.worked(time, window)),
             };
-            let here = here && !(self.hide_archived && body.archived);
+            let is_inside = self.only.is_none_or(|only| body.system == only);
+            let here = here && is_inside && !(self.hide_archived && body.archived);
             if here {
                 self.systems[body.system].members += 1;
             } else if time.is_some() {
@@ -2000,5 +2064,80 @@ mod tests {
         let ways = travelled(&mut graph.galaxy, 240);
         assert!(ways[at] > 50.0);
         assert!(ways.iter().enumerate().all(|(other, way)| other == at || *way < 0.5), "{ways:?}");
+    }
+
+    #[test]
+    fn one_project_is_shown_without_the_others() {
+        let list = [("a", "p", None), ("b", "p", Some("a")), ("c", "q", None), ("d", "q", Some("c"))];
+        let agents = agents(&list);
+        let mut graph = AgentGraph::default();
+        let at = |id: &str| agents[id].updated_secs.unwrap();
+        let from = |id: &str| Speaker::Agent(id.into());
+        // The busiest link leads from one project to the other.
+        for (id, talks) in [
+            ("a", vec![said(from("c"), at("a")); 5]),
+            ("b", vec![said(from("a"), at("b"))]),
+            ("d", vec![said(from("c"), at("d")); 3]),
+        ] {
+            let growth = vec![(at(id), 40)];
+            graph.learn(id.into(), Some(HistoryRead { entries: 40, growth, talks, ..Default::default() }));
+        }
+        graph.sync(&agents);
+        let galaxy = &mut graph.galaxy;
+        galaxy.advance(1.0, None);
+        let everything = galaxy.totals(i64::MAX);
+        let ranks = |galaxy: &Galaxy| galaxy.links.iter().map(|link| link.rank).collect::<Vec<_>>();
+        let (span, activity, before) = (galaxy.span, galaxy.activity.clone(), ranks(galaxy));
+        assert_eq!((everything.agents, everything.messages), (4, 9));
+        assert_eq!(galaxy.extent(), (Vec3::default(), galaxy.radius()));
+
+        let ids = |galaxy: &Galaxy| ["a", "b", "c", "d"].map(|id| galaxy.find(id).unwrap());
+        let [a, b, c, d] = ids(galaxy);
+        let q = galaxy.bodies[c].system;
+        galaxy.launch(Some(c), a);
+        galaxy.launch(Some(c), d);
+        galaxy.show_only(Some(q));
+        assert_eq!(galaxy.flights.iter().map(|f| (f.from, f.to)).collect::<Vec<_>>(), [(Some(c), d)]);
+        let shown = galaxy.totals(i64::MAX);
+        assert_eq!((shown.agents, shown.messages, shown.entries), (2, 3, 40.0));
+        let first = galaxy.links.iter().find(|link| link.kind == LinkKind::Wrote && link.rank == 0).unwrap();
+        assert_eq!((first.from, first.to), (Some(c), d), "its own links are drawn first");
+        assert_eq!(galaxy.span.0, galaxy.bodies[c].created, "its time line begins with its first agent");
+        for _ in 0..60 {
+            galaxy.advance(0.1, None);
+        }
+        for (at, is_there) in [(a, false), (b, false), (c, true), (d, true)] {
+            assert_eq!(galaxy.bodies[at].presence > 0.5, is_there, "{}", galaxy.bodies[at].id);
+        }
+        assert_eq!(galaxy.systems[galaxy.bodies[a].system].members, 0);
+        assert_eq!(galaxy.extent(), galaxy.systems[q].extent());
+
+        // Neither a replay nor a message that arrives now shows the others.
+        galaxy.flights.clear();
+        galaxy.replay(0, i64::MAX);
+        assert_eq!(galaxy.flights.iter().map(|f| (f.from, f.to)).collect::<Vec<_>>(), [(Some(c), d)]);
+        galaxy.fly(&from("a"), "b");
+        assert_eq!(galaxy.flights.len(), 1);
+
+        galaxy.show_only(None);
+        assert_eq!((galaxy.totals(i64::MAX), ranks(galaxy)), (everything, before));
+        assert_eq!((galaxy.span.0, &galaxy.activity), (span.0, &activity));
+    }
+
+    #[test]
+    fn a_shown_project_stays_shown_until_it_has_no_agents() {
+        let mut agents = agents(&[("a", "p", None), ("b", "p", None), ("c", "q", None)]);
+        let mut graph = AgentGraph::default();
+        graph.sync(&agents);
+        let q = graph.galaxy.bodies[graph.galaxy.find("c").unwrap()].system;
+        graph.galaxy.show_only(Some(q));
+        graph.learn("a".into(), Some(HistoryRead { entries: 5, ..Default::default() }));
+        graph.sync(&agents);
+        assert_eq!((graph.galaxy.only(), graph.galaxy.totals(i64::MAX).agents), (Some(q), 1));
+
+        let entry = agents.get_mut("c").unwrap();
+        (entry.project_label, entry.updated_secs) = ("new name".into(), Some(2_000_000_000));
+        graph.sync(&agents);
+        assert_eq!((graph.galaxy.only(), graph.galaxy.totals(i64::MAX).agents), (None, 3));
     }
 }
