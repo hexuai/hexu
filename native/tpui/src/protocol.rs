@@ -59,6 +59,10 @@ pub struct ServerFeatures {
     #[serde(default)]
     pub relay_controls: bool,
     #[serde(default)]
+    pub terminals_survive_restart: bool,
+    #[serde(default)]
+    pub agents_survive_restart: bool,
+    #[serde(default)]
     pub import_session_search: bool,
     /// Options of a provider reach it as they are, and what would ask can be refused.
     #[serde(default)]

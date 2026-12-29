@@ -66,6 +66,8 @@ function systemdScope(limits: Limits, requireDelegated = false): Sandbox | undef
     limits.tasks !== undefined && `TasksMax=${limits.tasks}`,
     // One agent that runs out of memory must not stop the daemon and the others.
     version >= 253 && "OOMPolicy=continue",
+    // Detached agent processes and terminal workers must survive if systemd stops the scope.
+    "KillMode=process",
   ].filter((property) => property !== false) as string[];
   const user = process.getuid?.() === 0 ? [] : ["--user"];
   const buildCommand = (properties: string[]) => {
@@ -394,7 +396,20 @@ function limitsText(limits: InForce): string {
   return total.join("; ") || "none";
 }
 
-export type Reply = { pid: number | null; listen?: string | null; workerPid?: number; desktopManaged?: boolean; connectedDaemon?: string };
+export type Reply = {
+  pid: number | null;
+  listen?: string | null;
+  workerPid?: number;
+  previousWorkerPid?: number;
+  desktopManaged?: boolean;
+  connectedDaemon?: string;
+};
+
+function runPaseo(prefix: string[], binary: string, args: string[]) {
+  const [command, ...rest] = [...prefix, binary, "daemon", ...args, "--json"];
+  const env = process.platform === "win32" && args[0] === "start" ? windowsAgentEnv(process.env) : undefined;
+  return spawnSync(command, rest, { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
 
 function paseo(prefix: string[], binary: string, args: string[]): Reply {
   const [command, ...rest] = [...prefix, binary, "daemon", ...args, "--json"];
@@ -407,6 +422,15 @@ function paseo(prefix: string[], binary: string, args: string[]): Reply {
   } catch {
     fail("daemon", `paseo-tp daemon ${args[0]} did not answer with JSON`);
   }
+}
+
+/** Whether a `daemon stop --keep-agents` failure indicates an older daemon or CLI. */
+export function isKeepAgentsUnsupported(detail: string): boolean {
+  return (
+    detail.includes("AGENTS_KEEP_UNSUPPORTED") ||
+    detail.includes("unknown option '--keep-agents'") ||
+    detail.includes("unknown option --keep-agents")
+  );
 }
 
 export type Daemon = { running: boolean; pid: number | null; listen: string | null; limits: InForce | null };
@@ -463,6 +487,33 @@ export function stop(binary: string, home: string[], check: (target: Reply) => v
   return { changed: true, daemon: stopped };
 }
 
+/**
+ * Hot-reloads the daemon worker inside the running supervisor into the active release while
+ * leaving active agent processes, terminals, and the supervisor running.
+ */
+export function reload(
+  binary: string,
+  home: string[],
+  check: (target: Reply) => void,
+): { daemon: Daemon; previous_worker_pid: number | null; worker_pid: number | null } {
+  const target = paseo([], binary, ["status", ...home]);
+  check(target);
+  if (target.pid === null) {
+    fail("not_found", "daemon is not running", "start it with: tp start");
+  }
+  note("hot-reloading daemon worker without interrupting active agents or terminals");
+  const reply = paseo([], binary, ["restart", "--timeout", "120", ...home]);
+  const observed = observeDaemon(binary, home);
+  if (!observed.daemon.running || !observed.daemon.listen) {
+    fail("daemon", "reloaded daemon worker readiness was not confirmed", "check: tp status");
+  }
+  return {
+    daemon: observed.daemon,
+    previous_worker_pid: reply.previousWorkerPid ?? target.workerPid ?? null,
+    worker_pid: reply.workerPid ?? observed.worker,
+  };
+}
+
 export function restart(binary: string, home: string[], check: (target: Reply) => void): Daemon {
   const target = paseo([], binary, ["status", ...home]);
   check(target);
@@ -475,8 +526,23 @@ export function restart(binary: string, home: string[], check: (target: Reply) =
   }
   const sandbox = sandboxFor(savedConfig(), home);
   if (pid !== null) {
-    note("saving daemon state and leaving terminals running");
-    paseo([], binary, ["stop", "--keep-terminals", "--timeout", "120", ...home]);
+    if (process.platform !== "win32") {
+      note("saving daemon state and leaving active agents and terminals running");
+      const keepBoth = runPaseo([], binary, ["stop", "--keep-terminals", "--keep-agents", "--timeout", "120", ...home]);
+      if (keepBoth.status !== 0) {
+        const detail = `${keepBoth.stderr ?? ""}\n${keepBoth.stdout ?? ""}`.trim();
+        if (isKeepAgentsUnsupported(detail)) {
+          warn("running daemon predates agent survival across supervisor restart; keeping terminals only");
+          paseo([], binary, ["stop", "--keep-terminals", "--timeout", "120", ...home]);
+        } else {
+          if (keepBoth.stderr) process.stderr.write(keepBoth.stderr);
+          fail("daemon", `paseo-tp daemon stop failed${detail ? `: ${detail}` : ""}`, "see: paseo-tp daemon status");
+        }
+      }
+    } else {
+      note("saving daemon state and leaving terminals running");
+      paseo([], binary, ["stop", "--keep-terminals", "--timeout", "120", ...home]);
+    }
   }
   const replacement = launch(binary, home, sandbox);
   if (replacement.pid === null || replacement.pid === pid || !replacement.listen) {

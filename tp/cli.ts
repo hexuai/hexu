@@ -43,6 +43,11 @@ const FOLLOW: Arg = { name: "--follow", short: "-f", type: "boolean", descriptio
 const LINES: Arg = { name: "--lines", short: "-n", type: "integer", default: "100", description: "number of recent lines" };
 const DRY_RUN: Arg = { name: "--dry-run", type: "boolean", description: "preview eligible releases" };
 const CHECK: Arg = { name: "--check", type: "boolean", description: "check for available updates without installing" };
+const UPDATE_APPLY: Arg = {
+  name: "--apply",
+  type: "boolean",
+  description: "hand over a running local daemon to the updated release without interrupting active agents or terminals",
+};
 const ONLY: Arg = {
   name: "--only",
   type: "string",
@@ -179,11 +184,11 @@ export const COMMANDS: Command[] = [
     name: "update",
     aliases: ["upgrade"],
     description: "Update tp, paseo-tp and tpui to the latest release",
-    notes: "Pass --check to inspect available updates without installing, --only to update one component, or --appimage on Linux x64 to use the AppImage. Run tp restart to switch a running daemon to the installed release.",
-    examples: ["tp update", "tp update --check", "tp update --only tpui", "tp update --only paseo-tp", "tp update --appimage"],
+    notes: "Pass --check to inspect available updates without installing, --only to update one component, --apply to hand over a running daemon without interrupting agents or terminals, or --appimage on Linux x64 to use the AppImage. Run tp reload or tp restart to switch a running daemon to the installed release.",
+    examples: ["tp update", "tp update --apply", "tp update --check", "tp update --only tpui", "tp update --only paseo-tp", "tp update --appimage"],
     effects: "idempotent",
-    args: [CHECK, ONLY, APPIMAGE],
-    errors: [...INSTALL, "unsupported"],
+    args: [CHECK, ONLY, APPIMAGE, UPDATE_APPLY, HOME],
+    errors: [...INSTALL, "unsupported", "daemon"],
     output: {
       cardinality: "single",
       fields: [
@@ -191,6 +196,7 @@ export const COMMANDS: Command[] = [
         { name: "tp_changed", type: "boolean" },
         { name: "paseo_changed", type: "boolean" },
         { name: "tpui_changed", type: "boolean" },
+        { name: "daemon_applied", type: "boolean", description: "whether a running daemon was handed over to the update" },
         CHANGED,
       ],
     },
@@ -239,6 +245,7 @@ export const COMMANDS: Command[] = [
       { name: "configured_endpoint", type: "string" },
       { name: "daemon", type: "object", nullable: true, fields: DAEMON },
       { name: "executable", type: "string", nullable: true },
+      { name: "worker_executable", type: "string", nullable: true },
       { name: "listener", type: "string" },
       { name: "issues", type: "array", items: { type: "string" } },
     ] },
@@ -368,9 +375,28 @@ export const COMMANDS: Command[] = [
     output: { cardinality: "single", fields: [...DAEMON, ...TARGET, CHANGED] },
   },
   {
+    name: "reload",
+    description: "Hot-reload the daemon worker into the active release without interrupting agents or terminals",
+    notes: "Retains the running supervisor and cgroup limits while spawning the active release's paseo-worker. Active agent turns and terminals keep running.",
+    examples: ["tp reload", "tp reload --home ~/.paseo-test"],
+    effects: "non_idempotent",
+    args: [HOME, FORCE],
+    errors: ["not_found", "daemon", "io", "conflict", "locked"],
+    output: {
+      cardinality: "single",
+      fields: [
+        ...DAEMON,
+        ...TARGET,
+        integer("previous_worker_pid", "worker PID before reload"),
+        integer("worker_pid", "worker PID after reload"),
+        CHANGED,
+      ],
+    },
+  },
+  {
     name: "restart",
-    description: "Restart the daemon on the installed release and keep its terminals",
-    notes: "Applies saved limits to the replacement daemon. Clients reconnect and eligible agents resume if configured.",
+    description: "Restart the daemon on the installed release while keeping active agents and terminals",
+    notes: "Replaces both supervisor and worker and applies saved resource limits. Active agent processes and terminals stay alive across the handover on Linux and macOS.",
     examples: ["tp restart"],
     effects: "non_idempotent",
     args: [HOME, FORCE],
