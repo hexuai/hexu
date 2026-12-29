@@ -1,4 +1,6 @@
-use super::tabs::{CLOSE_W, GAP, HEIGHT, MARK_W, PIN_W, WIDEST, cover_title_end, fit_widths, title_tail};
+use super::tabs::{
+    CLOSE_W, CONTROL, GAP, HEIGHT, MARK_W, PIECE, PIN_W, WIDEST, cover_title_end, fade_ends, fit_widths, title_tail,
+};
 use crate::icons::Icon;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::widgets::{
@@ -37,6 +39,8 @@ pub struct Tab<'a> {
 #[derive(Default)]
 pub struct Rail {
     tabs: Vec<f32>,
+    /// Whether the tabs need more room. The strip then scrolls and has a menu of all of them.
+    scrolls: bool,
     /// With the gap before the first tab, or 0 without tabs.
     pub width: f32,
 }
@@ -54,9 +58,15 @@ impl Rail {
         if tabs.is_empty() || most < NARROWEST {
             return Self::default();
         }
-        fit_widths(&mut tabs, most - GAP, NARROWEST);
+        // A single tab has no others to scroll to.
+        let narrowest = if tabs.len() == 1 { NARROWEST - GAP } else { NARROWEST };
+        let natural = tabs.clone();
+        let scrolls = !fit_widths(&mut tabs, most - GAP, narrowest);
+        if scrolls {
+            fill_view(&mut tabs, &natural, most - GAP - CONTROL);
+        }
         let width = tabs.iter().map(|width| GAP + width).sum::<f32>().min(most);
-        Self { tabs, width }
+        Self { tabs, scrolls, width }
     }
 
     /// Draws the strip from `left` on. Returns the place of the tab that was clicked.
@@ -72,26 +82,82 @@ impl Rail {
             return None;
         }
         let height = ui_row(HEIGHT);
-        let strip = Rect::from_min_size(
-            Pos2::new(left + GAP, cy - height / 2.0),
-            Vec2::new(self.width - GAP, height),
+        let end = left + self.width;
+        let strip = Rect::from_x_y_ranges(
+            left + GAP..=if self.scrolls { end - CONTROL } else { end },
+            cy - height / 2.0..=cy + height / 2.0,
         );
+        let tabs: Vec<Tab> = tabs.collect();
         let layout = Layout::left_to_right(Align::Center);
         let mut row = ui.new_child(UiBuilder::new().max_rect(strip).layout(layout));
         row.set_clip_rect(strip.intersect(ui.clip_rect()));
-        egui::ScrollArea::horizontal()
+        // A wheel turns the strip sideways.
+        row.style_mut().always_scroll_the_only_direction = true;
+        // The strip paints its own fades.
+        row.spacing_mut().scroll.fade.strength = 0.0;
+        let shown = egui::ScrollArea::horizontal()
             .id_salt(id_salt)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut row, |ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
                 let mut clicked = None;
-                for (i, (tab, width)) in tabs.zip(&self.tabs).enumerate() {
+                for (i, (tab, width)) in tabs.iter().zip(&self.tabs).enumerate() {
                     clicked = tab.show(ui, palette, *width).map(|action| (i, action)).or(clicked);
                 }
                 clicked
-            })
-            .inner
+            });
+        if !self.scrolls {
+            return shown.inner;
+        }
+        let hidden = shown.state.clamped_offset().x;
+        fade_ends(ui, shown.inner_rect, hidden, self.tabs.iter().copied(), palette.surface_sidebar);
+        let center = Pos2::new(end - CONTROL / 2.0, cy);
+        let picked = show_menu(ui, palette, id_salt, center, &tabs);
+        shown.inner.or(picked.map(|i| (i, Action::Select)))
     }
+}
+
+/// Lets the first tabs that fit into `view` grow into its rest, up to their `natural` widths, when that
+/// is too narrow for a piece of the next one.
+fn fill_view(widths: &mut [f32], natural: &[f32], view: f32) {
+    let mut end = -GAP;
+    let whole = widths.iter().take_while(|width| {
+        let fits = end + GAP + **width <= view;
+        end += if fits { GAP + **width } else { 0.0 };
+        fits
+    });
+    let whole = whole.count();
+    if whole > 0 && view - end - GAP < PIECE {
+        widths[..whole].copy_from_slice(&natural[..whole]);
+        fit_widths(&mut widths[..whole], view, NARROWEST);
+    }
+}
+
+/// A button with a menu of every tab. Returns the place of the one that was picked.
+fn show_menu(ui: &Ui, palette: &Palette, id_salt: &str, center: Pos2, tabs: &[Tab]) -> Option<usize> {
+    let id = ui.scope_id().with((id_salt, "all"));
+    let popup = id.with("menu");
+    let open = egui::Popup::is_id_open(ui.ctx(), popup);
+    let tip = format!("All {} tabs", tabs.len());
+    let button = IconButton::new(Icon::ChevronDown, &tip).small().active(open).show_at(ui, palette, center, id);
+    let mut picked = None;
+    egui::Popup::menu(&button).id(popup).gap(4.0).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            for (i, tab) in tabs.iter().enumerate() {
+                let row = MenuRow {
+                    icon: Some(tab.icon),
+                    label: tab.title,
+                    selected: tab.selected,
+                    ..Default::default()
+                };
+                if menu_row(ui, palette, row).clicked() {
+                    picked = Some(i);
+                }
+            }
+        });
+    });
+    picked
 }
 
 fn title_font() -> egui::FontId {
@@ -225,5 +291,25 @@ fn reveal_selection(ui: &Ui, id: Id, tab_id: &str, rect: Rect) {
     });
     if changed {
         ui.scroll_to_rect(rect, Some(Align::Center));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_that_fit_use_the_room_that_the_next_one_cannot() {
+        let natural = [130.0, 80.0, 130.0];
+        let fill = |view: f32| {
+            let mut widths = [NARROWEST, 80.0, NARROWEST];
+            fill_view(&mut widths, &natural, view);
+            widths
+        };
+        // The second tab does not fit, and 20 are too few to show what it is.
+        assert_eq!(fill(NARROWEST + GAP + 20.0), [NARROWEST + 24.0, 80.0, NARROWEST]);
+        assert_eq!(fill(NARROWEST + GAP + PIECE), [NARROWEST, 80.0, NARROWEST], "a piece of it shows");
+        assert_eq!(fill(NARROWEST + GAP + 80.0 + GAP + 20.0), [120.0, 80.0, NARROWEST]);
+        assert_eq!(fill(NARROWEST - 10.0), [NARROWEST, 80.0, NARROWEST], "no tab fits");
     }
 }

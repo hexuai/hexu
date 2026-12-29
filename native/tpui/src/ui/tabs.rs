@@ -47,10 +47,12 @@ pub(super) const PIN_W: f32 = 15.0;
 const BACKGROUND_W: f32 = 24.0;
 /// Width of the fade where tabs continue past an edge.
 const FADE: f32 = 24.0;
+/// The part of a cut tab at an edge that tells what it is: its mark and a letter.
+pub(super) const PIECE: f32 = 40.0;
 /// How much of the next tab shows beside the selected one.
 const PEEK: f32 = 36.0;
 /// Width of an arrow or the menu button beside a strip that scrolls.
-const CONTROL: f32 = 26.0;
+pub(super) const CONTROL: f32 = 26.0;
 const MENU_WIDTH: f32 = 320.0;
 const GROUP_CHIP_MAX_W: f32 = 148.0;
 /// From one state in a closed group to the next.
@@ -79,6 +81,35 @@ enum Action {
     BroadcastGroup(String),
     Ungroup(String),
     CloseGroup(String),
+}
+
+/// Fades out the tabs that run on past the ends of `view`, which shows a row of `widths` from
+/// `hidden` on. A piece that is too narrow to tell its tab is hidden.
+pub(super) fn fade_ends(ui: &Ui, view: Rect, hidden: f32, widths: impl Iterator<Item = f32>, shell: Color32) {
+    let clear = shell.gamma_multiply(0.0);
+    let mut x = view.left() - hidden;
+    for width in widths {
+        let tab = egui::Rangef::new(x, x + width);
+        x += width + GAP;
+        if tab.min < view.left() - 1.0 && tab.max > view.left() {
+            let (covered, faded) = cut_piece(tab.max - view.left());
+            let end = view.left() + covered;
+            ui.painter().rect_filled(view.with_max_x(end), CornerRadius::ZERO, shell);
+            paint_fade(ui, Rect::from_x_y_ranges(end..=end + faded, view.y_range()), shell, clear);
+        }
+        if tab.max > view.right() + 1.0 && tab.min < view.right() {
+            let (covered, faded) = cut_piece(view.right() - tab.min);
+            let end = view.right() - covered;
+            ui.painter().rect_filled(view.with_min_x(end), CornerRadius::ZERO, shell);
+            paint_fade(ui, Rect::from_x_y_ranges(end - faded..=end, view.y_range()), clear, shell);
+        }
+    }
+}
+
+/// How much of the `visible` piece of a cut tab is hidden, and how much next to that fades.
+fn cut_piece(visible: f32) -> (f32, f32) {
+    let covered = visible * ((PIECE - visible) / 16.0).clamp(0.0, 1.0);
+    (covered, FADE.min(visible - covered))
 }
 
 /// Narrows the widest tabs until all fit into `room`, but none below `narrowest`. Returns whether
@@ -919,21 +950,16 @@ pub fn show_tabs(
         }
     }
     let shell = p.surface_sidebar;
-    let clear = shell.gamma_multiply(0.0);
-    if hidden_left > 1.0 {
-        paint_fade(ui, view.with_max_x(view.left() + FADE), shell, clear);
-    }
-    if hidden_right > 1.0 {
-        paint_fade(ui, view.with_min_x(view.right() - FADE), clear, shell);
-    }
+    let width_of = |slot: &StripSlot| match slot {
+        StripSlot::GroupChip { width, .. } => *width,
+        StripSlot::Tab { tab_idx, .. } => tab_widths[*tab_idx],
+    };
+    fade_ends(ui, view, hidden_left, slots.iter().map(width_of), shell);
     if arrows {
         let mut x = -hidden_left;
         let (mut before, mut after) = (Vec::new(), Vec::new());
         for slot in &slots {
-            let w = match slot {
-                StripSlot::GroupChip { width, .. } => *width,
-                StripSlot::Tab { tab_idx, .. } => tab_widths[*tab_idx],
-            };
+            let w = width_of(slot);
             let middle = x + w * 0.5;
             match slot {
                 StripSlot::Tab { id, .. } => {
@@ -3069,6 +3095,21 @@ fn menu_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_piece_of_a_tab_that_tells_what_it_is_stays_visible() {
+        assert_eq!(cut_piece(120.0), (0.0, FADE));
+        assert_eq!(cut_piece(PIECE), (0.0, FADE));
+        assert_eq!(cut_piece(20.0), (20.0, 0.0));
+        let mut last = 0.0;
+        for tenth in 1..600 {
+            let visible = tenth as f32 * 0.1;
+            let (covered, faded) = cut_piece(visible);
+            assert!(covered + faded <= visible, "the tab beside it stays as it is: {visible}");
+            assert!((covered - last).abs() < 0.3, "it does not jump while the strip scrolls: {visible}");
+            last = covered;
+        }
+    }
 
     #[test]
     fn tabs_shrink_from_the_widest_before_the_strip_scrolls() {

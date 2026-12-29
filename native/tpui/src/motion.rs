@@ -170,13 +170,12 @@ impl Motion {
             glide.shown = target;
             return target;
         };
-        let t = (now - start + LEAD) as f32;
-        let shown = stretched(from, target, t);
-        if spring_rests(t, 34.0, 0.86) {
+        if has_landed(start, now) {
             glide.from = None;
             glide.shown = target;
             return target;
         }
+        let shown = stretched(from, target, (now - start + LEAD) as f32);
         glide.shown = shown;
         MOVING.set(true);
         shown
@@ -259,6 +258,11 @@ fn find(touches: &mut Vec<Touch>, id: Id) -> (Option<usize>, u64) {
         return (None, pass);
     }
     (at, pass)
+}
+
+/// Whether a selection that began to move at `start` is in place.
+fn has_landed(start: f64, now: f64) -> bool {
+    spring_rests((now - start + LEAD) as f32, 34.0, 0.86)
 }
 
 const fn edges(rect: Rect) -> [f32; 4] {
@@ -404,12 +408,15 @@ impl Pill {
         }
     }
 
-    /// Reports the selected row or tab `key`. Returns whether the fill has yet to reach it.
+    /// Reports the selected row or tab `key`. Returns whether the fill has yet to reach it when
+    /// this frame is painted.
     pub fn select(&self, ui: &Ui, key: Id, rect: Rect) -> bool {
         self.target.set(Some((key, rect, ui.clip_rect())));
         MOTION.with_borrow(|m| {
             let glide = m.glides.iter().find(|g| g.id == self.id);
-            m.on && glide.is_some_and(|g| g.key != key.value() || g.from.is_some())
+            m.on && glide.is_some_and(|g| {
+                g.key != key.value() || g.from.is_some_and(|(_, start)| !has_landed(start, m.now))
+            })
         })
     }
 
@@ -704,6 +711,29 @@ mod tests {
         // Scrolling moves the target without a new selection.
         let scrolled = B.translate(Vec2::new(-40.0, 0.0));
         assert_eq!(m.glide(id, 2, scrolled, true), scrolled);
+    }
+
+    #[test]
+    fn a_tab_knows_in_the_frame_of_the_landing_that_the_fill_is_there() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("tab_fill");
+        let frame = |now: f64, key: &str, place: Rect| {
+            tick(now, true);
+            begin_pass();
+            let mut on_its_way = false;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let pill = Pill::new(ui, id);
+                on_its_way = pill.select(ui, Id::unique(key), place);
+                pill.paint(ui, 6, egui::Color32::GRAY);
+            })
+            .drop_without_applying_deltas();
+            (on_its_way, is_moving())
+        };
+        frame(1.0, "a", A);
+        assert_eq!(frame(1.01, "b", B), (true, true));
+        // No frame follows the first one in which nothing moves, so its picture is the final one.
+        let last = (2..200).map(|i| frame(1.0 + f64::from(i) * 0.01, "b", B)).find(|(_, moves)| !moves);
+        assert_eq!(last, Some((false, false)));
     }
 
     #[test]
