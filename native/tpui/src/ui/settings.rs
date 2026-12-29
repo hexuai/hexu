@@ -686,7 +686,123 @@ fn show_appearance_section(
         setting_row(ui, p, title, detail, |ui| {
             action.config_changed |= toggle_switch(ui, p, &mut config.vsync, title);
         });
+        row_rule(ui, p);
+        action.config_changed |= show_max_fps_rows(ui, p, config);
     });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MaxFpsPreset {
+    Uncapped,
+    Fps60,
+    Fps120,
+    Fps144,
+    Fps240,
+    Fps360,
+    Custom,
+}
+
+fn show_max_fps_rows(ui: &mut Ui, p: &Palette, config: &mut AppConfig) -> bool {
+    let mut changed = false;
+    let detail = if config.vsync {
+        "Cap animated frames per second. With VSync on, the display refresh rate also caps presented frames; lower caps still apply."
+    } else {
+        "Cap animated frames per second. Idle frames still sleep without repainting."
+    };
+    let current = match config.effective_max_fps() {
+        None => MaxFpsPreset::Uncapped,
+        Some(60) => MaxFpsPreset::Fps60,
+        Some(120) => MaxFpsPreset::Fps120,
+        Some(144) => MaxFpsPreset::Fps144,
+        Some(240) => MaxFpsPreset::Fps240,
+        Some(360) => MaxFpsPreset::Fps360,
+        Some(_) => MaxFpsPreset::Custom,
+    };
+    setting_row(ui, p, "Max FPS", detail, |ui| {
+        const CHOICES: &[(MaxFpsPreset, &str)] = &[
+            (MaxFpsPreset::Uncapped, "Uncapped"),
+            (MaxFpsPreset::Fps60, "60"),
+            (MaxFpsPreset::Fps120, "120"),
+            (MaxFpsPreset::Fps144, "144"),
+            (MaxFpsPreset::Fps240, "240"),
+            (MaxFpsPreset::Fps360, "360"),
+            (MaxFpsPreset::Custom, "Custom"),
+        ];
+        if let Some(next) = segmented_control(ui, p, CHOICES, current) {
+            config.max_fps = match next {
+                MaxFpsPreset::Uncapped => None,
+                MaxFpsPreset::Fps60 => Some(60),
+                MaxFpsPreset::Fps120 => Some(120),
+                MaxFpsPreset::Fps144 => Some(144),
+                MaxFpsPreset::Fps240 => Some(240),
+                MaxFpsPreset::Fps360 => Some(360),
+                MaxFpsPreset::Custom => Some(config.effective_max_fps().unwrap_or(120)),
+            };
+            changed = true;
+        }
+    });
+
+    if let Some(mut fps) = config.effective_max_fps() {
+        row_rule(ui, p);
+        let before = fps;
+        let min = *crate::config::MAX_FPS_RANGE.start();
+        let max = *crate::config::MAX_FPS_RANGE.end();
+        let step = if ui.input(|i| i.modifiers.shift) { 10 } else { 1 };
+        let mut reset_uncapped = false;
+        setting_row(
+            ui,
+            p,
+            "Custom limit",
+            "Fine-tune the cap between 15 and 1000 FPS (Shift+click +/- for steps of 10).",
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // Row runs right to left.
+                if IconButton::new(Icon::RotateCcw, "Reset to Uncapped")
+                    .small()
+                    .show(ui, p)
+                    .clicked()
+                {
+                    reset_uncapped = true;
+                    return;
+                }
+                if IconButton::new(Icon::Plus, "Increase Max FPS")
+                    .small()
+                    .show(ui, p)
+                    .clicked()
+                {
+                    fps = fps.saturating_add(step).min(max);
+                }
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui_row(58.0), 24.0), Sense::hover());
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{fps} FPS"),
+                    ui_font(Weight::Medium, 12.0),
+                    p.foreground,
+                );
+                if IconButton::new(Icon::Minus, "Decrease Max FPS")
+                    .small()
+                    .show(ui, p)
+                    .clicked()
+                {
+                    fps = fps.saturating_sub(step).max(min);
+                }
+                ui.add_space(8.0);
+                let mut slider_val = fps as f32;
+                slider(ui, p, &mut slider_val, min as f32..=max as f32, 1.0, "Max FPS");
+                fps = (slider_val.round() as u32).clamp(min, max);
+            },
+        );
+        if reset_uncapped {
+            config.max_fps = None;
+            changed = true;
+        } else if fps != before {
+            config.max_fps = Some(fps);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// A miniature of the app in the colours of a theme above its name. A theme that is light or dark

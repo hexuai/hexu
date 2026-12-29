@@ -11,6 +11,20 @@ pub const DEFAULT_CONTENT_FONT_SIZE: f32 = 15.0;
 pub const DEFAULT_CODE_FONT_SIZE: f32 = 12.0;
 pub const DEFAULT_TERMINAL_FONT_SIZE: f32 = 13.0;
 
+/// Allowed range for a manual frame rate limit, in frames per second.
+pub const MAX_FPS_RANGE: std::ops::RangeInclusive<u32> = 15..=1000;
+
+/// Clamps a manual frame rate cap to [`MAX_FPS_RANGE`].
+pub const fn clamp_max_fps(fps: u32) -> u32 {
+    if fps < *MAX_FPS_RANGE.start() {
+        *MAX_FPS_RANGE.start()
+    } else if fps > *MAX_FPS_RANGE.end() {
+        *MAX_FPS_RANGE.end()
+    } else {
+        fps
+    }
+}
+
 pub const UI_FONT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=21.0;
 pub const CONTENT_FONT_RANGE: std::ops::RangeInclusive<f32> = 10.0..=21.0;
 pub const CODE_FONT_RANGE: std::ops::RangeInclusive<f32> = 9.0..=22.0;
@@ -935,6 +949,9 @@ pub struct AppConfig {
     /// Draws no more frames than the display shows. Off, motion is drawn as fast as it can be.
     #[serde(default = "default_true")]
     pub vsync: bool,
+    /// Optional manual frame rate cap, in frames per second. `None` leaves animated repaints uncapped.
+    #[serde(default)]
+    pub max_fps: Option<u32>,
     /// Downloads and installs new releases, in a build that updates itself.
     #[serde(default = "default_true")]
     pub download_updates: bool,
@@ -1033,6 +1050,7 @@ impl Default for AppConfig {
             animate_interface: true,
             animate_home: true,
             vsync: true,
+            max_fps: None,
             download_updates: true,
             restart_on_update: true,
             experimental_plugin_catalog: false,
@@ -1183,8 +1201,17 @@ impl AppConfig {
         crate::plugins::real_user_home().join(".config/tpui/config.json")
     }
 
+    /// Manual frame rate cap clamped to [`MAX_FPS_RANGE`], or `None` when uncapped.
+    pub const fn effective_max_fps(&self) -> Option<u32> {
+        match self.max_fps {
+            Some(fps) => Some(clamp_max_fps(fps)),
+            None => None,
+        }
+    }
+
     /// Clamps numeric fields to valid Paseo bounds.
     pub fn clamp(&mut self) {
+        self.max_fps = self.max_fps.map(clamp_max_fps);
         self.ui_font_size = self
             .ui_font_size
             .clamp(*UI_FONT_RANGE.start(), *UI_FONT_RANGE.end());
@@ -1911,5 +1938,40 @@ mod tests {
         assert!(!config.remove_saved_host("local"));
         assert!(config.remove_saved_host("srv_b"));
         assert!(!config.hosts.iter().any(|h| h.id == "srv_b"));
+    }
+
+    #[test]
+    fn max_fps_defaults_none_roundtrips_and_clamps() {
+        assert_eq!(AppConfig::default().max_fps, None);
+        assert_eq!(AppConfig::default().effective_max_fps(), None);
+
+        // Missing field in older config files loads as None.
+        let old: AppConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.max_fps, None);
+
+        // Roundtrip None and Some(144).
+        for cap in [None, Some(144)] {
+            let config = AppConfig { max_fps: cap, ..AppConfig::default() };
+            let encoded = serde_json::to_string(&config).unwrap();
+            let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded.max_fps, cap);
+            assert_eq!(decoded.effective_max_fps(), cap);
+        }
+
+        // Clamping out-of-range values via clamp() and effective_max_fps().
+        for (stored, expected) in [
+            (None, None),
+            (Some(0), Some(15)),
+            (Some(10), Some(15)),
+            (Some(15), Some(15)),
+            (Some(144), Some(144)),
+            (Some(1000), Some(1000)),
+            (Some(2000), Some(1000)),
+        ] {
+            let mut config = AppConfig { max_fps: stored, ..AppConfig::default() };
+            assert_eq!(config.effective_max_fps(), expected);
+            config.clamp();
+            assert_eq!(config.max_fps, expected);
+        }
     }
 }
