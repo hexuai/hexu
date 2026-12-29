@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 /// How long a change of the view may stay unsaved.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
-/// Restarts after which a value that no widget asked for is dropped.
+/// Restarts before unused widget keys expire.
 const MAX_AGE: u8 = 50;
 /// How long a scroll area may take to grow back to the size it had.
 const SCROLL_PATIENCE: Duration = Duration::from_secs(5);
@@ -50,7 +50,7 @@ struct Kept {
 #[derive(Default)]
 struct Memory {
     values: BTreeMap<String, Kept>,
-    /// Scroll areas that are not back where they were yet.
+    /// Scroll areas still restoring saved offsets.
     scrolls: HashMap<String, PendingScroll>,
     /// Last saved scroll offset per key, avoiding per-frame `serde_json::to_value` + `BTreeMap` writes.
     last_scroll: HashMap<u64, [f32; 2]>,
@@ -162,7 +162,7 @@ pub fn list_id(key: &str) -> egui::Id {
     egui::Id::unique(("kept_scroll", key))
 }
 
-/// Shows a scroll area that keeps its position across restarts. `key` is also its id salt.
+/// Scroll area persisting its offset across restarts. `key` also salts its ID.
 pub fn kept_scroll<R>(
     ui: &mut Ui,
     key: &str,
@@ -282,11 +282,11 @@ fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Re
 pub struct Session {
     #[serde(deserialize_with = "lenient")]
     pub window: WindowView,
-    /// The daemon that the tabs and drafts belong to.
+    /// Daemon owning saved tabs/drafts.
     pub daemon_url: String,
     #[serde(deserialize_with = "lenient")]
     view: ActiveView,
-    /// The plugin and screen that the view of a compiled plugin shows.
+    /// Active compiled-plugin `(plugin, screen)`.
     compiled_screen: Option<(String, String)>,
     focus_mode: bool,
     yolo_mode: bool,
@@ -330,7 +330,7 @@ pub struct Session {
     new_workspace_images: Vec<String>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     add_project: Option<AddProjectDraft>,
-    /// The search of the open command palette and its selected row.
+    /// Open command palette query and selection.
     #[serde(deserialize_with = "lenient")]
     palette: Option<(String, usize)>,
     #[serde(deserialize_with = "lenient")]
@@ -941,7 +941,7 @@ pub struct SessionKeeper {
     last_input: Instant,
     written: String,
     window: WindowView,
-    /// The files of the pasted images, by image id.
+    /// Pasted image files by image ID.
     images: BTreeMap<u64, String>,
     failed: bool,
     async_writer: Option<AsyncSessionWriter>,

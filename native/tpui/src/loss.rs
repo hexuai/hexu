@@ -37,7 +37,7 @@ impl Removal {
 pub struct Loss {
     pub icon: Icon,
     pub text: String,
-    /// The workspace that loses it, if the question is about several.
+    /// Affected workspace when the prompt covers several.
     pub workspace: Option<String>,
 }
 
@@ -453,7 +453,7 @@ impl AppState {
         self.sidebar_tree.mark_dirty();
     }
 
-    /// The work that archiving an agent stops, with that of the subagents that go with it.
+    /// Work stopped by archiving agent and its subagents.
     fn work_lost_with(&self, agent_id: &str) -> Vec<Loss> {
         let Some(agent) = self.agents.get(agent_id).map(|a| &a.snapshot) else {
             return Vec::new();
@@ -478,7 +478,7 @@ impl AppState {
     }
 
     fn unfinished_below(&self, agent_id: &str) -> usize {
-        // Agents that started each other have no owner, which keeps this from going in circles.
+        // Mutual-parent cycles have no owner, preventing loops.
         let owned = self.subagents.of(agent_id).iter().filter(|id| self.subagents.owner(id).is_some());
         owned
             .map(|id| {

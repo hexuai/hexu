@@ -1,7 +1,7 @@
 //! The Bug reports page, the question after a crash, and the settings of both.
 
 use crate::bug_reports::github::{Link, LinkState, PullStatus};
-use crate::bug_reports::needs::{AgentChoice, Check};
+use crate::bug_reports::needs::{AgentChoice, Check, Need};
 use crate::bug_reports::prompts::{Confidence, FollowUp, Verdict};
 use crate::bug_reports::{Action, BugReports, Case, Consent, Lack, Level, Progress, Run, Settings, Stage, Step, obstacle};
 use crate::icons::{BrandIcon, Icon};
@@ -473,6 +473,7 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
             paint_icon(ui, icon, rect.center(), 16.0, tint);
             ui.label(RichText::new(check.need.label()).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
             let part = match check.need.step() {
+                _ if check.need == Need::Sandbox => ". Agents cannot be kept in a sandbox yet.",
                 Step::Cause => "",
                 Step::Issue => ". Issues and pull requests need it.",
                 _ => ". Building a fix needs it.",
@@ -1895,11 +1896,11 @@ fn show_model(ui: &mut Ui, p: &Palette, settings: &mut Settings, providers: &[Pr
     row_rule(ui, p);
     setting_row(ui, p, "Model", "Finding a cause takes a strong model.", |ui| {
         let name = settings.agent.model.as_deref().map_or("Provider default", |id| model_name(providers, &provider.provider, id));
-        let menu_width = crate::ui::widgets::model_menu_width(ui, models, true);
+        let menu_width = crate::ui::widgets::model_menu_width(ui, &provider.provider, models, true);
         let style = SelectStyle { width: Some(190.0), menu_width, ..SelectStyle::default() };
         let mut picked = None;
         select(ui, p, "bug_model", name, style, |ui| {
-            picked = crate::ui::widgets::model_menu(ui, p, models, settings.agent.model.as_deref(), true, 0.0);
+            picked = crate::ui::widgets::model_menu(ui, p, &provider.provider, models, settings.agent.model.as_deref(), true, 0.0);
         });
         if let Some(model) = picked {
             settings.agent.model = model;

@@ -14,13 +14,13 @@ use egui::{Color32, Id, IdMap, LayerId, Order, Rangef, Rect, Response, Shape, Ui
 use std::cell::RefCell;
 use std::ops::Range;
 
-/// How stiff the spring is. It has covered 95 % of its way after 0.16 s.
+/// Spring stiffness (95% settled in 0.16 s).
 const STIFFNESS: f32 = 30.0;
-/// Motion starts this far in, so that the frame that starts it already moves.
+/// Initial time offset so the first frame already moves.
 const LEAD: f64 = 1.0 / 60.0;
-/// How long a menu, dialog or tooltip takes to fade once it is closed.
+/// Exit fade duration for menus, dialogs, tooltips.
 const LEAVE_TIME: f32 = 0.13;
-/// How long the dimming behind a dialog takes to come up.
+/// Dialog backdrop fade-in duration.
 const DIM_TIME: f32 = 0.12;
 /// How far a list that follows its end lags behind at most.
 const LONGEST_LAG: f32 = 150.0;
@@ -35,10 +35,9 @@ thread_local! {
 struct Flow {
     /// Counts the passes that draw everything.
     pass: u64,
-    /// The pass that painted the part of [`pane`] before that is painted now. It has not missed
-    /// anything since.
+    /// Previous paint pass of this [`pane`] part, with no missed passes since.
     last: Option<u64>,
-    /// The wheel turns in this pass. A scroll area takes what it has turned, so it is noted before.
+    /// Wheel movement this pass, recorded before scroll areas consume it.
     wheeled: bool,
     values: IdMap<Value>,
     lists: IdMap<List>,
@@ -56,7 +55,7 @@ struct Flow {
     leaving: Vec<Leaving>,
 }
 
-/// The part of a way that is still to go.
+/// Remaining spring displacement.
 #[derive(Clone, Copy, Default)]
 pub struct Slack {
     left: f32,
@@ -155,7 +154,7 @@ struct Drawer {
 /// A menu, dialog, tooltip or toast as it was last painted.
 struct Layer {
     id: LayerId,
-    /// Whether it covers the window, like the dimming behind a dialog.
+    /// Covers full window (e.g. dialog backdrop).
     covers: bool,
     since: f64,
     shapes: Vec<ClippedShape>,
@@ -175,18 +174,18 @@ impl Flow {
         self.last.map_or(before, |last| last.min(before))
     }
 
-    /// The oldest pass that something on screen was painted in.
+    /// Oldest paint pass currently visible.
     fn oldest(&self) -> u64 {
         let before = self.pass.saturating_sub(1);
         pane::oldest().map_or(before, |oldest| oldest.min(before))
     }
 
-    /// The value on its way to `target`. One that was not asked for in the last pass starts there.
+    /// Glides toward `target` (snaps if absent last pass).
     fn toward(&mut self, id: Id, target: f32, grain: f32, now: f64, on: bool) -> f32 {
         let (pass, since) = (self.pass, self.since());
         let value = self.values.entry(id).or_insert(Value { target, slack: Slack::default(), seen: pass });
         if value.seen == pass && value.target != target {
-            // Two things with one id would push each other forever.
+            // Duplicate IDs would push each other forever.
             return target;
         }
         if !on || value.seen < since {
@@ -200,7 +199,7 @@ impl Flow {
 }
 
 impl List {
-    /// Starts a fold when the content changed its height under a header that was clicked.
+    /// Starts a fold when the content height changes under a clicked header.
     fn fold(
         &mut self,
         clicked: &mut Option<Clicked>,
@@ -244,7 +243,7 @@ pub fn begin_pass(wheeled: bool) {
     FLOW.with_borrow_mut(|f| {
         f.pass += 1;
         f.wheeled = wheeled;
-        // Now and then is enough to forget what is no longer drawn.
+        // Periodically prune unrendered state.
         if f.pass.is_multiple_of(256) {
             let recent = f.oldest();
             f.values.retain(|_, v| v.seen >= recent);
@@ -307,7 +306,7 @@ pub fn pin(id: Id, value: f32) {
     });
 }
 
-/// Like [`toward`], but one that was not there in the last pass comes from `start`.
+/// Like [`toward`], starting from `start` if absent last pass.
 pub fn toward_from(id: Id, start: f32, target: f32, grain: f32) -> f32 {
     let (now, on) = (motion::now(), motion::is_on());
     FLOW.with_borrow_mut(|f| {
@@ -338,9 +337,9 @@ pub fn opens(header: &Response) {
     opens_below(header.rect, header);
 }
 
-/// Like [`opens`], for a `control` that opens or closes what is below `header`.
+/// Like [`opens`], for `control` toggling content below `header`.
 pub fn opens_below(header: Rect, control: &Response) {
-    // The frame that presses the button notes the page as it is before the click.
+    // Capture pre-click page snapshot on button press.
     let could = pane::is_direct() && (control.hovered() || control.has_focus()) || control.clicked();
     if !motion::is_on() || !could {
         return;
@@ -456,7 +455,7 @@ fn scrolls_by_hand(ui: &Ui, view: Rect) -> bool {
         || ui.input(|i| i.pointer.is_decidedly_dragging())
 }
 
-/// Moves what `output` painted since `from` when a part of it opened or closed.
+/// Shifts `output` shapes since `from` during an active fold.
 pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
     let (now, on) = (motion::now(), motion::is_on());
     let (view, content) = (output.inner_rect, output.content_size.y);
@@ -490,7 +489,7 @@ pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
 
         let moved = offset - list.offset;
         if moved != 0.0 {
-            // The end of a list that closed a part comes up to the edge of the view.
+            // Closing a section pulls list bottom up to viewport edge.
             if !by_hand && list.fold.is_some() {
                 list.next = moved.clamp(-LONGEST_LAG, LONGEST_LAG);
                 motion::keep_moving();
@@ -501,8 +500,7 @@ pub fn list<R>(ui: &Ui, id: Id, from: ShapeIdx, output: &ScrollAreaOutput<R>) {
     });
 }
 
-/// Keeps what is drawn in the column `x` of the list that is being shown where it is, while the
-/// rest makes way for a part that opens or closes.
+/// Keep column `x` fixed while the rest of the visible list shifts as a section opens or closes.
 pub fn keep_still(x: Rangef) {
     FLOW.with_borrow_mut(|f| f.still = Some(x));
 }
@@ -511,7 +509,7 @@ fn is_within(column: Option<Rangef>, bounds: Rect) -> bool {
     column.is_some_and(|x| bounds.left() >= x.min - 1.0 && bounds.right() <= x.max + 1.0)
 }
 
-/// How far what belongs at `place` in a list is from it for now, and where it is cut off.
+/// Visual offset and clip rect for item targeting `place`.
 pub fn carried(id: Id, place: Rect) -> (Vec2, Rect) {
     FLOW.with_borrow(|f| {
         let Some(list) = f.lists.get(&id).filter(|list| list.seen == f.pass) else {
@@ -582,7 +580,7 @@ impl Shown<'_> {
         });
     }
 
-    /// Where the opened part ends for now, on the screen.
+    /// Current screen Y of opened fold edge.
     fn edge(&self, fold: &Fold) -> f32 {
         let grown = fold.grown.max(0.0);
         self.start + fold.at + grown - self.left + self.drift
@@ -600,14 +598,14 @@ impl Shown<'_> {
         if let Some(fold) = self.fold {
             let bounds = bounds(shape);
             let end = self.start + fold.at + fold.grown.max(0.0);
-            // The fill under the pointer is as high as the header, and so is a card that is closed.
+            // Hover fill and closed cards match header height.
             let framed = matches!(&shape.shape, Shape::Rect(rect) if !rect.stroke.is_empty());
             let spans = bounds.top() < self.start + fold.at - 0.5
                 && bounds.bottom() >= if framed { end - 0.5 } else { end + 0.5 };
             if spans && stretch(&mut shape.shape, -self.left) {
                 // A card around the part grows with it.
             } else if bounds.top() >= end - 0.5 {
-                // The rows that were pushed out of the view are only in the old picture.
+                // Rows pushed offscreen exist only in the pre-fold snapshot.
                 if fold.grown > 0.0 && !fold.old.is_empty() {
                     shape.clip_rect = Rect::NOTHING;
                     return;
@@ -666,10 +664,10 @@ fn is_scroll_bar(shape: &ClippedShape, view: Rect) -> bool {
     bar || (at_end && matches!(shape.shape, Shape::Mesh(_)) && b.width() >= view.width() - 1.0)
 }
 
-/// Rows with keys that glide to their places when others come, go or move.
+/// Keyed rows gliding to new positions on insert/remove/reorder.
 #[derive(Default)]
 pub struct Rows {
-    /// Rows that came in since the last one that was there before.
+    /// Newly inserted rows since the last existing row.
     came: Vec<Range<usize>>,
     /// The way that the row before has to go.
     last: Slack,
@@ -688,7 +686,7 @@ impl Rows {
             let known = seen.is_some_and(|seen| seen >= f.since());
             // A fold moves the rows itself.
             let on = on && f.clicked.is_none() && f.lists.values().all(|l| l.fold.is_none() || l.seen + 1 < f.pass);
-            // Behind rows that move up others come into view, and move with them.
+            // Rows entering behind upward-moving rows glide with them.
             let follows = !known && on && self.last.left > 0.0;
             if follows {
                 f.values.insert(key, Value { target: place, slack: self.last, seen: f.pass.saturating_sub(1) });
@@ -830,7 +828,7 @@ pub fn end_pass(ctx: &egui::Context, skip: &[LayerId]) {
         }
         ctx.graphics_mut(|g| {
             f.clicked.take_if(|c| now - c.at > PATIENCE);
-            // Until what was clicked has changed its height, the picture from before is kept.
+            // Keep pre-click snapshot until clicked target changes height.
             if f.clicked.is_none() {
                 f.page.clear();
                 if let Some(page) = g.get(LayerId::background()).filter(|_| f.armed) {
@@ -1010,7 +1008,7 @@ mod tests {
         let fold = list.fold.as_ref().expect("fold");
         assert_eq!(fold.old.len(), 1);
         let shown = Shown { view, start: 0.0, drift: 0.0, left: 40.0, fold: Some(fold), still, page: view };
-        // What makes way is drawn from the old picture instead.
+        // Draw displaced content from old snapshot.
         let stays = |x: f32| {
             let mut shape = at(x);
             shown.place(&mut shape);

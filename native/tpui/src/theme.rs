@@ -1,4 +1,5 @@
 use crate::config::DEFAULT_UI_FONT_SIZE;
+use crate::win2k;
 use egui::{Color32, CornerRadius, FontId, Stroke, Visuals};
 use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ fn ui_scale() -> f32 {
     f32::from_bits(UI_FONT_SIZE.load(Ordering::Relaxed)) / DEFAULT_UI_FONT_SIZE
 }
 
-/// An interface text size at the configured UI font scale, in half-point steps.
+/// UI text size scaled by font setting (0.5 pt steps).
 pub fn ui_px(size: f32) -> f32 {
     (size * ui_scale() * 2.0).round() * 0.5
 }
@@ -39,12 +40,6 @@ fn scaled_icon(size: f32, scale: f32) -> f32 {
 pub fn packed_rgb(color: Color32) -> u32 {
     let [r, g, b, _] = color.to_array();
     u32::from_be_bytes([0, r, g, b])
-}
-
-impl From<&Palette> for crate::protocol::TerminalColors {
-    fn from(p: &Palette) -> Self {
-        Self { foreground: packed_rgb(p.foreground), background: packed_rgb(p.surface0) }
-    }
 }
 
 pub fn ui_font(weight: Weight, size: f32) -> FontId {
@@ -75,11 +70,15 @@ pub enum ThemeKind {
     Antigravity,
     AntigravityLight,
     Afterburner,
+    #[serde(alias = "liquid-glass", alias = "vista", alias = "aero", alias = "glass", alias = "vista-aero")]
+    LiquidGlass,
+    #[serde(alias = "win2k")]
+    Windows2000,
 }
 
 impl ThemeKind {
-    /// The 9 official Paseo theme options in `THEME_OPTIONS` order, then the added ones.
-    pub const ALL: [Self; 12] = [
+    /// 9 official Paseo themes (`THEME_OPTIONS` order), then extras.
+    pub const ALL: [Self; 14] = [
         Self::Light,
         Self::PaseoDark,
         Self::Auto,
@@ -92,6 +91,8 @@ impl ThemeKind {
         Self::Antigravity,
         Self::AntigravityLight,
         Self::Afterburner,
+        Self::LiquidGlass,
+        Self::Windows2000,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -108,6 +109,8 @@ impl ThemeKind {
             Self::Antigravity => "Antigravity",
             Self::AntigravityLight => "Antigravity Light",
             Self::Afterburner => "Afterburner",
+            Self::LiquidGlass => "Liquid Glass",
+            Self::Windows2000 => "Windows 2000",
         }
     }
 
@@ -124,7 +127,9 @@ impl ThemeKind {
             Self::PureBlack => Self::Antigravity,
             Self::Antigravity => Self::AntigravityLight,
             Self::AntigravityLight => Self::Afterburner,
-            Self::Afterburner => Self::Light,
+            Self::Afterburner => Self::LiquidGlass,
+            Self::LiquidGlass => Self::Windows2000,
+            Self::Windows2000 => Self::Light,
         }
     }
 
@@ -142,6 +147,10 @@ impl ThemeKind {
             "antigravity" => Some(Self::Antigravity),
             "antigravity-light" | "antigravitylight" => Some(Self::AntigravityLight),
             "afterburner" => Some(Self::Afterburner),
+            "liquid-glass" | "liquidglass" | "liquid glass" | "vista" | "aero" | "vista-aero" | "glass" | "frutiger-aero" => {
+                Some(Self::LiquidGlass)
+            }
+            "win2k" | "windows-2000" | "windows2000" | "windows 2000" => Some(Self::Windows2000),
             _ => None,
         }
     }
@@ -161,6 +170,8 @@ impl ThemeKind {
             Self::Antigravity => Color32::from_rgb(0x2F, 0x71, 0xE3),
             Self::AntigravityLight => Color32::from_rgb(0xD5, 0xE3, 0xF5),
             Self::Afterburner => Color32::from_rgb(0xFF, 0xAE, 0x42),
+            Self::LiquidGlass => Color32::from_rgb(0x4C, 0xC8, 0xF0),
+            Self::Windows2000 => win2k::DESKTOP,
         }
     }
 
@@ -179,7 +190,7 @@ impl ThemeKind {
     }
 
     pub const fn is_dark(self) -> bool {
-        !matches!(self, Self::Light | Self::AntigravityLight)
+        !matches!(self, Self::Light | Self::AntigravityLight | Self::Windows2000)
     }
 }
 
@@ -191,11 +202,66 @@ const fn rgba_translucent(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(premul(r, a), premul(g, a), premul(b, a), a)
 }
 
+/// Translucent frosted/glossy glass material tokens (Vista Aero / Liquid Glass).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GlassMaterial {
+    /// Deep base color of the shell aurora backdrop.
+    pub aurora_base: Color32,
+    /// Primary mid-tone aurora curtain hue.
+    pub aurora_teal: Color32,
+    /// Luminous glacier-cyan specular accent hue.
+    pub aurora_cyan: Color32,
+    /// Vista-inspired emerald-aqua secondary aurora ribbon.
+    pub aurora_emerald: Color32,
+    /// Upper specular gloss cap peak (top of gel/glass controls).
+    pub sheen_top: Color32,
+    /// Midline gloss dropoff before the lower liquid-glass depth.
+    pub sheen_mid: Color32,
+    /// Crisp Fresnel top specular edge catch-light.
+    pub rim_top: Color32,
+    /// Soft refractive aqua caustic bounce along bottom edges.
+    pub rim_bottom: Color32,
+    /// Outer bevel shadow ring separating glass from bright aurora.
+    pub bevel_outer: Color32,
+    /// Cool top translucent frost wash for cards/overlays.
+    pub tint_top: Color32,
+    /// Deep bottom frost wash for vertical lens depth.
+    pub tint_bottom: Color32,
+    /// Luminous accent glow for active/primary glass controls.
+    pub glow_accent: Color32,
+    /// Opacity (`0..=255`) of the frosted content card over the aurora backdrop.
+    pub card_alpha: u8,
+}
+
+impl GlassMaterial {
+    pub const fn vista_liquid() -> Self {
+        Self {
+            aurora_base: Color32::from_rgb(0x07, 0x13, 0x21),
+            aurora_teal: Color32::from_rgb(0x0F, 0x7C, 0x9E),
+            aurora_cyan: Color32::from_rgb(0x3C, 0xD6, 0xF6),
+            aurora_emerald: Color32::from_rgb(0x1F, 0xD1, 0xA5),
+            sheen_top: rgba_translucent(0xEE, 0xFA, 0xFF, 72),
+            sheen_mid: rgba_translucent(0xBE, 0xEA, 0xFF, 18),
+            rim_top: rgba_translucent(0xE8, 0xF8, 0xFF, 172),
+            rim_bottom: rgba_translucent(0x6E, 0xDC, 0xFF, 76),
+            bevel_outer: rgba_translucent(0x03, 0x0B, 0x16, 152),
+            tint_top: rgba_translucent(0x88, 0xD4, 0xFF, 28),
+            tint_bottom: rgba_translucent(0x06, 0x14, 0x24, 52),
+            glow_accent: Color32::from_rgb(0x4C, 0xD2, 0xFF),
+            card_alpha: 224,
+        }
+    }
+}
+
 /// Complete semantic color palette matching Paseo's `src/styles/theme.ts` and `derive-colors.ts`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub dark: bool,
+    /// Draws bevels, square corners and pixel icons, see [`win2k`].
+    pub win2k: bool,
     pub swatch: Color32,
+    /// Optional translucent frosted/glossy glass material finish.
+    pub glass: Option<GlassMaterial>,
     // Surfaces
     pub surface0: Color32,
     pub surface_sidebar: Color32,
@@ -294,6 +360,52 @@ impl Palette {
             ThemeKind::Antigravity => Self::antigravity(),
             ThemeKind::AntigravityLight => Self::antigravity_light(),
             ThemeKind::Afterburner => Self::afterburner(),
+            ThemeKind::LiquidGlass => Self::liquid_glass(),
+            ThemeKind::Windows2000 => Self::windows_2000(),
+        }
+    }
+
+    /// The palette of a page of controls, which is grey instead of white in the Windows 2000 theme.
+    pub const fn on_face(self) -> Self {
+        if !self.win2k {
+            return self;
+        }
+        Self { surface0: win2k::FACE, ..self }
+    }
+
+    /// The palette for what is drawn on a selected row, whose fill is dark in the Windows 2000
+    /// theme.
+    pub const fn on_selection(self) -> Self {
+        if !self.win2k {
+            return self;
+        }
+        const WHITE: Color32 = Color32::WHITE;
+        const QUIET: Color32 = Color32::from_rgb(0xC6, 0xCF, 0xE6);
+        Self {
+            foreground: WHITE,
+            foreground_muted: WHITE,
+            foreground_extra_muted: QUIET,
+            accent_bright: WHITE,
+            surface_sidebar: win2k::SELECTION,
+            surface1: win2k::SELECTION,
+            status_success: Color32::from_rgb(0x9C, 0xE8, 0xA6),
+            status_danger: Color32::from_rgb(0xFF, 0xB3, 0xAB),
+            status_warning: Color32::from_rgb(0xFF, 0xD9, 0x8A),
+            dot_running: Color32::from_rgb(0xA6, 0xCA, 0xF0),
+            dot_idle: QUIET,
+            ..self
+        }
+    }
+
+    /// The palette for what is drawn on the desktop of the Windows 2000 theme.
+    pub const fn on_desktop(self) -> Self {
+        Self {
+            dark: true,
+            surface0: win2k::DESKTOP,
+            foreground: Color32::WHITE,
+            foreground_muted: Color32::from_rgb(0xE4, 0xEC, 0xF6),
+            accent_bright: Color32::from_rgb(0xA6, 0xCA, 0xF0),
+            ..self
         }
     }
 
@@ -360,7 +472,7 @@ impl Palette {
         if let Some(c) = pick(&["accentForeground"]) {
             p.accent_foreground = c;
         }
-        // The app paints check marks in the bright accent and discs in `surface3`, both on cards.
+        // Cards pair bright accent checkmarks with `surface3` discs.
         let toward_text = |c: Color32, share: f32| c.lerp_to_gamma(p.foreground, share);
         for step in 1..=10 {
             if contrast(p.accent_bright, p.surface1) >= 3.0 {
@@ -370,6 +482,23 @@ impl Palette {
         }
         if contrast(p.surface3, p.surface1) < 1.1 {
             p.surface3 = toward_text(p.surface1, 0.12);
+        }
+        if theme.glass {
+            let mut g = GlassMaterial::vista_liquid();
+            if let Some(c) = pick(&["auroraBase"]) {
+                g.aurora_base = c;
+            }
+            if let Some(c) = pick(&["auroraTeal"]) {
+                g.aurora_teal = c;
+            }
+            if let Some(c) = pick(&["auroraCyan"]) {
+                g.aurora_cyan = c;
+            }
+            if let Some(c) = pick(&["auroraEmerald"]) {
+                g.aurora_emerald = c;
+            }
+            g.glow_accent = p.accent_bright;
+            p.glass = Some(g);
         }
         p
     }
@@ -387,7 +516,7 @@ impl Palette {
         }
     }
 
-    /// The accent for links and other text. The bright one is too pale on white.
+    /// Link/text accent (bright accent is too pale on white).
     pub fn accent_text(&self) -> Color32 {
         if contrast(self.accent_bright, self.surface1) >= 4.5 { self.accent_bright } else { self.accent }
     }
@@ -432,6 +561,9 @@ impl Palette {
 
     /// Like [`Self::in_row`], for a row with the opaque fill `under`.
     pub fn in_row_on(&self, selected: bool, under: Color32) -> Self {
+        if selected && self.win2k && under == win2k::SELECTION {
+            return self.on_selection();
+        }
         let mut row = *self;
         if selected {
             row.status_warning = self.status_text(self.status_warning, under);
@@ -444,6 +576,9 @@ impl Palette {
 
     /// Whether links need an underline because their colour is close to that of the text.
     pub fn underlines_links(&self) -> bool {
+        if self.win2k {
+            return true;
+        }
         let (link, text) = (self.accent_text().to_array(), self.foreground.to_array());
         link.iter().zip(text).all(|(a, b)| a.abs_diff(b) < 48)
     }
@@ -451,7 +586,9 @@ impl Palette {
     const fn dark_base() -> Self {
         Self {
             dark: true,
+            win2k: false,
             swatch: ThemeKind::PaseoDark.swatch(),
+            glass: None,
             surface0: Color32::from_rgb(0x18, 0x1B, 0x1A),
             surface_sidebar: Color32::from_rgb(0x14, 0x17, 0x16),
             surface1: Color32::from_rgb(0x1E, 0x21, 0x20),
@@ -580,6 +717,50 @@ impl Palette {
         p.status_danger = Color32::from_rgb(0xFF, 0x87, 0x91);
         p.diff_add_text = p.status_success;
         p.diff_del_text = p.status_danger;
+        p
+    }
+
+    /// Liquid Glass: frosted sapphire & aurora glass inspired by Vista Aero and Liquid Glass.
+    const fn liquid_glass() -> Self {
+        let mut p = Self::dark_base();
+        p.swatch = ThemeKind::LiquidGlass.swatch();
+        p.glass = Some(GlassMaterial::vista_liquid());
+        p.surface_sidebar = Color32::from_rgb(0x09, 0x15, 0x24);
+        p.surface0 = Color32::from_rgb(0x0C, 0x19, 0x29);
+        p.surface1 = Color32::from_rgb(0x12, 0x23, 0x37);
+        p.surface2 = Color32::from_rgb(0x19, 0x2F, 0x47);
+        p.surface3 = Color32::from_rgb(0x27, 0x44, 0x62);
+        p.surface4 = Color32::from_rgb(0x3B, 0x5B, 0x7A);
+        p.surface_hover = Color32::from_rgb(0x17, 0x2D, 0x45);
+        p.surface_selected = Color32::from_rgb(0x1E, 0x3B, 0x59);
+        p.surface_sidebar_hover = Color32::from_rgb(0x13, 0x28, 0x3E);
+        p.surface_sidebar_selected = Color32::from_rgb(0x1B, 0x39, 0x56);
+        p.border = rgba_translucent(0xC8, 0xEC, 0xFF, 44);
+        p.border_accent = rgba_translucent(0xD8, 0xF3, 0xFF, 82);
+        p.border_focus = rgba_translucent(0x7C, 0xDC, 0xFF, 200);
+        p.tree_guide = rgba_translucent(0xC8, 0xEC, 0xFF, 48);
+        p.foreground = Color32::from_rgb(0xF2, 0xF9, 0xFF);
+        p.foreground_muted = Color32::from_rgb(0xB4, 0xD1, 0xE6);
+        p.foreground_extra_muted = Color32::from_rgb(0x8D, 0xB2, 0xCC);
+        p.accent = Color32::from_rgb(0x14, 0x6C, 0xB8);
+        p.accent_hover = Color32::from_rgb(0x1A, 0x79, 0xCA);
+        p.accent_bright = Color32::from_rgb(0x74, 0xDB, 0xFF);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0xD4, 0x4E, 0x5C);
+        p.status_success = Color32::from_rgb(0x5A, 0xE0, 0xA8);
+        p.status_danger = Color32::from_rgb(0xFF, 0x85, 0x92);
+        p.status_warning = Color32::from_rgb(0xFF, 0xD2, 0x6A);
+        p.status_merged = Color32::from_rgb(0xB8, 0xA0, 0xFF);
+        p.dot_running = Color32::from_rgb(0x66, 0xD8, 0xFF);
+        p.dot_rate_limit = Color32::from_rgb(0xB8, 0x98, 0xFF);
+        p.dot_warning = Color32::from_rgb(0xFF, 0xC8, 0x4A);
+        p.dot_danger = Color32::from_rgb(0xFF, 0x72, 0x80);
+        p.dot_success = Color32::from_rgb(0x3E, 0xDB, 0x96);
+        p.dot_idle = Color32::from_rgb(0x6A, 0x8C, 0xAB);
+        p.diff_add_text = Color32::from_rgb(0x5A, 0xE8, 0xAC);
+        p.diff_del_text = Color32::from_rgb(0xFF, 0x88, 0x94);
+        p.diff_add_bg = rgba_translucent(0x28, 0xD8, 0x90, 34);
+        p.diff_del_bg = rgba_translucent(0xFF, 0x68, 0x78, 30);
         p
     }
 
@@ -749,11 +930,56 @@ impl Palette {
         p
     }
 
+    /// The Windows Standard scheme of Windows 2000, with win2kcss's darker greys for text.
+    const fn windows_2000() -> Self {
+        let mut p = Self::light();
+        p.win2k = true;
+        p.swatch = ThemeKind::Windows2000.swatch();
+        p.surface0 = win2k::WINDOW;
+        p.surface_sidebar = win2k::FACE;
+        p.surface1 = win2k::FACE;
+        p.surface2 = win2k::FACE;
+        p.surface3 = Color32::from_rgb(0xBE, 0xB9, 0xAF);
+        p.surface4 = Color32::from_rgb(0xA9, 0xA4, 0x9A);
+        p.surface_hover = Color32::from_rgb(0xEC, 0xEA, 0xE5);
+        p.surface_selected = win2k::SELECTION;
+        p.surface_sidebar_hover = Color32::from_rgb(0xEC, 0xEA, 0xE5);
+        p.surface_sidebar_selected = win2k::SELECTION;
+        p.border = win2k::PEN;
+        p.border_accent = win2k::PEN_WINDOW;
+        p.border_focus = win2k::PEN_FOCUS;
+        p.tree_guide = win2k::PEN_TREE;
+        p.foreground = Color32::from_rgb(0x00, 0x00, 0x00);
+        p.foreground_muted = Color32::from_rgb(0x40, 0x40, 0x40);
+        p.foreground_extra_muted = Color32::from_rgb(0x58, 0x58, 0x58);
+        p.accent = win2k::SELECTION;
+        p.accent_hover = Color32::from_rgb(0x1C, 0x3A, 0x8A);
+        p.accent_bright = Color32::from_rgb(0x00, 0x00, 0xC0);
+        p.accent_foreground = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+        p.destructive = Color32::from_rgb(0x9E, 0x00, 0x00);
+        p.status_success = Color32::from_rgb(0x00, 0x60, 0x10);
+        p.status_danger = Color32::from_rgb(0x9E, 0x00, 0x00);
+        p.status_warning = Color32::from_rgb(0x6E, 0x48, 0x00);
+        p.status_merged = Color32::from_rgb(0x66, 0x00, 0x99);
+        p.dot_running = Color32::from_rgb(0x00, 0x40, 0xD0);
+        p.dot_warning = Color32::from_rgb(0xE0, 0x9A, 0x00);
+        p.dot_danger = Color32::from_rgb(0xD8, 0x18, 0x08);
+        p.dot_success = Color32::from_rgb(0x00, 0x98, 0x20);
+        p.dot_idle = Color32::from_rgb(0x80, 0x80, 0x80);
+        p.diff_add_text = Color32::from_rgb(0x00, 0x60, 0x10);
+        p.diff_del_text = Color32::from_rgb(0x9E, 0x00, 0x00);
+        p.diff_add_bg = rgba_translucent(0x20, 0xB0, 0x40, 44);
+        p.diff_del_bg = rgba_translucent(0xE0, 0x30, 0x20, 36);
+        p
+    }
+
     /// Light: crisp white surfaces with forest green accent.
     const fn light() -> Self {
         Self {
             dark: false,
+            win2k: false,
             swatch: ThemeKind::Light.swatch(),
+            glass: None,
             surface0: Color32::from_rgb(0xFF, 0xFF, 0xFF),
             surface_sidebar: Color32::from_rgb(0xF4, 0xF4, 0xF5),
             surface1: Color32::from_rgb(0xFA, 0xFA, 0xFA),
@@ -840,6 +1066,11 @@ pub fn apply_theme_resolved(
     apply_palette(ctx, kind.name(), p, text_rendering);
 }
 
+/// The interface fonts of the Windows 2000 theme or of the others.
+pub fn fonts_of(win2k: bool) -> egui::FontDefinitions {
+    if win2k { win2k::fonts() } else { fastframe_fonts::FontSetup::default().definitions() }
+}
+
 /// Applies an arbitrary resolved `Palette` (built-in or plugin-contributed) to the egui context.
 pub fn apply_palette(
     ctx: &egui::Context,
@@ -847,6 +1078,8 @@ pub fn apply_palette(
     p: Palette,
     text_rendering: &fastframe_text::TextRendering,
 ) {
+    let rendering =
+        if p.win2k { win2k::text_rendering(text_rendering) } else { *text_rendering };
     // Sync fastframe-ui look + theme appearance.
     let ff_theme = fastframe_ui::Theme::new(
         name,
@@ -873,15 +1106,29 @@ pub fn apply_palette(
         v.faint_bg_color = p.surface1;
         v.override_text_color = Some(p.foreground);
 
-        // Solid, so what lies under a menu's edge does not show through.
-        v.window_stroke = Stroke::new(1.0, p.surface1.blend(p.border));
-        v.window_corner_radius = CornerRadius::same(8);
-        v.menu_corner_radius = CornerRadius::same(8);
+        // Opaque so content behind menu edges doesn't bleed through.
+        let glass = p.glass.is_some();
+        v.window_stroke = Stroke::new(
+            1.0,
+            if let Some(g) = p.glass {
+                p.surface1.blend(g.rim_top.gamma_multiply(0.75))
+            } else {
+                p.surface1.blend(p.border)
+            },
+        );
+        v.window_corner_radius = CornerRadius::same(if glass { 10 } else { 8 });
+        v.menu_corner_radius = CornerRadius::same(if glass { 10 } else { 8 });
         let shadow = egui::Shadow {
-            offset: [0, 6],
-            blur: 20,
-            spread: 0,
-            color: Color32::from_black_alpha(if p.dark { 110 } else { 36 }),
+            offset: [0, if glass { 10 } else { 6 }],
+            blur: if glass { 28 } else { 20 },
+            spread: if glass { 1 } else { 0 },
+            color: Color32::from_black_alpha(if glass {
+                150
+            } else if p.dark {
+                110
+            } else {
+                36
+            }),
         };
         v.window_shadow = shadow;
         v.popup_shadow = shadow;
@@ -925,13 +1172,13 @@ pub fn apply_palette(
         v.warn_fg_color = p.status_warning;
         v.error_fg_color = p.status_danger;
 
-        text_rendering.apply_to_visuals(&mut v);
+        rendering.apply_to_visuals(&mut v);
         style.visuals = v;
 
         style.spacing.item_spacing = egui::vec2(6.0, 6.0);
         style.spacing.button_padding = egui::vec2(8.0, 4.0);
         style.spacing.menu_margin = egui::Margin::same(4);
-        // Bars float over the margin, so rows keep their place when a list starts to scroll.
+        // Floating scrollbars keep row positions stable when scrolling starts.
         style.spacing.scroll = egui::style::ScrollStyle {
             floating_allocated_width: 0.0,
             // Leaves a panel's resize edge free to grab.
@@ -949,8 +1196,12 @@ pub fn apply_palette(
         style.interaction.tooltip_delay = 0.25;
         // Only text worth copying opts in, so a selection leaves out times and headings.
         style.interaction.selectable_labels = false;
-        // Menus, tooltips and dialogs are opaque in the frame that opens them.
-        style.animation_time = 0.001;
+        // Overlays open opaque on frame 0; zero also prevents delayed_highlight
+        // from resetting hovered scrollbars to 0 after retained frames.
+        style.animation_time = 0.0;
+        if p.win2k {
+            apply_win2k_style(style);
+        }
     });
     apply_calm(ctx);
 }
@@ -966,6 +1217,43 @@ pub fn apply_calm(ctx: &egui::Context) {
             egui::style::ScrollAnimation::new(2800.0, egui::Rangef::new(0.08, 0.18))
         };
     });
+}
+
+/// Hard edges, solid scroll bars and no fades. The pens reach egui's own frames through this.
+fn apply_win2k_style(style: &mut egui::Style) {
+    let v = &mut style.visuals;
+    v.window_stroke = Stroke::new(1.0, win2k::PEN_WINDOW);
+    v.window_corner_radius = CornerRadius::ZERO;
+    v.menu_corner_radius = CornerRadius::ZERO;
+    v.window_shadow = egui::Shadow::NONE;
+    v.popup_shadow = egui::Shadow::NONE;
+    v.extreme_bg_color = win2k::TRACK;
+    v.selection.bg_fill = win2k::SELECTION;
+    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    let widgets = &mut v.widgets;
+    for state in [
+        &mut widgets.noninteractive,
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.corner_radius = CornerRadius::ZERO;
+        state.bg_fill = win2k::THUMB;
+    }
+    style.spacing.menu_margin = egui::Margin::same(2);
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: false,
+        bar_width: win2k::SCROLL_BAR,
+        handle_min_length: 24.0,
+        bar_inner_margin: 0.0,
+        bar_outer_margin: 0.0,
+        foreground_color: false,
+        ..egui::style::ScrollStyle::solid()
+    };
+    style.spacing.scroll.fade.strength = 0.0;
+    style.interaction.tooltip_delay = 0.4;
+    style.animation_time = 0.0;
 }
 
 /// The WCAG contrast ratio of two opaque colours.
@@ -1061,6 +1349,31 @@ mod tests {
     }
 
     #[test]
+    fn liquid_glass_actions_links_and_material_are_valid() {
+        let p = Palette::for_theme(ThemeKind::LiquidGlass);
+        assert!(p.glass.is_some());
+        for fill in [p.accent, p.accent_hover] {
+            assert!(contrast(p.accent_foreground, fill) >= 4.5);
+        }
+        for surface in [p.surface0, p.surface1, p.surface_selected, p.surface_sidebar] {
+            assert!(contrast(p.accent_bright, surface) >= 4.5);
+            assert!(contrast(surface.blend(p.border_focus), surface) >= 3.0);
+        }
+        for alias in ["liquid-glass", "LiquidGlass", "vista", "aero", "glass"] {
+            assert_eq!(ThemeKind::from_name(alias), Some(ThemeKind::LiquidGlass), "{alias}");
+        }
+        for kind in ThemeKind::ALL {
+            assert_eq!(Palette::for_theme(kind).glass.is_some(), kind == ThemeKind::LiquidGlass);
+        }
+        let plugin = crate::plugin_aot::AotPluginTheme {
+            appearance: "dark".into(),
+            glass: true,
+            ..Default::default()
+        };
+        assert!(Palette::from_plugin_theme(&plugin).glass.is_some());
+    }
+
+    #[test]
     fn text_is_readable_in_every_theme() {
         for kind in ThemeKind::ALL {
             let p = Palette::for_theme(kind);
@@ -1093,7 +1406,7 @@ mod tests {
             .into_iter()
             .filter(|kind| Palette::for_theme(*kind).underlines_links())
             .collect();
-        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus]);
+        assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000]);
     }
 
     #[test]
@@ -1140,5 +1453,12 @@ mod tests {
                 assert!(ratio >= 4.5, "{kind:?}: {ratio}");
             }
         }
+    }
+}
+
+impl From<&Palette> for crate::protocol::TerminalColors {
+    fn from(p: &Palette) -> Self {
+        let packed = packed_rgb;
+        Self { foreground: packed(p.foreground), background: packed(p.surface0) }
     }
 }

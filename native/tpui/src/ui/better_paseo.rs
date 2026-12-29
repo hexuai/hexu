@@ -333,18 +333,18 @@ enum DetailsEvent {
     Quote(String),
 }
 
-/// The bar at the top of the details panel.
+/// Details panel header bar.
 #[derive(Default)]
 struct DetailsHeader<'a> {
-    /// `None` shows the icon of the file that `title` names.
+    /// `None` uses the file icon for `title`.
     icon: Option<Icon>,
-    /// Whether the call is running, and whether it has failed.
+    /// `(running, failed)` call state.
     call: (bool, bool),
     title: &'a str,
     /// Muted text after the title.
     note: &'a str,
     back: Option<&'a BlockDetailsTarget>,
-    /// The position among the rows that the arrows step through, and the rows before and after.
+    /// Index among navigable rows and `(prev, next)` neighbors.
     step: Option<(usize, usize, Option<BlockDetailsTarget>, Option<BlockDetailsTarget>)>,
 }
 
@@ -387,7 +387,7 @@ pub fn show_block_details_panel(ui: &mut Ui, state: &mut AppState) {
     let panel = egui::Panel::right(id)
         .default_size(usual)
         .frame(egui::Frame::new().fill(p.surface1).inner_margin(Margin {
-            bottom: if state.frame_stats.show_hud { frame_stats::STRIP as i8 } else { 0 },
+            bottom: frame_stats::strip(state) as i8,
             ..Margin::ZERO
         }))
         .show_separator_line(true);
@@ -555,7 +555,7 @@ fn show_row_details(
     event
 }
 
-/// Whether a call is running, and whether it has failed.
+/// `(running, failed)` call state.
 fn call_state(status: &str, error: Option<&str>) -> (bool, bool) {
     (status == "running", status == "failed" || error.is_some())
 }
@@ -936,7 +936,7 @@ pub fn tool_copy_text(detail: Option<&ToolCallDetail>, error: Option<&str>) -> S
     text.map_or_else(|| error.unwrap_or_default().to_owned(), Clone::clone)
 }
 
-/// A file's text, read again only when the file changes.
+/// File contents cached until file changes.
 fn read_file(ui: &Ui, path: &Path) -> Result<Arc<str>, String> {
     type Read = (std::path::PathBuf, Option<std::time::SystemTime>, Result<Arc<str>, String>);
     let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok();
@@ -1795,7 +1795,7 @@ fn lane_header(ui: &Ui, p: &Palette, lane: KanbanLane, rect: Rect, count: usize,
     tooltip(resp, p, &tip, None).clicked()
 }
 
-/// The cards of an open lane, in a list that scrolls below the heading.
+/// Scrollable card list below an open lane's header.
 #[allow(clippy::too_many_arguments)]
 fn show_lane_cards(
     ui: &mut Ui,
@@ -1943,7 +1943,7 @@ fn show_lane_cards(
     event
 }
 
-/// The project of an agent, and its workspace when that tells more than the agent's title.
+/// Agent's project (plus workspace if distinct from title).
 fn task_place(state: &AppState, entry: &AgentEntry) -> String {
     let workspace = entry.snapshot.workspace_id.as_ref().and_then(|id| state.workspaces.get(id));
     let Some(ws) = workspace else {
@@ -2007,7 +2007,7 @@ fn task_card(
     );
     job.wrap.max_rows = 2;
     let mut title = elided_galley(ui.painter(), job);
-    // A path or a link too long for one line would leave most of the first one empty.
+    // Long path/URL would leave first line mostly blank if unsplit.
     let too_long = |word: &str| {
         let galley = ui.painter().layout_no_wrap(word.to_owned(), ui_font(Weight::Medium, 13.0), p.foreground);
         galley.size().x > text_w
@@ -2232,7 +2232,7 @@ fn task_card(
     (rect, action)
 }
 
-/// What can be done with a task, from the right edge of its card to the left.
+/// Card actions laid out right-to-left.
 fn task_buttons(
     snap: &AgentSnapshot,
     status: AgentStatus,
@@ -2409,7 +2409,7 @@ fn details_heading(ui: &mut Ui, p: &Palette, title: &str, action: impl FnOnce(&m
     ui.add_space(2.0);
 }
 
-/// Names and values in two columns, without those that have no value.
+/// Two-column key-value table omitting empty entries.
 fn show_facts<const N: usize>(ui: &mut Ui, p: &Palette, facts: [(&str, Option<String>); N]) {
     let column = ui_row(84.0);
     for (name, value) in facts {
@@ -2448,7 +2448,7 @@ fn context_window_ratio(usage: &crate::protocol::AgentUsage) -> Option<f32> {
     Some((used as f64 / max as f64).clamp(0.0, 1.0) as f32)
 }
 
-/// Colour that escalates as the context approaches the point where it compacts.
+/// Escalating color as context nears compaction.
 fn context_bar_color(ratio: f32, p: &Palette) -> Color32 {
     if ratio >= 0.90 {
         p.status_danger

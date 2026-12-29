@@ -11,7 +11,7 @@ use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
 use crate::ui::explorer;
 use crate::ui::tabs;
 use crate::ui::widgets::{
-    Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
+    MenuRow, menu_row, menu_separator, Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
     put_line_edit, row_galley_top, selected_fill, single_line_summary, truncated_galley,
 };
@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PANEL_WIDTH: f32 = 660.0;
-/// Rows that Page Up and Page Down move by.
+/// Page Up/Down step size in rows.
 const PAGE: usize = 8;
 const PANEL_MAX_HEIGHT: f32 = 540.0;
 const SEARCH_HEIGHT: f32 = 44.0;
@@ -186,8 +186,90 @@ impl Page {
     }
 }
 
+/// The menus of the menu bar in the Windows 2000 theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    File,
+    View,
+    Go,
+    Tools,
+}
+
+impl Menu {
+    pub const ALL: [Self; 4] = [Self::File, Self::View, Self::Go, Self::Tools];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::File => "File",
+            Self::View => "View",
+            Self::Go => "Go",
+            Self::Tools => "Tools",
+        }
+    }
+
+    const fn groups(self) -> &'static [&'static [Command]] {
+        match self {
+            Self::File => &[
+                &[Command::NewWorkspace, Command::NewAgentInWorkspace, Command::AddProject],
+                &[Command::CloseTab, Command::CloseOtherTabs, Command::ReopenClosedTabs],
+                &[Command::Restart],
+            ],
+            Self::View => &[
+                &[Command::ToggleSidebar, Command::ToggleExplorer, Command::ToggleOverview, Command::ToggleFocus, Command::ToggleZen],
+                &[Command::ZoomIn, Command::ZoomOut, Command::ZoomReset],
+                &[Command::CycleTheme, Command::ToggleHud, Command::Refresh],
+            ],
+            Self::Go => &[
+                &[
+                    Command::Open(Page::Tasks),
+                    Command::Open(Page::Schedules),
+                    Command::Open(Page::Processes),
+                    Command::Open(Page::Subscriptions),
+                    Command::Open(Page::Aliases),
+                    Command::Open(Page::Cleanup),
+                ],
+                &[Command::PrevTab, Command::NextTab, Command::FocusComposer],
+            ],
+            Self::Tools => &[
+                &[Command::StopAgent, Command::TogglePinWorkspace, Command::CopyWorkspacePath],
+                &[Command::ToggleYoloMode, Command::Settings],
+            ],
+        }
+    }
+}
+
+/// Shows the commands of `menu` and runs the one that is picked. A page that is turned off has no
+/// row, and a command that has nothing to act on is grey.
+pub fn show_menu(ui: &mut Ui, state: &mut AppState, p: &Palette, menu: Menu) {
+    let mut picked = None;
+    for (i, group) in menu.groups().iter().enumerate() {
+        if i > 0 {
+            menu_separator(ui, p);
+        }
+        for &command in *group {
+            let usable = command.is_available(state);
+            if matches!(command, Command::Open(_)) && !usable {
+                continue;
+            }
+            let row = MenuRow {
+                icon: Some(command.icon()),
+                label: command.menu_label(state),
+                shortcut: command.shortcut(state),
+                selected: command.is_checked(state),
+                ..Default::default()
+            };
+            if ui.add_enabled_ui(usable, |ui| menu_row(ui, p, row)).inner.clicked() {
+                picked = Some(command);
+            }
+        }
+    }
+    if let Some(command) = picked {
+        run(ui.ctx(), state, Item::Command(command));
+    }
+}
+
 impl Command {
-    const ALL: [Self; 76] = [
+    const ALL: [Self; 78] = [
         Self::NewWorkspace,
         Self::NewAgentInWorkspace,
         Self::AddProject,
@@ -233,6 +315,8 @@ impl Command {
         Self::ExplorerTab(ExplorerTab::Changes),
         Self::ExplorerTab(ExplorerTab::Disk),
         Self::ExplorerTab(ExplorerTab::Processes),
+        Self::ExplorerTab(ExplorerTab::Board),
+        Self::ExplorerTab(ExplorerTab::Sortie),
         Self::TerminalTabs,
         Self::BrowserTabs,
         Self::NextAttention,
@@ -288,6 +372,8 @@ impl Command {
     fn is_available(self, state: &AppState) -> bool {
         match self {
             Self::Open(page) => page.is_available(state),
+            Self::ExplorerTab(ExplorerTab::Board) => state.features().workspace_board,
+            Self::ExplorerTab(ExplorerTab::Sortie) => state.sortie_available(),
             Self::ToggleYoloMode => state.config.builtin_plugin_uis.use_yolo(),
             Self::Stroll => !state.config.zen_mode,
             Self::ToggleTasksCard => {
@@ -396,6 +482,8 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Changes) => "Explorer: git changes",
             Self::ExplorerTab(ExplorerTab::Disk) => "Explorer: disk use",
             Self::ExplorerTab(ExplorerTab::Processes) => "Explorer: workspace processes",
+            Self::ExplorerTab(ExplorerTab::Board) => "Explorer: messaging board",
+            Self::ExplorerTab(ExplorerTab::Sortie) => "Explorer: Sortie sessions",
             Self::TerminalTabs => "Workspace terminals",
             Self::BrowserTabs => "Workspace browsers",
             Self::NextAttention => "Next agent needing attention",
@@ -485,6 +573,8 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Changes) => "diff status staged unstaged",
             Self::ExplorerTab(ExplorerTab::Disk) => "git worktrees scratch tmp cache space size files",
             Self::ExplorerTab(ExplorerTab::Processes) => "processes running spawned pid port kill",
+            Self::ExplorerTab(ExplorerTab::Board) => "workspace agents swarm coordination posts mentions",
+            Self::ExplorerTab(ExplorerTab::Sortie) => "workspace sortie vm shell session logs",
             Self::TerminalTabs => "shell console bash",
             Self::BrowserTabs => "web browser tab preview url page",
             Self::NextAttention => "inbox unread failed waiting question approval",
@@ -562,6 +652,8 @@ impl Command {
             Self::ExplorerTab(ExplorerTab::Changes) => Icon::FileDiff,
             Self::ExplorerTab(ExplorerTab::Disk) => Icon::HardDrive,
             Self::ExplorerTab(ExplorerTab::Processes) => Icon::Cpu,
+            Self::ExplorerTab(ExplorerTab::Board) => Icon::MessageSquare,
+            Self::ExplorerTab(ExplorerTab::Sortie) => Icon::Server,
             Self::TerminalTabs => Icon::SquareTerminal,
             Self::BrowserTabs => Icon::Globe,
             Self::NextAttention => Icon::Bell,
@@ -645,6 +737,27 @@ impl Command {
             Self::ToggleBroadcastAll => state.broadcast.active,
             Self::UnsplitAll => state.is_split(),
             _ => false,
+        }
+    }
+
+    /// The name in a menu, where a check mark says whether something is on.
+    fn menu_label(self, state: &AppState) -> &'static str {
+        match self {
+            Self::ToggleSidebar => "Sidebar",
+            Self::ToggleExplorer => "Explorer",
+            Self::ToggleOverview => "Conversation overview",
+            Self::ToggleFocus => "Focus mode",
+            Self::ToggleHud => "Frame timing",
+            Self::ToggleYoloMode => "YOLO mode",
+            _ => self.label_for(state),
+        }
+    }
+
+    fn is_checked(self, state: &AppState) -> bool {
+        match self {
+            Self::ToggleSidebar => state.show_left_sidebar && !state.focus_mode,
+            Self::ToggleExplorer => state.show_right_explorer && !state.focus_mode,
+            _ => self.is_active(state),
         }
     }
 
@@ -1680,7 +1793,7 @@ fn matching_sections_with_hint(
                 })
                 .collect();
         } else {
-            // One row is enough for a workspace and its only agent when they share a title.
+            // Merge workspace and sole agent into one row when titles match.
             let mut in_rows: HashSet<&str> = HashSet::new();
             let mut ws_hits: Vec<(i32, u32)> = Vec::new();
             let has_agents = !agent_hits.is_empty();
@@ -1896,7 +2009,13 @@ fn matching_sections_with_hint(
     let mut themes: Vec<ScoredItem> = Vec::new();
     if include_themes {
         for kind in ThemeKind::ALL {
-            let tone = if kind.is_dark() { "dark theme" } else { "light theme" };
+            let tone = if kind == ThemeKind::LiquidGlass {
+                "dark theme vista aero liquid glass"
+            } else if kind.is_dark() {
+                "dark theme"
+            } else {
+                "light theme"
+            };
             if let Some(score) = matcher.candidate_words(kind.name(), &[tone]) {
                 themes.push(ScoredItem {
                     row: RowRef::Owned(Item::Theme(kind)),
@@ -2094,7 +2213,9 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
     if !state.command_center.open {
         return;
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    if !egui::Popup::is_any_open(ctx)
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+    {
         state.close_command_center(ctx);
         return;
     }
@@ -2238,8 +2359,13 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(p.surface1)
+            let fill = if p.glass.is_some() {
+                Color32::from_rgba_unmultiplied(p.surface1.r(), p.surface1.g(), p.surface1.b(), 236)
+            } else {
+                p.surface1
+            };
+            let frame = egui::Frame::new()
+                .fill(fill)
                 .stroke(Stroke::new(1.0, p.surface1.blend(p.border_accent)))
                 .corner_radius(CornerRadius::same(12))
                 .shadow(ui.visuals().window_shadow)
@@ -2280,6 +2406,9 @@ pub fn show_command_center(ctx: &egui::Context, state: &mut AppState) {
                     hairline(ui, &p);
                     show_footer(ui, &p, footer_h, enter_hint, footer_context.as_deref());
                 });
+            if let Some(g) = p.glass {
+                super::glass::paint_glass_overlay_chrome(ui.painter(), frame.response.rect, 12.0, g, 0.92);
+            }
         });
 
     if let Some(next_scope) = clicked_scope {
@@ -2618,7 +2747,7 @@ fn show_scope_bar(
         }
         x = pill_rect.right() + 5.0;
     }
-    pill.paint(ui, 6, selected_fill(p));
+    pill.paint_styled(ui, p, 6, selected_fill(p));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2819,7 +2948,7 @@ fn show_sections(
         y = items_bottom;
         base_index = section_end_idx;
     }
-    pill.paint(ui, 6, selected_fill(p));
+    pill.paint_styled(ui, p, 6, selected_fill(p));
 }
 
 /// Paints `text` on one truncated line with fuzzy-matched character indices highlighted in accent.
@@ -2927,7 +3056,7 @@ fn paint_inline_pill(
     rect.left() - 8.0
 }
 
-/// Paints a miniature 3-color theme swatch card (`sidebar | surface | accent`) snapped to device pixels.
+/// Pixel-snapped 3-color theme swatch (`sidebar | surface | accent`).
 fn paint_theme_chip(ui: &Ui, p: &Palette, center: Pos2, colors: [Color32; 3]) {
     let ppp = ui.pixels_per_point();
     let rect = Rect::from_center_size(center, Vec2::new(24.0, 14.0)).round_to_pixels(ppp);
@@ -3549,6 +3678,10 @@ fn run(ctx: &egui::Context, state: &mut AppState, item: Item) {
         Command::Open(page) => state.open_view(page.view()),
         Command::TerminalTabs => state.open_terminal_tabs(),
         Command::BrowserTabs => state.open_browser_view(),
+        Command::ExplorerTab(ExplorerTab::Sortie) => {
+            state.open_view(ActiveView::Conversation);
+            state.open_sortie_explorer();
+        }
         Command::ExplorerTab(tab) => {
             state.focus_mode = false;
             state.show_right_explorer = true;

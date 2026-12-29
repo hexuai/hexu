@@ -20,7 +20,7 @@ thread_local! {
 
 struct Gpu {
     render: RenderState,
-    /// New triangles go here. Full ones live on in what was drawn from them.
+    /// Active allocator (full pools stay alive while referenced).
     chunk: Option<Arc<Chunk>>,
     /// The textures that kept triangles use.
     textures: Vec<(TextureId, wgpu::BindGroup)>,
@@ -40,7 +40,7 @@ pub fn is_used() -> bool {
     GPU.with_borrow(Option::is_some)
 }
 
-/// The textures that were replaced since something was drawn with them.
+/// Textures replaced since retained draws referenced them.
 pub fn replaced_textures() -> Vec<TextureId> {
     GPU.with_borrow_mut(|gpu| {
         let Some(gpu) = gpu else {
@@ -80,7 +80,7 @@ struct Chunk {
     free: Mutex<[Room; 2]>,
 }
 
-/// Hands out ranges whose sizes are powers of two.
+/// Power-of-two range allocator.
 struct Room {
     next: u32,
     end: u32,
@@ -109,10 +109,10 @@ impl Room {
     }
 }
 
-/// Triangles that stay on the GPU until this is dropped.
+/// GPU-resident triangles freed on drop.
 pub struct Baked {
     chunk: Arc<Chunk>,
-    /// Where the vertices and the indices start, and the sizes of their ranges.
+    /// Vertex/index start offsets and range sizes.
     at: [(u32, u32); 2],
     draws: Vec<Draw>,
     /// The textures of `draws`, which must not be freed before.
@@ -134,7 +134,7 @@ impl Drop for Baked {
 /// In pixels: left, top, right, bottom.
 type Pixels = [i32; 4];
 
-/// Triangles with one texture that are cut off at one rectangle.
+/// Single-texture triangles clipped to one rect.
 struct Draw {
     clip: Pixels,
     /// The triangles are in here.
@@ -144,12 +144,12 @@ struct Draw {
     indices: Range<u32>,
 }
 
-/// Some of the triangles of a [`Baked`], and where they are now.
+/// Slice of [`Baked`] triangles with current offset.
 #[derive(Clone)]
 pub struct Group {
     baked: Arc<Baked>,
     draws: Range<usize>,
-    /// How far they are from where they were made, in points.
+    /// Point offset from baked position.
     by: Vec2,
     clip: Rect,
 }
@@ -164,7 +164,7 @@ impl Group {
     }
 }
 
-/// Puts triangles together that can be drawn at once. Tests have no `BindGroup`.
+/// Batches compatible triangles (tests omit `BindGroup`).
 struct Batches<B = wgpu::BindGroup> {
     vertices: Vec<Vertex>,
     all: Vec<Batch<B>>,
@@ -188,8 +188,7 @@ impl<B> Default for Batches<B> {
 }
 
 impl<B: Clone + PartialEq> Batches<B> {
-    /// Adds triangles to one of the batches from `start` on. They go below what was added before
-    /// them when they do not touch it.
+    /// Add triangles to a batch at or after `start`. They can go below earlier triangles only if disjoint.
     fn add(
         &mut self,
         start: usize,
@@ -269,7 +268,7 @@ pub fn fold(ctx: &egui::Context, groups: &[Group], clip: Rect, scale: f32) -> Op
         let gpu = gpu.as_mut()?;
         let page = pixels(clip, scale);
         let mut batches = Batches::default();
-        // Where the vertices of a part that was moved start.
+        // Start offset for shifted part's vertices.
         let mut copied: Vec<(*const Baked, Vec2, u32)> = Vec::new();
         for group in groups {
             let baked = &group.baked;
@@ -595,6 +594,12 @@ fn draw_kept(groups: &[Group], away: Vec2, info: &PaintCallbackInfo, page: Pixel
         let by = (group.by + away) * scale;
         let outer = pixels(group.clip.translate(away), scale);
         let [dx, dy] = [by.x.round() as i32, by.y.round() as i32];
+        // Whole-pixel scroll steps drift by up to 1/64 point, as `round_ui` rounds to that.
+        let view = if (by.x - dx as f32).abs() < 0.1 && (by.y - dy as f32).abs() < 0.1 {
+            Vec2::new(dx as f32, dy as f32)
+        } else {
+            by
+        };
         let baked = &group.baked;
         let shift = |r: Pixels| [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy];
         let outer = overlap(outer, page);
@@ -608,9 +613,9 @@ fn draw_kept(groups: &[Group], away: Vec2, info: &PaintCallbackInfo, page: Pixel
                 pass.set_vertex_buffer(0, baked.chunk.vertices.slice(..));
                 pass.set_index_buffer(baked.chunk.indices.slice(..), wgpu::IndexFormat::Uint32);
             }
-            if viewport != Some(by) {
-                viewport = Some(by);
-                pass.set_viewport(by.x, by.y, width as f32, height as f32, 0.0, 1.0);
+            if viewport != Some(view) {
+                viewport = Some(view);
+                pass.set_viewport(view.x, view.y, width as f32, height as f32, 0.0, 1.0);
             }
             if bound != Some(&draw.bind_group) {
                 bound = Some(&draw.bind_group);

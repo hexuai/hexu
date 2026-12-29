@@ -20,9 +20,9 @@ const RATE: usize = 48_000;
 const DT: f32 = 1.0 / RATE as f32;
 /// Frames made at a time, 10 ms.
 const BLOCK: usize = 480;
-/// Seconds of sound the player gets in advance.
+/// Audio lookahead buffer (s).
 const AHEAD: f64 = 0.12;
-/// Behind by more seconds than this, the music leaves out what it missed.
+/// Maximum lag (s) before skipping missed music.
 const MAX_LATE: f64 = 0.25;
 const MAX_VOICES: usize = 96;
 const CROSSFADE: usize = RATE * 2;
@@ -173,7 +173,7 @@ impl Voice {
         self.slow *= self.slow_fall;
         self.fast *= self.fast_fall;
         let rise = |seconds: f32| (t / seconds).min(1.0);
-        // The ratio of the second oscillator, how far the pitch is off, and the sound.
+        // Second-oscillator ratio, detune, and timbre.
         let (ratio, bend, out) = match self.tone {
             Tone::Note(Touch::Look) => {
                 let body = sine(self.phase + 0.26 * self.fast * sine(self.second));
@@ -368,7 +368,7 @@ impl Hall {
     }
 }
 
-/// An echo that goes from side to side.
+/// Ping-pong stereo delay.
 struct Echo {
     left: Vec<f32>,
     right: Vec<f32>,
@@ -399,7 +399,8 @@ fn arrange(notes: &mut Vec<Note>, style: SoundStyle) {
         Touch::Ask => 0,
         Touch::Fail => 1,
         Touch::Done => 2,
-        _ => 3,
+        Touch::Start | Touch::Think | Touch::Look | Touch::Edit | Touch::Run => 3,
+        Touch::Write => 4,
     };
     notes.sort_by(|a, b| a.at.total_cmp(&b.at).then_with(|| priority(a).cmp(&priority(b))));
     let limit = if style == SoundStyle::Focus { 2 } else { 4 };
@@ -437,7 +438,7 @@ pub struct Synth {
     last_swell: Option<f64>,
     load: Load,
     gain: f32,
-    /// The level of the chord, which follows how many agents are at work.
+    /// Chord volume scaling with active agent count.
     pads: f32,
     level: f32,
 }
@@ -513,7 +514,7 @@ impl Synth {
             let n = beat % 16;
             let pitch = |i: usize| hz(f32::from(chord[i]));
             let pan = if (beat / 2).is_multiple_of(2) { -0.48 } else { 0.48 };
-            // Extra accents fall on the same grid as the agents' notes.
+            // Accents align to agent note grid.
             if matches!(n, 3 | 11) {
                 let gain = if score.style == SoundStyle::Focus { 0.024 } else { 0.082 };
                 if self.load.cpu > 0.02 && score.style != SoundStyle::Chiptune {
@@ -744,7 +745,7 @@ impl Synth {
         self.load.disk += (target.disk - self.load.disk) * follow;
         let end = clock + out.len() as f64 / RATE as f64;
         self.sequence(clock, end, &score);
-        // Notes from before the sound was on are too old to play.
+        // Skip notes predating audio start.
         self.upcoming.extend(score.notes.into_iter().filter(|note| note.at > clock - MAX_LATE));
         let crowd = 1.0 / (score.working.clamp(1, 10) as f32).powf(0.3);
         let (due, later) = std::mem::take(&mut self.upcoming).into_iter().partition(|note| note.at < end);
@@ -766,6 +767,19 @@ impl Synth {
             };
             let is_alert = matches!(note.touch, Touch::Ask | Touch::Fail);
             let gain = if is_alert || note.touch == Touch::Done { gain } else { gain * crowd };
+            // A short attack identifies the action even when the backing track uses the same instrument.
+            // Classic already gives each tool its own sound.
+            let attack = match note.touch {
+                Touch::Think => Some((Tone::Keys, note.hz * 2.0, 0.65, 0.28)),
+                _ if score.style == SoundStyle::Classic => None,
+                Touch::Look => Some((Tone::Note(Touch::Look), note.hz, 0.52, 0.20)),
+                Touch::Edit => Some((Tone::Note(Touch::Edit), note.hz * 2.0, 0.44, 0.16)),
+                Touch::Run => Some((Tone::Rim, note.hz * 2.0, 0.46, 0.14)),
+                _ => None,
+            };
+            if let Some((tone, pitch, level, length)) = attack {
+                self.add(Voice::new(tone, pitch, gain * level, note.pan, wait, length));
+            }
             if score.style == SoundStyle::Orbit
                 && note.touch == Touch::Done
                 && self.last_swell.is_none_or(|last| note.at - last > 1.75)
@@ -1183,6 +1197,29 @@ mod tests {
     }
 
     #[test]
+    fn thinking_and_tools_have_audible_attacks_in_every_style() {
+        for style in SoundStyle::ALL {
+            let key = Mood::Aurora.key_for(style);
+            for (touch, hz) in [
+                (Touch::Think, key.degree(-5)),
+                (Touch::Look, key.degree(5)),
+                (Touch::Edit, key.degree(0)),
+                (Touch::Run, hz(f32::from(key.chord_at(0.0)[0]) + 12.0)),
+            ] {
+                // Isolate the note from the backing track and the player's initial fade-in.
+                let mut synth = Synth::new();
+                synth.gain = 1.0;
+                let note = Note { at: 0.0, touch, weight: 0.0, hz, pan: 0.0 };
+                let mut out = vec![[0.0; 2]; RATE / 10];
+                synth.render(0.0, Score { style, ..score(0, 1.0, vec![note]) }, &mut out);
+                let energy = out.iter().flatten().map(|sample| sample * sample).sum::<f32>();
+                let rms = (energy / (2 * out.len()) as f32).sqrt();
+                assert!(rms > 0.01, "{style:?} {touch:?} starts too quietly ({rms})");
+            }
+        }
+    }
+
+    #[test]
     fn the_same_edit_uses_a_different_instrument_in_every_style() {
         let edit = Note { at: 0.0, touch: Touch::Edit, weight: 0.6, hz: 330.0, pan: 0.0 };
         let mut played = Vec::new();
@@ -1299,6 +1336,19 @@ mod tests {
             let quiet = peaks(&mut synth, 4.0, 5, |_| Score { mood, style, ..score(0, 1.0, vec![]) });
             assert!(quiet[4] < 0.001, "{mood:?} {quiet:?}");
         }
+    }
+
+    #[test]
+    fn typing_cannot_crowd_out_thinking_and_tools() {
+        let write = Note { at: 1.0, touch: Touch::Write, weight: 0.5, hz: 220.0, pan: 0.0 };
+        let mut notes = vec![
+            write,
+            Note { hz: 330.0, ..write },
+            Note { touch: Touch::Think, ..write },
+            Note { touch: Touch::Run, ..write },
+        ];
+        arrange(&mut notes, SoundStyle::Focus);
+        assert_eq!(notes.iter().map(|note| note.touch).collect::<Vec<_>>(), [Touch::Think, Touch::Run]);
     }
 
     #[test]

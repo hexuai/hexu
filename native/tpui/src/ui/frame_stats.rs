@@ -1,4 +1,4 @@
-//! The frame counter in the bottom right corner, and the popup it shows on hover.
+//! Bottom-right frame counter and hover telemetry popup.
 
 use crate::diff_cache::format_file_size;
 use crate::frame_stats::{FRAMES, Frame, FrameStats, SECONDS, percentiles};
@@ -13,9 +13,9 @@ use egui::{Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Sense, Shape, Stroke
 use fastframe_fonts::Weight;
 use std::time::Duration;
 
-/// How often the open popup is drawn again while nothing else happens.
+/// Idle refresh interval for open popup.
 const REFRESH: Duration = Duration::from_millis(500);
-/// A frame that takes longer misses a refresh of a 60 Hz display.
+/// 60 Hz frame deadline.
 const SLOW_US: f32 = 1e6 / 60.0;
 /// Width of half the popup.
 const COLUMN: f32 = 172.0;
@@ -29,6 +29,10 @@ const INSET: f32 = super::CARD_MARGIN + 6.0;
 
 /// Height that pages leave free for the counter at the bottom of the card.
 pub const STRIP: f32 = 28.0;
+
+pub fn strip(state: &AppState) -> f32 {
+    if state.frame_stats.show_hud && super::win2k_window::counter_anchor().is_none() { STRIP } else { 0.0 }
+}
 
 #[inline]
 pub(crate) fn hud_display_key(ema_us: f32, fps: f64) -> u64 {
@@ -52,6 +56,7 @@ struct HudBankKey {
     atlas_size: [usize; 2],
     font_size_bits: u32,
     screen_bits: [u32; 4],
+    anchor: Option<(u32, u32)>,
     fill: Color32,
     border: Color32,
     fg: Color32,
@@ -67,7 +72,7 @@ struct HudBank {
     key: HudBankKey,
     pill_rect: Rect,
     pill_mesh: Mesh,
-    /// How far the middle of a digit is below the top of its line.
+    /// Digit vertical midpoint below line top.
     digit_mid: f32,
     glyphs: Vec<HudGlyphQuad>,
     ascii_map: [u8; 128],
@@ -138,6 +143,7 @@ fn ensure_hud_bank<'a>(
         // Glyph UVs are normalized to the atlas size at tessellation time.
         atlas_size: ctx.fonts(|f| f.font_image_resolution()),
         font_size_bits: font.size.to_bits(),
+        anchor: super::win2k_window::counter_anchor().map(|pos| (pos.x.to_bits(), pos.y.to_bits())),
         screen_bits: [
             screen.min.x.to_bits(),
             screen.min.y.to_bits(),
@@ -212,13 +218,13 @@ fn ensure_hud_bank<'a>(
         let prims = ctx.tessellate(
             vec![egui::epaint::ClippedShape::new(
                 screen,
-                Shape::Rect(egui::epaint::RectShape::new(
+                if bank_key.anchor.is_some() { Shape::Noop } else { Shape::Rect(egui::epaint::RectShape::new(
                     pill_rect,
                     CornerRadius::same(5),
                     p.surface1,
                     Stroke::new(1.0, p.border),
                     egui::StrokeKind::Inside,
-                )),
+                )) },
             )],
             ppp,
         );
@@ -469,8 +475,11 @@ pub fn update_hud_mesh_in_place(
 }
 
 pub(super) fn counter_rect(screen: Rect, ppp: f32) -> Rect {
-    let max = screen.max - Vec2::splat(INSET);
     let size = Vec2::new(ui_px(102.0) + 14.0, ui_px(12.0) + 4.0);
+    let max = match super::win2k_window::counter_anchor() {
+        Some(pos) => pos + Vec2::new(7.0, size.y * 0.5),
+        None => screen.max - Vec2::splat(INSET),
+    };
     Rect::from_min_max(max - size, max).round_to_pixels(ppp)
 }
 
@@ -748,7 +757,7 @@ fn wire_rate_text(bytes_per_sec: f32) -> String {
     format!("{}/s", format_file_size(bytes_per_sec.max(0.0).round() as u64))
 }
 
-/// A line of one measure over time, the newest value on the right.
+/// Time-series plot line (newest value on the right).
 struct Graph<'a> {
     title: &'a str,
     /// What a full graph covers.
@@ -837,7 +846,7 @@ impl Graph<'_> {
     }
 }
 
-/// Where `values` go in `plot`, which has room for `slots` of them and ends at the value `top`.
+/// Maps `values` into `plot` (`slots` wide, capped at `top`).
 fn graph_points(plot: Rect, slots: usize, values: &[f32], top: f32) -> Vec<Pos2> {
     let step = plot.width() / (slots.max(2) - 1) as f32;
     let share = |v: f32| if top > 0.0 { (v / top).min(1.0) } else { 0.0 };

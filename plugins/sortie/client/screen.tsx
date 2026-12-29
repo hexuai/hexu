@@ -24,6 +24,7 @@ import {
   type Session,
   type Snapshot,
 } from "../shared/contracts";
+import { focusElement, markDisabled } from "./web";
 
 const pageSize = 12;
 const machineIcons: Record<string, string> = {
@@ -33,9 +34,9 @@ const machineIcons: Record<string, string> = {
   refused: "TriangleAlert",
   failed: "CircleX",
 };
-// TurboPaseo's native client draws a horizontal ScrollView as a vertical one, so lines always wrap.
-const canScrollSideways = !(ScrollView as { __primitive?: boolean })
-  .__primitive;
+// TurboPaseo's native client has its own ScrollView, which cannot scroll sideways, and no refs.
+const inTurboPaseo =
+  (ScrollView as { __primitive?: boolean }).__primitive === true;
 
 type Theme = PluginScreenProps["theme"];
 
@@ -67,10 +68,7 @@ function age(time: string) {
 /** Moves keyboard or screen reader focus. TurboPaseo's native client has no refs, so it does nothing there. */
 function focusOn(target: View | null | undefined) {
   if (!target) return;
-  if (Platform.OS === "web")
-    (target as unknown as { focus(options: object): void }).focus({
-      preventScroll: true,
-    });
+  if (Platform.OS === "web") focusElement(target);
   else AccessibilityInfo.sendAccessibilityEvent(target, "focus");
 }
 
@@ -88,7 +86,6 @@ function Button({
   label,
   onPress,
   disabled = false,
-  disableInteraction = false,
   expanded,
 }: {
   theme: Theme;
@@ -96,15 +93,17 @@ function Button({
   label?: string;
   onPress: () => void;
   disabled?: boolean;
-  disableInteraction?: boolean;
   expanded?: boolean;
 }) {
+  const button = useRef<View>(null);
+  useEffect(() => markDisabled(button.current, disabled), [disabled]);
   return (
     <Pressable
+      ref={button}
       accessibilityRole="button"
       accessibilityLabel={label}
-      // Not the `disabled` prop: a browser would drop keyboard focus when a button becomes disabled.
-      disabled={disableInteraction && disabled}
+      // A browser drops keyboard focus from a button that gets the `disabled` prop.
+      disabled={inTurboPaseo && disabled}
       aria-disabled={disabled}
       aria-expanded={expanded}
       onPress={() => {
@@ -299,7 +298,7 @@ function SavedRunLog({ id, theme }: { id: string; theme: Theme }) {
           onPress={loadLog}
           disabled={loading}
         />
-        {log?.text && canScrollSideways ? (
+        {log?.text && !inTurboPaseo ? (
           <Button
             theme={theme}
             title={wrap ? "Do not wrap lines" : "Wrap lines"}
@@ -434,12 +433,14 @@ function SessionDetails({
 }
 
 export function SortieScreen(props: PluginScreenProps) {
-  return <Sessions key={props.host.id} {...props} />;
+  const workspaceId = props.params.workspaceId || "";
+  return <Sessions key={props.host.id + ":" + workspaceId} workspaceId={workspaceId} {...props} />;
 }
 
-function Sessions({ host, layout, navigation, theme }: PluginScreenProps) {
+function Sessions({ host, layout, navigation, theme, workspaceId }: PluginScreenProps & { workspaceId: string }) {
   const list = useRpc(listSessions);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceChoice | null>(null);
   const [opened, setOpened] = useState<Session | null>(null);
   const [terminalAction, setTerminalAction] = useState<TerminalAction | null>(
     null
@@ -469,11 +470,18 @@ function Sessions({ host, layout, navigation, theme }: PluginScreenProps) {
     let failure: Failure | null = null;
     let next: Snapshot | null = null;
     try {
-      let reply = await list({ job: 0 });
+      const requestInput = workspaceId ? { workspaceId } : {};
+      let reply = await list({ job: 0, ...requestInput });
       while (reply.pending && current === request.current)
-        reply = await list({ job: reply.job });
-      next = reply.snapshot;
-      failure = reply.error;
+        reply = await list({ job: reply.job, ...requestInput });
+      if (current !== request.current) return;
+      if (workspaceId && reply.workspace?.id !== workspaceId) {
+        failure = { summary: "Update Sortie on this daemon to show workspace sessions.", details: "" };
+      } else {
+        if (reply.workspace) setWorkspace(reply.workspace);
+        next = reply.snapshot;
+        failure = reply.error;
+      }
     } catch (cause) {
       failure = unreachable(cause);
     }
@@ -597,7 +605,7 @@ function Sessions({ host, layout, navigation, theme }: PluginScreenProps) {
               ? "Session details"
               : "Sortie sessions"}
           </Text>
-          <Text style={{ color: muted }}>{`Host: ${host.label}`}</Text>
+          <Text style={{ color: muted }}>{workspace?.name || `Host: ${host.label}`}</Text>
           <Text accessibilityLiveRegion="polite" style={{ color: muted }}>
             {refreshStatus}
           </Text>
@@ -613,7 +621,7 @@ function Sessions({ host, layout, navigation, theme }: PluginScreenProps) {
                 title="Back"
                 onPress={() => setTerminalAction(null)}
               />
-            ) : !shown ? (
+            ) : !shown && (!workspaceId || workspace?.git) ? (
               <Button
                 theme={theme}
                 title="Launch session"
@@ -649,6 +657,7 @@ function Sessions({ host, layout, navigation, theme }: PluginScreenProps) {
             key={terminalAction}
             action={terminalAction}
             session={shown}
+            fixedWorkspace={workspace}
             theme={theme}
             navigation={navigation}
           />
@@ -701,7 +710,9 @@ function Sessions({ host, layout, navigation, theme }: PluginScreenProps) {
               {settledCount}
             </Text>
             {sessions.length === 0 ? (
-              <Text style={{ color }}>No Sortie sessions on this host.</Text>
+              <Text style={{ color }}>
+                {workspaceId ? "No Sortie sessions for this workspace branch." : "No Sortie sessions on this host."}
+              </Text>
             ) : null}
             {sessions.length > 0 && filtered.length === 0 ? (
               <Text style={{ color }}>No sessions match your search.</Text>
@@ -858,11 +869,13 @@ function SessionActions({
 function TerminalForm({
   action,
   session,
+  fixedWorkspace,
   theme,
   navigation,
 }: {
   action: TerminalAction;
   session: Session | null;
+  fixedWorkspace: WorkspaceChoice | null;
   theme: Theme;
   navigation: PluginScreenProps["navigation"];
 }) {
@@ -872,7 +885,8 @@ function TerminalForm({
   const [query, setQuery] = useState("");
   const [choices, setChoices] = useState<WorkspaceChoice[]>([]);
   const [more, setMore] = useState(false);
-  const [workspace, setWorkspace] = useState<WorkspaceChoice | null>(null);
+  const [pickedWorkspace, setWorkspace] = useState<WorkspaceChoice | null>(null);
+  const workspace = fixedWorkspace ?? pickedWorkspace;
   const [profiles, setProfiles] = useState<string[]>([]);
   const [profile, setProfile] = useState("");
   const [backend, setBackend] = useState("");
@@ -925,7 +939,7 @@ function TerminalForm({
   }
 
   useEffect(() => {
-    void findWorkspaces();
+    if (!fixedWorkspace) void findWorkspaces();
     if (launching) void getProfiles();
   }, []);
 
@@ -1007,11 +1021,13 @@ function TerminalForm({
           {workspace ? (
             <View style={{ gap: 6, alignItems: "flex-start" }}>
               <Text style={{ color }}>{workspace.name}</Text>
-              <Button
-                theme={theme}
-                title="Change workspace"
-                onPress={() => setWorkspace(null)}
-              />
+              {!fixedWorkspace ? (
+                <Button
+                  theme={theme}
+                  title="Change workspace"
+                  onPress={() => setWorkspace(null)}
+                />
+              ) : null}
             </View>
           ) : (
             <View style={{ gap: 8 }}>
@@ -1124,7 +1140,6 @@ function TerminalForm({
               title={starting ? "Starting terminal…" : terminalTitles[action]}
               onPress={submit}
               disabled={!enabled}
-              disableInteraction
             />
           </View>
         </View>

@@ -5,6 +5,7 @@ mod answers;
 mod arena;
 mod ask;
 mod band;
+mod board;
 #[cfg(feature = "bench")]
 mod bench;
 mod browser;
@@ -20,6 +21,7 @@ mod connection;
 mod cpu_limit;
 mod crash;
 mod daemon_socket;
+mod device_auth;
 mod dictation;
 mod diff_cache;
 mod diff_stream;
@@ -37,6 +39,8 @@ mod host_layout;
 mod icon_atlas;
 mod icon_data;
 mod icons;
+#[cfg(target_os = "linux")]
+mod io_throttle;
 mod local_diff;
 mod loss;
 #[cfg(target_os = "macos")]
@@ -84,11 +88,13 @@ mod tabbar;
 mod tabs_layout;
 mod theme;
 mod timeline_cache;
+mod tp;
 mod turbopaseo;
 mod ui;
 mod units;
 mod update;
 mod wayland_dnd;
+mod win2k;
 mod worktrees;
 #[cfg(target_os = "ios")]
 #[path = "../mobile/ios/host.rs"]
@@ -120,15 +126,16 @@ impl StartupPreload {
     /// Spawns font discovery, desktop text-rendering detection, TZ build-time lookup,
     /// external host discovery, and startup shell icon pre-rasterization in parallel with
     /// `eframe`'s window and GPU initialization.
-    fn spawn(daemon_url: String, config: &AppConfig) -> Self {
+    fn spawn(daemon_url: String, config: &AppConfig, theme: ThemeKind) -> Self {
         let ui_font_size = config.ui_font_size;
         let mono_font = config.mono_font.clone();
+        let win2k = theme == ThemeKind::Windows2000;
         let (fonts_tx, fonts_rx) = crossbeam_channel::bounded(1);
         let _ = std::thread::Builder::new()
             .name("tpui-init-fonts".into())
             .spawn(move || {
                 perf::lower_worker_thread_priority();
-                let mut fonts = fastframe_fonts::FontSetup::default().definitions();
+                let mut fonts = theme::fonts_of(win2k);
                 mono_font::add_to(&mut fonts, &mono_font);
                 let _ = fonts_tx.send(fonts);
             });
@@ -177,7 +184,7 @@ struct PaseoApp {
     tabbar: Option<tabbar::Server>,
     state: AppState,
     ctx: egui::Context,
-    /// `None` when there is no place to keep the session.
+    /// `None` if no session storage path exists.
     session: Option<SessionKeeper>,
     updater: Option<Updater>,
     updater_started: bool,
@@ -231,7 +238,11 @@ impl PaseoApp {
             fonts
         });
         startup_perf::mark("after_font_definitions");
-        text_rendering.apply_to(&mut fonts);
+        if theme_kind == ThemeKind::Windows2000 {
+            win2k::text_rendering(&text_rendering).apply_to(&mut fonts);
+        } else {
+            text_rendering.apply_to(&mut fonts);
+        }
         cc.egui_ctx.set_fonts(fonts);
         startup_perf::mark("after_set_fonts");
 
@@ -289,6 +300,7 @@ impl PaseoApp {
         pane::use_gpu(cc.wgpu_render_state.clone());
         state.frame_stats.gpu = cc.wgpu_render_state.as_ref().map(|render| {
             ui::vibe::set_target_format(&cc.egui_ctx, render.target_format);
+            ui::glass::set_target_format(&cc.egui_ctx, render.target_format);
             let card = render.adapter.get_info();
             format!("{}, {:?}", card.name, card.backend)
         });
@@ -400,31 +412,27 @@ fn with_vsync(
 }
 
 impl eframe::App for PaseoApp {
-    #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.state.palette.win2k {
+            win2k::steer_scroll_bars(ctx, input);
+        }
+        #[cfg(target_os = "macos")]
         mac_menu::drain(ctx, input);
-    }
-
-    #[cfg(target_os = "ios")]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(target_os = "ios")]
         ios_host::update_insets(input);
-    }
-
-    #[cfg(all(feature = "bench", not(any(target_os = "macos", target_os = "ios"))))]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        #[cfg(all(feature = "bench", not(any(target_os = "macos", target_os = "ios"))))]
         if let Some(script) = &mut self.script {
             script.drive(ctx, input, &mut self.state);
         }
     }
 
-    /// `eframe` calls only this one while the window is minimised or covered. Notifications are due
-    /// then most of all.
+    /// The only callback `eframe` runs while minimized or occluded, when notifications matter most.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(tabbar) = &self.tabbar {
             tabbar.poll(&mut self.state);
         }
-        // The clock of the input stands still while nothing is shown.
+        // Input clock freezes while hidden.
         let hidden = self.shown_at == Some(ctx.input(|i| i.time)) && ctx.current_pass_index() == 0;
         if hidden {
             self.state.work_while_hidden(ctx);
@@ -533,7 +541,7 @@ struct CliArgs {
     theme: Option<ThemeKind>,
     size: Option<[f32; 2]>,
     bench: bool,
-    /// The cases to run, all of them when empty.
+    /// Cases to run (empty = all).
     bench_scale: Option<String>,
     bench_startup: bool,
     renderer: Option<eframe::Renderer>,
@@ -733,8 +741,8 @@ fn run_daemon_smoke_test(url: String, password: Option<String>) {
     }
 }
 
-/// Runs a headless UI frame-time microbenchmark (measuring raw CPU throughput before VSync cap).
-fn run_headless_bench() {
+/// Headless UI frame-time microbenchmark (raw CPU before VSync).
+fn run_headless_bench(bench_theme: ThemeKind) {
     let ctx = egui::Context::default();
     egui_extras::install_image_loaders(&ctx);
     fastframe_icons::install::<Icon>(&ctx);
@@ -747,12 +755,12 @@ fn run_headless_bench() {
     let text_rendering = fastframe_text::detect();
     text_rendering.apply_to(&mut fonts);
     ctx.set_fonts(fonts);
-    theme::apply_theme(&ctx, ThemeKind::PaseoDark, &text_rendering);
+    theme::apply_theme(&ctx, bench_theme, &text_rendering);
 
     let mut state = AppState::new(
         "ws://127.0.0.1:6767/ws".into(),
         None,
-        ThemeKind::PaseoDark,
+        bench_theme,
         text_rendering,
         None,
         AppConfig::default(),
@@ -870,7 +878,7 @@ fn run_headless_bench() {
     let mut heavy = AppState::new(
         "ws://127.0.0.1:6767/ws".into(),
         None,
-        ThemeKind::PaseoDark,
+        bench_theme,
         text_rendering,
         None,
         AppConfig::default(),
@@ -1155,7 +1163,7 @@ fn main() -> eframe::Result {
     let theme = args.theme.unwrap_or(config.theme);
 
     if args.bench {
-        run_headless_bench();
+        run_headless_bench(args.theme.unwrap_or(ThemeKind::PaseoDark));
         return Ok(());
     }
     if let Some(only) = args.bench_scale {
@@ -1174,7 +1182,7 @@ fn main() -> eframe::Result {
         crash::install(&dir);
     }
     startup_perf::mark("after_crash_log");
-    let preload = StartupPreload::spawn(url.clone(), &config);
+    let preload = StartupPreload::spawn(url.clone(), &config, theme);
 
     let session = session::state_dir().map(|dir| {
         let session = Session::load(&dir);
@@ -1190,6 +1198,8 @@ fn main() -> eframe::Result {
         .with_min_inner_size([640.0, 440.0])
         .with_maximized(args.size.is_none() && window.maximized)
         .with_fullscreen(args.size.is_none() && window.fullscreen)
+        // This theme draws its own caption.
+        .with_decorations(theme != ThemeKind::Windows2000)
         // A restart does not take the keyboard from another window.
         .with_active(update::takeover().is_none() || window.focused);
     // Wayland ignores client-supplied window icons (`winit` uses `.desktop` `app_id`).

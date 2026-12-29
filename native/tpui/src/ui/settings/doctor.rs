@@ -4,31 +4,11 @@ use super::{
 };
 use crate::state::plural;
 use crate::theme::{ui_font, ui_row};
+use crate::tp::{self, Daemon, Report, Trouble};
 use crate::ui::widgets::paint_cached_text;
 use egui::{Align, Align2, Layout, Sense, UiBuilder, Vec2};
 use fastframe_fonts::Weight;
-use serde::Deserialize;
-use std::process::Command;
 use std::sync::{Arc, OnceLock};
-
-#[derive(Deserialize)]
-struct Report {
-    prefix: String,
-    tag: Option<String>,
-    home: String,
-    endpoint: String,
-    configured_endpoint: String,
-    daemon: Option<Daemon>,
-    executable: Option<String>,
-    listener: String,
-    issues: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct Daemon {
-    pid: Option<u32>,
-    listen: Option<String>,
-}
 
 struct Snapshot {
     report: Report,
@@ -39,40 +19,17 @@ struct Snapshot {
 type Check = Arc<OnceLock<Result<Snapshot, String>>>;
 
 fn run() -> Result<Snapshot, String> {
-    let name = if cfg!(windows) { "tp.exe" } else { "tp" };
-    let local = std::env::var_os("TP_PREFIX")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".local")))
-        .map(|prefix| prefix.join("bin").join(name));
-    let output = Command::new(
-        local
-            .filter(|path| path.is_file())
-            .unwrap_or_else(|| name.into()),
-    )
-    .args(["doctor", "--json"])
-    .output()
-    .map_err(|error| format!("Could not start tp doctor. Check that tp is installed. {error}"))?;
-    if !output.status.success() {
-        let message = if output.stderr.is_empty() {
-            &output.stdout
-        } else {
-            &output.stderr
-        };
-        return Err(format!(
-            "tp doctor failed ({}). {}",
-            output.status,
-            String::from_utf8_lossy(message).trim()
-        ));
-    }
-    let report = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("Could not read the tp doctor report. {error}"))?;
+    let (report, json) = tp::doctor().map_err(|trouble| match trouble {
+        Trouble::Missing => "Could not start tp doctor. Check that tp is installed.".to_owned(),
+        Trouble::Failed(error) => error,
+    })?;
     Ok(Snapshot {
         report,
         checked: jiff::Timestamp::now()
             .to_zoned_datetime(jiff::tz::TimeZone::system())
             .strftime("Checked %b %-d, %H:%M")
             .to_string(),
-        json: String::from_utf8_lossy(&output.stdout).into_owned(),
+        json,
     })
 }
 

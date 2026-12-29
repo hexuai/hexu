@@ -460,14 +460,14 @@ fn default_details_zoom() -> u16 {
     100
 }
 
-/// Toggleable Better Paseo enhancements for the timeline and Tasks board.
+/// Better Paseo timeline and Tasks board toggles.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BetterPaseoConfig {
     /// Master toggle for all Better Paseo features.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// How much of each turn's tool activity is shown.
+    /// Verbosity of per-turn tool activity.
     #[serde(default)]
     pub agent_steps: AgentStepsLevel,
     /// Show program and MCP service icons on shell and MCP tool rows.
@@ -836,10 +836,20 @@ fn default_daemon_url() -> String {
     DEFAULT_DAEMON_URL.to_owned()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SettingsLevel {
+    Simple,
+    #[default]
+    Standard,
+    Expert,
+}
+
 /// Persistent tpui configuration stored at `$XDG_CONFIG_HOME/tpui/config.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppConfig {
+    pub settings_level: SettingsLevel,
     pub setup_pending: bool,
     pub theme: ThemeKind,
     /// Optional active theme ID contributed by a loaded AOT plugin (e.g. `"windows-2000"`).
@@ -893,12 +903,12 @@ pub struct AppConfig {
     /// The last choice on the New workspace page.
     #[serde(default)]
     pub new_workspace_isolation: WorkspaceIsolation,
-    /// The folder that got the last cloned or created project.
+    /// Parent folder of last cloned/created project.
     #[serde(default)]
     pub project_location: String,
     pub send_shortcut: SendShortcut,
     pub send_behavior: SendBehavior,
-    /// Shows a desktop notification when an agent wants the user, who looks at something else.
+    /// Desktop notification when an unfocused agent needs attention.
     #[serde(default = "default_true")]
     pub desktop_alerts: bool,
     #[serde(default)]
@@ -922,7 +932,7 @@ pub struct AppConfig {
     pub disabled_plugin_uis: BTreeSet<String>,
     #[serde(default = "default_true")]
     pub show_fps_hud: bool,
-    /// Shows the overview card beside a conversation when the window has room for it.
+    /// Shows the overview card beside the conversation when space allows.
     #[serde(default = "default_true")]
     pub show_overview: bool,
     /// Shows the app in shades of grey, without animations and effects.
@@ -964,6 +974,14 @@ pub struct SavedHost {
     pub label: String,
     pub ws_url: String,
     #[serde(default)]
+    pub relay_url: Option<String>,
+    /// Pinned daemon `serverId` (verified on pairing and relay updates).
+    #[serde(default)]
+    pub server_id: Option<String>,
+    /// Short fingerprint of the daemon's X25519 public key.
+    #[serde(default)]
+    pub key_fingerprint: Option<String>,
+    #[serde(default)]
     pub password: Option<String>,
     #[serde(default)]
     pub is_relay: bool,
@@ -994,6 +1012,7 @@ impl Default for AppConfig {
             mono_font: default_mono_font(),
             content_width: ContentWidthPreset::Default,
             user_bubble_percent: DEFAULT_USER_BUBBLE_PERCENT,
+            settings_level: SettingsLevel::default(),
             density: DensityPreset::Compact,
             nested_workspaces: true,
             sidebar_sort: SidebarSort::StatusPriority,
@@ -1036,6 +1055,9 @@ impl Default for AppConfig {
                 id: "local".into(),
                 label: "Local daemon".into(),
                 ws_url: DEFAULT_DAEMON_URL.to_owned(),
+                relay_url: None,
+                server_id: None,
+                key_fingerprint: None,
                 password: None,
                 is_relay: false,
                 status: "local".into(),
@@ -1248,6 +1270,9 @@ impl AppConfig {
                 id: "local".into(),
                 label: "Local daemon".into(),
                 ws_url: cfg.daemon_url.clone(),
+                relay_url: None,
+                server_id: None,
+                key_fingerprint: None,
                 password: None,
                 is_relay: false,
                 status: "local".into(),
@@ -1309,6 +1334,65 @@ impl AppConfig {
         };
         tmp.merge_discovered_hosts();
         tmp.hosts
+    }
+
+    /// Adds or updates a saved remote host by `server_id`, `id`, or `ws_url`.
+    pub fn upsert_saved_host(&mut self, host: SavedHost) {
+        if let Some(existing) = self.hosts.iter_mut().find(|h| {
+            (host.server_id.is_some() && h.server_id == host.server_id)
+                || h.id == host.id
+                || h.ws_url == host.ws_url
+        }) {
+            existing.label = host.label;
+            existing.ws_url = host.ws_url;
+            if host.relay_url.is_some() {
+                existing.relay_url = host.relay_url;
+            }
+            if host.server_id.is_some() {
+                existing.server_id = host.server_id;
+            }
+            if host.key_fingerprint.is_some() {
+                existing.key_fingerprint = host.key_fingerprint;
+            }
+            if host.password.is_some() {
+                existing.password = host.password;
+            }
+            existing.is_relay = host.is_relay;
+            existing.status = host.status;
+            return;
+        }
+        self.hosts.push(host);
+    }
+
+    /// Attaches a relay pairing URL to an existing saved host.
+    pub fn set_host_relay_url(
+        &mut self,
+        host_id: &str,
+        relay_url: String,
+        server_id: Option<String>,
+        key_fingerprint: Option<String>,
+    ) -> bool {
+        let Some(host) = self.hosts.iter_mut().find(|h| h.id == host_id) else {
+            return false;
+        };
+        host.relay_url = Some(relay_url);
+        if server_id.is_some() && host.server_id.is_none() {
+            host.server_id = server_id;
+        }
+        if key_fingerprint.is_some() && host.key_fingerprint.is_none() {
+            host.key_fingerprint = key_fingerprint;
+        }
+        true
+    }
+
+    /// Removes a saved remote host (never removes the built-in `"local"` entry).
+    pub fn remove_saved_host(&mut self, host_id: &str) -> bool {
+        if host_id == "local" {
+            return false;
+        }
+        let before = self.hosts.len();
+        self.hosts.retain(|h| h.id != host_id);
+        self.hosts.len() != before
     }
 
     /// Merges asynchronously discovered hosts into `self.hosts` without duplicating entries.
@@ -1421,6 +1505,9 @@ impl AppConfig {
                 id: "local".into(),
                 label: "Local daemon".into(),
                 ws_url: self.daemon_url.clone(),
+                relay_url: None,
+                server_id: None,
+                key_fingerprint: None,
                 password: None,
                 is_relay: false,
                 status: "local".into(),
@@ -1474,6 +1561,9 @@ impl AppConfig {
                     id: server_id.clone(),
                     label,
                     ws_url,
+                    relay_url: None,
+                    server_id: Some(server_id.clone()),
+                    key_fingerprint: None,
                     password: None,
                     is_relay,
                     status: "saved".into(),
@@ -1530,9 +1620,12 @@ impl AppConfig {
                     continue;
                 };
                 self.add_host(SavedHost {
-                    id: server_id,
+                    id: server_id.clone(),
                     label,
                     ws_url,
+                    relay_url: None,
+                    server_id: Some(server_id),
+                    key_fingerprint: None,
                     password: None,
                     is_relay,
                     status,
@@ -1863,5 +1956,34 @@ mod tests {
         for shown in [None, Some(AgentStepsLevel::Detailed)] {
             assert_eq!(ChatDisplay::Full.hint(shown), ChatDisplay::Full.description());
         }
+    }
+
+    #[test]
+    fn saved_hosts_upsert_relay_attach_and_remove_preserve_local() {
+        let mut config = AppConfig::default();
+        config.upsert_saved_host(SavedHost {
+            id: "srv_b".into(),
+            label: "Studio".into(),
+            ws_url: "relay://192.168.1.20:46768/srv_b?key=abc&ssl=false&security=protected".into(),
+            relay_url: None,
+            server_id: Some("srv_b".into()),
+            key_fingerprint: Some("0123456789abcdef".into()),
+            password: None,
+            is_relay: false,
+            status: "paired".into(),
+        });
+        assert!(config.set_host_relay_url(
+            "srv_b",
+            "https://app.paseo.sh/#offer=abc".into(),
+            Some("srv_b".into()),
+            None,
+        ));
+        let studio = config.hosts.iter().find(|h| h.id == "srv_b").unwrap();
+        assert_eq!(studio.relay_url.as_deref(), Some("https://app.paseo.sh/#offer=abc"));
+        assert_eq!(studio.key_fingerprint.as_deref(), Some("0123456789abcdef"));
+
+        assert!(!config.remove_saved_host("local"));
+        assert!(config.remove_saved_host("srv_b"));
+        assert!(!config.hosts.iter().any(|h| h.id == "srv_b"));
     }
 }

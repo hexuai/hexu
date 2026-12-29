@@ -697,10 +697,49 @@ function generateSpeechAndStorageChart(): void {
   fs.writeFileSync(path.join(DOCS, "perf-speech-and-storage.svg"), svgWrap(W, H, "Speech and Storage Benchmarks", out));
 }
 
+// The README chart: transparent, large type for phones, one file for each GitHub theme.
+function generateReadmeCharts() {
+  const names = ["Node + Electron", "Node + TPUI", "Native + TPUI"];
+  // Medians of the full-stack comparison in docs/performance-tpui.md.
+  const panels = [
+    { title: "UI ready and connected", unit: "ms", vals: [1512.8, 137.9, 133.3] },
+    { title: "Cold start including daemon", unit: "ms", vals: [3717.6, 2244.3, 765.1] },
+    { title: "Combined memory (PSS)", unit: "MB", vals: [721.2, 468.3, 299.5] },
+  ];
+  const themes = {
+    light: { text: "#1f2328", muted: "#59636e", bar: "#8c959f", native: "#bd5200", axis: "#d1d9e0" },
+    dark: { text: "#f0f6fc", muted: "#9198a1", bar: "#6e7681", native: "#e87a0c", axis: "#3d444d" },
+  };
+  const fmt = (v: number, unit: string) => `${v.toLocaleString("en-US", { minimumFractionDigits: 1 })} ${unit}`;
+  const label = panels.map((p) => `${p.title}: ${p.vals.map((v, i) => `${names[i]} ${fmt(v, p.unit)}`).join(", ")}`).join(". ");
+  const W = 560, H = 352, x = 136, barW = 330;
+  for (const [theme, c] of Object.entries(themes)) {
+    let out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(label)}">
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 15px; fill: ${c.muted}; }
+    .title { font-size: 16px; font-weight: 600; fill: ${c.text}; }
+    .native { font-weight: 600; fill: ${c.text}; }
+  </style>\n`;
+    panels.forEach((p, row) => {
+      const top = row * 122, max = Math.max(...p.vals);
+      out += `  <text x="0" y="${top + 17}" class="title">${esc(p.title)}</text>\n`;
+      p.vals.forEach((v, i) => {
+        const y = top + 30 + i * 25, w = (v / max) * barW, cls = i === 2 ? ' class="native"' : "";
+        out += `  <text x="0" y="${y + 13}"${cls}>${esc(names[i])}</text>\n`;
+        out += `  <path d="M${x} ${y}h${(w - 4).toFixed(1)}a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H${x}z" fill="${i === 2 ? c.native : c.bar}"/>\n`;
+        out += `  <text x="${(x + w + 8).toFixed(1)}" y="${y + 13}"${cls}>${fmt(v, p.unit)}</text>\n`;
+      });
+      out += `  <path d="M${x - 0.5} ${top + 26}v74" stroke="${c.axis}"/>\n`;
+    });
+    fs.writeFileSync(path.join(DOCS, `perf-readme-${theme}.svg`), `${out}</svg>\n`);
+  }
+}
+
 generateFrametimeChart();
 generateScalingChart();
 generateTpuiSpeedupsChart();
 generateRuntimeComparisonChart();
 generateFlamegraphs();
 generateSpeechAndStorageChart();
-console.log("Generated 6 SVG performance charts and flamegraphs in docs/");
+generateReadmeCharts();
+console.log("Generated 8 SVG performance charts and flamegraphs in docs/");

@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Highest `schema_versions.min_reader_version` for the `timeline` module that this reader handles.
+/// Max supported `schema_versions.min_reader_version` for `timeline`.
 const KNOWN_TIMELINE_LAYOUT: i64 = 8;
 /// Short SQLite busy timeout so a busy WAL checkpoint never stalls interactive agent switching.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
@@ -254,7 +254,7 @@ impl TimelineCacheWorker {
         let worker_local_ready = Arc::clone(&local_db_ready);
         let queries = Arc::new(Mutex::new(QueryStats::new()));
         let worker_queries = Arc::clone(&queries);
-        let handle = std::thread::Builder::new()
+        let _handle = std::thread::Builder::new()
             .name("tpui-timeline-cache".into())
             .spawn(move || {
                 worker_loop(worker_box, tx, paths, worker_queries, worker_local_ready)
@@ -267,7 +267,7 @@ impl TimelineCacheWorker {
             local_db_ready,
             queries,
             #[cfg(test)]
-            handle,
+            handle: _handle,
         }
     }
 

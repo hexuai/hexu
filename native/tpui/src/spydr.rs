@@ -25,12 +25,12 @@ pub const PLUGIN_ID: &str = "spydr";
 const CREATE: &str = "arena-spydr-";
 pub const READ: &str = "arenaread-spydr";
 const HISTORY_LIMIT: u32 = 200;
-/// Seconds after which an unanswered read is sent again.
+/// Retry interval (s) for unanswered reads.
 const READ_PATIENCE: i64 = 60;
-/// Seconds between attempts to take over a run that another window has open.
+/// Interval (s) between attempts to take over another window's run.
 const LOCK_INTERVAL: i64 = 5;
 
-// Limits on what agents write into the tree, in characters.
+// Character limits for agent tree output.
 const MAX_TITLE: usize = 200;
 const MAX_DESCRIPTION: usize = 8000;
 const MAX_REASON: usize = 400;
@@ -38,7 +38,7 @@ const MAX_NOTES: usize = 4000;
 const MAX_ERROR: usize = 500;
 const MAX_KNOWLEDGE: usize = 400;
 const MAX_MEMORY: usize = 20;
-// The ranges of the settings that say how many agents there are.
+// Agent-count setting bounds.
 pub const AGENTS: RangeInclusive<usize> = 1..=32;
 pub const WORKERS: RangeInclusive<usize> = 1..=8;
 pub const TASKS: RangeInclusive<usize> = 5..=500;
@@ -120,7 +120,7 @@ pub struct Settings {
     pub max_subtasks: usize,
     /// `None` leaves the depth to the agents.
     pub max_depth: Option<u32>,
-    /// Independent workers for each task that is not split.
+    /// Independent workers per leaf task.
     pub workers: usize,
     pub merge: Merge,
     /// Attempts after a rejection before a task fails.
@@ -129,11 +129,11 @@ pub struct Settings {
     /// Agents that work at the same time.
     pub concurrency: usize,
     pub timeout_minutes: u32,
-    /// Attempts after an agent failed or wrote an answer that cannot be read.
+    /// Retries after agent failure or unreadable output.
     pub agent_retries: u32,
     /// Tasks in one tree. Beyond it a task is done without splitting it.
     pub max_tasks: Option<usize>,
-    /// Leaves the chats of agents that are done in the workspace.
+    /// Keep finished agents’ chats in the workspace.
     pub keep_chats: bool,
     pub model: ModelChoice,
     /// In the order of [`Role::ALL`]. `None` uses `model`.
@@ -199,9 +199,9 @@ pub struct Task {
     pub children: Vec<TaskId>,
     pub title: String,
     pub description: String,
-    /// How many more levels it may be split into. `None` has no limit.
+    /// Remaining split depth (`None` = unlimited).
     levels: Option<u32>,
-    /// The user wants it split whether or not the decomposer would.
+    /// Force split even if decomposer declines.
     force_split: bool,
     pub status: Status,
     /// Holds back this task and all below it.
@@ -275,7 +275,7 @@ impl Task {
     }
 }
 
-/// Times are in Unix seconds, so that they mean the same after a restart.
+/// Unix seconds (stable across restarts).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Stage {
@@ -290,7 +290,7 @@ enum Stage {
 pub struct Call {
     pub task: TaskId,
     pub role: Role,
-    /// Which of the workers on the task it is.
+    /// Worker index on this task.
     seat: usize,
     /// The id of the request and of the agent. The daemon answers a repeated request with the agent
     /// it already has, so that a lost answer does not start a second one.
@@ -325,7 +325,7 @@ impl Call {
         }
     }
 
-    /// Tells the calls of a task apart: its role and its place among the workers.
+    /// Distinguishes task calls by role and worker index.
     pub const fn seat(&self) -> (Role, usize) {
         (self.role, self.seat)
     }
@@ -509,7 +509,7 @@ impl Spydr {
         self.lineage(id).any(|task| task.paused)
     }
 
-    /// The task and all above it, up to the root.
+    /// Task and all ancestors up to the root.
     fn lineage(&self, id: TaskId) -> impl Iterator<Item = &Task> {
         let first = self.saved.tasks.get(&id);
         std::iter::successors(first, |task| self.saved.tasks.get(&task.parent?))
@@ -601,7 +601,7 @@ impl Spydr {
         }
     }
 
-    /// Removes a task with all below it and stops its agents.
+    /// Deletes task subtree and stops its agents.
     pub fn delete(&mut self, id: TaskId) {
         let gone = self.subtree(id);
         if let Some(parent) = self.saved.tasks.get(&id).and_then(|task| task.parent)
@@ -812,7 +812,7 @@ impl Spydr {
         }
     }
 
-    /// Decides whether a decomposer looks at the task at all.
+    /// Decides whether task enters decomposition.
     fn open(&mut self, id: TaskId) {
         let task = &self.saved.tasks[&id];
         let min = self.saved.settings.min_subtasks;
@@ -833,7 +833,7 @@ impl Spydr {
         self.set_status(id, Status::Ready);
     }
 
-    /// How many tasks the run of `id` may still get.
+    /// Remaining task budget for `id`'s run.
     fn room(&self, id: TaskId) -> Option<usize> {
         let limit = self.saved.settings.max_tasks?;
         Some(limit.saturating_sub(self.subtree(self.root_of(id)).len()))
@@ -921,7 +921,7 @@ impl Spydr {
         };
         let call = &mut self.saved.calls[at];
         if failure.retry && call.tries < self.saved.settings.agent_retries {
-            // The last attempt keeps its chat, for the user to see what went wrong.
+            // Keep the final failed attempt's chat for inspection.
             self.outbox.push(UiCommand::Archive(ArchiveTarget::Agent(call.agent_id().to_owned())));
             call.tries += 1;
             call.key = crate::browser::new_uuid_v4();
@@ -935,7 +935,7 @@ impl Spydr {
             task.failed_chat = Some(call.agent_id().to_owned());
         }
         match role {
-            // A result that nobody could review is not accepted.
+            // Reject results that couldn't be reviewed.
             Role::Reviewer => self.send_back(id, &format!("The reviewer failed: {}", failure.message)),
             _ => self.fail(id, &format!("{} failed: {}", role.label(), failure.message)),
         }
@@ -1079,7 +1079,7 @@ impl Spydr {
         }
     }
 
-    /// Fails a task and all above it, which cannot be completed without it.
+    /// Fails task and all dependent ancestors.
     fn fail(&mut self, id: TaskId, error: &str) {
         self.drop_calls(id);
         let Some(task) = self.task(id) else { return };
@@ -1207,7 +1207,7 @@ impl Spydr {
 
     // -- Keeping it ------------------------------------------------------------------------------
 
-    /// Reads the runs of the daemon at `url`, unless they are here already.
+    /// Loads persisted runs for `url` if not yet loaded.
     fn open_host(&mut self, url: &str, now: i64) {
         let is_same = self.host.as_deref() == Some(url);
         if is_same && (!self.is_elsewhere() || now - self.lock_tried < LOCK_INTERVAL) {
@@ -1287,7 +1287,7 @@ const READ_ONLY: &str = "You may read the project to decide. Do not change files
 const SHARED: &str = "How to work:\n- You have the project folder and your normal tools. If the task is about files of the project, make the change there, check it, and report what you changed and how you checked it. Otherwise your reply is the deliverable.\n- Other agents work in the same folder on other tasks at the same time. Change only what your task needs, leave changes you did not make alone, and do not commit unless the task asks for it.";
 const ALONE: &str = "How to work:\n- Several workers do this task independently and one result is picked, so do not change files of the project. Your reply is the deliverable, with any code or patch in full.";
 
-/// Drives the runs. Called for every frame, and while the window is hidden.
+/// Advances runs (called every frame and while hidden).
 pub fn tick(state: &mut AppState, ctx: &egui::Context) {
     if !state.config.builtin_plugin_uis.use_spydr() {
         return;
@@ -1319,7 +1319,7 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
         return;
     }
     if !spydr.saved.calls.is_empty() {
-        // Attempts and time limits are due without anything from the daemon.
+        // Retries and timeouts fire without daemon events.
         ctx.request_repaint_after(Duration::from_secs(1));
     }
     if spydr.writing.is_some() {
@@ -1339,7 +1339,7 @@ pub fn tick(state: &mut AppState, ctx: &egui::Context) {
             UiCommand::Archive(ArchiveTarget::Agent(id)) => {
                 state.spydr.archiving.insert(id.clone());
             }
-            // Its chat opens from the task, so that a run does not fill the tab strip.
+            // Open chat from task card to avoid flooding tab strip.
             UiCommand::ArenaCreate { params, .. } => state.closed_tabs.extend(params.agent_id.clone()),
             _ => {}
         }
@@ -1389,7 +1389,7 @@ enum Answer {
     Result(String),
 }
 
-/// The first JSON object in `text` that has the fields of `T`. Agents put prose and fences around it.
+/// First JSON object in `text` matching `T` (tolerates surrounding prose/fences).
 fn read_json<T: DeserializeOwned>(text: &str) -> Option<T> {
     // Each attempt can read to the end, so text full of braces must not try them all.
     const ATTEMPTS: usize = 64;
@@ -1399,7 +1399,7 @@ fn read_json<T: DeserializeOwned>(text: &str) -> Option<T> {
     })
 }
 
-/// The last thing an agent wrote. The prompt may be further back than the page goes.
+/// Agent's final message (prompt may precede fetched page).
 fn read_answer(page: &TimelinePage) -> Result<String, String> {
     let is_prompt = |entry: &crate::protocol::TimelineEntryPayload| {
         matches!(entry.item, TimelineItem::UserMessage { .. })
@@ -1425,7 +1425,7 @@ fn quoted(text: &str) -> String {
     format!("{fence}\n{text}\n{fence}")
 }
 
-/// The first paragraphs of a result without its headings, which its parent remembers.
+/// Opening non-heading paragraphs of a result kept by the parent.
 fn distill(result: &str) -> String {
     let is_heading = |line: &&str| line.starts_with('#') && line.trim_start_matches('#').starts_with(' ');
     let text = result.lines().filter(|line| !is_heading(line)).collect::<Vec<_>>().join("\n");

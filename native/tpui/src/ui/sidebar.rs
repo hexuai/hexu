@@ -2,6 +2,7 @@ mod themes;
 
 use super::command_center::Page;
 
+use crate::ask::RenameTarget;
 use crate::config::{AlertMode, DensityPreset, SavedHost, SidebarSort, SidebarTrailing};
 use crate::diff_cache::format_file_size;
 use crate::flow;
@@ -9,6 +10,7 @@ use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
 use crate::fs_stats::format_compact_count;
 use crate::motion::{self, Pill};
 use crate::pane::{self, Pane, Part};
+use crate::plugin_aot;
 use crate::icons::Icon;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree};
@@ -33,7 +35,7 @@ use egui::{Align2, CornerRadius, Pos2, Rangef, Rect, RichText, Sense, Stroke, St
 use fastframe_fonts::Weight;
 use std::hash::{Hash, Hasher};
 
-/// Height of the bar at the top of every panel, its bottom rule included.
+/// Panel header height including the bottom rule.
 pub const BAR_HEIGHT: f32 = 40.0;
 
 /// The centre line of a header above its hairline. Controls around it start on whole pixels.
@@ -45,7 +47,7 @@ pub fn bar_center(ui: &Ui, bar: Rect) -> f32 {
 const FOOTER_CONTROLS_HEIGHT: f32 = 48.0;
 /// Rows are inset from the panel edge so their hover fill has a margin.
 const ROW_INSET_X: f32 = 8.0;
-/// Centre of the first icon column, shared by nav rows, projects and top-level workspaces.
+/// Primary icon column center (nav, projects, top-level workspaces).
 pub const ICON_COLUMN_X: f32 = 24.0;
 /// Left edge of the text beside that column.
 const TEXT_COLUMN_X: f32 = 40.0;
@@ -57,6 +59,7 @@ const INDENT_STEP: f32 = 16.0;
 /// What a click in the workspace list asks for, applied after the list is drawn.
 #[derive(Default)]
 struct ListActions {
+    rename: Option<(RenameTarget, String)>,
     open_workspace: Option<String>,
     open_agent: Option<String>,
     beside: Option<String>,
@@ -64,7 +67,7 @@ struct ListActions {
     new_agent_in_workspace: Option<String>,
     new_workspace_in_dir: Option<String>,
     archive_workspace: Option<String>,
-    /// The ID and the name of a project.
+    /// Project ID and name.
     remove_project: Option<(String, String)>,
     archive_agent: Option<String>,
     toggle_pin_workspace: Option<String>,
@@ -147,7 +150,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             0.0
         });
         ui.add_space(if compact { 2.0 } else { 6.0 });
-        // The header shows the match count, and can change the grouping.
+        // Header displays match count and grouping toggle.
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
         pane::row(ui, part("list_header"), |ui| {
             show_list_header(ui, state, tree, &p, full_width);
@@ -168,6 +171,13 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 ui.max_rect().bottom() - footer_height,
             ),
         );
+        let list = if p.win2k {
+            let well = list.shrink2(Vec2::new(4.0, 0.0));
+            crate::win2k::paint_bevel(ui.painter(), well, crate::win2k::WINDOW, crate::win2k::Edge::Sunken);
+            well.shrink(2.0)
+        } else {
+            list
+        };
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             ui.set_clip_rect(list.intersect(ui.clip_rect()));
             if tree.rows().is_empty() {
@@ -176,7 +186,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
                 show_list(ui, state, tree, &p, &pill, &mut actions);
             }
         });
-        pill.paint(ui, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
+        pill.paint_styled(ui, &p, if compact { 5 } else { 6 }, p.surface_sidebar_selected);
         state.load_hovered(ui.ctx(), actions.hovered.take());
         let open = actions.open_agent.is_some() || actions.open_workspace.is_some() || actions.beside.is_some();
         apply_actions(ui.ctx(), state, tree, actions);
@@ -204,7 +214,11 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             .show_separator_line(false)
             .frame(
                 egui::Frame::new()
-                    .fill(p.surface_sidebar)
+                    .fill(if p.glass.is_some() {
+                        egui::Color32::TRANSPARENT
+                    } else {
+                        p.surface_sidebar
+                    })
                     .inner_margin(egui::Margin {
                         right: 1,
                         ..egui::Margin::ZERO
@@ -427,6 +441,7 @@ fn attention_row(
         return;
     }
     let selected = state.selected_agent_id.as_deref() == Some(id);
+    let p = &if p.win2k && selected { p.on_selection() } else { *p };
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
@@ -794,7 +809,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
     }
 }
 
-/// What a nav row shows at its right edge. Zero shows nothing.
+/// Right-edge nav badge (0 = hidden).
 #[derive(Clone, Copy)]
 enum NavFigure {
     Count(usize),
@@ -891,7 +906,7 @@ impl<'a> NavRow<'a> {
     }
 }
 
-/// Paints the hover fill of the row `id`. The fill of the selected one is the `pill`.
+/// Paints row `id` hover fill (selected fill uses `pill`).
 #[allow(clippy::too_many_arguments)]
 fn paint_row_fill(
     ui: &Ui,
@@ -904,7 +919,15 @@ fn paint_row_fill(
     compact: bool,
 ) {
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
-    // The row under the pointer stays lit until the pill is there.
+    if p.win2k && selected {
+        // The beveled list background covers the pill drawn beneath the rows.
+        ui.painter().rect_filled(rect, 0.0, p.surface_sidebar_selected);
+        if hovered {
+            crate::win2k::paint_focus(ui.painter(), rect.shrink(2.0), p.foreground);
+        }
+        return;
+    }
+    // Keep hovered row lit until selection pill arrives.
     let bare = !selected || pill.select(ui, id, rect);
     let radius = CornerRadius::same(if compact { 5 } else { 6 });
     paint_hover(ui, p, id, rect, radius, hovered && bare);
@@ -1246,7 +1269,7 @@ fn is_shown(state: &AppState, row: &SidebarRow) -> bool {
     }
 }
 
-/// Draws the rows in view. Rows differ in height because groups are set apart by a gap.
+/// Renders visible rows (variable heights due to group gaps).
 fn show_list(
     ui: &mut Ui,
     state: &AppState,
@@ -1437,6 +1460,9 @@ fn apply_actions(
     tree: &mut SidebarTree,
     actions: ListActions,
 ) {
+    if let Some((target, name)) = actions.rename {
+        state.rename(target, name);
+    }
     if let Some(id) = actions.open_workspace {
         state.select_workspace(id);
     }
@@ -1576,14 +1602,18 @@ fn draw_row(
                 ui_font(Weight::Medium, 13.0),
                 tint,
             );
-            if *collapsed || hot || is_pinned_section {
+            if p.win2k || *collapsed || hot || is_pinned_section {
                 let chevron = if *collapsed {
                     Icon::ChevronRight
                 } else {
                     Icon::ChevronDown
                 };
                 let center = Pos2::new(left + label_w + 10.0, cy);
-                paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
+                if p.win2k {
+                    crate::win2k::paint_tree_box(ui.painter(), center, *collapsed);
+                } else {
+                    paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
+                }
             }
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(
@@ -1660,7 +1690,12 @@ fn draw_bundle_row(
     let cy = slot.center().y;
     let indent = f32::from(*guide_depth) * INDENT_STEP;
     let chevron = if *collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
-    paint_icon(ui, chevron, Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy), 12.0, p.foreground_muted);
+    let center = Pos2::new(slot.left() + ICON_COLUMN_X + indent, cy);
+    if p.win2k {
+        crate::win2k::paint_tree_box(ui.painter(), center, *collapsed);
+    } else {
+        paint_icon(ui, chevron, center, 12.0, p.foreground_muted);
+    }
     let mut right = slot.right() - TRAILING_X;
     right -= paint_trailing_text(ui, p, slot, cy, &members.len().to_string()) + 8.0;
     // The ones that want something come first, so that they are never among those left out.
@@ -1785,7 +1820,7 @@ fn draw_workspace_row(
     let waiting_on = state.workspace_waiting_on(workspace_id);
 
     let mut toggled_expand = false;
-    if *expandable && (*collapsed || hovered) {
+    if *expandable && (p.win2k || *collapsed || hovered) {
         let chevron = if *collapsed {
             Icon::ChevronRight
         } else {
@@ -1793,17 +1828,12 @@ fn draw_workspace_row(
         };
         let chev_rect = Rect::from_center_size(icon_center, Vec2::splat(18.0));
         let chev_resp = ui.interact(chev_rect, id.with("expand"), Sense::click());
-        paint_icon(
-            ui,
-            chevron,
-            icon_center,
-            12.0,
-            if chev_resp.hovered() {
-                p.foreground
-            } else {
-                p.foreground_muted
-            },
-        );
+        if p.win2k {
+            crate::win2k::paint_tree_box(ui.painter(), icon_center, *collapsed);
+        } else {
+            let tint = if chev_resp.hovered() { p.foreground } else { p.foreground_muted };
+            paint_icon(ui, chevron, icon_center, 12.0, tint);
+        }
         flow::opens_below(slot, &chev_resp);
         if chev_resp.clicked() {
             actions.toggle_group = Some(collapse_key.clone());
@@ -1960,6 +1990,8 @@ fn draw_workspace_row(
     });
     let ws_dir = ws.directory();
     context_menu(&resp, |ui| {
+        let target = RenameTarget::Workspace(workspace_id.clone());
+        actions.rename = super::workspace_tab::rename_menu(ui, state, &resp, target, ws.display_name());
         let new_row = MenuRow {
             icon: Some(Icon::Plus),
             label: "New agent in workspace",
@@ -2248,6 +2280,8 @@ fn draw_agent_row(
     });
     let cwd = entry.snapshot.cwd.as_str();
     context_menu(&resp, |ui| {
+        let target = RenameTarget::Agent(agent_id.clone());
+        actions.rename = super::workspace_tab::rename_menu(ui, state, &resp, target, entry.snapshot.display_title());
         let open_row = MenuRow {
             icon: Some(Icon::MessageSquare),
             label: "Open in tab",
@@ -2408,6 +2442,26 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
             state.request_toggle_yolo_mode();
         }
     }
+    let first_icon = bar.left() + ROW_INSET_X + 12.0 + button_step;
+    let mut plugin_event = None;
+    if state.config.experimental_aot_plugins {
+        let mut gap = if state.config.builtin_plugin_uis.use_yolo() { 0.0 } else { 7.0 };
+        let plugins = state.aot_plugins.loaded_outputs().filter(|(plugin_id, _)| state.lists_compiled(plugin_id));
+        for (plugin_id, item) in plugins.flat_map(|(id, out)| out.footer_icons.iter().map(move |item| (id, item))) {
+            let next = x - button_step - gap;
+            if next < first_icon {
+                break;
+            }
+            (x, gap) = (next, 0.0);
+            let id = id.with((plugin_id, &item.id));
+            if let Some(event) = plugin_aot::show_footer_icon(ui, p, item, Pos2::new(x, cy), id) {
+                plugin_event = Some((plugin_id.to_owned(), event));
+            }
+        }
+    }
+    if let Some((plugin_id, event)) = plugin_event {
+        state.dispatch_aot_event(&plugin_id, &event, ui.ctx());
+    }
 
     let status = if separate_status {
         // Halfway between the host above and the buttons below.
@@ -2462,7 +2516,7 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     });
 }
 
-/// The time a message takes to the daemon and back.
+/// Daemon round-trip latency.
 fn latency_text(ms: u32) -> String {
     if ms == 0 { "<1 ms".to_owned() } else { format!("{ms} ms") }
 }
@@ -2646,7 +2700,8 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
     };
     select(ui, p, "sidebar_host_switcher", &label, style, |ui| {
         for host in &state.config.hosts {
-            let current = host.is_at(&state.daemon_url);
+            let current = host.is_at(&state.daemon_url)
+                || host.relay_url.as_deref() == Some(state.daemon_url.as_str());
             let row = MenuRow {
                 icon: Some(Icon::Server),
                 label: &host.label,
@@ -2671,14 +2726,49 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
         state.active_view = ActiveView::Settings;
     }
     if let Some(host) = switch_to {
-        state.connect_to(host.ws_url, host.password);
-        state.show_toast(format!("Switching to {}", host.label));
+        let name = host.label.clone();
+        state.connect_to_saved_host(&host);
+        state.show_toast(format!("Switching to {name}"));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classic_selection_is_painted_over_the_list_background() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Windows2000);
+        let slot = Rect::from_min_size(Pos2::new(15.0, 20.0), Vec2::new(150.0, 22.0));
+        let id = egui::Id::unique("classic_row");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let pill = Pill::new(ui, id);
+            crate::win2k::paint_bevel(
+                ui.painter(),
+                slot.expand(3.0),
+                crate::win2k::WINDOW,
+                crate::win2k::Edge::Sunken,
+            );
+            paint_row_fill(ui, &p.on_selection(), &pill, id, slot, true, false, false);
+            pill.paint_styled(ui, &p, 0, p.surface_sidebar_selected);
+        });
+        out.textures_delta.clear();
+        let row_fill = |shape: &egui::Shape| match shape {
+            egui::Shape::Rect(rect) if rect.rect.contains(slot.center()) => Some(rect.fill),
+            egui::Shape::Mesh(mesh) => {
+                let quad = mesh.vertices.get(..4)?;
+                Rect::from_two_pos(quad[0].pos, quad[3].pos)
+                    .contains(slot.center())
+                    .then_some(quad[0].color)
+            }
+            _ => None,
+        };
+        assert_eq!(
+            out.shapes.iter().rev().find_map(|shape| row_fill(&shape.shape)),
+            Some(p.surface_sidebar_selected),
+        );
+    }
 
     #[test]
     fn the_host_menu_names_the_computer_behind_a_label() {
@@ -2688,7 +2778,7 @@ mod tests {
             ws_url: "ws://127.0.0.1:6767/ws".into(),
             password: None,
             is_relay,
-            status: String::new(),
+            ..SavedHost::default()
         };
         assert_eq!(host_detail(&host("Local daemon", false), Some("devbox")), "devbox");
         assert_eq!(host_detail(&host("devbox", false), Some("devbox")), "");

@@ -20,8 +20,14 @@ pixels, so do not resample them.
 `src/ui/arena/art.rs` holds the cell sizes, the anchors and the places on each stage. Change
 both together. A new theme needs a folder, an entry in `art.rs` and one in `Theme::ALL`.
 
-## Battle audio
+## Arena audio
 
-`audio/*.pcm` contains one clip per file, in mono 24 kHz signed 16-bit little-endian PCM
-without a header. The `blue-` and `red-` clips voice fighters A and B. Fight events select
-clips in `src/arena/fight/audio.rs`.
+Each `audio/*.pcm` file holds one headerless mono 24 kHz signed 16-bit little-endian PCM
+clip. The `blue-` and `red-` prefixes identify fighters A and B.
+
+Lobby clicks and animation events trigger cues in `src/arena/fight/antics.rs`. Clip selection,
+volume, pitch, and battle timing live in `src/arena/fight/audio.rs`. Lobby cues with multiple
+takes cycle independently. Each secret has its own sound regardless of discovery order.
+
+New themes need fighter reactions and replies, jump, landing, dizziness, sky, and blackout
+sounds, and cues for the pet, escaping beast, judge, and tokens.

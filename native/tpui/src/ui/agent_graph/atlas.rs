@@ -37,19 +37,19 @@ const BEAM: Cell = Cell { x: 256, y: 640, size: 128 };
 impl Cell {
     /// The texture coordinates of a point in the cell, whose sides are 0 and 1.
     fn uv(self, x: f32, y: f32) -> Pos2 {
-        // Half a pixel inside, or the neighbour shines through.
+        // Half-pixel inset prevents neighbor bleed.
         let along = |start: usize, part: f32| start as f32 + 1.0 + part * (self.size as f32 - 2.0);
         Pos2::new(along(self.x, x) / WIDTH as f32, along(self.y, y) / HEIGHT as f32)
     }
 }
 
-/// `color` as light: it adds to what is behind it.
+/// Additive light version of `color`.
 pub fn light(color: Color32, strength: f32) -> Color32 {
     let part = |value: u8| (f32::from(value) * strength).clamp(0.0, 255.0) as u8;
     Color32::from_rgba_premultiplied(part(color.r()), part(color.g()), part(color.b()), 0)
 }
 
-/// The surface that planets of a provider have.
+/// Provider planet surface style.
 pub fn surface_of(provider: &str) -> usize {
     let has = |name: &str| provider.contains(name);
     if has("claude") {
@@ -233,7 +233,7 @@ fn lit(x: f32, y: f32) -> f32 {
     0.07 + 1.0 * sun.powf(0.85)
 }
 
-/// Collects everything that uses the texture, in the order it is drawn.
+/// Batches atlas-textured primitives in draw order.
 pub struct Canvas {
     pub mesh: Mesh,
     line: Vec<(Pos2, f32, Color32)>,
@@ -420,7 +420,7 @@ pub struct Planet {
     pub presence: f32,
 }
 
-/// `color` with less light on it. Stays opaque.
+/// Dimmed opaque `color`.
 fn dim(color: Color32, by: f32) -> Color32 {
     let part = |value: u8| (f32::from(value) * by).clamp(0.0, 255.0) as u8;
     Color32::from_rgb(part(color.r()), part(color.g()), part(color.b()))

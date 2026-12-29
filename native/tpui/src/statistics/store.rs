@@ -1,4 +1,4 @@
-//! Keeps the counts in a database of its own, because agents delete their old transcripts.
+//! Persistent SQLite usage store (survives agent transcript deletion).
 
 use crate::statistics::readers::Mark;
 use crate::statistics::{Amount, Context, Event, Prompts, Row, SLOT_SECS, Sent};
@@ -217,7 +217,7 @@ impl Store {
         }
         let done = begun.commit();
         if done.is_err() {
-            // Their ids were given in the transaction that is undone.
+            // IDs came from the rolled-back transaction.
             for context in new {
                 self.contexts.remove(&context);
             }
@@ -241,7 +241,7 @@ impl Store {
         Ok(Names { agents, projects })
     }
 
-    /// Adds names, or replaces those that are kept.
+    /// Upserts stored display names.
     pub fn keep_names(&mut self, names: &Names) -> rusqlite::Result<()> {
         if names.agents.is_empty() && names.projects.is_empty() {
             return Ok(());

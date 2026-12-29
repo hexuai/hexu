@@ -1,0 +1,121 @@
+// Vista Aero / Liquid Glass procedural aurora backdrop and rounded card-edge Fresnel rim.
+// Pure ALU (no loops, no texture fetches), dual-mode in one pipeline.
+
+struct Params {
+    // xy = viewport size (pt), zw = viewport min (pt)
+    view: vec4f,
+    // xy = normalized pointer (0..1, or <0 when off), z = is_srgb (0/1), w = motion_on (0/1)
+    state: vec4f,
+    // Card cutout in points: xy = center, zw = half_size (z <= 0 => full backdrop mode)
+    card: vec4f,
+    // x = corner radius (pt), y = unused, z = unused, w = unused
+    metrics: vec4f,
+    // Aurora palette (gamma-encoded RGB)
+    base: vec4f,
+    teal: vec4f,
+    cyan: vec4f,
+    emerald: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> u: Params;
+
+struct Vertex {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+}
+
+@vertex
+fn vertex(@builtin(vertex_index) index: u32) -> Vertex {
+    let uv = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+    return Vertex(vec4f(uv * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0), uv);
+}
+
+fn aurora_color(uv: vec2f, frag_px: vec2f) -> vec3f {
+    // Deep sapphire ocean glass base, cooler at top-left and deeper toward bottom-right.
+    let grad = clamp(uv.y * 0.72 + uv.x * 0.28, 0.0, 1.0);
+    var col = mix(u.base.rgb * 1.24, u.base.rgb * 0.78, grad);
+
+    // Ribbon 1: Vista Aero cerulean-teal curtain sweeping across the top chrome & tab bar.
+    let w1 = uv.y - (0.13 + 0.10 * sin(uv.x * 3.15 + 0.35) + 0.05 * uv.x);
+    let r1 = exp2(-w1 * w1 * 20.0) * (0.48 + 0.52 * smoothstep(0.0, 0.88, uv.x));
+    col += u.teal.rgb * (0.44 * r1);
+
+    // Ribbon 2: Vista Aurora emerald-aqua arc glowing softly behind the left sidebar & lower edge.
+    let w2 = uv.y - (0.66 - 0.18 * sin(uv.x * 2.55 - 0.45) - 0.09 * uv.x);
+    let r2 = exp2(-w2 * w2 * 13.0) * (0.42 + 0.58 * (1.0 - uv.x * 0.58));
+    col += u.emerald.rgb * (0.28 * r2);
+
+    // Ribbon 3: Glacial upper-chrome horizon glow behind tabs and sidebar header.
+    let horizon = exp2(-uv.y * 6.2) * (0.24 + 0.22 * (1.0 - abs(uv.x - 0.32)));
+    col += u.cyan.rgb * (0.19 * horizon);
+
+    // Signature Windows Vista Aero 45-degree diagonal glass reflection streaks.
+    let d = uv.x * 0.76 + uv.y * 0.64;
+    let s1 = smoothstep(0.24, 0.345, d) * (1.0 - smoothstep(0.355, 0.52, d));
+    let s2 = smoothstep(0.68, 0.725, d) * (1.0 - smoothstep(0.735, 0.83, d));
+    let s3 = smoothstep(0.07, 0.115, d) * (1.0 - smoothstep(0.125, 0.21, d));
+    let streak_fade = 0.62 + 0.38 * (1.0 - uv.y);
+    let streak = (0.11 * s1 + 0.085 * s2 + 0.075 * s3) * streak_fade;
+    col += mix(u.cyan.rgb, vec3f(0.92, 0.98, 1.0), 0.58) * streak;
+
+    // Subtle liquid-glass pointer caustic (only when motion is enabled, never requests extra frames).
+    if u.state.w > 0.5 && u.state.x >= 0.0 {
+        let delta = (uv - u.state.xy) * vec2f(u.view.x / max(u.view.y, 1.0), 1.0);
+        let glint = exp2(-dot(delta, delta) * 16.0);
+        col += mix(u.cyan.rgb, vec3f(0.90, 0.98, 1.0), 0.45) * (0.095 * glint);
+    }
+
+    // Fine 1-LSB dither prevents 8-bit banding on deep midnight sapphire gradients.
+    let dither = (fract(sin(dot(frag_px, vec2f(12.9898, 78.233))) * 43758.5453) - 0.5) * (1.0 / 255.0);
+    return clamp(col + vec3f(dither), vec3f(0.0), vec3f(1.0));
+}
+
+fn to_target(c: vec3f) -> vec3f {
+    if u.state.z > 0.5 {
+        return pow(max(c, vec3f(0.0)), vec3f(2.2));
+    }
+    return c;
+}
+
+@fragment
+fn fragment(v: Vertex) -> @location(0) vec4f {
+    // Mode 0: full-window aurora glass backdrop.
+    if u.card.z <= 0.0 {
+        let col = to_target(aurora_color(v.uv, v.position.xy));
+        return vec4f(col, 1.0);
+    }
+
+    // Mode 1: seamless rounded-card corner cutout + Liquid Glass Fresnel border.
+    let pt = u.view.zw + v.uv * u.view.xy;
+    let rel = pt - u.card.xy;
+    let r = u.metrics.x;
+    let q = abs(rel) - (u.card.zw - vec2f(r));
+    let sd = length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+
+    // Early discard everywhere inside the card interior.
+    if sd < -2.2 {
+        discard;
+    }
+
+    // Anti-aliased exterior mask covering the 4 rounded corners pixel-identically to Mode 0.
+    let out_a = smoothstep(-0.55, 0.55, sd);
+    let aurora = to_target(aurora_color(v.uv, v.position.xy));
+
+    // Crisp 1.3 pt Fresnel glass rim: bright ice-white along top edge, aqua caustic along bottom.
+    let rim_mask = smoothstep(-1.75, -0.55, sd) * (1.0 - smoothstep(-0.1, 0.65, sd));
+    let ny = clamp(rel.y / max(u.card.w, 1.0), -1.0, 1.0);
+    let top_light = smoothstep(0.25, -0.98, ny);
+    let bottom_light = smoothstep(-0.25, 0.98, ny);
+    let rim_gamma = mix(
+        mix(vec3f(0.76, 0.92, 1.0), vec3f(0.42, 0.86, 1.0), bottom_light * 0.7),
+        vec3f(0.93, 0.98, 1.0),
+        top_light,
+    );
+    let rim_a = rim_mask * (0.20 + 0.44 * top_light + 0.14 * bottom_light);
+    let rim_rgb = to_target(rim_gamma);
+
+    // Premultiplied alpha composite: rim OVER exterior aurora corner mask.
+    let final_rgb = rim_rgb * rim_a + aurora * out_a * (1.0 - rim_a);
+    let final_a = rim_a + out_a * (1.0 - rim_a);
+    return vec4f(final_rgb, final_a);
+}

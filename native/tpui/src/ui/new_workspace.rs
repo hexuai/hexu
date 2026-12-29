@@ -5,23 +5,25 @@ use crate::plugins::{SubscriptionAccount, expand_draft_alias};
 use crate::protocol::{ProviderSnapshotEntry, WorkspaceDescriptor, WorktreeAction, thinking_label};
 use crate::session::{kept_scroll, restore_focus};
 use crate::state::{
-    AppState, WorkspacePlacement, home_relative, provider_label, provider_name, relative_time,
+    AppState, WorkspacePlacement, home_relative, is_cloud_provider, provider_label, provider_name,
+    relative_time,
 };
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::completions::Completions;
 use crate::ui::composer::{
     DISC, Pill, USAGE_PANEL_WIDTH, account_detail, attach_button,
-    composer_column, composer_frame, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
+    composer_column, composer_frame, composer_text_well, dictation_disc, fit_account_pills, fit_pills, model_usage_row_height, quota_gauge, send_disc,
     set_cursor_to_end, show_alias_preview, show_attachments, show_dictation_strip,
     show_model_usage_submenu, show_subscription_usage_card, space_below_composer, take_send_key,
     usage_tone,
 };
 use crate::ui::home::show_home;
+use crate::win2k;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FieldStyle, MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark,
+    ButtonKind, CONTROL_HEIGHT, FieldStyle, menu_row_height, MENU_SEPARATOR_HEIGHT, MenuRow, ProjectMark,
     SelectStyle, TextButton, menu_filter,
     menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height,
-    message_editor, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
+    message_editor_for_chat, model_menu, model_menu_width, neutral_fill, paint_icon, paint_spinner,
     paint_path, paint_truncated_text, search_field,
     segmented_control, select, single_line_summary, text_field, tooltip,
 };
@@ -216,9 +218,11 @@ fn show_message_box(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
         let frame = composer_frame(p, focused, state.config.density.composer_pad_v());
         let frame = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add_enabled_ui(!creating, |ui| {
-                show_attachments(ui, &mut state.new_workspace_images, p, id);
-                show_message(ui, state, p, id);
+            composer_text_well(ui, p, |ui| {
+                ui.add_enabled_ui(!creating, |ui| {
+                    show_attachments(ui, &mut state.new_workspace_images, p, id);
+                    show_message(ui, state, p, id);
+                });
             });
             ui.add_space(8.0);
 
@@ -336,7 +340,11 @@ fn show_workspace_destination(ui: &mut Ui, p: &Palette, state: &AppState) {
 fn busy_disc(ui: &Ui, p: &Palette, center: Pos2, id: egui::Id, new_agent: bool) {
     let rect = egui::Rect::from_center_size(center, Vec2::splat(DISC));
     let resp = ui.interact(rect, id.with("busy"), Sense::hover());
-    ui.painter().circle_filled(center, DISC * 0.5, neutral_fill(p));
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), rect, win2k::FACE, win2k::Edge::Pressed);
+    } else {
+        ui.painter().circle_filled(center, DISC * 0.5, neutral_fill(p));
+    }
     paint_spinner(ui.painter(), center, 7.0, p.foreground_muted, ui.input(|i| i.time));
     ui.ctx().request_repaint();
     let label = if new_agent { "Starting the agent" } else { "Creating the workspace" };
@@ -458,7 +466,7 @@ fn close_on_enter(ui: &Ui, field: &egui::Response, opened: bool) -> bool {
     entered
 }
 
-/// The text and the tooltip of the branch pill.
+/// Branch pill label and tooltip.
 fn branch_text(draft: &crate::state::NewWorkspaceDraft) -> (String, String) {
     let base = draft.ref_name.as_deref();
     let from = base.unwrap_or("the default branch");
@@ -477,7 +485,7 @@ fn branch_text(draft: &crate::state::NewWorkspaceDraft) -> (String, String) {
     }
 }
 
-/// Lists the branches of a project when a worktree of it is to be made.
+/// Fetches project branches for worktree creation.
 fn ask_for_branches(ui: &Ui, state: &mut AppState) {
     if !state.makes_worktree() {
         return;
@@ -495,9 +503,9 @@ fn ask_for_branches(ui: &Ui, state: &mut AppState) {
     }
 }
 
-/// The height for `rows` rows of a menu, or for as many as leave `below` free under them.
+/// Menu height for `rows`, capped to leave `below` free.
 fn list_height(ui: &Ui, rows: f32, below: f32) -> f32 {
-    let row = ui_row(MENU_ROW_HEIGHT);
+    let row = menu_row_height();
     (row * rows).min(ui.available_height() - below).max(row * 2.0)
 }
 
@@ -534,7 +542,7 @@ fn project_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     if shown.is_empty() && filter.is_some() {
         menu_message(ui, p, "No project matches");
     }
-    let row_h = ui_row(MENU_ROW_HEIGHT);
+    let row_h = menu_row_height();
     let height = list_height(ui, 8.5, MENU_SEPARATOR_HEIGHT + row_h * 2.0);
     let list = egui::ScrollArea::vertical().id_salt("projects").max_height(height);
     list.show_rows(ui, row_h, shown.len(), |ui, visible| {
@@ -640,7 +648,7 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
 
     let branches_off = draft.worktree_action == WorktreeAction::BranchOff;
     let mut picked = None;
-    // Until the daemon answers, the branches it found before that match the text.
+    // Filter cached branches while awaiting daemon reply.
     let query = search.query.trim().to_lowercase();
     let mut shown = search.found.iter().filter(|b| b.name.to_lowercase().contains(&query)).peekable();
     if entered {
@@ -655,7 +663,7 @@ fn branch_menu(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let list = egui::ScrollArea::vertical()
         .id_salt("branch_list")
         .auto_shrink(false)
-        .max_height(list_height(ui, ROWS, MENU_SEPARATOR_HEIGHT + ui_row(MENU_ROW_HEIGHT)));
+        .max_height(list_height(ui, ROWS, MENU_SEPARATOR_HEIGHT + menu_row_height()));
     list.show(ui, |ui| {
         if branches_off && search.query.is_empty() {
             let row = MenuRow {
@@ -710,12 +718,25 @@ fn show_message(ui: &mut Ui, state: &mut AppState, p: &Palette, id: egui::Id) {
         let area = egui::ScrollArea::vertical().max_height(max_height);
         kept_scroll(ui, "new_agent_composer", area, |ui, area| {
             area.show(ui, |ui| {
+                let next_image_id = state.next_pasted_image_id;
                 let text = &mut state.new_workspace.prompt;
                 let to_end = std::mem::take(&mut state.cursor_to_end);
                 if to_end {
                     set_cursor_to_end(ui.ctx(), id, text);
                 }
-                let field = message_editor(ui, p, text, id, font, "Message the agent", 2);
+                let (field, images) = message_editor_for_chat(
+                    ui,
+                    p,
+                    text,
+                    id,
+                    font,
+                    "Message the agent",
+                    2,
+                    next_image_id,
+                );
+                if !images.is_empty() {
+                    state.paste_images(images);
+                }
                 if to_end {
                     field.scroll_to_me(Some(Align::BOTTOM));
                 }
@@ -728,7 +749,7 @@ fn show_message(ui: &mut Ui, state: &mut AppState, p: &Palette, id: egui::Id) {
     });
 }
 
-/// What a toolbar shows for an agent's provider and its model.
+/// Toolbar label for the agent's provider and model.
 pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, model: Option<&str>) -> [Pill<'static>; 2] {
     let entry = providers.iter().find(|e| e.provider == provider);
     let models = entry.and_then(|e| e.models.as_deref()).unwrap_or(&[]);
@@ -761,6 +782,29 @@ pub(super) fn agent_pills(providers: &[ProviderSnapshotEntry], provider: &str, m
     ]
 }
 
+/// Renders `entries` with normal providers first and cloud providers below a separator.
+pub(super) fn show_cloud_separated<T>(
+    ui: &mut Ui,
+    p: &Palette,
+    entries: impl IntoIterator<Item = T>,
+    is_cloud: impl Fn(&T) -> bool,
+    mut show: impl FnMut(&mut Ui, T),
+) -> usize {
+    let (cloud, local): (Vec<_>, Vec<_>) = entries.into_iter().partition(is_cloud);
+    let count = local.len() + cloud.len();
+    let separated = !cloud.is_empty() && !local.is_empty();
+    for entry in local {
+        show(ui, entry);
+    }
+    if separated {
+        menu_separator(ui, p);
+    }
+    for entry in cloud {
+        show(ui, entry);
+    }
+    count
+}
+
 /// The rows of a provider select. Returns the provider that was picked in place of `selected`.
 pub(super) fn provider_menu(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], selected: &str) -> Option<String> {
     let mut picked = None;
@@ -785,23 +829,17 @@ pub(super) fn provider_menu(ui: &mut Ui, p: &Palette, providers: &[ProviderSnaps
         }
         return picked;
     }
-    let (cloud, local): (Vec<_>, Vec<_>) = providers
-        .iter()
-        .filter(|entry| entry.enabled != Some(false))
-        .partition(|entry| entry.provider.ends_with("-cloud"));
-    if cloud.is_empty() && local.is_empty() {
+    let count = show_cloud_separated(
+        ui,
+        p,
+        providers.iter().filter(|entry| entry.enabled != Some(false)),
+        |entry| is_cloud_provider(&entry.provider),
+        |ui, entry| {
+            provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), entry.error.is_none());
+        },
+    );
+    if count == 0 {
         menu_message(ui, p, "No enabled providers");
-        return None;
-    }
-    let separated = !cloud.is_empty() && !local.is_empty();
-    for entry in local {
-        provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), entry.error.is_none());
-    }
-    if separated {
-        menu_separator(ui, p);
-    }
-    for entry in cloud {
-        provider_row(ui, &entry.provider, &provider_name(providers, &entry.provider), entry.error.is_none());
     }
     picked
 }
@@ -892,7 +930,7 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     let text = |i: usize| if widths[i] > 0.0 { pills[i].text.as_ref() } else { "" };
 
     let mut picked_model = None;
-    let model_style = style(1, model_menu_width(ui, models, true));
+    let model_style = style(1, model_menu_width(ui, &draft.provider, models, true));
     let mut picked_provider = None;
     let mut picked_thinking: Option<Option<String>> = None;
     let mut picked_account: Option<Option<String>> = None;
@@ -902,14 +940,15 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
     });
     select(ui, p, "new_ws_model", text(1), model_style, |ui| {
         let below = if active_sub.is_some() { model_usage_row_height() } else { 0.0 };
-        picked_model = model_menu(ui, p, models, draft.model.as_deref(), true, below);
+        picked_model = model_menu(ui, p, &draft.provider, models, draft.model.as_deref(), true, below);
         if let Some(active) = active_sub {
             refresh_usage |=
                 show_model_usage_submenu(ui, p, "new_ws_model_usage", active, refreshing_usage);
         }
     });
     if let Some(i) = thinking_at {
-        select(ui, p, "new_ws_thinking", text(i), style(i, 220.0), |ui| {
+        let thinking_style = style(i, super::widgets::thinking_menu_width());
+        select(ui, p, "new_ws_thinking", text(i), thinking_style, |ui| {
             let row = MenuRow {
                 icon: Some(Icon::Undo2),
                 label: "Default",
@@ -919,11 +958,10 @@ fn show_pills(ui: &mut Ui, p: &Palette, state: &mut AppState) {
             if menu_row(ui, p, row).clicked() {
                 picked_thinking = Some(None);
             }
-            for option in thinking_options {
-                let row = super::widgets::thinking_menu_row(option, draft.thinking_option_id.as_deref());
-                if menu_row(ui, p, row).clicked() {
-                    picked_thinking = Some(Some(option.id.clone()));
-                }
+            let id = selected_model.map_or("", |m| m.id.as_str());
+            let selected = draft.thinking_option_id.as_deref();
+            if let Some(choice) = super::widgets::thinking_menu(ui, p, thinking_options, selected, &draft.provider, id) {
+                picked_thinking = Some(Some(choice));
             }
         });
     }
@@ -996,7 +1034,7 @@ mod tests {
 
     #[test]
     fn provider_menu_puts_cloud_providers_last_below_a_line() {
-        // The texts of the menu from top to bottom, with "-" for a line.
+        // Menu texts top-to-bottom ("-" = divider).
         let rows = |ids: &[&str]| {
             let (ctx, state) = crate::ui::tests::test_ctx_and_state();
             let entry = |id: &&str| ProviderSnapshotEntry {

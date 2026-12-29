@@ -13,7 +13,7 @@ use std::time::Instant;
 
 /// Seconds the record takes for one turn, and so how long a note stays on it.
 pub const TURN: f64 = 32.0;
-/// How long before it sounds a note is known, so that the sound thread has not passed it yet.
+/// Lookahead so the audio thread never passes a note before it is scheduled.
 const LEAD: f64 = 0.2;
 /// An agent that is this many seconds ahead of the music leaves notes out.
 const MAX_AHEAD: f64 = 2.0;
@@ -21,7 +21,7 @@ const MAX_AHEAD: f64 = 2.0;
 const ASK_AFTER: f64 = 1.0;
 /// Notes kept for a sound thread that does not take them.
 const MAX_UNPLAYED: usize = 256;
-/// Tool calls an agent may have open at the same time.
+/// Maximum number of recent tool calls tracked per groove.
 const MAX_CALLS: usize = 32;
 /// Beats a chord lasts.
 const CHORD_BEATS: f64 = 8.0;
@@ -48,7 +48,7 @@ impl Load {
     }
 }
 
-/// Each style sets the instruments and scales the mood's tempo.
+/// Style selects instruments and scales mood tempo.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SoundStyle {
     #[default]
@@ -212,7 +212,7 @@ impl Key {
         60.0 / self.bpm * CHORD_BEATS
     }
 
-    /// The number of the chord at `secs`, counted from the start.
+    /// Chord index at `secs` from the start.
     pub fn chord_index(&self, secs: f64) -> u64 {
         (secs.max(0.0) / self.chord_secs()) as u64
     }
@@ -231,7 +231,7 @@ pub fn hz(midi: f32) -> f32 {
     440.0 * 2f32.powf((midi - 69.0) / 12.0)
 }
 
-/// What an agent did. Each has a sound and a mark on the record.
+/// Agent event with sound and record mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Touch {
     /// Reads, searches or fetches.
@@ -270,6 +270,12 @@ pub struct Tally {
     pub failed: usize,
 }
 
+#[derive(Clone, Debug)]
+struct Call {
+    key: u64,
+    failed: bool,
+}
+
 /// An agent on the record.
 #[derive(Clone, Debug)]
 pub struct Seat {
@@ -282,12 +288,12 @@ pub struct Seat {
     degree: i32,
     dice: u64,
     pan: f32,
-    /// Hashes of its last tool calls, which are sent again when they change.
-    calls: VecDeque<u64>,
+    calls: VecDeque<Call>,
     /// When it can play again.
     free_at: f64,
     next_ask: f64,
-    last_text: f64,
+    last_think: f64,
+    last_write: f64,
 }
 
 impl Seat {
@@ -304,11 +310,12 @@ impl Seat {
             calls: VecDeque::new(),
             free_at: 0.0,
             next_ask: now + ASK_AFTER,
-            last_text: f64::NEG_INFINITY,
+            last_think: f64::NEG_INFINITY,
+            last_write: f64::NEG_INFINITY,
         }
     }
 
-    /// The next note of its melody, a step or two from the last one.
+    /// Next melody note, 1–2 steps from the previous note.
     fn wander(&mut self) -> i32 {
         self.dice ^= self.dice << 13;
         self.dice ^= self.dice >> 7;
@@ -329,7 +336,7 @@ impl Seat {
     }
 }
 
-/// What the sound thread needs for the next moment.
+/// Audio-thread snapshot for next slice.
 pub struct Score {
     pub mood: Mood,
     pub style: SoundStyle,
@@ -352,9 +359,9 @@ struct Stage {
 }
 
 impl Stage {
-    fn seat(&mut self, id: &str, now: f64) -> usize {
+    fn seat(&mut self, id: &str, now: f64, initial: AgentStatus) -> usize {
         self.seats.iter().position(|seat| seat.id == id).unwrap_or_else(|| {
-            self.seats.push(Seat::new(id, AgentStatus::Running, now));
+            self.seats.push(Seat::new(id, initial, now));
             self.seats.len() - 1
         })
     }
@@ -380,19 +387,29 @@ impl Stage {
         }
     }
 
-    fn hear(&mut self, now: f64, id: &str, item: &TimelineItem) {
+    fn hear(&mut self, now: f64, id: &str, subagent: Option<&str>, item: &TimelineItem) {
         let key = self.mood.key_for(self.style);
+        // A provider subagent can keep working after its parent stops.
+        let initial = if subagent.is_some() { AgentStatus::Idle } else { AgentStatus::Running };
         match item {
-            TimelineItem::ToolCall { call_id, name, status, detail, .. } => {
-                let seat = self.seat(id, now);
-                let call = fnv_bytes(FNV_OFFSET, call_id.as_bytes());
-                let is_known = !call_id.is_empty() && self.seats[seat].calls.contains(&call);
-                let has_failed = status == "failed" || status == "error";
-                if !is_known {
-                    let calls = &mut self.seats[seat].calls;
-                    calls.push_back(call);
-                    if calls.len() > MAX_CALLS {
-                        calls.pop_front();
+            TimelineItem::ToolCall { call_id, name, status, error, detail, .. } => {
+                let seat = self.seat(id, now, initial);
+                // Call IDs are local to a timeline, even when several share a groove.
+                let seed = subagent.map_or(FNV_OFFSET, |id| fnv_bytes(fnv_bytes(FNV_OFFSET, id.as_bytes()), &[0xff]));
+                let call = fnv_bytes(seed, call_id.as_bytes());
+                let failed = status == "failed" || status == "error" || error.is_some();
+                let calls = &mut self.seats[seat].calls;
+                if let Some(known) = calls.iter_mut().find(|known| known.key == call) {
+                    if !failed || known.failed {
+                        return;
+                    }
+                    known.failed = true;
+                } else {
+                    if !call_id.is_empty() {
+                        if calls.len() == MAX_CALLS {
+                            calls.pop_front();
+                        }
+                        calls.push_back(Call { key: call, failed });
                     }
                     let touch = touch_of(name, detail.as_ref().map_or("", |d| d.kind.as_str()));
                     let lines = detail.as_ref().map_or(0, |d| {
@@ -412,29 +429,27 @@ impl Stage {
                     };
                     self.play(seat, now, 1.0, touch, weight, hz);
                 }
-                // A failed call can be sent more than once.
-                let failure = !call;
-                if has_failed && !self.seats[seat].calls.contains(&failure) {
-                    self.seats[seat].calls.push_back(failure);
+                if failed {
                     self.play(seat, now, 1.0, Touch::Fail, 0.4, key.degree(0) * 0.5);
                 }
             }
             TimelineItem::AssistantMessage { .. } | TimelineItem::Reasoning { .. } => {
-                let seat = self.seat(id, now);
-                let (touch, pause, up) = match item {
-                    TimelineItem::Reasoning { .. } => (Touch::Think, 6.0, -5),
-                    _ => (Touch::Write, 2.0, 0),
+                let seat = self.seat(id, now, initial);
+                let player = &mut self.seats[seat];
+                let (last, touch, pause, up) = match item {
+                    TimelineItem::Reasoning { .. } => (&mut player.last_think, Touch::Think, 6.0, -5),
+                    _ => (&mut player.last_write, Touch::Write, 2.0, 0),
                 };
-                // Text comes in many small pieces.
-                if now - self.seats[seat].last_text < pause * key.step() {
+                // Throttle chunks of each kind independently so a reply cannot silence a thought.
+                if now - *last < pause * key.step() {
                     return;
                 }
-                self.seats[seat].last_text = now;
-                let hz = key.degree(self.seats[seat].wander() + up);
+                *last = now;
+                let hz = key.degree(player.wander() + up);
                 self.play(seat, now, 1.0, touch, 0.5, hz);
             }
             TimelineItem::Error { .. } => {
-                let seat = self.seat(id, now);
+                let seat = self.seat(id, now, initial);
                 self.play(seat, now, 1.0, Touch::Fail, 0.6, key.degree(0) * 0.5);
             }
             _ => {}
@@ -451,13 +466,15 @@ impl Stage {
         if was == Some(status) {
             return;
         }
-        let at = self.seat(id, now);
+        let at = self.seat(id, now, status);
         let seat = &mut self.seats[at];
         let was_busy = was.is_some() && seat.is_busy();
         (seat.status, seat.since, seat.next_ask) = (status, now, now + ASK_AFTER);
         let chord = self.mood.key_for(self.style).chord_at(now + LEAD).map(|midi| hz(f32::from(midi) + 12.0));
         match status {
             AgentStatus::Running => {
+                seat.last_think = f64::NEG_INFINITY;
+                seat.last_write = f64::NEG_INFINITY;
                 self.play(at, now, 1.0, Touch::Start, 0.5, chord[1]);
                 self.play(at, now, 1.0, Touch::Start, 0.6, chord[0] * 2.0);
             }
@@ -483,7 +500,7 @@ impl Stage {
             let seat = &mut self.seats[at];
             if seat.status == AgentStatus::NeedsInput && now >= seat.next_ask {
                 seat.next_ask = now + key.chord_secs();
-                // Rises to a note that wants to go on.
+                // Rising unresolved note.
                 self.play(at, now, 2.0, Touch::Ask, 0.8, key.degree(3));
                 self.play(at, now, 2.0, Touch::Ask, 1.0, key.degree(6));
             }
@@ -516,7 +533,7 @@ pub struct Band {
     /// Quieter while the user speaks.
     hushed: AtomicBool,
     volume: AtomicU8,
-    /// How loud it is right now, as the bits of an `f32`.
+    /// Current loudness as the bits of an `f32`.
     level: AtomicU32,
 }
 
@@ -550,7 +567,11 @@ impl Band {
 
     /// Takes an entry an agent just wrote.
     pub fn hear(&self, agent_id: &str, item: &TimelineItem) {
-        self.stage().hear(self.now(), agent_id, item);
+        self.stage().hear(self.now(), agent_id, None, item);
+    }
+
+    pub fn hear_subagent(&self, parent: &str, child: &str, item: &TimelineItem) {
+        self.stage().hear(self.now(), parent, Some(child), item);
     }
 
     pub fn set_status(&self, agent_id: &str, status: AgentStatus) {
@@ -560,7 +581,7 @@ impl Band {
     /// Gives an agent that is at work already its place, without a sound.
     pub fn seat(&self, agent_id: &str, status: AgentStatus) {
         let (mut stage, now) = (self.stage(), self.now());
-        let at = stage.seat(agent_id, now);
+        let at = stage.seat(agent_id, now, status);
         stage.seats[at].status = status;
     }
 
@@ -681,16 +702,42 @@ mod tests {
     }
 
     #[test]
+    fn thinking_and_writing_have_independent_rhythms() {
+        let mut stage = Stage::default();
+        let think = item(json!({"type": "reasoning", "text": "…"}));
+        let write = item(json!({"type": "assistant_message", "text": "…"}));
+        let step = stage.mood.key().step();
+        for i in 0..60 {
+            let now = i as f64 * step / 10.0;
+            stage.hear(now, "a", None, &write);
+            stage.hear(now, "a", None, &think);
+        }
+        stage.hear(6.0 * step, "a", None, &think);
+        assert_eq!(touches(&stage), [Touch::Write, Touch::Think, Touch::Write, Touch::Write, Touch::Think]);
+    }
+
+    #[test]
+    fn a_tool_error_without_a_failed_status_sounds_once() {
+        let mut stage = Stage::default();
+        let failed = item(json!({
+            "type": "tool_call", "callId": "c", "name": "test", "status": "completed", "error": "denied"
+        }));
+        stage.hear(0.0, "a", None, &failed);
+        stage.hear(0.1, "a", None, &failed);
+        assert_eq!(touches(&stage), [Touch::Run, Touch::Fail]);
+    }
+
+    #[test]
     fn a_tool_call_sounds_once_and_its_failure_once() {
         let mut stage = Stage::default();
         for status in ["running", "running", "completed"] {
-            stage.hear(0.0, "a", &call("1", "read", status));
+            stage.hear(0.0, "a", None, &call("1", "read", status));
         }
-        stage.hear(0.1, "a", &call("2", "edit", "running"));
+        stage.hear(0.1, "a", None, &call("2", "edit", "running"));
         for _ in 0..3 {
-            stage.hear(0.2, "a", &call("2", "edit", "failed"));
+            stage.hear(0.2, "a", None, &call("2", "edit", "failed"));
         }
-        stage.hear(0.3, "a", &call("3", "shell", "running"));
+        stage.hear(0.3, "a", None, &call("3", "shell", "running"));
         assert_eq!(touches(&stage), [Touch::Look, Touch::Edit, Touch::Fail, Touch::Run]);
         assert_eq!(stage.tally, Tally { looks: 1, edits: 1, runs: 1, ..Tally::default() });
     }
@@ -699,7 +746,7 @@ mod tests {
     fn notes_are_on_the_grid_and_in_the_future() {
         let mut stage = Stage::default();
         for i in 0..5 {
-            stage.hear(3.21, "a", &call(&i.to_string(), "read", "running"));
+            stage.hear(3.21, "a", None, &call(&i.to_string(), "read", "running"));
         }
         let step = stage.mood.key().step();
         let notes = &stage.seats[0].notes;
@@ -715,7 +762,7 @@ mod tests {
     fn a_burst_does_not_queue_for_long() {
         let mut stage = Stage::default();
         for i in 0..500 {
-            stage.hear(0.0, "a", &call(&i.to_string(), "read", "running"));
+            stage.hear(0.0, "a", None, &call(&i.to_string(), "read", "running"));
         }
         assert!(stage.seats[0].notes.back().unwrap().at <= MAX_AHEAD + 1e-6);
         assert!(stage.unplayed.len() <= MAX_UNPLAYED);

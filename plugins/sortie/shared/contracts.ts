@@ -28,6 +28,15 @@ const savedLog = z.object({
   loadedAt: z.string(),
 });
 
+const workspaceChoice = z.object({
+  id: z.string(),
+  name: z.string(),
+  project: z.string(),
+  branch: z.string(),
+  git: z.boolean(),
+});
+
+export type WorkspaceChoice = z.infer<typeof workspaceChoice>;
 export type Failure = z.infer<typeof failure>;
 export type Session = z.infer<typeof session>;
 export type Snapshot = z.infer<typeof snapshot>;
@@ -39,11 +48,12 @@ export type SavedLog = z.infer<typeof savedLog>;
  */
 export const listSessions = defineRpc({
   name: "sessions.list",
-  input: z.object({ job: z.number() }),
+  input: z.object({ job: z.number(), workspaceId: z.string().optional() }),
   output: z.object({
     job: z.number(),
     pending: z.boolean(),
     snapshot: snapshot.nullable(),
+    workspace: workspaceChoice.optional(),
     error: failure.nullable(),
   }),
 });
@@ -53,16 +63,6 @@ export const readSavedLog = defineRpc({
   input: z.object({ id: z.string() }),
   output: z.object({ log: savedLog.nullable(), error: failure.nullable() }),
 });
-
-const workspaceChoice = z.object({
-  id: z.string(),
-  name: z.string(),
-  project: z.string(),
-  branch: z.string(),
-  git: z.boolean(),
-});
-
-export type WorkspaceChoice = z.infer<typeof workspaceChoice>;
 
 export const workspaceChoices = defineRpc({
   name: "terminals.workspaces",

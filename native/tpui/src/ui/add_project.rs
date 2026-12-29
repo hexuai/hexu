@@ -7,6 +7,8 @@ use crate::state::{AddProjectState, AddProjectTab, AppState, home_relative};
 use crate::sidebar_tree::identity_initial;
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::new_workspace::{KnownProject, known_projects};
+use crate::ui::win2k_window;
+use crate::win2k::{self, Edge};
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, FieldStyle, TextButton, Tone, cached_no_wrap_galley, dialog_backdrop,
     paint_hover, key_hints, notice, paint_icon,
@@ -43,7 +45,7 @@ struct Choice {
     detail: String,
     /// Follows from the text in the field, not from an answer to it.
     typed: bool,
-    /// What the daemon does with it, for the footer.
+    /// Daemon action description for the footer.
     busy: String,
     /// The folder, or what git clones.
     source: String,
@@ -82,7 +84,7 @@ pub fn show_add_project(ctx: &egui::Context, state: &mut AppState) {
         (screen.center().x - width * 0.5).floor(),
         (screen.top() + (screen.height() * 0.1).clamp(24.0, 96.0)).floor(),
     );
-    // The list leaves room for the error, whose height is known once it was drawn.
+    // Reserve space for the error using its last measured height.
     let error_id = panel.with("error_height");
     let error_h = ctx.data(|d| d.get_temp::<f32>(error_id)).unwrap_or_default();
     let mut command = None;
@@ -101,6 +103,7 @@ pub fn show_add_project(ctx: &egui::Context, state: &mut AppState) {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let mut submit = false;
                     let free = dialog.busy.is_none();
+                    close |= win2k_window::dialog_caption(ui, "Add Project", PAD);
                     ui.add_enabled_ui(free, |ui| {
                         show_header(ui, &p, dialog);
                         ui.add_space(14.0);
@@ -138,7 +141,7 @@ fn open_tab(dialog: &mut AddProjectState, tab: AddProjectTab) {
     dialog.focus = true;
     dialog.picked = None;
     dialog.error = None;
-    // GitHub answers an empty search with the newest repositories of the account.
+    // Empty GitHub searches return the account's newest repositories.
     if tab == AddProjectTab::Clone && dialog.repos.found.is_empty() {
         dialog.repos.ask_now();
     }
@@ -161,7 +164,7 @@ fn search(ctx: &egui::Context, state: &mut AppState) {
     }
 }
 
-/// The rows of the open tab. What the field names itself comes first.
+/// Active tab rows (direct input match first).
 fn choices(state: &AppState) -> Vec<Choice> {
     let dialog = &state.add_project;
     match dialog.tab {
@@ -186,13 +189,13 @@ fn is_path(text: &str) -> bool {
         || (has_drive(text) && text[2..].starts_with(['/', '\\']))
 }
 
-/// The last part of a path, a URL or an owner/repo.
+/// Basename of path, URL, or `owner/repo`.
 fn last_part(path: &str) -> &str {
     let path = path.trim_end_matches(['/', '\\']);
     path.rsplit(['/', '\\', ':']).next().unwrap_or(path)
 }
 
-/// The known projects that match, then the other folders the daemon found.
+/// Matching known projects followed by daemon-discovered folders.
 fn folder_choices(query: &str, known: &[KnownProject<'_>], found: &[String]) -> Vec<Choice> {
     let typed = query.trim_end_matches('/');
     let wanted = typed.to_lowercase();
@@ -337,7 +340,7 @@ fn name_problem(name: &str) -> Option<&'static str> {
     }
 }
 
-/// What the main button does, once the tab is filled in.
+/// Primary button action once tab is valid.
 fn next_step(dialog: &AddProjectState, choices: &[Choice]) -> Option<(String, UiCommand)> {
     let location = dialog.location.trim();
     if dialog.tab == AddProjectTab::NewFolder {
@@ -366,6 +369,15 @@ fn next_step(dialog: &AddProjectState, choices: &[Choice]) -> Option<(String, Ui
 fn show_header(ui: &mut Ui, p: &Palette, dialog: &mut AddProjectState) {
     let size = Vec2::new(ui.available_width(), ui_row(CONTROL_HEIGHT));
     let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    if p.win2k {
+        // The caption has the title.
+        let layout = Layout::left_to_right(Align::Center);
+        let mut tabs = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout));
+        if let Some(tab) = segmented_control(&mut tabs, p, &TABS, dialog.tab) {
+            open_tab(dialog, tab);
+        }
+        return;
+    }
     let font = ui_font(Weight::SemiBold, 15.0);
     let (left, cy) = (row.left(), row.center().y);
     let title = "Add project";
@@ -475,24 +487,35 @@ fn show_list(
     if choices.is_empty() {
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+        if p.win2k {
+            win2k::paint_bevel(ui.painter(), rect, win2k::WINDOW, Edge::Sunken);
+        }
         show_empty_list(ui, p, dialog, rect);
         return false;
     }
-    /// The scroll bar stands beside the rows, in the padding of the dialog.
+    /// Scrollbar sits beside rows in dialog padding.
     const BAR: f32 = 12.0;
     let active = active_row(dialog, choices);
     let mut submit = false;
     let width = ui.available_width();
-    let (area, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let area = area.with_max_x(area.right() + BAR);
+    let (mut area, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let mut row_h = ui_row(ROW_HEIGHT);
+    if p.win2k {
+        win2k::paint_bevel(ui.painter(), area, win2k::WINDOW, Edge::Sunken);
+        area = area.shrink(2.0);
+        row_h = ui_row(24.0);
+    } else {
+        area.max.x += BAR;
+    }
     let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(area));
     let list = egui::ScrollArea::vertical()
         .id_salt(("add_project_list", dialog.tab == AddProjectTab::Clone))
         .auto_shrink(false)
-        .max_height(height);
+        .max_height(area.height());
     list.show(ui, |ui| {
+        let width = if p.win2k { ui.available_width() } else { width };
         for (index, choice) in choices.iter().enumerate() {
-            let size = Vec2::new(width, ui_row(ROW_HEIGHT));
+            let size = Vec2::new(width, row_h);
             let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
             let selected = active == Some(index);
             if selected && moved {
@@ -669,7 +692,7 @@ mod tests {
         assert_eq!(rows(&list("")), [("API", "/srv/api", false)]);
         let both = [("API", "/srv/api", false), ("api-docs", "/srv/api-docs", false)];
         assert_eq!(rows(&list("api")), both);
-        // A path that is in the list is not offered twice.
+        // Avoid offering duplicate paths.
         assert_eq!(rows(&list("/srv/api/")), both);
         assert_eq!(rows(&list("/opt/x"))[0], ("/opt/x", "/opt/x", true));
     }

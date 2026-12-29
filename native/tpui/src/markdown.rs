@@ -7,7 +7,7 @@ use crate::ui::explorer::{sub_bar, sub_bar_height};
 use crate::ui::find;
 use crate::ui::widgets::{
     IconButton, ScrollKey, Tone, copy_button, dialog_backdrop, empty_state, hairline, hover_fill, notice, paint_edge_fade,
-    paint_file_icon, paint_icon, paint_truncated_text, scroll_with_key, segmented_control, titled_block, tooltip,
+    paint_file_icon, paint_icon, paint_truncated_text, scroll_with_key, segmented_control, titled_block,
 };
 use egui::emath::GuiRounding as _;
 use egui::{
@@ -16,6 +16,7 @@ use egui::{
     text::{ByteIndex, LayoutJob, LayoutSection},
     vec2,
 };
+use crate::win2k;
 use fastframe_fonts::Weight;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
@@ -204,8 +205,8 @@ struct GalleyCacheKey {
     atlas_resets: u32,
 }
 
-/// Caches both the built `LayoutJob` and the shaped `Arc<Galley>` per block.
-/// Steady-state frames perform zero allocations and zero font shaping.
+/// Cache each block’s `LayoutJob` and shaped `Arc<Galley>`. Steady frames allocate nothing and shape no
+/// text.
 #[derive(Clone, Debug, Default)]
 pub struct CachedJob {
     job_key: Option<LayoutCacheKey>,
@@ -214,7 +215,7 @@ pub struct CachedJob {
     galley: Option<Arc<Galley>>,
     /// Holds code without colours, as its grammar was not ready.
     plain: bool,
-    /// Whether code is being added, so that its finished lines are worth keeping.
+    /// True while code is streaming (worth caching finished lines).
     grows: bool,
     lines: Option<Box<CodeLines>>,
 }
@@ -369,11 +370,14 @@ pub enum ListMarker {
     Task(bool),
 }
 
+/// The style, scale and font atlas used to measure a cell.
+type TableMeasureKey = (LayoutCacheKey, u32, u32);
+
 #[derive(Clone, Debug)]
 pub struct TableCell {
     spans: Vec<InlineSpan>,
     cache: CachedJob,
-    natural_width: Option<(LayoutCacheKey, f32)>,
+    natural_width: Option<(TableMeasureKey, f32)>,
 }
 
 impl TableCell {
@@ -406,7 +410,7 @@ pub enum BlockKind {
     ListItem {
         /// Lists around this item, itself included.
         depth: u8,
-        /// Whether this is the first item of its list.
+        /// First item of its list.
         opens_list: bool,
         marker: ListMarker,
         spans: Vec<InlineSpan>,
@@ -422,7 +426,7 @@ pub enum BlockKind {
 
 #[derive(Clone, Debug, Default)]
 struct TableCache {
-    natural_key: Option<LayoutCacheKey>,
+    natural_key: Option<TableMeasureKey>,
     measured_rows: usize,
     natural_cols: Vec<f32>,
     layout_key: Option<(LayoutCacheKey, u32, u32, u32)>,
@@ -433,12 +437,12 @@ struct TableCache {
 #[derive(Clone, Debug)]
 struct MdBlock {
     kind: BlockKind,
-    /// Left offset in ems, from the lists around the block.
+    /// List nesting indent in ems.
     indent: f32,
     quoted: bool,
     cache: CachedJob,
     table_cache: Option<Box<TableCache>>,
-    /// Height when last drawn, or 0 before the first time.
+    /// Last painted height (0 before first paint).
     height: f32,
 }
 
@@ -608,7 +612,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
     let margin = (screen.size().min_elem() * 0.05).clamp(12.0, 48.0);
     let size = vec2((screen.width() - 2.0 * margin).min(MAX_WIDTH), screen.height() - 2.0 * margin);
     let content = |ui: &mut Ui| {
-        // The frame adds its border of one point on each side.
+        // The frame adds a 1 pt border on each side.
         ui.set_width((size.x - 2.0).floor());
         ui.set_height((size.y - 2.0 - BOTTOM).floor());
         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -696,7 +700,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
     }
 }
 
-/// Paints the name of a file with its folder behind it, in what is left of a bar.
+/// Paints filename followed by parent folder in remaining bar width.
 fn show_file_name(ui: &Ui, p: &Palette, path: &std::path::Path) {
     let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
     let folder = path.parent().map(home_relative).unwrap_or_default();
@@ -786,6 +790,32 @@ impl CachedMarkdown {
 
     pub fn append(&mut self, delta: &str) {
         self.source.push_str(delta);
+    }
+
+    /// True if this document contains any standalone inline image blocks.
+    pub fn has_image_blocks(&self) -> bool {
+        if self.parsed_len == self.source.len() {
+            self.blocks.iter().any(|b| matches!(b.kind, BlockKind::Image { .. }))
+        } else {
+            self.source.contains("![")
+        }
+    }
+
+    /// Number of standalone inline image blocks in this document.
+    pub fn image_block_count(&self) -> usize {
+        if self.parsed_len == self.source.len() {
+            self.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Image { .. })).count()
+        } else {
+            self.source.matches("![").count()
+        }
+    }
+
+    /// Sources of parsed standalone inline image blocks in this document.
+    pub fn image_sources(&self) -> impl Iterator<Item = &str> {
+        self.blocks.iter().filter_map(|b| match &b.kind {
+            BlockKind::Image { src, .. } => Some(src.as_str()),
+            _ => None,
+        })
     }
 
     /// Adds a block parsed from another format. The document must not have markdown source.
@@ -1057,7 +1087,7 @@ impl CachedMarkdown {
         let clip = ui.clip_rect();
         let origin_x = ui.cursor().left();
         let width = ui.available_width();
-        // The first and last blocks of a quote share one bar, drawn when the quote ends.
+        // Quote blocks share one left bar, drawn at the end of the quote.
         let mut quote_top: Option<f32> = None;
         let mut prev_gap: Option<(BlockGapKind, f32)> = None;
         let mut skipped_space = 0.0;
@@ -1312,7 +1342,7 @@ fn is_drawn(lang: &str) -> bool {
     ["svg", "mermaid", "mmd", "html", "htm"].iter().any(|drawn| lang.eq_ignore_ascii_case(drawn))
 }
 
-/// Paints a marker to the left of an item's text, whose first row starts at `pos`.
+/// Paints list marker left of item's first row at `pos`.
 fn paint_list_marker(
     ui: &Ui,
     p: &Palette,
@@ -1323,7 +1353,7 @@ fn paint_list_marker(
     size: f32,
 ) {
     let painter = ui.painter();
-    // Lowercase letters sit below the middle of the row.
+    // Lowercase glyphs sit below row midpoint.
     let center = pos2(pos.x - (size * 0.8).round(), pos.y + row_height * 0.5 + 0.5);
     match marker {
         ListMarker::Bullet => {
@@ -1355,7 +1385,13 @@ fn paint_list_marker(
             let side = 14.0;
             let min = pos2(pos.x - side - 7.0, pos.y + (row_height - side) * 0.5);
             let rect = Rect::from_min_size(min.round(), vec2(side, side));
-            if done {
+            if p.win2k {
+                let rect = Rect::from_min_size(rect.min, vec2(13.0, 13.0));
+                win2k::paint_bevel(painter, rect, win2k::WINDOW, win2k::Edge::Sunken);
+                if done {
+                    win2k::paint_glyph(painter, win2k::Glyph::Tick, rect.center(), Color32::BLACK);
+                }
+            } else if done {
                 painter.rect_filled(rect, CornerRadius::same(3), p.accent);
                 paint_icon(ui, Icon::Check, rect.center(), 12.0, p.on_accent(p.accent));
             } else {
@@ -1370,7 +1406,7 @@ fn paint_list_marker(
     }
 }
 
-/// Shows selectable text whose links open on click and carry their address as a tooltip.
+/// Shows selectable text with clickable links and previews on hover.
 /// Links to files are relative to `cwd`.
 fn inline_text(
     ui: &mut Ui,
@@ -1449,11 +1485,11 @@ fn inline_text(
         interact_rect: part,
         ..resp
     };
-    tooltip(link, p, url, None);
+    crate::ui::link_card::link_tooltip(link, p, url, cwd);
 }
 
-/// The area and baseline of the characters in `range` on each row they cover, relative to the
-/// galley. The area is as high as its row and leaves out the space the row wraps at.
+/// Galley-relative bounds and baseline of `range` on each row. Bounds span the row height but exclude the
+/// wrap space.
 pub fn row_parts(galley: &Galley, range: Range<usize>) -> impl Iterator<Item = (Rect, f32)> {
     let mut next = 0;
     galley.rows.iter().filter_map(move |row| {
@@ -1554,10 +1590,11 @@ pub fn highlighted_source(
 /// Code that scrolls sideways inside a [`titled_block`].
 pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, text: impl Into<egui::WidgetText>) {
     let text = text.into();
-    /// Radius of the block's corners, which the scroll bar and the fades stay clear of.
+    /// Corner radius cleared by scrollbar and edge fades.
     const CORNER: f32 = 8.0;
+    let corner = if win2k::is_active() { 0.0 } else { CORNER };
     let key = format!("code/{:016x}", ui.make_persistent_id(id_salt).value());
-    let bar = ui.available_rect_before_wrap().shrink2(vec2(CORNER, 0.0));
+    let bar = ui.available_rect_before_wrap().shrink2(vec2(corner, 0.0));
     let area = egui::ScrollArea::horizontal().auto_shrink([false, true]).scroll_bar_rect(bar);
     ui.scope(|ui| {
         let fade = std::mem::take(&mut ui.spacing_mut().scroll.fade.strength);
@@ -1576,7 +1613,7 @@ pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, t
         ui.spacing_mut().scroll.fade.strength = fade;
         // The area has no end on a page that scrolls.
         let mut view = output.inner_rect.intersect(ui.min_rect());
-        view.max.y -= CORNER;
+        view.max.y -= corner;
         let left = output.state.clamped_offset().x;
         let right = output.content_size.x - view.width() - left;
         let fill = ui.stack().bg_color();
@@ -1645,8 +1682,9 @@ fn render_table(
     };
     let key = LayoutCacheKey::new(p, font_size);
     let (ppp_bits, atlas_resets) = crate::ui::widgets::frame_render_metrics(ui.ctx());
-    if tc.natural_key != Some(key) || tc.natural_cols.len() != columns {
-        tc.natural_key = Some(key);
+    let measure_key = (key, ppp_bits, atlas_resets);
+    if tc.natural_key != Some(measure_key) || tc.natural_cols.len() != columns {
+        tc.natural_key = Some(measure_key);
         tc.measured_rows = 0;
         tc.natural_cols.clear();
         tc.natural_cols.resize(columns, 0.0);
@@ -1656,7 +1694,7 @@ fn render_table(
     for (r, row) in rows.iter_mut().enumerate().skip(start_row) {
         for (cell, widest) in row.iter_mut().zip(&mut tc.natural_cols) {
             let width = match cell.natural_width {
-                Some((k, width)) if k == key => width,
+                Some((k, width)) if k == measure_key => width,
                 _ => {
                     let mut job = build_inline_job(&cell.spans, p, font_size, weight_of(r), color);
                     // Keep the built job on `cell.cache` for the layout pass.
@@ -1666,7 +1704,7 @@ fn render_table(
                     }
                     job.wrap.max_width = f32::INFINITY;
                     let width = ui.painter().layout_job(job).size().x.ceil() + 1.0;
-                    cell.natural_width = Some((key, width));
+                    cell.natural_width = Some((measure_key, width));
                     width
                 }
             };
@@ -1676,7 +1714,7 @@ fn render_table(
     // Keep the last row unmeasured if rows are still streaming so partial last-row edits re-measure.
     tc.measured_rows = rows.len().saturating_sub(1);
 
-    let avail_w = ui.available_width() - 2.0;
+    let avail_w = ui.available_width() - if p.win2k { 4.0 } else { 2.0 };
     let layout_key = (key, avail_w.to_bits(), ppp_bits, atlas_resets);
     let widths = column_widths(&tc.natural_cols, avail_w, MIN_COLUMN);
     if tc.layout_key != Some(layout_key) || tc.widths != widths {
@@ -1758,7 +1796,17 @@ fn render_table(
                             sw: bottom,
                             se: bottom,
                         };
-                        ui.painter().rect_filled(rect, radius, hover_fill(p));
+                        if p.win2k {
+                            // The header of a list.
+                            let mut left = rect.left();
+                            for width in &tc.widths {
+                                let cell = Rect::from_x_y_ranges(left..=left + width, rect.y_range());
+                                win2k::paint_bevel(ui.painter(), cell, win2k::FACE, win2k::Edge::Raised);
+                                left = cell.right();
+                            }
+                        } else {
+                            ui.painter().rect_filled(rect, radius, hover_fill(p));
+                        }
                     }
                     let mut x = rect.left();
                     for (c, (galley, width)) in galleys.into_iter().zip(&tc.widths).enumerate() {
@@ -1778,7 +1826,20 @@ fn render_table(
                         inline_text(&mut cell_ui, p, galley, &row[c].spans, cwd);
                         x += width;
                     }
-                    if has_rule {
+                    let is_header = r == 0 && has_header;
+                    if p.win2k && !is_header {
+                        // The lines of a grid.
+                        let mut right = rect.left();
+                        for width in &tc.widths[..columns - 1] {
+                            right += width;
+                            let line = Rect::from_x_y_ranges(right - 1.0..=right, rect.y_range());
+                            ui.painter().rect_filled(line, 0.0, win2k::FACE);
+                        }
+                        if r + 1 < row_count {
+                            let line = rect.with_min_y(rect.bottom() - 1.0);
+                            ui.painter().rect_filled(line, 0.0, win2k::FACE);
+                        }
+                    } else if has_rule && !p.win2k {
                         hairline(ui, p);
                     }
                     cur_y = ui.cursor().top();
@@ -1789,10 +1850,13 @@ fn render_table(
             })
         });
     };
-    egui::Frame::new()
+    let mut frame = egui::Frame::new()
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(8))
-        .show(ui, framed);
+        .corner_radius(CornerRadius::same(8));
+    if p.win2k {
+        frame = frame.fill(win2k::WINDOW).inner_margin(1.0);
+    }
+    frame.show(ui, framed);
 }
 
 fn count_spans_matches(spans: &[InlineSpan], needle: &[char]) -> usize {
@@ -1807,8 +1871,7 @@ pub fn line_height(font_size: f32, factor: f32) -> f32 {
     (font_size * factor * 0.5).round() * 2.0
 }
 
-/// Moves the rows that start with inline code to the right, so that the fill and not the text in it
-/// starts where the other rows do.
+/// Shift rows beginning with inline code right so their fill aligns with other rows.
 fn align_filled_rows(galley: &mut Arc<Galley>) {
     if !galley.job.sections.iter().any(|s| s.format.background != Color32::TRANSPARENT) {
         return;
@@ -1935,7 +1998,7 @@ fn build_inline_job(
                 font_id: inline_code_font(size),
                 background: p.surface2,
                 background_margin: Margin::symmetric(4, 1),
-                background_corner_radius: CornerRadius::same(4),
+                background_corner_radius: CornerRadius::same(if p.win2k { 0 } else { 4 }),
                 expand_bg: 0.0,
                 ..base.clone()
             },
@@ -1980,7 +2043,7 @@ struct OpenList {
     has_items: bool,
 }
 
-/// An item whose first text has not been seen yet.
+/// List item awaiting its first text.
 #[derive(Clone, Copy)]
 struct PendingItem {
     depth: u8,
@@ -2006,7 +2069,7 @@ impl BlockBuilder {
             .push(MdBlock::new(kind, indent, self.quote_depth > 0));
     }
 
-    /// Ends the current run of inline text as a heading, list item or paragraph.
+    /// Flushes inline text run as heading, list item, or paragraph.
     fn flush(&mut self) {
         while matches!(self.spans.last(), Some(InlineSpan::Text(t)) if t.trim().is_empty()) {
             self.spans.pop();
@@ -2030,7 +2093,7 @@ impl BlockBuilder {
         self.push(kind);
     }
 
-    /// Pushes a block that is not inline text. An item that starts with one still gets its marker.
+    /// Pushes non-inline block (list items starting with one still get markers).
     fn push_standalone(&mut self, kind: BlockKind) {
         self.flush();
         if let Some(item) = self.item.take() {
@@ -2064,7 +2127,7 @@ impl BlockBuilder {
         list.has_items = true;
     }
 
-    /// Widens the indent of an ordered list whose numbers have more than one digit.
+    /// Widens ordered-list indent for multi-digit indices.
     fn end_list(&mut self) {
         let Some(list) = self.lists.pop() else {
             return;
@@ -2362,7 +2425,7 @@ fn parse_markdown(input: &str) -> Parsed {
     Parsed { blocks: out.blocks, settled, has_definitions, open_fence }
 }
 
-/// Makes links of the web addresses written out in plain text.
+/// Auto-links bare URLs in plain text.
 fn link_addresses(spans: Vec<InlineSpan>) -> Vec<InlineSpan> {
     // Fast path: skip allocating when there are no adjacent `Text` spans and no `"http"`.
     let mut needs_merge = false;
@@ -2561,6 +2624,41 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn a_table_is_measured_anew_when_a_theme_brings_other_fonts() {
+        let ctx = egui::Context::default();
+        let mut wide = crate::theme::fonts_of(false);
+        for data in wide.font_data.values_mut() {
+            Arc::make_mut(data).tweak.scale = 1.5;
+        }
+        ctx.set_fonts(wide);
+        let p = Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let style = MdStyle { font_size: 13.0, code_font_size: 13.0, muted: false };
+        let source = "| Step | Before |\n|---|---|\n| Address | 1840 ms |\n";
+        let widths = |md: &CachedMarkdown| -> Vec<f32> {
+            let cells = md.blocks.iter().filter_map(|b| match &b.kind {
+                BlockKind::Table { rows, .. } => Some(rows.iter().flatten()),
+                _ => None,
+            });
+            cells.flatten().map(|cell| cell.natural_width.expect("measured").1).collect()
+        };
+        let show = |md: &mut CachedMarkdown| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                crate::ui::widgets::begin_frame(ui.ctx());
+                md.render(ui, &p, style, None);
+            });
+            output.textures_delta.clear();
+            widths(md)
+        };
+        let mut md = CachedMarkdown::from_text(source.to_owned());
+        let before = show(&mut md);
+        ctx.set_fonts(crate::theme::fonts_of(false));
+        crate::ui::widgets::expect_new_atlas();
+        let after = show(&mut md);
+        assert_ne!(before, after);
+        assert_eq!(after, show(&mut CachedMarkdown::from_text(source.to_owned())));
     }
 
     #[test]
@@ -2856,7 +2954,7 @@ mod tests {
             };
             let key = LayoutCacheKey::new(&Palette::for_theme(crate::theme::ThemeKind::Light), 14.0);
             let had: Vec<_> = rows.iter().flatten().map(|cell| cell.natural_width.is_some()).collect();
-            rows.iter_mut().flatten().for_each(|cell| cell.natural_width = Some((key, 1.0)));
+            rows.iter_mut().flatten().for_each(|cell| cell.natural_width = Some(((key, 1f32.to_bits(), 0), 1.0)));
             had
         };
         widths(&mut md);

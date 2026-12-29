@@ -54,7 +54,7 @@ struct Key {
     providers: usize,
 }
 
-/// A row of the breakdown, as it is shown.
+/// Rendered breakdown row.
 #[derive(Clone, Debug, Default)]
 struct Label {
     title: String,
@@ -126,7 +126,7 @@ fn plural(count: u64, noun: &str) -> String {
 /// `1234` as `1.23k`, with three digits at most.
 fn compact(number: f64) -> String {
     const UNITS: [(f64, &str); 4] = [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "k")];
-    // What rounds up to a thousand of a unit is one of the next.
+    // Promote values rounding up to 1000 to next unit.
     let unit = UNITS.iter().find(|(size, _)| number >= size * 0.9995);
     let Some((size, name)) = unit.filter(|_| number >= 999.5) else {
         return format!("{number:.0}");
@@ -200,7 +200,7 @@ fn provider_color(p: &Palette, provider: &str) -> Color32 {
     at.map_or(p.foreground_extra_muted, |at| colors[at])
 }
 
-/// The colour of a day in the calendar, from 0 for none to 4 for the busiest.
+/// Calendar heatmap color (0 = none .. 4 = busiest).
 fn level_color(p: &Palette, level: u8) -> Color32 {
     let (full, empty) = if p.dark {
         // Darker than the lowest level, which `surface3` is not.
@@ -739,7 +739,7 @@ fn show_chart(
         Pos2::new(area.right(), area.top() + CHART_HEIGHT),
     );
     let most = report.bars.iter().map(|bar| bar.total().of(metric)).fold(0.0, f64::max);
-    // Whole things have no fractions on their axis.
+    // Integer axes omit fractional ticks.
     let least = if metric == Metric::Cost { 0.0 } else { 4.0 };
     let top = nice_ceiling(most.max(least));
     let small = ui_font(Weight::Regular, 11.0);
@@ -814,7 +814,7 @@ fn paint_bar(
         let (from, mut to) = (y_of(below), y_of(below + value));
         below += value;
         let radius = if Some(at) == last {
-            // A day with little use can still be seen.
+            // Keep minimal-usage days visible.
             to = to.min(from - 1.5);
             let radius = (width * 0.4).min(4.0) as u8;
             CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 }
@@ -885,7 +885,7 @@ fn show_calendar(
         let (week, row) = ((at - skipped) / 7, at % 7);
         let min = grid + Vec2::new(pitch * week as f32, pitch * row as f32);
         if row == 0 && named != Some(day.month()) {
-            // The first column names its month only when the next one leaves room.
+            // Label first column's month only if next leaves room.
             let is_named = named.is_some() || day.day() <= 14;
             if is_named && min.x >= free_from && min.x + ui_row(24.0) < area.right() {
                 let at = Pos2::new(min.x, area.top() + months * 0.4);
@@ -1006,7 +1006,7 @@ fn paint_favorite(ui: &Ui, state: &AppState, area: Rect, favorite: &FavoriteCell
     line(area.left(), y(0.82), &favorite.detail, Weight::Regular, 11.5, p.foreground_muted);
 }
 
-/// What the tokens were, and what each kind cost.
+/// Token breakdown and per-kind costs.
 fn show_kinds(ui: &mut Ui, p: &Palette, report: &Report) {
     let (amount, cost) = (&report.total.amount, &report.total.dollars);
     let mut rows = vec![
@@ -1151,7 +1151,7 @@ fn paint_line(
     for (metric, _, right) in columns {
         let value = short_value(metric, line.sum.of(metric));
         let unpriced = metric == Metric::Cost && line.sum.unpriced > 0;
-        // A part of it has no price, so the cost is at least this.
+        // Unpriced items make total a lower bound.
         let value = match (unpriced, line.sum.dollars.total() > 0.0) {
             (true, true) => format!("{value}+"),
             (true, false) => "No price".to_owned(),
@@ -1250,7 +1250,7 @@ fn show_notes(
             .to_owned(),
     );
     notes.push(
-        "Grok and Cursor keep no token counts on this computer, and other agents are not read yet."
+        "Grok Build and Cursor keep no token counts on this computer, and other agents are not read yet."
             .to_owned(),
     );
     card(ui, &p, |ui| {

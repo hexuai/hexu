@@ -1,5 +1,4 @@
-//! Agents, workspaces and projects as compiled plugins read them, under the names of Paseo's SDK.
-//! A fact that is left out here is unknown to the plugin, and it may draw the wrong conclusion.
+//! Agent, workspace and project data under Paseo SDK names. Missing facts can mislead compiled plugins.
 
 use crate::protocol::{AgentSnapshot, ProjectDescriptor, WorkspaceDescriptor};
 use serde_json::{Value, json};

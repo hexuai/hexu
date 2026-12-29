@@ -1,5 +1,5 @@
 //! paseo-tp: Paseo in one file. It carries the programs and files of a release as a compressed
-//! archive, unpacks them once and becomes the `paseo` among them.
+//! archive, unpacks them once and runs the bundled `paseo-tp`.
 //!
 //! `paseo-tp --unpack=DIR` only unpacks, into a folder that must not exist yet. `tp` installs with it.
 const std = @import("std");
@@ -11,7 +11,7 @@ const payload = @embedFile("payload");
 /// Names the payload, so that another build unpacks beside the running one.
 const id = std.mem.trimEnd(u8, @embedFile("payload-id"), "\n");
 const windows = @import("builtin").os.tag == .windows;
-const program = if (windows) "paseo.exe" else "paseo";
+const program = if (windows) "paseo-tp.exe" else "paseo-tp";
 const unpack_flag = "--unpack=";
 
 pub fn main(init: std.process.Init) !void {
@@ -74,6 +74,8 @@ fn unpack(io: Io, arena: std.mem.Allocator, path: []const u8) !void {
         const buffer = try arena.alloc(u8, 8 * zstd.default_window_len);
         var files: zstd.Decompress = .init(&input, buffer, .{});
         try extract(io, arena, dir, &files.reader);
+        // Elsewhere the archive has `paseo` as a symbolic link, which needs a privilege on Windows.
+        if (windows) try dir.copyFile(program, dir, "paseo.exe", io, .{});
     }
     try cwd.rename(stage, cwd, path, io);
 }

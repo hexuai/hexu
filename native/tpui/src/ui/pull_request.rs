@@ -7,7 +7,7 @@ use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::subagents::{Mark, pill};
 use crate::ui::widgets::{
-    MENU_ROW_HEIGHT, MenuRow, cached_no_wrap_galley, hover_fill, menu_row, menu_separator, paint_icon,
+    menu_row_height, MenuRow, cached_no_wrap_galley, hover_fill, menu_row, menu_separator, paint_icon,
     paint_truncated_text, row_galley_top, segmented_control, text_tooltip, tooltip, truncated_galley,
     wrapped_galley,
 };
@@ -211,7 +211,7 @@ fn show_menu(ui: &mut Ui, p: &Palette, pull: &PullRequest, forge: &str) {
         menu_separator(ui, p);
         let filter_id = ui.make_persistent_id((&pull.url, "check_filter"));
         let selected = show_check_summary(ui, p, &checks, filter_id);
-        let height = (checks.len() as f32 * ui_row(MENU_ROW_HEIGHT)).min(ui_row(CHECKS_HEIGHT));
+        let height = (checks.len() as f32 * menu_row_height()).min(ui_row(CHECKS_HEIGHT));
         egui::ScrollArea::vertical()
             .id_salt((filter_id, selected.map(|group| group as u8)))
             .max_height(height)
@@ -310,7 +310,7 @@ fn show_heading(ui: &mut Ui, p: &Palette, pull: &PullRequest) {
 /// A line of the menu with a coloured icon and a short note at its end. Returns whether it was
 /// clicked, which only a line with a link can be.
 fn show_line(ui: &mut Ui, p: &Palette, icon: Icon, tint: Color32, text: &str, note: &str, link: bool) -> bool {
-    let size = Vec2::new(ui.available_width(), ui_row(MENU_ROW_HEIGHT));
+    let size = Vec2::new(ui.available_width(), menu_row_height());
     let sense = if link { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hot = link && (resp.hovered() || resp.has_focus());
@@ -430,7 +430,7 @@ mod tests {
             }
             height
         };
-        let row = ui_row(MENU_ROW_HEIGHT);
+        let row = menu_row_height();
         assert_eq!((row, row), (height(2) - height(1), height(3) - height(2)));
     }
 

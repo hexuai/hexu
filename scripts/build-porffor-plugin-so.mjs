@@ -65,7 +65,8 @@ try {
     `
 // --- Runtime input state (updated on every paseo_plugin_eval call) ---
 export let __hostInput = {};
-export const __requestedSubscriptions = [];
+// What the plugin listens to, by a number that the app sends each event with.
+const __subs = {};
 export const __hostEffects = [];
 // How many of them the host has. A promise can add one once the output is written.
 let __sentEffects = 0;
@@ -75,7 +76,6 @@ let __pathStack = [];
 let __childCounters = [0];
 let __activePath = "root";
 let __hookCursor = 0;
-let __subTriggered = false;
 let __pendingEffects = [];
 let __pressCallbacks = {};
 let __inputCallbacks = {};
@@ -158,13 +158,16 @@ function __keepUnchanged(input, before) {
 
 export function __beginFrame(input) {
   __hostInput = __keepUnchanged(input || {}, __hostInput);
-  __requestedSubscriptions.length = 0;
   __hostEffects.splice(0, __sentEffects);
   __sentEffects = 0;
   __comboboxQueried = {};
   __comboboxDirty = false;
   const answers = __hostInput.answers || [];
   for (let i = 0; i < answers.length; i++) {
+    if (answers[i].sub !== undefined) {
+      __hear(answers[i]);
+      continue;
+    }
     const call = __calls[answers[i].call];
     if (!call) continue;
     delete __calls[answers[i].call];
@@ -220,6 +223,60 @@ function __call(name, input) {
   return __ask(name, { kind: "rpc", method: name, input: input || {} });
 }
 
+/** Listens to the plugin's server code until the returned function is called. */
+function __subscribe(def, input, onEvent, options) {
+  const id = ++__callSeq;
+  let isLive = null;
+  const ready = new Promise((resolve) => { isLive = resolve; });
+  __subs[id] = {
+    id,
+    name: (def && def.name) || "",
+    input: input || {},
+    onEvent,
+    onClosed: options && options.onClosed,
+    isLive,
+  };
+  const release = () => {
+    delete __subs[id];
+  };
+  release.ready = ready;
+  release.release = () => {
+    release();
+    return Promise.resolve();
+  };
+  return release;
+}
+
+export function __subscriptions() {
+  const ids = Object.keys(__subs);
+  const list = [];
+  for (let i = 0; i < ids.length; i++) {
+    const sub = __subs[ids[i]];
+    list.push({ id: sub.id, name: sub.name, input: sub.input });
+  }
+  return list;
+}
+
+function __hear(news) {
+  const sub = __subs[news.sub];
+  if (!sub) return;
+  try {
+    if (news.kind === "live") {
+      sub.isLive();
+    } else if (news.kind === "event") {
+      sub.onEvent(news.event);
+      __stateChanged = true;
+    } else {
+      delete __subs[news.sub];
+      if (typeof sub.onClosed === "function") {
+        sub.onClosed(typeof news.error === "string" ? { error: new Error(news.error) } : {});
+      }
+    }
+  } catch (e) {
+    __hostEffects.push({ kind: "toast", message: "Plugin event error: " + e });
+  }
+}
+
 function __unsupported(name) {
   return Promise.reject(new Error(name + " is not available in tpui"));
 }
@@ -268,7 +325,7 @@ export function __currentRun() {
   return __run;
 }
 
-export function __beginSurface(surfaceKey, again) {
+export function __beginSurface(surfaceKey, again, layout) {
   // An action has the same number however many passes its surface needs.
   if (again) __cbSeq = __surfaceActions;
   else __surfaceActions = __cbSeq;
@@ -277,10 +334,10 @@ export function __beginSurface(surfaceKey, again) {
   __childCounters = [0];
   __activePath = surfaceKey;
   __hookCursor = 0;
-  __subTriggered = false;
   __pendingEffects = [];
-  const baseW = (__hostInput.layout && typeof __hostInput.layout.width === "number" && __hostInput.layout.width > 0)
-    ? __hostInput.layout.width
+  const surfaceLayout = layout || __hostInput.layout;
+  const baseW = (surfaceLayout && typeof surfaceLayout.width === "number" && surfaceLayout.width > 0)
+    ? surfaceLayout.width
     : 1000;
   __availWidthStack = [baseW];
   __onLayoutSeq = 0;
@@ -388,10 +445,6 @@ export function __takeComboboxDirty() {
   if (!__comboboxDirty) return 0;
   __comboboxDirty = false;
   return 1;
-}
-
-export function __didSubTrigger() {
-  return __subTriggered;
 }
 
 let __cidSeq = 1;
@@ -1247,15 +1300,34 @@ export function WorkspaceRowBadge(props) {
   return { kind: "badge", text: (props && props.label) || "" };
 }
 
+/** The name of an icon that is given as a name or as a component. */
+function __iconName(icon) {
+  if (typeof icon === "string") return icon;
+  if (typeof icon !== "function") return "";
+  try {
+    const rendered = __renderElement(icon({ size: 14 }));
+    if (rendered && rendered.kind === "icon" && typeof rendered.name === "string") return rendered.name;
+  } catch {}
+  return "";
+}
+
 export function SidebarFooterIcon(props) {
-  const icon = props && props.icon ? "" + props.icon : "";
+  const icon = __iconName(props && props.icon);
   const label = (props && (props.label || props.accessibilityLabel)) ? "" + (props.label || props.accessibilityLabel) : "";
-  const badgeText = props && props.badge && props.badge.text ? "" + props.badge.text : "";
-  const children = [];
-  if (icon) children.push({ kind: "icon", name: icon });
-  if (label) children.push({ kind: "text", text: label });
-  if (badgeText) children.push({ kind: "badge", text: badgeText });
-  return { kind: "hstack", children };
+  const badge = props && props.badge && props.badge.text ? props.badge : null;
+  let actionId = "";
+  if (typeof (props && props.onPress) === "function") {
+    actionId = "p_" + (__cbSeq++);
+    __pressCallbacks[actionId] = props.onPress;
+  }
+  const node = { kind: "pill", icon, label, tooltip: label, actionId, active: !!(props && props.active) };
+  if (badge) {
+    node.badge = "" + badge.text;
+    node.tone = badge.tone || "accent";
+    const spoken = badge.accessibilityLabel || node.badge;
+    node.tooltip = label ? label + ", " + spoken : spoken;
+  }
+  return node;
 }
 
 export function SidebarRow(props) {
@@ -1320,17 +1392,7 @@ export function ComposerPill(props) {
     || extractText((props && props.children) || "")
     || "";
   const tooltip = displayString(props && (props.accessibilityLabel || props.tooltip || props.title)) || label;
-  let icon = "";
-  if (props && typeof props.icon === "string") {
-    icon = props.icon;
-  } else if (props && typeof props.icon === "function") {
-    try {
-      const rendered = __renderElement(props.icon({ size: 14 }));
-      if (rendered && rendered.kind === "icon" && typeof rendered.name === "string") {
-        icon = rendered.name;
-      }
-    } catch {}
-  }
+  const icon = __iconName(props && props.icon);
   let actionId = (props && (props.actionId || props.id)) || "";
   if (typeof (props && props.onPress) === "function") {
     actionId = "p_" + (__cbSeq++);
@@ -1873,18 +1935,31 @@ export function useAgent(agentId, selector) {
   return typeof selector === "function" ? selector(agent) : agent;
 }
 
+const __CONNECTING = { status: "connecting" };
+const __LIVE = { status: "live" };
+const __CLOSED = { status: "closed" };
 export function useSubscription(def, input, onEvent) {
+  const latest = useRef(onEvent);
+  latest.current = onEvent;
+  const [state, setState] = useState(__CONNECTING);
   const name = (def && def.name) || "";
-  __requestedSubscriptions.push({ name, input });
-  const events = __hostInput.subscriptionEvents && __hostInput.subscriptionEvents[name];
-  if (Array.isArray(events) && typeof onEvent === "function") {
-    for (let i = 0; i < events.length; i++) {
-      onEvent(events[i]);
-      __subTriggered = true;
-    }
-    return { status: "open" };
-  }
-  return { status: "connecting" };
+  useEffect(() => {
+    let active = true;
+    setState(__CONNECTING);
+    const release = __subscribe(def, input, (event) => latest.current(event), {
+      onClosed: (closed) => {
+        if (active) setState(closed.error ? { status: "error", error: closed.error } : __CLOSED);
+      },
+    });
+    release.ready.then(() => {
+      if (active) setState((now) => (now === __CONNECTING ? __LIVE : now));
+    });
+    return () => {
+      active = false;
+      release();
+    };
+  }, [name, JSON.stringify(input || {})]);
+  return state;
 }
 
 const __rpcs = {};
@@ -2009,13 +2084,17 @@ export function useWorkspaceLayout() {
 }
 const __modalApi = { open: () => {}, close: () => {} };
 export function useModal() { return __modalApi; }
+function __setPrompt(text) {
+  __hostEffects.push({ kind: "setComposerText", text: "" + (text || "") });
+}
 export function useComposer() {
   const aid = __hostInput.agentId || "";
   const agent = (aid && __hostInput.agents && __hostInput.agents[aid]) || __hostInput.agent || { id: aid, provider: "", metadata: {} };
   return {
-    context: aid ? "agent" : "new",
-    text: __hostInput.composerText || "",
-    setText: (text) => { __hostEffects.push({ kind: "setComposerText", text: "" + (text || "") }); },
+    context: aid ? "agent" : "new-workspace",
+    prompt: __hostInput.composerText || "",
+    setPrompt: __setPrompt,
+    attachments: [],
     metadata: (agent && agent.metadata) || {},
     setMetadata: () => __unsupported("setMetadata"),
     agent,
@@ -2051,6 +2130,11 @@ function __createPaseoApi() {
         archive: () => {
           __hostEffects.push({ kind: "archiveAgent", agentId: "" + id });
           return syncPromise(undefined);
+        },
+        send: (message) => {
+          const text = typeof message === "string" ? message : message && message.text;
+          if (typeof text !== "string") return __unsupported("Sending this message");
+          return __ask("agents.send", { kind: "sendMessage", agentId: "" + id, text });
         },
         setMetadata: () => __unsupported("setMetadata"),
       }),
@@ -2220,6 +2304,7 @@ function __addCommand(def, id, title, run) {
     context: def.context || "global",
     hint: typeof def.argumentHint === "string" ? def.argumentHint : "",
   };
+  if (typeof def.action === "string" && typeof run !== "function") command.action = def.action;
   __commands.push(command);
   if (typeof run === "function") __commandCallbacks[id] = run;
   return () => {
@@ -2229,9 +2314,43 @@ function __addCommand(def, id, title, run) {
     if (__commandCallbacks[id] === run) delete __commandCallbacks[id];
   };
 }
+const __actions = {};
+/**
+ * The commands as the app lists them. An item for an action has the title of the action and runs it.
+ * An action without an item is listed itself, as the app has no keys for it. One without a run function needs
+ * a handler of an open page, which the app does not have.
+ */
+export function __listCommands() {
+  const list = [];
+  const itemOf = {};
+  for (let i = 0; i < __commands.length; i++) {
+    const command = __commands[i];
+    if (!command.action) {
+      list.push(command);
+      continue;
+    }
+    itemOf[command.action] = true;
+    const action = __actions[command.action];
+    if (!action || typeof action.run !== "function") continue;
+    __commandCallbacks[command.id] = action.run;
+    list.push(Object.assign({}, command, { title: command.title || __commandTitle(action.title), context: action.context || "global" }));
+  }
+  const ids = Object.keys(__actions);
+  for (let i = 0; i < ids.length; i++) {
+    const action = __actions[ids[i]];
+    if (itemOf[ids[i]] || typeof action.run !== "function") continue;
+    __commandCallbacks[action.id] = action.run;
+    list.push({ id: action.id, title: __commandTitle(action.title), context: action.context || "global", hint: "" });
+  }
+  return list;
+}
+function __commandTitle(title) {
+  return typeof title === "string" ? title : "";
+}
 export const __badges = [];
 export const __chatFooters = [];
 export const __sidebarItems = [];
+export const __footerIcons = [];
 export const __composerItems = [];
 export const __attachmentSources = [];
 
@@ -2247,8 +2366,11 @@ export function createPluginContext() {
     addFilePanel() { return () => {}; },
     addSettingsScreen(def) { __settingsScreens.push(def); return () => {}; },
     addTheme(def) { __themes.push(def); return () => {}; },
-    addCommandCenterItem: (def) => __addCommand(def, def.id, def.title, def.onSelect || __commandCallbacks[def.action]),
-    addAction: (def) => __addCommand(def, def.id, def.title, def.onSelect || def.run || def.onPress),
+    addCommandCenterItem: (def) => __addCommand(def, def.id, def.title, def.onSelect),
+    addAction(def) {
+      __actions[def.id] = def;
+      return () => { if (__actions[def.id] === def) delete __actions[def.id]; };
+    },
     addKeybinding: noop,
     addSlashCommand: (def) => __addCommand(def, "/" + (def.name || def.id), def.description, def.onSubmit),
     addWorkspaceRowBadgeItem(def) { __badges.push(def); return () => {}; },
@@ -2265,7 +2387,13 @@ export function createPluginContext() {
       return () => {};
     },
     addSidebarHeaderItem(def) { __sidebarItems.push(def); return () => {}; },
-    addSidebarFooterIcon(def) { __sidebarItems.push(def); return () => {}; },
+    addSidebarFooterIcon(def) {
+      __footerIcons.push(def);
+      return () => {
+        const at = __footerIcons.indexOf(def);
+        if (at >= 0) __footerIcons.splice(at, 1);
+      };
+    },
     addSidebarFooterItem(def) { __sidebarItems.push(def); return () => {}; },
     addComposerItem(def) { __composerItems.push(def); return () => {}; },
     addComposerPillItem(def) { __composerItems.push(def); return () => {}; },
@@ -2275,7 +2403,7 @@ export function createPluginContext() {
     addComposerPill(def) { __composerItems.push(def); return () => {}; },
     addHeaderButton() { return { remove() {}, update() {} }; },
     addWorkspaceHeaderButton() { return { remove() {}, update() {} }; },
-    subscribe: noop,
+    subscribe: __subscribe,
     onSettingsChange: noop,
   };
 }
@@ -2332,6 +2460,7 @@ export function createPluginContext() {
     `
 import {
   createPluginContext,
+  Platform,
   useTheme,
   __renderElement,
   __beginFrame,
@@ -2342,7 +2471,6 @@ import {
   __openPopover,
   __letSleep,
   __runEffects,
-  __didSubTrigger,
   __takeComboboxDirty,
   __takeStateChanged,
   __sendEffects,
@@ -2351,13 +2479,14 @@ import {
   __panels,
   __settingsScreens,
   __themes,
-  __commands,
+  __listCommands,
   __badges,
   __chatFooters,
   __sidebarItems,
+  __footerIcons,
   __composerItems,
   __attachmentSources,
-  __requestedSubscriptions,
+  __subscriptions,
   __hostEffects,
 } from ${JSON.stringify(shimPath)};
 import contribute from ${JSON.stringify(absInput)};
@@ -2383,11 +2512,11 @@ function renderComponent(surfaceKey, Comp, props) {
   try {
     let tree = null;
     for (let pass = 0; pass < 3; pass++) {
-      __beginSurface(surfaceKey, pass > 0);
+      __beginSurface(surfaceKey, pass > 0, props.layout && props.layout.width ? props.layout : undefined);
       tree = __renderElement(Comp(props));
       if (Array.isArray(tree)) tree = { kind: "vstack", children: tree };
       __runEffects();
-      if (!__takeStateChanged() && !__didSubTrigger()) break;
+      if (!__takeStateChanged()) break;
     }
     __endSurface(surfaceKey);
     return tree || null;
@@ -2427,7 +2556,7 @@ export function __paseo_render_frame() {
       params: parsedInput.params || {},
       theme: useTheme(),
       host: parsedInput.host || { id: "local", label: "Local Daemon", status: "online" },
-      layout: { compact: !!(parsedInput.layout && parsedInput.layout.compact), platform: "native" },
+      layout: { compact: !!(parsedInput.layout && parsedInput.layout.compact), platform: Platform.OS },
       currentScreen: parsedInput.currentScreen || null,
       openScreen(opts) {
         if (opts && opts.screenId) {
@@ -2459,7 +2588,14 @@ export function __paseo_render_frame() {
       const s = allSurfaces[i];
       const Comp = s.Component || s.component;
       const asleep = __letSleep("screen:" + i, s.id || "main");
-      const tree = asleep ? undefined : renderComponent("screen:" + i, Comp, commonProps);
+      const workspaceScoped = s.workspaceScope === "sortie";
+      const explorer = workspaceScoped ? parsedInput.sortieExplorer : null;
+      const props = explorer ? Object.assign({}, commonProps, {
+        workspaceId: explorer.workspaceId,
+        params: { workspaceId: explorer.workspaceId },
+        layout: { width: explorer.width, compact: true, platform: Platform.OS },
+      }) : commonProps;
+      const tree = asleep ? undefined : renderComponent("screen:" + i, Comp, props);
       if (asleep || tree) {
         const entry = {
           id: s.id || "main",
@@ -2467,6 +2603,8 @@ export function __paseo_render_frame() {
           tree,
           asleep,
         };
+        if (workspaceScoped) entry.workspaceScoped = true;
+        if (explorer) entry.workspaceId = explorer.workspaceId;
         if (typeof s.icon === "string" && s.icon) entry.icon = s.icon;
         if (i >= mainCount) entry.isSettings = true;
         renderedScreens.push(entry);
@@ -2502,22 +2640,26 @@ export function __paseo_render_frame() {
       }
     }
 
-    const renderedComposer = [];
-    for (let i = 0; i < __composerItems.length; i++) {
-      const item = __composerItems[i];
-      const key = "composer:" + i;
-      const tree = renderComponent(key, item.Component || item.component, __withPopover(key, commonProps));
-      if (tree) {
-        const entry = { id: item.id || "composer", title: item.title || "Composer", tree };
+    const renderWithPopovers = (surface, items, title) => {
+      const rendered = [];
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        const key = surface + ":" + i + ":" + (item.id || "");
+        const tree = renderComponent(key, item.Component || item.component, __withPopover(key, commonProps));
+        if (!tree) continue;
+        const entry = { id: item.id || surface, title: resolveTitle(item.title, title), tree };
         const open = __openPopover(key);
         if (open) {
           const props = Object.assign({}, commonProps, { close: open.close });
           entry.popover = renderComponent(open.key, open.Content, props);
           entry.closeId = open.closeId;
         }
-        renderedComposer.push(entry);
+        rendered.push(entry);
       }
-    }
+      return rendered;
+    };
+    const renderedFooterIcons = renderWithPopovers("footer-icon", __footerIcons, "");
+    const renderedComposer = renderWithPopovers("composer", __composerItems, "Composer");
 
     // From here on a change comes from an answer, and shows only with another round.
     __takeStateChanged();
@@ -2526,11 +2668,12 @@ export function __paseo_render_frame() {
       badges: renderedBadges,
       chatFooters: renderedFooters,
       sidebarItems: renderedSidebar,
+      footerIcons: renderedFooterIcons,
       composerItems: renderedComposer,
       themes: __themes,
-      commands: __commands,
+      commands: __listCommands(),
       attachmentSources: __attachmentSources,
-      subscriptions: __requestedSubscriptions,
+      subscriptions: __subscriptions(),
       effects: __sendEffects(),
       gen: __currentRun(),
       wakeMs: globalThis.__paseoNextTimer(),

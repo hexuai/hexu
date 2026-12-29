@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 
 const RAIL_HIT_W: f32 = 28.0;
-/// The empty space beside the conversation that the rail needs.
+/// Side margin required by turn rail.
 pub const MARGIN: f32 = RAIL_HIT_W + 12.0;
 const TICK_IDLE_W: f32 = 8.0;
 const TICK_ACTIVE_W: f32 = 15.0;
@@ -37,7 +37,7 @@ const PREVIEW_TEXT_LIMIT: usize = 256;
 const SPRING_TAU: f32 = 0.052;
 const SPRING_STOP: f32 = 0.4;
 
-/// Which side of the conversation viewport the rail sits on.
+/// Viewport side hosting the rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RailSide {
     Right,
@@ -194,7 +194,7 @@ fn answer_preview(md: &CachedMarkdown) -> String {
         )
 }
 
-/// Returns the index of the turn currently anchored near the top of the viewport.
+/// Index of turn anchored near viewport top.
 fn active_turn_index(turns: &[TurnMark<'_>], scroll_y: f32, view_h: f32, content_h: f32) -> usize {
     if turns.is_empty() {
         return 0;

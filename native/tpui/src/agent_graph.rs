@@ -23,7 +23,7 @@ mod store;
 const READERS: usize = 3;
 /// How long after a read the history of a working agent is read again.
 const REREAD: Duration = Duration::from_secs(4);
-/// How far before the last look agents are listed again, because clocks differ.
+/// Lookback window for re-listing agents (absorbs clock skew).
 const LOOK_BACK: i64 = 24 * 3600;
 /// Points kept of how a history grew.
 const GROWTH_POINTS: usize = 96;
@@ -35,7 +35,7 @@ pub const BUCKETS: usize = 160;
 const REST: f32 = 0.02;
 /// At most this many steps push overlapping agents apart after a change.
 const SPREAD_STEPS: u16 = 200;
-/// The layout leaves every agent room for this many entries, so that short histories grow in place.
+/// Entries reserved per agent so short histories grow in place.
 const ROOM_ENTRIES: u64 = 1000;
 /// How fast agents and projects follow the layout.
 const FOLLOW: f32 = 3.2;
@@ -90,7 +90,7 @@ impl Mul<f32> for Vec3 {
     }
 }
 
-/// A number from 0 to 1 that is always the same for `seed`.
+/// Deterministic `[0, 1]` value from `seed`.
 pub fn chance(seed: u32) -> f32 {
     let mut x = seed.wrapping_mul(0x9E37_79B9) ^ 0x5bd1_e995;
     x ^= x >> 15;
@@ -126,7 +126,7 @@ pub struct Talk {
     pub text: String,
 }
 
-/// What the graph takes from a page of an agent's history.
+/// Graph metrics extracted from one history page.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HistoryRead {
@@ -146,7 +146,7 @@ pub struct HistoryRead {
 }
 
 impl HistoryRead {
-    /// Reads the payload of a `fetch_agent_timeline_response`. `None` if it reports an error.
+    /// Parses `fetch_agent_timeline_response` payload (`None` on error).
     pub fn from_page(payload: &Value) -> Option<Self> {
         if payload.get("error").is_some_and(|error| !error.is_null()) {
             return None;
@@ -254,8 +254,8 @@ fn talk(item: &Value, at: i64) -> Option<Talk> {
     }
 }
 
-/// Puts the points in order and halves them until few enough are left. The first and the last
-/// stay. Clocks jump and entries arrive late, but a history only ever grows.
+/// Sort points and keep counts nondecreasing despite clock jumps and late entries. Halve until they fit,
+/// preserving endpoints.
 fn tidy(points: &mut Vec<(i64, u64)>) {
     points.sort_unstable();
     let mut most = 0;
@@ -287,7 +287,7 @@ struct History {
     /// Without its messages, which are in `heard`.
     read: HistoryRead,
     heard: BTreeMap<Speaker, Heard>,
-    /// The last activity of the agent when this was asked for.
+    /// Agent's last activity timestamp when requested.
     of: i64,
     at: Instant,
 }
@@ -312,30 +312,30 @@ impl History {
     }
 }
 
-/// Everything the graph has learned, and the galaxy made from it.
+/// Graph state and the resulting galaxy layout.
 #[derive(Default)]
 pub struct AgentGraph {
     pub archived: HashMap<String, AgentEntry>,
-    /// Every agent that was read, as it is shown once Paseo no longer lists it.
+    /// All read agents (retained after Paseo stops listing them).
     known: HashMap<String, AgentEntry>,
     /// The daemon whose agents these are.
     server: Option<String>,
     memory: Option<Memory>,
     is_recalling: bool,
-    /// Whether Paseo has listed the agents that are not archived.
+    /// True once Paseo lists non-archived agents.
     is_listed: bool,
-    /// When the archived agents were last listed, in Unix seconds, and when they were asked for.
+    /// Last full archive listing (Unix seconds) and when it was requested.
     looked: Option<i64>,
     asked: i64,
     archive_asked: bool,
     histories: HashMap<String, History>,
-    /// Agents whose history is on its way, with their last activity when it was asked for.
+    /// Pending history reads and each agent’s last activity when requested.
     reading: HashMap<String, i64>,
     /// Changes with every read.
     revision: u64,
     /// Messages that came while the graph was open.
     arrivals: Vec<(Speaker, String)>,
-    /// When the galaxy was last brought up to date, and how long that took.
+    /// Last galaxy sync time and duration.
     synced: Option<(Instant, Duration)>,
     pub galaxy: Galaxy,
     pub view: crate::ui::agent_graph::View,
@@ -452,7 +452,7 @@ impl AgentGraph {
     }
 
     fn kept(&self, agents: &HashMap<String, AgentEntry>, id: &str) -> Option<Kept> {
-        // One that could not be read is asked for again next time.
+        // Retry unreadable histories on the next pass.
         let history = self.histories.get(id).filter(|history| history.read.entries > 0);
         Some((store::retired(self.entry(agents, id)?), history.cloned()))
     }
@@ -468,7 +468,7 @@ impl AgentGraph {
         let at = Instant::now();
         self.revision += 1;
         let Some(mut read) = read else {
-            // Counts as read, or it would be asked for again at once.
+            // Mark read to avoid immediate retry.
             let new = || History::new(HistoryRead::default(), of, at);
             let known = self.histories.entry(agent_id).or_insert_with(new);
             (known.of, known.at) = (of, at);
@@ -532,7 +532,7 @@ impl AgentGraph {
         next
     }
 
-    /// How many histories were read, and how many there are.
+    /// `(read, total)` history counts.
     pub fn progress(&self, agents: &HashMap<String, AgentEntry>) -> (usize, usize) {
         let ids = agents.keys().chain(self.archived.keys());
         ids.fold((0, 0), |(read, all), id| {
@@ -605,7 +605,7 @@ impl AgentGraph {
 pub struct System {
     pub name: String,
     pub color: Color32,
-    /// Where the layout has it, and its reach there. Without agents it has no reach.
+    /// Layout position and reach (0 if empty).
     place: Vec3,
     reach: f32,
     /// Where it is drawn. Follows `place` and `reach`.
@@ -654,9 +654,9 @@ pub struct Body {
     /// Background tasks that run.
     pub tasks: usize,
     pub seed: u32,
-    /// Generations between this agent and the one that nobody started.
+    /// Generations from the root agent.
     depth: u8,
-    /// Where the layout has it, from the middle of its system.
+    /// Layout offset from the system center.
     place: Vec3,
     /// Where it is drawn. Follows `place`.
     pub at: Vec3,
@@ -669,7 +669,7 @@ pub struct Body {
     pub shock: f32,
     /// How far it is lit: 1 for the agent one looks at.
     pub lit: f32,
-    /// How far it steps back because another agent is lit that it has nothing to do with.
+    /// Dimming when an unrelated agent is highlighted.
     pub dimmed: f32,
     /// How much of its name shows.
     pub named: f32,
@@ -689,7 +689,7 @@ impl Body {
         self.growth[..end].last().map_or(0.0, |&(_, count)| count as f32)
     }
 
-    /// How far it reaches from the middle of its system.
+    /// Reach from the system center.
     fn reach(&self) -> f32 {
         flat(self.place).length() + self.room()
     }
@@ -786,7 +786,7 @@ const FLIGHT_SECS: f32 = 1.5;
 struct Names {
     /// Those an agent started.
     own: HashMap<usize, HashMap<String, usize>>,
-    /// `None` where two share the title, which leaves open who it was.
+    /// `None` when ambiguous (duplicate titles).
     all: HashMap<String, Option<usize>>,
 }
 
@@ -805,7 +805,7 @@ pub struct Galaxy {
     /// Reusable scratch buffers for `settle()` physics ticks (avoids per-frame heap allocations).
     settle_sizes: Vec<f32>,
     settle_members: Vec<Vec<usize>>,
-    /// Entries written per bucket of the span, as a share of the busiest.
+    /// Entries per time bucket relative to the busiest bucket.
     pub activity: Vec<f32>,
     /// The first agent and now, in Unix seconds.
     pub span: (i64, i64),
@@ -1025,7 +1025,7 @@ impl Galaxy {
         self.crowded = SPREAD_STEPS;
     }
 
-    /// The place closest to `near` where a new agent of `system` overlaps none, searched from `turn` on.
+    /// Closest free position to `near` for a new agent of `system`, searching from `turn`.
     fn free_place(&self, system: usize, near: Vec3, turn: f32) -> Vec3 {
         let own = radius_of(ROOM_ENTRIES as f32) + 9.0;
         let taken: Vec<(Vec3, f32)> =
@@ -1383,7 +1383,7 @@ impl Galaxy {
         }
     }
 
-    /// The bodies that `at` started, was started by, wrote to or heard from, and itself.
+    /// Bodies related to `at` (parent, children, message peers) plus itself.
     pub fn around(&self, at: usize, time: i64) -> HashSet<usize> {
         if let Some(incident) = self.link_adj.get(at) {
             let mut out = HashSet::with_capacity(incident.len() + 1);
@@ -1406,7 +1406,7 @@ impl Galaxy {
     }
 }
 
-/// The point closest to `near` that keeps its distance to every `taken` one, searched from `turn` on.
+/// Closest point to `near` clear of `taken` circles, searching from `turn`.
 fn free_spot(taken: &[(Vec3, f32)], near: Vec3, turn: f32) -> Vec3 {
     let mut out = 0.0;
     loop {
@@ -1589,7 +1589,7 @@ mod tests {
             Self(std::env::temp_dir().join(format!("tpui-graph-{name}-{}.db", std::process::id())))
         }
 
-        /// A graph with what is kept about the agents of `server`, as after a start of the app.
+        /// Loads the cached graph for `server` as at startup.
         fn recall(&self, server: &str) -> AgentGraph {
             let mut graph = AgentGraph::default();
             graph.take(store::Store::open(&self.0, server).unwrap().recall(10).unwrap());
@@ -1623,7 +1623,7 @@ mod tests {
         graph.learn("c".into(), None);
         let mut kept = store::Store::open(&temp.0, "here").unwrap();
         kept.keep(["a", "b", "c"].map(|id| graph.kept(&agents, id).unwrap()).into(), 77);
-        // An agent that is only listed again keeps its history.
+        // Re-listing an agent preserves its history.
         kept.keep(vec![(store::retired(&agents["b"]), None)], 78);
 
         // Paseo lists none but a new one.
@@ -1687,7 +1687,7 @@ mod tests {
         };
         graph.learn("a".into(), Some(HistoryRead::default()));
         assert_eq!(known(&graph), (50, vec![100, 200]));
-        // The end of the old history was imported again, and one message is new.
+        // Re-imported history tail with one new message.
         graph.learn("a".into(), Some(read(3, &[(200, 2), (300, 3)], &[200, 300])));
         assert_eq!(known(&graph), (50, vec![100, 200, 300]));
         assert_eq!(graph.histories["a"].read.growth, [(100, 20), (200, 50), (300, 50)]);
@@ -1734,7 +1734,7 @@ mod tests {
         assert_eq!(galaxy.around(at("a"), i64::MAX), HashSet::from([at("a"), at("b"), at("c")]));
     }
 
-    /// Agents with the seconds after the first at which they were created.
+    /// Builds agents with creation times in seconds after the first.
     fn agents_from(list: &[(&str, Option<&str>, i64)]) -> (HashMap<String, AgentEntry>, i64) {
         let first = seconds("2026-01-01T00:00:00Z").unwrap();
         let mut agents = agents(&list.iter().map(|(id, parent, _)| (*id, "p", *parent)).collect::<Vec<_>>());
@@ -1808,7 +1808,7 @@ mod tests {
             at: first + at,
             text: text.into(),
         };
-        // Out of order, as when a history was copied or a clock was set.
+        // Out of order (copied history or clock jump).
         let to_a = vec![says("b", 70, "newest"), says("b", 60, "older"), says("b", 10, "too early")];
         graph.learn("a".into(), Some(HistoryRead { entries: 6, talks: to_a, ..Default::default() }));
         let to_c = vec![says("a", 20, "copied")];

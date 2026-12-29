@@ -13,7 +13,7 @@ use crate::ui::scratch::{folder_name, rounded, time_ago};
 use crate::ui::units::project_label;
 use crate::ui::widgets::{
     copy_icon, empty_state, lines_tooltip, mark_copied, muted, paint_cached_text, paint_hover,
-    paint_icon, paint_project_icon, paint_spinner, paint_vertical_rule, segmented_control,
+    paint_disclosure, paint_icon, paint_project_icon, paint_spinner, paint_vertical_rule, segmented_control,
 };
 use egui::{Align2, Color32, Pos2, Rect, Sense, Ui, Vec2};
 use fastframe_fonts::Weight;
@@ -344,10 +344,9 @@ fn show_group(
     }
     paint_hover(ui, p, resp.id, rect, rounded(corners), hovered);
     flow::opens(&resp);
-    let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
     let tint = if hovered { p.foreground } else { p.foreground_muted };
     let left = rect.left() + FIRST_CHEVRON_X;
-    paint_icon(ui, chevron, Pos2::new(left, cy), 14.0, tint);
+    paint_disclosure(ui, p, Pos2::new(left, cy), open, tint);
     let icon_at = Pos2::new(left + 22.0, cy);
     if group.folder.is_empty() {
         paint_icon(ui, provider_icon(group.provider), icon_at, 16.0, p.foreground_muted);

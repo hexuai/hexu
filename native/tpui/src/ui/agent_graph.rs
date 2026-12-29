@@ -40,7 +40,7 @@ const PLATE: Color32 = Color32::from_rgba_premultiplied(12, 14, 22, 226);
 const MARGIN: f32 = 14.0;
 const CARD_WIDTH: f32 = 296.0;
 const BAR_HEIGHT: f32 = 58.0;
-/// How long the whole time line takes to play, in seconds.
+/// Full timeline replay duration (s).
 const REPLAY_SECS: f64 = 30.0;
 /// Bodies with a name at once.
 const MOST_NAMES: usize = 26;
@@ -84,7 +84,7 @@ impl Camera {
         (self.yaw * (1.0 - flat), egui::lerp(self.pitch..=FRAC_PI_2, flat))
     }
 
-    /// Where the point is that the camera looks at.
+    /// Camera look-at target.
     fn middle(&self, view: Rect) -> Pos2 {
         view.center() - Vec2::new(0.0, RAISED * view.height() * (1.0 - smooth(self.flat)))
     }
@@ -260,7 +260,7 @@ pub struct View {
     now: Camera,
     goal: Camera,
     is_flat: bool,
-    /// The user chose where to look, so the camera no longer keeps everything in view.
+    /// User moved camera manually (disables auto-framing).
     moved: bool,
     /// The camera stays with the chosen agent.
     follows: bool,
@@ -269,17 +269,17 @@ pub struct View {
     aimed: (Option<String>, f64),
     /// The agent the pointer rests on.
     lit: Option<String>,
-    /// How far everything steps back behind the agent that is lit.
+    /// Dimming behind the highlighted agent.
     dim: f32,
     /// The past moment on screen, in Unix seconds.
     time: Option<f64>,
     playing: bool,
     legend: bool,
     archived: bool,
-    /// The last frame and the last touch, in seconds since the app started.
+    /// Last frame and interaction times (s since startup).
     drawn: f64,
     touched: f64,
-    /// The part of the window that shows the sky.
+    /// Sky viewport rect.
     rect: Rect,
     /// Where the card was, so that the picture below it does not react.
     card: Rect,
@@ -430,7 +430,7 @@ impl View {
     }
 }
 
-/// The distance from which a circle of `radius` fits into the view.
+/// Camera distance framing a circle of `radius`.
 fn fitting(view: Rect, radius: f32, is_flat: bool) -> f32 {
     let room = Vec2::new(view.width() - 40.0, view.height() - BAR_HEIGHT - 70.0).max(Vec2::splat(120.0));
     if is_flat {
@@ -514,7 +514,7 @@ impl Scene<'_> {
 
         let sky = ui.interact(self.view, ui.scope_id().with("sky"), Sense::click_and_drag());
         self.steer(ui, &sky, now, dt);
-        // Without motion the camera is where it should be at once.
+        // Snap the camera into place when motion is off.
         self.graph.view.glide(&self.graph.galaxy, if moves { dt } else { 60.0 });
         self.lens = self.graph.view.now.lens(self.view);
 
@@ -652,7 +652,7 @@ impl Scene<'_> {
         let view = &mut self.graph.view;
         view.playing = !view.playing;
         if view.playing && view.time.is_none() {
-            // From just before the first moment, so that what was written in it flies too.
+            // Start just before first timestamp so initial messages launch.
             view.time = Some((self.graph.galaxy.span.0 - 1) as f64);
         }
     }
@@ -667,7 +667,7 @@ impl Scene<'_> {
             let shift = ui.input(|i| i.modifiers.shift);
             if look.is_flat || shift || !sky.dragged_by(PointerButton::Primary) {
                 look.goal.target = look.now.target - look.now.step(view, by);
-                // The hand holds the picture, so it does not lag behind.
+                // Drag follows pointer directly without lag.
                 look.now.target = look.goal.target;
                 (look.moved, look.follows) = (true, false);
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -970,7 +970,7 @@ impl Scene<'_> {
         let ring = body.context.filter(|_| radius > 5.0 && !past);
         let ring_radius = body.radius * 1.62 + 2.0;
         let ring_width = (radius * 0.12).clamp(0.9, 4.5);
-        // It comes in with the size, so that turning the view does not switch it on and off.
+        // Fade in with radius to avoid pop-in while orbiting.
         let ring_clear = clear * ((radius - 5.0) / 3.0).clamp(0.0, 1.0);
         let half_ring = |canvas: &mut Canvas, from: f32| {
             let Some(used) = ring else {
@@ -1158,7 +1158,7 @@ impl Scene<'_> {
         is_fading
     }
 
-    /// Whether the name of an agent shows although it is small.
+    /// True if small agent still displays its label.
     fn calls(&self, body: &Body) -> bool {
         let calls = matches!(body.status, AgentStatus::NeedsInput | AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Running);
         calls && self.graph.view.time.is_none()
@@ -2315,7 +2315,7 @@ mod tests {
             assert!(find(&texts, text).is_some(), "{text} in {texts:?}");
         }
 
-        // Escape leaves the past, then the agent, then the graph.
+        // Escape exits replay, then agent, then graph.
         app.key(Key::Space);
         assert!(app.state.graph.view.time.is_some());
         app.key(Key::Escape);
@@ -2495,7 +2495,7 @@ mod tests {
         assert!(view.card == Rect::NOTHING || view.rect.contains_rect(view.card), "{:?}", view.card);
     }
 
-    /// Sixty agents in six projects, drawn at 60 frames a second.
+    /// 60 agents in 6 projects at 60 FPS.
     fn crowd() -> App {
         let mut app = App::new();
         app.state.agents.clear();
