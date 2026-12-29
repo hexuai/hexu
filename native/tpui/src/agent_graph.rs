@@ -814,7 +814,7 @@ impl Galaxy {
         self.flights = flights;
         let order = self.busiest_links();
         self.rank(&order);
-        self.measure_activity();
+        self.measure_activity(jiff::Timestamp::now().as_second());
     }
 
     /// Whether both ends are in what `show_only` left. The user always is.
@@ -971,7 +971,7 @@ impl Galaxy {
             self.only = None;
         }
         self.connect(agents, archived, histories);
-        self.measure_activity();
+        self.measure_activity(jiff::Timestamp::now().as_second());
         if is_filling {
             self.energy = 1.0;
         } else {
@@ -1106,9 +1106,8 @@ impl Galaxy {
         }
     }
 
-    /// Measures when the agents that are shown worked, from the first of them until now.
-    fn measure_activity(&mut self) {
-        let now = jiff::Timestamp::now().as_second();
+    /// Measures when the agents that are shown worked, from the first of them until `now`.
+    pub fn measure_activity(&mut self, now: i64) {
         let shown = || self.bodies.iter().filter(|body| self.only.is_none_or(|only| body.system == only));
         let first = shown().map(|b| b.created).filter(|at| *at > 0).min();
         self.span = (first.unwrap_or(now - 3600).min(now - 60), now);
@@ -1188,6 +1187,7 @@ impl Galaxy {
             system.radius += (system.reach - system.radius) * follow;
         }
         let window = ((self.span.1 - self.span.0) / 150).max(60);
+        let (grow, appear, warm) = (ease(4.0), ease(5.0), ease(3.0));
         for body in &mut self.bodies {
             let home = self.systems[body.system].place;
             body.at = body.at.lerp(home + body.place, follow);
@@ -1214,9 +1214,9 @@ impl Galaxy {
             if here && body.presence < 0.02 && time.is_some() {
                 body.shock = 1.0;
             }
-            body.radius += (radius_of(entries) - body.radius) * ease(4.0);
-            body.presence += (f32::from(u8::from(here)) - body.presence) * ease(5.0);
-            body.heat += (f32::from(u8::from(works)) - body.heat) * ease(3.0);
+            body.radius += (radius_of(entries) - body.radius) * grow;
+            body.presence += (f32::from(u8::from(here)) - body.presence) * appear;
+            body.heat += (f32::from(u8::from(works)) - body.heat) * warm;
             body.shock = (body.shock - dt * 1.1).max(0.0);
         }
         for flight in &mut self.flights {

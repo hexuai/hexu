@@ -17,16 +17,16 @@ use crate::ui::frame_stats::STRIP;
 use crate::ui::widgets::{
     ButtonKind, IconButton, TextButton, cached_no_wrap_galley, elided_galley, hover_fill, menu_separator,
     paint_cached_text, paint_icon, paint_meter, paint_meter_mark, paint_truncated_text, segmented_control,
-    truncated_galley, MenuRow, menu_caption, menu_note, menu_row,
+    tessellated, truncated_galley, MenuRow, menu_caption, menu_note, menu_row,
 };
-use atlas::{BALL, CIRCLE, Canvas, NEBULAE, Planet, RAYS, light, surface_of};
+use atlas::{BALL, CIRCLE, Canvas, NEBULAE, Planet, RAYS, Wrap, light, surface_of};
 use egui::{
-    Align2, Color32, ColorImage, CornerRadius, Galley, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Sense,
-    Shape, Stroke, TextureHandle, TextureId, Ui, Vec2, WidgetInfo,
+    Align2, Color32, ColorImage, CornerRadius, Galley, Key, Mesh, Modifiers, Painter, PointerButton, Pos2, Rect,
+    Sense, Shape, Stroke, TextureHandle, TextureId, Ui, Vec2, WidgetInfo,
 };
 use fastframe_fonts::Weight;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -89,28 +89,22 @@ impl Camera {
         view.center() - Vec2::new(0.0, RAISED * view.height() * (1.0 - smooth(self.flat)))
     }
 
+    #[cfg(test)]
     fn see(&self, view: Rect, at: Vec3) -> Option<Seen> {
-        self.projection(view)(at)
+        self.lens(view).see(at)
     }
 
-    fn projection(&self, view: Rect) -> impl Fn(Vec3) -> Option<Seen> + use<> {
+    fn lens(&self, view: Rect) -> Lens {
         let (yaw, pitch) = self.angles();
-        let (yaw_sin, yaw_cos) = yaw.sin_cos();
-        let (pitch_sin, pitch_cos) = pitch.sin_cos();
-        let rise = 1.0 - smooth(self.flat);
-        let (target, dist) = (self.target, self.dist);
-        let (middle, focal) = (self.middle(view), focal(view));
-        move |at| {
-            let rel = at - target;
-            let (x, y, z) = (rel.x * yaw_cos - rel.z * yaw_sin, rel.y * rise, rel.x * yaw_sin + rel.z * yaw_cos);
-            let depth = z * pitch_cos - y * pitch_sin;
-            let away = dist + depth * rise;
-            if away < dist * 0.06 + 4.0 {
-                return None;
-            }
-            let scale = focal / away;
-            let up = y * pitch_cos + z * pitch_sin;
-            Some(Seen { at: middle + Vec2::new(x, -up) * scale, scale, depth })
+        Lens {
+            yaw: yaw.sin_cos(),
+            pitch: pitch.sin_cos(),
+            front: yaw.cos().atan2(yaw.sin()) + FRAC_PI_2,
+            rise: 1.0 - smooth(self.flat),
+            target: self.target,
+            dist: self.dist,
+            middle: self.middle(view),
+            focal: focal(view),
         }
     }
 
@@ -136,6 +130,120 @@ impl Camera {
         let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
         let up = Vec3::new(yaw.sin() * pitch.sin(), pitch.cos(), yaw.cos() * pitch.sin());
         right * by.x - up * by.y
+    }
+}
+
+/// The camera of one frame, with what is the same for every point.
+#[derive(Clone, Copy)]
+struct Lens {
+    /// Sine and cosine.
+    yaw: (f32, f32),
+    pitch: (f32, f32),
+    /// Where a context ring starts, as an angle on the disc.
+    front: f32,
+    rise: f32,
+    target: Vec3,
+    dist: f32,
+    middle: Pos2,
+    focal: f32,
+}
+
+impl Lens {
+    fn see(&self, at: Vec3) -> Option<Seen> {
+        let ((yaw_sin, yaw_cos), (pitch_sin, pitch_cos)) = (self.yaw, self.pitch);
+        let rel = at - self.target;
+        let (x, y, z) = (rel.x * yaw_cos - rel.z * yaw_sin, rel.y * self.rise, rel.x * yaw_sin + rel.z * yaw_cos);
+        let depth = z * pitch_cos - y * pitch_sin;
+        let away = self.dist + depth * self.rise;
+        if away < self.dist * 0.06 + 4.0 {
+            return None;
+        }
+        let scale = self.focal / away;
+        let up = y * pitch_cos + z * pitch_sin;
+        Some(Seen { at: self.middle + Vec2::new(x, -up) * scale, scale, depth })
+    }
+
+    /// Cosine and sine of the points of a context ring between two shares of it.
+    fn turns(&self, from: f32, to: f32, steps: u16) -> impl Iterator<Item = (f32, f32)> + use<> {
+        let ends = self.front + from * TAU..=self.front + to * TAU;
+        (0..=steps).map(move |step| {
+            let turn = egui::lerp(ends.clone(), f32::from(step) / f32::from(steps));
+            (turn.cos(), turn.sin())
+        })
+    }
+}
+
+/// A speck of the dust between the systems.
+struct Dust {
+    turn: f32,
+    way: f32,
+    lift: f32,
+    size: f32,
+    color: Color32,
+}
+
+/// Two arms of dust that wind around the user.
+static DUST: LazyLock<Vec<Dust>> = LazyLock::new(|| {
+    (0..900_u32)
+        .map(|i| {
+            let way = 0.06 + 1.05 * chance(i * 4 + 20).powf(0.7);
+            let arm = f32::from(u8::from(i % 2 == 0)) * PI;
+            let loose = (chance(i * 4 + 21) - 0.5) * (0.5 + 1.0 * chance(i * 4 + 22));
+            let cool = Color32::from_rgb(116, 142, 214);
+            let tint = WARM.lerp_to_gamma(cool, (way * 1.7).min(1.0));
+            Dust {
+                turn: arm + way * 4.6 + loose,
+                way,
+                lift: (chance(i * 4 + 23) - 0.5) * 34.0,
+                size: 2.2 + 4.0 * chance(i + 60),
+                color: light(tint, 0.15 + 0.15 * chance(i + 61)),
+            }
+        })
+        .collect()
+});
+
+/// Cosine and sine of the points of a whole circle.
+static ROUND: LazyLock<[(f32, f32); 73]> = LazyLock::new(|| {
+    std::array::from_fn(|step| {
+        let turn = egui::lerp(0.0..=TAU, step as f32 / 72.0);
+        (turn.cos(), turn.sin())
+    })
+});
+
+/// The bars of the time line, kept while they look the same.
+#[derive(Default)]
+struct Bars {
+    /// Where they are, how many are past, the scale, and how shapes become triangles.
+    of: Option<(Rect, usize, f32, egui::epaint::TessellationOptions)>,
+    activity: Vec<f32>,
+    mesh: Arc<Mesh>,
+}
+
+impl Bars {
+    fn mesh(&mut self, ctx: &egui::Context, rect: Rect, head: f32, activity: &[f32]) -> Arc<Mesh> {
+        let columns = ((rect.width() / 3.5) as usize).clamp(1, BUCKETS);
+        let step = rect.width() / columns as f32;
+        let left = |i: usize| rect.left() + i as f32 * step;
+        let past = (0..columns).take_while(|i| left(*i) < head).count();
+        let of = Some((rect, past, ctx.pixels_per_point(), ctx.tessellation_options(|options| *options)));
+        if self.of != of || self.activity != activity {
+            let bars = (0..columns).map(|i| {
+                // Keep short activity spikes visible when several buckets share a column.
+                let range = i * BUCKETS / columns..(i + 1) * BUCKETS / columns;
+                let peak = activity[range].iter().copied().fold(0.0, f32::max).sqrt();
+                let tall = 2.0 + (rect.height() - 2.0) * peak;
+                let size = Vec2::new((step - 1.0).max(1.0), tall);
+                let color = if i < past {
+                    WARM.gamma_multiply(0.32 + peak * 0.64)
+                } else {
+                    INK.gamma_multiply(0.16 + peak * 0.18)
+                };
+                Shape::rect_filled(Rect::from_min_size(Pos2::new(left(i), rect.bottom() - tall), size), 1.0, color)
+            });
+            self.mesh = Arc::new(tessellated(ctx, Shape::Vec(bars.collect())));
+            (self.of, self.activity) = (of, activity.to_vec());
+        }
+        self.mesh.clone()
     }
 }
 
@@ -178,6 +286,11 @@ pub struct View {
     texture: Option<TextureHandle>,
     skybox: Option<TextureHandle>,
     drawing: Option<JoinHandle<(ColorImage, Option<ColorImage>)>>,
+    /// The last picture, whose memory the next one takes.
+    mesh: Arc<Mesh>,
+    /// How the surface lies on each planet, by body.
+    wraps: Vec<Wrap>,
+    bars: Bars,
 }
 
 impl Default for View {
@@ -204,6 +317,9 @@ impl Default for View {
             texture: None,
             skybox: None,
             drawing: None,
+            mesh: Arc::default(),
+            wraps: Vec::new(),
+            bars: Bars::default(),
         }
     }
 }
@@ -243,6 +359,12 @@ impl View {
             }
         }
         self.texture.as_ref().map(TextureHandle::id)
+    }
+
+    /// Whether the pictures it draws with are there.
+    #[cfg(feature = "bench")]
+    pub fn is_ready(&self) -> bool {
+        self.texture.is_some()
     }
 
     fn select(&mut self, body: &Body) {
@@ -339,7 +461,8 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
             // The sky stays dark, so what lies on it needs light text on every theme.
             ui.visuals_mut().override_text_color = Some(INK);
         }
-        open = Scene { state, graph: &mut graph, p, view }.show(ui);
+        let lens = graph.view.now.lens(view);
+        open = Scene { state, graph: &mut graph, p, view, lens }.show(ui);
     });
     state.graph = graph;
     if let Some(id) = open {
@@ -352,6 +475,7 @@ struct Scene<'a> {
     graph: &'a mut AgentGraph,
     p: Palette,
     view: Rect,
+    lens: Lens,
 }
 
 /// A body on the screen.
@@ -384,6 +508,7 @@ impl Scene<'_> {
         self.steer(ui, &sky, now, dt);
         // Without motion the camera is where it should be at once.
         self.graph.view.glide(&self.graph.galaxy, if moves { dt } else { 60.0 });
+        self.lens = self.graph.view.now.lens(self.view);
 
         let texture = self.graph.view.texture(ui.ctx());
         let mut shown = self.project();
@@ -410,20 +535,25 @@ impl Scene<'_> {
             skybox::paint(&painter, self.view, self.graph.view.now, sky);
         }
         if let Some(texture) = texture {
-            let mut canvas = Canvas::new(texture);
+            let mut canvas = Canvas::over(texture, std::mem::take(&mut self.graph.view.mesh));
+            let mut wraps = std::mem::take(&mut self.graph.view.wraps);
+            wraps.resize_with(self.graph.galaxy.bodies.len(), Wrap::default);
             self.draw_sky(&mut canvas, turn);
             self.draw_links(&mut canvas, &shown, turn);
+            let halves = [0.0, 0.5].map(|from| self.lens.turns(from, from + 0.5, 28).collect());
             for body in &shown {
-                self.draw_body(&mut canvas, body, Some(body.body) == selected, turn);
+                self.draw_body(&mut canvas, &halves, &mut wraps[body.body], body, Some(body.body) == selected, turn);
             }
-            painter.add(Shape::mesh(canvas.mesh));
+            self.graph.view.wraps = wraps;
+            self.graph.view.mesh = Arc::new(canvas.mesh);
+            painter.add(Shape::Mesh(self.graph.view.mesh.clone()));
         }
         let mut discs = Vec::with_capacity(shown.len() + 1);
         discs.extend(shown.iter().map(|s| {
             let radius = self.name_obstacle_radius(s, Some(s.body) == selected);
             (s.body, s.seen.at, (radius + 4.0).powi(2))
         }));
-        if let Some(sun) = self.graph.view.now.see(self.view, Vec3::default()) {
+        if let Some(sun) = self.lens.see(Vec3::default()) {
             discs.push((usize::MAX, sun.at, (25.5 * sun.scale + 4.0).powi(2)));
         }
         is_fading |= self.place_names(&painter, &mut shown, selected, fade, &discs);
@@ -604,7 +734,7 @@ impl Scene<'_> {
             .enumerate()
             .filter(|(_, body)| body.presence > 0.02)
             .filter_map(|(at, body)| {
-                let seen = camera.see(self.view, body.at)?;
+                let seen = self.lens.see(body.at)?;
                 let radius = body.radius * seen.scale * (0.4 + 0.6 * body.presence);
                 let fog = (seen.depth / reach).clamp(0.0, 1.0) * (1.0 - camera.flat) * 0.5;
                 // Right in front of the camera a body would fill the view.
@@ -634,19 +764,11 @@ impl Scene<'_> {
             canvas.glow(view.center(), wide * 0.85, light(Color32::from_rgb(22, 30, 58), 0.9));
         }
         let reach = galaxy.radius();
-        // Two arms of dust that wind around the user.
-        for i in 0..900_u32 {
-            let way = 0.06 + 1.05 * chance(i * 4 + 20).powf(0.7);
-            let arm = f32::from(u8::from(i % 2 == 0)) * PI;
-            let loose = (chance(i * 4 + 21) - 0.5) * (0.5 + 1.0 * chance(i * 4 + 22));
-            let turn = arm + way * 4.6 + loose - t * 0.006;
-            let lift = (chance(i * 4 + 23) - 0.5) * 34.0;
-            let at = Vec3::new(turn.cos() * way * reach, lift, turn.sin() * way * reach);
-            if let Some(seen) = camera.see(view, at).filter(|seen| view.contains(seen.at)) {
-                let cool = Color32::from_rgb(116, 142, 214);
-                let tint = WARM.lerp_to_gamma(cool, (way * 1.7).min(1.0));
-                let size = (seen.scale * (2.2 + 4.0 * chance(i + 60))).clamp(1.6, 16.0);
-                canvas.glow(seen.at, size, light(tint, 0.15 + 0.15 * chance(i + 61)));
+        for dust in DUST.iter() {
+            let turn = dust.turn - t * 0.006;
+            let at = Vec3::new(turn.cos() * dust.way * reach, dust.lift, turn.sin() * dust.way * reach);
+            if let Some(seen) = self.lens.see(at).filter(|seen| view.contains(seen.at)) {
+                canvas.glow(seen.at, (seen.scale * dust.size).clamp(1.6, 16.0), dust.color);
             }
         }
         let mut order: Vec<_> = galaxy
@@ -654,7 +776,7 @@ impl Scene<'_> {
             .iter()
             .enumerate()
             .filter(|(_, system)| system.members > 0)
-            .filter_map(|(at, system)| Some((at, system, camera.see(view, system.at)?)))
+            .filter_map(|(at, system)| Some((at, system, self.lens.see(system.at)?)))
             .collect();
         order.sort_by(|a, b| b.2.depth.total_cmp(&a.2.depth));
         for (at, system, seen) in order {
@@ -665,10 +787,9 @@ impl Scene<'_> {
                 let half = Vec2::new(size * big, size * big * tall);
                 canvas.sprite(cell, seen.at, half, turn * if big > 1.5 { 1.0 } else { -1.0 }, light(system.color, strength));
             }
-            let ring = self.orbit(system.at, system.radius, 0.0, TAU, 72, |_| (1.1, light(system.color, 0.2)));
-            canvas.beam(&ring);
+            self.orbit(canvas, system.at, system.radius, ROUND.iter().copied(), (1.1, light(system.color, 0.2)));
         }
-        if let Some(seen) = camera.see(view, Vec3::default()) {
+        if let Some(seen) = self.lens.see(Vec3::default()) {
             let size = 15.0 * seen.scale;
             let beat = 1.0 + 0.04 * (t * 1.3).sin();
             canvas.glow(seen.at, size * 9.0 * beat, light(WARM, 0.30));
@@ -678,26 +799,12 @@ impl Scene<'_> {
         }
     }
 
-    /// A part of a circle on the disc as a line. `look` gives width and colour along the way.
-    fn orbit(
-        &self,
-        center: Vec3,
-        radius: f32,
-        from: f32,
-        to: f32,
-        steps: u16,
-        look: impl Fn(f32) -> (f32, Color32),
-    ) -> Vec<(Pos2, f32, Color32)> {
-        let camera = self.graph.view.now;
-        (0..=steps)
-            .filter_map(|step| {
-                let part = f32::from(step) / f32::from(steps);
-                let turn = egui::lerp(from..=to, part);
-                let at = center + Vec3::new(turn.cos() * radius, 0.0, turn.sin() * radius);
-                let (width, color) = look(part);
-                Some((camera.see(self.view, at)?.at, width, color))
-            })
-            .collect()
+    /// Draws a line through points of a circle on the disc, given by their cosine and sine.
+    fn orbit(&self, canvas: &mut Canvas, center: Vec3, radius: f32, turns: impl Iterator<Item = (f32, f32)>, (width, color): (f32, Color32)) {
+        canvas.line(turns.filter_map(|(cos, sin)| {
+            let at = center + Vec3::new(cos * radius, 0.0, sin * radius);
+            Some((self.lens.see(at)?.at, width, color))
+        }));
     }
 
     /// A link rises above the disc in 3D and bends right to keep both directions apart.
@@ -723,15 +830,14 @@ impl Scene<'_> {
         shown: &[Shown],
         t: f32,
     ) {
-        let (camera, galaxy) = (self.graph.view.now, &self.graph.galaxy);
+        let galaxy = &self.graph.galaxy;
         let time = self.time();
-        let project = camera.projection(self.view);
+        let project = |at| self.lens.see(at);
         let mut clear = vec![0.0_f32; galaxy.bodies.len()];
         for body in shown {
             clear[body.body] = body.clear;
         }
         let recent = galaxy.span.1 - 86_400;
-        let mut line = Vec::with_capacity(27);
         for link in &galaxy.links {
             let to = &galaxy.bodies[link.to];
             let from = link.from.map(|at| &galaxy.bodies[at]);
@@ -778,15 +884,13 @@ impl Scene<'_> {
             }
             let steps = ((a.at.distance(b.at) / 16.0) as u16).clamp(5, 26);
             let base = if link.kind == LinkKind::Started { 0.30 } else { 0.42 };
-            line.clear();
-            line.extend((0..=steps).filter_map(|step| {
+            canvas.line((0..=steps).filter_map(|step| {
                 let way = f32::from(step) / f32::from(steps);
                 let seen = seen(way)?;
                 let tint = start.lerp_to_gamma(end, way);
                 let wide = width * (seen.scale * 0.9).clamp(0.6, 1.8);
                 Some((seen.at, wide, light(tint, strength * base * (0.55 + 0.65 * way))))
             }));
-            canvas.beam(&line);
             // Small lights show which way messages went.
             if link.kind == LinkKind::Wrote && (link.from.is_some() || is_lit) && self.graph.view.time.is_none() {
                 let lights = (1.0 + (count as f32).log2()).min(5.0) as u16;
@@ -809,15 +913,12 @@ impl Scene<'_> {
             let presence = galaxy.bodies[flight.to].presence;
             let color = flight.from.map_or(WARM, |at| galaxy.systems[galaxy.bodies[at].system].color);
             let head = smooth(flight.way.min(1.0));
-            let tail: Vec<_> = (0..=12_u16)
-                .filter_map(|i| {
-                    let part = f32::from(i) / 12.0;
-                    let seen = project(curve((head - 0.24 * (1.0 - part)).max(0.0)))?;
-                    let wide = (0.6 + 3.2 * part) * seen.scale.clamp(0.6, 2.0);
-                    Some((seen.at, wide, light(color, presence * part * part)))
-                })
-                .collect();
-            canvas.beam(&tail);
+            canvas.line((0..=12_u16).filter_map(|i| {
+                let part = f32::from(i) / 12.0;
+                let seen = project(curve((head - 0.24 * (1.0 - part)).max(0.0)))?;
+                let wide = (0.6 + 3.2 * part) * seen.scale.clamp(0.6, 2.0);
+                Some((seen.at, wide, light(color, presence * part * part)))
+            }));
             if let Some(seen) = project(curve(head)) {
                 let size = seen.scale.clamp(0.7, 2.2);
                 canvas.glow(seen.at, 20.0 * size, light(color, presence * 0.9));
@@ -826,7 +927,16 @@ impl Scene<'_> {
         }
     }
 
-    fn draw_body(&self, canvas: &mut Canvas, shown: &Shown, is_selected: bool, t: f32) {
+    /// `halves` are the points of the front and the back half of a context ring.
+    fn draw_body(
+        &self,
+        canvas: &mut Canvas,
+        halves: &[Vec<(f32, f32)>; 2],
+        wrap: &mut Wrap,
+        shown: &Shown,
+        is_selected: bool,
+        t: f32,
+    ) {
         let galaxy = &self.graph.galaxy;
         let body = &galaxy.bodies[shown.body];
         let (at, radius, clear) = (shown.seen.at, shown.radius, shown.clear);
@@ -850,11 +960,9 @@ impl Scene<'_> {
         }
 
         // The context window as a ring in the plane of the disc, filled from the front left.
-        let (yaw, _) = self.graph.view.now.angles();
         let ring = body.context.filter(|_| radius > 5.0 && !past);
         let ring_radius = body.radius * 1.62 + 2.0;
         let ring_width = (radius * 0.12).clamp(0.9, 4.5);
-        let front = yaw.cos().atan2(yaw.sin()) + FRAC_PI_2;
         // It comes in with the size, so that turning the view does not switch it on and off.
         let ring_clear = clear * ((radius - 5.0) / 3.0).clamp(0.0, 1.0);
         let half_ring = |canvas: &mut Canvas, from: f32| {
@@ -862,22 +970,17 @@ impl Scene<'_> {
                 return;
             };
             let tint = color.lerp_to_gamma(Color32::WHITE, 0.45);
-            let turn = |part: f32| front + part * TAU;
-            canvas.beam(&self.orbit(body.at, ring_radius, turn(from), turn(from + 0.5), 28, |_| {
-                (ring_width * 0.7, light(tint, ring_clear * 0.16))
-            }));
+            let half = halves[usize::from(from > 0.0)].iter().copied();
+            self.orbit(canvas, body.at, ring_radius, half, (ring_width * 0.7, light(tint, ring_clear * 0.16)));
             let to = used.clamp(from, from + 0.5);
             if to > from {
-                canvas.beam(&self.orbit(body.at, ring_radius, turn(from), turn(to), 28, |_| {
-                    (ring_width, light(tint, ring_clear * 0.95))
-                }));
+                let turns = self.lens.turns(from, to, 28);
+                self.orbit(canvas, body.at, ring_radius, turns, (ring_width, light(tint, ring_clear * 0.95)));
             }
             // A short bright piece where the context compacts.
             if let Some(at) = body.compacts.filter(|at| (from..from + 0.5).contains(at)) {
-                let ends = (turn(at - 0.008), turn(at + 0.008));
-                canvas.beam(&self.orbit(body.at, ring_radius, ends.0, ends.1, 4, |_| {
-                    (ring_width * 2.2, light(Color32::WHITE, ring_clear))
-                }));
+                let turns = self.lens.turns(at - 0.008, at + 0.008, 4);
+                self.orbit(canvas, body.at, ring_radius, turns, (ring_width * 2.2, light(Color32::WHITE, ring_clear)));
             }
         };
         half_ring(canvas, 0.5);
@@ -890,7 +993,7 @@ impl Scene<'_> {
                 tilt: (chance(body.seed ^ 5) - 0.5) * 0.9,
                 heat: smooth(body.heat.clamp(0.0, 1.0)),
                 presence: clear,
-            });
+            }, wrap);
         } else {
             let hot = color.lerp_to_gamma(Color32::WHITE, 0.2 + 0.6 * body.heat);
             canvas.sprite(BALL, at, Vec2::splat(radius / 0.9), 0.0, hot.gamma_multiply(clear));
@@ -908,7 +1011,7 @@ impl Scene<'_> {
             let turn = own_time * 0.7 + f32::from(moon) / f32::from(moons) * TAU;
             let out = body.radius * 2.05 + 5.0;
             let spot = body.at + Vec3::new(turn.cos() * out, 0.0, turn.sin() * out);
-            if let Some(seen) = self.graph.view.now.see(self.view, spot) {
+            if let Some(seen) = self.lens.see(spot) {
                 let size = (radius * 0.16).clamp(1.8, 5.0);
                 canvas.glow(seen.at, size * 3.0, light(color, clear * 0.7));
                 canvas.sprite(BALL, seen.at, Vec2::splat(size), 0.0, INK.gamma_multiply(clear));
@@ -959,7 +1062,7 @@ impl Scene<'_> {
 
     /// Finds the names that fit and fades them in, and the others out. Returns whether some still change.
     fn place_names(&mut self, painter: &Painter, shown: &mut [Shown], selected: Option<usize>, fade: f32, discs: &[NameDisc]) -> bool {
-        let (view, now) = (self.view, self.graph.view.now);
+        let view = self.view;
         let mut taken = vec![
             Rect::from_min_size(view.min, Vec2::new(300.0, 58.0)),
             self.time_line_rect(),
@@ -990,7 +1093,7 @@ impl Scene<'_> {
         for at in systems {
             let system = &galaxy.systems[at];
             let least = if system.named > 0.0 { 14.0 } else { 16.0 };
-            if now.see(view, system.at).is_some_and(|middle| system.radius * middle.scale >= least)
+            if self.lens.see(system.at).is_some_and(|middle| system.radius * middle.scale >= least)
                 && let Some((rect, _)) = self.system_name(painter, system, discs)
             {
                 system_named[at] = fits(rect, system.named, None);
@@ -1051,18 +1154,16 @@ impl Scene<'_> {
     }
 
     fn your_name(&self, painter: &Painter) -> Option<(Rect, Arc<Galley>)> {
-        let seen = self.graph.view.now.see(self.view, Vec3::default())?;
+        let seen = self.lens.see(Vec3::default())?;
         let galley = cached_no_wrap_galley(painter, "You", ui_font(Weight::SemiBold, 13.0), INK);
         let at = seen.at + Vec2::new(-galley.size().x * 0.5, 15.0 * seen.scale + 6.0);
         Some((Rect::from_min_size(at, galley.size()), galley))
     }
 
     fn system_name(&self, painter: &Painter, system: &System, discs: &[NameDisc]) -> Option<(Rect, Arc<Galley>)> {
-        let camera = self.graph.view.now;
-        let (yaw, _) = camera.angles();
         // The point of the circle nearest to the viewer.
-        let edge = system.at + Vec3::new(-yaw.sin(), 0.0, -yaw.cos()) * system.radius;
-        let edge = camera.see(self.view, edge)?;
+        let edge = system.at + Vec3::new(-self.lens.yaw.0, 0.0, -self.lens.yaw.1) * system.radius;
+        let edge = self.lens.see(edge)?;
         let galley = truncated_galley(painter, &system.name, ui_font(Weight::SemiBold, 13.0), INK, 180.0);
         let size = galley.size() + Vec2::new(14.0, 0.0);
         let rect = Rect::from_min_size(Pos2::new(edge.at.x - size.x * 0.5, edge.at.y + 5.0), size);
@@ -1490,23 +1591,8 @@ impl Scene<'_> {
         let time = self.graph.view.time;
         let head = bars.left() + bars.width() * time.map_or(1.0, part_of);
         let accent = if time.is_some() { WARM } else { self.p.dot_success };
-        let activity = &self.graph.galaxy.activity;
-        let columns = ((bars.width() / 3.5) as usize).clamp(1, BUCKETS);
-        let step = bars.width() / columns as f32;
-        for i in 0..columns {
-            // Keep short activity spikes visible when several buckets share a column.
-            let range = i * BUCKETS / columns..(i + 1) * BUCKETS / columns;
-            let peak = activity[range].iter().copied().fold(0.0, f32::max).sqrt();
-            let x = bars.left() + i as f32 * step;
-            let tall = 2.0 + (bars.height() - 2.0) * peak;
-            let bar = Rect::from_min_size(Pos2::new(x, bars.bottom() - tall), Vec2::new((step - 1.0).max(1.0), tall));
-            let color = if x >= head {
-                INK.gamma_multiply(0.16 + peak * 0.18)
-            } else {
-                WARM.gamma_multiply(0.32 + peak * 0.64)
-            };
-            painter.rect_filled(bar, 1.0, color);
-        }
+        let mesh = self.graph.view.bars.mesh(ui.ctx(), bars, head, &self.graph.galaxy.activity);
+        painter.add(Shape::Mesh(mesh));
         let knob = Pos2::new(head, bars.top() + 1.0);
         painter.vline(head, knob.y..=bars.bottom() + 3.0, Stroke::new(5.0, accent.gamma_multiply(0.14)));
         painter.vline(head, knob.y..=bars.bottom() + 3.0, Stroke::new(1.5, accent));
@@ -1940,6 +2026,40 @@ mod tests {
                     assert!(view.expand(size.x * 0.06).contains(seen.at), "{size:?} {flat} {:?}", seen.at);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn kept_bars_are_the_same_as_new_ones() {
+        type Change = fn(&egui::Context, &mut Rect, &mut f32, &mut Vec<f32>);
+        // Each differs from the one before in one thing.
+        let changes: [Change; 7] = [
+            |_, _, _, _| {},
+            |_, rect, _, _| *rect = rect.translate(Vec2::new(0.0, 7.3)),
+            |_, rect, _, _| rect.max.x -= 90.0,
+            |_, _, head, _| *head -= 120.0,
+            |_, _, _, activity| activity[40] = 1.0,
+            |ctx, _, _, _| ctx.tessellation_options_mut(|options| options.feathering = false),
+            |ctx, _, _, _| {
+                ctx.set_pixels_per_point(1.5);
+                ctx.begin_pass(egui::RawInput::default());
+                ctx.end_pass().textures_delta.clear();
+            },
+        ];
+        let ctx = egui::Context::default();
+        let mut rect = Rect::from_min_size(Pos2::new(48.2, 700.0), Vec2::new(560.0, 30.0));
+        let (mut head, mut activity) = (500.0, vec![0.2; BUCKETS]);
+        let (mut kept, mut before) = (Bars::default(), Vec::new());
+        for (i, change) in changes.iter().enumerate() {
+            change(&ctx, &mut rect, &mut head, &mut activity);
+            let mesh = kept.mesh(&ctx, rect, head, &activity);
+            let anew = Bars::default().mesh(&ctx, rect, head, &activity);
+            assert_eq!(mesh.vertices, anew.vertices, "change {i}");
+            assert_eq!(mesh.indices, anew.indices, "change {i}");
+            assert_ne!(mesh.vertices, before, "change {i} is to be seen");
+            before = mesh.vertices.clone();
+            let again = kept.mesh(&ctx, rect, head - 0.01, &activity);
+            assert!(Arc::ptr_eq(&mesh, &again), "nothing changed after {i}");
         }
     }
 

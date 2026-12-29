@@ -49,7 +49,7 @@ pub(super) fn paint(painter: &Painter, view: Rect, camera: Camera, texture: &Tex
         let sky_y = -pitch_sin - ray.y * pitch_cos;
         let sky_z = z * yaw_cos - ray.x * yaw_sin;
         let longitude = (0.65 + sky_x.atan2(sky_z) / TAU).rem_euclid(1.0);
-        let latitude = sky_y.atan2(sky_x.hypot(sky_z));
+        let latitude = sky_y.atan2(super::atlas::length(egui::Vec2::new(sky_x, sky_z)));
         let v = (0.5 - latitude / PI).clamp(half_texel, 1.0 - half_texel);
         // Dim the edges so the graph controls stay readable over bright star fields.
         let across = (x - view.center().x) / (view.width() * 0.5);
