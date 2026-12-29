@@ -441,7 +441,7 @@ fn the_settings_turn_the_plugin_off_and_show_what_is_missing() {
     let check = needs::Check { need: needs::Need::Account, met: false, text: "Not signed in".into(), command: Some("gh auth login".into()) };
     screen.state.bug_reports = BugReports::with(Vec::new(), Vec::new(), vec![check]);
     settings_page(&mut screen, Vec::new());
-    assert!(screen.texts.contains("gh auth login") && screen.texts.contains("Not signed in"), "{}", screen.texts);
+    assert!(screen.texts.contains("gh auth login") && screen.texts.contains("Not signed in. Issues and pull requests need it."), "{}", screen.texts);
     screen.click("Check again", settings_page);
     assert!(matches!(screen.state.bug_reports.take_actions().as_slice(), [Action::Check]));
     screen.click("Make a test crash", settings_page);

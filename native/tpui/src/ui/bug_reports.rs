@@ -474,8 +474,8 @@ fn show_checks(ui: &mut Ui, p: &Palette, checks: &[&Check], is_checking: bool, t
             ui.label(RichText::new(check.need.label()).font(ui_font(Weight::Medium, 13.0)).color(p.foreground));
             let part = match check.need.step() {
                 Step::Cause => "",
-                Step::Issue => ", for issues and pull requests",
-                _ => ", to build a fix",
+                Step::Issue => ". Issues and pull requests need it.",
+                _ => ". Building a fix needs it.",
             };
             ui.add(egui::Label::new(muted(p, format!("{}{}", check.text, if check.met { "" } else { part }))).truncate());
         });
