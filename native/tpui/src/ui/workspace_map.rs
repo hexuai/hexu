@@ -86,6 +86,31 @@ fn blocks(state: &AppState) -> Vec<Block> {
         .collect()
 }
 
+/// Where the projects go on shelves of `width`, and the height of all shelves.
+fn shelves(blocks: &[Block], width: f32, cell: f32) -> (Vec<Rect>, f32) {
+    let (mut at, mut shelf) = (Pos2::ZERO, 0.0_f32);
+    let places = blocks.iter().map(|block| {
+        let columns = block.tiles.len().min(COLUMNS) as f32;
+        let rows = block.tiles.len().div_ceil(COLUMNS) as f32;
+        let size = Vec2::new((columns * cell).max(NARROWEST), ui_row(LABEL_HEIGHT) + rows * cell);
+        if at.x > 0.0 && at.x + size.x > width {
+            at = Pos2::new(0.0, at.y + shelf + BLOCK_GAP.y);
+            shelf = 0.0;
+        }
+        let place = Rect::from_min_size(at, size);
+        at.x += size.x + BLOCK_GAP.x;
+        shelf = shelf.max(size.y);
+        place
+    });
+    (places.collect(), at.y + shelf)
+}
+
+/// The size of a cell: larger than [`CELL`] while all projects still fit into `room`.
+fn cell_size(blocks: &[Block], room: Vec2) -> f32 {
+    let larger = [2.0 * CELL, 1.5 * CELL];
+    larger.into_iter().find(|&cell| shelves(blocks, room.x, cell).1 <= room.y).unwrap_or(CELL)
+}
+
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
     let mut map = std::mem::take(&mut state.workspace_map);
@@ -129,18 +154,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         let mut first = None;
         let (origin, width) = (ui.cursor().min, ui.available_width());
         let label_height = ui_row(LABEL_HEIGHT);
-        let (mut at, mut shelf) = (Vec2::ZERO, 0.0_f32);
-        for block in &map.blocks {
-            let columns = block.tiles.len().min(COLUMNS);
-            let rows = block.tiles.len().div_ceil(COLUMNS);
-            let size = Vec2::new((columns as f32 * CELL).max(NARROWEST), label_height + rows as f32 * CELL);
-            if at.x > 0.0 && at.x + size.x > width {
-                at = Vec2::new(0.0, at.y + shelf + BLOCK_GAP.y);
-                shelf = 0.0;
-            }
-            let place = Rect::from_min_size(origin + at, size);
-            at.x += size.x + BLOCK_GAP.x;
-            shelf = shelf.max(size.y);
+        let cell_size = cell_size(&map.blocks, ui.available_size());
+        let (places, height) = shelves(&map.blocks, width, cell_size);
+        for (block, place) in map.blocks.iter().zip(places) {
+            let place = place.translate(origin.to_vec2());
             let is_visible = ui.is_rect_visible(place);
             if !is_visible && (query.is_empty() || first.is_some()) {
                 continue;
@@ -161,8 +178,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                     first = Some(tile.id.clone());
                 }
                 if is_visible {
-                    let cell = Vec2::new((n % COLUMNS) as f32, (n / COLUMNS) as f32) * CELL;
-                    let cell = Rect::from_min_size(place.min + Vec2::new(0.0, label_height) + cell, Vec2::splat(CELL));
+                    let cell = Vec2::new((n % COLUMNS) as f32, (n / COLUMNS) as f32) * cell_size;
+                    let cell = Rect::from_min_size(place.min + Vec2::new(0.0, label_height) + cell, Vec2::splat(cell_size));
                     let is_first = !query.is_empty() && first.as_deref() == Some(tile.id.as_str());
                     if show_tile(ui, state, tile, color, cell, found, is_first) {
                         open = Some(tile.id.clone());
@@ -183,7 +200,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
                 paint_truncated_text(ui.painter(), left, y, place.right() - 2.0 - left, &block.label, font, p.foreground_muted);
             }
         }
-        ui.allocate_space(Vec2::new(width, at.y + shelf));
+        ui.allocate_space(Vec2::new(width, height));
         if entered && !query.is_empty() {
             open = open.take().or(first);
         }
@@ -297,7 +314,7 @@ fn show_tile(ui: &Ui, state: &AppState, tile: &Tile, color: Color32, cell: Rect,
     };
     let status = state.workspace_status(&tile.id);
     let lit = response.hovered() || response.has_focus();
-    let size = if lit { (tile.size + 4.0).min(CELL - 2.0) } else { tile.size };
+    let size = (if lit { (tile.size + 4.0).min(CELL - 2.0) } else { tile.size }) * cell.width() / CELL;
     if status == AgentStatus::Running && found {
         crate::ui::widgets::keep_animated();
     }
@@ -349,6 +366,26 @@ mod tests {
         assert_eq!(before[0], ("zoo".into(), "zoo/one".into()), "the older project comes first");
         assert_eq!(add("bee", "one", 3)[..2], before);
         assert_eq!(add("zoo", "two", 4)[0].1, "zoo/one zoo/two");
+    }
+
+    #[test]
+    fn tiles_grow_while_all_projects_fit() {
+        let project = |tiles: usize| Block {
+            label: "app".into(),
+            project_id: None,
+            tiles: (0..tiles).map(|n| Tile { id: n.to_string(), size: 26.0 }).collect(),
+        };
+        let cell = |projects: usize, tiles: usize, room: Vec2| {
+            let blocks: Vec<_> = (0..projects).map(|_| project(tiles)).collect();
+            let cell = cell_size(&blocks, room);
+            assert!(cell == CELL || shelves(&blocks, room.x, cell).1 <= room.y);
+            cell
+        };
+        let full_hd = Vec2::new(1400.0, 780.0);
+        assert_eq!(cell(4, 3, full_hd), 2.0 * CELL);
+        assert_eq!(cell(24, 12, full_hd), 1.5 * CELL);
+        assert_eq!(cell(100, 12, full_hd), CELL);
+        assert_eq!(cell(4, 3, Vec2::new(500.0, 100.0)), CELL);
     }
 
     #[test]

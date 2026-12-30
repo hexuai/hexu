@@ -219,7 +219,7 @@ Existing chats: model menu → **Agent profiles** (runtime settings; new provide
 - Multi-word filter matches name, project, branch, agent (`holiday films`).
 - **Group by → Activity** sorts by visit/message, folding >=1-week quiet.
 - **Workspaces** focus set scopes list (filter/right-click); filter/inbox cover all.
-- **Tools → Map** tiles by project, oldest first (type to filter).
+- **Tools → Map** tiles by project, oldest first (type to filter). The tiles are larger while all projects fit on the page.
 - Keys: `Ctrl+1..9` open first 9 (hold `Ctrl` for labels); `Alt+Left/Right` & mouse side buttons (`Ctrl+Cmd+arrow` macOS) history; `Alt+Q` cycles last 8 (`Q` steps, release opens).
 - Palette **Conversations** drops filler ("the one where"), searches 2 longest terms (exact phrase on daemon).
 
