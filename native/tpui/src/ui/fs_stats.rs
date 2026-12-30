@@ -761,6 +761,7 @@ fn show_kernel_card(
                 Vec2::new(ui.available_width(), ui_row(30.0)),
                 Sense::click(),
             );
+            crate::pane::zone(rect);
             if rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
                 let bottom = if page.devices_open { 0 } else { 7 };
                 ui.painter().rect_filled(

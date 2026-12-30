@@ -269,6 +269,9 @@ fn show_stage(ui: &mut Ui, state: &mut AppState, height: f32) -> Seen {
         show.player = Some(player);
     }
     let before = (audible && !lobby).then(|| audio::Frame::capture(fight));
+    if playful {
+        crate::pane::scrub(rect);
+    }
     if playful
         && let Some(art) = show.art.get()
         && let Some(pointer) = response.hover_pos().filter(|pointer| rect.contains(*pointer))

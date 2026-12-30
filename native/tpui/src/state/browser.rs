@@ -123,6 +123,9 @@ impl AppState {
                 events.push(ev);
             }
         }
+        if !events.is_empty() {
+            self.changes.pane(crate::pane::Pane::Page);
+        }
         for ev in events {
             match ev {
                 crate::browser::BrowserEvent::TabsChanged(mut tabs) => {

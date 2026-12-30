@@ -209,7 +209,10 @@ pub fn run() {
         }
         ran = true;
         alone(|| {
-            let renderer = egui_wgpu::Renderer::new(&device, target_format, Default::default());
+            let mut renderer = egui_wgpu::Renderer::new(&device, target_format, Default::default());
+            if info.device_type == wgpu::DeviceType::Cpu {
+                renderer.set_software_rasterizer(true);
+            }
             let render = egui_wgpu::RenderState {
                 adapter: adapter.clone(),
                 available_adapters: Vec::new(),

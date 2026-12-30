@@ -2,6 +2,7 @@
 #![expect(unsafe_code)]
 
 use core::mem::offset_of;
+use core::ops::Range;
 use std::{collections::HashMap, sync::Arc};
 
 use egui::{
@@ -12,6 +13,7 @@ use glow::HasContext as _;
 
 use crate::check_for_gl_error;
 use crate::misc_util::{compile_shader, link_program};
+use crate::occlude::{self, Pixels};
 use crate::shader_version::ShaderVersion;
 use crate::vao;
 
@@ -20,6 +22,8 @@ pub use glow::Context;
 
 const VERT_SRC: &str = include_str!("shader/vertex.glsl");
 const FRAG_SRC: &str = include_str!("shader/fragment.glsl");
+const SOLID_VERT_SRC: &str = include_str!("shader/solid_vertex.glsl");
+const SOLID_FRAG_SRC: &str = include_str!("shader/solid_fragment.glsl");
 
 trait TextureFilterExt {
     fn glow_code(&self, mipmap: Option<egui::TextureFilter>) -> u32;
@@ -95,12 +99,29 @@ pub struct Painter {
     u_screen_size: glow::UniformLocation,
     u_sampler: glow::UniformLocation,
     u_greyscale: glow::UniformLocation,
+    u_white_zero: Option<glow::UniformLocation>,
+    solid_program: Option<(glow::Program, glow::UniformLocation)>,
+    is_software: bool,
     is_webgl_1: bool,
     vao: crate::vao::VertexArrayObject,
     srgb_textures: bool,
     supports_srgb_framebuffer: bool,
     vbo: glow::Buffer,
     element_array_buffer: glow::Buffer,
+    vbo_capacity: usize,
+    ebo_capacity: usize,
+    vertex_staging: Vec<Vertex>,
+    index_staging: Vec<u32>,
+    frame_occs: Vec<Pixels>,
+    job_occ_ranges: Vec<Range<usize>>,
+    cull_scratch: occlude::CullScratch,
+    culled_verts: Vec<Vertex>,
+    culled_idxs: Vec<u32>,
+    culled_ranges: Vec<Option<(Range<usize>, Range<usize>)>>,
+    active_occs: Vec<Pixels>,
+    own_occs: Vec<Pixels>,
+    mesh_ranges: Vec<(i32, i32, Range<usize>)>,
+    sw_runs: Vec<occlude::SwRun>,
 
     textures: HashMap<egui::TextureId, glow::Texture>,
 
@@ -156,14 +177,19 @@ impl Painter {
         crate::check_for_gl_error_even_in_release!(&gl, "before Painter::new");
 
         // some useful debug info. all three of them are present in gl 1.1.
-        unsafe {
+        let is_software = unsafe {
             let version = gl.get_parameter_string(glow::VERSION);
             let renderer = gl.get_parameter_string(glow::RENDERER);
             let vendor = gl.get_parameter_string(glow::VENDOR);
             log::debug!(
                 "\nopengl version: {version}\nopengl renderer: {renderer}\nopengl vendor: {vendor}"
             );
-        }
+            let lower = renderer.to_ascii_lowercase();
+            lower.contains("llvmpipe")
+                || lower.contains("softpipe")
+                || lower.contains("swiftshader")
+                || lower.contains("microsoft basic render")
+        };
 
         #[cfg(not(target_arch = "wasm32"))]
         if gl.version().major < 2 {
@@ -205,10 +231,11 @@ impl Painter {
                 &gl,
                 glow::FRAGMENT_SHADER,
                 &format!(
-                    "{}\n#define NEW_SHADER_INTERFACE {}\n#define DITHERING {}\n{}\n{}",
+                    "{}\n#define NEW_SHADER_INTERFACE {}\n#define DITHERING {}\n#define FAST_WHITE_ZERO {}\n{}\n{}",
                     shader_version_declaration,
                     shader_version.is_new_shader_interface() as i32,
                     dithering as i32,
+                    is_software as i32,
                     shader_prefix,
                     FRAG_SRC
                 ),
@@ -221,12 +248,63 @@ impl Painter {
             let u_screen_size = gl.get_uniform_location(program, "u_screen_size").unwrap();
             let u_sampler = gl.get_uniform_location(program, "u_sampler").unwrap();
             let u_greyscale = gl.get_uniform_location(program, "u_greyscale").unwrap();
+            let u_white_zero = if is_software {
+                gl.get_uniform_location(program, "u_white_zero")
+            } else {
+                None
+            };
 
             let vbo = gl.create_buffer()?;
 
             let a_pos_loc = gl.get_attrib_location(program, "a_pos").unwrap();
             let a_tc_loc = gl.get_attrib_location(program, "a_tc").unwrap();
             let a_srgba_loc = gl.get_attrib_location(program, "a_srgba").unwrap();
+
+            let solid_program = if is_software {
+                let sv = compile_shader(
+                    &gl,
+                    glow::VERTEX_SHADER,
+                    &format!(
+                        "{}\n#define NEW_SHADER_INTERFACE {}\n{}\n{}",
+                        shader_version_declaration,
+                        shader_version.is_new_shader_interface() as i32,
+                        shader_prefix,
+                        SOLID_VERT_SRC
+                    ),
+                )?;
+                let sf = compile_shader(
+                    &gl,
+                    glow::FRAGMENT_SHADER,
+                    &format!(
+                        "{}\n#define NEW_SHADER_INTERFACE {}\n{}\n{}",
+                        shader_version_declaration,
+                        shader_version.is_new_shader_interface() as i32,
+                        shader_prefix,
+                        SOLID_FRAG_SRC
+                    ),
+                )?;
+                let sp = gl.create_program()?;
+                gl.attach_shader(sp, sv);
+                gl.attach_shader(sp, sf);
+                gl.bind_attrib_location(sp, a_pos_loc, "a_pos");
+                gl.bind_attrib_location(sp, a_srgba_loc, "a_srgba");
+                gl.link_program(sp);
+                let ok = gl.get_program_link_status(sp);
+                gl.detach_shader(sp, sv);
+                gl.detach_shader(sp, sf);
+                gl.delete_shader(sv);
+                gl.delete_shader(sf);
+                if ok {
+                    let loc = gl.get_uniform_location(sp, "u_screen_size").unwrap();
+                    Some((sp, loc))
+                } else {
+                    log::warn!("egui_glow solid_program link failed: {}", gl.get_program_info_log(sp));
+                    gl.delete_program(sp);
+                    None
+                }
+            } else {
+                None
+            };
 
             let stride = core::mem::size_of::<Vertex>() as i32;
             let buffer_infos = vec![
@@ -268,12 +346,29 @@ impl Painter {
                 u_screen_size,
                 u_sampler,
                 u_greyscale,
+                u_white_zero,
+                solid_program,
+                is_software,
                 is_webgl_1,
                 vao,
                 srgb_textures,
                 supports_srgb_framebuffer,
                 vbo,
                 element_array_buffer,
+                vbo_capacity: 0,
+                ebo_capacity: 0,
+                vertex_staging: Vec::with_capacity(4096),
+                index_staging: Vec::with_capacity(8192),
+                frame_occs: Vec::with_capacity(64),
+                job_occ_ranges: Vec::with_capacity(64),
+                cull_scratch: occlude::CullScratch::default(),
+                culled_verts: Vec::with_capacity(512),
+                culled_idxs: Vec::with_capacity(1024),
+                culled_ranges: Vec::with_capacity(64),
+                active_occs: Vec::with_capacity(occlude::MAX_OCCLUDERS),
+                own_occs: Vec::with_capacity(8),
+                mesh_ranges: Vec::with_capacity(64),
+                sw_runs: Vec::with_capacity(32),
                 textures: Default::default(),
                 next_native_tex_id: 1 << 32,
                 textures_to_destroy: Vec::new(),
@@ -418,35 +513,308 @@ impl Painter {
         profiling::function_scope!();
         self.assert_not_destroyed();
 
+        let mesh_count = clipped_primitives
+            .iter()
+            .filter(|p| matches!(p.primitive, Primitive::Mesh(_)))
+            .count();
+
+        // Back-to-front geometry-level occlusion culling across all meshes in the frame.
+        self.frame_occs.clear();
+        self.job_occ_ranges.clear();
+        self.job_occ_ranges.resize(clipped_primitives.len(), 0..0);
+        self.culled_verts.clear();
+        self.culled_idxs.clear();
+        self.culled_ranges.clear();
+        self.culled_ranges.resize(mesh_count, None);
+        self.active_occs.clear();
+        self.sw_runs.clear();
+        {
+            let max_scan = if self.is_software { 1536 } else { 384 };
+            let mut mesh_idx = mesh_count;
+            for (i, egui::ClippedPrimitive { clip_rect, primitive }) in
+                clipped_primitives.iter().enumerate().rev()
+            {
+                let clip_px = clip_rect_pixels(screen_size_px, pixels_per_point, *clip_rect);
+                match primitive {
+                    Primitive::Mesh(mesh) => {
+                        mesh_idx -= 1;
+                        if occlude::is_empty(clip_px) {
+                            continue;
+                        }
+                        if !self.active_occs.is_empty() {
+                            let start = self.frame_occs.len();
+                            self.frame_occs.extend_from_slice(&self.active_occs);
+                            self.job_occ_ranges[i] = start..self.frame_occs.len();
+                        }
+                        self.own_occs.clear();
+                        self.culled_ranges[mesh_idx] = occlude::cull_mesh_geometry_into(
+                            &mesh.vertices,
+                            &mesh.indices,
+                            mesh.texture_id,
+                            pixels_per_point,
+                            clip_px,
+                            max_scan,
+                            &self.active_occs,
+                            &mut self.own_occs,
+                            &mut self.cull_scratch,
+                            &mut self.culled_verts,
+                            &mut self.culled_idxs,
+                        );
+                        for &occ in &self.own_occs {
+                            occlude::push_occluder(&mut self.active_occs, occ);
+                        }
+                    }
+                    Primitive::Callback(_) | Primitive::Clear(_) => {
+                        self.active_occs.clear();
+                    }
+                }
+            }
+        }
+
+        // Pack all surviving meshes into a single VBO + single EBO upload per frame (rebased indices).
+        let greyscale = GREYSCALE.load(core::sync::atomic::Ordering::Relaxed);
+        let use_solid_sw = self.solid_program.is_some() && !greyscale;
+        self.vertex_staging.clear();
+        self.index_staging.clear();
+        self.mesh_ranges.clear();
+        {
+            let mut m = 0usize;
+            for egui::ClippedPrimitive { clip_rect, primitive } in clipped_primitives {
+                if let Primitive::Mesh(mesh) = primitive {
+                    let clip_px = clip_rect_pixels(screen_size_px, pixels_per_point, *clip_rect);
+                    let (verts, idxs): (&[Vertex], &[u32]) = match &self.culled_ranges[m] {
+                        Some((vr, ir)) => (
+                            &self.culled_verts[vr.clone()],
+                            &self.culled_idxs[ir.clone()],
+                        ),
+                        None => (mesh.vertices.as_slice(), mesh.indices.as_slice()),
+                    };
+                    if occlude::is_empty(clip_px) || idxs.is_empty() || verts.is_empty() {
+                        self.mesh_ranges.push((0, 0, 0..0));
+                    } else {
+                        let base_vertex = self.vertex_staging.len() as u32;
+                        let first_index = self.index_staging.len() as i32;
+                        let sw_runs = if use_solid_sw
+                            && mesh.texture_id == egui::TextureId::Managed(0)
+                        {
+                            let start = self.sw_runs.len();
+                            occlude::scan_sw_solid_runs(
+                                verts,
+                                idxs,
+                                mesh.texture_id,
+                                pixels_per_point,
+                                &mut self.sw_runs,
+                            );
+                            if self.sw_runs[start..].iter().any(|r| r.solid) {
+                                start..self.sw_runs.len()
+                            } else {
+                                self.sw_runs.truncate(start);
+                                0..0
+                            }
+                        } else {
+                            0..0
+                        };
+                        self.vertex_staging.extend_from_slice(verts);
+                        self.index_staging
+                            .extend(idxs.iter().map(|&idx| idx + base_vertex));
+                        self.mesh_ranges.push((first_index, idxs.len() as i32, sw_runs));
+                    }
+                    m += 1;
+                }
+            }
+        }
+
         unsafe { self.prepare_painting(screen_size_px, pixels_per_point) };
 
-        for egui::ClippedPrimitive {
-            clip_rect,
-            primitive,
-        } in clipped_primitives
+        let width_in_points = screen_size_px[0] as f32 / pixels_per_point;
+        let height_in_points = screen_size_px[1] as f32 / pixels_per_point;
+        let mut solid_uniform_set = false;
+        let mut solid_active = false;
+
+        if !self.vertex_staging.is_empty() && !self.index_staging.is_empty() {
+            let v_bytes: &[u8] = bytemuck::cast_slice(&self.vertex_staging);
+            let i_bytes: &[u8] = bytemuck::cast_slice(&self.index_staging);
+            unsafe {
+                self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+                if v_bytes.len() <= self.vbo_capacity {
+                    self.gl.buffer_data_size(
+                        glow::ARRAY_BUFFER,
+                        self.vbo_capacity as i32,
+                        glow::STREAM_DRAW,
+                    );
+                    self.gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, v_bytes);
+                } else {
+                    self.vbo_capacity = v_bytes.len().next_power_of_two();
+                    self.gl.buffer_data_size(
+                        glow::ARRAY_BUFFER,
+                        self.vbo_capacity as i32,
+                        glow::STREAM_DRAW,
+                    );
+                    self.gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, v_bytes);
+                }
+
+                self.gl
+                    .bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.element_array_buffer));
+                if i_bytes.len() <= self.ebo_capacity {
+                    self.gl.buffer_data_size(
+                        glow::ELEMENT_ARRAY_BUFFER,
+                        self.ebo_capacity as i32,
+                        glow::STREAM_DRAW,
+                    );
+                    self.gl
+                        .buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, 0, i_bytes);
+                } else {
+                    self.ebo_capacity = i_bytes.len().next_power_of_two();
+                    self.gl.buffer_data_size(
+                        glow::ELEMENT_ARRAY_BUFFER,
+                        self.ebo_capacity as i32,
+                        glow::STREAM_DRAW,
+                    );
+                    self.gl
+                        .buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, 0, i_bytes);
+                }
+            }
+        }
+
+        let mut cur_texture: Option<glow::Texture> = None;
+        let mut cur_scissor: Option<Pixels> = None;
+        let mut cur_white_zero: Option<bool> = None;
+        let mut mesh_idx = 0usize;
+
+        for (i, egui::ClippedPrimitive { clip_rect, primitive }) in
+            clipped_primitives.iter().enumerate()
         {
-            set_clip_rect(&self.gl, screen_size_px, pixels_per_point, *clip_rect);
+            let clip_px = clip_rect_pixels(screen_size_px, pixels_per_point, *clip_rect);
 
             match primitive {
                 Primitive::Mesh(mesh) => {
-                    self.paint_mesh(mesh);
+                    let (first_index, index_count, ref sw_runs) = self.mesh_ranges[mesh_idx];
+                    let sw_runs = sw_runs.clone();
+                    mesh_idx += 1;
+                    if index_count == 0 || occlude::is_empty(clip_px) {
+                        continue;
+                    }
+                    let Some(texture) = self.texture(mesh.texture_id) else {
+                        log::warn!("Failed to find texture {:?}", mesh.texture_id);
+                        continue;
+                    };
+                    let occs = &self.frame_occs[self.job_occ_ranges[i].clone()];
+                    if occlude::is_fully_occluded(clip_px, occs) {
+                        continue;
+                    }
+                    unsafe {
+                        if cur_scissor != Some(clip_px) {
+                            cur_scissor = Some(clip_px);
+                            apply_scissor(&self.gl, screen_size_px[1], clip_px);
+                        }
+                        if use_solid_sw && !sw_runs.is_empty() {
+                            let (solid_prog, solid_u_screen) = self.solid_program.as_ref().unwrap();
+                            for run in &self.sw_runs[sw_runs] {
+                                if run.solid {
+                                    if !solid_active {
+                                        self.gl.use_program(Some(*solid_prog));
+                                        self.gl.disable(glow::BLEND);
+                                        if !solid_uniform_set {
+                                            self.gl.uniform_2_f32(
+                                                Some(solid_u_screen),
+                                                width_in_points,
+                                                height_in_points,
+                                            );
+                                            solid_uniform_set = true;
+                                        }
+                                        solid_active = true;
+                                    }
+                                } else {
+                                    if solid_active {
+                                        self.gl.use_program(Some(self.program));
+                                        self.gl.enable(glow::BLEND);
+                                        solid_active = false;
+                                    }
+                                    if cur_texture != Some(texture) {
+                                        cur_texture = Some(texture);
+                                        self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                                    }
+                                    if let Some(loc) = &self.u_white_zero {
+                                        let is_atlas = mesh.texture_id == egui::TextureId::Managed(0);
+                                        if cur_white_zero != Some(is_atlas) {
+                                            cur_white_zero = Some(is_atlas);
+                                            self.gl.uniform_1_f32(
+                                                Some(loc),
+                                                if is_atlas { 1.0 } else { 0.0 },
+                                            );
+                                        }
+                                    }
+                                }
+                                let byte_offset = (first_index + run.indices.start as i32)
+                                    * core::mem::size_of::<u32>() as i32;
+                                let count = (run.indices.end - run.indices.start) as i32;
+                                self.gl.draw_elements(
+                                    glow::TRIANGLES,
+                                    count,
+                                    glow::UNSIGNED_INT,
+                                    byte_offset,
+                                );
+                            }
+                        } else {
+                            if solid_active {
+                                self.gl.use_program(Some(self.program));
+                                self.gl.enable(glow::BLEND);
+                                solid_active = false;
+                            }
+                            if cur_texture != Some(texture) {
+                                cur_texture = Some(texture);
+                                self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                            }
+                            if let Some(loc) = &self.u_white_zero {
+                                let is_atlas = mesh.texture_id == egui::TextureId::Managed(0);
+                                if cur_white_zero != Some(is_atlas) {
+                                    cur_white_zero = Some(is_atlas);
+                                    self.gl.uniform_1_f32(
+                                        Some(loc),
+                                        if is_atlas { 1.0 } else { 0.0 },
+                                    );
+                                }
+                            }
+                            let byte_offset = first_index * core::mem::size_of::<u32>() as i32;
+                            self.gl.draw_elements(
+                                glow::TRIANGLES,
+                                index_count,
+                                glow::UNSIGNED_INT,
+                                byte_offset,
+                            );
+                        }
+                    }
+                    check_for_gl_error!(&self.gl, "paint_mesh");
                 }
                 Primitive::Clear(rect) => {
-                    // `glClear` has no rect arg, so we need to use the clip_rect
-                    set_clip_rect(
-                        &self.gl,
-                        screen_size_px,
-                        pixels_per_point,
-                        clip_rect.intersect(*rect),
-                    );
-                    unsafe {
-                        self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
-                        self.gl.clear(glow::COLOR_BUFFER_BIT);
+                    let clear_px =
+                        clip_rect_pixels(screen_size_px, pixels_per_point, clip_rect.intersect(*rect));
+                    if !occlude::is_empty(clear_px) {
+                        unsafe {
+                            if cur_scissor != Some(clear_px) {
+                                cur_scissor = Some(clear_px);
+                                apply_scissor(&self.gl, screen_size_px[1], clear_px);
+                            }
+                            self.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                            self.gl.clear(glow::COLOR_BUFFER_BIT);
+                        }
                     }
                 }
                 Primitive::Callback(callback) => {
                     if callback.rect.is_positive() {
                         profiling::scope!("callback");
+                        if solid_active {
+                            unsafe {
+                                self.gl.use_program(Some(self.program));
+                                self.gl.enable(glow::BLEND);
+                            }
+                            solid_active = false;
+                        }
+
+                        if cur_scissor != Some(clip_px) {
+                            cur_scissor = Some(clip_px);
+                            unsafe { apply_scissor(&self.gl, screen_size_px[1], clip_px) };
+                        }
 
                         let info = egui::PaintCallbackInfo {
                             viewport: callback.rect,
@@ -477,56 +845,26 @@ impl Painter {
 
                         // Restore state:
                         unsafe { self.prepare_painting(screen_size_px, pixels_per_point) };
+                        cur_texture = None;
+                        cur_scissor = None;
+                        cur_white_zero = None;
+                        solid_active = false;
                     }
                 }
             }
         }
 
         unsafe {
+            if solid_active {
+                self.gl.use_program(Some(self.program));
+                self.gl.enable(glow::BLEND);
+            }
             self.vao.unbind(&self.gl);
             self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
 
             self.gl.disable(glow::SCISSOR_TEST);
 
             check_for_gl_error!(&self.gl, "painting");
-        }
-    }
-
-    #[inline(never)] // Easier profiling
-    fn paint_mesh(&mut self, mesh: &Mesh) {
-        debug_assert!(mesh.is_valid(), "Mesh is not valid");
-        if let Some(texture) = self.texture(mesh.texture_id) {
-            unsafe {
-                self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
-                self.gl.buffer_data_u8_slice(
-                    glow::ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.vertices),
-                    glow::STREAM_DRAW,
-                );
-
-                self.gl
-                    .bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.element_array_buffer));
-                self.gl.buffer_data_u8_slice(
-                    glow::ELEMENT_ARRAY_BUFFER,
-                    bytemuck::cast_slice(&mesh.indices),
-                    glow::STREAM_DRAW,
-                );
-
-                self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            }
-
-            unsafe {
-                self.gl.draw_elements(
-                    glow::TRIANGLES,
-                    mesh.indices.len() as i32,
-                    glow::UNSIGNED_INT,
-                    0,
-                );
-            }
-
-            check_for_gl_error!(&self.gl, "paint_mesh");
-        } else {
-            log::warn!("Failed to find texture {:?}", mesh.texture_id);
         }
     }
 
@@ -720,6 +1058,9 @@ impl Painter {
     unsafe fn destroy_gl(&self) {
         unsafe {
             self.gl.delete_program(self.program);
+            if let Some((sp, _)) = self.solid_program {
+                self.gl.delete_program(sp);
+            }
             #[expect(clippy::iter_over_hash_type)]
             for tex in self.textures.values() {
                 self.gl.delete_texture(*tex);
@@ -779,36 +1120,31 @@ impl Drop for Painter {
     }
 }
 
-fn set_clip_rect(
-    gl: &glow::Context,
+fn clip_rect_pixels(
     [width_px, height_px]: [u32; 2],
     pixels_per_point: f32,
     clip_rect: Rect,
-) {
-    // Transform clip rect to physical pixels:
-    let clip_min_x = pixels_per_point * clip_rect.min.x;
-    let clip_min_y = pixels_per_point * clip_rect.min.y;
-    let clip_max_x = pixels_per_point * clip_rect.max.x;
-    let clip_max_y = pixels_per_point * clip_rect.max.y;
+) -> Pixels {
+    let clip_min_x = (pixels_per_point * clip_rect.min.x).round() as i32;
+    let clip_min_y = (pixels_per_point * clip_rect.min.y).round() as i32;
+    let clip_max_x = (pixels_per_point * clip_rect.max.x).round() as i32;
+    let clip_max_y = (pixels_per_point * clip_rect.max.y).round() as i32;
 
-    // Round to integer:
-    let clip_min_x = clip_min_x.round() as i32;
-    let clip_min_y = clip_min_y.round() as i32;
-    let clip_max_x = clip_max_x.round() as i32;
-    let clip_max_y = clip_max_y.round() as i32;
-
-    // Clamp:
     let clip_min_x = clip_min_x.clamp(0, width_px as i32);
     let clip_min_y = clip_min_y.clamp(0, height_px as i32);
     let clip_max_x = clip_max_x.clamp(clip_min_x, width_px as i32);
     let clip_max_y = clip_max_y.clamp(clip_min_y, height_px as i32);
 
+    [clip_min_x, clip_min_y, clip_max_x, clip_max_y]
+}
+
+unsafe fn apply_scissor(gl: &glow::Context, height_px: u32, rect: Pixels) {
     unsafe {
         gl.scissor(
-            clip_min_x,
-            height_px as i32 - clip_max_y,
-            clip_max_x - clip_min_x,
-            clip_max_y - clip_min_y,
+            rect[0],
+            height_px as i32 - rect[3],
+            rect[2] - rect[0],
+            rect[3] - rect[1],
         );
     }
 }
