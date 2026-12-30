@@ -431,7 +431,7 @@ impl ConfigSetting {
     pub fn apply_note(&self) -> &'static str {
         if self.is_mount() {
             "Stop and start the daemon to apply mounts. Stopping closes agents and terminals."
-        } else if self.is_primary_limit() || self.name == "worktrees-root" {
+        } else if self.requires_restart() {
             "Changes apply on the next daemon start or restart."
         } else if self.name.starts_with("workspace-") {
             "The daemon reloads workspace settings automatically. Caps require a compatible sandbox."

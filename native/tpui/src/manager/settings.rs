@@ -285,7 +285,11 @@ impl Ugit {
     }
 
     fn patch(self) -> Option<Value> {
-        (self != Self::Auto).then(|| json!({"git": {"useUgit": self.value()}}))
+        match self {
+            Self::On => Some(crate::ui::settings::use_ugit_patch(true)),
+            Self::Off => Some(crate::ui::settings::use_ugit_patch(false)),
+            Self::Auto => None,
+        }
     }
 }
 
@@ -343,12 +347,18 @@ enum Answer {
     },
 }
 
-type Job = std::sync::Arc<std::sync::OnceLock<Result<Answer, String>>>;
+type Job = crossbeam_channel::Receiver<Result<Answer, String>>;
 
 #[derive(Default)]
 pub(super) struct SettingsRequests {
     job: Option<(String, Job)>,
-    git: Option<(String, Value, Ugit)>,
+    live_save: Option<(String, LiveSetting, Value, Value)>,
+}
+
+#[derive(Clone, Copy)]
+enum LiveSetting {
+    Ugit,
+    Dictation,
 }
 
 fn git_change(old: Value, new: Value, effective: Option<bool>) -> Value {
@@ -359,7 +369,7 @@ fn git_change(old: Value, new: Value, effective: Option<bool>) -> Value {
 fn run_tp_config(cli: TpCli, work: Work, effective: Option<bool>) -> Result<Answer, String> {
     let items = match cli.config_list() {
         Ok(list) => list.items,
-        Err(err) => return partial_list(work, effective, err.display_message().to_owned()),
+        Err(err) => return daemon_fallback(work, effective, err.display_message().to_owned()),
     };
     match work {
         Work::List { mut local, query } => {
@@ -432,13 +442,22 @@ impl AppState {
         let work = match action {
             "list" => {
                 let query = input["query"].as_str().unwrap_or_default();
-                let local = if scope == "daemon" {
+                let mut local = if scope == "daemon" {
                     vec![]
                 } else {
                     local_rows(&doc, &themes, query)
                 };
                 if scope == "tpui" {
                     return Ok(json!({"settings": local}));
+                }
+                if let Some(enabled) = self.manager_dictation_enabled()
+                    && matches_query(
+                        query,
+                        &["dictationEnabled", "Enable dictation", "Voice", "daemon"],
+                    )
+                {
+                    local.push(json!({"key":"dictationEnabled","scope":"daemon","section":"Voice",
+                        "value":enabled,"type":"boolean","supportsUnset":false,"restartRequired":false}));
                 }
                 Work::List {
                     local,
@@ -475,9 +494,32 @@ impl AppState {
         };
 
         if self.manager.settings_requests.job.is_some()
-            || self.manager.settings_requests.git.is_some()
+            || self.manager.settings_requests.live_save.is_some()
         {
             return Err("Another daemon settings request is in progress.");
+        }
+        if let Work::Set { key, value } = &work
+            && key == "dictationenabled"
+        {
+            let enabled = value.as_bool().ok_or("Dictation expects a boolean.")?;
+            let old = self
+                .manager_dictation_enabled()
+                .ok_or("Dictation settings are unavailable.")?;
+            if self.confirmed_daemon_config.as_ref().is_some_and(|config| {
+                config
+                    .env_overrides
+                    .contains_key("features.dictation.enabled")
+            }) {
+                return Err("Dictation is controlled by the daemon environment.");
+            }
+            self.submit_manager_live_setting(
+                id.to_owned(),
+                LiveSetting::Dictation,
+                json!(old),
+                json!(enabled),
+                json!({"features": {"dictation": {"enabled": enabled}}}),
+            )?;
+            return Ok(Value::Null);
         }
         let effective = self.manager_effective_ugit();
         let local_daemon = crate::local_diff::is_local_daemon(&self.daemon_url)
@@ -487,14 +529,24 @@ impl AppState {
             .flatten();
         let Some(expected_pid) = expected_pid else {
             return match work {
-                Work::List { mut local, query } if scope != "daemon" => {
+                Work::List { mut local, query } => {
                     append_live_git(&mut local, &query, effective);
                     Ok(json!({"settings": local, "daemonError": LOCAL_CONFIG_UNAVAILABLE}))
                 }
-                Work::List { query, .. } if effective.is_some() => {
-                    let mut local = vec![];
-                    append_live_git(&mut local, &query, effective);
-                    Ok(json!({"settings": local, "daemonError": LOCAL_CONFIG_UNAVAILABLE}))
+                Work::Set { key, value } if key == "ugit" => {
+                    let desired = Ugit::from_value(&value)?;
+                    let patch = desired.patch().ok_or(LOCAL_CONFIG_UNAVAILABLE)?;
+                    if effective.is_none() {
+                        return Err("Git settings are unavailable.");
+                    }
+                    self.submit_manager_live_setting(
+                        id.to_owned(),
+                        LiveSetting::Ugit,
+                        Value::Null,
+                        desired.value(),
+                        patch,
+                    )?;
+                    Ok(Value::Null)
                 }
                 _ => Err(LOCAL_CONFIG_UNAVAILABLE),
             };
@@ -503,8 +555,7 @@ impl AppState {
         if cfg!(test) {
             return Err("tp config is disabled in tests.");
         }
-        let job = Job::default();
-        let result = job.clone();
+        let (result, job) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
         std::thread::Builder::new()
             .name("manager-tp-config".into())
@@ -521,11 +572,10 @@ impl AppState {
                     {
                         run_tp_config(cli, work, effective)
                     }
-                    Ok(_) => partial_list(work, effective, LOCAL_CONFIG_UNAVAILABLE.into()),
-                    Err(err) => partial_list(work, effective, err.display_message().to_owned()),
+                    Ok(_) => daemon_fallback(work, effective, LOCAL_CONFIG_UNAVAILABLE.into()),
+                    Err(err) => daemon_fallback(work, effective, err.display_message().to_owned()),
                 };
-                let _ = result.set(answer);
-                drop(result);
+                let _ = result.send(answer);
                 ctx.request_repaint();
             })
             .map_err(|_| "Could not start the daemon settings request.")?;
@@ -566,9 +616,7 @@ impl AppState {
             return Ok(());
         }
         let previous = std::mem::replace(&mut self.config, next);
-        if previous.theme != self.config.theme
-            || previous.active_plugin_theme != self.config.active_plugin_theme
-        {
+        if matches!(key, "theme" | "activePluginTheme") {
             self.theme = self.config.theme;
             self.command_center.preview_theme = None;
         }
@@ -590,15 +638,14 @@ impl AppState {
         let Some((_, job)) = &self.manager.settings_requests.job else {
             return;
         };
-        if job.get().is_none() {
-            return;
-        }
-        let (id, mut job) = self.manager.settings_requests.job.take().unwrap();
-        let Some(answer) = std::sync::Arc::get_mut(&mut job).and_then(std::sync::OnceLock::take)
-        else {
-            self.manager.settings_requests.job = Some((id, job));
-            return;
+        let answer = match job.try_recv() {
+            Ok(answer) => answer,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                Err("The settings worker stopped.".into())
+            }
         };
+        let (id, _) = self.manager.settings_requests.job.take().unwrap();
         match answer {
             Ok(Answer::Reply(data)) => self.surface_reply(&id, Ok(data)),
             Ok(Answer::Git {
@@ -606,34 +653,63 @@ impl AppState {
                 desired,
                 patch,
             }) => {
-                if self.manager_effective_ugit().is_none() || self.pending_daemon_config_saves != 0
-                {
-                    self.surface_reply(
-                        &id,
-                        Err("Git settings are unavailable or another save is in progress."),
-                    );
-                    return;
+                let result = match self.manager_effective_ugit() {
+                    Some(_) => self.submit_manager_live_setting(
+                        id.clone(),
+                        LiveSetting::Ugit,
+                        old,
+                        desired.value(),
+                        patch,
+                    ),
+                    None => Err("Git settings are unavailable."),
+                };
+                if let Err(error) = result {
+                    self.surface_reply(&id, Err(error));
                 }
-                self.manager.settings_requests.git = Some((id, old, desired));
-                self.submit_daemon_config_patch(patch);
             }
             Err(error) => self.surface_reply(&id, Err(&error)),
         }
     }
 
-    pub(crate) fn finish_manager_git_save(&mut self, error: Option<&str>) {
-        if let Some((id, old, desired)) = self.manager.settings_requests.git.take() {
-            self.surface_reply(
-                &id,
-                match error {
-                    Some(error) => Err(error),
-                    None => Ok(git_change(
-                        old,
-                        desired.value(),
-                        self.manager_effective_ugit(),
-                    )),
+    fn manager_dictation_enabled(&self) -> Option<bool> {
+        self.features()
+            .speech_settings
+            .then(|| {
+                self.confirmed_daemon_config
+                    .as_ref()?
+                    .features
+                    .as_ref()
+                    .map(|speech| speech.dictation.enabled)
+            })
+            .flatten()
+    }
+
+    fn submit_manager_live_setting(
+        &mut self,
+        id: String,
+        key: LiveSetting,
+        old: Value,
+        new: Value,
+        patch: Value,
+    ) -> Result<(), &'static str> {
+        if self.pending_daemon_config_saves != 0 {
+            return Err("Another daemon settings save is in progress.");
+        }
+        self.manager.settings_requests.live_save = Some((id, key, old, new));
+        self.submit_daemon_config_patch(patch);
+        Ok(())
+    }
+
+    pub(crate) fn finish_manager_settings_save(&mut self, error: Option<&str>) {
+        if let Some((id, key, old, new)) = self.manager.settings_requests.live_save.take() {
+            self.surface_reply(&id, match error {
+                Some(error) => Err(error),
+                None => match key {
+                    LiveSetting::Ugit => Ok(git_change(old, new, self.manager_effective_ugit())),
+                    LiveSetting::Dictation => Ok(json!({"key":"dictationEnabled","scope":"daemon",
+                        "oldValue":old,"newValue":self.manager_dictation_enabled(),"restartRequired":false})),
                 },
-            );
+            });
         }
     }
 }
@@ -652,13 +728,22 @@ fn append_live_git(rows: &mut Vec<Value>, query: &str, effective: Option<bool>) 
     }
 }
 
-fn partial_list(work: Work, effective: Option<bool>, error: String) -> Result<Answer, String> {
+fn daemon_fallback(work: Work, effective: Option<bool>, error: String) -> Result<Answer, String> {
     match work {
         Work::List { mut local, query } => {
             append_live_git(&mut local, &query, effective);
             Ok(Answer::Reply(
                 json!({"settings": local, "daemonError": error}),
             ))
+        }
+        Work::Set { key, value } if key == "ugit" && effective.is_some() => {
+            let desired = Ugit::from_value(&value)?;
+            let patch = desired.patch().ok_or(error)?;
+            Ok(Answer::Git {
+                old: Value::Null,
+                desired,
+                patch,
+            })
         }
         Work::Set { .. } => Err(error),
     }
@@ -721,6 +806,57 @@ mod tests {
                 .split_pane_gap,
             config::DEFAULT_SPLIT_PANE_GAP
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn manager_ugit_auto_unsets_the_persisted_value() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "manager-ugit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let script = dir.join("tp");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+case "$*" in
+  'config list --json')
+    echo '{"items":[{"name":"ugit","value":"false","default":"auto"}]}'
+    ;;
+  'config unset ugit --json')
+    echo '{"name":"ugit","value":"auto","changed":true}'
+    ;;
+  *)
+    exit 9
+    ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let answer = run_tp_config(
+            TpCli::with_program(script),
+            Work::Set {
+                key: "ugit".into(),
+                value: json!("auto"),
+            },
+            Some(false),
+        );
+        fs::remove_dir_all(dir).unwrap();
+        let Answer::Reply(result) = answer.unwrap() else {
+            panic!("Expected a saved value")
+        };
+        assert_eq!(result["oldValue"], false);
+        assert_eq!(result["newValue"], "auto");
+        assert_eq!(result["restartRequired"], false);
     }
 
     #[test]

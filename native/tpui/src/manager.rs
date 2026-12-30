@@ -546,6 +546,7 @@ impl ManagerState {
     }
 
     pub fn reset_watch(&mut self) {
+        self.settings_requests = Default::default();
         self.pending_chat_split = None;
         self.pending_microvm = None;
         self.watched = false;
@@ -5600,6 +5601,56 @@ mod tests {
             }
         }
         panic!("Missing Manager reply")
+    }
+
+    #[test]
+    fn manager_settings_surface_reports_and_applies_tpui_preferences() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        let call = |state: &mut AppState, rx: &mut _, payload| {
+            assert!(state.apply_manager_action(&ctx, &request(payload)));
+            response(rx)["data"].clone()
+        };
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"set",
+            "key":"splitPaneGap","value":7}));
+        assert_eq!(result["oldValue"], crate::config::DEFAULT_SPLIT_PANE_GAP);
+        assert_eq!(result["newValue"], 7);
+        assert_eq!(state.config.split_pane_gap, 7);
+
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"set",
+            "key":"showFpsHud","value":false}));
+        assert_eq!(result["newValue"], false);
+        assert!(!state.frame_stats.show_hud);
+
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"list",
+            "scope":"tpui","query":"split pane gap"}));
+        assert_eq!(result["settings"][0]["value"], 7);
+    }
+
+    #[test]
+    fn manager_settings_surface_uses_live_git_patch_and_waits_for_save() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        for value in [false, true] {
+            let config = crate::protocol::DaemonConfig {
+                git: Some(crate::protocol::GitSettings { use_ugit: Some(!value), ..Default::default() }),
+                ..Default::default()
+            };
+            state.confirmed_daemon_config = Some(config);
+            assert!(state.apply_manager_action(&ctx, &request(json!({
+                "domain":"settings","action":"set","key":"ugit","value":value
+            }))));
+            assert!(matches!(rx.try_recv(), Ok(UiCommand::SetDaemonConfig(patch))
+                if patch == crate::ui::settings::use_ugit_patch(value)));
+            assert!(rx.try_recv().is_err());
+            state.pending_daemon_config_saves -= 1;
+            state.confirmed_daemon_config.as_mut().unwrap().git.as_mut().unwrap().use_ugit = Some(value);
+            state.finish_manager_settings_save(None);
+            let reply = response(&mut rx);
+            assert_eq!(reply["data"]["newValue"], value);
+            assert_eq!(reply["data"]["effectiveValue"], value);
+            assert_eq!(reply["data"]["restartRequired"], false);
+        }
     }
 
     #[test]
