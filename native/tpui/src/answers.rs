@@ -629,6 +629,7 @@ impl AppState {
     /// Processes daemon events and tracks usage while hidden.
     pub fn work_while_hidden(&mut self, ctx: &egui::Context) {
         self.changed_while_hidden |= self.drain_daemon_events(ctx);
+        self.vibe.tick_hidden();
         crate::spydr::tick(self, ctx);
         crate::bug_reports::tick(self, ctx);
         self.watch_import(ctx);
