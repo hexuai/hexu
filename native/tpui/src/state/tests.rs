@@ -379,8 +379,11 @@ mod manager_toasts {
                 state.agents.insert(id.into(), agent);
             }
             state.active_view = ActiveView::Settings;
+            let ctx = egui::Context::default();
+            let input = egui::RawInput { focused: true, ..Default::default() };
+            ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
             Self {
-                ctx: egui::Context::default(),
+                ctx,
                 state,
                 commands,
                 events,

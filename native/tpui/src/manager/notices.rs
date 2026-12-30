@@ -308,8 +308,12 @@ impl AppState {
 
     pub(super) fn manager_manual_toast(&mut self, message: &str) {
         let notices = &self.manager.notices;
+        let showing_notice = self.toast.as_ref().is_some_and(|toast| {
+            toast.open_manager.is_some() && (toast.held || Instant::now() < toast.until)
+        });
         if self.pinned_manager_agent().is_some()
-            && (notices.answering_user.is_some()
+            && (showing_notice
+                || notices.answering_user.is_some()
                 || notices
                     .automatic
                     .is_some_and(|at| at.elapsed() < MANUAL_TOAST_GRACE))

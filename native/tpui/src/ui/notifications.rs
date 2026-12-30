@@ -325,7 +325,9 @@ mod tests {
             message_id: Some("later".into()),
         }, stamp, Some(2));
         state.timelines.insert(agent.into(), timeline);
-        state.manager_turn_ended(&ctx, agent, TurnOutcome::Completed);
+        let input = egui::RawInput { focused: true, ..Default::default() };
+        ctx.run_ui(input, |ui| state.manager_turn_ended(ui.ctx(), agent, TurnOutcome::Completed))
+            .drop_without_applying_deltas();
 
         frame(&ctx, &mut state, vec![]);
         let seen = frame(&ctx, &mut state, vec![]);

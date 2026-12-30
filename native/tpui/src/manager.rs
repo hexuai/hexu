@@ -1534,7 +1534,6 @@ impl AppState {
         }
         self.config.manager_pinned = pinned;
         self.manager.notices = Default::default();
-        self.subscribe_timelines();
         self.config.save();
         self.refresh_manager_placement();
         if self.manager_available() {
@@ -1546,6 +1545,7 @@ impl AppState {
                 call,
             });
         }
+        self.subscribe_timelines();
     }
 
     /// Opens the centered Manager Dictation overlay and starts voice dictation if connected.
