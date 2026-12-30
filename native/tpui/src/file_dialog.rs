@@ -1,18 +1,18 @@
-//! The file dialog of the desktop, through its portal.
+//! Platform file pickers for attachments and avatars.
 
 use crate::client::DaemonEvent;
 use crossbeam_channel::Sender;
 
 /// Whether this build can open one.
-pub const SUPPORTED: bool = cfg!(target_os = "linux");
+pub const SUPPORTED: bool = cfg!(any(target_os = "linux", windows));
 
 /// Asks the user for files, which come back as [`DaemonEvent::FilesPicked`].
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn open(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     let (tx, ctx) = (tx.clone(), ctx.clone());
     // The user may take any time to answer.
     let spawned = std::thread::Builder::new().name("file dialog".into()).spawn(move || {
-        let picked = portal::pick("Attach files", true).map_err(|err| err.to_string());
+        let picked = platform::pick("Attach files", true).map_err(|err| err.to_string());
         let _ = tx.send(DaemonEvent::FilesPicked(picked));
         ctx.request_repaint();
     });
@@ -21,18 +21,18 @@ pub fn open(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn open(_: &Sender<DaemonEvent>, _: &egui::Context) {}
 
 /// Asks the user for a single avatar image, decodes and downscales it off the UI thread, and
 /// returns base64 PNG via [`DaemonEvent::BoardAvatarPicked`].
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     let (tx, ctx) = (tx.clone(), ctx.clone());
     let spawned = std::thread::Builder::new()
         .name("avatar dialog".into())
         .spawn(move || {
-            let result = match portal::pick("Choose owner avatar", false) {
+            let result = match platform::pick("Choose owner avatar", false) {
                 Ok(paths) => match paths.into_iter().next() {
                     None => Ok(None),
                     Some(path) => std::fs::read(&path)
@@ -50,7 +50,7 @@ pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     let _ = tx.send(DaemonEvent::BoardAvatarPicked(Err(
         "Use Paste from clipboard to set a custom avatar on this platform.".into(),
@@ -58,8 +58,48 @@ pub fn open_avatar(tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
+#[cfg(windows)]
+mod platform {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    pub fn pick(title: &str, multiple: bool) -> Result<Vec<PathBuf>, String> {
+        let root = std::env::var_os("SystemRoot").ok_or("Windows system directory is unavailable")?;
+        let shell = PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let mut command = Command::new(shell);
+        crate::host::without_console(&mut command);
+        let output = command
+            .env("TPUI_DIALOG_TITLE", title)
+            .env("TPUI_DIALOG_MULTIPLE", if multiple { "1" } else { "0" })
+            .args(["-NoProfile", "-NonInteractive", "-Sta", "-Command"])
+            .arg(r#"
+                $ErrorActionPreference = 'Stop'
+                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                Add-Type -AssemblyName System.Windows.Forms
+                $dialog = [Windows.Forms.OpenFileDialog]::new()
+                try {
+                    $dialog.Title = $env:TPUI_DIALOG_TITLE
+                    $dialog.Multiselect = $env:TPUI_DIALOG_MULTIPLE -eq '1'
+                    $paths = @()
+                    if ($dialog.ShowDialog() -eq [Windows.Forms.DialogResult]::OK) {
+                        $paths = @($dialog.FileNames)
+                    }
+                    ConvertTo-Json -InputObject $paths -Compress
+                } finally {
+                    $dialog.Dispose()
+                }
+            "#)
+            .output()
+            .map_err(|err| format!("Could not open the Windows file dialog: {err}"))?;
+        if !output.status.success() {
+            return Err(format!("Windows file dialog exited with {}", output.status));
+        }
+        serde_json::from_slice(&output.stdout).map_err(|err| format!("Invalid file dialog response: {err}"))
+    }
+}
+
 #[cfg(target_os = "linux")]
-mod portal {
+mod platform {
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
