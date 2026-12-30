@@ -491,6 +491,24 @@ impl AppState {
 
     fn manager_views(&mut self, ctx: &egui::Context, action: &str, p: &Value, id: &str) -> Reply {
         match action {
+            "spydr_timeline" => {
+                if !self.config.builtin_plugin_uis.use_spydr() || self.spydr.is_elsewhere() {
+                    return Err("Spydr is unavailable in this window.");
+                }
+                let run = self.spydr.view.run_id().ok_or("Focus a Spydr run first.")?;
+                if !self.spydr.tasks().contains_key(&run) {
+                    return Err("Spydr run no longer available.");
+                }
+                self.open_view(ActiveView::Spydr);
+                self.spydr.view.open_timeline(run);
+            }
+            "auto_optimize" => {
+                if !self.resource_qos_available() {
+                    return Err("Enable Resource QoS on a supported host first.");
+                }
+                self.open_view(ActiveView::Processes);
+                self.process_page.set_view(ProcessView::AutoOptimize);
+            }
             "sweep" => self.open_view(ActiveView::Sweep),
             "sweep_list" => {
                 let queue = self.quiet_workspaces().into_iter().map(|(id, touched)| {

@@ -541,10 +541,12 @@ fn show_row_details(
     );
     event = event.or(tools);
     let mut open_subagent = None;
+    let requests = Default::default();
+    let images = Some(crate::media::DaemonImages { cache: &state.remote_images, requests: &requests });
     details_body(ui, ("bp_details_row", row_id, raw), wrap, |ui| match &mut row.kind {
         TimelineRowKind::ToolCall { call_id, name, detail, error, .. } => {
             let cwd = cwd.as_deref();
-            let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw };
+            let style = DetailStyle { images, p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw };
             let linked = linked_subagents(provider_subagents, call_id, name, detail.as_deref());
             let extra = linked_subagent_description(&linked, detail.as_deref());
             let has_body = has_known_detail(detail.as_deref(), error.as_deref()) || extra.is_some();
@@ -565,6 +567,7 @@ fn show_row_details(
         TimelineRowKind::Reasoning { md, .. } => {
             if raw {
                 let style = DetailStyle {
+                    images: None,
                     p,
                     cwd: cwd.as_deref(),
                     font_size: prose_size,
@@ -584,7 +587,7 @@ fn show_row_details(
                 let style = MdStyle { font_size: prose_size, code_font_size: code_size, muted: false };
                 egui::Frame::new()
                     .inner_margin(Margin::symmetric(12, 10))
-                    .show(ui, |ui| md.render(ui, &p.on_card(), style, cwd.as_deref()));
+                    .show(ui, |ui| md.render_with_images(ui, &p.on_card(), style, cwd.as_deref(), None, images));
             }
         }
         TimelineRowKind::Todo { items } => {
@@ -594,6 +597,9 @@ fn show_row_details(
         }
         _ => {}
     });
+    for path in requests.into_inner() {
+        state.request_remote_image(&path);
+    }
     if let Some(child_id) = open_subagent {
         return Some(DetailsEvent::OpenProviderSubagent(child_id));
     }
@@ -813,7 +819,7 @@ fn show_file_details(
     let rows = &state.timelines.get(agent_id)?.rows;
     let edits = rows.iter().filter(|row| row_ids.contains(&row.id));
     details_body(ui, ("bp_details_edits", path), wrap, |ui| {
-        let style = DetailStyle { p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw: false };
+        let style = DetailStyle { images: None, p, cwd, font_size: prose_size, code_font_size: code_size, wrap, raw: false };
         for (i, row) in edits.enumerate() {
             if i > 0 {
                 show_rule(ui, style);

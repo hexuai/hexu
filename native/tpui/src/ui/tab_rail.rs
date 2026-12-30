@@ -88,14 +88,15 @@ pub(super) fn show_tab_rail(
     shell_right: f32,
     id: egui::Id,
 ) -> egui::layers::ShapeIdx {
-    let chrome = state.zen_panels.visibility();
-    let flying = chrome > 0.0 && chrome < 1.0;
+    let chrome = state.zen_panels.tabs();
+    let flying = state.zen_panels.flying();
+    let in_zen = state.zen_panels.in_zen();
     let size = Vec2::new(ui.available_width(), BAR_HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let cy = bar_center(ui, bar);
     let mut left = bar.left() + 8.0;
     let panel_controls = (chrome < 1.0).then(|| motion::mark(ui));
-    let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || chrome == 0.0;
+    let sidebar_hidden = !state.show_left_sidebar || state.focus_mode || in_zen;
     if sidebar_hidden && chrome > 0.0 {
         let sidebar_key = state.config.keybindings.display_for(ShortcutAction::ToggleSidebar);
         let show = IconButton::new(Icon::PanelLeft, "Show sidebar").shortcut(&sidebar_key);
@@ -161,18 +162,15 @@ pub(super) fn show_tab_rail(
         Pos2::new(zen_right - 45.0, cy),
         Vec2::new(120.0, 28.0),
     );
-    if chrome == 0.0 {
-        ui.painter().rect_filled(zen_bar, 8.0, p.surface1);
+    if flying || in_zen {
+        ui.painter().rect_filled(zen_bar, 8.0, p.surface1.gamma_multiply(state.zen_panels.bar()));
     }
-    if chrome == 1.0 {
-        state.zen_panels.record_home(ZenControl::Focus, Pos2::new(right, cy));
-        if sidebar_hidden {
-            state.zen_panels.record_home(ZenControl::Vibe, Pos2::new(right - 30.0, cy));
-            state.zen_panels.record_home(ZenControl::Zen, Pos2::new(right - 60.0, cy));
-            state.zen_panels.record_home(ZenControl::Search, Pos2::new(right - 90.0, cy));
-        }
+    if !flying && !in_zen && sidebar_hidden {
+        state.zen_panels.record_home(ZenControl::Vibe, Pos2::new(right - 30.0, cy));
+        state.zen_panels.record_home(ZenControl::Zen, Pos2::new(right - 60.0, cy));
+        state.zen_panels.record_home(ZenControl::Search, Pos2::new(right - 90.0, cy));
     }
-    if chrome == 0.0 {
+    if in_zen {
         right = zen_right;
     }
     let focus = if state.focus_mode {
@@ -181,8 +179,7 @@ pub(super) fn show_tab_rail(
         IconButton::new(Icon::Maximize2, "Focus mode")
     };
     let focus_key = state.config.keybindings.display_for(ShortcutAction::FocusMode);
-    if !flying
-        && focus
+    if focus
         .shortcut(&focus_key)
         .show_at(ui, p, Pos2::new(right, cy), id.with("focus"))
         .clicked()
@@ -237,39 +234,51 @@ pub(super) fn show_tab_rail(
     if flying {
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("zen_control_flight"));
         let painter = ui.ctx().layer_painter(layer);
-        painter.rect_filled(zen_bar, 8.0, p.surface1.gamma_multiply(1.0 - chrome));
         let normal_focus = if state.show_right_explorer && !state.focus_mode {
             shell_right - 52.0 - state.right_explorer_width
         } else {
             shell_right - 52.0
         };
         for (index, (control, icon)) in [
-            (ZenControl::Focus, if state.focus_mode { Icon::Minimize2 } else { Icon::Maximize2 }),
             (ZenControl::Vibe, Icon::Disc3),
             (ZenControl::Zen, Icon::Leaf),
             (ZenControl::Search, Icon::Search),
         ].into_iter().enumerate() {
-            let slot = Pos2::new(zen_right - index as f32 * 30.0, cy);
-            let fallback = Pos2::new(normal_focus - index as f32 * 30.0, cy);
+            let beside_focus = (index + 1) as f32 * 30.0;
+            let slot = Pos2::new(zen_right - beside_focus, cy);
+            let fallback = Pos2::new(normal_focus - beside_focus, cy);
             let home = state.zen_panels.home(control, fallback);
-            let center = motion::zen_control_position(home, slot, chrome);
+            let flight = state.zen_panels.flight(control);
+            let center = motion::zen_control_position(home, slot, flight);
+            let mut painter = painter.clone();
+            painter.set_opacity(motion::zen_control_opacity(home, slot, flight));
             let small_home = matches!(control, ZenControl::Vibe | ZenControl::Zen)
                 && state.show_left_sidebar && !state.focus_mode;
-            let size = if small_home { 16.0 - 2.0 * chrome } else { 16.0 };
+            let size = if small_home { 16.0 - 2.0 * flight } else { 16.0 };
             if matches!(control, ZenControl::Vibe) && state.vibe.is_minimized() {
                 vibe::paint_dock_orb_in_zen_flight(&painter, state, p, center);
             } else {
                 let tint = match control {
-                    ZenControl::Focus if state.focus_mode => p.foreground,
                     ZenControl::Search if state.command_center.open => p.foreground,
-                    ZenControl::Zen => p.foreground.lerp_to_gamma(p.foreground_muted, chrome),
+                    ZenControl::Zen => p.foreground.lerp_to_gamma(p.foreground_muted, flight),
                     _ => p.foreground_muted,
                 };
+                if matches!(control, ZenControl::Zen) && !p.win2k && !p.winxp {
+                    let mut ground = painter.clone();
+                    ground.multiply_opacity(state.zen_panels.bar());
+                    let rect = Rect::from_center_size(center, Vec2::splat(28.0));
+                    widgets::paint_latched(&ground, p, rect, 6, widgets::selected_fill(p));
+                }
                 widgets::paint_icon_at(ui.ctx(), &painter, icon, center, size, tint);
             }
         }
-        right = right.min(zen_right - 90.0);
     }
+    if flying && sidebar_hidden {
+        right -= 90.0;
+    }
+    // Without a sidebar the room for three controls is there already.
+    let aside = if flying && !sidebar_hidden { 90.0 * state.zen_panels.room() } else { 0.0 };
+    right -= aside;
 
     let in_conversation =
         state.active_view == ActiveView::Conversation && state.selected_agent_id.is_some();
@@ -366,6 +375,8 @@ pub(super) fn show_tab_rail(
         }
     }
 
+    // The tabs keep the room that they have at rest while they fade.
+    right += aside;
     let tabs_from = motion::mark(ui);
     if chrome == 0.0 {
         return tabs_from;

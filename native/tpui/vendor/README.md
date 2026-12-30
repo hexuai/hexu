@@ -1,6 +1,7 @@
 # Vendored egui and wgpu-core
 
-`egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1 and `wgpu-core` 30.0.2 from crates.io, with [`local.patch`](local.patch):
+`eframe`, `egui`, `epaint`, `egui-wgpu` and `egui_glow` 0.38.1 and `wgpu-core` 30.0.2 from crates.io, with [`local.patch`](local.patch):
+- `eframe` checks the app’s redraw deadline before taking queued input for a native redraw. A deferred redraw is retried by the event loop.
 
 - `egui` gets `Ui::interact_many`, which registers the widgets of a kept panel together instead of one by
   one (`pane.rs` does it in every frame), and `Context::map_request_repaint_callback` plus
@@ -26,8 +27,8 @@
   pointer to rest asks for the frame it may come in, not for every frame until then. One that is refused
   because another is still open asks for the next frame.
 - Both renderers get `set_greyscale` (and `egui-wgpu` exposes `is_greyscale`), which makes the fragment
-  shader draw every mesh in shades of grey: text, icons, pictures, browser pages and plugins alike. Zen mode
-  uses it. egui has no hook for a shader of its own.
+  shader take a share of the colour, up to all of it, out of every mesh: text, icons, pictures, browser pages
+  and plugins alike. Zen mode fades with it. egui has no hook for a shader of its own.
 - `egui-wgpu` adds specialized non-greyscale gamma fragment shaders (`fs_main_gamma_fast` for hardware GPUs,
   `fs_main_gamma_sw` with zero-texel discard and `sw_solid_pipeline` for CPU rasterizers), shared-pass state
   tracking (`EguiPass`) across `CallbackTrait::keeps_egui_pipeline` callbacks, a combined dynamic

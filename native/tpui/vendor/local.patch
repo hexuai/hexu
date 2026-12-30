@@ -2168,11 +2168,11 @@
      }
  }
  
-+static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++static GREYSCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 +
-+/// Draws every mesh in shades of grey from the next frame on, in all windows.
-+pub fn set_greyscale(on: bool) {
-+    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
++/// Takes this share of the colour, from 0 to 1, out of every mesh from the next frame on, in all windows.
++pub fn set_greyscale(amount: f32) {
++    GREYSCALE.store(amount.to_bits(), core::sync::atomic::Ordering::Relaxed);
 +}
 +
  /// An OpenGL painter using [`glow`].
@@ -2346,7 +2346,7 @@
                  .uniform_2_f32(Some(&self.u_screen_size), width_in_points, height_in_points);
              self.gl.uniform_1_i32(Some(&self.u_sampler), 0);
 +            let greyscale = GREYSCALE.load(core::sync::atomic::Ordering::Relaxed);
-+            self.gl.uniform_1_f32(Some(&self.u_greyscale), f32::from(u8::from(greyscale)));
++            self.gl.uniform_1_f32(Some(&self.u_greyscale), f32::from_bits(greyscale));
              self.gl.active_texture(glow::TEXTURE0);
  
              self.vao.bind(&self.gl);
@@ -2413,8 +2413,8 @@
 +        }
 +
 +        // Pack all surviving meshes into a single VBO + single EBO upload per frame (rebased indices).
-+        let greyscale = GREYSCALE.load(core::sync::atomic::Ordering::Relaxed);
-+        let use_solid_sw = self.solid_program.is_some() && !greyscale;
++        let greyscale = f32::from_bits(GREYSCALE.load(core::sync::atomic::Ordering::Relaxed));
++        let use_solid_sw = self.solid_program.is_some() && greyscale == 0.0;
 +        self.vertex_staging.clear();
 +        self.index_staging.clear();
 +        self.mesh_ranges.clear();
@@ -2808,7 +2808,7 @@
  #endif
  
  uniform sampler2D u_sampler;
-+// 1.0 to draw in shades of grey, 0.0 otherwise.
++// The share of the colour that is gone: 1.0 draws in shades of grey.
 +uniform float u_greyscale;
 +#if FAST_WHITE_ZERO
 +// 1.0 when the bound texture has an opaque white pixel at (0, 0) (font atlas).
@@ -2826,8 +2826,8 @@
 +    if (u_white_zero < 0.5 || v_tc.x != 0.0 || v_tc.y != 0.0) {
 +        frag_color_gamma *= texture2D(u_sampler, v_tc);
 +    }
-+    if (u_greyscale > 0.5) {
-+        frag_color_gamma.rgb = vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114)));
++    if (u_greyscale > 0.0) {
++        frag_color_gamma.rgb = mix(frag_color_gamma.rgb, vec3(dot(frag_color_gamma.rgb, vec3(0.299, 0.587, 0.114))), u_greyscale);
 +    }
 +#else
      vec4 texture_in_gamma = texture2D(u_sampler, v_tc);
@@ -3570,8 +3570,8 @@
      /// See also https://github.com/emilk/egui/issues/5295
      predictable_texture_filtering: u32,
 +
-+    /// 1 to draw in shades of grey, 0 otherwise
-+    greyscale: u32,
++    /// The share of the color that is gone: 1 draws in shades of grey
++    greyscale: f32,
  };
  @group(0) @binding(0) var<uniform> r_locals: Locals;
  
@@ -3596,17 +3596,18 @@
      if wrap_mode == WRAP_MODE_REPEAT {
          return ((coord % texture_size) + texture_size) % texture_size;
      } else if wrap_mode == WRAP_MODE_MIRRORED_REPEAT {
-@@ -170,11 +178,20 @@
+@@ -170,11 +178,21 @@
      }
  }
  
-+// The luma of a color with premultiplied alpha. It is linear, so what is blended out of shades of grey
-+// is the shade of the blended colors.
++// A color with premultiplied alpha on its way to its luma. Both are linear, so blending what is shown is
++// the same as showing the blended colors.
 +fn shown_color(color: vec4<f32>) -> vec4<f32> {
-+    if r_locals.greyscale == 0 {
++    if r_locals.greyscale == 0.0 {
 +        return color;
 +    }
-+    return vec4<f32>(vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114))), color.a);
++    let luma = vec3<f32>(dot(color.rgb, vec3<f32>(0.299, 0.587, 0.114)));
++    return vec4<f32>(mix(color.rgb, luma, r_locals.greyscale), color.a);
 +}
 +
  @fragment
@@ -3618,7 +3619,7 @@
      // Dither the float color down to eight bits to reduce banding.
      // This step is optional for egui backends.
      // Note that dithering is performed on the gamma encoded values,
-@@ -191,7 +208,7 @@
+@@ -191,7 +209,7 @@
  fn fs_main_gamma_framebuffer(in: VertexOutput) -> @location(0) vec4<f32> {
      // We expect "normal" textures that are NOT sRGB-aware.
      let tex_gamma = sample_texture(in);
@@ -3627,7 +3628,7 @@
      // Dither the float color down to eight bits to reduce banding.
      // This step is optional for egui backends.
      if r_locals.dithering == 1 {
-@@ -200,3 +217,63 @@
+@@ -200,3 +218,63 @@
      }
      return out_color_gamma;
  }
@@ -5264,25 +5265,30 @@
  }
  
  /// Information about the screen used for rendering.
-@@ -140,6 +337,17 @@
+@@ -140,6 +337,22 @@
      }
  }
  
-+static GREYSCALE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
++static GREYSCALE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 +
-+/// Draws every mesh in shades of grey from the next frame on, in all windows.
-+pub fn set_greyscale(on: bool) {
-+    GREYSCALE.store(on, core::sync::atomic::Ordering::Relaxed);
++/// Takes this share of the colour, from 0 to 1, out of every mesh from the next frame on, in all windows.
++pub fn set_greyscale(amount: f32) {
++    GREYSCALE.store(amount.to_bits(), core::sync::atomic::Ordering::Relaxed);
 +}
 +
++pub(crate) fn greyscale() -> f32 {
++    f32::from_bits(GREYSCALE.load(core::sync::atomic::Ordering::Relaxed))
++}
++
++/// Whether any colour is gone, which the fast fragment shaders do not know.
 +pub fn is_greyscale() -> bool {
-+    GREYSCALE.load(core::sync::atomic::Ordering::Relaxed)
++    greyscale() > 0.0
 +}
 +
  /// Uniform buffer used when rendering.
  #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
  #[repr(C)]
-@@ -151,12 +359,10 @@
+@@ -151,12 +364,10 @@
      ///
      /// See also <https://github.com/emilk/egui/issues/5295>.
      predictable_texture_filtering: u32,
@@ -5292,13 +5298,13 @@
 -    buffer: wgpu::Buffer,
 -    slices: Vec<Range<usize>>,
 -    capacity: wgpu::BufferAddress,
-+    /// 1 to draw in shades of grey.
-+    greyscale: u32,
++    /// The share of the colour that is gone: 1 draws in shades of grey.
++    greyscale: f32,
 +    _padding: u32,
  }
  
  pub struct Texture {
-@@ -234,16 +440,118 @@
+@@ -234,16 +445,118 @@
      }
  }
  
@@ -5419,16 +5425,16 @@
  
      uniform_buffer: wgpu::Buffer,
      previous_uniform_buffer_content: UniformBuffer,
-@@ -297,6 +605,8 @@
+@@ -297,6 +610,8 @@
                  screen_size_in_points: [0.0, 0.0],
                  dithering: u32::from(options.dithering),
                  predictable_texture_filtering: u32::from(options.predictable_texture_filtering),
-+                greyscale: 0,
++                greyscale: 0.0,
 +                _padding: 0,
              }]),
              usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
          });
-@@ -467,6 +777,197 @@
+@@ -467,6 +782,197 @@
          )
          };
  
@@ -5626,7 +5632,7 @@
          let clear_pipeline = {
              profiling::scope!("create_clear_pipeline");
              let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-@@ -517,24 +1018,34 @@
+@@ -517,24 +1023,34 @@
              })
          };
  
@@ -5675,7 +5681,7 @@
              uniform_buffer,
              // Buffers on wgpu are zero initialized, so this is indeed its current state!
              previous_uniform_buffer_content: UniformBuffer::zeroed(),
-@@ -549,6 +1060,12 @@
+@@ -549,6 +1065,12 @@
          }
      }
  
@@ -5688,7 +5694,7 @@
      /// Executes the egui renderer onto an existing wgpu renderpass.
      ///
      /// Note that the lifetime of `render_pass` is `'static` which requires a call to [`wgpu::RenderPass::forget_lifetime`].
-@@ -565,139 +1082,392 @@
+@@ -565,139 +1087,392 @@
          paint_jobs: &[epaint::ClippedPrimitive],
          screen_descriptor: &ScreenDescriptor,
      ) {
@@ -5786,7 +5792,7 @@
  
          let pixels_per_point = screen_descriptor.pixels_per_point;
          let size_in_pixels = screen_descriptor.size_in_pixels;
-+        let greyscale = self.previous_uniform_buffer_content.greyscale != 0;
++        let greyscale = self.previous_uniform_buffer_content.greyscale > 0.0;
 +        let textured_pipeline = if greyscale {
 +            &self.pipeline
 +        } else if self.software_rasterizer {
@@ -6193,7 +6199,7 @@
  
          render_pass.set_scissor_rect(0, 0, size_in_pixels[0], size_in_pixels[1]);
      }
-@@ -820,7 +1590,8 @@
+@@ -820,7 +1595,8 @@
                      },
                      wgpu::BindGroupEntry {
                          binding: 2,
@@ -6203,7 +6209,7 @@
                              .as_entire_binding(),
                      },
                  ],
-@@ -946,7 +1717,7 @@
+@@ -946,7 +1722,7 @@
                  },
                  wgpu::BindGroupEntry {
                      binding: 2,
@@ -6212,7 +6218,7 @@
                          .as_entire_binding(),
                  },
              ],
-@@ -1009,7 +1780,7 @@
+@@ -1009,7 +1785,7 @@
                  },
                  wgpu::BindGroupEntry {
                      binding: 2,
@@ -6221,16 +6227,16 @@
                          .as_entire_binding(),
                  },
              ],
-@@ -1038,6 +1809,8 @@
+@@ -1038,6 +1814,8 @@
              screen_size_in_points,
              dithering: u32::from(self.options.dithering),
              predictable_texture_filtering: u32::from(self.options.predictable_texture_filtering),
-+            greyscale: u32::from(GREYSCALE.load(core::sync::atomic::Ordering::Relaxed)),
++            greyscale: greyscale(),
 +            _padding: 0,
          };
          if uniform_buffer_content != self.previous_uniform_buffer_content {
              profiling::scope!("update uniforms");
-@@ -1049,117 +1822,250 @@
+@@ -1049,117 +1827,250 @@
              self.previous_uniform_buffer_content = uniform_buffer_content;
          }
  
@@ -6565,7 +6571,7 @@
          }
  
          let mut user_cmd_bufs = Vec::new();
-@@ -1203,8 +2109,13 @@
+@@ -1203,8 +2114,13 @@
  const WRAP_MODE_REPEAT: u32 = 1;
  const WRAP_MODE_MIRRORED_REPEAT: u32 = 2;
  
@@ -6581,7 +6587,7 @@
  
  fn wrap_mode_flag(wrap_mode: epaint::textures::TextureWrapMode) -> u32 {
      match wrap_mode {
-@@ -1225,13 +2136,15 @@
+@@ -1225,13 +2141,15 @@
  }
  
  /// Index into [`Renderer::texture_flag_buffers`]: the texture flags
@@ -6601,7 +6607,7 @@
  }
  
  fn create_sampler(
-@@ -1263,21 +2176,11 @@
+@@ -1263,21 +2181,11 @@
      })
  }
  
@@ -6626,7 +6632,7 @@
          size,
          mapped_at_creation: false,
      })
-@@ -1318,6 +2221,28 @@
+@@ -1318,6 +2226,28 @@
              height: clip_max_y - clip_min_y,
          }
      }
@@ -7048,7 +7054,7 @@
 +    clear_color: [f32; 4],
 +    size: [u32; 2],
 +    pixels_per_point: f32,
-+    greyscale: bool,
++    greyscale: f32,
 +}
 +
 +/// A frame that changes more than this share of the window is drawn whole. With half of it, as when a
@@ -7171,7 +7177,7 @@
 +            clear_color,
 +            size: screen_descriptor.size_in_pixels,
 +            pixels_per_point,
-+            greyscale: renderer::is_greyscale(),
++            greyscale: renderer::greyscale(),
 +        };
 +        // Glyphs are added to the atlas where nothing was. Any other change of a texture may show
 +        // in places that are otherwise the same.
@@ -8141,3 +8147,114 @@
              }
              _ => unreachable!(),
          };
+--- a/eframe/src/epi.rs
++++ b/eframe/src/epi.rs
+@@ -275,6 +275,11 @@
+         true
+     }
+
++    /// Defers a requested native redraw by this duration, keeping input queued.
++    fn redraw_delay(&mut self) -> std::time::Duration {
++        std::time::Duration::ZERO
++    }
++
+     /// A hook for manipulating or filtering raw input before it is processed by [`Self::ui`].
+     ///
+     /// This function provides a way to modify or filter input events before they are processed by egui.
+--- a/eframe/src/native/glow_integration.rs
++++ b/eframe/src/native/glow_integration.rs
+@@ -473,6 +473,12 @@
+ }
+
+ impl WinitApp for GlowWinitApp<'_> {
++    fn redraw_delay(&mut self) -> std::time::Duration {
++        self.running
++            .as_mut()
++            .map_or(std::time::Duration::ZERO, |r| r.app.redraw_delay())
++    }
++
+     fn egui_ctx(&self) -> Option<&egui::Context> {
+         self.running.as_ref().map(|r| &r.integration.egui_ctx)
+     }
+--- a/eframe/src/native/run.rs
++++ b/eframe/src/native/run.rs
+@@ -113,6 +113,22 @@
+         }
+     }
+
++    fn redraw(
++        &mut self,
++        event_loop: &ActiveEventLoop,
++        window_id: WindowId,
++    ) -> Result<EventResult> {
++        let delay = self.winit_app.redraw_delay();
++        if !delay.is_zero() {
++            let when = Instant::now() + delay;
++            // An already-due request must not override this retry deadline.
++            self.windows_next_repaint_times.insert(window_id, when);
++            return Ok(EventResult::Wait);
++        }
++        self.winit_app
++            .run_ui_and_paint(event_loop, window_id, PassMode::Full)
++    }
++
+     fn handle_event_result(
+         &mut self,
+         event_loop: &ActiveEventLoop,
+@@ -133,9 +149,7 @@
+                 .insert(window_id, Instant::now());
+
+             // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
+-            event_result = self
+-                .winit_app
+-                .run_ui_and_paint(event_loop, window_id, PassMode::Full);
++            event_result = self.redraw(event_loop, window_id);
+         }
+
+         let combined_result = event_result.map(|event_result| match event_result {
+@@ -249,9 +263,7 @@
+         // RedrawRequested events on Windows. This ensures that viewport
+         // commands like Visible(true) are still processed.
+         for window_id in &invisible_window_ids {
+-            let event_result =
+-                self.winit_app
+-                    .run_ui_and_paint(event_loop, *window_id, PassMode::Full);
++            let event_result = self.redraw(event_loop, *window_id);
+             self.handle_event_result(event_loop, event_result);
+         }
+
+@@ -438,8 +450,7 @@
+             let event_result = match event {
+                 winit::event::WindowEvent::RedrawRequested => {
+                     self.windows_redraw_deadlines.remove(&window_id);
+-                    self.winit_app
+-                        .run_ui_and_paint(event_loop, window_id, PassMode::Full)
++                    self.redraw(event_loop, window_id)
+                 }
+                 _ => self.winit_app.window_event(event_loop, window_id, event),
+             };
+--- a/eframe/src/native/wgpu_integration.rs
++++ b/eframe/src/native/wgpu_integration.rs
+@@ -400,6 +400,12 @@
+ }
+
+ impl WinitApp for WgpuWinitApp<'_> {
++    fn redraw_delay(&mut self) -> std::time::Duration {
++        self.running
++            .as_mut()
++            .map_or(std::time::Duration::ZERO, |r| r.app.redraw_delay())
++    }
++
+     fn egui_ctx(&self) -> Option<&egui::Context> {
+         self.running.as_ref().map(|r| &r.integration.egui_ctx)
+     }
+--- a/eframe/src/native/winit_integration.rs
++++ b/eframe/src/native/winit_integration.rs
+@@ -110,6 +110,7 @@
+ }
+
+ pub trait WinitApp {
++    fn redraw_delay(&mut self) -> std::time::Duration;
+     fn egui_ctx(&self) -> Option<&egui::Context>;
+
+     fn window(&self, window_id: WindowId) -> Option<Arc<Window>>;

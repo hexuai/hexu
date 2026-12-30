@@ -275,7 +275,7 @@ impl AppState {
                     self.add_project.repos.reconnected();
                     self.new_workspace.branches.reconnected();
                     // Those on screen are asked for again.
-                    self.remote_images.retain(|_, image| matches!(image, RemoteImageState::Loaded(_)));
+                    self.remote_images.retain(|_, image| matches!(image, RemoteImageState::Loaded(..)));
                     // Nothing says what the open conversations missed.
                     for tl in self.timelines.values_mut() {
                         tl.disconnected();
@@ -1756,11 +1756,16 @@ impl AppState {
                 }
                 DaemonEvent::UploadedImageLoaded { path, bytes, error } => {
                     let state = match (bytes, error) {
-                        (Some(bytes), None) => RemoteImageState::Loaded(Arc::from(bytes)),
+                        (Some(bytes), None) => {
+                            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                            let revision = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            RemoteImageState::Loaded(Arc::from(bytes), revision)
+                        }
                         (_, Some(err)) => RemoteImageState::Failed(err),
                         (None, None) => RemoteImageState::Failed("Could not load image".into()),
                     };
                     self.remote_images.insert(path, state);
+                    crate::media::wake_preview_panes(ctx);
                 }
                 DaemonEvent::FileUploadProgress {
                     upload_id,

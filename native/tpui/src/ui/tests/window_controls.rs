@@ -10,6 +10,78 @@ use egui::{Color32, Key, Modifiers, Pos2, Rect, Vec2};
 use std::time::Duration;
 
 #[test]
+fn zen_color_follows_the_shell_through_vibe_and_motion_changes() {
+    let (ctx, mut state) = quiet();
+    let palette = state.palette;
+    state.config.zen_mode = true;
+    for _ in 0..12 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let grey = motion::desaturation();
+    assert!(grey > 0.0 && grey < 1.0);
+    assert_eq!(state.palette, palette);
+    state.enter_vibe_mode(&ctx);
+    for _ in 0..80 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    assert!(state.vibe.active);
+    assert_eq!(motion::desaturation(), 1.0);
+    assert!(!state.zen_panels.moving(true));
+
+    state.config.zen_mode = false;
+    run_pass(&ctx, &mut state, Vec::new());
+    assert!(state.zen_panels.moving(false));
+    state.config.animate_interface = false;
+    run_pass(&ctx, &mut state, Vec::new());
+    assert_eq!(motion::desaturation(), 0.0);
+    assert!(!state.zen_panels.moving(false));
+    assert_eq!(state.palette, palette);
+}
+
+#[test]
+fn panel_buttons_slide_aside_for_the_zen_controls_and_back() {
+    for explorer in [false, true] {
+        let (ctx, mut state) = quiet();
+        state.show_right_explorer = explorer;
+        frames_until_rest(&ctx, &mut state);
+        ctx.enable_accesskit();
+        let mut buttons = |state: &mut AppState| {
+            state.changes.everything();
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.take().expect("accessible names");
+            ["Focus mode", "Split down", "Split right"].map(|name| {
+                let at = update.nodes.iter().find(|(_, node)| node.label() == Some(name));
+                at.unwrap_or_else(|| panic!("no button {name}")).1.bounds().expect("its place").x0
+            })
+        };
+        let home = buttons(&mut state);
+        // The fastest step of the slide, that of the panel at the side, and a pixel for rounding.
+        let panel = if explorer { f64::from(state.right_explorer_width) } else { 0.0 };
+        let most = 1.5 * 90.0 / (0.4 * 72.0) + 1.5 * panel / (0.8 * 72.0) + 1.0;
+        for zen in [true, false] {
+            state.config.zen_mode = zen;
+            let mut before = buttons(&mut state);
+            for frame in 1..80 {
+                let now = buttons(&mut state);
+                for (now, before) in now.iter().zip(before) {
+                    assert!((now - before).abs() <= most, "from {before} to {now} in frame {frame}, zen {zen}");
+                }
+                assert!(now[0] - now[1] >= 30.0 && now[1] - now[2] == 30.0, "{now:?} in frame {frame}");
+                before = now;
+            }
+            assert!(!state.zen_panels.flying());
+            if zen {
+                let moved = [panel, panel - 90.0, panel - 90.0];
+                assert!((0..3).all(|at| (before[at] - home[at] - moved[at]).abs() <= 1.0), "{home:?} to {before:?}");
+            } else {
+                assert_eq!(before, home);
+            }
+        }
+    }
+}
+
+#[test]
 fn zen_mode_holds_a_busy_window_still_and_leaves_the_settings_alone() {
     type Drawn = Vec<(Rect, Vec<(Pos2, Color32)>)>;
     let (ctx, mut state) = test_ctx_and_state();

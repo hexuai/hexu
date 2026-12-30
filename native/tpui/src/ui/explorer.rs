@@ -704,7 +704,7 @@ pub(super) fn show_file_preview(ui: &mut Ui, state: &mut AppState) {
         show_error(ui, &p, error);
     } else if is_image {
         media_scroll(ui, &path, |ui, width| {
-            crate::media::show_inline_image(ui, "", &path, Some(cwd), &p, width);
+            crate::media::show_inline_image(ui, "", &path, Some(cwd), &p, width, None);
         });
     } else if has_extension(&path, &["svg"]) {
         media_scroll(ui, &path, |ui, _| {
@@ -1256,6 +1256,7 @@ fn show_changes_header_or_turn_edits(ui: &mut Ui, state: &mut AppState) -> bool 
     let rows = &history.rows;
     let Some(at) = rows.iter().rposition(|r| r.id == id) else { return false };
     let style = DetailStyle {
+        images: None,
         p: &p,
         cwd: state.selected_directory(),
         font_size: state.config.content_font_size,

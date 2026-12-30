@@ -37,6 +37,7 @@ thread_local! {
     static MOTION: RefCell<Motion> = RefCell::default();
     static ZEN_MOTION: Cell<bool> = const { Cell::new(false) };
     static CALM: Cell<bool> = const { Cell::new(false) };
+    static DESATURATION: Cell<f32> = const { Cell::new(0.0) };
     /// True if last full frame still animates.
     static MOVING: Cell<bool> = const { Cell::new(false) };
 }
@@ -317,14 +318,25 @@ fn stretched(from: Rect, to: Rect, t: f32) -> Rect {
 
 /// Turns Zen mode on or off. Returns whether that changed anything.
 pub fn set_calm(calm: bool) -> bool {
-    // One switch for the whole process, while tests that compare colours run side by side.
+    CALM.replace(calm) != calm
+}
+
+/// Sets mesh desaturation from full color (0) to grayscale (1).
+pub fn set_desaturation(amount: f32) {
+    let amount = amount.clamp(0.0, 1.0);
+    // One amount for the whole process, while tests that compare colours run side by side.
     #[cfg(not(test))]
     {
         #[cfg(not(target_os = "ios"))]
-        eframe::egui_glow::set_greyscale(calm);
-        eframe::egui_wgpu::set_greyscale(calm);
+        eframe::egui_glow::set_greyscale(amount);
+        eframe::egui_wgpu::set_greyscale(amount);
     }
-    CALM.replace(calm) != calm
+    DESATURATION.set(amount);
+}
+
+/// Current mesh desaturation, also used by glass callbacks.
+pub fn desaturation() -> f32 {
+    DESATURATION.get()
 }
 
 /// Whether Zen mode is on. General interface motion, spinners, pulses,
@@ -344,43 +356,112 @@ pub fn zen_motion() -> bool {
 
 #[derive(Clone, Copy)]
 pub(crate) enum ZenControl {
-    Focus,
     Vibe,
     Zen,
     Search,
 }
 
-pub(crate) fn zen_control_position(home: Pos2, slot: Pos2, visibility: f32) -> Pos2 {
-    slot + (home - slot) * visibility
+/// A quadratic arc from the Zen slot (0) to the normal position (1) bends toward the top edge.
+pub(crate) fn zen_control_position(home: Pos2, slot: Pos2, flight: f32) -> Pos2 {
+    let bend = home.lerp(slot, 0.5).lerp(Pos2::new(home.x, slot.y), 0.6);
+    slot.lerp(bend, flight).lerp(bend.lerp(home, flight), flight)
 }
 
+/// Long flights dim at the midpoint. Stationary controls stay opaque.
+pub(crate) fn zen_control_opacity(home: Pos2, slot: Pos2, flight: f32) -> f32 {
+    let far = (home.distance(slot) / 240.0).min(1.0);
+    1.0 - 2.0 * flight * (1.0 - flight) * far
+}
+
+/// Duration of a full transition in either direction, in seconds.
+const ZEN_TIME: f64 = 1.2;
+
+/// All curves share one clock so reversing midway retraces the same path.
 #[derive(Default)]
 pub struct ZenPanels {
-    // Linear progress runs in both directions so reversing a transition preserves its position.
+    /// Last frame time and linear progress from normal (0) to Zen (1).
     last: Option<(f64, f64)>,
-    homes: [Option<Pos2>; 4],
+    homes: [Option<Pos2>; 3],
 }
 
 impl ZenPanels {
     pub fn update(&mut self, now: f64, zen: bool, enabled: bool) {
-        let target = if zen { 0.0 } else { 1.0 };
-        let progress = match self.last {
-            Some((last, progress)) if enabled && progress != target => {
-                let dt = (now - last).clamp(0.0, 1.0 / 30.0);
-                if (target - progress).abs() <= dt + 1e-9 {
+        let target = if zen { 1.0 } else { 0.0 };
+        let depth = match self.last {
+            Some((last, depth)) if enabled && depth != target => {
+                let step = (now - last).clamp(0.0, 1.0 / 30.0) / ZEN_TIME;
+                if (target - depth).abs() <= step + 1e-9 {
                     target
                 } else {
-                    progress + (target - progress).signum() * dt
+                    depth + (target - depth).signum() * step
                 }
             }
             _ => target,
         };
-        self.last = Some((now, progress));
+        self.last = Some((now, depth));
     }
 
+    fn depth(&self) -> f64 {
+        self.last.map_or(0.0, |(_, depth)| depth)
+    }
+
+    /// Goes from 0 to 1 while the window goes from `from` to `to`. Slow at both ends.
+    fn eased(&self, from: f64, to: f64) -> f32 {
+        let part = ((self.depth() - from) / (to - from)).clamp(0.0, 1.0);
+        (part * part * (3.0 - 2.0 * part)) as f32
+    }
+
+    /// Both docks move together to avoid pushing the conversation from side to side.
     pub fn visibility(&self) -> f32 {
-        let progress = self.last.map_or(1.0, |(_, progress)| progress);
-        (progress * progress * (3.0 - 2.0 * progress)) as f32
+        1.0 - self.eased(0.05, 0.85)
+    }
+
+    /// The opacity of the tab strip and the panel buttons, which are gone before the controls pass.
+    pub fn tabs(&self) -> f32 {
+        1.0 - self.eased(0.0, 0.4)
+    }
+
+    /// How far the panel buttons have moved aside, from 0 to 1. They wait until the tabs beside them have
+    /// nearly faded, and are out of the way before the controls land.
+    pub fn room(&self) -> f32 {
+        self.eased(0.25, 0.65)
+    }
+
+    /// Grayscale blend for [`set_desaturation`].
+    pub fn desaturation(&self) -> f32 {
+        self.eased(0.0, 0.8)
+    }
+
+    /// The opacity of the bar behind the controls in Zen mode.
+    pub fn bar(&self) -> f32 {
+        self.eased(0.7, 1.0)
+    }
+
+    /// How far `control` is from its place in Zen mode, for [`zen_control_position`]. They leave one
+    /// after the other, the leaf first.
+    pub(crate) fn flight(&self, control: ZenControl) -> f32 {
+        let turn = match control {
+            ZenControl::Zen => 0.0,
+            ZenControl::Vibe => 1.0,
+            ZenControl::Search => 2.0,
+        };
+        let start = 0.08 + 0.04 * turn;
+        1.0 - self.eased(start, start + 0.8)
+    }
+
+    /// Hide the home illustration halfway through the transition.
+    pub fn page_is_zen(&self) -> bool {
+        self.depth() >= 0.5
+    }
+
+    /// Whether the controls are in transit.
+    pub fn flying(&self) -> bool {
+        self.depth() > 0.0 && self.depth() < 1.0
+    }
+
+    /// Whether the controls have settled in Zen mode.
+    pub fn in_zen(&self) -> bool {
+        self.depth() == 1.0
     }
 
     pub(crate) fn record_home(&mut self, control: ZenControl, home: Pos2) {
@@ -392,7 +473,7 @@ impl ZenPanels {
     }
 
     pub fn moving(&self, zen: bool) -> bool {
-        self.last.is_some_and(|(_, progress)| progress != if zen { 0.0 } else { 1.0 })
+        self.last.is_some_and(|(_, depth)| depth != if zen { 1.0 } else { 0.0 })
     }
 
     pub fn request_frame(&self, ctx: &egui::Context, zen: bool) {
@@ -884,40 +965,94 @@ fn paint_sparks(painter: &Painter, p: &Palette, center: Pos2, part: f32) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn zen_motion_eases_panel_visibility_and_reverses_the_icons() {
+    const HOME: Pos2 = Pos2::new(70.0, 790.0);
+    const SLOT: Pos2 = Pos2::new(1200.0, 25.0);
+    const CONTROLS: [ZenControl; 3] = [ZenControl::Zen, ZenControl::Vibe, ZenControl::Search];
+
+    /// Everything that the window reads from the transition, each going from 0 to 1 into Zen mode.
+    fn zen_look(panels: &ZenPanels) -> [f32; 8] {
+        let [zen, vibe, search] = CONTROLS.map(|control| 1.0 - panels.flight(control));
+        let [docks, tabs] = [panels.visibility(), panels.tabs()].map(|shown| 1.0 - shown);
+        [docks, tabs, panels.desaturation(), panels.bar(), panels.room(), zen, vibe, search]
+    }
+
+    /// Sample at 60 Hz, reversing direction after each frame listed in `turns`.
+    fn zen_looks(frames: usize, turns: &[usize]) -> Vec<[f32; 8]> {
         let mut panels = ZenPanels::default();
-        let slot = Pos2::new(1200.0, 25.0);
-        let home = Pos2::new(70.0, 790.0);
-        panels.record_home(ZenControl::Zen, home);
         panels.update(0.0, false, true);
-        let mut previous = 1.0;
-        let mut entering = Vec::new();
+        let frame = |frame: usize| {
+            let zen = turns.iter().filter(|turn| **turn < frame).count() % 2 == 1;
+            panels.update(frame as f64 / 60.0, zen, true);
+            zen_look(&panels)
+        };
+        (0..=frames).map(frame).collect()
+    }
 
-        for frame in 0..=120 {
-            let zen = frame <= 60;
-            panels.update(f64::from(frame) / 60.0, zen, true);
-            let visibility = panels.visibility();
-            let icon = zen_control_position(panels.home(ZenControl::Zen, slot), slot, visibility);
-            if frame <= 60 {
-                if frame > 0 {
-                    assert!(visibility < previous, "frame {frame}");
-                }
-                entering.push(icon);
-            } else {
-                assert!(visibility > previous, "frame {frame}");
-                let reverse = entering[120 - frame as usize];
-                assert!(icon.distance(reverse) < 0.01);
+    #[test]
+    fn leaving_zen_mode_plays_entering_it_backwards() {
+        let looks = zen_looks(144, &[0, 72]);
+        assert_eq!(looks[0], [0.0; 8]);
+        assert_eq!(looks[72], [1.0; 8], "all parts arrive with the last frame");
+        assert_eq!(looks[144], [0.0; 8]);
+        assert!(looks[71] != [1.0; 8]);
+        for frame in 1..=72 {
+            for part in 0..8 {
+                let (before, now) = (looks[frame - 1][part], looks[frame][part]);
+                assert!(now >= before, "part {part} goes back in frame {frame}");
+                assert!((now - looks[144 - frame][part]).abs() < 1e-4, "part {part} in frame {frame}");
             }
-            previous = visibility;
         }
+    }
 
-        // The first and last steps are much smaller than the step around the midpoint.
-        assert_eq!(entering[0], home);
-        assert_eq!(entering[60], slot);
-        assert!(entering[1].distance(home) < entering[30].distance(entering[29]) * 0.1);
-        assert!(entering[59].distance(slot) < entering[30].distance(entering[29]) * 0.1);
-        assert_eq!(panels.visibility(), 1.0);
+    #[test]
+    fn turning_back_midway_never_jumps() {
+        for turn in [1, 5, 20, 36, 50, 71] {
+            let looks = zen_looks(2 * turn + 1, &[0, turn]);
+            for (frame, pair) in looks.windows(2).enumerate() {
+                for part in 0..8 {
+                    // The bar fades in fastest: at most 1.5 times its average step.
+                    let step = (pair[1][part] - pair[0][part]).abs();
+                    assert!(step <= 1.5 / (0.3 * 72.0) + 1e-4, "part {part} jumps by {step} in frame {frame}");
+                }
+            }
+            assert_eq!(looks[2 * turn], [0.0; 8], "it takes as long back as it came");
+        }
+    }
+
+    #[test]
+    fn color_leaves_first_and_the_tabs_make_way_for_the_controls() {
+        let looks = zen_looks(72, &[0]);
+        let [panels, tabs, color, bar, room, leaf, .., search] = looks[4];
+        assert!(color > 0.0 && tabs > 0.0, "the first frames answer the key");
+        assert_eq!([bar, room, leaf, search], [0.0; 4]);
+        assert!(panels < 0.01, "{panels}");
+        for [_, tabs, _, bar, room, leaf, vibe, search] in looks {
+            assert!(leaf < 0.5 || tabs == 1.0, "the leaf passes over tabs");
+            assert!(leaf >= vibe && vibe >= search);
+            assert!(bar == 0.0 || leaf > 0.8, "the bar is there before the leaf");
+            assert!(room == 0.0 || tabs > 0.6, "the buttons move over the tabs");
+            assert!(room == 1.0 || leaf < 0.82, "the leaf lands on the buttons");
+        }
+    }
+
+    #[test]
+    fn controls_pass_beside_the_page_and_end_exactly_in_place() {
+        let at = |flight| zen_control_position(HOME, SLOT, flight);
+        assert_eq!((at(1.0), at(0.0)), (HOME, SLOT));
+        let mut before = HOME;
+        for step in 1..=100 {
+            let now = at(1.0 - step as f32 / 100.0);
+            assert!(now.x >= before.x && now.y <= before.y, "it turns back at step {step}");
+            before = now;
+        }
+        // Halfway it is well above the straight line between the two.
+        assert!(at(0.5).y < HOME.lerp(SLOT, 0.5).y - 100.0);
+        let level = Pos2::new(300.0, SLOT.y);
+        assert_eq!(zen_control_position(level, SLOT, 0.4).y, SLOT.y);
+
+        let opacity = |home, flight| zen_control_opacity(home, SLOT, flight);
+        assert_eq!([opacity(HOME, 0.0), opacity(HOME, 0.5), opacity(HOME, 1.0)], [1.0, 0.5, 1.0]);
+        assert_eq!(opacity(SLOT, 0.5), 1.0, "a control that stays does not blink");
     }
 
     #[test]
@@ -933,22 +1068,23 @@ mod tests {
             let out = ctx.run_ui(egui::RawInput::default(), |ui| stalled.request_frame(ui.ctx(), zen));
             let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
             out.drop_without_applying_deltas();
-            (stalled.visibility(), delay)
+            (zen_look(&stalled), delay)
         };
 
-        assert_eq!(step(0.0, false, true), (1.0, Duration::MAX));
+        assert_eq!(step(0.0, false, true), ([0.0; 8], Duration::MAX));
         capped.update(0.0, false, true);
         capped.update(1.0 / 30.0, true, true);
-        assert_eq!(step(20.0, true, true), (capped.visibility(), Duration::from_nanos(1)));
-        assert_eq!(step(20.01, true, false), (0.0, Duration::MAX));
-        assert_eq!(step(20.02, false, false), (1.0, Duration::MAX));
+        assert!(capped.desaturation() > 0.0);
+        assert_eq!(step(20.0, true, true), (zen_look(&capped), Duration::from_nanos(1)));
+        assert_eq!(step(20.01, true, false), ([1.0; 8], Duration::MAX));
+        assert_eq!(step(20.02, false, false), ([0.0; 8], Duration::MAX));
 
         assert_eq!(step(21.0, true, true).1, Duration::from_nanos(1));
-        for frame in 1..58 {
+        for frame in 1..70 {
             assert_eq!(step(21.0 + f64::from(frame) / 60.0, true, true).1, Duration::from_nanos(1));
         }
-        assert_eq!(step(22.0, true, true), (0.0, Duration::MAX));
-        assert_eq!(step(23.0, true, true), (0.0, Duration::MAX));
+        assert_eq!(step(22.2, true, true), ([1.0; 8], Duration::MAX));
+        assert_eq!(step(23.0, true, true), ([1.0; 8], Duration::MAX));
     }
 
     #[test]

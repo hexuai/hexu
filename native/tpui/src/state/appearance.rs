@@ -173,15 +173,13 @@ impl AppState {
         if !self.frame_pacer.set_max_fps_and_reschedule(self.config.max_fps, ctx) {
             return false;
         }
-        self.frame_stats
-            .reset_fps_window(self.start_instant.elapsed().as_secs_f64());
+        self.frame_stats.reset_fps_window();
         true
     }
 
     /// Resets the HUD FPS sample window and wakes the event loop after a VSync toggle.
     pub fn on_vsync_changed(&mut self, ctx: &egui::Context) {
-        self.frame_stats
-            .reset_fps_window(self.start_instant.elapsed().as_secs_f64());
+        self.frame_stats.reset_fps_window();
         ctx.reschedule_repaints();
         ctx.request_repaint();
     }

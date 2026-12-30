@@ -1172,12 +1172,29 @@ impl QosFilter {
     }
 }
 
-/// The title of an agent, or the start of its ID once the daemon no longer lists it.
-fn qos_agent_name<'a>(state: &'a AppState, id: &'a str) -> Cow<'a, str> {
-    match state.agents.get(id) {
-        Some(agent) => agent.snapshot.display_title().into(),
-        None => format!("Agent {}", id.split('-').next().unwrap_or(id)).into(),
-    }
+/// The name of an agent, and its project, workspace and the start of its ID.
+fn qos_agent(state: &AppState, id: &str) -> (String, String) {
+    let folder = |path: &str| {
+        let name = std::path::Path::new(path).file_name()?.to_str()?;
+        Some(name.to_owned())
+    };
+    let short_id = id.get(..8).unwrap_or(id);
+    let Some(agent) = state.agents.get(id) else {
+        let left = state.processes.snapshot.processes.iter().find_map(|proc| match &proc.owner {
+            Owner::Agent { id: owner, cwd: Some(cwd), .. } if owner == id => folder(cwd),
+            _ => None,
+        });
+        return (left.unwrap_or_else(|| "Agent".into()), short_id.to_owned());
+    };
+    let title = agent.snapshot.display_title();
+    let project = agent.project_label.as_str();
+    let workspace = agent.snapshot.workspace_id.as_deref()
+        .and_then(|id| state.workspaces.get(id)?.title.as_deref())
+        .filter(|name| *name != project && *name != title)
+        .unwrap_or_default();
+    let cwd = if project.is_empty() && workspace.is_empty() { folder(&agent.snapshot.cwd) } else { None };
+    let place = [project, workspace, cwd.as_deref().unwrap_or_default(), short_id];
+    (title.to_owned(), place.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · "))
 }
 
 fn show_qos_log(
@@ -1219,8 +1236,8 @@ fn show_qos_log(
                     row_rule(ui, p);
                 }
                 let priority = state.config.agent_priorities.get(id).copied().unwrap_or_default();
-                let detail = format!("{} priority", priority.label());
-                setting_row(ui, p, &qos_agent_name(state, id), &detail, |ui| {
+                let (name, place) = qos_agent(state, id);
+                setting_row(ui, p, &name, &format!("{} priority · {place}", priority.label()), |ui| {
                     let can_restore =
                         *enabled && state.agents.contains_key(id) && priority != Priority::High;
                     let button = TextButton::new(ButtonKind::Secondary, "Restore").enabled(can_restore);
@@ -1287,15 +1304,17 @@ fn show_decision(ui: &mut Ui, state: &AppState, event: &QosEvent, ruled: bool, z
         DecisionKind::Error => (Icon::CircleAlert, Some(Tone::Danger), "Failed"),
         DecisionKind::PolicyChanged => (Icon::SlidersHorizontal, None, "Changed"),
     };
-    let agent = event.agent.as_deref().map_or("Auto-optimize".into(), |id| qos_agent_name(state, id));
-    let title = format!("{label} · {agent}");
+    let (name, place) = event.agent.as_deref()
+        .map_or_else(|| ("Auto-optimize".into(), String::new()), |id| qos_agent(state, id));
+    let title = format!("{label} · {name}");
     let reason = match &event.measurement {
         Some(measurement) => format!("{} · {measurement}", event.trigger),
         None => event.trigger.clone(),
     };
     let time = jiff::Timestamp::from_second(event.timestamp).unwrap_or_default()
         .to_zoned_datetime(zone.clone()).strftime("%b %-d, %H:%M:%S").to_string();
-    let spoken = [title.as_str(), &time, &event.action, &reason, event.detail.as_deref().unwrap_or("")];
+    let spoken = [title.as_str(), &place, &time, &event.action, &reason, event.detail.as_deref().unwrap_or("")]
+        .into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>();
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, spoken.join("\n")));
 
     let painter = ui.painter();
@@ -1304,8 +1323,11 @@ fn show_decision(ui: &mut Ui, state: &AppState, event: &QosEvent, ruled: bool, z
     paint_icon(ui, icon, Pos2::new(rect.left() + 22.0, y), 16.0, tone.map_or(p.foreground_muted, |tone| tone.color(p)));
     let small = ui_font(Weight::Regular, 12.0);
     let time = paint_cached_text(painter, Pos2::new(right, y), Align2::RIGHT_CENTER, &time, small.clone(), p.foreground_muted);
-    let room = time.left() - 12.0 - left;
-    paint_truncated_text(painter, left, y, room, &title, ui_font(Weight::Medium, 13.0), p.foreground);
+    let end = time.left() - 12.0;
+    let x = left + 8.0 + paint_truncated_text(painter, left, y, end - left, &title, ui_font(Weight::Medium, 13.0), p.foreground);
+    if x < end {
+        paint_truncated_text(painter, x, y, end - x, &place, small.clone(), p.foreground_muted);
+    }
     let mut cut = false;
     for (text, color) in [(&event.action, p.foreground), (&reason, p.foreground_muted)]
         .into_iter()
@@ -5726,6 +5748,23 @@ mod tests {
             RowKind::Process { info, .. } => info.name.clone(),
         };
         page.rows.iter().map(|r| (r.depth, name(r), r.cpu)).collect()
+    }
+
+    #[test]
+    fn decisions_name_the_agent_its_project_and_the_start_of_its_id() {
+        let mut st = state();
+        let (_, place) = qos_agent(&st, "a");
+        assert_eq!(place, "app · a");
+
+        // An archived agent is named after the folder its processes still run in.
+        let mut leftover = process(777, 1, "deadbeef-1234-5678", "cargo", 10.0);
+        leftover.owner = Owner::Agent {
+            id: "deadbeef-1234-5678".into(),
+            workspace: None,
+            cwd: Some("/work/guild-rebrew".into()),
+        };
+        st.processes.snapshot.processes.push(leftover);
+        assert_eq!(qos_agent(&st, "deadbeef-1234-5678"), ("guild-rebrew".into(), "deadbeef".into()));
     }
 
     #[test]

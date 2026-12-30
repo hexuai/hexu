@@ -2485,6 +2485,18 @@ impl CachedMarkdown {
         cwd: Option<&str>,
         on_task_toggle: Option<&mut dyn FnMut(TaskToggle)>,
     ) {
+        self.render_with_images(ui, p, style, cwd, on_task_toggle, None);
+    }
+
+    pub(crate) fn render_with_images(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        style: MdStyle,
+        cwd: Option<&str>,
+        on_task_toggle: Option<&mut dyn FnMut(TaskToggle)>,
+        images: Option<crate::media::DaemonImages<'_>>,
+    ) {
         const QUOTE_INSET: f32 = 16.0;
         self.ensure_parsed();
         ui.ctx().plugin_or_default::<MdSelectionPlugin>();
@@ -2557,10 +2569,10 @@ impl CachedMarkdown {
                     UiBuilder::new()
                         .max_rect(rect)
                         .layout(Layout::top_down(Align::Min)),
-                    |ui| block.render(ui, p, idx, block_style, cwd, &mut doc_ctx),
+                    |ui| block.render(ui, p, idx, block_style, cwd, images, &mut doc_ctx),
                 );
             } else {
-                block.render(ui, p, idx, block_style, cwd, &mut doc_ctx);
+                block.render(ui, p, idx, block_style, cwd, images, &mut doc_ctx);
             }
             block.height = (ui.cursor().top() - top).max(1.0);
         }
@@ -2683,6 +2695,7 @@ impl MdBlock {
         idx: usize,
         style: MdStyle,
         cwd: Option<&str>,
+        images: Option<crate::media::DaemonImages<'_>>,
         doc_ctx: &mut DocRenderCtx<'_>,
     ) {
         let cache = &mut self.cache;
@@ -2719,7 +2732,7 @@ impl MdBlock {
             BlockKind::Image { alt, src } => {
                 let top = ui.cursor().left_top();
                 let width = ui.available_width();
-                crate::media::show_inline_image(ui, alt, src, cwd, p, width);
+                crate::media::show_inline_image(ui, alt, src, cwd, p, width, images);
                 let bottom = ui.cursor().top();
                 if bottom > top.y && doc_ctx.tracking {
                     let rect = Rect::from_min_max(top, pos2(top.x + width, bottom));

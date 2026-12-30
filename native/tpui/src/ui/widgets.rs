@@ -777,7 +777,7 @@ impl<'a> IconButton<'a> {
             } else {
                 selected_fill(p)
             };
-            paint_latched(ui, p, rect, radius, fill);
+            paint_latched(ui.painter(), p, rect, radius, fill);
         } else {
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(radius), hot);
         }
@@ -831,12 +831,12 @@ pub fn paint_tool_button(ui: &Ui, rect: Rect, hot: bool, held: bool, latched: bo
 }
 
 /// The `fill` of a button that is on, outside the Windows 2000 theme.
-fn paint_latched(ui: &Ui, p: &Palette, rect: Rect, radius: u8, fill: Color32) {
+pub(super) fn paint_latched(painter: &egui::Painter, p: &Palette, rect: Rect, radius: u8, fill: Color32) {
     if let Some(g) = p.glass {
         let style = super::glass::GlassStyle::Pill;
-        super::glass::paint_glass_control(ui.painter(), rect, f32::from(radius), p, g, style, fill, 1.0);
+        super::glass::paint_glass_control(painter, rect, f32::from(radius), p, g, style, fill, 1.0);
     } else {
-        ui.painter().rect_filled(rect, CornerRadius::same(radius), fill);
+        painter.rect_filled(rect, CornerRadius::same(radius), fill);
     }
 }
 
@@ -882,7 +882,7 @@ pub fn tool_chip(ui: &mut Ui, p: &Palette, icon: Option<Icon>, label: &str, on: 
         }
     } else {
         if on {
-            paint_latched(ui, p, rect, 6, selected_fill(p));
+            paint_latched(ui.painter(), p, rect, 6, selected_fill(p));
         } else {
             paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
         }

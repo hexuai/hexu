@@ -443,7 +443,6 @@ pub struct ManagerUiStateSnapshot {
     pub settings_level: &'static str,
     pub manager_pinned: bool,
     pub manager_name: String,
-    pub daemon_url: String,
     pub spydr: ManagerSpydrSnapshot,
 }
 
@@ -1142,6 +1141,32 @@ pub fn build_spydr_snapshot(state: &AppState) -> ManagerSpydrSnapshot {
     }
 }
 
+fn live_manager_context(state: &AppState, managed: Option<bool>) -> Value {
+    let mut ui = json!(build_ui_state_snapshot(state));
+    ui["zenMode"] = json!(state.config.zen_mode);
+    ui["tabsOnLeft"] = json!(state.config.tabs_on_left);
+    ui["tabGroups"] = json!(state.tab_groups.groups);
+    ui["vibeMinimized"] = json!(state.vibe.minimized);
+    ui["spydr"]["workspaceTabOpen"] = json!(state.has_spydr_tab());
+    ui["spydr"]["timelineOpen"] = json!(state.spydr.view.timeline_open());
+    ui["resources"] = json!({
+        "view": state.process_page.view(),
+        "qosAvailable": state.resource_qos_available(),
+        "autoOptimize": state.config.auto_optimize,
+    });
+    ui["installedPlugins"] = json!(state.plugins.iter().map(|plugin| json!({
+        "id": plugin.id, "name": plugin.name, "enabled": plugin.enabled, "status": plugin.status,
+    })).collect::<Vec<_>>());
+    if let crate::state::ConnectionState::Connected(info) = &state.connection {
+        ui["daemon"] = json!({
+            "serverId": info.server_id, "hostname": info.hostname, "version": info.version,
+            "local": state.is_local_host(), "turboPaseo": info.is_turbopaseo_daemon(),
+            "tpManaged": managed,
+        });
+    }
+    ui
+}
+
 pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
     let theme = state
         .config
@@ -1180,7 +1205,6 @@ pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
         settings_level,
         manager_pinned: state.config.manager_pinned,
         manager_name: state.manager_display_name().to_owned(),
-        daemon_url: state.daemon_url.clone(),
         spydr: build_spydr_snapshot(state),
     }
 }
@@ -4312,6 +4336,20 @@ mod tests {
     }
 
     #[test]
+    fn manager_live_context_omits_connection_credentials() {
+        let (mut state, _) = connected_state_with_manager();
+        state.daemon_url = "wss://user:secret@localhost/?token=secret".into();
+        state.config.zen_mode = true;
+        state.plugins[0].path = "secret".into();
+        let ui = live_manager_context(&state, Some(true));
+        assert!(!ui.to_string().contains("secret"));
+        assert_eq!(ui["zenMode"], true);
+        assert_eq!(ui["daemon"]["tpManaged"], true);
+        assert_eq!(ui["installedPlugins"][0]["id"], PLUGIN);
+        assert_eq!(ui["spydr"]["timelineOpen"], false);
+    }
+
+    #[test]
     fn ui_state_digest_changes_only_when_relevant_ui_state_changes() {
         let (mut state, mut rx) = connected_state_with_manager();
         let ctx = egui::Context::default();
@@ -5435,6 +5473,11 @@ mod tests {
         assert_eq!(snap.spydr.runs[0].workspace_id.as_deref(), Some("ws-tp"));
         assert_eq!(snap.spydr.settings.workers, 2);
         assert_eq!(snap.spydr.settings.merge, "reconcile");
+        assert!(state.apply_manager_action(
+            &ctx,
+            &request(json!({"domain":"views","action":"spydr_timeline"})),
+        ));
+        assert_eq!(live_manager_context(&state, None)["spydr"]["timelineOpen"], true);
 
         // Grow subtasks and verify focus_task selects the subtask and triggers spydr.task.<id> ping.
         let children = state.spydr.grow(root_id, &["Cold start", "Frame timing"]);
@@ -5625,6 +5668,14 @@ mod tests {
         let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"list",
             "scope":"tpui","query":"split pane gap"}));
         assert_eq!(result["settings"][0]["value"], 7);
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"set",
+            "key":"max_fps","value":60}));
+        assert_eq!(result["key"], "maxFps");
+        assert_eq!(state.config.max_fps, Some(60));
+        let result = call(&mut state, &mut rx, json!({"domain":"settings","action":"set",
+            "key":"motion","value":false}));
+        assert_eq!(result["key"], "animateInterface");
+        assert!(!state.config.animate_interface);
     }
 
     #[test]

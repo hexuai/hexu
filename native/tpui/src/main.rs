@@ -218,6 +218,7 @@ struct PaseoApp {
     first_ui_started: bool,
     /// The time of the last frame that was shown.
     shown_at: Option<f64>,
+    redraw_started: f64,
     first_ui_finished: bool,
     #[cfg(feature = "bench")]
     script: Option<bench::Script>,
@@ -386,6 +387,7 @@ impl PaseoApp {
             uses_wgpu,
             first_ui_started: false,
             shown_at: None,
+            redraw_started: 0.0,
             first_ui_finished: false,
             #[cfg(feature = "bench")]
             script: bench::Script::from_env(),
@@ -505,8 +507,16 @@ fn sync_vsync(frame: &mut eframe::Frame, vsync: bool) -> bool {
 }
 
 impl eframe::App for PaseoApp {
+    fn redraw_delay(&mut self) -> std::time::Duration {
+        let started = Instant::now();
+        let delay = self.state.frame_pacer.try_begin_frame(started);
+        if delay.is_zero() {
+            self.redraw_started = started.duration_since(self.state.start_instant).as_secs_f64();
+        }
+        delay
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.state.frame_pacer.begin_frame();
         ui::titlebar::reconcile_os_drag_input(ctx, input);
         if self.state.palette.win2k || self.state.palette.winxp {
             win2k::steer_scroll_bars(ctx, input);
@@ -554,7 +564,7 @@ impl eframe::App for PaseoApp {
         #[cfg(not(target_os = "ios"))]
         self.poll_deferred_startup();
         if self.ctx.current_pass_index() == 0 {
-            let now = self.state.start_instant.elapsed().as_secs_f64();
+            let now = self.redraw_started;
             let previous = frame.info().cpu_usage;
             let stats = &mut self.state.frame_stats;
             stats.begin_frame(now, perf::cpu_time, previous, eframe::egui_wgpu::winit::thread_time());

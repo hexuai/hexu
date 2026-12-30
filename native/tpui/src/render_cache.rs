@@ -1198,7 +1198,7 @@ pub fn compute_frame_key(
     let remote_loaded = state
         .remote_images
         .values()
-        .filter(|s| matches!(s, crate::state::RemoteImageState::Loaded(_)))
+        .filter(|s| matches!(s, crate::state::RemoteImageState::Loaded(..)))
         .count() as u64;
     let remote_failed = state
         .remote_images

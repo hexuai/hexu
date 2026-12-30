@@ -300,7 +300,7 @@ pub(super) fn show_user_message(
             if let Some(galley) = paragraph {
                 md.render_single_paragraph(ui, &text_palette, galley, ctx.cwd);
             } else {
-                md.render(ui, &text_palette, style, ctx.cwd);
+                md.render_with_images(ui, &text_palette, style, ctx.cwd, None, Some(ctx.images()));
             }
             has_above = true;
         } else if let Some(galley) = galley {
