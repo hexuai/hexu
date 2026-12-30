@@ -3008,6 +3008,26 @@ mod tests {
     }
 
     #[test]
+    fn spydr_timeline_renders_in_every_theme() {
+        use crate::theme::ThemeKind;
+
+        let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
+        let child = app.state.spydr.tasks()[&root].children[0];
+        app.state.spydr.offer(child, "Installation instructions");
+        app.state.spydr.approve(child);
+        app.state.spydr.view.timeline = true;
+        for kind in ThemeKind::ALL {
+            app.state.theme = kind;
+            app.state.sync_theme(&app.ctx);
+            app.state.apply_next_look(&app.ctx);
+            let texts = app.settle();
+            assert!(find(&texts, "Execution Timeline").is_some(), "{kind:?}");
+            assert!(find(&texts, "Install").is_some(), "{kind:?}");
+            assert!(find(&texts, "Completed").is_some(), "{kind:?}");
+        }
+    }
+
+    #[test]
     fn the_page_is_drawn_in_the_colours_of_every_theme() {
         let (mut app, root) = App::with_run(vec2(1280.0, 820.0));
         app.state.spydr.on_listed();
@@ -3016,18 +3036,9 @@ mod tests {
             app.state.sync_theme(&app.ctx);
             app.state.apply_next_look(&app.ctx);
             let p = app.state.palette;
-            for (screen, selected, timeline) in [
-                (Screen::Run, None, false),
-                (Screen::Run, Some(root), false),
-                (Screen::Run, None, true),
-                (Screen::New, None, false),
-            ] {
+            for (screen, selected) in [(Screen::Run, None), (Screen::Run, Some(root)), (Screen::New, None)] {
                 (app.state.spydr.view.screen, app.state.spydr.view.selected) = (screen, selected);
-                app.state.spydr.view.timeline = timeline;
-                let texts = app.settle();
-                if timeline {
-                    assert!(find(&texts, "Execution Timeline").is_some(), "{kind:?}");
-                }
+                app.settle();
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, app.size)),
                     time: Some(app.time + 0.1),
