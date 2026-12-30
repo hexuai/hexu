@@ -435,7 +435,7 @@ Choose **Guild Hall** for portraits, **Platinum** for desktop icons, **Sortie** 
 
 ## Appearance and motion
 
-Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings → Appearance**). 16 themes + **Auto** (follows system):
+The palette button at the foot of the sidebar opens the theme menu. Type to filter it; the arrow keys go through every group. Hovering or focusing a row previews its theme, a click or `Enter` saves it, and `Esc` restores the saved one. In the filter, `Enter` saves the first match. **Settings → Appearance** and the command palette (`Ctrl+K`, then `#`) list the same groups: **Light**, **Dark**, **Retro**, **Accessibility** and **Plugins**, without empty ones. **Auto** (follows the system) stands above them. Flags for some themes:
 
 | Look | Flag |
 | --- | --- |

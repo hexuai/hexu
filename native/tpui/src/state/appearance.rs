@@ -1,5 +1,7 @@
 use super::AppState;
+use crate::plugin_aot::AotPluginTheme;
 use crate::theme::{Palette, ThemeKind};
+use crate::theme_list::{ThemeChoice, ThemeRef};
 
 /// Category scope filter for the Ctrl+K command palette.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,13 +70,6 @@ impl CommandScope {
     }
 }
 
-/// A temporary theme from the command palette or sidebar.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PreviewTheme {
-    Builtin(ThemeKind),
-    Plugin(String),
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct CommandCenterState {
     pub open: bool,
@@ -92,7 +87,7 @@ pub struct CommandCenterState {
     /// Most-recently-run palette item keys (front = newest).
     pub recent: Vec<String>,
     /// Theme preview from either picker. Never persisted.
-    pub preview_theme: Option<PreviewTheme>,
+    pub preview_theme: Option<ThemeChoice>,
 }
 
 impl CommandCenterState {
@@ -126,7 +121,7 @@ impl AppState {
 
     /// Applies `kind` visually without touching `self.theme` or `self.config`.
     pub fn preview_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
-        let next = Some(PreviewTheme::Builtin(kind));
+        let next = Some(ThemeChoice::Builtin(kind));
         if self.command_center.preview_theme != next {
             self.command_center.preview_theme = next;
             self.sync_theme(ctx);
@@ -135,7 +130,7 @@ impl AppState {
 
     /// Applies a plugin theme visually without touching `self.theme` or `self.config`.
     pub fn preview_plugin_theme(&mut self, ctx: &egui::Context, id: String) {
-        let next = Some(PreviewTheme::Plugin(id));
+        let next = Some(ThemeChoice::Plugin(id));
         if self.command_center.preview_theme != next {
             self.command_center.preview_theme = next;
             self.sync_theme(ctx);
@@ -155,6 +150,27 @@ impl AppState {
         self.command_center.confirming = false;
         self.restore_theme_preview(ctx);
         self.focus_composer = true;
+    }
+
+    /// The themes of the compiled plugins that are in use.
+    pub fn plugin_themes(&self) -> impl Iterator<Item = &AotPluginTheme> {
+        self.aot_plugins
+            .loaded_outputs()
+            .filter(|(pid, _)| self.lists_compiled(pid))
+            .flat_map(|(_, output)| &output.themes)
+    }
+
+    /// The colours of Auto on a light and on a dark system.
+    pub fn auto_palettes(&self) -> [Palette; 2] {
+        [false, true].map(|dark| Palette::for_theme_resolved(ThemeKind::Auto, dark))
+    }
+
+    /// Whether the app's saved theme is `theme`.
+    pub fn uses_theme(&self, theme: ThemeRef) -> bool {
+        match theme {
+            ThemeRef::Builtin(kind) => self.shows_theme(kind),
+            ThemeRef::Plugin(theme) => self.shows_plugin_theme(&theme.id),
+        }
     }
 
     /// Whether the app shows the built-in theme `kind`, and not one of a plugin.
@@ -188,21 +204,15 @@ impl AppState {
     /// plugins. A plugin's theme gives way to the built-in one while the plugin is not loaded.
     pub fn sync_theme(&mut self, ctx: &egui::Context) {
         let effective_theme = match &self.command_center.preview_theme {
-            Some(PreviewTheme::Builtin(kind)) => *kind,
+            Some(ThemeChoice::Builtin(kind)) => *kind,
             _ => self.theme,
         };
         let plugin_id = match &self.command_center.preview_theme {
-            Some(PreviewTheme::Builtin(_)) => None,
-            Some(PreviewTheme::Plugin(id)) => Some(id.as_str()),
+            Some(ThemeChoice::Builtin(_)) => None,
+            Some(ThemeChoice::Plugin(id)) => Some(id.as_str()),
             None => self.config.active_plugin_theme.as_deref(),
         };
-        let plugin_theme = plugin_id.and_then(|id| {
-            self.aot_plugins
-                .loaded_outputs()
-                .filter(|(pid, _)| self.lists_compiled(pid))
-                .flat_map(|(_, output)| &output.themes)
-                .find(|theme| theme.id == id)
-        });
+        let plugin_theme = plugin_id.and_then(|id| self.plugin_themes().find(|theme| theme.id == id));
         let system_dark = ctx.system_theme() != Some(egui::Theme::Light);
         let source = (plugin_theme.map(|theme| theme.id.clone()), effective_theme, system_dark);
         if self.applied_theme.as_ref() == Some(&source) {

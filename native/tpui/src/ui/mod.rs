@@ -65,6 +65,7 @@ pub mod suggestions;
 pub mod tab_drag;
 pub mod tabs;
 mod terminal;
+mod theme_rows;
 pub(crate) mod quick_terminal;
 pub mod workspace_map;
 mod workspace_picker;

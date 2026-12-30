@@ -9,9 +9,12 @@ use crate::icons::{FileIcon, Icon};
 use crate::keybindings::ShortcutAction;
 use crate::session::kept_scroll;
 use crate::state::{ActiveView, AppState, CommandScope, ExplorerTab, TimelineRowKind};
+use crate::plugin_aot::AotPluginTheme;
 use crate::theme::{Palette, ThemeKind, ui_font, ui_mono, ui_row};
+use crate::theme_list::{ThemeGroup, ThemeRef};
 use crate::ui::explorer;
 use crate::ui::tabs;
+use crate::ui::theme_rows::paint_sample;
 use crate::ui::widgets::{
     MenuRow, menu_row, menu_separator, Tone, cached_no_wrap_galley, dialog_backdrop, hairline, hover_fill, key_cap, key_hints,
     paint_file_icon, paint_hover, paint_icon, paint_spinner, paint_status_indicator, paint_truncated_text,
@@ -1109,7 +1112,6 @@ enum Item {
     PluginTheme {
         id: String,
         name: String,
-        palette: [Color32; 3],
         dark: bool,
     },
 }
@@ -2214,53 +2216,30 @@ fn matching_sections_with_hint(
     }
 
     // 4. Themes (built-in + plugin themes)
-    let mut themes: Vec<ScoredItem> = Vec::new();
+    let mut theme_groups = Vec::new();
     if include_themes {
-        for kind in ThemeKind::ALL {
-            let tone = if kind == ThemeKind::VistaAero {
-                "dark theme windows vista aero glass aurora"
-            } else if kind == ThemeKind::LiquidGlass {
-                "light theme macos liquid glass tahoe frosted"
-            } else if kind == ThemeKind::WinXp {
-                "light theme windows xp luna bliss classic"
-            } else if kind == ThemeKind::MacOs9 {
-                "light theme macos9 macos-9 mac-os-9 platinum classic-mac os9"
-            } else if kind.is_dark() {
-                "dark theme"
-            } else {
-                "light theme"
-            };
-            if let Some(score) = matcher.candidate_words(kind.name(), &[tone]) {
-                themes.push(ScoredItem {
-                    row: RowRef::owned(Item::Theme(kind)),
-                    score,
-                });
-            }
+        for (group, found) in matching_themes(state.plugin_themes(), query) {
+            let items: Vec<_> = found
+                .into_iter()
+                .map(|(theme, score)| {
+                    let item = match theme {
+                        ThemeRef::Builtin(kind) => Item::Theme(kind),
+                        ThemeRef::Plugin(theme) => Item::PluginTheme {
+                            id: theme.id.clone(),
+                            name: theme.name.clone(),
+                            dark: Palette::from_plugin_theme(theme).dark,
+                        },
+                    };
+                    ScoredItem { row: RowRef::owned(item), score }
+                })
+                .collect();
+            theme_groups.push((group.map_or("Themes", ThemeGroup::label), items));
         }
-        for (_, theme) in state
-            .aot_plugins
-            .all_themes()
-            .into_iter()
-            .filter(|(pid, _)| state.lists_compiled(pid))
-        {
-            let pal = Palette::from_plugin_theme(&theme);
-            let tone = if pal.dark {
-                "dark theme plugin"
-            } else {
-                "light theme plugin"
-            };
-            if let Some(score) = matcher.candidate_words(&theme.name, &[tone]) {
-                themes.push(ScoredItem {
-                    row: RowRef::owned(Item::PluginTheme {
-                        palette: [pal.surface_sidebar, pal.surface0, pal.accent_bright],
-                        dark: pal.dark,
-                        id: theme.id,
-                        name: theme.name,
-                    }),
-                    score,
-                });
-            }
-        }
+    }
+    // Between other results, one heading is enough.
+    let mut themes: Vec<ScoredItem> = Vec::new();
+    if scope != CommandScope::Themes {
+        themes.extend(theme_groups.drain(..).flat_map(|(_, items)| items));
         sort_scored(&mut themes, has_query);
     }
 
@@ -2304,6 +2283,7 @@ fn matching_sections_with_hint(
         ("Themes", themes),
     ]
     .into_iter()
+    .chain(theme_groups)
     .filter(|(_, items)| !items.is_empty())
     .collect();
 
@@ -2336,6 +2316,51 @@ fn matching_sections_with_hint(
         matched_workspaces: matched_workspaces_out,
         matched_files: matched_files_out,
     }
+}
+
+/// Texts that find a theme beside its name and group.
+fn theme_words(kind: ThemeKind) -> &'static str {
+    match kind {
+        ThemeKind::Auto => "dark light theme system",
+        ThemeKind::VistaAero => "dark theme windows vista aero glass aurora",
+        ThemeKind::LiquidGlass => "light theme macos liquid glass tahoe frosted",
+        ThemeKind::WinXp => "light theme windows xp luna bliss classic",
+        ThemeKind::MacOs9 => "light theme macos9 macos-9 mac-os-9 platinum classic-mac os9",
+        _ if kind.is_dark() => "dark theme",
+        _ => "light theme",
+    }
+}
+
+/// The themes that match `query` with their scores, in groups. With a query, the best come first.
+pub(super) fn matching_themes<'a>(
+    plugins: impl IntoIterator<Item = &'a AotPluginTheme>,
+    query: &str,
+) -> Vec<(Option<ThemeGroup>, Vec<(ThemeRef<'a>, i32)>)> {
+    let query = query.trim();
+    let mut matcher = Matcher::new(query);
+    let mut found: Vec<_> = crate::theme_list::sections(plugins)
+        .into_iter()
+        .map(|(group, themes)| {
+            let score = |theme: ThemeRef<'a>| {
+                let words = match theme {
+                    ThemeRef::Builtin(kind) => theme_words(kind),
+                    ThemeRef::Plugin(theme) if theme.appearance.eq_ignore_ascii_case("light") => "light theme plugin",
+                    ThemeRef::Plugin(_) => "dark theme plugin",
+                };
+                let hidden = [words, group.map_or("", ThemeGroup::label)];
+                Some((theme, matcher.candidate_words(theme.name(), &hidden)?))
+            };
+            (group, themes.into_iter().filter_map(score).collect::<Vec<_>>())
+        })
+        .filter(|(_, themes)| !themes.is_empty())
+        .collect();
+    if !query.is_empty() {
+        for (_, themes) in &mut found {
+            themes.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        }
+        found.sort_by_key(|(_, themes)| std::cmp::Reverse(themes[0].1));
+    }
+    found
 }
 
 fn cached_matching_sections(
@@ -2420,7 +2445,10 @@ fn matching_items(state: &AppState, query: &str) -> Vec<(&'static str, Vec<Item>
 
 /// Whether the palette listed themes when it was last shown. An arrow key may preview one of them.
 pub fn lists_themes() -> bool {
-    PALETTE_CACHE.with_borrow(|cache| cache.sections.iter().any(|(title, rows)| *title == "Themes" && !rows.is_empty()))
+    PALETTE_CACHE.with_borrow(|cache| {
+        cache.scope == Some(CommandScope::Themes) && !cache.sections.is_empty()
+            || cache.sections.iter().any(|(title, rows)| *title == "Themes" && !rows.is_empty())
+    })
 }
 
 /// The ID of the field to search in.
@@ -3298,37 +3326,9 @@ fn paint_inline_pill(
 }
 
 /// Pixel-snapped 3-color theme swatch (`sidebar | surface | accent`).
-fn paint_theme_chip(ui: &Ui, p: &Palette, center: Pos2, colors: [Color32; 3]) {
-    let ppp = ui.pixels_per_point();
-    let rect = Rect::from_center_size(center, Vec2::new(24.0, 14.0)).round_to_pixels(ppp);
-    let x1 = (rect.left() + rect.width() / 3.0).round_to_pixels(ppp);
-    let x2 = (rect.left() + rect.width() * 2.0 / 3.0).round_to_pixels(ppp);
-    let edges = [(rect.left(), x1), (x1, x2), (x2, rect.right())];
-    for (i, ((a, b), color)) in edges.into_iter().zip(colors).enumerate() {
-        let band = Rect::from_min_max(Pos2::new(a, rect.top()), Pos2::new(b, rect.bottom()));
-        let radius = match i {
-            0 => CornerRadius {
-                nw: 4,
-                sw: 4,
-                ne: 0,
-                se: 0,
-            },
-            2 => CornerRadius {
-                nw: 0,
-                sw: 0,
-                ne: 4,
-                se: 4,
-            },
-            _ => CornerRadius::ZERO,
-        };
-        ui.painter().rect_filled(band, radius, color);
-    }
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(4),
-        Stroke::new(1.0, p.border_focus),
-        StrokeKind::Inside,
-    );
+fn paint_theme_chip(ui: &Ui, p: &Palette, center: Pos2, colors: &[Palette]) {
+    let rect = Rect::from_center_size(center, Vec2::new(28.0, 22.0)).round_to_pixels(ui.pixels_per_point());
+    paint_sample(ui.painter(), rect, colors, p.border_accent);
 }
 
 /// `asks` marks a command that waits to be chosen again.
@@ -3640,17 +3640,12 @@ fn paint_item(
             paint_highlighted_text(ui.painter(), left, cy, right - left, label, matches, p);
         }
         Item::Theme(kind) => {
-            let resolved = Palette::for_theme(*kind);
-            let colors = if *kind == ThemeKind::Auto {
-                [
-                    Palette::for_theme(ThemeKind::Light).surface0,
-                    Palette::for_theme(ThemeKind::PaseoDark).surface0,
-                    Palette::for_theme(ThemeKind::PaseoDark).accent_bright,
-                ]
+            let at = Pos2::new(rect.left() + 20.0, cy);
+            if *kind == ThemeKind::Auto {
+                paint_theme_chip(ui, p, at, &state.auto_palettes());
             } else {
-                [resolved.surface_sidebar, resolved.surface0, resolved.accent_bright]
-            };
-            paint_theme_chip(ui, p, Pos2::new(rect.left() + 20.0, cy), colors);
+                paint_theme_chip(ui, p, at, &[Palette::for_theme(*kind)]);
+            }
             let title_left = rect.left() + 40.0;
             if state.shows_theme(*kind) {
                 paint_check(ui, p, right, cy);
@@ -3677,10 +3672,11 @@ fn paint_item(
         Item::PluginTheme {
             id,
             name,
-            palette: colors,
             dark,
         } => {
-            paint_theme_chip(ui, p, Pos2::new(rect.left() + 20.0, cy), *colors);
+            if let Some(theme) = state.plugin_themes().find(|theme| theme.id == *id) {
+                paint_theme_chip(ui, p, Pos2::new(rect.left() + 20.0, cy), &[Palette::from_plugin_theme(theme)]);
+            }
             let title_left = rect.left() + 40.0;
             if state.shows_plugin_theme(id) {
                 paint_check(ui, p, right, cy);
@@ -4535,6 +4531,23 @@ mod tests {
             .find(|(title, _)| *title == "Commands")
             .expect("commands section");
         assert!(!commands.1.contains(&Item::Command(Command::Settings)));
+    }
+
+    #[test]
+    fn themes_have_groups_in_their_own_scope_and_one_heading_among_other_results() {
+        let mut state = test_state();
+        let titles = |state: &AppState, query: &str| -> Vec<&str> {
+            matching_items(state, query).into_iter().map(|(title, _)| title).collect()
+        };
+        assert_eq!(titles(&state, "").iter().filter(|title| **title == "Themes").count(), 1);
+        assert!(!titles(&state, "").contains(&"Retro"));
+        state.command_center.scope = CommandScope::Themes;
+        let groups = crate::theme_list::sections([]).into_iter().map(|(group, _)| group.map_or("Themes", ThemeGroup::label));
+        assert_eq!(titles(&state, ""), groups.collect::<Vec<_>>());
+        assert_eq!(titles(&state, "retro"), ["Retro"]);
+        assert_eq!(matching_items(&state, "xp")[0].1, [Item::Theme(ThemeKind::WinXp)]);
+        let first = &matching_items(&state, "midnight")[0];
+        assert_eq!((first.0, &first.1[0]), ("Dark", &Item::Theme(ThemeKind::Midnight)));
     }
 
     #[test]

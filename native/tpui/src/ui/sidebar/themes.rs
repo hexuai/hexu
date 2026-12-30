@@ -1,18 +1,24 @@
-//! Sidebar theme previews share the command palette's temporary theme.
-use crate::icons::Icon;
-use crate::state::{AppState, PreviewTheme};
-use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
-use crate::ui::widgets::{paint_hover, paint_icon, paint_truncated_text};
-use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
-use fastframe_fonts::Weight;
+//! The theme menu of the sidebar. It shares the command palette's search and temporary theme.
+use crate::state::AppState;
+use crate::theme::{Palette, ThemeKind, ui_row};
+use crate::theme_list::{ThemeChoice, ThemeRef};
+use crate::ui::command_center::matching_themes;
+use crate::ui::theme_rows::{paint_sample, theme_row};
+use crate::ui::widgets::{menu_caption, menu_filter, menu_message, menu_scroll};
+use egui::{Align, FocusDirection, Key, Modifiers, Pos2, Response, Ui};
 use std::time::Duration;
+
+#[derive(Default)]
+struct Pointed {
+    picked: Option<ThemeChoice>,
+    hovered: Option<ThemeChoice>,
+    focused: Option<ThemeChoice>,
+}
 
 pub(super) fn show(button: &Response, right: f32, state: &mut AppState, p: &Palette) {
     let ctx = &button.ctx;
     let id = egui::Popup::default_response_id(button);
-    let mut picked = None;
-    let mut hovered = None;
-    let mut focused = None;
+    let mut pointed = Pointed::default();
     egui::Popup::menu(button)
         .anchor(Pos2::new(right, button.rect.top()))
         .align(egui::RectAlign::TOP_END)
@@ -24,49 +30,14 @@ pub(super) fn show(button: &Response, right: f32, state: &mut AppState, p: &Pale
             ui.set_width(ui_row(244.0).min((screen.width() - 28.0).max(0.0)));
             ui.set_max_height((button.rect.top() - screen.top() - 24.0).max(80.0));
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let mut entry = |key, name: &str, palette: Palette, selected| {
-                    let auto = key == PreviewTheme::Builtin(ThemeKind::Auto);
-                    let resp = theme_row(ui, p, name, &palette, auto, selected);
-                    if resp.clicked() {
-                        picked = Some(key);
-                        ui.close();
-                    } else if resp.hovered() {
-                        hovered = Some(key);
-                    } else if resp.has_focus() {
-                        focused = Some(key);
-                    }
-                    if resp.gained_focus() {
-                        resp.scroll_to_me(None);
-                    }
-                };
-                for kind in ThemeKind::ALL {
-                    entry(
-                        PreviewTheme::Builtin(kind),
-                        kind.name(),
-                        Palette::for_theme(kind),
-                        state.shows_theme(kind),
-                    );
-                }
-                for (pid, output) in state.aot_plugins.loaded_outputs() {
-                    if state.lists_compiled(pid) {
-                        for theme in &output.themes {
-                            entry(
-                                PreviewTheme::Plugin(theme.id.clone()),
-                                &theme.name,
-                                Palette::from_plugin_theme(theme),
-                                state.shows_plugin_theme(&theme.id),
-                            );
-                        }
-                    }
-                }
-            });
+            pointed = rows(ui, state, p);
         });
 
+    let Pointed { picked, hovered, focused } = pointed;
     if let Some(choice) = picked {
         match choice {
-            PreviewTheme::Builtin(kind) => state.set_theme(ctx, kind),
-            PreviewTheme::Plugin(id) => state.set_plugin_theme(ctx, id),
+            ThemeChoice::Builtin(kind) => state.set_theme(ctx, kind),
+            ThemeChoice::Plugin(id) => state.set_plugin_theme(ctx, id),
         }
     } else if !state.command_center.open {
         if !egui::Popup::is_id_open(ctx, id) {
@@ -79,165 +50,312 @@ pub(super) fn show(button: &Response, right: f32, state: &mut AppState, p: &Pale
             return;
         }
         match hovered.or(focused) {
-            Some(PreviewTheme::Builtin(kind)) => state.preview_theme(ctx, kind),
-            Some(PreviewTheme::Plugin(id)) => state.preview_plugin_theme(ctx, id),
+            Some(ThemeChoice::Builtin(kind)) => state.preview_theme(ctx, kind),
+            Some(ThemeChoice::Plugin(id)) => state.preview_plugin_theme(ctx, id),
             None => state.restore_theme_preview(ctx),
         }
     }
 }
 
-fn theme_row(ui: &mut Ui, p: &Palette, name: &str, theme: &Palette, auto: bool, selected: bool) -> Response {
-    let size = Vec2::new(ui.available_width(), ui_row(40.0));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, name));
-    if !ui.is_rect_visible(rect) {
-        return resp;
+/// The filter and the rows under it. The arrow keys go from the filter through every group.
+fn rows(ui: &mut Ui, state: &AppState, p: &Palette) -> Pointed {
+    let mut pointed = Pointed::default();
+    let filter = menu_filter(ui, p, "Filter themes");
+    let groups = matching_themes(state.plugin_themes(), &filter.query);
+    let Some(&(first, _)) = groups.first().and_then(|(_, themes)| themes.first()) else {
+        menu_message(ui, p, "No theme matches");
+        return pointed;
+    };
+    if filter.entered {
+        pointed.picked = Some(first.choice());
+        ui.close();
+        return pointed;
     }
-    let hot = resp.hovered() || resp.has_focus();
-    paint_hover(ui, p, resp.id, rect, CornerRadius::same(6), hot);
-    let cy = rect.center().y;
-    let sample = Rect::from_center_size(Pos2::new(rect.left() + 40.0, cy), Vec2::new(64.0, 28.0));
-    let painter = ui.painter();
-    landscape(painter, sample, theme);
-    if auto {
-        let (left, _) = sample.split_left_right_at_fraction(0.5);
-        landscape(
-            &ui.painter_at(left),
-            sample,
-            &Palette::for_theme(ThemeKind::Light),
-        );
-    }
-    painter.rect_stroke(sample, 5, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
-    let left = sample.right() + 12.0;
-    paint_truncated_text(
-        painter,
-        left,
-        cy,
-        rect.right() - left - 29.0,
-        name,
-        ui_font(if selected { Weight::Medium } else { Weight::Regular }, 13.0),
-        p.foreground,
-    );
-    if selected {
-        paint_icon(
-            ui,
-            Icon::Check,
-            Pos2::new(rect.right() - 15.0, cy),
-            14.0,
-            p.accent_bright,
-        );
-    }
-    resp
-}
-
-/// Sky, sun and two ridges in the theme's surface and accent colours.
-fn landscape(painter: &egui::Painter, rect: Rect, t: &Palette) {
-    let at = |x, y| rect.min + Vec2::new(x, y);
-    if let Some(g) = t.glass {
-        crate::ui::glass::paint_preview_aurora(painter, rect, CornerRadius::same(5), g);
-    } else {
-        painter.rect_filled(rect, 5, t.surface0);
-    }
-    let sun = at(45.0, 11.0);
-    painter.circle_filled(sun, 9.0, t.accent.gamma_multiply(0.16));
-    painter.circle_filled(sun, 5.5, t.accent);
-    if t.dark {
-        for (x, y) in [(8., 8.), (16., 5.), (29., 10.), (56., 5.)] {
-            painter.circle_filled(at(x, y), 0.7, t.foreground_muted);
+    let had_focus = ui.memory(|m| m.focused());
+    let (down, up) = ui.input_mut(|i| {
+        let mut pressed = |key| had_focus.is_some() && i.consume_key(Modifiers::NONE, key);
+        (pressed(Key::ArrowDown), pressed(Key::ArrowUp))
+    });
+    // egui would look for the nearest widget, also in the panels behind the menu.
+    let focus = |row: &Response| {
+        row.ctx.memory_mut(|m| {
+            m.move_focus(FocusDirection::None);
+            m.request_focus(row.id);
+        });
+        row.scroll_to_me(None);
+    };
+    let room = ui.available_height();
+    menu_scroll(ui, p, room, |ui| {
+        if filter.changed {
+            ui.scroll_to_cursor(Some(Align::TOP));
         }
-    }
-    let mut mesh = egui::Mesh::default();
-    let mut ridge = |points: &[(f32, f32)], crest: Color32, foot: Color32| {
-        for (index, &(x, y)) in points.iter().enumerate() {
-            let i = mesh.vertices.len() as u32;
-            mesh.colored_vertex(at(x, y), crest);
-            let inset = (4.0 - x.min(64.0 - x)).max(0.0);
-            mesh.colored_vertex(at(x, 28.0 - inset), foot);
-            if index > 0 {
-                mesh.add_triangle(i - 2, i - 1, i);
-                mesh.add_triangle(i, i - 1, i + 1);
+        let mut before: Option<Response> = None;
+        let mut is_next = down && had_focus == Some(filter.field);
+        for (group, themes) in &groups {
+            if let Some(group) = group {
+                menu_caption(ui, p, group.label());
+            }
+            for &(theme, _) in themes {
+                let selected = state.uses_theme(theme);
+                let paint = |painter: &egui::Painter, rect| match theme {
+                    ThemeRef::Builtin(ThemeKind::Auto) => paint_sample(painter, rect, &state.auto_palettes(), p.border_accent),
+                    _ => paint_sample(painter, rect, &[theme.palette()], p.border_accent),
+                };
+                let resp = ui.push_id(theme.key(), |ui| theme_row(ui, p, theme.name(), selected, paint)).inner;
+                if filter.opened && selected {
+                    resp.scroll_to_me(Some(Align::Center));
+                }
+                if std::mem::take(&mut is_next) {
+                    focus(&resp);
+                } else if had_focus == Some(resp.id) {
+                    is_next = down;
+                    if up {
+                        match &before {
+                            Some(row) => focus(row),
+                            None => ui.memory_mut(|m| {
+                                m.move_focus(FocusDirection::None);
+                                m.request_focus(filter.field);
+                            }),
+                        }
+                    }
+                }
+                if resp.clicked() {
+                    pointed.picked = Some(theme.choice());
+                    ui.close();
+                } else if resp.hovered() {
+                    pointed.hovered = Some(theme.choice());
+                } else if resp.has_focus() {
+                    pointed.focused = Some(theme.choice());
+                }
+                before = Some(resp);
             }
         }
-    };
-    ridge(
-        &[
-            (0., 16.),
-            (5., 18.),
-            (18., 10.),
-            (31., 18.),
-            (38., 14.),
-            (49., 20.),
-            (60., 12.),
-            (64., 14.),
-        ],
-        t.accent_bright,
-        t.surface2,
-    );
-    ridge(
-        &[
-            (0., 21.),
-            (5., 19.),
-            (15., 23.),
-            (28., 16.),
-            (44., 23.),
-            (54., 18.),
-            (60., 20.),
-            (64., 18.),
-        ],
-        t.surface3,
-        t.surface_sidebar,
-    );
-    painter.add(egui::Shape::mesh(mesh));
-    if let Some(g) = t.glass {
-        crate::ui::glass::paint_glass_overlay_chrome(painter, rect, 5.0, g, 0.9);
-    }
+        // On the last row, there is nowhere further down to go.
+        if is_next {
+            ui.memory_mut(|m| m.move_focus(FocusDirection::None));
+        }
+    });
+    pointed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{Rect, Sense, Vec2};
+
+    struct Menu {
+        ctx: egui::Context,
+        state: AppState,
+        size: Vec2,
+        time: f64,
+    }
+
+    impl Menu {
+        /// The menu, open in a window of `size`, with `plugins` themes of a plugin.
+        fn open(size: Vec2, plugins: usize) -> Self {
+            let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+            if plugins > 0 {
+                let themes: Vec<_> = (0..plugins)
+                    .map(|i| serde_json::json!({ "id": format!("t{i}"), "name": format!("Extra {i}"), "appearance": "dark" }))
+                    .collect();
+                state.config.experimental_aot_plugins = true;
+                state.aot_plugins.show_output("extra-themes", serde_json::json!({ "themes": themes }));
+            }
+            let mut menu = Self { ctx, state, size, time: 0.0 };
+            // A menu knows by the passes since the last one that it has just opened.
+            for _ in 0..4 {
+                menu.frame(0.1, vec![], None);
+            }
+            menu.frame(0.1, vec![], Some(true));
+            menu.frame(0.1, vec![], None);
+            menu
+        }
+
+        fn frame(&mut self, wait: f64, events: Vec<egui::Event>, open: Option<bool>) -> Vec<(String, Rect, Rect)> {
+            self.time += wait;
+            let input = egui::RawInput {
+                time: Some(self.time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                events,
+                ..Default::default()
+            };
+            let (state, size) = (&mut self.state, self.size);
+            let saved = state.config.theme;
+            let mut output = self.ctx.run_ui(input, |ui| {
+                let rect = Rect::from_center_size(Pos2::new(280.0, size.y - 50.0), Vec2::splat(24.0));
+                // Panels behind the menu that egui's own arrow keys could reach.
+                for y in (0..size.y as i32).step_by(10) {
+                    let behind = Rect::from_min_size(Pos2::new(60.0, y as f32), Vec2::new(200.0, 8.0));
+                    ui.interact(behind, ui.scope_id().with(y), Sense::click());
+                }
+                let button = ui.interact(rect, ui.scope_id().with("theme"), Sense::click());
+                let id = egui::Popup::default_response_id(&button);
+                match open {
+                    Some(true) => egui::Popup::open_id(ui.ctx(), id),
+                    Some(false) => egui::Popup::close_id(ui.ctx(), id),
+                    None => {}
+                }
+                let p = state.palette;
+                show(&button, rect.right(), state, &p);
+            });
+            output.textures_delta.clear();
+            assert_eq!(state.theme, state.config.theme);
+            if state.command_center.preview_theme.is_some() {
+                assert_eq!(state.config.theme, saved, "a preview is not saved");
+            }
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.galley.text().to_owned(), text.visual_bounding_rect(), shape.clip_rect))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn press(&mut self, key: Key) -> Vec<(String, Rect, Rect)> {
+            let event = |pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(0.1, vec![event(true), event(false)], None);
+            // The list scrolls to the row over some frames.
+            for _ in 0..12 {
+                self.frame(0.1, vec![], None);
+            }
+            self.frame(0.1, vec![], None)
+        }
+
+        fn preview(&self) -> Option<ThemeChoice> {
+            self.state.command_center.preview_theme.clone()
+        }
+    }
+
+    const ROOMY: Vec2 = Vec2::new(720.0, 700.0);
 
     #[test]
     fn hovering_previews_after_a_pause_and_closing_restores_the_saved_theme() {
-        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
-        let saved = state.config.theme;
-        let mut frame = |time: f64, pointer: Option<Pos2>, open| {
-            let input = egui::RawInput {
-                time: Some(time),
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(720.0, 700.0))),
-                events: pointer.into_iter().map(egui::Event::PointerMoved).collect(),
-                ..Default::default()
+        let mut menu = Menu::open(ROOMY, 0);
+        let texts = menu.frame(0.1, vec![], None);
+        let at = texts.iter().find(|(text, ..)| text == "Afterburner").expect("Afterburner in theme menu").1.center();
+        menu.frame(0.1, vec![egui::Event::PointerMoved(at)], None);
+        assert_eq!(menu.preview(), None);
+        menu.frame(0.2, vec![], None);
+        assert_eq!(menu.preview(), Some(ThemeChoice::Builtin(ThemeKind::Afterburner)));
+        menu.frame(0.1, vec![], Some(false));
+        assert_eq!(menu.preview(), None);
+    }
+
+    #[test]
+    fn the_arrow_keys_reach_every_theme_in_every_group_and_scroll_to_it() {
+        for size in [ROOMY, Vec2::new(640.0, 300.0)] {
+            let mut menu = Menu::open(size, 13);
+            let order: Vec<_> = crate::theme_list::sections(menu.state.plugin_themes())
+                .into_iter()
+                .flat_map(|(_, themes)| themes)
+                .map(|theme| (theme.choice(), theme.name().to_owned()))
+                .collect();
+            assert!(order.len() >= 30, "{}", order.len());
+            let check = |menu: &Menu, texts: &[(String, Rect, Rect)], (choice, name): &(ThemeChoice, String)| {
+                assert_eq!(menu.preview().as_ref(), Some(choice));
+                // A heading can have the name of a theme.
+                let in_view = texts.iter().any(|(text, at, clip)| {
+                    text == name && clip.contains_rect(*at) && clip.top() >= 0.0 && clip.bottom() <= size.y
+                });
+                assert!(in_view, "{name} is not in view: {texts:?}");
             };
-            let mut output = ctx.run_ui(input, |ui| {
-                let rect = Rect::from_center_size(Pos2::new(280.0, 650.0), Vec2::splat(24.0));
-                let button = ui.interact(rect, ui.scope_id().with("theme"), Sense::click());
-                let id = egui::Popup::default_response_id(&button);
-                if open {
-                    egui::Popup::open_id(&ctx, id);
-                } else {
-                    egui::Popup::close_id(&ctx, id);
-                }
-                let p = state.palette;
-                show(&button, rect.right(), &mut state, &p);
-            });
-            output.textures_delta.clear();
-            let at = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == "Afterburner" => {
-                    Some(text.visual_bounding_rect().center())
-                }
-                _ => None,
-            });
-            assert_eq!(state.theme, saved);
-            assert_eq!(state.config.theme, saved);
-            (at, state.command_center.preview_theme.clone())
+            for theme in &order {
+                let texts = menu.press(Key::ArrowDown);
+                check(&menu, &texts, theme);
+            }
+            menu.press(Key::ArrowDown);
+            assert_eq!(menu.preview().as_ref(), order.last().map(|(choice, _)| choice), "the end of the list");
+            for theme in order.iter().rev().skip(1) {
+                let texts = menu.press(Key::ArrowUp);
+                check(&menu, &texts, theme);
+            }
+            menu.press(Key::ArrowUp);
+            assert_eq!(menu.preview(), None, "back in the filter");
+        }
+    }
+
+    #[test]
+    fn typing_filters_enter_saves_and_escape_restores() {
+        let mut menu = Menu::open(ROOMY, 0);
+        let headings = |texts: &[(String, Rect, Rect)]| {
+            let labels = crate::theme_list::ThemeGroup::ALL.map(|group| group.label());
+            // "Light" is also the name of a theme.
+            texts.iter().filter(|(text, ..)| labels[1..].contains(&text.as_str())).count()
         };
-        frame(0.0, None, true);
-        let at = frame(0.1, None, true).0.expect("Afterburner in theme menu");
-        assert_eq!(frame(0.2, Some(at), true).1, None);
-        assert_eq!(
-            frame(0.4, None, true).1,
-            Some(PreviewTheme::Builtin(ThemeKind::Afterburner))
-        );
-        assert_eq!(frame(0.5, None, false).1, None);
+        assert!(headings(&menu.frame(0.1, vec![], None)) > 1, "Dark and Retro");
+        menu.frame(0.1, vec![egui::Event::Text("windows".into())], None);
+        let texts = menu.frame(0.1, vec![], None);
+        assert_eq!(headings(&texts), 1);
+        assert!(texts.iter().any(|(text, ..)| text == "Windows XP") && !texts.iter().any(|(text, ..)| text == "Zinc"));
+        menu.press(Key::ArrowDown);
+        assert!(matches!(menu.preview(), Some(ThemeChoice::Builtin(_))));
+        menu.press(Key::Escape);
+        assert_eq!((menu.preview(), menu.state.theme), (None, ThemeKind::PaseoDark));
+        assert!(!egui::Popup::is_any_open(&menu.ctx));
+
+        let mut menu = Menu::open(ROOMY, 0);
+        menu.frame(0.1, vec![egui::Event::Text("zinc".into())], None);
+        menu.press(Key::Enter);
+        assert_eq!((menu.preview(), menu.state.config.theme), (None, ThemeKind::Zinc));
+        assert!(!egui::Popup::is_any_open(&menu.ctx));
+    }
+
+    #[test]
+    fn the_menu_opens_at_the_saved_theme_and_a_click_saves_another() {
+        let mut menu = Menu::open(Vec2::new(640.0, 300.0), 13);
+        menu.frame(0.1, vec![], Some(false));
+        for _ in 0..4 {
+            menu.frame(0.1, vec![], None);
+        }
+        menu.state.set_theme(&menu.ctx.clone(), ThemeKind::MacOs9);
+        menu.frame(0.1, vec![], Some(true));
+        let mut texts = Vec::new();
+        for _ in 0..14 {
+            texts = menu.frame(0.1, vec![], None);
+        }
+        let find = |name: &str| texts.iter().find(|(text, _, clip)| text == name && clip.height() > 0.0).map(|(_, at, _)| *at);
+        assert!(find("Mac OS 9").is_some(), "{texts:?}");
+        let at = find("Windows XP").expect("the row above").center();
+        menu.frame(0.1, vec![egui::Event::PointerMoved(at)], None);
+        for pressed in [true, false] {
+            let button = egui::PointerButton::Primary;
+            menu.frame(0.05, vec![egui::Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE }], None);
+        }
+        assert_eq!(menu.state.config.theme, ThemeKind::WinXp);
+    }
+
+    #[test]
+    fn rows_and_their_state_are_spoken() {
+        let mut menu = Menu::open(ROOMY, 0);
+        menu.ctx.enable_accesskit();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, ROOMY)),
+            time: Some(menu.time + 0.1),
+            ..Default::default()
+        };
+        let state = &mut menu.state;
+        let mut out = menu.ctx.run_ui(input, |ui| {
+            let p = state.palette;
+            rows(ui, state, &p);
+        });
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.take().expect("accessible names").nodes;
+        for kind in ThemeKind::ALL {
+            let node = nodes.iter().map(|(_, node)| node).find(|node| {
+                node.label() == Some(kind.name()) && node.role() == egui::accesskit::Role::RadioButton
+            });
+            let toggled = node.unwrap_or_else(|| panic!("{kind:?} has no name")).toggled();
+            assert_eq!(toggled == Some(egui::accesskit::Toggled::True), kind == ThemeKind::PaseoDark, "{kind:?}");
+        }
     }
 }

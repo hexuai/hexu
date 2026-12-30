@@ -33,6 +33,7 @@ use crate::protocol::{DaemonRelayStatus, WorktreeSettings};
 use crate::session::{recall, remember};
 use crate::state::{ActiveView, LanPairingState};
 use crate::theme::{Palette, TerminalPalette, ThemeKind, ui_font, ui_row};
+use crate::theme_list::ThemeRef;
 use crate::ui::daemon_settings::{self, DaemonView};
 use crate::ui::plugin_settings;
 use crate::ui::plugins::PAGE_WIDTH;
@@ -52,6 +53,7 @@ use fastframe_fonts::Weight;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::ops::RangeInclusive;
 
 const NAV_WIDTH: f32 = 192.0;
@@ -1120,39 +1122,50 @@ fn show_appearance_section(
         group_heading(ui, p, Icon::Palette, "Theme", &format!("Selected · {theme_name}. Auto follows the system appearance."));
     });
     let current = config.active_plugin_theme.is_none().then_some(config.theme);
-    if let Some(kind) = theme_grid(ui, p, &ThemeKind::ALL, current) {
-        config.theme = kind;
-        config.active_plugin_theme = None;
-        action.theme_changed = Some(kind);
-        action.config_changed = true;
-    }
-    if !plugin_themes.is_empty() {
+    let mut picked = None;
+    for (group, themes) in crate::theme_list::sections(plugin_themes.iter().map(|(_, theme)| theme)) {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        section_gap(ui);
-        section_heading(
-            ui,
-            p,
-            "Plugin themes",
-            "Themes from loaded plugins.",
-        );
+        if let Some(group) = group {
+            ui.add_space(18.0);
+            field_label(ui, p, group.label());
+            ui.add_space(2.0);
+        }
         ui.spacing_mut().item_spacing = Vec2::splat(THEME_GAP);
         let widths = theme_columns(ui.available_width());
-        for row in plugin_themes.chunks(widths.len()) {
+        for row in themes.chunks(widths.len()) {
             ui.horizontal(|ui| {
-                for (&card_w, (_, theme)) in widths.iter().zip(row) {
-                    let selected =
-                        config.active_plugin_theme.as_deref() == Some(theme.id.as_str());
-                    let preview = [Palette::from_plugin_theme(theme)];
-                    if theme_card(ui, &theme.name, &preview, selected, card_w, p).clicked()
-                        && !selected
-                    {
-                        config.active_plugin_theme = Some(theme.id.clone());
-                        action.plugin_theme_changed = Some(theme.clone());
-                        action.config_changed = true;
+                for (&width, &theme) in widths.iter().zip(row) {
+                    let (selected, colors) = match theme {
+                        ThemeRef::Builtin(ThemeKind::Auto) => (
+                            current == Some(ThemeKind::Auto),
+                            &[false, true].map(|dark| Palette::for_theme_resolved(ThemeKind::Auto, dark))[..],
+                        ),
+                        ThemeRef::Builtin(kind) => (current == Some(kind), &[theme.palette()][..]),
+                        ThemeRef::Plugin(plugin) => (
+                            config.active_plugin_theme.as_deref() == Some(plugin.id.as_str()),
+                            &[theme.palette()][..],
+                        ),
+                    };
+                    if theme_card(ui, theme.name(), colors, selected, width, p).clicked() && !selected {
+                        picked = Some(theme);
                     }
                 }
             });
         }
+    }
+    match picked {
+        Some(ThemeRef::Builtin(kind)) => {
+            config.theme = kind;
+            config.active_plugin_theme = None;
+            action.theme_changed = Some(kind);
+            action.config_changed = true;
+        }
+        Some(ThemeRef::Plugin(theme)) => {
+            config.active_plugin_theme = Some(theme.id.clone());
+            action.plugin_theme_changed = Some(theme.clone());
+            action.config_changed = true;
+        }
+        None => {}
     }
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     #[cfg(not(target_os = "ios"))]
@@ -1341,29 +1354,7 @@ pub(super) fn theme_grid(
         ui.horizontal(|ui| {
             for (&width, &kind) in widths.iter().zip(row) {
                 let selected = current == Some(kind);
-                let preview = |ui: &Ui, rect: Rect| {
-                    let paint = || {
-                        let colors: &[Palette] = if kind == ThemeKind::Auto {
-                            &[Palette::for_theme(ThemeKind::Light), Palette::for_theme(ThemeKind::PaseoDark)]
-                        } else {
-                            &[Palette::for_theme(kind)]
-                        };
-                        paint_previews(ui, rect, colors);
-                    };
-                    // A moving clip can expose geometry culled at tessellation time.
-                    let pixels = rect.size() * ui.ctx().pixels_per_point();
-                    if !ui.clip_rect().contains_rect(rect) || pixels.x.fract() != 0.0 || pixels.y.fract() != 0.0 {
-                        return paint();
-                    }
-                    let id = ui.scope_id().with(("theme preview", kind));
-                    let part = crate::pane::Part {
-                        place: rect,
-                        key: u64::from(rect.left().to_bits()) << 32 | u64::from(rect.top().to_bits()),
-                        live: !ui.is_enabled() || ui.painter().opacity() != 1.0,
-                        ..crate::pane::Part::new(crate::pane::Pane::Appearance, id)
-                    };
-                    crate::pane::slot(ui, part, paint);
-                };
+                let preview = |ui: &Ui, rect: Rect| kept_previews(ui, rect, kind.name(), &[Palette::for_theme(kind)]);
                 if theme_choice(ui, kind.name(), selected, width, p, preview).clicked() && !selected {
                     picked = Some(kind);
                 }
@@ -1383,7 +1374,26 @@ pub(super) fn theme_card(
     width: f32,
     p: &Palette,
 ) -> egui::Response {
-    theme_choice(ui, name, selected, width, p, |ui, rect| paint_previews(ui, rect, colors))
+    theme_choice(ui, name, selected, width, p, |ui, rect| kept_previews(ui, rect, name, colors))
+}
+
+/// Paints the previews of the theme `name`, or shows them again while the place and the colours stay.
+fn kept_previews(ui: &Ui, rect: Rect, name: &str, colors: &[Palette]) {
+    let paint = || paint_previews(ui, rect, colors);
+    // A moving clip can expose geometry culled at tessellation time.
+    let pixels = rect.size() * ui.ctx().pixels_per_point();
+    if !ui.clip_rect().contains_rect(rect) || pixels.x.fract() != 0.0 || pixels.y.fract() != 0.0 {
+        return paint();
+    }
+    let mut key = crate::ui::widgets::FxHasher::default();
+    (rect.left().to_bits(), rect.top().to_bits(), colors).hash(&mut key);
+    let part = crate::pane::Part {
+        place: rect,
+        key: key.finish(),
+        live: !ui.is_enabled() || ui.painter().opacity() != 1.0,
+        ..crate::pane::Part::new(crate::pane::Pane::Appearance, ui.scope_id().with(("theme preview", name)))
+    };
+    crate::pane::slot(ui, part, paint);
 }
 
 fn paint_previews(ui: &Ui, preview: Rect, colors: &[Palette]) {
@@ -1714,7 +1724,7 @@ fn paint_theme_preview(painter: &egui::Painter, rect: Rect, t: &Palette) {
         Vec2::new(width * 0.5, 10.0),
     );
     painter.rect_filled(bubble, CornerRadius::same(4), t.surface3);
-    bar(left, rect.top() + 27.0, width * 0.8, t.foreground_muted);
+    bar(left, rect.top() + 27.0, width * 0.8, t.foreground);
     bar(left, rect.top() + 35.0, width * 0.55, t.foreground_muted);
     let composer = Rect::from_min_size(
         Pos2::new(left, rect.bottom() - 21.0),
@@ -3953,6 +3963,45 @@ mod tests {
                 "missing terminal style preset label: {}",
                 preset.label()
             );
+        }
+    }
+
+    #[test]
+    fn theme_cards_stand_under_the_heading_of_their_group() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut config = AppConfig::default();
+        let plugins: Vec<_> = (0..13)
+            .map(|i| {
+                let name = format!("Extra {i}");
+                ("extra".to_owned(), AotPluginTheme { id: name.clone(), name, appearance: "dark".into(), ..Default::default() })
+            })
+            .collect();
+        for (plugins, width) in [(&plugins[..], 900.0), (&plugins[..], 400.0), (&[][..], 900.0)] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 6000.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_appearance_section(ui, &mut config, &p, plugins, &mut SettingsAction::default());
+                });
+            });
+            out.textures_delta.clear();
+            let texts: Vec<_> = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.pos.y)),
+                _ => None,
+            }).collect();
+            let mut last = 0.0;
+            for (group, themes) in crate::theme_list::sections(plugins.iter().map(|(_, theme)| theme)) {
+                for name in group.map(|group| group.label()).into_iter().chain(themes.iter().map(|theme| theme.name())) {
+                    let below = |(text, y): &&(String, f32)| text == name && *y >= last;
+                    last = texts.iter().find(below).unwrap_or_else(|| panic!("{name} is not below {last}: {texts:?}")).1;
+                }
+            }
+            assert_eq!(texts.iter().any(|(text, _)| text == "Plugins"), !plugins.is_empty());
+            assert!(!texts.iter().any(|(text, _)| text == "Accessibility") || ThemeKind::ALL.iter()
+                .any(|kind| kind.group() == Some(crate::theme_list::ThemeGroup::Accessibility)));
         }
     }
 

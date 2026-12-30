@@ -104,6 +104,7 @@ mod subagents;
 mod tabbar;
 mod tabs_layout;
 mod theme;
+mod theme_list;
 mod timeline_cache;
 mod tp;
 mod tracked;

@@ -36,7 +36,7 @@ pub(crate) use agents::{
     CachedProviderControls, FOREGROUND_WAIT_WARNING_SECS, ForegroundWaitInfo, ForegroundWaitTarget,
     QUIET_WORKING_THRESHOLD_SECS,
 };
-pub(crate) use appearance::{CommandCenterState, CommandScope, PreviewTheme};
+pub(crate) use appearance::{CommandCenterState, CommandScope};
 pub(crate) use attachments::{RemoteImageState, UserImage};
 pub(crate) use browser::BrowserUiState;
 pub(crate) use composer::{ComposerDraft, StagedProviderSwitch};
