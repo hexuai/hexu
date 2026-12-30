@@ -55,7 +55,7 @@ jobs:
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
-    runs-on: ${{ vars.TURBOPASEO_SORTIE_RUNNER == '1' && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       pages: write
