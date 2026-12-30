@@ -6,7 +6,10 @@ use crate::ui::dialogs::{
     show_detach_confirm_modal, show_lan_pairing_incoming, show_loss_question,
     show_remove_host_confirm_modal, show_yolo_confirm_modal,
 };
-use crate::ui::input::{handle_clipboard_events, handle_file_drag_drop, handle_space_hold};
+use crate::ui::input::{
+    handle_clipboard_events, handle_file_drag_drop, handle_space_hold, hold_preview_wheel,
+    is_preview_modal_open, restore_preview_wheel,
+};
 use crate::ui::notifications::{show_chord_indicator, show_toast};
 use crate::ui::page::{paint_card_edge, show_active_view, show_sheet};
 #[cfg(target_os = "ios")]
@@ -63,6 +66,8 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     if !state.scrolling.initialized() || state.scrolling.is_active() || input_snap.has_wheel {
         state.scrolling.apply(&ctx);
     }
+    let preview_modal_was_open = is_preview_modal_open(&ctx);
+    let held_preview_wheel = preview_modal_was_open.then(|| hold_preview_wheel(&ctx));
     state.frame_now_secs = jiff::Timestamp::now().as_second();
     state.expire_yolo_mode(state.frame_now_secs);
     if let Some(until) = state.yolo_until {
@@ -120,8 +125,14 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         }
         show_yolo_confirm_modal(&ctx, state);
         show_detach_confirm_modal(&ctx, state);
+        if let Some(wheel) = held_preview_wheel {
+            restore_preview_wheel(&ctx, wheel);
+        }
         media::show_lightbox_if_open(&ctx, &p);
         mermaid::show_fullscreen_if_open(&ctx, &p);
+        if is_preview_modal_open(&ctx) != preview_modal_was_open {
+            state.scrolling.stop();
+        }
         // Below the controls and the YOLO badge.
         let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + ui_row(40.0));
         manager_dictation::show(&ctx, state);
@@ -487,8 +498,14 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
             muted: false,
         },
     );
+    if let Some(wheel) = held_preview_wheel {
+        restore_preview_wheel(&ctx, wheel);
+    }
     media::show_lightbox_if_open(&ctx, &p);
     mermaid::show_fullscreen_if_open(&ctx, &p);
+    if is_preview_modal_open(&ctx) != preview_modal_was_open {
+        state.scrolling.stop();
+    }
     handle_file_drag_drop(&ctx, state);
     tab_drag::finish_frame(&ctx, state);
     if let Some(notice) = media::take_notice(&ctx) {

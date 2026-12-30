@@ -1059,6 +1059,9 @@ pub fn show_fullscreen_if_open(ctx: &egui::Context, p: &Palette) {
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
+            // Keep pointer hit-tests, wheel scrolling, and focus off background panels.
+            ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
+            ui.set_min_size(screen.size());
             // Solid themed backdrop, so that the diagram blends in without flicker.
             ui.painter().rect_filled(screen, 0.0, p.block_fill());
 
@@ -1181,22 +1184,30 @@ pub fn show_fullscreen_if_open(ctx: &egui::Context, p: &Palette) {
                 let size = fit.size(diagram.natural_size);
 
                 // Always zoom on wheel or pinch in fullscreen.
-                if resp.hovered() {
+                let pointer_pos = ui.input(|i| i.pointer.hover_pos());
+                let menu_open = egui::Popup::is_any_open(ctx);
+                let can_wheel_zoom = !menu_open
+                    && (resp.hovered()
+                        || pointer_pos.is_none_or(|pos| canvas_area.contains(pos)));
+                if can_wheel_zoom && ctx.current_pass_index() == 0 {
                     let zoom_factor = ui.input(|i| {
                         let pinch = i.zoom_delta();
-                        if (pinch - 1.0).abs() > 0.001 {
+                        if (pinch - 1.0).abs() > 1e-4 {
                             pinch
                         } else {
                             let dy = i.smooth_scroll_delta.y;
-                            if dy.abs() > 0.1 {
+                            if dy.abs() > 1e-3 {
                                 (dy * 0.0035).exp()
                             } else {
                                 1.0
                             }
                         }
                     });
-                    if (zoom_factor - 1.0).abs() > 0.001 {
-                        let anchor = resp.hover_pos().unwrap_or(canvas_area.center());
+                    if (zoom_factor - 1.0).abs() > 1e-5 {
+                        let anchor = resp
+                            .hover_pos()
+                            .or(pointer_pos)
+                            .unwrap_or(canvas_area.center());
                         state.view.zoomed_at = ui.input(|i| i.time);
                         apply_zoom_at(
                             &mut state.view,
@@ -1233,6 +1244,13 @@ pub fn show_fullscreen_if_open(ctx: &egui::Context, p: &Palette) {
                 paint_spinner(ui.painter(), canvas_area.center(), 10.0, p.foreground_muted, now);
                 ctx.request_repaint();
             }
+
+            // Always consume wheel input while the fullscreen viewer is open.
+            ui.input_mut(|i| {
+                i.smooth_scroll_delta = Vec2::ZERO;
+                i.events
+                    .retain(|ev| !matches!(ev, egui::Event::MouseWheel { .. }));
+            });
         });
 
     if close {

@@ -14,6 +14,42 @@ pub fn accept_slow_clicks(ctx: &egui::Context) {
     ctx.options_mut(|options| options.input_options.max_click_duration = f64::INFINITY);
 }
 
+/// Wheel state held back from background panels while a fullscreen preview modal is open.
+pub(super) struct HeldWheel {
+    smooth_scroll_delta: Vec2,
+    events: Vec<egui::Event>,
+}
+
+/// Whether a fullscreen zoomable preview modal owns scrollwheel input this frame.
+pub(super) fn is_preview_modal_open(ctx: &egui::Context) -> bool {
+    media::is_lightbox_open(ctx) || mermaid::is_fullscreen_open(ctx)
+}
+
+/// Stashes wheel input before background scroll areas run so a fullscreen preview modal consumes it.
+pub(super) fn hold_preview_wheel(ctx: &egui::Context) -> HeldWheel {
+    ctx.input_mut(|i| {
+        let smooth_scroll_delta = std::mem::take(&mut i.smooth_scroll_delta);
+        let mut events = Vec::new();
+        i.events.retain(|ev| {
+            if matches!(ev, egui::Event::MouseWheel { .. }) {
+                events.push(ev.clone());
+                false
+            } else {
+                true
+            }
+        });
+        HeldWheel { smooth_scroll_delta, events }
+    })
+}
+
+/// Restores stashed wheel input immediately before the fullscreen preview modal renders.
+pub(super) fn restore_preview_wheel(ctx: &egui::Context, held: HeldWheel) {
+    ctx.input_mut(|i| {
+        i.smooth_scroll_delta += held.smooth_scroll_delta;
+        i.events.extend(held.events);
+    });
+}
+
 pub(crate) enum SpaceHold {
     Waiting { deadline: f64, field: egui::Id, agent: Option<String> },
     Held { stream: Option<String> },
