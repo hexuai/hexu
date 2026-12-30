@@ -1,17 +1,113 @@
 #[cfg(test)]
 mod tests;
 
-use super::{ActiveView, AppState, ConnectionState};
+use super::{
+    ActiveView, AppState, ConnectionState, ExplorerTab, TimelineRowKind, is_shell_tool_call,
+    open_key,
+};
 use crate::client::UiCommand;
+use crate::display::single_line_summary;
 use crate::protocol::{
     AgentOptionControl, AgentSnapshot, AgentStatus, ProviderControlsKey, TimelineEntryPayload,
-    TimelineItem, reconcile_provider_options,
+    TimelineItem, ToolCallDetail, reconcile_provider_options,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 /// How long a running agent can stay silent before the UI flags it as quiet/stalled.
 pub const QUIET_WORKING_THRESHOLD_SECS: i64 = 180;
+/// How long a foreground tool call can run without new output before showing a warning tint.
+pub const FOREGROUND_WAIT_WARNING_SECS: i64 = 30;
+/// Max characters kept in the composer pill's inline command summary.
+const FOREGROUND_SHORT_CMD_CHARS: usize = 36;
+/// Max characters kept in the tooltip's full command text.
+const FOREGROUND_FULL_CMD_CHARS: usize = 240;
+
+/// What clicking the foreground-waiting composer pill navigates to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ForegroundWaitTarget {
+    /// Scroll to and expand this running tool call row in the conversation timeline.
+    TimelineRow(u64),
+    /// Focus Explorer -> Processes to inspect the live child process.
+    Process { pid: u32 },
+}
+
+/// Active foreground tool call or child process that a running agent is waiting on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForegroundWaitInfo {
+    /// True for shell/command executions and process-telemetry fallbacks.
+    pub is_command: bool,
+    /// Display name of the tool (for example `"Shell"` or `"Fetch"`).
+    pub tool_name: String,
+    /// Compact single-line summary for the pill (for example `"cargo test --locked"`).
+    pub short_summary: String,
+    /// Longer single-line command or description for tooltips.
+    pub full_summary: String,
+    /// Seconds elapsed since the tool call or process started.
+    pub elapsed_secs: i64,
+    /// Seconds since the last observed output or update while waiting.
+    pub quiet_secs: i64,
+    /// True once `quiet_secs >= FOREGROUND_WAIT_WARNING_SECS`.
+    pub warning: bool,
+    /// Live child process PID matched from workspace process telemetry, when available.
+    pub process_pid: Option<u32>,
+    /// Where clicking the pill navigates.
+    pub target: ForegroundWaitTarget,
+}
+
+/// Strips a leading `cd <cwd> && ` or `cd <cwd>; ` step from a shell command when present.
+fn strip_leading_cwd_cd<'a>(command: &'a str, cwd: Option<&str>) -> std::borrow::Cow<'a, str> {
+    let trimmed = command.trim();
+    let step = || {
+        let cwd = cwd.filter(|c| !c.is_empty())?;
+        let rest = trimmed
+            .strip_prefix("cd ")?
+            .strip_prefix(cwd.trim_end_matches('/'))?;
+        let inside = rest.strip_prefix('/').unwrap_or(rest);
+        let next = inside.trim_start();
+        match next.strip_prefix("&&").or_else(|| next.strip_prefix(';')) {
+            Some(next) => Some(std::borrow::Cow::Borrowed(next.trim_start()))
+                .filter(|next| !next.is_empty()),
+            None if inside.len() < rest.len() && !next.is_empty() => {
+                Some(std::borrow::Cow::Owned(format!("cd {inside}")))
+            }
+            None => None,
+        }
+    };
+    step().unwrap_or(std::borrow::Cow::Borrowed(trimmed))
+}
+
+fn extract_tool_raw_summary<'a>(
+    summary: &'a str,
+    detail: Option<&'a ToolCallDetail>,
+    is_command: bool,
+) -> Option<&'a str> {
+    if is_command {
+        detail
+            .and_then(|d| d.command.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                detail
+                    .and_then(|d| d.input.as_ref())
+                    .map(|i| i.brief.trim())
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                let s = summary.trim();
+                (!s.is_empty()).then_some(s)
+            })
+    } else {
+        detail
+            .and_then(ToolCallDetail::primary_summary)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let s = summary.trim();
+                (!s.is_empty()).then_some(s)
+            })
+    }
+}
 /// Client-side timeout for agent control mutations (`set_agent_model`/`mode`/`thinking`/`option`).
 pub const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 /// Maximum cached `provider.controls.list` responses kept across draft/switch selections.
@@ -198,6 +294,145 @@ impl AppState {
             .flatten()
             .max()?;
         Some(now_secs.saturating_sub(latest).max(0))
+    }
+
+    /// Detects whether `agent_id` is running and currently blocked on an active foreground tool
+    /// call or child process, returning summary, elapsed/quiet timing, and click target.
+    pub fn foreground_wait_for(
+        &self,
+        agent_id: &str,
+        now_secs: i64,
+    ) -> Option<ForegroundWaitInfo> {
+        let entry = self.agents.get(agent_id)?;
+        if !entry.snapshot.is_running() || entry.snapshot.has_pending_permissions() {
+            return None;
+        }
+        let cwd = (!entry.snapshot.cwd.is_empty()).then_some(entry.snapshot.cwd.as_str());
+        let tl = self.timelines.get(agent_id);
+        let turn_start_secs = tl.and_then(super::AgentTimeline::current_turn_start_secs);
+        let fg_proc = self
+            .processes
+            .snapshot
+            .agent_foreground_process(agent_id, turn_start_secs);
+
+        if let Some(row) = tl.and_then(super::AgentTimeline::active_running_tool_row)
+            && let TimelineRowKind::ToolCall {
+                name,
+                summary,
+                detail,
+                timing,
+                ..
+            } = &row.kind
+        {
+            let is_command = is_shell_tool_call(name, detail.as_ref());
+            let proc_cmd = fg_proc
+                .as_ref()
+                .map(|p| p.command_line())
+                .filter(|s| !s.is_empty());
+            let raw = extract_tool_raw_summary(summary, detail.as_ref(), is_command);
+            let normalized = match raw {
+                Some(text) if is_command => strip_leading_cwd_cd(text, cwd).into_owned(),
+                Some(text) => text.to_owned(),
+                None if is_command => proc_cmd
+                    .as_deref()
+                    .map(|cmd| strip_leading_cwd_cd(cmd, cwd).into_owned())
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            let short_summary = if normalized.is_empty() {
+                String::new()
+            } else {
+                single_line_summary(&normalized, FOREGROUND_SHORT_CMD_CHARS)
+            };
+            let full_summary = if normalized.is_empty() {
+                String::new()
+            } else {
+                single_line_summary(&normalized, FOREGROUND_FULL_CMD_CHARS)
+            };
+            let started_secs = timing
+                .start_ms
+                .map(|ms| ms.div_euclid(1000))
+                .or(row.ts_secs)
+                .or_else(|| {
+                    fg_proc
+                        .as_ref()
+                        .and_then(|p| (p.started_at > 0).then_some(p.started_at))
+                });
+            let last_output_secs = timing
+                .last_update_ms
+                .map(|ms| ms.div_euclid(1000))
+                .or(started_secs);
+            let elapsed_secs =
+                started_secs.map_or(0, |start| now_secs.saturating_sub(start).max(0));
+            let quiet_secs = last_output_secs
+                .map_or(elapsed_secs, |last| now_secs.saturating_sub(last).max(0));
+            return Some(ForegroundWaitInfo {
+                is_command,
+                tool_name: name.clone(),
+                short_summary,
+                full_summary,
+                elapsed_secs,
+                quiet_secs,
+                warning: quiet_secs >= FOREGROUND_WAIT_WARNING_SECS,
+                process_pid: fg_proc.map(|p| p.pid),
+                target: ForegroundWaitTarget::TimelineRow(row.id),
+            });
+        }
+
+        // Fall back to live workspace process telemetry when no running tool call is in the
+        // timeline and the agent does not already report background tasks.
+        if entry.snapshot.background_tasks() == 0
+            && let Some(proc_info) = fg_proc
+        {
+            let cmd = strip_leading_cwd_cd(&proc_info.command_line(), cwd).into_owned();
+            let short_summary = single_line_summary(&cmd, FOREGROUND_SHORT_CMD_CHARS);
+            let full_summary = single_line_summary(&cmd, FOREGROUND_FULL_CMD_CHARS);
+            let started_secs = (proc_info.started_at > 0).then_some(proc_info.started_at);
+            let elapsed_secs =
+                started_secs.map_or(0, |start| now_secs.saturating_sub(start).max(0));
+            let quiet_secs = self
+                .agent_quiet_secs(agent_id, now_secs)
+                .unwrap_or(elapsed_secs);
+            return Some(ForegroundWaitInfo {
+                is_command: true,
+                tool_name: "Command".to_owned(),
+                short_summary,
+                full_summary,
+                elapsed_secs,
+                quiet_secs,
+                warning: quiet_secs >= FOREGROUND_WAIT_WARNING_SECS,
+                process_pid: Some(proc_info.pid),
+                target: ForegroundWaitTarget::Process { pid: proc_info.pid },
+            });
+        }
+
+        None
+    }
+
+    /// Requests scrolling the conversation timeline for `agent_id` to `row_id` and expanding it.
+    pub fn jump_to_timeline_row(&mut self, agent_id: &str, row_id: u64) {
+        self.viewing_provider_subagent = None;
+        self.pending_timeline_jump = Some((agent_id.to_owned(), row_id));
+        if let Some(tl) = self.timelines.get_mut(agent_id) {
+            tl.restoring = None;
+            tl.stick_to_bottom = false;
+            if let Some(row) = tl.rows.iter_mut().find(|r| r.id == row_id)
+                && let TimelineRowKind::ToolCall { expanded, .. }
+                    | TimelineRowKind::Reasoning { expanded, .. } = &mut row.kind
+            {
+                *expanded = true;
+                crate::session::remember_flag(&open_key(row.id), true);
+            }
+        }
+        self.changes.pane(crate::pane::Pane::Conversation);
+    }
+
+    /// Opens the right explorer on the Processes tab for the active workspace.
+    pub fn open_processes_explorer(&mut self) {
+        self.focus_mode = false;
+        self.show_right_explorer = true;
+        self.explorer.active_tab = ExplorerTab::Processes;
+        self.changes.pane(crate::pane::Pane::Explorer);
     }
 
     fn next_control_request_id(&mut self, prefix: &str) -> String {

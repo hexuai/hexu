@@ -80,6 +80,7 @@ pub mod winxp_window;
 use crate::client::UiCommand;
 use crate::display::single_line_summary;
 use crate::icons::Icon;
+use crate::keybindings::{ChordMatch, KeyStroke, ShortcutAction, is_function_key, is_modifier_key};
 use crate::media;
 use crate::mermaid;
 use crate::flow;
@@ -866,6 +867,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     manager_dictation::show(&ctx, state);
     manager_dictation::show_rename_dialog(&ctx, state);
     show_toast(&ctx, state, toast_anchor);
+    show_chord_indicator(&ctx, state, toast_anchor);
     ping::paint_overlay(&ctx, &state.palette);
     if motion::is_moving() {
         crate::render_cache::mark_dynamic_animation();
@@ -1350,6 +1352,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
         &mut state.daemon_control,
         local_agents,
+        &mut state.keybinding_recorder,
     );
     if let Some(action) = action.bug_report {
         state.bug_reports.act(action);
@@ -1574,7 +1577,8 @@ fn show_tab_rail(
     let mut left = bar.left() + 8.0;
     let sidebar_hidden = !state.show_left_sidebar || state.focus_mode;
     if sidebar_hidden {
-        let show = IconButton::new(Icon::PanelLeft, "Show sidebar").shortcut("Ctrl+B");
+        let sidebar_key = state.config.keybindings.display_for(ShortcutAction::ToggleSidebar);
+        let show = IconButton::new(Icon::PanelLeft, "Show sidebar").shortcut(&sidebar_key);
         let center = Pos2::new(bar.left() + ICON_COLUMN_X, cy);
         if show
             .show_at(ui, p, center, id.with("show_sidebar"))
@@ -1610,8 +1614,9 @@ fn show_tab_rail(
     } else {
         "Show explorer"
     };
+    let explorer_key = state.config.keybindings.display_for(ShortcutAction::ToggleExplorer);
     let explorer = IconButton::new(Icon::PanelRight, explorer_tip)
-        .shortcut("Ctrl+E")
+        .shortcut(&explorer_key)
         .active(explorer_open);
     if explorer
         .show_at(ui, p, Pos2::new(right, cy), id.with("explorer"))
@@ -1629,8 +1634,9 @@ fn show_tab_rail(
     } else {
         IconButton::new(Icon::Maximize2, "Focus mode")
     };
+    let focus_key = state.config.keybindings.display_for(ShortcutAction::FocusMode);
     if focus
-        .shortcut("Ctrl+Shift+F")
+        .shortcut(&focus_key)
         .show_at(ui, p, Pos2::new(right, cy), id.with("focus"))
         .clicked()
     {
@@ -1641,8 +1647,9 @@ fn show_tab_rail(
         if state.vibe.shows_dock_orb() {
             vibe::show_dock_orb(ui, state, p, Pos2::new(right, cy), id.with("vibe"));
         } else {
+            let vibe_key = state.config.keybindings.display_for(ShortcutAction::VibeMode);
             let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
-                .shortcut("Ctrl+Shift+J")
+                .shortcut(&vibe_key)
                 .active(state.vibe.is_running())
                 .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"));
             state.vibe.set_dock_rect(vibe_resp.rect);
@@ -1657,8 +1664,9 @@ fn show_tab_rail(
         } else {
             IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.")
         };
+        let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
         if zen
-            .shortcut("Ctrl+Shift+H")
+            .shortcut(&zen_key)
             .show_at(ui, p, Pos2::new(right, cy), id.with("zen"))
             .clicked()
         {
@@ -1666,8 +1674,9 @@ fn show_tab_rail(
             state.toggle_zen_mode(&ctx);
         }
         right -= 30.0;
+        let pal_key = palette_keys(state);
         let palette_btn = IconButton::new(Icon::Search, "Command palette")
-            .shortcut(palette_keys(state))
+            .shortcut(&pal_key)
             .active(state.command_center.open);
         if palette_btn
             .show_at(ui, p, Pos2::new(right, cy), id.with("palette"))
@@ -1685,8 +1694,9 @@ fn show_tab_rail(
     // A narrow bar has room for these or for the tabs of terminals.
     if can_split && bar.width() >= ui_row(470.0) {
         right -= 30.0;
+        let split_v_key = state.config.keybindings.display_for(ShortcutAction::SplitDown);
         let split_v = IconButton::new(Icon::Rows2, "Split down")
-            .shortcut("Ctrl+Shift+\\");
+            .shortcut(&split_v_key);
         if split_v
             .show_at(ui, p, Pos2::new(right, cy), id.with("split_v"))
             .clicked()
@@ -1694,8 +1704,9 @@ fn show_tab_rail(
             state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
         }
         right -= 30.0;
+        let split_h_key = state.config.keybindings.display_for(ShortcutAction::SplitRight);
         let split_h = IconButton::new(Icon::Columns2, "Split right")
-            .shortcut("Ctrl+\\");
+            .shortcut(&split_h_key);
         if split_h
             .show_at(ui, p, Pos2::new(right, cy), id.with("split_h"))
             .clicked()
@@ -1727,7 +1738,9 @@ fn show_tab_rail(
         let button = TextButton::new(ButtonKind::Secondary, "Unsplit").icon(Icon::SquareMinus);
         let resp = button.show(&mut child, p);
         right -= resp.rect.width() + 8.0;
-        if tooltip(resp, p, "Return to a single pane", Some("Ctrl+Alt+\\")).clicked() {
+        let unsplit_key = state.config.keybindings.display_for(ShortcutAction::UnsplitAll);
+        let tip_key = (!unsplit_key.is_empty()).then_some(unsplit_key.as_str());
+        if tooltip(resp, p, "Return to a single pane", tip_key).clicked() {
             state.unsplit_all(None);
         }
     }
@@ -2431,18 +2444,53 @@ fn on_board(state: &AppState) -> bool {
 }
 
 /// The keys that open the palette. On the board `/` goes to its filter.
-fn palette_keys(state: &AppState) -> &'static str {
-    if on_board(state) { "Ctrl+K" } else { "Ctrl+K or /" }
+fn palette_keys(state: &AppState) -> String {
+    let key = state
+        .config
+        .keybindings
+        .display_for(ShortcutAction::CommandCenter);
+    if key.is_empty() {
+        if on_board(state) {
+            String::new()
+        } else {
+            "/".to_owned()
+        }
+    } else if on_board(state) {
+        key
+    } else {
+        format!("{key} or /")
+    }
 }
 
 /// The part of moving between workspaces that is not one press of a key: what was visited, the side
-/// buttons of the mouse, and what shows while Ctrl or Alt is held.
+/// buttons of the mouse, and what shows while Cmd/Ctrl or Alt is held.
 fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
     state.note_visit();
-    let (ctrl, alt, has_keys, now) = ctx.input(|i| {
-        let has_keys = i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, key, .. } if !key.name().starts_with("Control")));
-        (i.focused && i.modifiers.command_only(), i.focused && i.modifiers.alt, has_keys, i.time)
+    let (cmd_held, alt, has_keys, blurred, now) = ctx.input(|i| {
+        let blurred = !i.focused
+            || i.events
+                .iter()
+                .any(|event| matches!(event, egui::Event::WindowFocused(false)));
+        let has_keys = i.events.iter().any(|event| match event {
+            egui::Event::Key {
+                pressed: true, key, ..
+            } => !is_modifier_key(*key),
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => true,
+            _ => false,
+        });
+        (
+            !blurred && i.modifiers.command_only(),
+            !blurred && i.modifiers.alt,
+            has_keys,
+            blurred,
+            i.time,
+        )
     });
+    if blurred || state.keybinding_recorder.is_some() {
+        state.chord_state.clear();
+    } else if let Some(wait) = state.chord_state.tick(now) {
+        ctx.request_repaint_after(Duration::from_secs_f64(wait));
+    }
     if !state.command_center.open && ctx.memory(|m| m.top_modal_layer().is_none()) {
         for (button, by) in [(egui::PointerButton::Extra1, -1), (egui::PointerButton::Extra2, 1)] {
             if state.active_view != ActiveView::Browser
@@ -2453,7 +2501,14 @@ fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
             }
         }
     }
-    let (changed, wait) = state.jump_hints.update(ctrl && !has_keys, now);
+    let show_hints_held = if blurred || state.keybinding_recorder.is_some() {
+        false
+    } else if state.jump_hints.shown {
+        cmd_held
+    } else {
+        cmd_held && !has_keys
+    };
+    let (changed, wait) = state.jump_hints.update(show_hints_held, now);
     if changed {
         state.changes.pane(pane::Pane::Sidebar);
         ctx.request_repaint();
@@ -2463,7 +2518,7 @@ fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
     }
     // Letting go of Alt opens the chosen workspace. A window that lost the focus chooses nothing.
     if !alt && let Some(switcher) = state.switcher.take()
-        && ctx.input(|i| i.focused)
+        && !blurred
         && let Some(id) = switcher.ids.get(switcher.at)
         && state.workspaces.contains_key(id)
     {
@@ -2481,10 +2536,221 @@ fn take_switcher_key(input: &mut egui::InputState, modifiers: Modifiers) -> bool
     pressed
 }
 
+/// Consumes key events matching user-configured shortcuts or multi-key chords.
+fn consume_keybinding_events(
+    input: &mut egui::InputState,
+    state: &mut AppState,
+    terminal_focused: bool,
+    allowed: impl Fn(ShortcutAction) -> bool,
+) -> (Vec<ShortcutAction>, bool, bool) {
+    let now = input.time;
+    let mut triggered = Vec::new();
+    let mut armed_prefix = false;
+    let mut consumed_any = false;
+    let old = std::mem::take(&mut input.events);
+    input.events.reserve(old.len());
+    let mut idx = 0;
+    while idx < old.len() {
+        let mut matched_event = false;
+        if let egui::Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            modifiers,
+            ..
+        } = &old[idx]
+        {
+            let relevant = state.chord_state.is_pending()
+                || modifiers.command
+                || modifiers.alt
+                || is_function_key(*key);
+            if relevant
+                && let Some(stroke) = KeyStroke::from_egui_event(*key, *physical_key, *modifiers)
+            {
+                let can_try = !terminal_focused
+                    || state.config.keybindings.claims_terminal_stroke(
+                        &state.chord_state,
+                        stroke,
+                        now,
+                        &allowed,
+                    );
+                if can_try {
+                    match state.config.keybindings.match_stroke(
+                        &mut state.chord_state,
+                        stroke,
+                        now,
+                        &allowed,
+                    ) {
+                        ChordMatch::Triggered(action) => {
+                            triggered.push(action);
+                            matched_event = true;
+                            consumed_any = true;
+                        }
+                        ChordMatch::Prefix(_) => {
+                            armed_prefix = true;
+                            matched_event = true;
+                            consumed_any = true;
+                        }
+                        ChordMatch::Cancelled => {
+                            matched_event = true;
+                            consumed_any = true;
+                        }
+                        ChordMatch::None => {}
+                    }
+                }
+            }
+        }
+        if matched_event {
+            // Drop immediately following Event::Text emitted for the consumed key press.
+            if matches!(old.get(idx + 1), Some(egui::Event::Text(_))) {
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+            continue;
+        }
+        input.events.push(old[idx].clone());
+        idx += 1;
+    }
+    (triggered, armed_prefix, consumed_any)
+}
+
+fn execute_shortcut_action(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    action: ShortcutAction,
+    palette_toggle: &mut Option<CommandScope>,
+) {
+    match action {
+        ShortcutAction::CommandCenter => *palette_toggle = Some(CommandScope::All),
+        ShortcutAction::CommandCenterCommands => *palette_toggle = Some(CommandScope::Commands),
+        ShortcutAction::CommandCenterFiles => *palette_toggle = Some(CommandScope::Files),
+        ShortcutAction::NextAttention => sidebar::next_attention(state),
+        ShortcutAction::NewWorkspace => state.open_new_agent_in_workspace(None),
+        ShortcutAction::NewAgent => {
+            let ws = state.selected_workspace_id.clone();
+            state.open_new_agent_in_workspace(ws);
+        }
+        ShortcutAction::CloseTab => {
+            if state.active_view == ActiveView::Browser {
+                browser::close_active_tab(state);
+            } else if let Some(cur) = state.selected_agent_id.clone() {
+                state.ask_to_close_tab(&cur);
+            }
+        }
+        ShortcutAction::SplitRight => {
+            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+        }
+        ShortcutAction::SplitDown => {
+            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        }
+        ShortcutAction::CloseSplitPane => {
+            if let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane) {
+                state.close_split_pane(pane);
+            }
+        }
+        ShortcutAction::ToggleMaximizePane => {
+            state.toggle_maximize_split_pane(None);
+        }
+        ShortcutAction::UnsplitAll => {
+            state.unsplit_all(None);
+        }
+        ShortcutAction::NextSplitPane => {
+            state.focus_next_split_pane(1);
+        }
+        ShortcutAction::PrevSplitPane => {
+            state.focus_next_split_pane(-1);
+        }
+        ShortcutAction::ToggleBroadcast => {
+            if state.broadcast.active {
+                state.clear_broadcast();
+                state.show_toast("Cleared multi-send");
+            } else if state.is_split() {
+                state.broadcast_to_split_panes();
+            } else {
+                state.broadcast_to_open_tabs();
+            }
+        }
+        ShortcutAction::NewTabGroup => {
+            if let Some(cur) = state.selected_agent_id.clone() {
+                let gid = state.create_tab_group(Some(cur), None);
+                if let Some(g) = state.tab_groups.get(&gid) {
+                    state.show_toast(format!(
+                        "Added to {}. Right-click the group to rename it.",
+                        g.name
+                    ));
+                }
+            }
+        }
+        ShortcutAction::FocusMode => {
+            state.focus_mode = !state.focus_mode;
+        }
+        ShortcutAction::ZenMode => {
+            state.toggle_zen_mode(ctx);
+        }
+        ShortcutAction::VibeMode => {
+            state.toggle_vibe_mode(ctx);
+        }
+        ShortcutAction::QuickTerminal => {
+            if quick_terminal::is_usable(state) {
+                quick_terminal::toggle(ctx, state);
+            }
+        }
+        ShortcutAction::ToggleSidebar => {
+            state.focus_mode = false;
+            state.show_left_sidebar = !state.show_left_sidebar;
+        }
+        ShortcutAction::ToggleExplorer => {
+            state.focus_mode = false;
+            state.show_right_explorer = !state.show_right_explorer;
+            if state.show_right_explorer {
+                state.sync_explorer_for_selected();
+            }
+        }
+        ShortcutAction::FocusComposer => {
+            state.focus_composer = true;
+        }
+        ShortcutAction::ToggleDictation => {
+            state.toggle_dictation(ctx);
+        }
+        ShortcutAction::CycleTheme => {
+            let next = state.theme.next();
+            state.set_theme(ctx, next);
+        }
+        ShortcutAction::Stroll => {
+            if motion::is_calm() {
+                state.show_toast("No paseo in Zen mode");
+            } else {
+                stroll::open(ctx);
+            }
+        }
+        ShortcutAction::OpenTasks => {
+            if state.config.use_better_paseo_kanban() {
+                if state.active_view == ActiveView::BetterPaseoTasks {
+                    state.active_view = ActiveView::Conversation;
+                } else {
+                    state.open_view(ActiveView::BetterPaseoTasks);
+                }
+            }
+        }
+        ShortcutAction::OpenSettings => {
+            if state.active_view == ActiveView::Settings {
+                state.active_view = ActiveView::Conversation;
+            } else {
+                state.open_view(ActiveView::Settings);
+            }
+        }
+    }
+}
+
 fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
+    // Let the Settings Keyboard shortcuts recorder capture raw keys without firing app actions.
+    if state.keybinding_recorder.is_some() {
+        return;
+    }
     if state.terminal_has_focus(ctx) {
-        // Handle split shortcuts even while a terminal owns keyboard focus, leaving standard
-        // shell chords (Ctrl+C, Ctrl+D, Ctrl+W, Ctrl+K, Ctrl+[, etc.) untouched.
+        // Intercept terminal-safe split/zoom shortcuts and any user-remapped app shortcuts,
+        // leaving unmapped shell chords (Ctrl+C, Ctrl+D, Ctrl+W, Ctrl+K, Ctrl+[, etc.) untouched.
         let modal_open = state.command_center.open
             || state.add_project.open
             || state.yolo_confirm_open
@@ -2501,32 +2767,61 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
             || stroll::is_open(ctx)
             || egui::Popup::is_any_open(ctx);
         if !modal_open && state.quick_terminal.open_id().is_none() {
-            ctx.input_mut(|i| {
-                let split_visible = state.is_split_visible();
-                if split_visible
-                    && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash)
-                {
-                    state.unsplit_all(None);
-                } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash)
-                    || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Pipe)
-                {
-                    state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
-                } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
-                    state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
-                } else if split_visible
-                    && (i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
-                        || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::W))
-                    && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
-                {
-                    state.close_split_pane(pane);
-                }
-            });
+            let split_visible = state.is_split_visible();
+            let kanban_on = state.config.use_better_paseo_kanban();
+            let qt_usable = quick_terminal::is_usable(state);
+            let qt_overridden = state
+                .config
+                .keybindings
+                .is_overridden(ShortcutAction::QuickTerminal);
+            let close_split_default = !state
+                .config
+                .keybindings
+                .is_overridden(ShortcutAction::CloseSplitPane);
+            let has_selected_agent = state.selected_agent_id.is_some();
+            let allowed = |action: ShortcutAction| match action {
+                ShortcutAction::CloseSplitPane
+                | ShortcutAction::ToggleMaximizePane
+                | ShortcutAction::UnsplitAll
+                | ShortcutAction::NextSplitPane
+                | ShortcutAction::PrevSplitPane => split_visible,
+                ShortcutAction::OpenTasks => kanban_on,
+                ShortcutAction::QuickTerminal => qt_usable && qt_overridden,
+                ShortcutAction::NewTabGroup => has_selected_agent,
+                _ => true,
+            };
+            let (triggered, armed_prefix, _) =
+                ctx.input_mut(|i| consume_keybinding_events(i, state, true, allowed));
+            if armed_prefix {
+                ctx.request_repaint_after(Duration::from_secs_f64(
+                    crate::keybindings::CHORD_TIMEOUT_SECS,
+                ));
+            }
+            let mut palette_toggle = None;
+            for action in triggered {
+                execute_shortcut_action(ctx, state, action, &mut palette_toggle);
+            }
+            if let Some(scope) = palette_toggle {
+                state.restore_theme_preview(ctx);
+                state.command_center.open_with_scope(scope);
+            }
+            // Keep legacy Ctrl+Alt+W alias for CloseSplitPane when default binding is active.
+            if split_visible && close_split_default {
+                ctx.input_mut(|i| {
+                    if i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
+                        && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
+                    {
+                        state.close_split_pane(pane);
+                    }
+                });
+            }
         }
         return;
     }
     let editing = ctx.text_edit_focused();
     // egui has taken the focus by the time that Escape gets here.
     let was_editing = std::mem::replace(&mut state.was_editing, editing);
+    let chord_pending = state.chord_state.is_pending();
     let has_shortcut_or_nav_key = ctx.input(|i| {
         i.events.iter().any(|ev| {
             matches!(
@@ -2536,9 +2831,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                     modifiers,
                     key,
                     ..
-                } if modifiers.ctrl
+                } if chord_pending
+                    || modifiers.ctrl
                     || modifiers.command
                     || modifiers.alt
+                    || is_function_key(*key)
                     || (state.dictation.is_recording() && *key == Key::Enter)
                     || matches!(
                         key,
@@ -2558,14 +2855,8 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         ScrollKey::clear(ctx);
         return;
     }
-    let mut cycle_theme = false;
-    let mut stroll = false;
-    let mut toggle_vibe = false;
-    let mut toggle_zen = false;
-    let mut toggle_dictation = false;
     let mut finish_dictation = false;
     let mut cancel_dictation = false;
-    let mut next_attention = false;
     let mut palette_toggle: Option<CommandScope> = None;
     let mut close_palette = false;
     let on_stroll = stroll::is_open(ctx);
@@ -2603,23 +2894,70 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
     // Its form goes from one question to the next with the keys for Back and Forward.
     let asks_questions = state.pending_permissions_for_selected().iter().any(|request| request.questions().is_some());
 
-    ctx.input_mut(|i| {
-        // Most specific modifiers first: Ctrl+Alt+T before Ctrl+T, Ctrl+Shift+Tab before Ctrl+Tab.
-        if i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::T) {
-            cycle_theme = true;
+    let split_visible = state.is_split_visible();
+    let kanban_on = state.config.use_better_paseo_kanban();
+    let qt_usable = quick_terminal::is_usable(state);
+    let qt_overridden = state
+        .config
+        .keybindings
+        .is_overridden(ShortcutAction::QuickTerminal);
+    let close_split_default = !state
+        .config
+        .keybindings
+        .is_overridden(ShortcutAction::CloseSplitPane);
+    let has_selected_agent = state.selected_agent_id.is_some();
+
+    let allowed = |action: ShortcutAction| {
+        if covered {
+            return action == ShortcutAction::CycleTheme;
         }
+        if on_stroll {
+            return matches!(
+                action,
+                ShortcutAction::CycleTheme
+                    | ShortcutAction::NextAttention
+                    | ShortcutAction::CommandCenter
+                    | ShortcutAction::CommandCenterCommands
+            );
+        }
+        match action {
+            ShortcutAction::CloseSplitPane
+            | ShortcutAction::ToggleMaximizePane
+            | ShortcutAction::UnsplitAll
+            | ShortcutAction::NextSplitPane
+            | ShortcutAction::PrevSplitPane => split_visible,
+            ShortcutAction::OpenTasks => kanban_on,
+            ShortcutAction::QuickTerminal => qt_usable && qt_overridden,
+            ShortcutAction::NewTabGroup => has_selected_agent,
+            _ => true,
+        }
+    };
+
+    let mut triggered_actions = Vec::new();
+    let mut armed_prefix = false;
+
+    ctx.input_mut(|i| {
+        let (matched, prefix, consumed) = consume_keybinding_events(i, state, false, allowed);
+        if prefix {
+            armed_prefix = true;
+        }
+        if consumed && !matched.iter().any(|a| {
+            matches!(
+                a,
+                ShortcutAction::CommandCenter
+                    | ShortcutAction::CommandCenterCommands
+                    | ShortcutAction::CommandCenterFiles
+            )
+        }) {
+            close_palette = true;
+        }
+        triggered_actions = matched;
+
         // The rest acts on what the dialog or the picture covers.
         if covered {
             return;
         }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::I) {
-            next_attention = true;
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K) {
-            palette_toggle = Some(CommandScope::Commands);
-        } else if i.consume_key(Modifiers::COMMAND, Key::K)
-            || (slash_searches && take_slash(i))
-        {
+        if slash_searches && take_slash(i) {
             palette_toggle = Some(CommandScope::All);
         }
         if on_stroll {
@@ -2653,23 +2991,6 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 state.step_workspace(1);
             }
         }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P) {
-            stroll = true;
-        } else if i.consume_key(Modifiers::COMMAND, Key::P) {
-            palette_toggle = Some(CommandScope::Files);
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
-            state.focus_mode = !state.focus_mode;
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::J) {
-            toggle_vibe = true;
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
-            toggle_zen = true;
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::D) {
-            toggle_dictation = true;
-        }
         if state.dictation.is_recording()
             && !state.command_center.open
             && !overlay_open
@@ -2679,15 +3000,6 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if state.active_view == ActiveView::Conversation && !state.command_center.open {
             find::take_keys(i, state);
-        }
-        if state.config.use_better_paseo_kanban()
-            && i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y)
-        {
-            if state.active_view == ActiveView::BetterPaseoTasks {
-                state.active_view = ActiveView::Conversation;
-            } else {
-                state.open_view(ActiveView::BetterPaseoTasks);
-            }
         }
         // The first of each pair has more modifiers, so it goes first.
         if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
@@ -2699,73 +3011,13 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             tabs::step_tab(state, 1);
         }
-        if state.is_split_visible() && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash) {
-            state.unsplit_all(None);
-        } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash)
-            // Shift makes a `|` of it on a keyboard.
-            || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Pipe)
-        {
-            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
-        } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
-            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
-        }
-        if state.is_split_visible() && i.consume_key(Modifiers::COMMAND, Key::CloseBracket) {
-            state.focus_next_split_pane(1);
-        }
-        if state.is_split_visible() && i.consume_key(Modifiers::COMMAND, Key::OpenBracket) {
-            state.focus_next_split_pane(-1);
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
-            && let Some(cur) = state.selected_agent_id.clone()
-        {
-            let gid = state.create_tab_group(Some(cur), None);
-            if let Some(g) = state.tab_groups.get(&gid) {
-                state.show_toast(format!("Added to {}. Right-click the group to rename it.", g.name));
-            }
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M) {
-            if state.broadcast.active {
-                state.clear_broadcast();
-                state.show_toast("Cleared multi-send");
-            } else if state.is_split() {
-                state.broadcast_to_split_panes();
-            } else {
-                state.broadcast_to_open_tabs();
-            }
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::N) {
-            state.open_new_agent_in_workspace(None);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::T) {
-            let ws = state.selected_workspace_id.clone();
-            state.open_new_agent_in_workspace(ws);
-        }
+        // Legacy Ctrl+Alt+W alias for closing the active split pane when default binding is active.
         if state.is_split_visible()
-            && (i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
-                || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::W))
+            && close_split_default
+            && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
             && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
         {
             state.close_split_pane(pane);
-        } else if i.consume_key(Modifiers::COMMAND, Key::W) {
-            if state.active_view == ActiveView::Browser {
-                browser::close_active_tab(state);
-            } else if let Some(cur) = state.selected_agent_id.clone() {
-                state.ask_to_close_tab(&cur);
-            }
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::B) {
-            state.focus_mode = false;
-            state.show_left_sidebar = !state.show_left_sidebar;
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::E) {
-            state.focus_mode = false;
-            state.show_right_explorer = !state.show_right_explorer;
-            if state.show_right_explorer {
-                state.sync_explorer_for_selected();
-            }
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::L) {
-            state.focus_composer = true;
         }
         // Escape: topmost overlay first. It cancels a running agent only in Conversation with
         // nothing open.
@@ -2823,7 +3075,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 }
             }
         }
-        // Ctrl+1..9 opens a workspace as the sidebar lists them, Alt+1..9 a tab
+        // Cmd/Ctrl+1..9 opens a visible workspace as the sidebar lists them, Alt+1..9 a tab
         let num_keys = [
             Key::Num1,
             Key::Num2,
@@ -2857,7 +3109,15 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
     });
 
-    if next_attention { sidebar::next_attention(state); }
+    if armed_prefix {
+        ctx.request_repaint_after(Duration::from_secs_f64(
+            crate::keybindings::CHORD_TIMEOUT_SECS,
+        ));
+    }
+    for action in triggered_actions {
+        execute_shortcut_action(ctx, state, action, &mut palette_toggle);
+    }
+
     if let Some(scope) = palette_toggle {
         if state.command_center.open && state.command_center.scope == scope {
             state.close_command_center(ctx);
@@ -2882,29 +3142,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         key.set(ctx);
     }
 
-    if stroll {
-        if motion::is_calm() {
-            state.show_toast("No paseo in Zen mode");
-        } else {
-            stroll::open(ctx);
-        }
-    }
-    if toggle_vibe {
-        state.toggle_vibe_mode(ctx);
-    }
-    if toggle_zen {
-        state.toggle_zen_mode(ctx);
-    }
     if cancel_dictation {
         state.cancel_dictation(ctx);
     } else if finish_dictation {
         state.finish_dictation(ctx);
-    } else if toggle_dictation {
-        state.toggle_dictation(ctx);
-    }
-    if cycle_theme {
-        let next = state.theme.next();
-        state.set_theme(ctx, next);
     }
 }
 
@@ -3021,6 +3262,47 @@ fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
     if undo && let Some(workspace_id) = state.toast_undo.take() {
         state.undo_archive(workspace_id);
     }
+}
+
+/// Shows a compact status pill while waiting for the second key of a multi-key chord.
+fn show_chord_indicator(ctx: &egui::Context, state: &AppState, anchor: Pos2) {
+    let Some(label) = state.chord_state.pending_label() else {
+        return;
+    };
+    let p = state.palette;
+    let pos = if state.toast.is_some() {
+        anchor - Vec2::new(0.0, ui_row(44.0))
+    } else {
+        anchor
+    };
+    egui::Area::new(egui::Id::unique("paseo_chord_indicator"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            let frame = egui::Frame::new()
+                .fill(p.surface2)
+                .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.65)))
+                .corner_radius(CornerRadius::same(8))
+                .shadow(ui.visuals().popup_shadow)
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let icon_pos = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover()).0.center();
+                        paint_icon(ui, Icon::KeyRound, icon_pos, 14.0, p.accent_bright);
+                        ui.label(
+                            RichText::new(format!("Waiting for next key: {label}"))
+                                .size(ui_px(12.5))
+                                .color(p.foreground),
+                        );
+                    });
+                });
+            if let Some(g) = p.glass {
+                glass::paint_glass_overlay_chrome(ui.painter(), frame.response.rect, 8.0, g, 0.9);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -7440,6 +7722,179 @@ mod tests {
                 "Escape cancel must not send a message: {cmd:?}"
             );
         }
+    }
+
+    #[test]
+    fn split_pane_maximize_shortcut_toggles_non_destructively_and_preserves_ratios() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for id in ["agent-1", "agent-2"] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                provider: "claude".into(),
+                cwd: "/tmp/repo".into(),
+                status: "idle".into(),
+                title: Some(format!("Task {id}")),
+                ..Default::default()
+            };
+            state
+                .agents
+                .insert(id.into(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.open_tabs = vec!["agent-0".into(), "agent-1".into(), "agent-2".into()];
+
+        state.split_active(crate::tabs_layout::SplitAxis::Horizontal, Some("agent-1".into()));
+        let active = state.split_layout.as_ref().unwrap().active_pane;
+        state.split_pane(active, crate::tabs_layout::SplitAxis::Vertical, Some("agent-2".into()));
+        state
+            .split_layout
+            .as_mut()
+            .unwrap()
+            .set_ratio_at_path(&[], 0.35);
+        state
+            .split_layout
+            .as_mut()
+            .unwrap()
+            .set_ratio_at_path(&[true], 0.65);
+        let original_root = state.split_layout.as_ref().unwrap().root.clone();
+
+        // Ctrl+Shift+Enter maximizes the active split pane without mutating the split tree.
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Enter, Modifiers::COMMAND | Modifiers::SHIFT),
+        );
+        assert!(state.is_split_pane_maximized());
+        assert_eq!(state.split_layout.as_ref().unwrap().root, original_root);
+
+        // Pressing Ctrl+Shift+Enter again restores the exact previous split tree and ratios.
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Enter, Modifiers::COMMAND | Modifiers::SHIFT),
+        );
+        assert!(!state.is_split_pane_maximized());
+        assert_eq!(state.split_layout.as_ref().unwrap().root, original_root);
+
+        // Closing the maximized pane clears maximized state cleanly.
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Enter, Modifiers::COMMAND | Modifiers::SHIFT),
+        );
+        assert!(state.is_split_pane_maximized());
+        let max_pane = state
+            .split_layout
+            .as_ref()
+            .unwrap()
+            .maximized_pane()
+            .unwrap();
+        state.close_split_pane(max_pane);
+        assert!(!state.is_split_pane_maximized());
+        assert!(state.is_split());
+    }
+
+    #[test]
+    fn modifier_hold_shows_workspace_badges_after_150ms_and_clears_on_blur() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for (i, id) in ["ws-1", "ws-2"].into_iter().enumerate() {
+            let ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "projectDisplayName": "repo",
+                "workspaceDirectory": format!("/tmp/repo-{i}"),
+                "name": format!("Workspace {}", i + 1),
+                "branch": format!("branch-{}", i + 1)
+            }))
+            .unwrap();
+            state.workspaces.insert(id.into(), ws);
+        }
+        state.rebuild_sorted_workspaces();
+        state.sidebar_tree.mark_dirty();
+
+        let step = |time: f64, focused: bool, modifiers: Modifiers, mut events: Vec<egui::Event>, st: &mut AppState| {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let input = egui::RawInput {
+                time: Some(time),
+                focused,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, st));
+            out.textures_delta.clear();
+        };
+
+        // Hold Command/Ctrl at t=1.0 -> not shown yet at t=1.10 (100 ms).
+        step(1.0, true, Modifiers::COMMAND, Vec::new(), &mut state);
+        assert!(!state.jump_hints.shown);
+        step(1.10, true, Modifiers::COMMAND, Vec::new(), &mut state);
+        assert!(!state.jump_hints.shown);
+
+        // At t=1.16 (160 ms >= 150 ms) -> badges are shown.
+        step(1.16, true, Modifiers::COMMAND, Vec::new(), &mut state);
+        assert!(state.jump_hints.shown);
+
+        // Window blur immediately clears badges.
+        step(
+            1.20,
+            false,
+            Modifiers::COMMAND,
+            vec![egui::Event::WindowFocused(false)],
+            &mut state,
+        );
+        assert!(!state.jump_hints.shown);
+    }
+
+    #[test]
+    fn custom_multi_key_chord_triggers_within_timeout_and_expires_after() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.keybindings.set_binding(
+            ShortcutAction::CommandCenter,
+            crate::keybindings::KeyChord::parse("Ctrl+Shift+O").unwrap(),
+        );
+        state.config.keybindings.set_binding(
+            ShortcutAction::OpenSettings,
+            crate::keybindings::KeyChord::parse("Ctrl+K, Ctrl+S").unwrap(),
+        );
+
+        let press_at = |time: f64, key: Key, modifiers: Modifiers, st: &mut AppState| {
+            let input = egui::RawInput {
+                time: Some(time),
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                events: vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, st));
+            out.textures_delta.clear();
+        };
+
+        // First key arms the chord without opening Settings yet.
+        press_at(5.0, Key::K, Modifiers::COMMAND, &mut state);
+        assert!(state.chord_state.is_pending());
+        assert_ne!(state.active_view, ActiveView::Settings);
+
+        // Second key within 1.2s triggers OpenSettings.
+        press_at(5.6, Key::S, Modifiers::COMMAND, &mut state);
+        assert!(!state.chord_state.is_pending());
+        assert_eq!(state.active_view, ActiveView::Settings);
+
+        // Toggle back, arm again, and let 1.2s expire -> Ctrl+S no longer triggers.
+        state.active_view = ActiveView::Conversation;
+        press_at(10.0, Key::K, Modifiers::COMMAND, &mut state);
+        assert!(state.chord_state.is_pending());
+        press_at(11.5, Key::S, Modifiers::COMMAND, &mut state);
+        assert!(!state.chord_state.is_pending());
+        assert_ne!(state.active_view, ActiveView::Settings);
     }
 
     #[test]

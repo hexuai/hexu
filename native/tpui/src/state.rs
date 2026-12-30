@@ -29,7 +29,10 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use agents::{CachedProviderControls, QUIET_WORKING_THRESHOLD_SECS};
+pub(crate) use agents::{
+    CachedProviderControls, FOREGROUND_WAIT_WARNING_SECS, ForegroundWaitInfo, ForegroundWaitTarget,
+    QUIET_WORKING_THRESHOLD_SECS,
+};
 pub(crate) use appearance::{CommandCenterState, CommandScope, PreviewTheme};
 pub(crate) use attachments::{RemoteImageState, UserImage};
 pub(crate) use browser::BrowserUiState;
@@ -51,8 +54,8 @@ pub(crate) use terminal::{
     TerminalDock, TerminalStreamCursor, TerminalTabs,
 };
 pub(crate) use timeline::{
-    AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, open_key, reading_key,
-    tool_label,
+    AgentTimeline, Reading, TaskStatus, TimelineRow, TimelineRowKind, is_shell_tool_call,
+    is_tool_running_status, open_key, reading_key, tool_label,
 };
 #[cfg(test)]
 pub(crate) use timeline::{Restoring, ToolTiming};
@@ -365,6 +368,8 @@ pub struct AppState {
     pub focus_set: Option<String>,
     pub visits: crate::navigate::Visits,
     pub jump_hints: crate::navigate::JumpHints,
+    pub chord_state: crate::keybindings::ChordState,
+    pub keybinding_recorder: Option<crate::keybindings::ShortcutRecorder>,
     pub switcher: Option<crate::navigate::Switcher>,
     pub sweep_later: crate::navigate::SweepLater,
     /// Monotonic counter bumped whenever `sweep_later` or workspace visits change so the Sweep
@@ -378,6 +383,8 @@ pub struct AppState {
     pub tools_open: bool,
 
     pub timelines: HashMap<String, AgentTimeline>,
+    /// Pending `(agent_id, row_id)` jump requested from outside the timeline (e.g. composer pill).
+    pub pending_timeline_jump: Option<(String, u64)>,
     /// Agents whose history is loaded before anyone opens it.
     timelines_to_load: VecDeque<String>,
     /// Lazily spawned background worker for local SQLite + persistent disk conversation caching.
@@ -744,6 +751,8 @@ impl AppState {
             focus_set: None,
             visits: crate::navigate::Visits::default(),
             jump_hints: crate::navigate::JumpHints::default(),
+            chord_state: crate::keybindings::ChordState::default(),
+            keybinding_recorder: None,
             switcher: None,
             sweep_later: crate::navigate::SweepLater::default(),
             workspace_map: crate::ui::workspace_map::WorkspaceMap::default(),
@@ -753,6 +762,7 @@ impl AppState {
             working_open: false,
             tools_open: false,
             timelines: HashMap::new(),
+            pending_timeline_jump: None,
             timelines_to_load: VecDeque::new(),
             timeline_cache: None,
             hovered_agent: None,
@@ -1121,7 +1131,14 @@ impl AppState {
             DeepLink::Settings { section } => {
                 self.pending_deep_link = None;
                 if let Some(name) = section {
-                    let _ = crate::ui::settings::open_section_by_name(&name);
+                    let prev_level = self.config.settings_level;
+                    let _ = crate::ui::settings::open_section_by_name(
+                        &name,
+                        &mut self.config.settings_level,
+                    );
+                    if self.config.settings_level != prev_level {
+                        self.config.save();
+                    }
                 }
                 self.open_view(ActiveView::Settings);
             }

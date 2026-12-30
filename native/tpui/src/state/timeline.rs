@@ -70,15 +70,54 @@ pub enum TimelineRowKind {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ToolTiming {
     pub start_ms: Option<i64>,
+    pub last_update_ms: Option<i64>,
     pub finish_ms: Option<i64>,
 }
 
+/// Whether a tool call status string represents an active in-progress execution.
+pub(crate) fn is_tool_running_status(status: &str) -> bool {
+    matches!(status, "running" | "in_progress" | "pending")
+}
+
+/// Whether a tool call executes a shell or foreground command.
+pub(crate) fn is_shell_tool_call(name: &str, detail: Option<&ToolCallDetail>) -> bool {
+    if detail.is_some_and(|d| {
+        matches!(d.kind.as_str(), "shell" | "worktree_setup")
+            || d.command.as_deref().is_some_and(|c| !c.trim().is_empty())
+    }) {
+        return true;
+    }
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "shell"
+            | "bash"
+            | "sh"
+            | "zsh"
+            | "fish"
+            | "run command"
+            | "run_command"
+            | "exec command"
+            | "exec_command"
+            | "execute command"
+            | "execute_command"
+            | "worktree setup"
+            | "worktree_setup"
+            | "terminal"
+    )
+}
+
 impl ToolTiming {
-    fn observe(&mut self, status: &str, at_ms: Option<i64>) {
-        match status {
-            "running" => self.start_ms = self.start_ms.or(at_ms),
-            "completed" | "failed" | "canceled" => self.finish_ms = self.finish_ms.or(at_ms),
-            _ => {}
+    fn observe(&mut self, status: &str, at_ms: Option<i64>, changed: bool) {
+        if is_tool_running_status(status) {
+            self.start_ms = self.start_ms.or(at_ms);
+            if changed || self.last_update_ms.is_none() {
+                self.last_update_ms = at_ms.or(self.last_update_ms);
+            }
+        } else if matches!(status, "completed" | "failed" | "canceled") {
+            self.finish_ms = self.finish_ms.or(at_ms);
+            if changed || self.last_update_ms.is_none() {
+                self.last_update_ms = at_ms.or(self.last_update_ms);
+            }
         }
     }
 }
@@ -252,6 +291,8 @@ pub struct AgentTimeline {
     unconfirmed_sent: usize,
     /// Maps non-empty `ToolCall.call_id` to its index in `rows` for O(1) updates.
     call_id_index: HashMap<String, usize>,
+    /// Row indices of `ToolCall` rows currently in a running status, in ascending order.
+    running_tool_rows: Vec<usize>,
     /// Index of the newest non-empty `Todo` row for O(1) `latest_todos`.
     latest_todo_row: Option<usize>,
     /// Incrementally extracted tasks from task-mutating tool calls (`TodoWrite`, `update_steps`, etc.).
@@ -290,6 +331,7 @@ impl AgentTimeline {
             loaded_fingerprint: 0,
             unconfirmed_sent: 0,
             call_id_index: HashMap::new(),
+            running_tool_rows: Vec::new(),
             latest_todo_row: None,
             extracted_tasks: tasks::ExtractedTaskState::default(),
             last_user_row: None,
@@ -304,6 +346,7 @@ impl AgentTimeline {
     pub fn rebuild_indices(&mut self) {
         self.unconfirmed_sent = 0;
         self.call_id_index.clear();
+        self.running_tool_rows.clear();
         self.latest_todo_row = None;
         self.extracted_tasks.clear();
         self.last_user_row = None;
@@ -322,11 +365,15 @@ impl AgentTimeline {
                 TimelineRowKind::ToolCall {
                     call_id,
                     name,
+                    status,
                     detail,
                     ..
                 } => {
                     if !call_id.is_empty() {
                         self.call_id_index.insert(call_id.clone(), idx);
+                    }
+                    if is_tool_running_status(status) {
+                        self.running_tool_rows.push(idx);
                     }
                     self.extracted_tasks
                         .observe_tool_call(idx, call_id, name, detail.as_ref());
@@ -338,6 +385,46 @@ impl AgentTimeline {
             }
         }
         self.last_activity_secs = latest_secs;
+    }
+
+    /// Latest active in-progress tool call in the current turn (preferring shell/command calls
+    /// when multiple tools run concurrently), in O(active running calls).
+    pub fn active_running_tool_row(&self) -> Option<&TimelineRow> {
+        let turn_start = self.last_user_row.unwrap_or(0);
+        let mut fallback: Option<&TimelineRow> = None;
+        for &idx in self.running_tool_rows.iter().rev() {
+            if idx < turn_start {
+                break;
+            }
+            let Some(row) = self.rows.get(idx) else {
+                continue;
+            };
+            let TimelineRowKind::ToolCall {
+                name,
+                status,
+                detail,
+                ..
+            } = &row.kind
+            else {
+                continue;
+            };
+            if !is_tool_running_status(status) {
+                continue;
+            }
+            if is_shell_tool_call(name, detail.as_ref()) {
+                return Some(row);
+            }
+            if fallback.is_none() {
+                fallback = Some(row);
+            }
+        }
+        fallback
+    }
+
+    /// Unix timestamp in seconds of the latest user message starting the current turn, if known.
+    pub fn current_turn_start_secs(&self) -> Option<i64> {
+        self.last_user_row
+            .and_then(|idx| self.rows.get(idx)?.ts_secs)
     }
 
     /// Newest non-empty task list in O(1).
@@ -500,6 +587,7 @@ impl AgentTimeline {
         self.rows = prepared.rows;
         self.unconfirmed_sent = prepared.unconfirmed_sent;
         self.call_id_index = prepared.call_id_index;
+        self.running_tool_rows = prepared.running_tool_rows;
         self.latest_todo_row = prepared.latest_todo_row;
         self.extracted_tasks = prepared.extracted_tasks;
         self.last_user_row = prepared.last_user_row;
@@ -572,6 +660,7 @@ impl AgentTimeline {
         let mut old = std::mem::take(&mut self.rows);
         self.unconfirmed_sent = 0;
         self.call_id_index.clear();
+        self.running_tool_rows.clear();
         self.latest_todo_row = None;
         self.extracted_tasks.clear();
         self.last_user_row = None;
@@ -632,6 +721,7 @@ impl AgentTimeline {
                 ) = (&mut row.kind, &before.kind)
                 {
                     timing.start_ms = old.start_ms.or(timing.start_ms);
+                    timing.last_update_ms = timing.last_update_ms.or(old.last_update_ms);
                     timing.finish_ms = old.finish_ms.or(timing.finish_ms);
                 }
             } else if let TimelineRowKind::User { text, images, .. } = &mut row.kind
@@ -897,11 +987,15 @@ impl AgentTimeline {
             TimelineRowKind::ToolCall {
                 call_id,
                 name,
+                status,
                 detail,
                 ..
             } => {
                 if !call_id.is_empty() {
                     self.call_id_index.insert(call_id.clone(), idx);
+                }
+                if is_tool_running_status(status) {
+                    self.running_tool_rows.push(idx);
                 }
                 self.extracted_tasks
                     .observe_tool_call(idx, call_id, name, detail.as_ref());
@@ -1064,7 +1158,7 @@ impl AgentTimeline {
                         ..
                     }) = self.rows.get_mut(existing_idx)
                 {
-                    timing.observe(&status, at_ms);
+                    let mut changed = *st != status;
                     *st = status;
                     if plan.is_some()
                         || detail.as_ref().is_some_and(|d| {
@@ -1073,9 +1167,11 @@ impl AgentTimeline {
                                     || det.as_ref().is_some_and(|prev| prev.kind != "sub_agent"))
                         })
                     {
+                        changed |= *shown != label;
                         *shown = label;
                     }
                     if !summary.is_empty() {
+                        changed |= *sum != summary;
                         *sum = summary;
                     }
                     if let Some(new_stats) = diff_stats {
@@ -1094,14 +1190,26 @@ impl AgentTimeline {
                                 curr.child_session_id.clone_from(&prev.child_session_id);
                             }
                         }
+                        changed |= *det != next;
                         *det = next;
                     }
                     if error.is_some() {
+                        changed |= *err != error;
                         *err = error;
                     }
+                    timing.observe(st, at_ms, changed);
+                    let now_running = is_tool_running_status(st);
                     let updated_name = shown.clone();
                     let updated_detail = det.clone();
                     set_metrics(&mut self.rows[existing_idx], turn_id, turn_metrics);
+                    if now_running {
+                        if !self.running_tool_rows.contains(&existing_idx) {
+                            let pos = self.running_tool_rows.partition_point(|&i| i < existing_idx);
+                            self.running_tool_rows.insert(pos, existing_idx);
+                        }
+                    } else {
+                        self.running_tool_rows.retain(|&i| i != existing_idx);
+                    }
                     self.extracted_tasks.observe_tool_call(
                         existing_idx,
                         &call_id,
@@ -1111,7 +1219,7 @@ impl AgentTimeline {
                     return;
                 }
                 let mut timing = ToolTiming::default();
-                timing.observe(&status, at_ms);
+                timing.observe(&status, at_ms, true);
                 TimelineRowKind::ToolCall {
                     call_id,
                     name: label,
