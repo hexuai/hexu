@@ -284,6 +284,43 @@ pub fn show_split_view(ui: &mut Ui, state: &mut AppState, opts: TimelineOpts) {
     }
 }
 
+struct SplitGeometry {
+    first_rect: Rect,
+    second_rect: Rect,
+    divider_hit: Rect,
+    line: [Pos2; 2],
+}
+
+fn split_geometry(rect: Rect, axis: SplitAxis, ratio: f32, gap: u8) -> SplitGeometry {
+    let (min, max) = match axis {
+        SplitAxis::Horizontal => (rect.left(), rect.right()),
+        SplitAxis::Vertical => (rect.top(), rect.bottom()),
+    };
+    let span = max - min;
+    let gap = f32::from(gap).min((span - 2.0).max(0.0));
+    let first_end = (min + span * ratio - gap * 0.5).round().clamp(min, max - gap);
+    let second_start = first_end + gap;
+    let center = first_end + gap * 0.5;
+    let hit_radius = DIVIDER_HIT.max(gap) * 0.5;
+    let hit = center - hit_radius..=center + hit_radius;
+
+    let (first_rect, second_rect, divider_hit, line) = match axis {
+        SplitAxis::Horizontal => (
+            rect.with_max_x(first_end),
+            rect.with_min_x(second_start),
+            Rect::from_x_y_ranges(hit, rect.y_range()),
+            [Pos2::new(center, rect.top()), Pos2::new(center, rect.bottom())],
+        ),
+        SplitAxis::Vertical => (
+            rect.with_max_y(first_end),
+            rect.with_min_y(second_start),
+            Rect::from_x_y_ranges(rect.x_range(), hit),
+            [Pos2::new(rect.left(), center), Pos2::new(rect.right(), center)],
+        ),
+    };
+    SplitGeometry { first_rect, second_rect, divider_hit, line }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_node(
     ui: &mut Ui,
@@ -318,28 +355,8 @@ fn render_node(
             second,
         } => {
             let p = state.palette;
-            let (first_rect, second_rect, divider_hit, line_start, line_end) = match axis {
-                SplitAxis::Horizontal => {
-                    let split_x = (rect.left() + rect.width() * *ratio).round();
-                    let r1 = Rect::from_min_max(rect.min, Pos2::new(split_x, rect.max.y));
-                    let r2 = Rect::from_min_max(Pos2::new(split_x + 1.0, rect.min.y), rect.max);
-                    let hit = Rect::from_x_y_ranges(
-                        split_x - DIVIDER_HIT * 0.5..=split_x + DIVIDER_HIT * 0.5,
-                        rect.y_range(),
-                    );
-                    (r1, r2, hit, Pos2::new(split_x, rect.top()), Pos2::new(split_x, rect.bottom()))
-                }
-                SplitAxis::Vertical => {
-                    let split_y = (rect.top() + rect.height() * *ratio).round();
-                    let r1 = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, split_y));
-                    let r2 = Rect::from_min_max(Pos2::new(rect.min.x, split_y + 1.0), rect.max);
-                    let hit = Rect::from_x_y_ranges(
-                        rect.x_range(),
-                        split_y - DIVIDER_HIT * 0.5..=split_y + DIVIDER_HIT * 0.5,
-                    );
-                    (r1, r2, hit, Pos2::new(rect.left(), split_y), Pos2::new(rect.right(), split_y))
-                }
-            };
+            let SplitGeometry { first_rect, second_rect, divider_hit, line } =
+                split_geometry(rect, *axis, *ratio, state.config.split_pane_gap);
 
             path.push(false);
             render_node(
@@ -377,6 +394,13 @@ fn render_node(
                 SplitAxis::Vertical => CursorIcon::ResizeVertical,
             };
             let resp = resp.on_hover_cursor(cursor);
+            resp.widget_info(|| {
+                let label = match axis {
+                    SplitAxis::Horizontal => "Resize side-by-side panes",
+                    SplitAxis::Vertical => "Resize stacked panes",
+                };
+                WidgetInfo::slider(ui.is_enabled(), f64::from(*ratio) * 100.0, label)
+            });
             let mut shown_ratio = *ratio;
             let mut snapped = false;
             if resp.double_clicked() {
@@ -405,10 +429,34 @@ fn render_node(
                 if (next_ratio - *ratio).abs() > 0.001 {
                     actions.push(SplitAction::SetRatio(path.clone(), next_ratio));
                 }
+            } else if resp.has_focus() {
+                ui.memory_mut(|mem| {
+                    mem.set_focus_lock_filter(div_id, egui::EventFilter {
+                        horizontal_arrows: *axis == SplitAxis::Horizontal,
+                        vertical_arrows: *axis == SplitAxis::Vertical,
+                        ..Default::default()
+                    });
+                });
+                let (decrease, increase) = match axis {
+                    SplitAxis::Horizontal => (egui::Key::ArrowLeft, egui::Key::ArrowRight),
+                    SplitAxis::Vertical => (egui::Key::ArrowUp, egui::Key::ArrowDown),
+                };
+                let step = ui.input(|i| match (i.key_pressed(decrease), i.key_pressed(increase)) {
+                    (true, false) => -0.02,
+                    (false, true) => 0.02,
+                    _ => 0.0,
+                });
+                if step != 0.0 {
+                    let next_ratio = (*ratio + step).clamp(MIN_SPLIT_RATIO, MAX_SPLIT_RATIO);
+                    actions.push(SplitAction::SetRatio(path.clone(), next_ratio));
+                }
             }
-            let active_div = resp.dragged() || resp.hovered();
+            let focused = resp.has_focus();
+            let active_div = resp.dragged() || resp.hovered() || focused;
             let stroke_color = if resp.dragged() {
                 p.accent_bright
+            } else if focused {
+                p.border_focus
             } else if resp.hovered() {
                 p.border_accent
             } else {
@@ -416,16 +464,17 @@ fn render_node(
             };
             let stroke_w = if resp.dragged() {
                 2.0
-            } else if resp.hovered() {
+            } else if active_div {
                 1.5
             } else {
                 1.0
             };
-            ui.painter()
-                .line_segment([line_start, line_end], Stroke::new(stroke_w, stroke_color));
+            if state.config.split_pane_gap > 0 || active_div {
+                ui.painter().line_segment(line, Stroke::new(stroke_w, stroke_color));
+            }
 
             if active_div {
-                let mid = line_start.lerp(line_end, 0.5);
+                let mid = line[0].lerp(line[1], 0.5);
                 let pill_size = match axis {
                     SplitAxis::Horizontal => Vec2::new(4.0, 28.0),
                     SplitAxis::Vertical => Vec2::new(28.0, 4.0),
@@ -1470,6 +1519,47 @@ fn render_empty_pane(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn split_pane_gap_keeps_whole_pixel_rects_and_centered_resize_targets() {
+        use super::{Pos2, Rect, SplitAxis, split_geometry};
+
+        let bounds = Rect::from_min_max(Pos2::new(5.0, 9.0), Pos2::new(406.0, 310.0));
+        for axis in [SplitAxis::Horizontal, SplitAxis::Vertical] {
+            for gap in [0, crate::config::DEFAULT_SPLIT_PANE_GAP, 7, 12] {
+                let layout = split_geometry(bounds, axis, 0.47, gap);
+                for pane in [layout.first_rect, layout.second_rect] {
+                    assert_eq!(pane.min, pane.min.round());
+                    assert_eq!(pane.max, pane.max.round());
+                    assert!(bounds.contains_rect(pane));
+                }
+                let (end, start, hit_center, hit_size, line) = match axis {
+                    SplitAxis::Horizontal => (
+                        layout.first_rect.right(), layout.second_rect.left(),
+                        layout.divider_hit.center().x, layout.divider_hit.width(), layout.line[0].x,
+                    ),
+                    SplitAxis::Vertical => (
+                        layout.first_rect.bottom(), layout.second_rect.top(),
+                        layout.divider_hit.center().y, layout.divider_hit.height(), layout.line[0].y,
+                    ),
+                };
+                assert_eq!(start - end, f32::from(gap));
+                assert_eq!(hit_center, (start + end) * 0.5);
+                assert_eq!(line, hit_center);
+                assert_eq!(hit_size, 8.0_f32.max(f32::from(gap)));
+            }
+        }
+    }
+
+    #[test]
+    fn split_pane_gap_fits_a_small_nested_rect() {
+        use super::{Pos2, Rect, SplitAxis, Vec2, split_geometry};
+
+        let bounds = Rect::from_min_size(Pos2::new(30.0, 10.0), Vec2::new(6.0, 100.0));
+        let layout = split_geometry(bounds, SplitAxis::Horizontal, 0.5, 12);
+        assert_eq!(layout.first_rect.width(), 1.0);
+        assert_eq!(layout.second_rect.width(), 1.0);
+    }
+
     use super::*;
     use crate::config::AppConfig;
     use crate::protocol::{AgentSnapshot, AgentUsage};

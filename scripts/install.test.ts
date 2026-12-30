@@ -1,5 +1,5 @@
 // Runs install.sh for macOS against a stand-in for GitHub. On a Mac it uses the real disk image
-// tools, elsewhere fakes of them. Run: node --test scripts/install.test.ts
+// tools, elsewhere fakes of them. Run: make tp && node --test scripts/install.test.ts
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -414,14 +414,7 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
         : "";
   if (realHost === "") return;
 
-  const tpEntry = join(import.meta.dirname, "..", "tp", "index.ts");
-  const tpVersionFile = join(import.meta.dirname, "..", "tp", "version.ts");
-  const createdTpVersion = !existsSync(tpVersionFile);
-  if (createdTpVersion) {
-    writeFileSync(tpVersionFile, 'export const VERSION = "test";\n');
-  }
-  try {
-  const tpWrapper = `#!/bin/sh\nexec "${process.execPath}" "${tpEntry}" "$@"\n`;
+  const tpBinary = readFileSync(process.env.TP_BINARY ?? join(import.meta.dirname, "..", "builds", `tp-${realHost}`));
   const makeMockPaseo = (ver: string) =>
     [
       "#!/bin/sh",
@@ -471,7 +464,7 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
 
   reset();
   const assetsV1: Record<string, Buffer | string> = {
-    [`tp-${realHost}`]: tpWrapper,
+    [`tp-${realHost}`]: tpBinary,
     [`paseo-tp-${realHost}`]: makeMockPaseo("v1"),
   };
   if (realHost === "linux-x64") assetsV1["tpui-linux-x64"] = mockLinuxUi;
@@ -535,7 +528,7 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
 
   // 3. Already TurboPaseo-seeded home: subsequent release updates bundled plugins normally.
   const assetsV2: Record<string, Buffer | string> = {
-    [`tp-${realHost}`]: tpWrapper,
+    [`tp-${realHost}`]: tpBinary,
     [`paseo-tp-${realHost}`]: makeMockPaseo("v2"),
   };
   if (realHost === "linux-x64") assetsV2["tpui-linux-x64"] = mockLinuxUi;
@@ -552,7 +545,7 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
     [`paseo-tp-${realHost}`]: makeMockPaseo("v3"),
     [`tp-${realHost}`]: "#!/bin/sh\nexit 1\n",
   });
-  release("tp-v1.0.0", { [`tp-${realHost}`]: tpWrapper }, { makeLatest: false });
+  release("tp-v1.0.0", { [`tp-${realHost}`]: tpBinary }, { makeLatest: false });
   release("tp-v1.0.1", { "tp-windows-x64.exe": "other host" }, { makeLatest: false });
   release("tp-v2.0.0", { [`tp-${realHost}`]: "draft" }, { makeLatest: false, draft: true });
   release("tpui-v1.0.0", IS_MAC ? { [DMG]: image("1.0.0") } : { "tpui-linux-x64": mockLinuxUi }, { makeLatest: false });
@@ -568,9 +561,4 @@ test("install.sh + tp install preserves an existing regular Paseo install byte-f
   assert.deepEqual(readFileSync(existingConfig), origConfig);
   assert.deepEqual(readFileSync(existingDb), origDb);
   assert.equal(existsSync(join(existingHome, ".paseo", "plugins")), false);
-  } finally {
-    if (createdTpVersion) {
-      rmSync(tpVersionFile, { force: true });
-    }
-  }
 });

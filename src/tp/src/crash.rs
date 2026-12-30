@@ -1,0 +1,254 @@
+//! TPUI reads tpui-*.json from its state directory. Keep the record and grouping
+//! key compatible with TPUI's CrashLog without storing command arguments or user data.
+use super::*;
+use std::{backtrace::Backtrace, panic};
+
+fn directory(
+    xdg: Option<PathBuf>,
+    local: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let base = xdg
+        .filter(|p| p.is_absolute())
+        .or_else(|| local.filter(|p| p.is_absolute()))
+        .or_else(|| {
+            home.filter(|p| p.is_absolute())
+                .map(|p| p.join(".local/state"))
+        })?;
+    Some(base.join("tpui/crashes"))
+}
+
+// Panic payloads can contain arbitrary input, including unlabelled secrets. Only
+// copy known descriptions, never interpolated values, into persistent reports.
+fn message(payload: &str) -> &'static str {
+    for text in [
+        "index out of bounds",
+        "attempt to add with overflow",
+        "attempt to subtract with overflow",
+        "attempt to multiply with overflow",
+        "attempt to divide by zero",
+        "assertion failed",
+        "byte index",
+        "range end index",
+        "range start index",
+        "capacity overflow",
+    ] {
+        if payload.starts_with(text) {
+            return text;
+        }
+    }
+    if payload.starts_with("called \u{60}Result::unwrap()") {
+        return "unexpected error result";
+    }
+    if payload.starts_with("called \u{60}Option::unwrap()") {
+        return "unexpected missing value";
+    }
+    "unexpected panic (message redacted)"
+}
+
+fn source(file: &str) -> String {
+    let name = file.replace('\\', "/");
+    if name.starts_with("src/") {
+        format!("src/tp/{name}")
+    } else {
+        name.rsplit('/').next().unwrap_or_default().to_owned()
+    }
+}
+
+fn frames(trace: &str) -> Vec<&str> {
+    trace
+        .lines()
+        .filter_map(|line| {
+            let (number, name) = line.trim().split_once(": ")?;
+            let symbol = name.split(" at ").next()?;
+            (number.parse::<usize>().is_ok()
+                && (symbol.starts_with("tp::") || symbol.starts_with("<tp::"))
+                && !symbol.contains("::crash::"))
+            .then_some(symbol)
+        })
+        .take(48)
+        .collect()
+}
+
+// TPUI uses FNV-1a over kind, file, normalized message and (without any
+// tpui:: frames) line. The allowlisted messages contain no numbers or quotes.
+fn id(file: &str, message: &str, line: u32) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in b"panic".iter().copied().chain(
+        [file, message, &line.to_string()]
+            .into_iter()
+            .flat_map(|part| part.bytes().chain([0xff])),
+    ) {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("tpui-{hash:016x}")
+}
+
+struct Report<'a> {
+    file: &'a str,
+    line: u32,
+    column: u32,
+    payload: &'a str,
+    trace: &'a str,
+    main_thread: bool,
+    uptime: u64,
+}
+impl Report<'_> {
+    fn save(&self, dir: &Path, now: i64) -> Result {
+        let file = source(self.file);
+        let message = format!("tp CLI: {}", message(self.payload));
+        let key = id(&file, &message, self.line);
+        let path = dir.join(format!("{key}.json"));
+        let _lock = Lock::acquire(&dir.join(format!("{key}.lock")), &path)?;
+        let old = read(&path)
+            .and_then(|t| serde_json::from_str::<Json>(&t).ok())
+            .unwrap_or_default();
+        let mut times: Vec<_> = old
+            .arr("times")
+            .iter()
+            .rev()
+            .filter_map(Json::as_i64)
+            .take(199)
+            .collect();
+        times.reverse();
+        times.push(now);
+        let count = old["count"]
+            .as_u64()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .min(u32::MAX as u64);
+        let revision = option_env!("GITHUB_SHA")
+            .filter(|s| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .unwrap_or("");
+        files::save(
+            &path,
+            &json!({
+                "kind": "panic",
+                "message": message,
+                "location": format!("{file}:{}:{}",self.line,self.column),
+                "thread": if self.main_thread {"main"} else {"worker"},
+                "frames": frames(self.trace),
+                "version": VERSION, "revision": revision, "built": 0,
+                "system": format!("{} {}",env::consts::OS, env::consts::ARCH),
+                "gpu": "", "page": "tp CLI", "uptime": self.uptime,
+                "ended": cfg!(panic="abort") || self.main_thread, "times": times, "count": count,
+            }),
+        )
+    }
+}
+
+pub fn install() {
+    if cfg!(test) {
+        return;
+    }
+    let started = Instant::now();
+    let dir = directory(
+        env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+        if cfg!(windows) {
+            env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        } else {
+            None
+        },
+        env::home_dir(),
+    );
+    panic::set_hook(Box::new(move |info| {
+        let payload = info.payload_as_str().unwrap_or_default();
+        if payload.starts_with("failed printing to stdout: Broken pipe") {
+            process::exit(0);
+        }
+        let (file, line, column) = info
+            .location()
+            .map(|p| (p.file(), p.line(), p.column()))
+            .unwrap_or(("unknown", 0, 0));
+        let _ = writeln!(
+            io::stderr(),
+            "tp: {} at {}:{line}:{column}",
+            message(payload),
+            source(file)
+        );
+        if let Some(dir) = &dir {
+            let report = Report {
+                file,
+                line,
+                column,
+                payload,
+                trace: &Backtrace::force_capture().to_string(),
+                main_thread: thread::current().name() == Some("main"),
+                uptime: started.elapsed().as_secs(),
+            };
+            let _ = report.save(dir, chrono::Utc::now().timestamp());
+        }
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tpui_state_path_rejects_relative_roots() {
+        let d = tempfile::tempdir().unwrap();
+        let local = d.path().join("local");
+        let fallback = d.path().to_owned();
+        assert_eq!(
+            directory(
+                Some("relative".into()),
+                Some(local.clone()),
+                Some(fallback.clone())
+            ),
+            Some(local.join("tpui/crashes"))
+        );
+        assert_eq!(
+            directory(Some(fallback.clone()), Some(local), None),
+            Some(fallback.join("tpui/crashes"))
+        );
+        assert_eq!(
+            directory(None, None, Some(fallback.clone())),
+            Some(fallback.join(".local/state/tpui/crashes"))
+        );
+        assert_eq!(directory(None, None, None), None);
+    }
+
+    #[test]
+    fn redacted_panic_has_a_private_stable_tpui_record() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("crashes");
+        let mut report = Report {
+            file: r"src\term.rs",
+            line: 42,
+            column: 5,
+            payload: "assertion failed: password=hunter2",
+            trace: "0: tp::crash::install\n1: tp::term::run\n   at /home/alice/file.rs\n2: std::panic",
+            main_thread: true,
+            uptime: 3,
+        };
+        report.save(&dir, 10).unwrap();
+        report.payload = "assertion failed: https://me:password@example.org ghp_SECRET";
+        report.save(&dir, 13).unwrap();
+        let paths = files::list(&dir);
+        assert_eq!(paths.len(), 1);
+        let path = &paths[0];
+        assert_eq!(path.file_name().unwrap(), "tpui-2be6ff8eea3a23ea.json");
+        let raw = read(path).unwrap();
+        for secret in ["hunter2", "password", "ghp_", "alice", "example.org"] {
+            assert!(!raw.contains(secret));
+        }
+        let log: Json = serde_json::from_str(&raw).unwrap();
+        assert_eq!(log["kind"], "panic");
+        assert_eq!(log["message"], "tp CLI: assertion failed");
+        assert_eq!(log["location"], "src/tp/src/term.rs:42:5");
+        assert_eq!(log["frames"], json!(["tp::term::run"]));
+        assert_eq!(log["count"], 2);
+        assert_eq!(log["times"], json!([10, 13]));
+        assert_eq!(log["version"], VERSION);
+        assert_eq!(log["ended"], true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+}

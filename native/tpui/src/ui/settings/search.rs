@@ -43,6 +43,7 @@ const GROUPS: &[Destination] = &[
         "Text size",
         "font size specimen typography zoom scale interface ui conversation chat code terminal",
     ),
+    group(Typography, "Split pane gap", "divider spacing resize layout"),
     advanced(group(Typography, "Code font", "typography terminal monospace family installed jetbrains mono"), Standard),
     advanced(
         group(
@@ -456,6 +457,14 @@ mod tests {
             frame(Some(Key::Enter), ""),
             (SettingsSection::Experimental, SettingsLevel::Experimental, true)
         );
+    }
+
+    #[test]
+    fn split_pane_gap_is_searchable_from_simple_settings() {
+        let item = search_settings("split pane gap").next().unwrap();
+        assert_eq!(item.section, Typography);
+        assert_eq!(item.heading, "Split pane gap");
+        assert_eq!(item.level, SettingsLevel::Simple);
     }
 
     #[test]

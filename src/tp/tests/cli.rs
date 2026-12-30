@@ -1,0 +1,692 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+const BIN: &str = env!("CARGO_BIN_EXE_tp");
+struct Fixture(TempDir);
+impl Fixture {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+    fn path(&self, part: &str) -> PathBuf {
+        self.0.path().join(part)
+    }
+    fn cmd(&self, argv: &[&str]) -> Command {
+        let mut c = Command::new(BIN);
+        c.current_dir(self.0.path())
+            .args(argv)
+            .env("TP_PREFIX", self.path("prefix"))
+            .env("HOME", self.0.path())
+            .env("USERPROFILE", self.0.path())
+            .env("PASEO_HOME", self.path("test home"))
+            .env("XDG_STATE_HOME", self.path("state"))
+            .env("XDG_CONFIG_HOME", self.path("cfg"))
+            .env("XDG_DATA_HOME", self.path("data"))
+            .env("XDG_RUNTIME_DIR", self.path("run"))
+            .env("PASEO_TP_DIR", self.path("unpacked"))
+            .env("TP_GITHUB", "http://127.0.0.1:9")
+            .env_remove("PASEO_HOST")
+            .env_remove("PASEO_PASSWORD")
+            .env_remove("TP_SSH_CONFIG")
+            .env_remove("TP_DEBUG")
+            .env_remove("TP_APPIMAGE_PATH")
+            .env_remove("TP_UPDATED");
+        #[cfg(unix)]
+        c.env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", self.path("prefix/bin").display()),
+        );
+        c
+    }
+    fn run(&self, argv: &[&str]) -> Output {
+        self.cmd(argv).output().unwrap()
+    }
+    fn data(&self, argv: &[&str]) -> Value {
+        data(self.run(argv))
+    }
+    fn fails(&self, argv: &[&str], code: i32, kind: &str) {
+        let o = self.run(argv);
+        assert_eq!(o.status.code(), Some(code), "{argv:?} {o:?}");
+        assert!(o.stdout.is_empty());
+        let j: Value =
+            serde_json::from_str(String::from_utf8_lossy(&o.stderr).lines().last().unwrap())
+                .unwrap();
+        assert_eq!(j["error"]["kind"], kind);
+    }
+    fn put(&self, name: &str, body: &str) -> PathBuf {
+        let f = self.path(name);
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(&f, body).unwrap();
+        f
+    }
+}
+fn data(o: Output) -> Value {
+    assert!(o.status.success(), "{o:?}");
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{o:?}: {e}"))
+}
+fn read(path: impl AsRef<Path>) -> String {
+    fs::read_to_string(path).unwrap()
+}
+#[test]
+fn schema_help_and_aliases() {
+    let f = Fixture::new();
+    let spec = f.data(&["schema"]);
+    let mut expected: Value = serde_json::from_str(include_str!("../src/commands.json")).unwrap();
+    let version = String::from_utf8(f.run(&["--version"]).stdout).unwrap();
+    let base = include_str!("../../../tp/VERSION").trim();
+    assert!(version.trim() == base || version.trim().starts_with(&format!("tp-v{base}")));
+    assert_eq!(f.run(&["version"]).stdout, version.as_bytes());
+    expected["version"] = json!(version.trim());
+    let commands = expected["commands"].as_array_mut().unwrap();
+    assert_eq!(commands.len(), 31);
+    for item in commands {
+        item.as_object_mut().unwrap().shift_remove("examples");
+        let name = item["name"].as_str().unwrap();
+        let mut args = vec!["help"];
+        args.extend(name.split(' '));
+        let output = f.run(&args);
+        assert!(output.status.success());
+        assert!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .contains(&format!("USAGE\n  tp {name}"))
+        );
+        args[0] = "schema";
+        assert_eq!(f.data(&args)["commands"], json!([item]));
+    }
+    assert_eq!(spec, expected);
+    assert_eq!(
+        f.data(&["schema", "upgrade"]),
+        f.data(&["schema", "update"])
+    );
+    assert_eq!(
+        f.data(&["schema", "term"])["commands"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+    assert_eq!(f.run(&["--help"]).stdout, f.run(&["help"]).stdout);
+    assert_eq!(f.data(&["settings"]), f.data(&["config", "list"]));
+}
+#[test]
+fn errors_choose_format_before_validation() {
+    let f = Fixture::new();
+    for args in [
+        &["pair", "--host", "a", "--home", "b"][..],
+        &["ssh", "--host", "foo"],
+        &["status", "--follow"],
+        &["update", "--only-ui", "--only", "tp"],
+        &["logs", "--lines", "-1"],
+        &["term", "send", "id"],
+        &["term", "kill", "--orphans", "x"],
+        &["pair", "--home", "--json"],
+    ] {
+        f.fails(args, 2, "usage")
+    }
+    for (args, n, k) in [
+        (&["rollback"][..], 3, "not_found"),
+        (&["start"], 3, "not_found"),
+    ] {
+        f.fails(args, n, k)
+    }
+    let text = f.run(&["stats", "-otext"]);
+    assert_eq!(text.status.code(), Some(2));
+    assert!(
+        String::from_utf8(text.stderr)
+            .unwrap()
+            .contains("did you mean: tp status")
+    );
+    f.put(
+        "prefix/opt/.turbopaseo.lock",
+        &format!("{}\n", std::process::id()),
+    );
+    f.fails(&["start"], 12, "locked");
+}
+#[test]
+fn config_round_trip_preserves_other_values() {
+    let f = Fixture::new();
+    let first = f.data(&["config"]);
+    assert_eq!(first["items"].as_array().unwrap().len(), 17);
+    assert_eq!(
+        first["path"],
+        json!(f.path("cfg").join("turbopaseo/config.json"))
+    );
+    for (k, v) in [
+        ("memory", "2G"),
+        ("cpu", "0.5"),
+        ("tasks", "200"),
+        ("swap", "0"),
+        ("sandbox", "none"),
+    ] {
+        assert_eq!(f.data(&["config", "set", k, v])["changed"], true);
+        assert_eq!(f.data(&["config", "set", k, v])["changed"], false);
+        assert_eq!(f.data(&["config", "get", k])["value"], v)
+    }
+    f.fails(&["config", "set", "workspace-cpu", "0"], 2, "usage");
+    f.fails(&["config", "set", "cache-mount", "bad"], 2, "usage");
+    let file = f.path("cfg/turbopaseo/config.json");
+    #[cfg(unix)]
+    private(&file);
+    assert_eq!(f.data(&["config", "unset", "memory"])["value"], "80%");
+    assert_eq!(f.data(&["settings", "get", "tasks"])["value"], "200");
+    fs::write(&file, "{").unwrap();
+    f.fails(&["config", "list"], 8, "parse");
+    assert_eq!(read(file), "{")
+}
+#[test]
+fn home_overrides_and_logs() {
+    let f = Fixture::new();
+    f.put("custom/daemon.log", "line1\nline2\nline3\n");
+    f.put(
+        "custom/config.json",
+        r#"{"daemon":{"listen":"127.0.0.1:23827"}}"#,
+    );
+    let j = f.data(&["status", "--home", "custom"]);
+    assert_eq!(j["home"], json!(f.path("custom")));
+    assert_eq!(j["configured_endpoint"], "127.0.0.1:23827");
+    let j = f.data(&["logs", "--home", "custom", "--lines", "2"]);
+    assert_eq!(j["text"], "line2\nline3\n");
+    let j = f.data(&["status"]);
+    assert_eq!(j["home"], json!(f.path("test home")));
+    assert!(j["daemon"].is_null());
+    let j = data(
+        f.cmd(&["status"])
+            .env_remove("TP_PREFIX")
+            .env_remove("PASEO_HOME")
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(j["home"], json!(f.path(".paseo")));
+}
+#[cfg(unix)]
+fn private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    )
+}
+#[cfg(unix)]
+impl Fixture {
+    fn exe(&self, name: &str, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let file = self.put(name, &format!("#!/bin/sh\nset -eu\n{script}\n"));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+    fn release(&self, script: &str) -> PathBuf {
+        let path = self.exe("prefix/opt/turbopaseo/paseo-test/paseo-tp", script);
+        self.put("prefix/opt/turbopaseo/paseo-test/.tp-tag", "v1-tp-1\n");
+        std::os::unix::fs::symlink("paseo-test", self.path("prefix/opt/turbopaseo/current"))
+            .unwrap();
+        path.parent().unwrap().into()
+    }
+    fn bundled(&self) {
+        self.put(
+            "prefix/opt/turbopaseo/paseo-test/plugins/demo/paseo-plugin.json",
+            r#"{"id":"demo"}"#,
+        );
+        self.put(
+            "prefix/opt/turbopaseo/paseo-test/plugins/demo/main.js",
+            "v1",
+        );
+    }
+}
+#[cfg(unix)]
+#[test]
+fn pair_forwards_exact_arguments_and_exit_status() {
+    let f = Fixture::new();
+    f.release("printf '%s\\n' \"$@\";exit 37");
+    for (args, expected) in [
+        (
+            &["pair", "--host", "wss://a", "--relay"][..],
+            "pair\n--host\nwss://a\n--relay\n--json\n",
+        ),
+        (
+            &["pair", "--home", "./a b", "-otext"],
+            "pair\n--home\n./a b\n",
+        ),
+        (&["pair", "-otext"], "pair\n"),
+    ] {
+        let o = f.run(args);
+        assert_eq!(o.status.code(), Some(37));
+        assert_eq!(o.stdout, expected.as_bytes())
+    }
+}
+#[cfg(unix)]
+#[test]
+fn daemon_config_preserves_types_and_home() {
+    let f = Fixture::new();
+    f.release("printf '%s\\n' \"$@\" > \"$HOME/args\"; echo '{\"applied\":true}'");
+    for (name, v, typed) in [
+        ("ugit", "true", true),
+        ("worktrees-root", "/my work", false),
+        ("workspace-tasks", "17", true),
+        ("workspace-sandbox", "auto", false),
+        ("workspace-memory", "2G", false),
+    ] {
+        assert_eq!(f.data(&["config", "set", name, v])["changed"], true);
+        let args = read(f.path("args"));
+        assert!(args.starts_with("daemon\nconfig\nset\n"));
+        assert_eq!(args.contains("--string\n"), !typed);
+        assert!(args.ends_with(&format!(
+            "--home\n{}\n--json\n",
+            f.path("test home").display()
+        )));
+    }
+}
+#[cfg(unix)]
+#[test]
+fn plugins_sync_preserves_user_edits_and_deletions() {
+    let f = Fixture::new();
+    let r = f.release("echo '{}'");
+    f.bundled();
+    let sync = || f.data(&["plugins", "sync"]);
+    assert_eq!(sync()["seeded"], json!(["demo"]));
+    for name in [
+        "config.json",
+        "plugins/.turbopaseo-seeded.json",
+        "plugins/demo/.turbopaseo-bundled",
+    ] {
+        private(&f.path("test home").join(name))
+    }
+    assert_eq!(sync()["unchanged"], json!(["demo"]));
+
+    fs::write(r.join(".tp-tag"), "v2-tp-1").unwrap();
+    fs::write(r.join("plugins/demo/main.js"), "v2").unwrap();
+    assert_eq!(sync()["updated"], json!(["demo"]));
+    assert_eq!(read(f.path("test home/plugins/demo/main.js")), "v2");
+    fs::remove_file(f.path("test home/plugins/demo/.turbopaseo-bundled")).unwrap();
+    f.put("test home/plugins/demo/main.js", "mine");
+    assert_eq!(sync()["skipped_user"], json!(["demo"]));
+    assert_eq!(read(f.path("test home/plugins/demo/main.js")), "mine");
+    fs::remove_dir_all(f.path("test home/plugins/demo")).unwrap();
+    assert_eq!(sync()["skipped_removed"], json!(["demo"]));
+}
+#[cfg(unix)]
+#[test]
+fn migration_preserves_home_and_custom_desktop() {
+    let f = Fixture::new();
+    let r = f.release("echo '{\"pid\":null}'");
+    f.bundled();
+    let db = f.put("test home/paseo.db", "existing db");
+    let config = f.put(
+        "test home/config.json",
+        r#"{"name":"user","daemon":{"listen":"127.0.0.1:29343"}}"#,
+    );
+    let original = read(&config);
+    f.put("prefix/bin/paseo", "user");
+    f.put("prefix/bin/paseo.pre-tp-migrate.bak", "earlier");
+    fs::write(r.join("tpui"), "ui").unwrap();
+    fs::write(
+        r.join("tpui.desktop"),
+        "[Desktop Entry]\nExec=old\nIcon=old\n",
+    )
+    .unwrap();
+    let legacy = f.put(
+        "prefix/share/applications/tpui.desktop",
+        "X-Turbopaseo-Managed=true\n",
+    );
+    let dry = f.data(&["migrate", "--apply", "--dry-run"]);
+    assert_eq!(dry["changed"], false);
+    assert!(!dry["skipped"].as_array().unwrap().is_empty());
+    assert_eq!(read(&config), original);
+    assert!(legacy.exists());
+    let j = f.data(&["migrate", "--fix", "--yes"]);
+    assert_eq!(j["changed"], true);
+    assert_eq!(
+        read(f.path("prefix/bin/paseo.pre-tp-migrate.bak.2")),
+        "user"
+    );
+    assert_eq!(
+        read(f.path("prefix/bin/paseo.pre-tp-migrate.bak")),
+        "earlier"
+    );
+    assert!(!legacy.exists());
+    let entry = f.path("prefix/share/applications/turbopaseo.desktop");
+    assert!(read(&entry).contains("X-Turbopaseo-Managed=true"));
+    assert_eq!(read(db), "existing db");
+    assert_eq!(
+        serde_json::from_str::<Value>(&read(config)).unwrap()["name"],
+        "user"
+    );
+    assert!(f.path("test home/plugins/demo/main.js").exists());
+    fs::write(&legacy, "custom").unwrap();
+    let stale = "[Desktop Entry]\nExec=/old/tpui\n";
+    fs::write(&entry, stale).unwrap();
+    let fixed = f.data(&["migrate", "--fix"]);
+    let ui = fixed["applied"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "links.relink_tpui")
+        .unwrap();
+    assert_eq!(read(ui["backup_path"].as_str().unwrap()), stale);
+    assert!(read(&entry).contains("X-Turbopaseo-Managed=true"));
+    let custom = format!(
+        "Exec=\"{}\" %u\nName=Other\n",
+        f.path("prefix/bin/tpui").display()
+    );
+    fs::write(&entry, &custom).unwrap();
+    assert_eq!(f.data(&["migrate", "--fix"])["changed"], false);
+    assert_eq!(read(legacy), "custom");
+    assert_eq!(read(entry), custom)
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn migration_disables_only_old_paseo_autostarts() {
+    let f = Fixture::new();
+    f.release("echo '{\"pid\":null}'");
+    let original = "[Desktop Entry]\nExec=paseo\nHidden=false\n";
+    let excluded = [
+        "turbopaseo.desktop",
+        "tpui-paseo.desktop",
+        "other.desktop",
+        "paseo.conf",
+    ]
+    .map(|n| f.put(&format!("cfg/autostart/{n}"), original));
+    let old = f.put("cfg/autostart/Paseo.desktop", original);
+    let j = f.data(&["migrate", "--fix"]);
+    assert_eq!(read(&old), original.replace("false", "true"));
+    let action = j["applied"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "service.disable_autostart_Paseo_desktop")
+        .unwrap();
+    assert_eq!(read(action["backup_path"].as_str().unwrap()), original);
+    for path in excluded {
+        assert_eq!(read(path), original);
+    }
+}
+#[cfg(unix)]
+#[test]
+fn ssh_config_bootstrap_forward_and_register() {
+    let f = Fixture::new();
+    f.put(".ssh/config", "Host *\n User first\nInclude ~/.ssh/hosts\n");
+    f.put(
+        ".ssh/hosts",
+        "Host build\n HostName example.test\n Port 2222\n User last\nInclude ~/.ssh/config\n",
+    );
+    let row = &f.data(&["ssh", "--list"])["hosts"][0];
+    assert_eq!(row["alias"], "build");
+    assert_eq!(row["user"], "first");
+    assert_eq!(row["port"], 2222);
+    f.exe("prefix/bin/ssh",r#"case "$*" in
+ *PASEO_BIN=*) if [ -f "$HOME/ready" ]; then echo RUNNING=1; echo PORT=19931; echo 'HEALTH={"serverId":"srv"}'; else echo RUNNING=0;fi;;
+ *"tp start"*) touch "$HOME/ready";;
+ *"-L "*) echo "$*" > "$HOME/forward";;
+ *) touch "$HOME/bootstrap";;
+ esac"#);
+    let failed = f.run(&["ssh", "build"]);
+    assert_eq!(failed.status.code(), Some(3));
+    let j = f.data(&[
+        "ssh",
+        "build",
+        "--bootstrap",
+        "--port",
+        "19932",
+        "--no-open",
+    ]);
+    assert_eq!(j["bootstrapped"], true);
+    assert_eq!(j["server_id"], "srv");
+    assert!(f.path("bootstrap").exists());
+    assert!(read(f.path("forward")).contains("127.0.0.1:19932:127.0.0.1:19931"));
+    let hosts = f.path("test home/hosts.json");
+    private(&hosts);
+    let old = read(&hosts);
+    f.data(&["ssh", "build", "--port", "19932"]);
+    assert_eq!(read(hosts), old);
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn service_lifecycle_in_fake_user_manager() {
+    let f = Fixture::new();
+    f.release("echo '{}'");
+    f.exe(
+        "prefix/bin/systemctl",
+        "echo \"$*\" >> \"$HOME/commands\"; echo active",
+    );
+    f.data(&["service", "install"]);
+    let unit = f.path("cfg/systemd/user/paseo.service");
+    let s = read(&unit);
+    assert!(s.contains("KillMode=process"));
+    assert!(s.contains("ExecReload="));
+    assert_eq!(
+        f.data(&["service", "status"])["service"]["manager"],
+        "systemd"
+    );
+    f.data(&["service", "uninstall"]);
+    assert!(!unit.exists());
+    let calls = read(f.path("commands"));
+    assert!(calls.contains("--user enable paseo.service"));
+    assert!(calls.contains("--user disable paseo.service"));
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn doctor_reports_foreign_executable_and_computer_use() {
+    let f = Fixture::new();
+    f.release(&format!(
+        "echo '{{\"pid\":{},\"listen\":\"127.0.0.1:9\"}}'",
+        std::process::id()
+    ));
+    let driver = f.exe("prefix/bin/cua-driver", "echo 'cua-driver 1.2.3'");
+    let doctor = data(
+        f.cmd(&["doctor"])
+            .env("CUA_DRIVER_PATH", &driver)
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        doctor["issues"]
+            .to_string()
+            .contains("another installation"),
+        "{doctor}"
+    );
+    assert!(doctor["issues"].to_string().contains("prefix"));
+    let checks = data(
+        f.cmd(&["computer-use"])
+            .env("CUA_DRIVER_PATH", driver)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(doctor["computer_use"], checks["computer_use"]);
+    assert!(checks.to_string().contains("1.2.3"));
+    f.fails(&["restart"], 4, "conflict");
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn restart_validates_before_stop_and_keeps_terminals() {
+    let f = Fixture::new();
+    f.release(
+        r#"echo "$*" >> "$HOME/commands"
+ case "$2" in
+ status) echo '{"pid":999999980,"listen":"127.0.0.1:20888"}';;
+ stop) case "$*" in *--keep-agents*) echo AGENTS_KEEP_UNSUPPORTED >&2;exit 1;;esac;echo '{}';;
+ start) echo '{"pid":999999981,"listen":"127.0.0.1:20888"}';;
+ restart) echo '{"workerPid":48,"previousWorkerPid":47}';;
+ esac"#,
+    );
+    f.data(&["config", "set", "sandbox", "none"]);
+    let path = f.put("test home/config.json", "{");
+    assert_eq!(f.run(&["restart"]).status.code(), Some(8));
+    assert!(!read(f.path("commands")).contains("daemon stop"));
+    fs::write(path, "{}").unwrap();
+    let reload = f.data(&["reload"]);
+    assert_eq!(reload["previous_worker_pid"], 47);
+    assert_eq!(reload["worker_pid"], 48);
+    let restarted = f.data(&["restart"]);
+    assert_eq!(restarted["pid"], 999999981);
+    let calls = read(f.path("commands"));
+    assert!(calls.contains("stop --keep-terminals --keep-agents --timeout 120"));
+    assert!(calls.contains("stop --keep-terminals --timeout 120"));
+    assert_eq!(f.data(&["start"])["changed"], false);
+    assert_eq!(f.data(&["stop"])["changed"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn versioned_local_installs_rollback_and_prune() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    let bundle = f.exe(
+        "bundle",
+        r#"dir="$1"
+dir=$(echo "$dir" | cut -d= -f2-)
+mkdir "$dir"
+echo '{"version":"0.23.2"}' > "$dir/package.json"
+printf '#!/bin/sh\necho "{}"\n' > "$dir/paseo-tp"
+chmod +x "$dir/paseo-tp""#,
+    );
+    f.put("bundle.sha256", &"0".repeat(64));
+    assert_eq!(f.run(&["install", "bundle"]).status.code(), Some(7));
+    let sum = format!("{:x}", Sha256::digest(fs::read(&bundle).unwrap()));
+    f.put("bundle.sha256", &sum);
+    for _ in 0..3 {
+        let j = f.data(&["install", "bundle"]);
+        assert!(j["changed"] == true && j["tag"] == "local:bundle");
+    }
+    let list = f.data(&["releases"]);
+    let rows = list["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    let was_previous = rows.iter().find(|r| r["rollback"] == true).unwrap();
+    let back = f.data(&["rollback"]);
+    assert_eq!(back["directory"], was_previous["directory"]);
+    assert_eq!(
+        f.data(&["prune", "--dry-run"])["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(f.data(&["prune"])["changed"], true);
+    assert_eq!(f.data(&["releases"])["items"].as_array().unwrap().len(), 2);
+    assert_eq!(f.data(&["remove"])["changed"], true);
+    assert_eq!(f.data(&["remove"])["changed"], false);
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn daemon_migration_needs_separate_consent() {
+    let f = Fixture::new();
+    f.release(
+        r#"echo "$*" >> "$HOME/calls"
+echo '{"pid":999999978,"listen":"127.0.0.1:9"}'"#,
+    );
+    for flags in [
+        &["migrate", "--fix", "--yes"][..],
+        &["migrate", "--apply", "--include-daemon"],
+        &["migrate", "--fix", "--yes", "--include-daemon", "--dry-run"],
+    ] {
+        let j = f.data(flags);
+        assert!(
+            j["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["id"] == "daemon.foreign_running")
+        );
+        assert!(!read(f.path("calls")).contains("daemon stop"));
+    }
+    let calls = read(f.path("calls"));
+    assert!(calls.contains("daemon status"));
+}
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_service_enable_rolls_back_the_unit() {
+    let f = Fixture::new();
+    f.release("echo '{}'");
+    f.exe(
+        "prefix/bin/systemctl",
+        "case \"$*\" in *enable*) exit 1;; esac",
+    );
+    let o = f.run(&["service", "install"]);
+    assert_eq!(o.status.code(), Some(11));
+    assert!(!f.path("cfg/systemd/user/paseo.service").exists());
+}
+#[cfg(unix)]
+#[test]
+fn invalid_home_protects_daemon_settings() {
+    let f = Fixture::new();
+    let file = f.put("test home/config.json", "[]");
+    f.fails(&["config", "set", "workspace-sandbox", "auto"], 8, "parse");
+    assert_eq!(read(file), "[]");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_checks_bundled_skills_without_modifying_them() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    let r = f.release("echo '{}'");
+    f.put(
+        "prefix/opt/turbopaseo/paseo-test/skills/paseo/SKILL.md",
+        "new",
+    );
+    let old = f.put(".agents/skills/paseo/SKILL.md", "old");
+    std::os::unix::fs::symlink(f.path(".agents"), f.path(".claude")).unwrap();
+    f.put(".cursor/skills/tpui-plugin/SKILL.md", "new");
+    let sum = format!("{:x}", Sha256::digest("new"));
+    fs::write(
+        r.join("tpui-skills.sha256"),
+        format!("{sum}  tpui-plugin/SKILL.md\n{sum}  tpui-plugin/scripts/preview.ts\n"),
+    )
+    .unwrap();
+    let count = || {
+        f.data(&["doctor"])["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s.as_str().unwrap().starts_with("Outdated local skill:"))
+            .count()
+    };
+    assert_eq!(count(), 2);
+    fs::write(r.join(".tp-tpui-tag"), "tpui-v2").unwrap();
+    assert_eq!(count(), 1);
+    assert_eq!(read(old), "old");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn panic_hook_counts_failures_and_ignores_normal_exits() {
+    let f = Fixture::new();
+    let dir = f.path("state/tpui/crashes");
+    assert!(f.run(&["--version"]).status.success());
+    f.fails(&["unknown"], 2, "usage");
+    assert!(!dir.exists());
+    for _ in 0..2 {
+        let out = Command::new("sh")
+            .current_dir(f.0.path())
+            .env("XDG_STATE_HOME", f.path("state"))
+            .env("HOME", f.0.path())
+            .env("TP_PREFIX", f.path("prefix"))
+            .env("PASEO_HOME", f.path("daemon"))
+            .env("PASEO_PASSWORD", "example-secret")
+            .args([
+                "-c",
+                r#"ulimit -c 0 && exec "$1" --version >/dev/full"#,
+                "tp-test",
+                BIN,
+            ])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+    }
+    let entries = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 1);
+    private(&entries[0]);
+    let body = read(&entries[0]);
+    assert!(!body.contains("example-secret"));
+    let log: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(log["page"], "tp CLI");
+    assert_eq!(log["kind"], "panic");
+    assert_eq!(log["count"], 2);
+    assert_eq!(log["times"].as_array().unwrap().len(), 2);
+}

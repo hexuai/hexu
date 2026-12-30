@@ -1,6 +1,6 @@
 # Suspending agents across a host reboot
 
-Checked 2026-12-29. Goal: save running agents + child processes, reboot into a new host kernel, resume same processes (untested with TurboPaseo). Sources: **Host** = read-only checks on the dev host (CachyOS, kernel 7.4.0, `v0.23.0-tp-6`); **Code** = pinned Paseo `6634e555f`; **Published** = linked docs (unverified).
+Checked 2026-12-29. Goal: save running agents + child processes, reboot into a new host kernel, resume same processes (untested with TurboPaseo). Sources: **Host** = read-only dev-host checks (CachyOS, kernel 7.4.0, `v0.23.0-tp-6`); **Code** = pinned Paseo `6634e555f`; **Published** = linked docs (unverified).
 
 [All documentation](../README.md) · [Recommendation](#recommendation) · [Restart recovery](#restart-recovery-today) · [Options](#options) · [VM limits](#limits-of-any-virtual-machine) · [Test plan](#test-plan)
 

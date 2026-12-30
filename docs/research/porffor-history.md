@@ -14,7 +14,7 @@ Linux x64 4-core Sortie VM (`paseo` `7894c54ff`, Paseo `0.23.0`, TurboPaseo `af4
 ## Porffor alpha 30
 
 2026-12-28. Alpha 28 → alpha 30 (`ec1cba0`): 8/23 patches kept + 3 new (~760 vs 4,101 lines):
-- **Kept:** `01`, `04`, `05`, `06`, `10` (checks fail without); `08` (release builds: OpenSSL 3.0 / libuv 1.48); `11` (rewritten: the patch's alpha 28 version crashed `http.createServer` via import cycle); `13` (2 lines: Porffor now watches files via libuv but misses unreferenced watchers).
+- **Kept:** `01`, `04`, `05`, `06`, `10` (checks fail without); `08` (release builds: OpenSSL 3.0 / libuv 1.48); `11` (rewritten: alpha 28 version crashed `http.createServer` via import cycle); `13` (2 lines: Porffor now watches files via libuv but misses unreferenced watchers).
 - **New:** `26` (fixes `node:ffi` BigInt layout breaking >=5-arg SQLite calls → 0); `27` (fixes rejecting explicit `maxBuffer: undefined`, which broke short cmds & misdetected OpenCode 2 as 1); `28` (also alpha 28: fixes GC freeing values held only by unstarted generator closures, crashing/corrupting state writes; affects <=v0.22.4-10).
 - **Dropped:** `02`, `07`, `09`, `24` (checks pass); `14` (~379K concurrent WS upgrades, 0 fails); `03` (abort-on-OOB passed browser suite); `12`, `15`-`22` (alpha 30 includes own call table, lazy root certs, single-pass `JSON.stringify`; only CLI startup regressed; libuv <1.53 falls back to `fork` without `16`; chunked HTTP `20` unmeasured).
 
@@ -26,7 +26,7 @@ Browser suite (8 shards, 0 crashes): 70/~1,480 failed initially; rerun w/ OpenCo
 
 ## External plugin tests
 
-2026-12-28. The [plugin runtime](../guides/porffor-port.md#external-plugins-without-nodejs) occupied 73 MB. Startup waits 15 s for optional plugins before accepting clients (`plugin ls` shows "Plugin is still starting"; required plugins/schedules/resumed agents still wait; with 7 uncached plugins the first client connected after 15.9 s).
+2026-12-28. [Plugin runtime](../guides/porffor-port.md#external-plugins-without-nodejs) occupied 73 MB. Startup waits 15 s for optional plugins before accepting clients (`plugin ls` shows "Plugin is still starting"; required plugins/schedules/resumed agents still wait; with 7 uncached plugins, first client connected after 15.9 s).
 
 7 real plugins (`node`/`npm`/`bun`/`deno` blocked): 7/7 loaded (4 queried valid), cold compile 55-63 s @ 16 jobs, cached restart 1-3 s, 22-58 MB/plugin (~115 MB Node), 1.35 GB peak compiler RAM. No `new Worker(code, { eval: true })` or runtime dynamic imports (`better-paseo` lacks highlighting & mark-read). Local-folder installs use 5-min client timeout (was 60 s; daemon finishes anyway); `plugin enable` keeps 60 s (recompiles only on Paseo/plugin changes).
 
@@ -69,9 +69,9 @@ Pinned `ccec0727196aa4790a681349656ac01bdd51100e` + [Paseo Bun r27](https://gith
 
 ## Paseo v0.20.0 rebase
 
-Pinned `9859141ab5edeee07ab516303b527d9da64e7d6a`; dropped scriptc edits; 20 built-ins. Verified clean apply, typechecks, 40 protocol/auth/terminal tests, 8 CLI replays, daemon C codegen, 12 V8 codec tests, Node client ↔ native terminal worker; a full native daemon lifecycle and suite run remained open.
+Pinned `9859141ab5edeee07ab516303b527d9da64e7d6a`; dropped scriptc edits; 20 built-ins. Verified clean apply, typechecks, 40 protocol/auth/terminal tests, 8 CLI replays, daemon C codegen, 12 V8 codec tests, Node client ↔ native terminal worker; full native daemon lifecycle and suite run remained open.
 
-The speech check with Piper Alba and Whisper Tiny EN caught a `mkdtemp` NUL bug.
+Speech check: Piper Alba + Whisper Tiny EN caught a `mkdtemp` NUL bug.
 
 ## v0.15.4 evidence and completion
 
@@ -83,4 +83,4 @@ Historical v0.15.4 log (superseded above):
 - **Validators / layout:** C compile OOM @ 16 GiB fixed by 24/unit batching (CLI translation-unit size ~70→16 MiB, not worker memory; 879/879 `@getpaseo/protocol` tests w/ `--maxWorkers=1 --testTimeout=15000`). Follows [paseo-bun](https://github.com/maci0/paseo-bun/blob/main/docs/bun.md)/[dsh-bun](https://github.com/evinelias/dsh-bun) split binaries (no Node-API addons or runtime `node:vm`); first `-O0 --compress-data` build linked in 17m14s (1-4 jobs), then worker exited on computed `require("undici")`.
 - **Undici / terminals:** Built-in stub ignored dispatcher, real pkg lacked `MessagePort`; Porffor uses Paseo CONNECT proxy/bypass (Node keeps Undici; 22/22 network tests). Sibling terminal uses `forkpty` FFI + authenticated frames (Unix pipe + 10 ms batch, Windows 10 ms poll) + vendored xterm (`make porffor-pty-check`, wire probe, 8 staging/pruning copy tests).
 - **Init / archive / startup / signals:** Fixed closure scanner OOB & UTF-16 `RegExp.source` (LinkifyIt + Unicode); `make dist` bundles + SHA-256 + metadata version; resolved OpenCode bridge beside binary + static built-in registry; added `monitorEventLoopDelay` + monotonic `process.uptime()` (`make porffor-event-loop-delay-check`) & libuv `SIGTERM`; full worker passed extended checks without Node/Bun/scriptc on `PATH`.
-- **Lifecycle & bcrypt:** `npm test` hit 15-min cap (missing Expo/SDK). Focused (from `paseo/packages/cli`): `PASEO_TEST_CLI=/path/to/paseo-tp ../../node_modules/.bin/vitest run --maxWorkers=1 src/commands/daemon/lifecycle.e2e.test.ts -t 'removed flags|empty explicit selectors|local status uses the credential'` (3/3 after bcrypt). Explicit cost-12 salt (13/13 auth tests; numeric overload throws); cost-12 hash took >35 s (~8 s in a standalone `-O2` build) before the native 32-bit Feistel loop (`make porffor-bcrypt-check`: ASCII/Unicode/NUL/async); 5 s password handshake (1.5 s status RPC); archive reported Paseo 0.15.4.
+- **Lifecycle & bcrypt:** `npm test` hit 15-min cap (missing Expo/SDK). Focused (from `paseo/packages/cli`): `PASEO_TEST_CLI=/path/to/paseo-tp ../../node_modules/.bin/vitest run --maxWorkers=1 src/commands/daemon/lifecycle.e2e.test.ts -t 'removed flags|empty explicit selectors|local status uses the credential'` (3/3 after bcrypt). Explicit cost-12 salt (13/13 auth tests; numeric overload throws); cost-12 hash took >35 s (~8 s standalone `-O2`) before the native 32-bit Feistel loop (`make porffor-bcrypt-check`: ASCII/Unicode/NUL/async); 5 s password handshake (1.5 s status RPC); archive reported Paseo 0.15.4.

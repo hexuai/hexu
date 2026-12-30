@@ -1,47 +1,29 @@
 # TPUI as an AppImage and a Flatpak
 
-`make tpui-appimage` and `make tpui-flatpak` in the root of the repository write both to `dist/`.
-They need Rust 1.98 and Zig 0.17 or newer, the first also `mksquashfs` and the second
-`flatpak-builder` with `org.freedesktop.Sdk//26.08`. Neither contains a daemon.
+`make tpui-appimage` and `make tpui-flatpak` (repo root) write both to `dist/` (no daemon). Needs Rust 1.98+, Zig 0.17+, plus `mksquashfs` (AppImage) or `flatpak-builder` + `org.freedesktop.Sdk//26.08` (Flatpak).
 
-`zig cc` links the client against glibc 2.28, so a build from any distribution runs on those since
-2018. It carries keyboard libraries that it loads on X11 if the system has none.
-[parts.sha256](parts.sha256) pins them and the runtime of the AppImage.
+`zig cc` links glibc 2.28 (runs on 2018+ distros) and bundles X11 keyboard libs loaded if the system has none; [parts.sha256](parts.sha256) pins them and the AppImage runtime.
 
 ## AppImage
 
-It needs FUSE. Without it, set `APPIMAGE_EXTRACT_AND_RUN=1`. An update replaces the file, so TPUI has to
-be allowed to write to its folder. TPUI also restarts when you replace the file yourself.
+Needs FUSE (or `APPIMAGE_EXTRACT_AND_RUN=1`). Folder must be writable for updates; restarts after manual replacement.
 
-TPUI's built-in SHA-256 self-updater is authoritative for the AppImage: it checks GitHub Releases,
-verifies `tpui-linux-x64.AppImage.sha256`, probes the replacement binary, swaps the file atomically,
-and clears inherited AppImage runtime variables (`APPIMAGE`, `APPDIR`, `ARGV0`, `OWD`) before execing
-the replacement. Standard AppImage `.upd_info` metadata is intentionally omitted because releases do
-not publish `.zsync` files.
+Self-updater verifies `tpui-linux-x64.AppImage.sha256`, probes, swaps atomically, and clears `APPIMAGE`, `APPDIR`, `ARGV0`, `OWD` before exec. `.upd_info` is omitted (no `.zsync` published).
 
 ## Flatpak
 
-The [manifest](io.github.maci0.tpui.yml) lists the permissions. The sandbox is no protection: TPUI
-reads all your files and starts programs outside of it. `git`, `gh`, `systemctl`, `skills`, `wl-paste`
-and the Chromium of browser tabs have to be installed on the computer.
+[Manifest](io.github.maci0.tpui.yml) grants full file/exec access (no real sandbox). Host needs `git`, `gh`, `systemctl`, `skills`, `wl-paste`, and Chromium for browser tabs.
 
-What differs from other builds:
-
-- Settings and history are in `~/.var/app/io.github.maci0.tpui`.
-- Resources lists processes through a second TPUI outside the sandbox. Where that cannot run, for
-  example on a system without glibc, it shows what the daemon reports instead.
-- The priority of a process cannot be changed.
-- If the daemon has a `/tmp`, `/var/tmp` or `~/.cache` of its own, **Scratch files** lists the
-  computer's folder instead.
-- An update runs `flatpak install --user` on the computer. If TPUI is installed for all users, it only
-  says that there is a new release. Install that with `sudo flatpak install --system <file>`.
-  TPUI restarts within 30 minutes of an update that you install yourself.
+Differences:
+- State/history live in `~/.var/app/io.github.maci0.tpui`.
+- Resources spawns an unsandboxed TPUI (falls back to daemon report, e.g. non-glibc).
+- Cannot change process priority.
+- **Scratch files** lists host folders even when the daemon mounts its own `/tmp`, `/var/tmp`, or `~/.cache`.
+- Self-update runs `flatpak install --user`; system installs only notify (`sudo flatpak install --system <file>`). Manual updates restart within 30 min.
 
 ## The `tpui` command
 
-The [tabbar skill](../skills/tabbar/SKILL.md) runs `tpui`, which neither package puts on your PATH.
-Link the AppImage as `~/.local/bin/tpui`, or for the Flatpak write this to that file and make it
-executable:
+Neither package puts `tpui` on PATH (needed by [tabbar skill](../skills/tpui-tabbar/SKILL.md)). Symlink AppImage to `~/.local/bin/tpui`, or create executable wrapper:
 
 ```sh
 #!/bin/sh
