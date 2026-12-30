@@ -1,0 +1,74 @@
+name: TPUI macOS check
+
+# Apart from the check of Linux and Windows, as GitHub often has no Mac for hours.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'native/tpui/**'
+      - 'scripts/ci-source-times.sh'
+      - '.github/workflows/tpui-check-macos.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A run on main ends, so that main gets a result and a cache. The newest push waits for it.
+concurrency:
+  group: tpui-check-macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  # Nothing reads them here, and they are most of a build.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+jobs:
+  check:
+    name: check (macos)
+    runs-on: macos-15
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - name: Name the cached build
+        id: key
+        shell: bash
+        # One a day, as the repository has 10 GB for caches.
+        run: |
+          compiler=$(rustc -vV | git hash-object --stdin | cut -c1-12)
+          printf 'prefix=tpui-check-%s-%s-%s-\n' "$RUNNER_OS" "$compiler" \
+            '${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}' >> "$GITHUB_OUTPUT"
+          printf 'day=%s\n' "$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: &cached |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
+            ~/.cargo/git
+            native/tpui/target
+          key: ${{ steps.key.outputs.prefix }}${{ steps.key.outputs.day }}
+          restore-keys: ${{ steps.key.outputs.prefix }}
+      - name: Keep what is built already
+        shell: bash
+        run: scripts/ci-source-times.sh restore native/tpui/target native/tpui
+      - name: Check tpui (--locked)
+        working-directory: native/tpui
+        run: cargo check --locked --tests
+      - name: Run GPU sampler tests on macOS
+        working-directory: native/tpui
+        run: |
+          cargo test --locked -- --nocapture gpu::macos_gpu::tests | tee "$RUNNER_TEMP/tests.txt"
+          grep -q "2 passed" "$RUNNER_TEMP/tests.txt"
+      # Pull requests read the caches of main and save none, which would push those out.
+      - name: List what was built
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: scripts/ci-source-times.sh save native/tpui/target native/tpui
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: *cached
+          key: ${{ steps.cache.outputs.cache-primary-key }}

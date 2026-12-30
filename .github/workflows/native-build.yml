@@ -1,0 +1,856 @@
+name: Native build
+
+# Builds and verifies the programs for porffor-release.yml. Its two callers are the release and the
+# macOS check of pull requests, so that neither waits for the other.
+on:
+  workflow_call:
+    inputs:
+      macos:
+        description: Build for macOS instead of Linux and Windows
+        type: boolean
+        default: false
+      quick:
+        description: Verify with a build that is not optimized, and skip what passed before
+        type: boolean
+        default: false
+      tpui_only:
+        type: boolean
+        default: false
+      compare_performance:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # A build with it looks for newer releases and installs them (native/tpui/src/releases.rs).
+  TPUI_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  # A quick run leaves out the jobs that passed with the same files, here or on main.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tpui: ${{ !(steps.tpui-linux-x64.outputs.cache-hit == 'true' && steps.tpui-windows-x64.outputs.cache-hit == 'true') }}
+      porffor: ${{ !(steps.porffor-linux-x64.outputs.cache-hit == 'true' && steps.porffor-windows-x64.outputs.cache-hit == 'true') }}
+      tpui_inputs: ${{ steps.inputs.outputs.tpui }}
+      porffor_inputs: ${{ steps.inputs.outputs.porffor }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - name: Name the files that each job reads
+        id: inputs
+        shell: bash
+        run: |
+          files() { git ls-files -s -- .github/workflows/native-build.yml Makefile install.sh "$@" | git hash-object --stdin; }
+          # A submodule counts with its commit.
+          {
+            printf 'tpui=%s\n' "$(files native/tpui native/ghostty scripts)"
+            printf 'porffor=%s\n' "$(files native patches paseo plugins porffor-revision scripts tp ':!native/tpui' ':!scripts/tpui*')"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tpui-linux-x64
+        if: inputs.quick && !inputs.macos
+        with:
+          path: passed.txt
+          key: passed-tpui-linux-x64-${{ steps.inputs.outputs.tpui }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tpui-windows-x64
+        if: inputs.quick && !inputs.macos
+        with:
+          path: passed.txt
+          key: passed-tpui-windows-x64-${{ steps.inputs.outputs.tpui }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: porffor-linux-x64
+        if: inputs.quick && !inputs.macos
+        with:
+          path: passed.txt
+          key: passed-porffor-linux-x64-${{ steps.inputs.outputs.porffor }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: porffor-windows-x64
+        if: inputs.quick && !inputs.macos
+        with:
+          path: passed.txt
+          key: passed-porffor-windows-x64-${{ steps.inputs.outputs.porffor }}
+          enableCrossOsArchive: true
+          lookup-only: true
+
+  tpui:
+    name: Package tpui for ${{ matrix.label }}
+    needs: plan
+    if: ${{ !inputs.macos && needs.plan.outputs.tpui == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x64
+            label: Linux x64
+            runner: ubuntu-24.04
+            zig: x86_64-linux
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+            rust_targets: x86_64-unknown-linux-gnu
+          - host: windows-x64
+            label: Windows x64
+            runner: windows-2022
+            zig: x86_64-windows
+            zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
+            rust_targets: x86_64-pc-windows-msvc
+    steps: &tpui_steps
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - name: Test install.sh
+        if: runner.os != 'Windows'
+        run: node --test scripts/install.test.ts
+      # The archive, which is checked at each use. Its server is slow at times.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/zig-archive
+          key: zig-0.17.1-${{ matrix.zig_sha256 }}
+      - name: Install Rust and Zig
+        shell: bash
+        env:
+          ZIG_BUILD: zig-${{ matrix.zig }}-0.17.1
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+          RUST_TARGETS: ${{ matrix.rust_targets }}
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          rustup target add $RUST_TARGETS
+          mkdir -p "$RUNNER_TEMP/zig-archive"
+          cd "$RUNNER_TEMP"
+          archive=zig-archive/$ZIG_BUILD.tar.xz tar=tar
+          # Only the tar of Windows itself unpacks zip files.
+          if [ "$RUNNER_OS" = Windows ]; then archive=zig-archive/$ZIG_BUILD.zip tar="$SYSTEMROOT/System32/tar.exe"; fi
+          [ -f "$archive" ] || curl -fsSL "https://ziglang.org/download/0.17.1/${archive#*/}" -o "$archive"
+          sum=$(command -v sha256sum || echo shasum -a 256)
+          printf '%s  %s\n' "$ZIG_SHA256" "$archive" | $sum -c -
+          "$tar" -xf "$archive"
+          printf '%s\n' "$RUNNER_TEMP/$ZIG_BUILD" >> "$GITHUB_PATH"
+      - name: Build faster, as nothing gets published
+        if: inputs.quick
+        shell: bash
+        run: |
+          printf 'CARGO_PROFILE_RELEASE_%s\n' LTO=off CODEGEN_UNITS=16 OPT_LEVEL=0 >> "$GITHUB_ENV"
+          # The dependencies come from the cache, so those can be optimized.
+          printf '[profile.release.package."*"]\nopt-level = 1\n' >> ~/.cargo/config.toml
+          # Where CI is set, cargo builds incrementally only with this variable. A profile cannot ask for it.
+          printf 'CARGO_INCREMENTAL=1\n' >> "$GITHUB_ENV"
+      - name: Name the caches
+        id: key
+        shell: bash
+        run: |
+          printf 'ghostty=%s\n' "$(sed -n 's/^TPUI_GHOSTTY_REVISION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+          printf 'day=%s\n' "$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ghostty
+        with:
+          path: &ghostty builds/ghostty-vt*
+          key: ghostty-${{ matrix.host }}-0.17.1-${{ steps.key.outputs.ghostty }}
+      # One a day, as the repository has 10 GB for caches. Only quick builds use its settings.
+      # With other dependencies, a pull request starts from the build of the old ones. Runs that save
+      # do not, so that the cache does not grow.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        if: inputs.quick
+        with:
+          path: &built |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/src
+            ~/.cargo/git
+            builds/tpui-target
+            builds/tpui/tpui-licenses.txt
+          key: tpui-quick-${{ matrix.host }}-O0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}-${{ steps.key.outputs.day }}
+          restore-keys: |
+            tpui-quick-${{ matrix.host }}-O0-${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}-
+            ${{ github.event_name == 'pull_request' && format('tpui-quick-{0}-O0-', matrix.host) || '' }}
+      - name: Keep what is built already
+        if: inputs.quick
+        shell: bash
+        run: scripts/ci-source-times.sh restore builds/tpui-target native/tpui
+      - name: Install packaging tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # Ubuntu 24.04 keeps programs without an AppArmor profile from making sandboxes.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # The build of tpui runs meanwhile.
+          cat > "$RUNNER_TEMP/flatpak.sh" <<'EOF'
+          sudo apt-get update &&
+            sudo apt-get install -y squashfs-tools flatpak flatpak-builder xvfb mesa-vulkan-drivers &&
+            flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo &&
+            flatpak install --user -y --noninteractive flathub \
+              org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
+          echo $? > "$RUNNER_TEMP/flatpak.status"
+          EOF
+          nohup bash "$RUNNER_TEMP/flatpak.sh" > "$RUNNER_TEMP/flatpak.log" 2>&1 &
+      - name: Install what records the profile of tpui (Linux)
+        if: ${{ runner.os == 'Linux' && !inputs.quick }}
+        run: |
+          timeout 600 sh -c 'until [ -f "$RUNNER_TEMP/flatpak.status" ]; do sleep 1; done'
+          rustup component add llvm-tools
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip -o bun.zip
+          printf '%s  %s\n' a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e bun.zip | sha256sum -c -
+          unzip -q bun.zip
+          printf '%s\n' "$RUNNER_TEMP/bun-linux-x64" >> "$GITHUB_PATH"
+      - name: Build and verify the AppImage and the Flatpak
+        if: runner.os == 'Linux'
+        run: |
+          # A build with a recorded profile starts over in each make, so that one has a single make.
+          if ${{ inputs.quick }}; then make tpui-dist; fi
+          timeout 600 sh -c 'until [ -f "$RUNNER_TEMP/flatpak.status" ]; do sleep 1; done'
+          tail -n 20 "$RUNNER_TEMP/flatpak.log"
+          test "$(cat "$RUNNER_TEMP/flatpak.status")" = 0
+          # The check of updates needs another commit of the app. Each bundle takes a core for a minute.
+          cat > "$RUNNER_TEMP/new.sh" <<'EOF'
+          app=io.github.maci0.tpui
+          mkdir "$RUNNER_TEMP/new"
+          until [ -e "builds/flatpak/repo/refs/heads/app/$app/x86_64/stable" ]; do sleep 1; done
+          flatpak build-export --subject=new "$RUNNER_TEMP/new/repo" builds/flatpak/app stable &&
+            flatpak build-bundle "$RUNNER_TEMP/new/repo" "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" $app stable
+          echo $? > "$RUNNER_TEMP/new.status"
+          EOF
+          nohup bash "$RUNNER_TEMP/new.sh" > "$RUNNER_TEMP/new.log" 2>&1 &
+          make tpui-dist tpui-appimage tpui-flatpak TPUI_PGO=${{ inputs.quick && ' ' || '1' }}
+          (cd dist && sha256sum -c *.sha256)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          # Both run on what a distribution with the oldest supported glibc has.
+          newest=$(objdump -T builds/tpui/tpui | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+          printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
+          test "$(APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-*.AppImage --version)" = "tpui $version"
+          flatpak install --user -y --noninteractive dist/tpui-*.flatpak
+          test "$(flatpak run io.github.maci0.tpui --version)" = "tpui $version"
+          # What `tp install` asks of the program, which says so without a display.
+          mkdir "$RUNNER_TEMP/desktop"
+          dist/tpui-linux-x64 desktop-files "$RUNNER_TEMP/desktop"
+          test -s "$RUNNER_TEMP/desktop/tpui.desktop"
+          (env -u DISPLAY -u WAYLAND_DISPLAY dist/tpui-linux-x64 2>&1 || true) | tee "$RUNNER_TEMP/tpui.log"
+          grep -qi display "$RUNNER_TEMP/tpui.log"
+          # A program that cannot open a window ends with an error, so staying up is the check.
+          stays_up() {
+            local status=0
+            LIBGL_ALWAYS_SOFTWARE=1 timeout 20 xvfb-run -n "$1" "${@:2}" --url ws://127.0.0.1:1/ws || status=$?
+            test "$status" -eq 124
+          }
+          stays_up 101 env APPIMAGE_EXTRACT_AND_RUN=1 dist/tpui-linux-x64.AppImage & appimage=$!
+          stays_up 102 dbus-run-session flatpak run io.github.maci0.tpui
+          wait "$appimage"
+      - name: Verify that the AppImage and the Flatpak update themselves
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          app=io.github.maci0.tpui
+          cp dist/tpui-linux-x64.AppImage "$RUNNER_TEMP/tpui.AppImage"
+          xvfb-run -n 103 node scripts/tpui-update-check.ts dist/tpui-linux-x64.AppImage "$RUNNER_TEMP/tpui.AppImage" & appimage=$!
+          before=$(flatpak info --user --show-commit $app)
+          timeout 600 sh -c 'until [ -f "$RUNNER_TEMP/new.status" ]; do sleep 1; done'
+          cat "$RUNNER_TEMP/new.log"
+          test "$(cat "$RUNNER_TEMP/new.status")" = 0
+          # The new version gets its variables from the session bus, so the check has to start that too,
+          # and it needs the bus after the old version has ended.
+          xvfb-run -n 104 node scripts/tpui-update-check.ts \
+            "$RUNNER_TEMP/new/tpui-linux-x64.flatpak" dbus-run-session sh -c "flatpak run $app; sleep 90"
+          test "$(flatpak info --user --show-commit $app)" != "$before"
+          wait "$appimage"
+      - name: Build and verify the disk image
+        if: runner.os == 'macOS'
+        run: |
+          make tpui-dmg
+          (cd dist && shasum -a 256 -c *.sha256)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          mount="$RUNNER_TEMP/dmg"
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" dist/tpui-*.dmg
+          test "$(readlink "$mount/Applications")" = /Applications
+          app="$mount/TPUI.app"
+          codesign --verify --strict --deep "$app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
+          lipo "$app/Contents/MacOS/TPUI" -verify_arch arm64 x86_64
+          for arch in arm64 x86_64; do
+            vtool -arch "$arch" -show-build "$app/Contents/MacOS/TPUI" | grep -E 'minos 13.0'
+          done
+          if otool -L "$app/Contents/MacOS/TPUI" | grep -E '/opt/homebrew|/usr/local'; then exit 1; fi
+          test "$("$app/Contents/MacOS/TPUI" --version)" = "tpui $version"
+          # It has to stay up with a window, started like a double click does.
+          open -n "$app" --args --url ws://127.0.0.1:1/ws
+          sleep 15
+          pgrep -f "$app/Contents/MacOS/TPUI"
+          swift native/tpui/macos/window-check.swift
+          screencapture -x "$RUNNER_TEMP/tpui.png" || true
+          pkill -f "$app/Contents/MacOS/TPUI"
+          ditto "$app" /Applications/TPUI.app
+          hdiutil detach -quiet "$mount"
+      - name: Verify that the app updates itself
+        if: runner.os == 'macOS'
+        run: |
+          exe=/Applications/TPUI.app/Contents/MacOS/TPUI
+          before=$(stat -f %i "$exe")
+          node scripts/tpui-update-check.ts dist/tpui-macos.dmg "$exe"
+          test "$(stat -f %i "$exe")" != "$before"
+          codesign --verify --strict --deep /Applications/TPUI.app
+          swift native/tpui/macos/window-check.swift
+          screencapture -x "$RUNNER_TEMP/tpui-updated.png" || true
+          test ! -e /Applications/.TPUI.app.update
+          pkill -f "$exe"
+      - name: Build and verify the program for Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          mingw32-make tpui-exe PYTHON=python
+          (cd dist && sha256sum -c *.sha256)
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/tpui/Cargo.toml | head -1)
+          test "$(dist/tpui-windows-x64.exe --version)" = "tpui $version"
+          # It opens no console, and needs only libraries that every Windows has.
+          objdump -p dist/tpui-windows-x64.exe > "$RUNNER_TEMP/tpui.txt"
+          grep -E 'Subsystem.*Windows GUI' "$RUNNER_TEMP/tpui.txt"
+          grep 'DLL Name' "$RUNNER_TEMP/tpui.txt"
+          if grep -iE 'DLL Name: (vcruntime|msvcp|libgcc|libstdc)' "$RUNNER_TEMP/tpui.txt"; then exit 1; fi
+          # Embedded PE resources (.rsrc): app icon, VS_VERSION_INFO, and DPI/UAC manifest.
+          objdump -h dist/tpui-windows-x64.exe | grep -E '[[:space:]]\.rsrc[[:space:]]'
+          grep -E 'Entry 2 [0-9a-fA-F]+ [0-9a-fA-F]*[1-9a-fA-F][0-9a-fA-F]* Resource Directory \[\.rsrc\]' "$RUNNER_TEMP/tpui.txt"
+      - name: Verify that the program updates itself (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/installed"
+          exe="$RUNNER_TEMP/installed/TurboPaseo.exe"
+          cp dist/tpui-windows-x64.exe "$exe"
+          # Windows itself does not set HOME.
+          env -u HOME node scripts/tpui-update-check.ts dist/tpui-windows-x64.exe \
+            "$exe" --url ws://127.0.0.1:1/ws
+          # The replaced program is gone and the renamed executable stays in place.
+          test "$(ls -A "$RUNNER_TEMP/installed")" = TurboPaseo.exe
+          powershell -NoProfile -ExecutionPolicy Bypass -File native/tpui/windows/window-check.ps1 \
+            "$exe" "$RUNNER_TEMP\\tpui-updated.png"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: porffor-tpui-${{ matrix.host }}
+          path: dist/tpui-*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        with:
+          name: tpui-${{ matrix.host }}-screenshot
+          path: ${{ runner.temp }}/tpui*.png
+          if-no-files-found: ignore
+      # Pull requests read the caches of main and save none, which would push those out.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && steps.ghostty.outputs.cache-hit != 'true'
+        with:
+          path: *ghostty
+          key: ${{ steps.ghostty.outputs.cache-primary-key }}
+      - name: List what was built
+        if: inputs.quick && github.event_name != 'pull_request' && steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        run: scripts/ci-source-times.sh save builds/tpui-target native/tpui
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: inputs.quick && github.event_name != 'pull_request' && steps.built.outputs.cache-hit != 'true'
+        with:
+          path: *built
+          key: ${{ steps.built.outputs.cache-primary-key }}
+      - name: Note what passed
+        if: inputs.quick
+        shell: bash
+        run: echo "$GITHUB_SHA" > passed.txt
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: inputs.quick
+        with:
+          path: passed.txt
+          key: passed-tpui-${{ matrix.host }}-${{ needs.plan.outputs.tpui_inputs }}
+          enableCrossOsArchive: true
+
+  tpui-macos:
+    name: Package tpui for ${{ matrix.label }}
+    needs: plan
+    if: ${{ inputs.macos && needs.plan.outputs.tpui == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: macos
+            label: macOS
+            runner: macos-15
+            zig: aarch64-macos
+            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
+    steps: *tpui_steps
+
+  tpui-tests:
+    name: Test the optimized tpui
+    if: ${{ !inputs.macos && !inputs.quick && !inputs.tpui_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - name: Install Rust and system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libasound2-dev mesa-vulkan-drivers
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o zig.tar.xz
+          printf '%s  %s\n' 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a zig.tar.xz | sha256sum -c -
+          tar -xf zig.tar.xz
+          printf '%s\n' "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
+      - name: Name the cache
+        id: key
+        run: printf 'ghostty=%s\n' "$(sed -n 's/^TPUI_GHOSTTY_REVISION := //p' Makefile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: builds/ghostty-vt*
+          key: ghostty-linux-x64-0.17.1-${{ steps.key.outputs.ghostty }}
+      - name: Test
+        run: |
+          make tpui-ghostty
+          cd native/tpui
+          TPUI_GHOSTTY_PREFIX="$GITHUB_WORKSPACE/builds/ghostty-vt" cargo test --release --locked
+
+  build:
+    needs: plan
+    if: ${{ !inputs.macos && !inputs.tpui_only && needs.plan.outputs.porffor == 'true' }}
+    name: Build and verify ${{ matrix.label }}
+    runs-on: ${{ matrix.host == 'linux-x64' && vars.TURBOPASEO_SORTIE_RUNNER == '1' && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('["self-hosted","Linux","X64","sortie"]') || matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x64
+            label: Linux x64
+            runner: ubuntu-24.04
+            zig: x86_64-linux-0.17.1.tar.xz
+            zig_sha256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+          - host: windows-x64
+            label: Windows x64
+            runner: windows-2022
+            zig: x86_64-windows-0.17.1.zip
+            zig_sha256: b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
+    defaults:
+      run:
+        working-directory: ${{ matrix.host == 'linux-x64' && format('/home/runner/_work/{0}/{0}', github.event.repository.name) || '.' }}
+    steps: &build_steps
+      # Cargo and Porffor keep the path of the checkout in what they build. With the path of the
+      # self-hosted runners, those can use what a run on main has built on the faster runners of GitHub.
+      - name: Use the path of the self-hosted runners
+        if: matrix.host == 'linux-x64'
+        working-directory: /
+        run: |
+          folder="/home/runner/_work/${{ github.event.repository.name }}/${{ github.event.repository.name }}"
+          if [ "$GITHUB_WORKSPACE" != "$folder" ]; then
+            mkdir -p "$folder"
+            sudo mount --bind "$GITHUB_WORKSPACE" "$folder"
+          fi
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(node -p 'require("./paseo/packages/server/package.json").version')
+          # Optional -tp and -N suffixes mark TurboPaseo builds of the same Paseo version.
+          [[ "$GITHUB_REF_NAME" =~ ^"v$version"(-tp)?(-[1-9][0-9]*)?$ ]]
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/zig-archive
+          key: zig-0.17.1-${{ matrix.zig_sha256 }}
+      - name: Install Zig
+        shell: bash
+        env:
+          ZIG_ARCHIVE: zig-${{ matrix.zig }}
+          ZIG_SHA256: ${{ matrix.zig_sha256 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/zig-archive"
+          cd "$RUNNER_TEMP/zig-archive"
+          [ -f "$ZIG_ARCHIVE" ] || curl -fsSL "https://ziglang.org/download/0.17.1/$ZIG_ARCHIVE" -o "$ZIG_ARCHIVE"
+          sum=$(command -v shasum >/dev/null && echo shasum -a 256 || echo sha256sum) # Windows has only this
+          printf '%s  %s\n' "$ZIG_SHA256" "$ZIG_ARCHIVE" | $sum -c -
+          case "$ZIG_ARCHIVE" in
+            *.zip) "$SYSTEMROOT/System32/tar.exe" -xf "$ZIG_ARCHIVE" -C .. ;; # bash has no unzip here
+            *) tar -xf "$ZIG_ARCHIVE" -C .. ;;
+          esac
+          folder=${ZIG_ARCHIVE%.zip}
+          printf '%s\n' "$RUNNER_TEMP/${folder%.tar.xz}" >> "$GITHUB_PATH"
+      - name: Install native build dependencies (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # The image of GitHub has them all.
+          missing=
+          for tool in gcc g++ make clang cmake pkg-config zstd; do command -v "$tool" || missing+=" $tool"; done
+          if [ -n "$missing" ] || ! dpkg -s libsqlite3-0 > /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential clang cmake pkg-config zstd libsqlite3-0
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Install native build dependencies (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+        run: |
+          pkgs=()
+          for pkg in libuv openssl@3 brotli zstd pkg-config; do
+            brew list --formula "$pkg" >/dev/null 2>&1 || pkgs+=("$pkg")
+          done
+          if [ "${#pkgs[@]}" -gt 0 ]; then
+            brew install "${pkgs[@]}"
+          fi
+          mkdir -p "$RUNNER_TEMP/pkgconfig"
+          cat > "$RUNNER_TEMP/pkgconfig/zlib.pc" <<'EOF'
+          Name: zlib
+          Description: macOS system zlib
+          Version: 1.2.12
+          Libs: -lz
+          EOF
+          printf 'PKG_CONFIG_PATH=%s\n' \
+            "$RUNNER_TEMP/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(brew --prefix libuv)/lib/pkgconfig:$(brew --prefix brotli)/lib/pkgconfig:$(brew --prefix zstd)/lib/pkgconfig" \
+            >> "$GITHUB_ENV"
+      # Before MSYS2: with its programs in PATH, the cache action unpacked the units at 5 MB/s.
+      - name: Name the caches
+        id: key
+        shell: bash
+        run: |
+          printf 'paseo=%s\n' "$(git rev-parse HEAD:paseo)" >> "$GITHUB_OUTPUT"
+          # On Windows the units are in archives, as the cache action takes minutes for thousands of files.
+          units=$HOME/.cache/porffor
+          if [ "$RUNNER_OS" = Windows ]; then units=$(cygpath -m "$RUNNER_TEMP/units"); fi
+          printf 'units=%s\n' "$units" >> "$GITHUB_OUTPUT"
+      # Porffor recompiles only the C units whose content changed.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: units
+        with:
+          path: &units ${{ steps.key.outputs.units }}
+          key: porffor-units-${{ matrix.host }}-${{ hashFiles('porffor-revision', 'patches/**', 'Makefile') }}-${{ steps.key.outputs.paseo }}
+          restore-keys: |
+            porffor-units-${{ matrix.host }}-${{ hashFiles('porffor-revision', 'patches/**', 'Makefile') }}-
+            porffor-units-${{ matrix.host }}-
+      # The same files on every system.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: web
+        with:
+          path: builds/web-ui
+          key: web-ui-${{ steps.key.outputs.paseo }}-${{ hashFiles('patches/porffor-node-modules/**') }}
+          enableCrossOsArchive: true
+      # What Paseo's own packages build to. A release builds them from source.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: packages
+        if: inputs.quick
+        with:
+          path: builds/paseo-packages.tar
+          key: paseo-packages-${{ matrix.host }}-${{ steps.key.outputs.paseo }}-${{ hashFiles('patches/porffor-node-modules/**', 'Makefile') }}
+      - name: Setup MSYS2 (Windows)
+        id: msys2
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: false
+          path-type: inherit
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-libuv
+            mingw-w64-clang-x86_64-openssl
+            mingw-w64-clang-x86_64-brotli
+            mingw-w64-clang-x86_64-zstd
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-sqlite3
+            make
+            unzip
+      - name: Configure Windows toolchain environment
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          clang64=$(cygpath -m /clang64)
+          usrbin=$(cygpath -w /usr/bin)
+          clang64w=$(cygpath -w /clang64/bin)
+          printf '%s\n%s\n' "$clang64w" "$usrbin" >> "$GITHUB_PATH"
+          printf 'CC=%s/bin/clang\nCXX=%s/bin/clang++\n' "$clang64" "$clang64" >> "$GITHUB_ENV"
+          printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$clang64" >> "$GITHUB_ENV"
+          printf 'PYTHON=python\n' >> "$GITHUB_ENV"
+          "$clang64/bin/clang" --version
+      # MSYS2 has a home of its own, where Porffor keeps the units. The profile has its dependencies.
+      - name: Unpack the units (Windows)
+        if: runner.os == 'Windows' && steps.units.outputs.cache-matched-key != ''
+        shell: bash
+        run: |
+          mkdir -p "$HOME"
+          for folder in HOME USERPROFILE; do
+            archive=$(cygpath -w "$RUNNER_TEMP/units/$folder.tar")
+            if [ -f "$archive" ]; then "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C "$(cygpath -w "${!folder}")"; fi
+          done
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: static
+        if: runner.os == 'Linux'
+        with:
+          path: builds/static
+          key: static-${{ matrix.host }}-${{ hashFiles('native/static/sources.sha256', 'native/static/*.patch', 'scripts/static-libs.sh', 'scripts/zig-cc.sh') }}
+      - name: Use the web UI that is built already
+        if: steps.web.outputs.cache-hit == 'true'
+        shell: bash
+        run: printf 'PORFFOR_WEB_UI_DIR=%s/builds/web-ui\n' "$(pwd)" >> "$GITHUB_ENV"
+      - name: Prepare pinned Porffor compiler
+        shell: bash
+        run: make porffor-compiler
+      - name: Build release assets
+        id: assets
+        shell: bash
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+          PACKAGE_LEVEL: ${{ inputs.quick && '3' || '19' }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # A Mac has less memory, and a make that knows no -O.
+          side_by_side=(-j3 -O)
+          if [ "$RUNNER_OS" = macOS ]; then side_by_side=(); fi
+          make "${side_by_side[@]}" porffor-smoke porffor-pty-check porffor-deps
+          if [ -f builds/paseo-packages.tar ]; then
+            tar -xf builds/paseo-packages.tar -C paseo
+            (cd paseo && npm run postinstall)
+          else
+            make porffor-build
+            # Git ignores all that the build writes. The web UI has its own cache.
+            git -C paseo ls-files -z --others --ignored --exclude-standard -- packages \
+              ':(exclude,glob)**/node_modules/**' ':(exclude)packages/server/dist/server/web-ui' |
+              tar -cf builds/paseo-packages.tar -C paseo --null -T -
+          fi
+          make "${side_by_side[@]}" dist UI= PASEO_IS_BUILT=1
+          make tp-check
+      - name: Verify the installed archive
+        id: archive_verification
+        shell: bash
+        env:
+          HOST_NAME: ${{ matrix.host }}
+        run: |
+          verification_log="$RUNNER_TEMP/archive-verification.log"
+          verify_archive() {
+            sha256_check() {
+              if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum -c "$@"
+              else
+                shasum -a 256 -c "$@"
+              fi
+            }
+            exe=""
+            if [[ "$HOST_NAME" == windows-* ]]; then exe=".exe"; fi
+            cd dist
+            version=$(node -p 'require("../paseo/packages/server/package.json").version')
+            archive="paseo-tp-$HOST_NAME$exe"
+            sha256_check "$archive.sha256" "tp-$HOST_NAME$exe.sha256"
+            prefix="${RUNNER_TEMP//\\//}/installed"
+            paseo_home="$prefix/paseo-home"
+            if [[ "$HOST_NAME" == windows-* ]]; then
+              PASEO_HOME="$paseo_home" TP_PREFIX="$prefix" "./tp-$HOST_NAME$exe" install "$archive"
+              candidate="$prefix/opt/turbopaseo/paseo-$version-porffor-$HOST_NAME/paseo-tp.exe"
+              test "$("$candidate" --version)" = "$version"
+              test "$("${candidate%-tp.exe}.exe" --version)" = "$version"
+            else
+              if [ "$HOST_NAME" = linux-x64 ]; then
+                # Stands in for the program of the tpui job, which checks its side of this.
+                printf '%s\n' '#!/bin/sh' 'if [ "$1" = desktop-files ]; then echo "[Desktop Entry]" > "$2/tpui.desktop"; else echo stand-in; fi' > tpui-linux-x64
+                chmod 755 tpui-linux-x64
+                sha256sum tpui-linux-x64 > tpui-linux-x64.sha256
+              fi
+              PATH=/usr/bin:/bin PASEO_HOME="$paseo_home" TP_PREFIX="$prefix" "./tp-$HOST_NAME" install "$archive"
+              test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo-tp" --version)" = "$version"
+              test "$(PATH=/usr/bin:/bin "$prefix/bin/paseo" --version)" = "$version"
+              test "$(readlink "$(dirname "$(readlink -f "$prefix/bin/paseo")")/paseo")" = paseo-tp
+              if [ "$HOST_NAME" = linux-x64 ]; then
+                rm -f tpui-linux-x64 tpui-linux-x64.sha256
+                test "$("$prefix/bin/tpui")" = stand-in
+              fi
+              candidate=$(readlink -f "$prefix/bin/paseo-tp")
+            fi
+            for plugin in cua-driver paseo-alias paseo-cleanup paseo-daybreak paseo-subscriptions paseo-yolo sortie; do
+              test -f "$paseo_home/plugins/$plugin/paseo-plugin.json"
+              test -f "$paseo_home/plugins/$plugin/.turbopaseo-bundled"
+            done
+            test -f "$paseo_home/plugins/.turbopaseo-seeded.json"
+            test -f "$paseo_home/config.json"
+            if [ "$HOST_NAME" = linux-x64 ]; then
+              # All but tpui and paseo-transcribe, which load the graphics driver, run without the
+              # system's libraries.
+              newest=$(objdump -T "${candidate%/*}/paseo-transcribe" | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+              printf 'GLIBC_2.28\n%s\n' "$newest" | sort -VC -r
+              for bin in "tp-$HOST_NAME" "$archive" "${candidate%/*}"/{paseo*,plugin-runtime/{porf,paseo-plugin-compiler}}; do
+                if [[ "$bin" == */paseo-transcribe ]]; then continue; fi
+                if readelf -lW "$bin" | grep INTERP; then
+                  echo "$bin is not static" >&2
+                  exit 1
+                fi
+              done
+            fi
+            cd ..
+            if [ "$(uname -s)" = "Darwin" ]; then
+              for bin in "$candidate" "$(dirname "$candidate")/paseo-daemon" \
+                "$(dirname "$candidate")/paseo-worker" "$(dirname "$candidate")/paseo-terminal-worker" \
+                "$(dirname "$candidate")/paseo-speech-worker" "$PWD/dist/tp-$HOST_NAME"; do
+                if otool -L "$bin" | grep -E '/opt/homebrew|/usr/local/opt'; then
+                  echo "Unexpected Homebrew dynamic library dependency in $bin" >&2
+                  exit 1
+                fi
+              done
+            fi
+            (
+              mv paseo paseo-build-source
+              trap 'mv paseo-build-source paseo' EXIT
+              if [[ "$HOST_NAME" == windows-* ]]; then
+                "${PYTHON:-python}" scripts/porffor-daemon-check.py "$candidate" --builtins
+              else
+                PATH=/usr/bin:/bin python3 scripts/porffor-daemon-check.py "$candidate" --builtins
+              fi
+            )
+            printf 'smoke_passed=true\n' >> "$GITHUB_OUTPUT"
+            make porffor-parity-check PORFFOR_TEST_CLI="$candidate" \
+              PORFFOR_DAEMON_TEST_FLAGS="--terminal-restart --web-ui"
+            make porffor-speech-check PORFFOR_TEST_SPEECH_WORKER="$(dirname "$candidate")/paseo-speech-worker$exe"
+            make porffor-transcribe-check PORFFOR_TEST_RELEASE="$(dirname "$candidate")"
+          }
+          set +e
+          (set -e; verify_archive) 2>&1 | tee "$verification_log"
+          result=${PIPESTATUS[0]}
+          if (( result != 0 )); then
+            detail=$(tail -c 4500 "$verification_log")
+            detail=${detail//%/%25}
+            detail=${detail//$'\r'/%0D}
+            detail=${detail//$'\n'/%0A}
+            printf '::error title=Installed archive verification::%s\n' "$detail"
+            exit "$result"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: porffor-${{ matrix.host }}
+          path: |
+            dist/paseo-tp-${{ matrix.host }}*
+            dist/tp-${{ matrix.host }}*
+            dist/licenses-${{ matrix.host }}.txt
+          if-no-files-found: error
+
+      - name: Compare with Node Paseo
+        if: ${{ !cancelled() && inputs.compare_performance && steps.archive_verification.outputs.smoke_passed == 'true' }}
+        run: |
+          candidate=$(readlink -f "$RUNNER_TEMP/installed/bin/paseo-tp")
+          web="$(dirname "$candidate")/web-ui"
+          version=$(node -p 'require("./paseo/packages/cli/package.json").version')
+          baseline="$RUNNER_TEMP/paseo-node"
+          npm install --prefix "$baseline" --no-audit --no-fund "@getpaseo/cli@$version"
+          mkdir -p benchmark-results
+          python3 scripts/porffor-bench.py "$baseline/node_modules/.bin/paseo" "$web" \
+            --requests 100 | tee benchmark-results/node.json
+          python3 scripts/porffor-bench.py "$candidate" "$web" \
+            --requests 100 | tee benchmark-results/porffor.json
+          {
+            printf '## Paseo %s performance (%s)\n\n' "$version" "${{ matrix.label }}"
+            for variant in node porffor; do
+              printf '### %s\n\n```json\n' "$variant"
+              cat "benchmark-results/$variant.json"
+              printf '```\n\n'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() && inputs.compare_performance && steps.archive_verification.outputs.smoke_passed == 'true' }}
+        with:
+          name: paseo-performance-${{ matrix.host }}
+          path: benchmark-results
+          if-no-files-found: error
+      # Pull requests read the caches of main and save none, which would push those out.
+      # Also after a failed check, as the units are named by their content.
+      - name: Pack the units (Windows)
+        if: ${{ !cancelled() && steps.assets.outcome == 'success' && github.event_name != 'pull_request' && runner.os == 'Windows' && steps.units.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/units"
+          mkdir "$RUNNER_TEMP/units"
+          for folder in HOME USERPROFILE; do
+            if [ -d "$(cygpath -u "${!folder}")/.cache/porffor" ]; then
+              "$SYSTEMROOT/System32/tar.exe" -cf "$(cygpath -w "$RUNNER_TEMP/units/$folder.tar")" -C "$(cygpath -w "${!folder}")" .cache/porffor
+            fi
+          done
+          ls -l "$RUNNER_TEMP/units"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ !cancelled() && steps.assets.outcome == 'success' && github.event_name != 'pull_request' && steps.units.outputs.cache-hit != 'true' }}
+        with:
+          path: *units
+          key: ${{ steps.units.outputs.cache-primary-key }}
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && runner.os == 'Linux' && steps.static.outputs.cache-hit != 'true'
+        with:
+          path: builds/static
+          key: ${{ steps.static.outputs.cache-primary-key }}
+      - name: Take the web UI out of the build
+        if: github.event_name != 'pull_request' && runner.os == 'Linux' && steps.web.outputs.cache-hit != 'true'
+        run: cp -R paseo/packages/server/dist/server/web-ui builds/web-ui
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && runner.os == 'Linux' && steps.web.outputs.cache-hit != 'true'
+        with:
+          path: builds/web-ui
+          key: ${{ steps.web.outputs.cache-primary-key }}
+          enableCrossOsArchive: true
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: inputs.quick && github.event_name != 'pull_request' && steps.packages.outputs.cache-hit != 'true'
+        with:
+          path: builds/paseo-packages.tar
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - name: Note what passed
+        if: inputs.quick
+        shell: bash
+        run: echo "$GITHUB_SHA" > passed.txt
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: inputs.quick
+        with:
+          path: passed.txt
+          key: passed-porffor-${{ matrix.host }}-${{ needs.plan.outputs.porffor_inputs }}
+          enableCrossOsArchive: true
+
+  build-macos:
+    needs: plan
+    if: ${{ inputs.macos && !inputs.tpui_only && needs.plan.outputs.porffor == 'true' }}
+    name: Build and verify ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: darwin-arm64
+            label: macOS arm64
+            runner: macos-15
+            zig: aarch64-macos-0.17.1.tar.xz
+            zig_sha256: 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+          - host: darwin-x64
+            label: macOS x64
+            runner: macos-15-intel
+            zig: x86_64-macos-0.17.1.tar.xz
+            zig_sha256: 9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7
+    steps: *build_steps
