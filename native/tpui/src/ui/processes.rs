@@ -6,6 +6,7 @@ pub(crate) use details::{command_line, show_process_details, show_process_detail
 
 use crate::clipboard::write_clipboard_text;
 use crate::cpu_limit::{self, CpuLimit, DEFAULT_PERCENT, Group};
+use crate::display::{error_text, home_relative, plural, provider_name};
 use crate::flow;
 use crate::folder_sizes::{FolderSize, workspace_folders};
 use crate::gpu::{GpuInfo, summary_utilization, summary_vram};
@@ -19,9 +20,7 @@ use crate::processes::{
     ROW_SPARKLINE_LEN,
 };
 use crate::sidebar_tree::{identity_initial, project_location};
-use crate::state::{
-    AgentEntry, AppState, ConnectionState, error_text, home_relative, plural, provider_name,
-};
+use crate::state::{AgentEntry, AppState, ConnectionState};
 use crate::theme::{Palette, identity_color, ui_font, ui_mono, ui_row};
 use crate::ui::agent_data::{AgentDataPage, agent_progress_text, show_agent_data};
 use crate::ui::fs_stats::{

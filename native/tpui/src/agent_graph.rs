@@ -212,7 +212,7 @@ impl HistoryRead {
 }
 
 fn talk_from_item(item: &crate::protocol::TimelineItem, at: i64) -> Option<Talk> {
-    let summary = |s: &str| crate::ui::widgets::single_line_summary(s, 160);
+    let summary = |s: &str| crate::display::single_line_summary(s, 160);
     match item {
         crate::protocol::TimelineItem::UserMessage { text, .. } => {
             Some(Talk { from: Speaker::You, at, text: summary(text) })
@@ -232,7 +232,7 @@ fn talk_from_item(item: &crate::protocol::TimelineItem, at: i64) -> Option<Talk>
 
 fn talk(item: &Value, at: i64) -> Option<Talk> {
     let text = |value: Option<&Value>| {
-        crate::ui::widgets::single_line_summary(value.and_then(Value::as_str).unwrap_or(""), 160)
+        crate::display::single_line_summary(value.and_then(Value::as_str).unwrap_or(""), 160)
     };
     match item.get("type")?.as_str()? {
         "user_message" => Some(Talk { from: Speaker::You, at, text: text(item.get("text")) }),

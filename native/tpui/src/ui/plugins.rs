@@ -1,6 +1,9 @@
 //! Built-in and compiled plugin screens.
 
 use crate::accounts::AccountTask;
+use crate::display::{
+    clock_time, error_text, home_relative, plural, provider_label, provider_name, relative_time,
+};
 use crate::flow;
 use crate::motion;
 use crate::client::UiCommand;
@@ -12,10 +15,7 @@ use crate::plugins::{
 use crate::processes::LongRunning;
 use crate::protocol::AgentStatus;
 use crate::session::{recall, remember, remember_flag};
-use crate::state::{
-    AppState, clock_time, error_text, home_relative, plural, provider_label, provider_name,
-    relative_time,
-};
+use crate::state::AppState;
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::accounts::{account_menu, add_button, resets_line, usage_note};
 use crate::ui::composer::{take_enter, usage_tone};

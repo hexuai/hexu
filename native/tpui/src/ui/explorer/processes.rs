@@ -6,12 +6,13 @@ use crate::diff_cache::{
     ProcessConfirmTarget, ProcessFoldMode, ProcessGroupMode, ProcessQuickFilter, ProcessSort,
     with_explorer_state,
 };
+use crate::display::{error_text, home_relative, plural};
 use crate::flow;
 use crate::icons::Icon;
 use crate::pane::Pane;
 use crate::processes::{Owner, ProcessInfo};
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, error_text, home_relative, plural};
+use crate::state::{ActiveView, AppState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::processes::{
     command_line, cpu_tone, format_cpu, format_memory, format_uptime, paint_ports,

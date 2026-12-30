@@ -1,5 +1,9 @@
 use crate::client::UiCommand;
 use crate::config::{AgentStepsLevel, AppConfig, ContentWidthPreset, SendBehavior, SendShortcut};
+use crate::display::{
+    SUMMARY_LENGTH, format_compact_count, is_cloud_provider, plural, provider_entry_name,
+    provider_name, relative_time, single_line_summary,
+};
 use crate::icons::{BrandIcon, Icon};
 use crate::flow;
 use crate::motion;
@@ -9,10 +13,7 @@ use crate::protocol::{
     ScheduleTarget, TodoItem, thinking_label,
 };
 use crate::session::{kept_scroll, restore_focus};
-use crate::state::{
-    AppState, ConnectionState, ExplorerTab, ScheduleDerivedState, format_compact_count,
-    is_cloud_provider, plural, provider_entry_name, provider_name, relative_time,
-};
+use crate::state::{AppState, ConnectionState, ExplorerTab, ScheduleDerivedState};
 use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::{composer_light, frame_stats, overview, pull_request, queue, schedules, tab_drag};
@@ -20,7 +21,7 @@ use crate::ui::completions::{Completions, session_reference};
 use crate::ui::subagents::{Link, Mark, draggable_pill, pill, pill_frame, show_agent_links};
 use crate::ui::timeline::show_todo_items;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, SUMMARY_LENGTH, ScrollKey, SelectStyle, Tone, confirm_removal, context_menu, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, single_line_summary, text_tooltip, tooltip,
+    CONTROL_HEIGHT, IconButton, MENU_SEPARATOR_HEIGHT, MenuRow, paint_win2k_icon, menu_row_height, ScrollKey, SelectStyle, Tone, confirm_removal, context_menu, hover_fill, menu_caption, menu_message, menu_opened, menu_row, menu_separator, menu_width, message_box_height, message_editor_for_chat, model_menu, model_menu_width, muted, neutral_fill, paint_cached_text, paint_checkbox, paint_hover, paint_icon, paint_quota_ring, paint_spinner, paint_status_indicator, paint_truncated_text, pointer_in, row_galley_top, select, text_tooltip, tooltip,
 };
 use egui::emath::GuiRounding as _;
 use crate::win2k::{self, Edge, Win2kIcon};
@@ -3346,7 +3347,7 @@ pub fn show_alias_preview(ui: &mut Ui, p: &Palette, preview: &Result<String, Str
     };
     let cy = rect.center().y - 2.0;
     paint_icon(ui, icon, Pos2::new(rect.left() + 22.0, cy), 14.0, tint);
-    let line = crate::ui::widgets::single_line_summary(text, 400);
+    let line = crate::display::single_line_summary(text, 400);
     paint_truncated_text(
         ui.painter(),
         rect.left() + 36.0,
