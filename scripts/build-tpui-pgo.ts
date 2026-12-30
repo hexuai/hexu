@@ -9,7 +9,7 @@
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,6 +25,10 @@ const profileArg = args.find((a) => a.startsWith("--profile="))?.split("=")[1] ?
 const targetDir =
   args.find((a) => a.startsWith("--target-dir="))?.split("=")[1] ?? "/tmp/tpui-pgo-target";
 const binDirName = profileArg === "release" ? "release" : profileArg;
+const cargoEnv = { ...process.env };
+if (profileArg === "release") {
+  cargoEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS ??= String(availableParallelism());
+}
 
 function findLlvmProfdata(): string {
   if (process.env.LLVM_PROFDATA && existsSync(process.env.LLVM_PROFDATA)) {
@@ -58,21 +62,12 @@ function runCargo(
 ): void {
   const existing = process.env.RUSTFLAGS ? `${process.env.RUSTFLAGS} ` : "";
   const env = {
-    ...process.env,
-    RUSTFLAGS: `${existing}${rustflags}`.trim(),
+    ...cargoEnv,
     ...extraEnv,
+    RUSTFLAGS: `${existing}${rustflags}`.trim(),
   };
   console.log(`$ RUSTFLAGS="${env.RUSTFLAGS}" cargo ${cargoArgs.join(" ")}`);
   execFileSync("cargo", cargoArgs, { cwd: tpuiDir, env, stdio: "inherit" });
-}
-
-function findTestBin(tdir: string, profileDir: string): string | null {
-  const depsDir = join(tdir, profileDir, "deps");
-  if (!existsSync(depsDir)) return null;
-  const entries = readdirSync(depsDir)
-    .filter((f) => f.startsWith("tpui-") && !f.endsWith(".d") && !f.endsWith(".rmeta"))
-    .map((f) => join(depsDir, f));
-  return entries[0] ?? null;
 }
 
 function runBenchAndDigest(binPath: string, label: string): { summary: string } {
@@ -126,26 +121,12 @@ try {
     );
   }
 
-  // Stage 1: Instrumented build (binary + wire test harness)
+  // Stage 1: Instrumented binary
   console.log("\n=== [1/4] Building PGO-instrumented tpui ===");
   const genTargetDir = `${targetDir}-gen`;
   const genFlags = `-Cprofile-generate=${profDir} -Ctarget-cpu=native`;
   runCargo(
     ["build", "--profile", profileArg, "--locked", "--target-dir", genTargetDir, "--bin", "tpui"],
-    genFlags,
-  );
-  runCargo(
-    [
-      "test",
-      "--profile",
-      profileArg,
-      "--locked",
-      "--target-dir",
-      genTargetDir,
-      "--bin",
-      "tpui",
-      "--no-run",
-    ],
     genFlags,
   );
 
@@ -163,8 +144,7 @@ try {
       XDG_STATE_HOME: trainXdg,
     };
     execFileSync(genBin, ["--bench"], { env: trainEnv, stdio: "inherit" });
-    execFileSync(
-      "cargo",
+    runCargo(
       [
         "test",
         "--profile",
@@ -180,7 +160,8 @@ try {
         "daemon_socket::tests::shm_spsc_ring_roundtrips_and_wraps_cleanly",
         "daemon_socket::tests::io_uring_eventfd_poll_wakes_immediately",
       ],
-      { cwd: tpuiDir, env: trainEnv, stdio: "inherit" },
+      genFlags,
+      trainEnv,
     );
   } finally {
     rmSync(trainXdg, { recursive: true, force: true });
@@ -213,7 +194,7 @@ try {
     execFileSync("bash", [join(tpuiDir, "macos", "build.sh")], {
       cwd: tpuiDir,
       env: {
-        ...process.env,
+        ...cargoEnv,
         CARGO_TARGET_DIR: targetDir,
         TPUI_PROFILE: profileArg,
         RUSTFLAGS: `${existing}${useFlags}`.trim(),

@@ -5,14 +5,45 @@ on:
     paths: &paths
       - '.github/workflows/porffor-release.yml'
       - '.github/workflows/native-build.yml'
+      - '.github/actions/zig-cache/**'
+      - '.github/actions/cargo-cache/**'
       - '.gitmodules'
       - 'Makefile'
       - 'install.sh'
       - 'native/**'
+      - '!native/tpui/**'
+      - 'native/tpui/Cargo.toml'
+      - 'native/tpui/Cargo.lock'
+      - 'native/tpui/assets/**'
+      - 'native/tpui/linux/**'
+      - 'native/tpui/macos/**'
+      - 'native/tpui/windows/**'
+      - 'native/tpui/skills/**'
+      - 'native/tpui/src/protocol.rs'
+      - 'native/tpui/src/turbopaseo.rs'
+      - 'native/tpui/testdata/**'
+      - 'native/tpui/standard-paseo.ts'
       - 'porffor-revision'
       - 'patches/**'
       - 'plugins/**'
-      - 'scripts/**'
+      - 'scripts/build-porffor-plugin-so.mjs'
+      - 'scripts/build-tp3-native.mjs'
+      - 'scripts/ci-source-times.sh'
+      - 'scripts/install.test.ts'
+      - 'scripts/porffor-*check.*'
+      - 'scripts/porffor-replay.py'
+      - 'scripts/precompile-bundled-plugins.ts'
+      - 'scripts/single-licenses.ts'
+      - 'scripts/stage-bundled-plugins.ts'
+      - 'scripts/static-libs.sh'
+      - 'scripts/tp-check.py'
+      - 'scripts/tp-wire-fixture.ts'
+      - 'scripts/tpui-licenses.py'
+      - 'scripts/tpui-pgo.ts'
+      - 'scripts/tpui-session*.ts'
+      - 'scripts/tpui-update-check.ts'
+      - 'scripts/transcribe-release.ts'
+      - 'scripts/zig-cc.sh'
       - 'tp/VERSION'
       - 'src/tp/**'
       - 'paseo'
@@ -41,8 +72,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: porffor-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' && github.ref != 'refs/heads/main' }}
+  group: porffor-release-${{ github.ref_type == 'tag' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   native:

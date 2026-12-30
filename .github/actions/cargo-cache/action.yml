@@ -1,0 +1,28 @@
+name: Cache Cargo dependencies
+description: Share Cargo downloads between checks and releases.
+inputs:
+  crate:
+    description: Name of the crate that populates the cache
+    required: true
+  lock-hash:
+    description: Hash of the crate's lockfile
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name == 'pull_request'
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-${{ inputs.lock-hash }}
+        restore-keys: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: github.event_name != 'pull_request'
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+        key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-${{ inputs.lock-hash }}
+        restore-keys: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ inputs.crate }}-

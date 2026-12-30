@@ -571,7 +571,7 @@ else ifneq ($(EXE),)
   TPUI_CARGO_TARGET := --target $(TPUI_RUST_TARGET)
 endif
 
-TPUI_CODEGEN_UNITS ?= $(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "$${NUMBER_OF_PROCESSORS:-16}")
+TPUI_CODEGEN_UNITS ?= $(or $(CARGO_PROFILE_RELEASE_CODEGEN_UNITS),$(shell nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "$${NUMBER_OF_PROCESSORS:-16}"))
 TPUI_CARGO_ENV += CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$(TPUI_CODEGEN_UNITS)"
 
 .PHONY: tpui-ghostty tpui tpui-check tpui-wire-check tpui-tree tpui-dist tpui-appimage tpui-flatpak tpui-dmg tpui-exe

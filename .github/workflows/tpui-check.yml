@@ -5,7 +5,12 @@ on:
     branches: [main]
     paths: &paths
       - 'native/tpui/**'
+      - '!native/tpui/mobile/**'
+      - 'native/tpui/mobile/src/connection.rs'
+      - 'native/tpui/mobile/src/relay.rs'
+      - 'native/ghostty/**'
       - 'scripts/ci-source-times.sh'
+      - '.github/actions/cargo-cache/**'
       - '.github/workflows/tpui-check.yml'
   pull_request:
     paths: *paths
@@ -14,10 +19,9 @@ on:
 permissions:
   contents: read
 
-# A run on main ends, so that main gets a result and a cache. The newest push waits for it.
 concurrency:
-  group: tpui-check-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: tpui-check-${{ github.ref_type == 'tag' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   # Nothing reads them here, and they are most of a build.
@@ -54,6 +58,14 @@ jobs:
             sudo mount --bind "$GITHUB_WORKSPACE" "$folder"
           fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - name: Select the Windows Rust toolchain and linker
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup default 1.101.0
+          lld-link --version
+          echo 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link' >> "$GITHUB_ENV"
       - name: Install Linux system libraries
         if: runner.os == 'Linux'
         run: |
@@ -62,30 +74,32 @@ jobs:
           rustup toolchain install 1.101.0 --profile minimal
           rustup default 1.101.0
           wait $! || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+      - uses: ./.github/actions/cargo-cache
+        with:
+          crate: tpui
+          lock-hash: ${{ hashFiles('native/tpui/Cargo.lock') }}
       - name: Name the cached build
         id: key
         shell: bash
         # One a day, as the repository has 10 GB for caches.
         run: |
           compiler=$(rustc -vV | git hash-object --stdin | cut -c1-12)
-          printf 'any=tpui-check-%s-%s-\n' "$RUNNER_OS" "$compiler" >> "$GITHUB_OUTPUT"
-          printf 'prefix=tpui-check-%s-%s-%s-\n' "$RUNNER_OS" "$compiler" \
-            '${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}' >> "$GITHUB_OUTPUT"
-          printf 'day=%s\n' "$(date -u +%F)" >> "$GITHUB_OUTPUT"
-      # With other dependencies, a pull request starts from the build of the old ones. Runs that save
-      # do not, so that the cache does not grow.
+          {
+            printf 'any=tpui-check-%s-%s-\n' "$RUNNER_OS" "$compiler"
+            printf 'prefix=tpui-check-%s-%s-%s-\n' "$RUNNER_OS" "$compiler" \
+              '${{ hashFiles('native/tpui/Cargo.lock', 'native/tpui/Cargo.toml') }}'
+            printf 'day=%s\n' "$(date -u +%F)"
+          } >> "$GITHUB_OUTPUT"
+      # Cargo can reuse unchanged dependencies from an older lockfile.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
           path: &cached |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/src
-            ~/.cargo/git
             native/tpui/target
           key: ${{ steps.key.outputs.prefix }}${{ steps.key.outputs.day }}
           restore-keys: |
             ${{ steps.key.outputs.prefix }}
-            ${{ github.event_name == 'pull_request' && steps.key.outputs.any || '' }}
+            ${{ steps.key.outputs.any }}
       - name: Keep what is built already
         shell: bash
         run: scripts/ci-source-times.sh restore native/tpui/target native/tpui
