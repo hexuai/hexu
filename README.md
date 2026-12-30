@@ -84,7 +84,7 @@ On separate runtime tests, warm median `checkoutDiff` took 43.25–43.31 ms on n
 
 ## Porffor port
 
-Build from the pinned [Paseo fork](https://github.com/maci0/paseo/tree/0.23.0-tp). Use a C/C++ toolchain, `pkg-config`, Node 24 or newer, and libuv and OpenSSL development headers. Packaging also needs Zig and zstd.
+Build from the pinned [Paseo fork](https://github.com/maci0/paseo/tree/0.23.2-tp). Use a C/C++ toolchain, `pkg-config`, Node 24 or newer, and libuv and OpenSSL development headers. Packaging also needs Zig and zstd.
 
 ```sh
 git submodule sync
