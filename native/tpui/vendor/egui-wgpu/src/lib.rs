@@ -20,6 +20,8 @@ pub use wgpu;
 
 /// Low-level painting of [`egui`](https://github.com/emilk/egui) on [`wgpu`].
 pub mod damage;
+#[cfg(target_os = "linux")]
+pub mod early;
 pub mod occlude;
 mod renderer;
 
@@ -292,10 +294,7 @@ impl RenderState {
         };
         let target_format = crate::preferred_framebuffer_format(&surface_formats)?;
 
-        let mut renderer = Renderer::new(&device, target_format, options);
-        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-            renderer.set_software_rasterizer(true);
-        }
+        let renderer = new_renderer(&adapter, &device, target_format, options);
 
         // On wasm, depending on feature flags, wgpu objects may or may not implement sync.
         // It doesn't make sense to switch to Rc for that special usecase, so simply disable the lint.
@@ -311,6 +310,48 @@ impl RenderState {
             renderer: Arc::new(RwLock::new(renderer)),
         })
     }
+}
+
+/// The [`RenderState`] of what was made before there was a window. `None` if it can not draw
+/// to `surface`.
+#[cfg(target_os = "linux")]
+fn render_state_of(
+    instance: &wgpu::Instance,
+    gpu: early::Gpu,
+    surface: &wgpu::Surface<'static>,
+    options: RendererOptions,
+) -> Option<RenderState> {
+    let early::Gpu { adapter, device, queue, format, options: made_with, renderer } = gpu;
+    // It has no formats for a surface that it can not draw to.
+    let target_format = preferred_framebuffer_format(&surface.get_capabilities(&adapter).formats).ok()?;
+    let renderer = if target_format == format && options == made_with {
+        renderer
+    } else {
+        new_renderer(&adapter, &device, target_format, options)
+    };
+    log_adapter_info(&adapter.get_info());
+    Some(RenderState {
+        instance: instance.clone(),
+        available_adapters: vec![adapter.clone()],
+        adapter,
+        device,
+        queue,
+        target_format,
+        renderer: Arc::new(RwLock::new(renderer)),
+    })
+}
+
+fn new_renderer(
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    options: RendererOptions,
+) -> Renderer {
+    let mut renderer = Renderer::new(device, format, options);
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        renderer.set_software_rasterizer(true);
+    }
+    renderer
 }
 
 fn describe_adapters(adapters: &[wgpu::Adapter]) -> String {
@@ -355,6 +396,10 @@ pub struct WgpuConfiguration {
 
     /// How to create the wgpu adapter & device
     pub wgpu_setup: WgpuSetup,
+
+    /// The setup that `wgpu_setup` describes, if a thread has started on it.
+    #[cfg(target_os = "linux")]
+    pub early: Option<early::EarlySetup>,
 
     /// On Windows, present egui above the child windows of its windows.
     ///
@@ -414,6 +459,8 @@ impl core::fmt::Debug for WgpuConfiguration {
         let Self {
             surface,
             wgpu_setup,
+            #[cfg(target_os = "linux")]
+            early: _,
             #[cfg(feature = "windows-present-above-child-windows")]
             present_above_child_windows,
             on_surface_status: _,
@@ -443,6 +490,8 @@ impl Default for WgpuConfiguration {
             // No display handle available at this point — callers should replace this with
             // `WgpuSetup::from_display_handle(...)` before creating the instance if one is available.
             wgpu_setup: WgpuSetup::without_display_handle(),
+            #[cfg(target_os = "linux")]
+            early: None,
             #[cfg(feature = "windows-present-above-child-windows")]
             present_above_child_windows: false,
             on_surface_status: Arc::new(|status| match status {

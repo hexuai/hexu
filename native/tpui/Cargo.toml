@@ -112,6 +112,7 @@ epaint = { path = "vendor/epaint" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
 egui_glow = { path = "vendor/egui_glow" }
 wgpu-core = { path = "vendor/wgpu-core" }
+sctk-adwaita = { path = "vendor/sctk-adwaita" }
 
 [profile.release]
 opt-level = 3

@@ -370,6 +370,8 @@ pub struct WindowView {
     pub fullscreen: bool,
     pub focused: bool,
     zoom: f32,
+    /// Of the display, times `zoom`.
+    pub pixels_per_point: f32,
 }
 
 impl Default for WindowView {
@@ -381,6 +383,7 @@ impl Default for WindowView {
             fullscreen: false,
             focused: true,
             zoom: 1.0,
+            pixels_per_point: 1.0,
         }
     }
 }
@@ -533,6 +536,7 @@ impl Session {
                 fullscreen: saved_fullscreen,
                 focused,
                 zoom,
+                pixels_per_point: ctx.pixels_per_point(),
             },
             daemon_url,
             view: state.active_view,
