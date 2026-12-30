@@ -181,6 +181,42 @@ fn closing_workspace_tabs_updates_strip_and_selects_neighbour() {
 }
 
 #[test]
+fn closing_many_tabs_preserves_pins_groups_broadcast_and_split_order() {
+    let setup = || {
+        let mut state = AppState::new(
+            String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+        );
+        state.open_tabs = (0..128).map(|i| format!("a{i}")).collect();
+        let id = state.tab_groups.create_group(None, None);
+        state.tab_groups.get_mut(&id).unwrap().members = state.open_tabs.clone();
+        for tab in state.open_tabs.iter().step_by(5) {
+            state.tab_groups.toggle_pin(tab);
+        }
+        state.broadcast.set_targets(state.open_tabs.iter().rev().cloned().collect());
+        state.selected_agent_id = Some("a0".into());
+        state.split_active(SplitAxis::Horizontal, Some("a4".into()));
+        state.split_active(SplitAxis::Vertical, Some("a9".into()));
+        state
+    };
+    let mut bulk = setup();
+    let mut single = setup();
+    let close: Vec<_> = bulk.open_tabs.iter().rev().step_by(2).cloned().collect();
+    for id in &close {
+        single.drop_tab(id);
+    }
+    let first = close[0].as_ptr();
+    bulk.drop_tabs(close);
+    assert_eq!(bulk.closed_tabs.get("a127").unwrap().as_ptr(), first);
+    assert_eq!(bulk.tab_groups, single.tab_groups);
+    assert_eq!(bulk.broadcast, single.broadcast);
+    assert_eq!(bulk.closed_tabs, single.closed_tabs);
+    assert_eq!(bulk.open_tabs, single.open_tabs);
+    assert_eq!(bulk.split_visible_agents(), single.split_visible_agents());
+    bulk.set_workspace_tab_order(vec!["a8".into(), "missing".into(), "a8".into(), "a0".into()]);
+    assert_eq!(&bulk.open_tabs[..4], ["a8", "a0", "a2", "a4"]);
+}
+
+#[test]
 fn bulk_tab_close_keeps_running_tabs_open() {
     let mut state = AppState::new(
         String::new(),

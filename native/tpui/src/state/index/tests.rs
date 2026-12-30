@@ -30,6 +30,42 @@ fn a_workspace_opens_the_agent_that_did_something_last() {
 }
 
 #[test]
+fn rebuilding_a_large_workspace_reuses_ids_and_removes_stale_agents() {
+    let mut state = AppState::new(
+        String::new(), None, ThemeKind::PaseoDark, fastframe_text::detect(), None, AppConfig::default(),
+    );
+    for i in 0..128 {
+        let snapshot = AgentSnapshot {
+            id: format!("ag-{i:03}"),
+            workspace_id: Some("ws".into()),
+            created_at: (i % 3 != 0).then(|| format!("2026-02-0{}", 1 + i % 7)),
+            status: "running".into(),
+            ..Default::default()
+        };
+        state.agents.insert(snapshot.id.clone(), AgentEntry::from_snapshot(snapshot, None));
+    }
+    state.rebuild_sorted_agents();
+    let buffers = |state: &AppState| {
+        state.agents_in("ws").iter().chain(&state.running_agent_ids)
+            .chain(state.attention_rows.iter().map(|(id, _)| id))
+            .map(|id| id.as_ptr()).collect::<Vec<_>>()
+    };
+    let before = buffers(&state);
+    state.rebuild_sorted_agents();
+    assert_eq!(buffers(&state), before);
+
+    state.agents.retain(|id, _| id.as_str() < "ag-087");
+    state.agents.get_mut("ag-021").unwrap().snapshot.status = "idle".into();
+    state.rebuild_sorted_agents();
+    let mut ids: Vec<_> = state.agents.keys().collect();
+    ids.sort_by_key(|&id| (&state.agents[id].snapshot.created_at, id));
+    assert!(state.agents_in("ws").iter().eq(ids));
+    assert_eq!(state.running_agent_ids.len(), 86);
+    assert_eq!(state.attention_rows.len(), 86);
+    assert!(state.attention_rows.iter().all(|(id, _)| id != "ag-021"));
+}
+
+#[test]
 fn lists_are_in_the_order_of_a_plain_comparison() {
     let mut state = AppState::new(
         String::new(),

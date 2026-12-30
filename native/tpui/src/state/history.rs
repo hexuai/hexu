@@ -29,33 +29,46 @@ fn first_candidates<T: Ord>(ranks: impl Iterator<Item = T>) -> Vec<T> {
     next.into_sorted_vec()
 }
 
+/// Leave the open tabs in their original order, including any duplicates. Only the
+/// additional subscriptions need deduplication.
+fn subscription_ids<'a>(open: &'a [String], extra: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut added = Vec::new();
+    let mut seen = HashSet::new();
+    for (i, id) in extra.enumerate() {
+        // Most calls add at most a split pane or two.
+        if i == 8 {
+            seen.extend(open.iter().map(String::as_str));
+            seen.extend(added.iter().copied());
+        }
+        let new = if i < 8 {
+            !open.iter().any(|tab| tab == id) && !added.contains(&id)
+        } else {
+            seen.insert(id)
+        };
+        if new {
+            added.push(id);
+        }
+    }
+    let mut ids = Vec::with_capacity(open.len() + added.len());
+    ids.extend_from_slice(open);
+    ids.extend(added.into_iter().map(str::to_owned));
+    ids
+}
+
 impl AppState {
     /// Has the daemon send what changes in every open tab, split pane, and broadcast target, and in
     /// what Vibe Mode follows.
     pub fn subscribe_timelines(&self) {
-        let mut agent_ids = self.open_tabs.clone();
-        for id in self.split_visible_agents() {
-            if !agent_ids.contains(&id) {
-                agent_ids.push(id);
-            }
-        }
-        if self.broadcast.active {
-            for id in &self.broadcast.targets {
-                if self.agents.contains_key(id) && !agent_ids.contains(id) {
-                    agent_ids.push(id.clone());
-                }
-            }
-        }
-        for id in &self.vibe.following {
-            if !agent_ids.contains(id) {
-                agent_ids.push(id.clone());
-            }
-        }
-        for id in self.arena.followed() {
-            if !agent_ids.iter().any(|known| known == id) {
-                agent_ids.push(id.to_owned());
-            }
-        }
+        let split = self.split_visible_agents();
+        let broadcast = if self.broadcast.active && self.broadcast.targets != self.open_tabs {
+            self.broadcast.targets.as_slice()
+        } else {
+            &[]
+        };
+        let targets = broadcast.iter().filter(|id| self.agents.contains_key(*id));
+        let extra = split.iter().chain(targets).chain(&self.vibe.following)
+            .map(String::as_str).chain(self.arena.followed());
+        let agent_ids = subscription_ids(&self.open_tabs, extra);
         self.send_cmd(UiCommand::SubscribeTimelines { agent_ids });
     }
 
