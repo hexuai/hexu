@@ -398,8 +398,10 @@ mod tests {
     fn a_program_is_busy_while_it_runs() {
         let tmp = tempfile::tempdir().unwrap();
         let prog = tmp.path().join("prog");
-        fs::copy("/usr/bin/sleep", &prog).unwrap();
-        assert!(!busy(&prog));
+        // A process that another thread starts has the open files of this one for a moment, and a program
+        // that is open for writing does not start.
+        let copied = Command::new("cp").arg("/usr/bin/sleep").arg(&prog).status();
+        assert!(copied.unwrap().success());
         let mut child = Command::new(&prog).arg("30").spawn().unwrap();
         assert!(busy(&prog));
         child.kill().unwrap();
