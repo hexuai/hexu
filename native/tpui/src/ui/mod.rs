@@ -27,9 +27,11 @@ pub mod help;
 pub mod home;
 pub(crate) mod link_card;
 pub(crate) mod link_menu;
+pub mod manager_dictation;
 mod mode_rates;
 pub mod new_workspace;
 pub mod overview;
+pub mod ping;
 mod plugin_settings;
 pub mod plugins;
 #[cfg(target_os = "ios")]
@@ -62,6 +64,7 @@ pub mod tabs;
 mod terminal;
 pub(crate) mod quick_terminal;
 pub mod workspace_map;
+mod workspace_picker;
 mod workspace_tab;
 pub mod timeline;
 pub mod titlebar;
@@ -75,7 +78,9 @@ pub mod win2k_window;
 pub mod winxp_window;
 
 use crate::client::UiCommand;
+use crate::display::single_line_summary;
 use crate::icons::Icon;
+use crate::keybindings::{ChordMatch, KeyStroke, ShortcutAction, is_function_key, is_modifier_key};
 use crate::media;
 use crate::mermaid;
 use crate::flow;
@@ -91,7 +96,7 @@ use crate::ui::sidebar::{BAR_HEIGHT, ICON_COLUMN_X, bar_center};
 use crate::ui::timeline::TimelineOpts;
 use crate::ui::widgets::{
     ButtonKind, CONTROL_HEIGHT, IconButton, ScrollKey, TextButton, Tone, confirm_dialog, muted, notice, paint_icon, pulse_phase, segmented_control,
-    single_line_summary, tooltip,
+    tooltip,
 };
 use egui::{
     Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
@@ -117,7 +122,7 @@ pub(crate) fn view_label(state: &AppState) -> Option<&str> {
         ActiveView::NewWorkspace => Some(if state.starts_agent_in().is_some() {
             "New agent"
         } else {
-            "New Workspace"
+            "New workspace"
         }),
         ActiveView::Terminal => Some("Terminal"),
         ActiveView::Browser => Some("Browser"),
@@ -398,10 +403,12 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     win2k::set_active(win2k);
     winxp::set_active(winxp);
+    glass::set_active(state.palette.glass.is_some());
     if titlebar::sync(&ctx, state) {
         state.changes.everything();
     }
-    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, win2k) {
+    let is_classic = state.palette.has_classic_font();
+    if state.mono_font.follow(&ctx, &state.config.mono_font, &state.text_rendering, is_classic) {
         state.changes.everything();
         ctx.request_repaint();
     }
@@ -427,6 +434,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     }
     state.tick_animations(input_snap.now_time);
     motion::tick(input_snap.now_time, state.config.animates_interface() && !win2k);
+    ping::begin_frame(&ctx, input_snap.now_time);
 
     // 2. Drain pre-parsed daemon events (tighter budget on input frames so typing/scroll/clicks win)
     let mut had_events = if input_snap.has_user_input {
@@ -438,6 +446,7 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         had_events = true;
         state.changes.everything();
     }
+    state.sync_manager(&ctx);
     crate::arena::tick(state, &ctx);
     crate::spydr::tick(state, &ctx);
     crate::bug_reports::tick(state, &ctx);
@@ -475,7 +484,10 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
         mermaid::show_fullscreen_if_open(&ctx, &p);
         // Below the controls and the YOLO badge.
         let toast_anchor = ctx.content_rect().center_top() + Vec2::new(0.0, vibe::HUD_HEIGHT + ui_row(40.0));
+        manager_dictation::show(&ctx, state);
+        manager_dictation::show_rename_dialog(&ctx, state);
         show_toast(&ctx, state, toast_anchor);
+        ping::paint_overlay(&ctx, &state.palette);
         if win2k {
             win2k::dress(&ctx);
         }
@@ -852,7 +864,11 @@ pub fn render_app(ui: &mut Ui, state: &mut AppState) {
     } else {
         timeline::above_jump_button(&ctx, toast_anchor)
     };
+    manager_dictation::show(&ctx, state);
+    manager_dictation::show_rename_dialog(&ctx, state);
     show_toast(&ctx, state, toast_anchor);
+    show_chord_indicator(&ctx, state, toast_anchor);
+    ping::paint_overlay(&ctx, &state.palette);
     if motion::is_moving() {
         crate::render_cache::mark_dynamic_animation();
     }
@@ -1225,7 +1241,7 @@ fn show_active_view(ui: &mut Ui, state: &mut AppState, p: &Palette, bounds: Rect
 
 fn dispatch_settings(state: &mut AppState, patch: Option<serde_json::Value>, voice: Option<voice_settings::VoiceAction>) {
     if let Some(patch) = patch {
-        state.send_cmd(UiCommand::SetDaemonConfig(patch));
+        state.submit_daemon_config_patch(patch);
     }
     if let Some(va) = voice {
         match va {
@@ -1258,16 +1274,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         ConnectionState::Connecting(url) => (ConnectionTone::Connecting, url.clone()),
         ConnectionState::Disconnected(reason) => (ConnectionTone::Offline, reason.clone()),
     };
-    let aot_statuses = state.aot_plugins.status_views();
-    let aot_themes: Vec<_> = state
-        .aot_plugins
-        .all_themes()
-        .into_iter()
-        .filter(|(pid, _)| state.lists_compiled(pid))
-        .collect();
     let previous_budgets = state.config.budgets;
     let previous_alert_mode = state.config.alert_mode();
     let previous_terminal_theme = state.config.terminal_theme;
+    let previous_experimental = settings::experimental_state_fingerprint(&state.config);
+    let previous_vsync = state.config.vsync;
+    let previous_max_fps = state.config.effective_max_fps();
     let paseo_skills_host = match &state.connection {
         ConnectionState::Connected(info) if info.features.skill_management => {
             Some(if info.hostname.is_empty() {
@@ -1284,11 +1296,14 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     );
     let bug_obstacle = crate::bug_reports::obstacle(state);
     let features = state.features();
-    let working_agents = state
-        .agents
-        .values()
-        .filter(|agent| !agent.snapshot.is_finished())
-        .count();
+    let local_agents = if crate::local_diff::is_local_daemon(&state.daemon_url) {
+        settings::LocalAgents {
+            working: state.agents.values().filter(|agent| !agent.snapshot.is_finished()).count(),
+            survive_restart: features.agents_survive_restart,
+        }
+    } else {
+        settings::LocalAgents::default()
+    };
     let action = settings::show_settings_screen(
         ui,
         &mut state.config,
@@ -1303,7 +1318,6 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             managed_by_tp: crate::releases::is_managed_by_tp(),
             package_label: crate::releases::package_label(),
             status: &state.update_status,
-            note: state.update_note.as_deref(),
         },
         &mut state.tp_updates,
         daemon_settings::DaemonView {
@@ -1323,8 +1337,7 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             plugins: &state.plugins,
             catalog: &state.plugin_catalog,
             logs: &state.plugin_logs,
-            aot_statuses: &aot_statuses,
-            aot_themes: &aot_themes,
+            aot: &state.aot_plugins,
         },
         settings::LanConnectionView {
             supported: features.lan_pairing,
@@ -1338,7 +1351,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         paseo_skills_host,
         bug_reports::SettingsView { reports: &state.bug_reports, obstacle: bug_obstacle.as_deref(), features },
         &mut state.daemon_control,
-        working_agents,
+        local_agents,
+        &mut state.keybinding_recorder,
     );
     if let Some(action) = action.bug_report {
         state.bug_reports.act(action);
@@ -1362,8 +1376,8 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if action.install_tpui_skills {
         match crate::tabbar::install_local_skills() {
-            Ok(()) => state.show_toast("The tpui skills are installed. Reload your agent’s skills."),
-            Err(error) => state.show_toast(format!("Could not install all tpui skills. {error}")),
+            Ok(()) => state.show_toast("The TPUI skills are installed. Reload your agent’s skills."),
+            Err(error) => state.show_toast(format!("Could not install all TPUI skills. {error}")),
         }
         if !state.skills.busy() {
             state.skills.refresh(ui.ctx(), false);
@@ -1384,7 +1398,27 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 state.gallery.error = None;
                 state.ask(crate::ask::Ask::InstallPlugin(source));
             }
-            settings::PluginAction::RefreshList => state.send_cmd(UiCommand::PluginList),
+            settings::PluginAction::CheckUpdates => {
+                state.send_cmd(UiCommand::PluginList);
+                state.gallery.error = None;
+                if features.plugin_registry && !state.gallery.loading {
+                    state.gallery.loading = true;
+                    state.ask(crate::ask::Ask::PluginRegistry);
+                }
+                if features.plugin_source_updates && !state.gallery.checking {
+                    state.gallery.checking = true;
+                    state.ask(crate::ask::Ask::CheckPluginUpdates);
+                }
+            }
+            settings::PluginAction::Update(id) => {
+                if features.plugin_source_updates && !state.gallery.busy()
+                    && let Some(proposal) = state.gallery.proposal(&id).cloned()
+                {
+                    state.gallery.updating = Some(id.clone());
+                    state.gallery.error = None;
+                    state.ask(crate::ask::Ask::UpdatePlugin { id, proposal });
+                }
+            }
             settings::PluginAction::SetEnabled(plugin_id, enabled) => {
                 if enabled {
                     state.send_cmd(UiCommand::PluginEnable { plugin_id });
@@ -1413,6 +1447,12 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
             settings::PluginAction::OpenAotScreen(plugin_id, screen_id) => {
                 state.open_aot_screen(plugin_id, screen_id);
             }
+            settings::PluginAction::ConfigureComputerUse => {
+                if state.cua_available() {
+                    state.open_view(ActiveView::Conversation);
+                    state.open_cua_explorer();
+                }
+            }
             settings::PluginAction::OpenPage(view) => state.open_view(view),
             settings::PluginAction::ApplyPluginTheme(theme) => {
                 state.set_plugin_theme(ui.ctx(), theme.id);
@@ -1425,18 +1465,33 @@ fn show_settings(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     if let Some(theme) = action.plugin_theme_changed {
         state.set_plugin_theme(ui.ctx(), theme.id);
     }
+    if action.manager_name_changed {
+        let next_name = state.config.manager_name.clone();
+        state.set_manager_name(&next_name, true);
+    }
     if action.config_changed {
         if previous_budgets != state.config.budgets {
             state.refresh_agent_budgets();
         }
-        if previous_terminal_theme != state.config.terminal_theme {
+        if previous_terminal_theme != state.config.terminal_theme
+            || previous_experimental != settings::experimental_state_fingerprint(&state.config)
+        {
             state.changes.everything();
             ui.ctx().request_repaint();
+        }
+        if previous_max_fps != state.config.effective_max_fps() {
+            state.sync_max_fps(ui.ctx());
+        }
+        if previous_vsync != state.config.vsync {
+            state.on_vsync_changed(ui.ctx());
         }
         state.sync_compiled_plugin_uis();
         state.enforce_active_view_enabled();
         state.sync_theme(ui.ctx());
         state.frame_stats.show_hud = state.config.show_fps_hud;
+        state
+            .dictation
+            .set_mute_output_while_dictating(state.config.mute_output_while_dictating);
         state.rebuild_sorted_agents();
         state.rebuild_sorted_workspaces();
         state.sidebar_tree.mark_dirty();
@@ -1522,7 +1577,8 @@ fn show_tab_rail(
     let mut left = bar.left() + 8.0;
     let sidebar_hidden = !state.show_left_sidebar || state.focus_mode;
     if sidebar_hidden {
-        let show = IconButton::new(Icon::PanelLeft, "Show sidebar").shortcut("Ctrl+B");
+        let sidebar_key = state.config.keybindings.display_for(ShortcutAction::ToggleSidebar);
+        let show = IconButton::new(Icon::PanelLeft, "Show sidebar").shortcut(&sidebar_key);
         let center = Pos2::new(bar.left() + ICON_COLUMN_X, cy);
         if show
             .show_at(ui, p, center, id.with("show_sidebar"))
@@ -1558,8 +1614,9 @@ fn show_tab_rail(
     } else {
         "Show explorer"
     };
+    let explorer_key = state.config.keybindings.display_for(ShortcutAction::ToggleExplorer);
     let explorer = IconButton::new(Icon::PanelRight, explorer_tip)
-        .shortcut("Ctrl+E")
+        .shortcut(&explorer_key)
         .active(explorer_open);
     if explorer
         .show_at(ui, p, Pos2::new(right, cy), id.with("explorer"))
@@ -1577,43 +1634,49 @@ fn show_tab_rail(
     } else {
         IconButton::new(Icon::Maximize2, "Focus mode")
     };
+    let focus_key = state.config.keybindings.display_for(ShortcutAction::FocusMode);
     if focus
-        .shortcut("Ctrl+Shift+F")
+        .shortcut(&focus_key)
         .show_at(ui, p, Pos2::new(right, cy), id.with("focus"))
         .clicked()
     {
         state.focus_mode = !state.focus_mode;
     }
-    right -= 30.0;
-    if state.vibe.shows_dock_orb() && sidebar_hidden {
-        vibe::show_dock_orb(ui, state, p, Pos2::new(right, cy), id.with("vibe"));
-    } else if IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
-        .shortcut("Ctrl+Shift+J")
-        .active(state.vibe.is_running())
-        .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"))
-        .clicked()
-    {
-        let ctx = ui.ctx().clone();
-        state.toggle_vibe_mode(&ctx);
-    }
-    right -= 30.0;
-    let zen = if state.config.zen_mode {
-        IconButton::new(Icon::Leaf, "Leave Zen mode").active(true)
-    } else {
-        IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.")
-    };
-    if zen
-        .shortcut("Ctrl+Shift+H")
-        .show_at(ui, p, Pos2::new(right, cy), id.with("zen"))
-        .clicked()
-    {
-        let ctx = ui.ctx().clone();
-        state.toggle_zen_mode(&ctx);
-    }
     if sidebar_hidden {
         right -= 30.0;
+        if state.vibe.shows_dock_orb() {
+            vibe::show_dock_orb(ui, state, p, Pos2::new(right, cy), id.with("vibe"));
+        } else {
+            let vibe_key = state.config.keybindings.display_for(ShortcutAction::VibeMode);
+            let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
+                .shortcut(&vibe_key)
+                .active(state.vibe.is_running())
+                .show_at(ui, p, Pos2::new(right, cy), id.with("vibe"));
+            state.vibe.set_dock_rect(vibe_resp.rect);
+            if vibe_resp.clicked() {
+                let ctx = ui.ctx().clone();
+                state.toggle_vibe_mode(&ctx);
+            }
+        }
+        right -= 30.0;
+        let zen = if state.config.zen_mode {
+            IconButton::new(Icon::Leaf, "Leave Zen mode").active(true)
+        } else {
+            IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.")
+        };
+        let zen_key = state.config.keybindings.display_for(ShortcutAction::ZenMode);
+        if zen
+            .shortcut(&zen_key)
+            .show_at(ui, p, Pos2::new(right, cy), id.with("zen"))
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            state.toggle_zen_mode(&ctx);
+        }
+        right -= 30.0;
+        let pal_key = palette_keys(state);
         let palette_btn = IconButton::new(Icon::Search, "Command palette")
-            .shortcut(palette_keys(state))
+            .shortcut(&pal_key)
             .active(state.command_center.open);
         if palette_btn
             .show_at(ui, p, Pos2::new(right, cy), id.with("palette"))
@@ -1631,8 +1694,9 @@ fn show_tab_rail(
     // A narrow bar has room for these or for the tabs of terminals.
     if can_split && bar.width() >= ui_row(470.0) {
         right -= 30.0;
+        let split_v_key = state.config.keybindings.display_for(ShortcutAction::SplitDown);
         let split_v = IconButton::new(Icon::Rows2, "Split down")
-            .shortcut("Ctrl+Shift+\\");
+            .shortcut(&split_v_key);
         if split_v
             .show_at(ui, p, Pos2::new(right, cy), id.with("split_v"))
             .clicked()
@@ -1640,8 +1704,9 @@ fn show_tab_rail(
             state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
         }
         right -= 30.0;
+        let split_h_key = state.config.keybindings.display_for(ShortcutAction::SplitRight);
         let split_h = IconButton::new(Icon::Columns2, "Split right")
-            .shortcut("Ctrl+\\");
+            .shortcut(&split_h_key);
         if split_h
             .show_at(ui, p, Pos2::new(right, cy), id.with("split_h"))
             .clicked()
@@ -1673,7 +1738,9 @@ fn show_tab_rail(
         let button = TextButton::new(ButtonKind::Secondary, "Unsplit").icon(Icon::SquareMinus);
         let resp = button.show(&mut child, p);
         right -= resp.rect.width() + 8.0;
-        if tooltip(resp, p, "Return to a single pane", Some("Ctrl+Alt+\\")).clicked() {
+        let unsplit_key = state.config.keybindings.display_for(ShortcutAction::UnsplitAll);
+        let tip_key = (!unsplit_key.is_empty()).then_some(unsplit_key.as_str());
+        if tooltip(resp, p, "Return to a single pane", tip_key).clicked() {
             state.unsplit_all(None);
         }
     }
@@ -1926,12 +1993,12 @@ fn show_lan_pairing_incoming(ctx: &egui::Context, state: &mut AppState) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     state.lan.incoming.retain(|req| {
-        crate::state::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)
+        crate::display::parse_iso_secs(&req.expires_at).is_none_or(|exp| exp > now_secs)
     });
     let Some(req) = state.lan.incoming.first().cloned() else {
         return;
     };
-    let remaining_secs = crate::state::parse_iso_secs(&req.expires_at)
+    let remaining_secs = crate::display::parse_iso_secs(&req.expires_at)
         .map(|exp| (exp - now_secs).max(0))
         .unwrap_or(120);
     ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -2091,10 +2158,66 @@ fn is_copy_command(modifiers: Modifiers, key: Key) -> bool {
 pub(crate) enum SpaceHold {
     Waiting { deadline: f64, field: egui::Id, agent: Option<String> },
     Held { stream: Option<String> },
+    ManagerHeld { started_at: f64 },
 }
 
 fn handle_space_hold(ctx: &egui::Context, state: &mut AppState, now: f64) {
     use egui::Event;
+
+    // 1. Global Manager dictation shortcut: Cmd+Space (macOS) / Alt+Space (Linux & Windows)
+    // works from anywhere in the app (including focused inputs/views) without touching bare Space.
+    if let Some(SpaceHold::ManagerHeld { started_at }) = state.space_hold {
+        let still_held = (ctx.current_pass_index() > 0 && now == started_at)
+            || ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space));
+        if !still_held {
+            state.space_hold = None;
+            let held_to_talk = (now - started_at) >= manager_dictation::HOLD_TO_SEND_THRESHOLD_SECS;
+            state.release_manager_dictation_hold(ctx, held_to_talk);
+            return;
+        }
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Key { key: Key::Space, .. } => false,
+                Event::Text(text) => text != " ",
+                _ => true,
+            });
+        });
+        return;
+    }
+
+    let manager_shortcut_pressed = !state.vibe.active
+        && state.setup.is_none()
+        && state.manager_available()
+        && !state.manager.dictation.open
+        && ctx.input(|i| {
+            i.focused
+                && i.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Key {
+                            key: Key::Space,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } if manager_dictation::is_shortcut_modifiers(*modifiers)
+                    )
+                })
+        });
+    if manager_shortcut_pressed {
+        state.open_manager_dictation(ctx);
+        state.space_hold = Some(SpaceHold::ManagerHeld { started_at: now });
+        ctx.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Key { key: Key::Space, .. } => false,
+                Event::Text(text) => text != " ",
+                _ => true,
+            });
+        });
+        return;
+    }
+
+    // 2. Existing empty-composer bare Space hold-to-dictate behavior (unchanged).
     if !ctx.input(|i| i.focused && i.key_down(Key::Space) && !i.key_released(Key::Space)) {
         if let Some(SpaceHold::Held { stream: Some(id) }) = state.space_hold.take()
             && state.dictation.stream_id() == Some(&id)
@@ -2321,18 +2444,53 @@ fn on_board(state: &AppState) -> bool {
 }
 
 /// The keys that open the palette. On the board `/` goes to its filter.
-fn palette_keys(state: &AppState) -> &'static str {
-    if on_board(state) { "Ctrl+K" } else { "Ctrl+K or /" }
+fn palette_keys(state: &AppState) -> String {
+    let key = state
+        .config
+        .keybindings
+        .display_for(ShortcutAction::CommandCenter);
+    if key.is_empty() {
+        if on_board(state) {
+            String::new()
+        } else {
+            "/".to_owned()
+        }
+    } else if on_board(state) {
+        key
+    } else {
+        format!("{key} or /")
+    }
 }
 
 /// The part of moving between workspaces that is not one press of a key: what was visited, the side
-/// buttons of the mouse, and what shows while Ctrl or Alt is held.
+/// buttons of the mouse, and what shows while Cmd/Ctrl or Alt is held.
 fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
     state.note_visit();
-    let (ctrl, alt, has_keys, now) = ctx.input(|i| {
-        let has_keys = i.events.iter().any(|event| matches!(event, egui::Event::Key { pressed: true, key, .. } if !key.name().starts_with("Control")));
-        (i.focused && i.modifiers.command_only(), i.focused && i.modifiers.alt, has_keys, i.time)
+    let (cmd_held, alt, has_keys, blurred, now) = ctx.input(|i| {
+        let blurred = !i.focused
+            || i.events
+                .iter()
+                .any(|event| matches!(event, egui::Event::WindowFocused(false)));
+        let has_keys = i.events.iter().any(|event| match event {
+            egui::Event::Key {
+                pressed: true, key, ..
+            } => !is_modifier_key(*key),
+            egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => true,
+            _ => false,
+        });
+        (
+            !blurred && i.modifiers.command_only(),
+            !blurred && i.modifiers.alt,
+            has_keys,
+            blurred,
+            i.time,
+        )
     });
+    if blurred || state.keybinding_recorder.is_some() {
+        state.chord_state.clear();
+    } else if let Some(wait) = state.chord_state.tick(now) {
+        ctx.request_repaint_after(Duration::from_secs_f64(wait));
+    }
     if !state.command_center.open && ctx.memory(|m| m.top_modal_layer().is_none()) {
         for (button, by) in [(egui::PointerButton::Extra1, -1), (egui::PointerButton::Extra2, 1)] {
             if state.active_view != ActiveView::Browser
@@ -2343,7 +2501,14 @@ fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
             }
         }
     }
-    let (changed, wait) = state.jump_hints.update(ctrl && !has_keys, now);
+    let show_hints_held = if blurred || state.keybinding_recorder.is_some() {
+        false
+    } else if state.jump_hints.shown {
+        cmd_held
+    } else {
+        cmd_held && !has_keys
+    };
+    let (changed, wait) = state.jump_hints.update(show_hints_held, now);
     if changed {
         state.changes.pane(pane::Pane::Sidebar);
         ctx.request_repaint();
@@ -2353,7 +2518,7 @@ fn navigate_frame(ctx: &egui::Context, state: &mut AppState) {
     }
     // Letting go of Alt opens the chosen workspace. A window that lost the focus chooses nothing.
     if !alt && let Some(switcher) = state.switcher.take()
-        && ctx.input(|i| i.focused)
+        && !blurred
         && let Some(id) = switcher.ids.get(switcher.at)
         && state.workspaces.contains_key(id)
     {
@@ -2371,13 +2536,292 @@ fn take_switcher_key(input: &mut egui::InputState, modifiers: Modifiers) -> bool
     pressed
 }
 
+/// Consumes key events matching user-configured shortcuts or multi-key chords.
+fn consume_keybinding_events(
+    input: &mut egui::InputState,
+    state: &mut AppState,
+    terminal_focused: bool,
+    allowed: impl Fn(ShortcutAction) -> bool,
+) -> (Vec<ShortcutAction>, bool, bool) {
+    let now = input.time;
+    let mut triggered = Vec::new();
+    let mut armed_prefix = false;
+    let mut consumed_any = false;
+    let old = std::mem::take(&mut input.events);
+    input.events.reserve(old.len());
+    let mut idx = 0;
+    while idx < old.len() {
+        let mut matched_event = false;
+        if let egui::Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            modifiers,
+            ..
+        } = &old[idx]
+        {
+            let relevant = state.chord_state.is_pending()
+                || modifiers.command
+                || modifiers.alt
+                || is_function_key(*key);
+            if relevant
+                && let Some(stroke) = KeyStroke::from_egui_event(*key, *physical_key, *modifiers)
+            {
+                let can_try = !terminal_focused
+                    || state.config.keybindings.claims_terminal_stroke(
+                        &state.chord_state,
+                        stroke,
+                        now,
+                        &allowed,
+                    );
+                if can_try {
+                    match state.config.keybindings.match_stroke(
+                        &mut state.chord_state,
+                        stroke,
+                        now,
+                        &allowed,
+                    ) {
+                        ChordMatch::Triggered(action) => {
+                            triggered.push(action);
+                            matched_event = true;
+                            consumed_any = true;
+                        }
+                        ChordMatch::Prefix(_) => {
+                            armed_prefix = true;
+                            matched_event = true;
+                            consumed_any = true;
+                        }
+                        ChordMatch::Cancelled => {
+                            matched_event = true;
+                            consumed_any = true;
+                        }
+                        ChordMatch::None => {}
+                    }
+                }
+            }
+        }
+        if matched_event {
+            // Drop immediately following Event::Text emitted for the consumed key press.
+            if matches!(old.get(idx + 1), Some(egui::Event::Text(_))) {
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+            continue;
+        }
+        input.events.push(old[idx].clone());
+        idx += 1;
+    }
+    (triggered, armed_prefix, consumed_any)
+}
+
+fn execute_shortcut_action(
+    ctx: &egui::Context,
+    state: &mut AppState,
+    action: ShortcutAction,
+    palette_toggle: &mut Option<CommandScope>,
+) {
+    match action {
+        ShortcutAction::CommandCenter => *palette_toggle = Some(CommandScope::All),
+        ShortcutAction::CommandCenterCommands => *palette_toggle = Some(CommandScope::Commands),
+        ShortcutAction::CommandCenterFiles => *palette_toggle = Some(CommandScope::Files),
+        ShortcutAction::NextAttention => sidebar::next_attention(state),
+        ShortcutAction::NewWorkspace => state.open_new_agent_in_workspace(None),
+        ShortcutAction::NewAgent => {
+            let ws = state.selected_workspace_id.clone();
+            state.open_new_agent_in_workspace(ws);
+        }
+        ShortcutAction::CloseTab => {
+            if state.active_view == ActiveView::Browser {
+                browser::close_active_tab(state);
+            } else if let Some(cur) = state.selected_agent_id.clone() {
+                state.ask_to_close_tab(&cur);
+            }
+        }
+        ShortcutAction::SplitRight => {
+            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
+        }
+        ShortcutAction::SplitDown => {
+            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
+        }
+        ShortcutAction::CloseSplitPane => {
+            if let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane) {
+                state.close_split_pane(pane);
+            }
+        }
+        ShortcutAction::ToggleMaximizePane => {
+            state.toggle_maximize_split_pane(None);
+        }
+        ShortcutAction::UnsplitAll => {
+            state.unsplit_all(None);
+        }
+        ShortcutAction::NextSplitPane => {
+            state.focus_next_split_pane(1);
+        }
+        ShortcutAction::PrevSplitPane => {
+            state.focus_next_split_pane(-1);
+        }
+        ShortcutAction::ToggleBroadcast => {
+            if state.broadcast.active {
+                state.clear_broadcast();
+                state.show_toast("Cleared multi-send");
+            } else if state.is_split() {
+                state.broadcast_to_split_panes();
+            } else {
+                state.broadcast_to_open_tabs();
+            }
+        }
+        ShortcutAction::NewTabGroup => {
+            if let Some(cur) = state.selected_agent_id.clone() {
+                let gid = state.create_tab_group(Some(cur), None);
+                if let Some(g) = state.tab_groups.get(&gid) {
+                    state.show_toast(format!(
+                        "Added to {}. Right-click the group to rename it.",
+                        g.name
+                    ));
+                }
+            }
+        }
+        ShortcutAction::FocusMode => {
+            state.focus_mode = !state.focus_mode;
+        }
+        ShortcutAction::ZenMode => {
+            state.toggle_zen_mode(ctx);
+        }
+        ShortcutAction::VibeMode => {
+            state.toggle_vibe_mode(ctx);
+        }
+        ShortcutAction::QuickTerminal => {
+            if quick_terminal::is_usable(state) {
+                quick_terminal::toggle(ctx, state);
+            }
+        }
+        ShortcutAction::ToggleSidebar => {
+            state.focus_mode = false;
+            state.show_left_sidebar = !state.show_left_sidebar;
+        }
+        ShortcutAction::ToggleExplorer => {
+            state.focus_mode = false;
+            state.show_right_explorer = !state.show_right_explorer;
+            if state.show_right_explorer {
+                state.sync_explorer_for_selected();
+            }
+        }
+        ShortcutAction::FocusComposer => {
+            state.focus_composer = true;
+        }
+        ShortcutAction::ToggleDictation => {
+            state.toggle_dictation(ctx);
+        }
+        ShortcutAction::CycleTheme => {
+            let next = state.theme.next();
+            state.set_theme(ctx, next);
+        }
+        ShortcutAction::Stroll => {
+            if motion::is_calm() {
+                state.show_toast("No paseo in Zen mode");
+            } else {
+                stroll::open(ctx);
+            }
+        }
+        ShortcutAction::OpenTasks => {
+            if state.config.use_better_paseo_kanban() {
+                if state.active_view == ActiveView::BetterPaseoTasks {
+                    state.active_view = ActiveView::Conversation;
+                } else {
+                    state.open_view(ActiveView::BetterPaseoTasks);
+                }
+            }
+        }
+        ShortcutAction::OpenSettings => {
+            if state.active_view == ActiveView::Settings {
+                state.active_view = ActiveView::Conversation;
+            } else {
+                state.open_view(ActiveView::Settings);
+            }
+        }
+    }
+}
+
 fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
+    // Let the Settings Keyboard shortcuts recorder capture raw keys without firing app actions.
+    if state.keybinding_recorder.is_some() {
+        return;
+    }
     if state.terminal_has_focus(ctx) {
+        // Intercept terminal-safe split/zoom shortcuts and any user-remapped app shortcuts,
+        // leaving unmapped shell chords (Ctrl+C, Ctrl+D, Ctrl+W, Ctrl+K, Ctrl+[, etc.) untouched.
+        let modal_open = state.command_center.open
+            || state.add_project.open
+            || state.yolo_confirm_open
+            || state.detach_confirm_agent.is_some()
+            || state.loss_question.is_some()
+            || state.account_dialog.is_some()
+            || bug_reports::is_question_open(state)
+            || browser::is_dialog_open(state)
+            || explorer::is_diff_open(state)
+            || media::is_lightbox_open(ctx)
+            || mermaid::is_fullscreen_open(ctx)
+            || crate::markdown::is_file_preview_open(ctx)
+            || crate::plugin_aot::is_dialog_open(ctx)
+            || stroll::is_open(ctx)
+            || egui::Popup::is_any_open(ctx);
+        if !modal_open && state.quick_terminal.open_id().is_none() {
+            let split_visible = state.is_split_visible();
+            let kanban_on = state.config.use_better_paseo_kanban();
+            let qt_usable = quick_terminal::is_usable(state);
+            let qt_overridden = state
+                .config
+                .keybindings
+                .is_overridden(ShortcutAction::QuickTerminal);
+            let close_split_default = !state
+                .config
+                .keybindings
+                .is_overridden(ShortcutAction::CloseSplitPane);
+            let has_selected_agent = state.selected_agent_id.is_some();
+            let allowed = |action: ShortcutAction| match action {
+                ShortcutAction::CloseSplitPane
+                | ShortcutAction::ToggleMaximizePane
+                | ShortcutAction::UnsplitAll
+                | ShortcutAction::NextSplitPane
+                | ShortcutAction::PrevSplitPane => split_visible,
+                ShortcutAction::OpenTasks => kanban_on,
+                ShortcutAction::QuickTerminal => qt_usable && qt_overridden,
+                ShortcutAction::NewTabGroup => has_selected_agent,
+                _ => true,
+            };
+            let (triggered, armed_prefix, _) =
+                ctx.input_mut(|i| consume_keybinding_events(i, state, true, allowed));
+            if armed_prefix {
+                ctx.request_repaint_after(Duration::from_secs_f64(
+                    crate::keybindings::CHORD_TIMEOUT_SECS,
+                ));
+            }
+            let mut palette_toggle = None;
+            for action in triggered {
+                execute_shortcut_action(ctx, state, action, &mut palette_toggle);
+            }
+            if let Some(scope) = palette_toggle {
+                state.restore_theme_preview(ctx);
+                state.command_center.open_with_scope(scope);
+            }
+            // Keep legacy Ctrl+Alt+W alias for CloseSplitPane when default binding is active.
+            if split_visible && close_split_default {
+                ctx.input_mut(|i| {
+                    if i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
+                        && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
+                    {
+                        state.close_split_pane(pane);
+                    }
+                });
+            }
+        }
         return;
     }
     let editing = ctx.text_edit_focused();
     // egui has taken the focus by the time that Escape gets here.
     let was_editing = std::mem::replace(&mut state.was_editing, editing);
+    let chord_pending = state.chord_state.is_pending();
     let has_shortcut_or_nav_key = ctx.input(|i| {
         i.events.iter().any(|ev| {
             matches!(
@@ -2387,9 +2831,11 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                     modifiers,
                     key,
                     ..
-                } if modifiers.ctrl
+                } if chord_pending
+                    || modifiers.ctrl
                     || modifiers.command
                     || modifiers.alt
+                    || is_function_key(*key)
                     || (state.dictation.is_recording() && *key == Key::Enter)
                     || matches!(
                         key,
@@ -2409,18 +2855,18 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         ScrollKey::clear(ctx);
         return;
     }
-    let mut cycle_theme = false;
-    let mut stroll = false;
-    let mut toggle_vibe = false;
-    let mut toggle_zen = false;
-    let mut toggle_dictation = false;
     let mut finish_dictation = false;
     let mut cancel_dictation = false;
-    let mut next_attention = false;
     let mut palette_toggle: Option<CommandScope> = None;
     let mut close_palette = false;
+    let on_stroll = stroll::is_open(ctx);
+    // A page can ask a question of its own.
+    let has_dialog = !state.command_center.open && !on_stroll && ctx.memory(|m| m.top_modal_layer().is_some());
     // An open menu closes itself on Escape.
-    let covered = state.add_project.open
+    let covered = has_dialog
+        || state.add_project.open
+        || state.manager.dictation.open
+        || state.manager.rename_open
         || state.yolo_confirm_open
         || state.detach_confirm_agent.is_some()
         || state.loss_question.is_some()
@@ -2435,33 +2881,83 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         || crate::markdown::is_file_preview_open(ctx)
         || crate::plugin_aot::is_dialog_open(ctx)
         || (state.active_view == ActiveView::Processes && state.process_page.has_prompt());
-    let on_stroll = stroll::is_open(ctx);
     let overlay_open = covered
         || on_stroll
         || completions::is_open(ctx)
         || egui::Popup::is_any_open(ctx);
     let on_board = on_board(state);
     let slash_searches = !on_board && !editing;
+    let search_escape = state.active_view == ActiveView::Settings
+        && !state.dictation.is_recording()
+        && !state.dictation.is_transcribing()
+        && settings::search_wants_escape(ctx);
     // Its form goes from one question to the next with the keys for Back and Forward.
     let asks_questions = state.pending_permissions_for_selected().iter().any(|request| request.questions().is_some());
 
-    ctx.input_mut(|i| {
-        // Most specific modifiers first: Ctrl+Alt+T before Ctrl+T, Ctrl+Shift+Tab before Ctrl+Tab.
-        if i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::T) {
-            cycle_theme = true;
+    let split_visible = state.is_split_visible();
+    let kanban_on = state.config.use_better_paseo_kanban();
+    let qt_usable = quick_terminal::is_usable(state);
+    let qt_overridden = state
+        .config
+        .keybindings
+        .is_overridden(ShortcutAction::QuickTerminal);
+    let close_split_default = !state
+        .config
+        .keybindings
+        .is_overridden(ShortcutAction::CloseSplitPane);
+    let has_selected_agent = state.selected_agent_id.is_some();
+
+    let allowed = |action: ShortcutAction| {
+        if covered {
+            return action == ShortcutAction::CycleTheme;
         }
+        if on_stroll {
+            return matches!(
+                action,
+                ShortcutAction::CycleTheme
+                    | ShortcutAction::NextAttention
+                    | ShortcutAction::CommandCenter
+                    | ShortcutAction::CommandCenterCommands
+            );
+        }
+        match action {
+            ShortcutAction::CloseSplitPane
+            | ShortcutAction::ToggleMaximizePane
+            | ShortcutAction::UnsplitAll
+            | ShortcutAction::NextSplitPane
+            | ShortcutAction::PrevSplitPane => split_visible,
+            ShortcutAction::OpenTasks => kanban_on,
+            ShortcutAction::QuickTerminal => qt_usable && qt_overridden,
+            ShortcutAction::NewTabGroup => has_selected_agent,
+            _ => true,
+        }
+    };
+
+    let mut triggered_actions = Vec::new();
+    let mut armed_prefix = false;
+
+    ctx.input_mut(|i| {
+        let (matched, prefix, consumed) = consume_keybinding_events(i, state, false, allowed);
+        if prefix {
+            armed_prefix = true;
+        }
+        if consumed && !matched.iter().any(|a| {
+            matches!(
+                a,
+                ShortcutAction::CommandCenter
+                    | ShortcutAction::CommandCenterCommands
+                    | ShortcutAction::CommandCenterFiles
+            )
+        }) {
+            close_palette = true;
+        }
+        triggered_actions = matched;
+
         // The rest acts on what the dialog or the picture covers.
         if covered {
             return;
         }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::I) {
-            next_attention = true;
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K) {
-            palette_toggle = Some(CommandScope::Commands);
-        } else if i.consume_key(Modifiers::COMMAND, Key::K)
-            || (slash_searches && take_slash(i))
-        {
+        if slash_searches && take_slash(i) {
             palette_toggle = Some(CommandScope::All);
         }
         if on_stroll {
@@ -2495,23 +2991,6 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 state.step_workspace(1);
             }
         }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P) {
-            stroll = true;
-        } else if i.consume_key(Modifiers::COMMAND, Key::P) {
-            palette_toggle = Some(CommandScope::Files);
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
-            state.focus_mode = !state.focus_mode;
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::J) {
-            toggle_vibe = true;
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
-            toggle_zen = true;
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::D) {
-            toggle_dictation = true;
-        }
         if state.dictation.is_recording()
             && !state.command_center.open
             && !overlay_open
@@ -2521,15 +3000,6 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
         if state.active_view == ActiveView::Conversation && !state.command_center.open {
             find::take_keys(i, state);
-        }
-        if state.config.use_better_paseo_kanban()
-            && i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y)
-        {
-            if state.active_view == ActiveView::BetterPaseoTasks {
-                state.active_view = ActiveView::Conversation;
-            } else {
-                state.open_view(ActiveView::BetterPaseoTasks);
-            }
         }
         // The first of each pair has more modifiers, so it goes first.
         if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab)
@@ -2541,78 +3011,19 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         {
             tabs::step_tab(state, 1);
         }
-        if state.is_split() && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Backslash) {
-            state.unsplit_all(None);
-        } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Backslash)
-            // Shift makes a `|` of it on a keyboard.
-            || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Pipe)
-        {
-            state.split_active(crate::tabs_layout::SplitAxis::Vertical, None);
-        } else if i.consume_key(Modifiers::COMMAND, Key::Backslash) {
-            state.split_active(crate::tabs_layout::SplitAxis::Horizontal, None);
-        }
-        if state.is_split() && i.consume_key(Modifiers::COMMAND, Key::CloseBracket) {
-            state.focus_next_split_pane(1);
-        }
-        if state.is_split() && i.consume_key(Modifiers::COMMAND, Key::OpenBracket) {
-            state.focus_next_split_pane(-1);
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)
-            && let Some(cur) = state.selected_agent_id.clone()
-        {
-            let gid = state.create_tab_group(Some(cur), None);
-            if let Some(g) = state.tab_groups.get(&gid) {
-                state.show_toast(format!("Added to {}. Right-click the group to rename it.", g.name));
-            }
-        }
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M) {
-            if state.broadcast.active {
-                state.clear_broadcast();
-                state.show_toast("Cleared multi-send");
-            } else if state.is_split() {
-                state.broadcast_to_split_panes();
-            } else {
-                state.broadcast_to_open_tabs();
-            }
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::N) {
-            state.open_new_agent_in_workspace(None);
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::T) {
-            let ws = state.selected_workspace_id.clone();
-            state.open_new_agent_in_workspace(ws);
-        }
-        if state.is_split()
-            && (i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
-                || i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::W))
+        // Legacy Ctrl+Alt+W alias for closing the active split pane when default binding is active.
+        if state.is_split_visible()
+            && close_split_default
+            && i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::W)
             && let Some(pane) = state.split_layout.as_ref().map(|l| l.active_pane)
         {
             state.close_split_pane(pane);
-        } else if i.consume_key(Modifiers::COMMAND, Key::W) {
-            if state.active_view == ActiveView::Browser {
-                browser::close_active_tab(state);
-            } else if let Some(cur) = state.selected_agent_id.clone() {
-                state.ask_to_close_tab(&cur);
-            }
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::B) {
-            state.focus_mode = false;
-            state.show_left_sidebar = !state.show_left_sidebar;
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::E) {
-            state.focus_mode = false;
-            state.show_right_explorer = !state.show_right_explorer;
-            if state.show_right_explorer {
-                state.sync_explorer_for_selected();
-            }
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::L) {
-            state.focus_composer = true;
         }
         // Escape: topmost overlay first. It cancels a running agent only in Conversation with
         // nothing open.
         if !state.command_center.open
             && !overlay_open
+            && !search_escape
             && i.consume_key(Modifiers::NONE, Key::Escape)
         {
             if state.dictation.is_recording() || state.dictation.is_transcribing() {
@@ -2664,7 +3075,7 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
                 }
             }
         }
-        // Ctrl+1..9 opens a workspace as the sidebar lists them, Alt+1..9 a tab
+        // Cmd/Ctrl+1..9 opens a visible workspace as the sidebar lists them, Alt+1..9 a tab
         let num_keys = [
             Key::Num1,
             Key::Num2,
@@ -2698,12 +3109,22 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         }
     });
 
-    if next_attention { sidebar::next_attention(state); }
+    if armed_prefix {
+        ctx.request_repaint_after(Duration::from_secs_f64(
+            crate::keybindings::CHORD_TIMEOUT_SECS,
+        ));
+    }
+    for action in triggered_actions {
+        execute_shortcut_action(ctx, state, action, &mut palette_toggle);
+    }
+
     if let Some(scope) = palette_toggle {
         if state.command_center.open && state.command_center.scope == scope {
             state.close_command_center(ctx);
         } else {
             state.restore_theme_preview(ctx);
+            // A menu would stay open below the palette.
+            egui::Popup::close_all(ctx);
             state.command_center.open_with_scope(scope);
         }
     } else if close_palette {
@@ -2721,29 +3142,10 @@ fn handle_shortcuts(ctx: &egui::Context, state: &mut AppState) {
         key.set(ctx);
     }
 
-    if stroll {
-        if motion::is_calm() {
-            state.show_toast("No paseo in Zen mode");
-        } else {
-            stroll::open(ctx);
-        }
-    }
-    if toggle_vibe {
-        state.toggle_vibe_mode(ctx);
-    }
-    if toggle_zen {
-        state.toggle_zen_mode(ctx);
-    }
     if cancel_dictation {
         state.cancel_dictation(ctx);
     } else if finish_dictation {
         state.finish_dictation(ctx);
-    } else if toggle_dictation {
-        state.toggle_dictation(ctx);
-    }
-    if cycle_theme {
-        let next = state.theme.next();
-        state.set_theme(ctx, next);
     }
 }
 
@@ -2860,6 +3262,47 @@ fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2) {
     if undo && let Some(workspace_id) = state.toast_undo.take() {
         state.undo_archive(workspace_id);
     }
+}
+
+/// Shows a compact status pill while waiting for the second key of a multi-key chord.
+fn show_chord_indicator(ctx: &egui::Context, state: &AppState, anchor: Pos2) {
+    let Some(label) = state.chord_state.pending_label() else {
+        return;
+    };
+    let p = state.palette;
+    let pos = if state.toast.is_some() {
+        anchor - Vec2::new(0.0, ui_row(44.0))
+    } else {
+        anchor
+    };
+    egui::Area::new(egui::Id::unique("paseo_chord_indicator"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            let frame = egui::Frame::new()
+                .fill(p.surface2)
+                .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.65)))
+                .corner_radius(CornerRadius::same(8))
+                .shadow(ui.visuals().popup_shadow)
+                .inner_margin(egui::Margin::symmetric(12, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let icon_pos = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover()).0.center();
+                        paint_icon(ui, Icon::KeyRound, icon_pos, 14.0, p.accent_bright);
+                        ui.label(
+                            RichText::new(format!("Waiting for next key: {label}"))
+                                .size(ui_px(12.5))
+                                .color(p.foreground),
+                        );
+                    });
+                });
+            if let Some(g) = p.glass {
+                glass::paint_glass_overlay_chrome(ui.painter(), frame.response.rect, 8.0, g, 0.9);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -3187,6 +3630,22 @@ mod tests {
     }
 
     #[test]
+    fn escape_clears_settings_search_and_keeps_it_ready_for_typing() {
+        use crate::config::SettingsLevel;
+        let (ctx, mut state) = test_ctx_and_state();
+        state.active_view = ActiveView::Settings;
+        state.config.settings_level = SettingsLevel::Simple;
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, press_with(Key::F, Modifiers::COMMAND));
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("sidebar".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        run_pass(&ctx, &mut state, vec![egui::Event::Text("bubble".into())]);
+        run_pass(&ctx, &mut state, key_press(Key::Enter));
+        assert_eq!(state.config.settings_level, SettingsLevel::Standard);
+    }
+
+    #[test]
     fn escape_on_the_board_closes_the_details_first() {
         let (ctx, mut state) = test_ctx_and_state();
         state.active_view = ActiveView::BetterPaseoTasks;
@@ -3217,6 +3676,23 @@ mod tests {
     }
 
     #[test]
+    fn escape_answers_the_question_of_a_page_and_keeps_the_page() {
+        let (ctx, mut state) = test_ctx_and_state();
+        settings::open_local_daemon_section();
+        state.active_view = ActiveView::Settings;
+        run_pass(&ctx, &mut state, Vec::new());
+        state.daemon_control.ask_confirm(settings::daemon_control::ConfirmAction::Stop);
+        run_pass(&ctx, &mut state, Vec::new());
+
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert!(!state.daemon_control.has_modal());
+        assert_eq!(state.active_view, ActiveView::Settings);
+        run_pass(&ctx, &mut state, Vec::new());
+        run_pass(&ctx, &mut state, key_press(Key::Escape));
+        assert_eq!(state.active_view, ActiveView::Conversation);
+    }
+
+    #[test]
     fn escape_closes_a_linked_document_and_nothing_behind_it() {
         let (ctx, mut state) = test_ctx_and_state();
         state.active_view = ActiveView::BetterPaseoTasks;
@@ -3228,6 +3704,24 @@ mod tests {
         run_pass(&ctx, &mut state, key_press(Key::Escape));
         assert!(!crate::markdown::is_file_preview_open(&ctx));
         assert_eq!(state.active_view, ActiveView::BetterPaseoTasks);
+    }
+
+    #[test]
+    fn the_palette_closes_an_open_menu() {
+        let (ctx, mut state) = test_ctx_and_state();
+        egui::Popup::open_id(&ctx, egui::Id::new("a menu"));
+        let ctrl_k = egui::Event::Key {
+            key: Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        let raw = raw_input(vec![egui::Event::ModifiersChanged(Modifiers::COMMAND), ctrl_k]);
+        let output = ctx.run_ui(raw, |ui| handle_shortcuts(ui.ctx(), &mut state));
+        output.drop_without_applying_deltas();
+        assert!(state.command_center.open);
+        assert!(!egui::Popup::is_any_open(&ctx));
     }
 
     #[test]
@@ -3733,15 +4227,15 @@ mod tests {
         // Re-open Feature tour from Settings header button, try Vista Aero, then discard.
         click("Feature tour", &mut state);
         assert!(state.setup.is_some());
-        click("Vista Aero", &mut state);
+        click("Windows Vista Aero", &mut state);
         click("Discard theme", &mut state);
         assert!(state.setup.is_none());
         assert_eq!(state.config.theme, crate::theme::ThemeKind::PaseoDark);
 
         // Re-open, switch to Liquid Glass, click another feature card, and save via Done.
         click("Feature tour", &mut state);
-        click("Liquid Glass", &mut state);
-        click("Multi-agent orchestration", &mut state);
+        click("macOS Liquid Glass", &mut state);
+        click("Several agents", &mut state);
         click("Done", &mut state);
         assert!(state.setup.is_none());
         assert_eq!(state.config.theme, crate::theme::ThemeKind::LiquidGlass);
@@ -4151,6 +4645,186 @@ mod tests {
         state.enter_vibe_mode(&ctx);
         run_pass(&ctx, &mut state, keys());
         assert!(!state.config.zen_mode && state.vibe.active, "it works in Vibe mode too");
+    }
+
+    #[test]
+    fn zen_and_vibe_buttons_render_in_sidebar_footer_and_morph_vibe_in_place() {
+        let (ctx, mut state) = quiet();
+        state.config.animate_interface = false;
+        ctx.enable_accesskit();
+
+        let buttons_matching = |state: &mut AppState, prefix: &str| -> Vec<(String, Rect)> {
+            state.changes.everything();
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.take().expect("accessible names");
+            update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let label = node.label()?;
+                    let rect = node.bounds()?;
+                    label.starts_with(prefix).then(|| {
+                        (
+                            label.to_owned(),
+                            Rect::from_min_max(
+                                Pos2::new(rect.x0 as f32, rect.y0 as f32),
+                                Pos2::new(rect.x1 as f32, rect.y1 as f32),
+                            ),
+                        )
+                    })
+                })
+                .collect()
+        };
+
+        let bar_top = titlebar::top_offset(&state);
+        let inset = if titlebar::is_active(&state) { titlebar::RESIZE_BORDER } else { 0.0 };
+        let sidebar_right = inset + state.left_sidebar_width;
+
+        // With sidebar visible, both Zen and Vibe sit in the bottom-left sidebar footer, not the top bar.
+        let zen_btns = buttons_matching(&mut state, "Zen mode");
+        assert_eq!(zen_btns.len(), 1, "expected exactly one Zen button: {zen_btns:?}");
+        let zen_rect = zen_btns[0].1;
+        assert!(
+            zen_rect.right() <= sidebar_right && zen_rect.top() > 750.0,
+            "Zen button should be in bottom-left sidebar footer: {zen_rect:?}"
+        );
+        assert!(zen_rect.top() > bar_top + BAR_HEIGHT, "Zen button must not be in top bar");
+
+        let vibe_btns = buttons_matching(&mut state, "Vibe mode");
+        assert_eq!(vibe_btns.len(), 1, "expected exactly one Vibe button: {vibe_btns:?}");
+        let vibe_rect = vibe_btns[0].1;
+        assert!(
+            vibe_rect.right() <= sidebar_right && vibe_rect.top() > 750.0,
+            "Vibe button should be in bottom-left sidebar footer: {vibe_rect:?}"
+        );
+        assert!(vibe_rect.top() > bar_top + BAR_HEIGHT, "Vibe button must not be in top bar");
+
+        // Clicking the footer Vibe button enters Vibe mode; minimizing morphs it in-place without duplication.
+        click_at(&ctx, &mut state, vibe_rect.center());
+        assert!(state.vibe.active);
+        state.minimize_vibe_mode(&ctx);
+        assert!(state.vibe.minimized);
+
+        let min_vibe_btns = buttons_matching(&mut state, "Vibe mode");
+        assert_eq!(
+            min_vibe_btns.len(),
+            1,
+            "minimized Vibe orb must replace the static footer Vibe button without duplication: {min_vibe_btns:?}"
+        );
+        assert!(
+            min_vibe_btns[0].0.starts_with("Vibe mode minimized"),
+            "expected minimized dock orb label, got {:?}",
+            min_vibe_btns[0].0
+        );
+        assert_eq!(
+            min_vibe_btns[0].1.center(),
+            vibe_rect.center(),
+            "minimized Vibe orb should occupy the exact same footer slot"
+        );
+
+        // Exiting Vibe mode restores the static footer Vibe button in the same slot.
+        state.exit_vibe_mode(&ctx);
+        let restored_vibe_btns = buttons_matching(&mut state, "Vibe mode");
+        assert_eq!(restored_vibe_btns.len(), 1);
+        assert_eq!(restored_vibe_btns[0].1.center(), vibe_rect.center());
+
+        // At minimum sidebar width (220 pt) with YOLO on, all 8 footer controls stay non-overlapping.
+        state.left_sidebar_width = 220.0;
+        let prefixes = [
+            "Help and diagnostics",
+            "Zen mode",
+            "Vibe mode",
+            "YOLO mode",
+            "Restart",
+            "Refresh",
+            "Theme",
+            "Settings",
+        ];
+        let rects: Vec<(&str, Rect)> = prefixes
+            .iter()
+            .map(|prefix| {
+                let found = buttons_matching(&mut state, prefix);
+                assert_eq!(found.len(), 1, "expected one footer button for {prefix}: {found:?}");
+                (*prefix, found[0].1)
+            })
+            .collect();
+        for pair in rects.windows(2) {
+            assert!(
+                pair[0].1.right() <= pair[1].1.left() + 0.5,
+                "footer button {} ({:?}) overlaps {} ({:?}) at 220 pt sidebar width",
+                pair[0].0,
+                pair[0].1,
+                pair[1].0,
+                pair[1].1,
+            );
+        }
+    }
+
+    #[test]
+    fn zen_and_vibe_fall_back_to_top_bar_when_sidebar_is_hidden() {
+        let (ctx, mut state) = quiet();
+        state.config.animate_interface = false;
+        state.show_left_sidebar = false;
+        ctx.enable_accesskit();
+
+        let buttons_matching = |state: &mut AppState, prefix: &str| -> Vec<(String, Rect)> {
+            state.changes.everything();
+            let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            let update = out.platform_output.accesskit_update.take().expect("accessible names");
+            update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let label = node.label()?;
+                    let rect = node.bounds()?;
+                    label.starts_with(prefix).then(|| {
+                        (
+                            label.to_owned(),
+                            Rect::from_min_max(
+                                Pos2::new(rect.x0 as f32, rect.y0 as f32),
+                                Pos2::new(rect.x1 as f32, rect.y1 as f32),
+                            ),
+                        )
+                    })
+                })
+                .collect()
+        };
+
+        let bar_top = titlebar::top_offset(&state);
+
+        let zen_btns = buttons_matching(&mut state, "Zen mode");
+        assert_eq!(zen_btns.len(), 1, "expected fallback Zen button in top bar: {zen_btns:?}");
+        assert!(
+            zen_btns[0].1.top() >= bar_top && zen_btns[0].1.bottom() <= bar_top + BAR_HEIGHT + 4.0,
+            "fallback Zen button should be in top bar: {:?}",
+            zen_btns[0].1
+        );
+        click_at(&ctx, &mut state, zen_btns[0].1.center());
+        assert!(state.config.zen_mode);
+        click_at(&ctx, &mut state, zen_btns[0].1.center());
+        assert!(!state.config.zen_mode);
+
+        let vibe_btns = buttons_matching(&mut state, "Vibe mode");
+        assert_eq!(vibe_btns.len(), 1, "expected fallback Vibe button in top bar: {vibe_btns:?}");
+        let vibe_rect = vibe_btns[0].1;
+        assert!(
+            vibe_rect.top() >= bar_top && vibe_rect.bottom() <= bar_top + BAR_HEIGHT + 4.0,
+            "fallback Vibe button should be in top bar: {vibe_rect:?}"
+        );
+
+        // Minimizing Vibe while sidebar is hidden replaces the top-bar Vibe button with the dock orb in-place.
+        state.enter_vibe_mode(&ctx);
+        state.minimize_vibe_mode(&ctx);
+        let min_vibe_btns = buttons_matching(&mut state, "Vibe mode");
+        assert_eq!(
+            min_vibe_btns.len(),
+            1,
+            "minimized Vibe orb must replace fallback top-bar Vibe button without duplication: {min_vibe_btns:?}"
+        );
+        assert!(min_vibe_btns[0].0.starts_with("Vibe mode minimized"));
+        assert_eq!(min_vibe_btns[0].1.center(), vibe_rect.center());
     }
 
     #[test]
@@ -4976,8 +5650,40 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_a_connection_does_not_claim_to_be_empty() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.agents.clear();
+        state.rebuild_sorted_agents();
+        let pages = [
+            (ActiveView::BetterPaseoTasks, "No tasks yet"),
+            (ActiveView::Map, "No workspaces yet"),
+            (ActiveView::Sweep, "Nothing to sweep"),
+            (ActiveView::Subscriptions, "No accounts"),
+            (ActiveView::Processes, "Resources not available"),
+        ];
+        state.remote_resources.unsupported = Some("not on this daemon".into());
+        for (view, empty) in pages {
+            for connected in [false, true] {
+                state.connection = match connected {
+                    true => ConnectionState::Connected(Default::default()),
+                    false => ConnectionState::Disconnected("Connection refused".into()),
+                };
+                state.active_view = view;
+                run_pass(&ctx, &mut state, Vec::new());
+                let (shapes, _) = shapes_and_page(&mut state, &ctx);
+                let shows = |wanted: &str| {
+                    shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == wanted))
+                };
+                assert_eq!(shows(empty), connected, "{empty}");
+                assert_eq!(shows("Connection settings"), !connected, "{empty}");
+            }
+        }
+    }
+
+    #[test]
     fn the_empty_states_of_pages_are_at_the_same_height() {
         let (ctx, mut state) = test_ctx_and_state();
+        state.connection = ConnectionState::Connected(Default::default());
         state.agents.clear();
         state.rebuild_sorted_agents();
         let pages = [
@@ -6687,9 +7393,11 @@ mod tests {
         assert_eq!(window_title(&state), "Settings - TurboPaseo");
         state.active_view = ActiveView::Processes;
         assert_eq!(window_title(&state), "Resources - TurboPaseo");
+        state.active_view = ActiveView::Sweep;
+        assert_eq!(window_title(&state), "Sweep - TurboPaseo");
         state.active_view = ActiveView::NewWorkspace;
         state.new_workspace.workspace_id = None;
-        assert_eq!(window_title(&state), "New Workspace - TurboPaseo");
+        assert_eq!(window_title(&state), "New workspace - TurboPaseo");
 
         // Vibe mode takes precedence.
         state.vibe.active = true;
@@ -6764,5 +7472,512 @@ mod tests {
         state.open_view(ActiveView::Settings);
         assert_eq!(run_titles(&mut state), vec!["Settings - TurboPaseo".to_owned()]);
         assert!(run_titles(&mut state).is_empty());
+    }
+
+    #[test]
+    fn toggling_experimental_setting_in_settings_view_invalidates_panes() {
+        let (ctx, mut state) = test_ctx_and_state();
+        ctx.enable_accesskit();
+        state.config.settings_level = crate::config::SettingsLevel::Experimental;
+        state.active_view = ActiveView::Settings;
+        settings::open_experimental_section();
+        let p = Palette::for_theme(ThemeKind::Light);
+        let mut time = 0.0;
+
+        let run_settings = |ctx: &egui::Context,
+                            state: &mut AppState,
+                            time: &mut f64,
+                            events: Vec<egui::Event>|
+         -> Vec<(String, Pos2)> {
+            *time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 900.0))),
+                time: Some(*time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_settings(ui, state, &p);
+                });
+            });
+            let update = out
+                .platform_output
+                .accesskit_update
+                .take()
+                .expect("accesskit nodes");
+            out.textures_delta.clear();
+            update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let bounds = node.bounds()?;
+                    let center = Pos2::new(
+                        (bounds.x0 + bounds.x1) as f32 * 0.5,
+                        (bounds.y0 + bounds.y1) as f32 * 0.5,
+                    );
+                    Some((node.label()?.to_owned(), center))
+                })
+                .collect()
+        };
+
+        let controls = run_settings(&ctx, &mut state, &mut time, Vec::new());
+        let toggle_pos = controls
+            .iter()
+            .find(|(name, _)| name == "Porffor AOT compiled plugins")
+            .unwrap_or_else(|| panic!("missing Experimental toggle in {controls:?}"))
+            .1;
+        state.changes = crate::pane::Changes::default();
+        assert!(!state.config.experimental_aot_plugins);
+
+        time += 1.0;
+        run_settings(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerMoved(toggle_pos)],
+        );
+        run_settings(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerButton {
+                pos: toggle_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_settings(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerButton {
+                pos: toggle_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        assert!(state.config.experimental_aot_plugins);
+        assert!(
+            state.changes != crate::pane::Changes::default(),
+            "toggling an experimental flag must invalidate panes"
+        );
+    }
+
+    #[test]
+    fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits_or_cancels() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_ev_tx, ev_rx) = crossbeam_channel::unbounded();
+        state.client = Some(crate::client::DaemonClientHandle {
+            cmd_tx: tx,
+            event_rx: ev_rx,
+        });
+        state.connection = ConnectionState::Connected(Default::default());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            name: Some("Paseo Manager".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        state.manager.agent_id = Some("mgr-agent-1".into());
+        state.composer_text = "draft text".into();
+        state.focus_composer = true;
+        run_pass(&ctx, &mut state, vec![]);
+
+        let shortcut_mod = if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD
+        } else {
+            Modifiers::ALT
+        };
+
+        let run_frame = |now: f64, events: Vec<egui::Event>, state: &mut AppState| {
+            let mut input = raw_input(events);
+            input.time = Some(now);
+            input.focused = true;
+            ctx.run_ui(input, |ui| render_app(ui, state))
+                .textures_delta
+                .clear();
+        };
+
+        // 1. Bare Space does NOT trigger Manager dictation and keeps normal typing intact.
+        run_frame(
+            1.0,
+            vec![
+                egui::Event::Key {
+                    key: Key::Space,
+                    physical_key: Some(Key::Space),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::Text(" ".into()),
+            ],
+            &mut state,
+        );
+        run_frame(
+            1.1,
+            vec![egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            &mut state,
+        );
+        assert!(!state.manager.dictation.open);
+        assert_eq!(state.composer_text, "draft text ");
+
+        // 2. Platform shortcut (Cmd+Space on macOS, Alt+Space on Linux/Windows) opens the
+        //    centered Manager dictation overlay even while focused in a non-empty composer,
+        //    without inserting a space into the composer.
+        run_frame(
+            2.0,
+            vec![
+                egui::Event::Key {
+                    key: Key::Space,
+                    physical_key: Some(Key::Space),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: shortcut_mod,
+                },
+                egui::Event::Text(" ".into()),
+            ],
+            &mut state,
+        );
+        assert!(state.manager.dictation.open);
+        assert!(matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. })));
+        assert_eq!(state.composer_text, "draft text ");
+
+        // 3. Releasing after hold threshold finalizes dictation and auto-sends to Manager agent.
+        run_frame(
+            2.35,
+            vec![egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: false,
+                repeat: false,
+                modifiers: shortcut_mod,
+            }],
+            &mut state,
+        );
+        assert!(state.manager.dictation.auto_send_on_final);
+        state.handle_manager_dictation_final(&ctx, "pin workspace api to top".into());
+        assert!(!state.manager.dictation.open);
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                UiCommand::SendMessage { agent_id, text, .. }
+                    if agent_id == "mgr-agent-1" && text == "pin workspace api to top"
+            )),
+            "expected SendMessage directly to Manager agent, got {cmds:?}"
+        );
+
+        // 4. Re-opening and pressing Escape cancels cleanly without sending.
+        run_frame(
+            3.0,
+            vec![egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: true,
+                repeat: false,
+                modifiers: shortcut_mod,
+            }],
+            &mut state,
+        );
+        assert!(state.manager.dictation.open);
+        run_frame(
+            3.05,
+            vec![
+                egui::Event::Key {
+                    key: Key::Space,
+                    physical_key: Some(Key::Space),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: Some(Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            &mut state,
+        );
+        assert!(!state.manager.dictation.open);
+        while let Ok(cmd) = rx.try_recv() {
+            assert!(
+                !matches!(cmd, UiCommand::SendMessage { .. }),
+                "Escape cancel must not send a message: {cmd:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn split_pane_maximize_shortcut_toggles_non_destructively_and_preserves_ratios() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for id in ["agent-1", "agent-2"] {
+            let snap = AgentSnapshot {
+                id: id.into(),
+                provider: "claude".into(),
+                cwd: "/tmp/repo".into(),
+                status: "idle".into(),
+                title: Some(format!("Task {id}")),
+                ..Default::default()
+            };
+            state
+                .agents
+                .insert(id.into(), AgentEntry::from_snapshot(snap, None));
+        }
+        state.rebuild_sorted_agents();
+        state.open_tabs = vec!["agent-0".into(), "agent-1".into(), "agent-2".into()];
+
+        state.split_active(crate::tabs_layout::SplitAxis::Horizontal, Some("agent-1".into()));
+        let active = state.split_layout.as_ref().unwrap().active_pane;
+        state.split_pane(active, crate::tabs_layout::SplitAxis::Vertical, Some("agent-2".into()));
+        state
+            .split_layout
+            .as_mut()
+            .unwrap()
+            .set_ratio_at_path(&[], 0.35);
+        state
+            .split_layout
+            .as_mut()
+            .unwrap()
+            .set_ratio_at_path(&[true], 0.65);
+        let original_root = state.split_layout.as_ref().unwrap().root.clone();
+
+        // Ctrl+Shift+Enter maximizes the active split pane without mutating the split tree.
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Enter, Modifiers::COMMAND | Modifiers::SHIFT),
+        );
+        assert!(state.is_split_pane_maximized());
+        assert_eq!(state.split_layout.as_ref().unwrap().root, original_root);
+
+        // Pressing Ctrl+Shift+Enter again restores the exact previous split tree and ratios.
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Enter, Modifiers::COMMAND | Modifiers::SHIFT),
+        );
+        assert!(!state.is_split_pane_maximized());
+        assert_eq!(state.split_layout.as_ref().unwrap().root, original_root);
+
+        // Closing the maximized pane clears maximized state cleanly.
+        run_pass(
+            &ctx,
+            &mut state,
+            press_with(Key::Enter, Modifiers::COMMAND | Modifiers::SHIFT),
+        );
+        assert!(state.is_split_pane_maximized());
+        let max_pane = state
+            .split_layout
+            .as_ref()
+            .unwrap()
+            .maximized_pane()
+            .unwrap();
+        state.close_split_pane(max_pane);
+        assert!(!state.is_split_pane_maximized());
+        assert!(state.is_split());
+    }
+
+    #[test]
+    fn modifier_hold_shows_workspace_badges_after_150ms_and_clears_on_blur() {
+        let (ctx, mut state) = test_ctx_and_state();
+        for (i, id) in ["ws-1", "ws-2"].into_iter().enumerate() {
+            let ws: crate::protocol::WorkspaceDescriptor = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "projectDisplayName": "repo",
+                "workspaceDirectory": format!("/tmp/repo-{i}"),
+                "name": format!("Workspace {}", i + 1),
+                "branch": format!("branch-{}", i + 1)
+            }))
+            .unwrap();
+            state.workspaces.insert(id.into(), ws);
+        }
+        state.rebuild_sorted_workspaces();
+        state.sidebar_tree.mark_dirty();
+
+        let step = |time: f64, focused: bool, modifiers: Modifiers, mut events: Vec<egui::Event>, st: &mut AppState| {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let input = egui::RawInput {
+                time: Some(time),
+                focused,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, st));
+            out.textures_delta.clear();
+        };
+
+        // Hold Command/Ctrl at t=1.0 -> not shown yet at t=1.10 (100 ms).
+        step(1.0, true, Modifiers::COMMAND, Vec::new(), &mut state);
+        assert!(!state.jump_hints.shown);
+        step(1.10, true, Modifiers::COMMAND, Vec::new(), &mut state);
+        assert!(!state.jump_hints.shown);
+
+        // At t=1.16 (160 ms >= 150 ms) -> badges are shown.
+        step(1.16, true, Modifiers::COMMAND, Vec::new(), &mut state);
+        assert!(state.jump_hints.shown);
+
+        // Window blur immediately clears badges.
+        step(
+            1.20,
+            false,
+            Modifiers::COMMAND,
+            vec![egui::Event::WindowFocused(false)],
+            &mut state,
+        );
+        assert!(!state.jump_hints.shown);
+    }
+
+    #[test]
+    fn custom_multi_key_chord_triggers_within_timeout_and_expires_after() {
+        let (ctx, mut state) = test_ctx_and_state();
+        state.config.keybindings.set_binding(
+            ShortcutAction::CommandCenter,
+            crate::keybindings::KeyChord::parse("Ctrl+Shift+O").unwrap(),
+        );
+        state.config.keybindings.set_binding(
+            ShortcutAction::OpenSettings,
+            crate::keybindings::KeyChord::parse("Ctrl+K, Ctrl+S").unwrap(),
+        );
+
+        let press_at = |time: f64, key: Key, modifiers: Modifiers, st: &mut AppState| {
+            let input = egui::RawInput {
+                time: Some(time),
+                focused: true,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))),
+                events: vec![
+                    egui::Event::ModifiersChanged(modifiers),
+                    egui::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    },
+                ],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, st));
+            out.textures_delta.clear();
+        };
+
+        // First key arms the chord without opening Settings yet.
+        press_at(5.0, Key::K, Modifiers::COMMAND, &mut state);
+        assert!(state.chord_state.is_pending());
+        assert_ne!(state.active_view, ActiveView::Settings);
+
+        // Second key within 1.2s triggers OpenSettings.
+        press_at(5.6, Key::S, Modifiers::COMMAND, &mut state);
+        assert!(!state.chord_state.is_pending());
+        assert_eq!(state.active_view, ActiveView::Settings);
+
+        // Toggle back, arm again, and let 1.2s expire -> Ctrl+S no longer triggers.
+        state.active_view = ActiveView::Conversation;
+        press_at(10.0, Key::K, Modifiers::COMMAND, &mut state);
+        assert!(state.chord_state.is_pending());
+        press_at(11.5, Key::S, Modifiers::COMMAND, &mut state);
+        assert!(!state.chord_state.is_pending());
+        assert_ne!(state.active_view, ActiveView::Settings);
+    }
+
+    #[test]
+    fn settings_max_fps_change_updates_frame_pacer_and_reschedules_same_frame() {
+        let (ctx, mut state) = test_ctx_and_state();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Duration>::new()));
+        {
+            let seen = std::sync::Arc::clone(&seen);
+            ctx.set_request_repaint_callback(move |info| {
+                seen.lock().unwrap().push(info.delay);
+            });
+        }
+        {
+            let pacer = state.frame_pacer.clone();
+            ctx.map_request_repaint_callback(move |mut info| {
+                info.delay = pacer.pace_delay(info.delay);
+                info
+            });
+        }
+
+        // Start at 15 FPS on Settings -> Appearance.
+        state.config.max_fps = Some(15);
+        state.sync_max_fps(&ctx);
+        assert_eq!(state.frame_pacer.max_fps(), Some(15));
+        state.active_view = ActiveView::Settings;
+        state.focus_composer = false;
+
+        let run_settings = |state: &mut AppState, events: Vec<egui::Event>| {
+            state.frame_pacer.begin_frame();
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 3600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| render_app(ui, state));
+            out.textures_delta.clear();
+            out.shapes
+        };
+
+        let find_text = |shapes: &[egui::epaint::ClippedShape], needle: &str| -> Option<Pos2> {
+            fn walk(shape: &egui::Shape, needle: &str) -> Option<Pos2> {
+                match shape {
+                    egui::Shape::Text(text) if text.galley.text() == needle => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    egui::Shape::Vec(items) => items.iter().find_map(|s| walk(s, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| walk(&c.shape, needle))
+        };
+
+        // Ensure Appearance section is open and find the "Uncapped" preset button.
+        let shapes = run_settings(&mut state, Vec::new());
+        let uncapped = find_text(&shapes, "Uncapped").expect("Uncapped preset in Appearance");
+
+        // Simulate an active animation requesting an immediate repaint at 15 FPS (~66.7ms),
+        // then clicking "Uncapped" during the next frame: render_app must update SharedFramePacer
+        // and re-dispatch a 0ms repaint on that same frame without waiting for main.rs.
+        seen.lock().unwrap().clear();
+        let press = egui::Event::PointerButton {
+            pos: uncapped,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        let release = egui::Event::PointerButton {
+            pos: uncapped,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = run_settings(&mut state, vec![egui::Event::PointerMoved(uncapped), press]);
+        ctx.request_repaint();
+        seen.lock().unwrap().clear();
+        let _ = run_settings(&mut state, vec![egui::Event::PointerMoved(uncapped), release]);
+
+        assert_eq!(state.config.max_fps, None);
+        assert_eq!(state.frame_pacer.max_fps(), None);
+        let delays = seen.lock().unwrap().clone();
+        assert!(
+            delays.contains(&Duration::ZERO),
+            "expected immediate 0ms reschedule on same frame when raising cap to Uncapped, got {delays:?}"
+        );
     }
 }

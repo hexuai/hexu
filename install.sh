@@ -38,14 +38,26 @@ else
   exit 1
 fi
 
-releases="${TP_GITHUB:-https://github.com}/$REPO/releases"
+github_base="${TP_GITHUB:-https://github.com}"
+github_base="${github_base%/}"
+releases="$github_base/$REPO/releases"
+if [ "$github_base" = "https://github.com" ]; then
+  api_base="https://api.github.com"
+else
+  api_base="$github_base"
+fi
 
 tmp_dir="$(mktemp -d)"
 new_tp="$BIN_DIR/.tp.$$"
 new_app=""
+old_app=""
+app_target=""
 disk=""
 cleanup() {
   if [ -n "$disk" ]; then hdiutil detach -quiet -force "$disk" </dev/null || true; fi
+  if [ -n "$old_app" ] && [ -n "$app_target" ] && [ -d "$old_app" ] && [ ! -e "$app_target" ]; then
+    mv "$old_app" "$app_target" || true
+  fi
   rm -rf "$tmp_dir" "$new_tp"
   if [ -n "$new_app" ]; then rm -rf "$new_app"; fi
 }
@@ -62,6 +74,137 @@ has_file() {
   esac
   printf '%s/download/%s/%s.sha256: HTTP %s\n' "$releases" "$1" "$2" "$code" >&2
   exit 1
+}
+
+# Prints the newest non-draft, non-prerelease tag containing asset $1 from GitHub's releases API,
+# or nothing when the API is unavailable or no matching release exists.
+api_release_with() {
+  if [ ! -f "$tmp_dir/releases.api.done" ]; then
+    curl -fsSL \
+      -H 'Accept: application/vnd.github+json' \
+      -H 'User-Agent: turbopaseo-install' \
+      "$api_base/repos/$REPO/releases?per_page=20" \
+      -o "$tmp_dir/releases.json" 2>/dev/null || rm -f "$tmp_dir/releases.json"
+    : >"$tmp_dir/releases.api.done"
+  fi
+  if [ ! -s "$tmp_dir/releases.json" ]; then
+    return 0
+  fi
+  awk -v target="$1" '
+    function cmp_tag(a, b,   ta, tb, na, nb, ia, ib, i, lim, va, vb, an, bn) {
+      ta = (substr(a, 1, 6) == "tpui-v") ? 1 : 0
+      tb = (substr(b, 1, 6) == "tpui-v") ? 1 : 0
+      if (ta != tb) return ta - tb
+      na = split(a, ia, /[^0-9]+/)
+      nb = split(b, ib, /[^0-9]+/)
+      va = 0
+      for (i = 1; i <= na; i++) if (ia[i] != "") { va++; an[va] = ia[i] + 0 }
+      vb = 0
+      for (i = 1; i <= nb; i++) if (ib[i] != "") { vb++; bn[vb] = ib[i] + 0 }
+      lim = (va < vb) ? va : vb
+      for (i = 1; i <= lim; i++) if (an[i] != bn[i]) return an[i] - bn[i]
+      return va - vb
+    }
+    BEGIN {
+      in_str = 0; esc = 0; str = ""
+      in_bare = 0; bare = ""
+      depth = 0; arr_depth = 0; expect_val = 0
+      key1 = ""; key2 = ""
+      in_assets = 0; assets_arr_depth = 0
+      tag = ""; draft = 0; prerelease = 0; has_asset = 0
+      best = ""
+    }
+    {
+      line = $0 "\n"
+      n = length(line)
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (in_str) {
+          if (esc) { str = str c; esc = 0; continue }
+          if (c == "\\") { esc = 1; continue }
+          if (c == "\"") {
+            if (expect_val) {
+              if (depth == 1 && key1 == "tag_name") tag = str
+              else if (in_assets && depth == 2 && key2 == "name" && str == target) has_asset = 1
+              expect_val = 0
+            } else {
+              if (depth == 1) key1 = str
+              else if (depth == 2) key2 = str
+            }
+            in_str = 0; str = ""
+          } else {
+            str = str c
+          }
+          continue
+        }
+        if (in_bare) {
+          if (c ~ /[A-Za-z0-9._+-]/) { bare = bare c; continue }
+          if (expect_val && depth == 1) {
+            if (key1 == "draft" && bare == "true") draft = 1
+            else if (key1 == "prerelease" && bare == "true") prerelease = 1
+          }
+          expect_val = 0; in_bare = 0; bare = ""
+        }
+        if (c == "\"") { in_str = 1; str = ""; esc = 0 }
+        else if (c == ":") { expect_val = 1 }
+        else if (c == "{") {
+          depth++
+          if (depth == 1) { tag = ""; draft = 0; prerelease = 0; has_asset = 0; key1 = "" }
+          else if (depth == 2) { key2 = "" }
+          expect_val = 0
+        } else if (c == "}") {
+          if (depth == 1) {
+            if (!draft && !prerelease && has_asset && tag ~ /^[A-Za-z0-9._-]+$/) {
+              if (best == "" || cmp_tag(tag, best) > 0) best = tag
+            }
+          }
+          depth--
+          expect_val = 0
+        } else if (c == "[") {
+          arr_depth++
+          if (depth == 1 && expect_val && key1 == "assets") {
+            in_assets = 1; assets_arr_depth = arr_depth
+          }
+          expect_val = 0
+        } else if (c == "]") {
+          if (in_assets && arr_depth == assets_arr_depth) in_assets = 0
+          arr_depth--
+          expect_val = 0
+        } else if (c == ",") { expect_val = 0 }
+        else if (c ~ /[A-Za-z0-9._+-]/) { in_bare = 1; bare = c }
+      }
+    }
+    END { if (best != "") print best }
+  ' "$tmp_dir/releases.json"
+}
+
+# Succeeds if release tag $1 is strictly newer than $2 (tpui-v* sorts ahead of v*-tp-*).
+tag_is_newer() {
+  awk -v a="$1" -v b="$2" '
+    BEGIN {
+      ta = (substr(a, 1, 6) == "tpui-v") ? 1 : 0
+      tb = (substr(b, 1, 6) == "tpui-v") ? 1 : 0
+      if (ta != tb) exit (ta > tb ? 0 : 1)
+      na = split(a, ia, /[^0-9]+/)
+      nb = split(b, ib, /[^0-9]+/)
+      va = 0; for (i = 1; i <= na; i++) if (ia[i] != "") { va++; an[va] = ia[i] + 0 }
+      vb = 0; for (i = 1; i <= nb; i++) if (ib[i] != "") { vb++; bn[vb] = ib[i] + 0 }
+      lim = (va < vb) ? va : vb
+      for (i = 1; i <= lim; i++) if (an[i] != bn[i]) exit (an[i] > bn[i] ? 0 : 1)
+      exit (va > vb ? 0 : 1)
+    }
+  '
+}
+
+# Prints the latest UI release that has file $1 (preferring decoupled tpui-v* releases via the API,
+# falling back cleanly to the daemon release tag and atom feed when the API is unavailable).
+ui_release_with() {
+  api_tag="$(api_release_with "$1")"
+  if [ -n "$api_tag" ] && has_file "$api_tag" "$1"; then
+    printf '%s\n' "$api_tag"
+    return
+  fi
+  release_with "$1"
 }
 
 # Prints the latest release that has file $1, or nothing. The macOS files are added to a release
@@ -95,7 +238,7 @@ fetch() {
 # migrating any existing TPUI.app install.
 install_app() {
   image=tpui-macos.dmg
-  app_tag="$(release_with "$image")" || return 1
+  app_tag="$(ui_release_with "$image")" || return 1
   if [ -z "$app_tag" ]; then
     printf 'No release has TPUI for macOS yet. Run this script again later.\n' >&2
     return 1
@@ -117,8 +260,17 @@ install_app() {
     folder="$HOME/Applications"
   fi
   app="$folder/TurboPaseo.app"
+  app_target="$app"
   legacy_app="$folder/TPUI.app"
   mkdir -p "$folder" "$tmp_dir/disk" || return 1
+  if [ ! -e "$app" ]; then
+    for leftover in "$folder"/.TurboPaseo.app.old.*; do
+      if [ -d "$leftover" ]; then
+        mv "$leftover" "$app" || true
+        break
+      fi
+    done
+  fi
   new_app="$folder/.TurboPaseo.app.$$"
   disk="$tmp_dir/disk"
   if ! hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$disk" "$tmp_dir/$image" </dev/null; then
@@ -152,17 +304,21 @@ install_app() {
   new_app=""
   if [ -n "$old_app" ]; then
     rm -rf "$old_app" || true
+    old_app=""
   fi
+  app_target=""
   if [ -d "$legacy_app" ]; then
     rm -rf "$legacy_app" || true
   fi
 
   # Tells tp which release the app is from.
   record="$PREFIX/opt/turbopaseo/tpui-macos.json"
+  record_tmp="$record.$$.tmp"
   path="$(printf '%s' "$app" | sed 's/[\\"]/\\&/g')"
   read -r sum _ <"$tmp_dir/$image.sha256"
   mkdir -p "${record%/*}" &&
-    printf '{"tag":"%s","sha256":"%s","path":"%s"}\n' "$app_tag" "$sum" "$path" >"$record" || return 1
+    printf '{"tag":"%s","sha256":"%s","path":"%s"}\n' "$app_tag" "$sum" "$path" >"$record_tmp" &&
+    mv "$record_tmp" "$record" || { rm -f "$record_tmp"; return 1; }
   printf 'Installed TurboPaseo %s in %s\n' "$app_tag" "$app"
 }
 
@@ -190,12 +346,59 @@ mv -f "$new_tp" "$BIN_DIR/tp"
 app_missing=""
 if [ "$os" = Darwin ] && ! install_app; then app_missing=1; fi
 
+# Ensures a fresh Linux x64 install gets the latest decoupled tpui-v* release even when the
+# installed `tp` in /releases/latest predates decoupled UI release discovery.
+install_newer_linux_ui() {
+  ui_asset="tpui-linux-x64"
+  ui_tag="$(api_release_with "$ui_asset")"
+  if [ -z "$ui_tag" ]; then
+    return 0
+  fi
+  current_dir="$PREFIX/opt/turbopaseo/current"
+  if [ ! -d "$current_dir" ]; then
+    return 0
+  fi
+  installed_ui_tag=""
+  if [ -f "$current_dir/.tp-tpui-tag" ]; then
+    installed_ui_tag="$(tr -d '\r\n' < "$current_dir/.tp-tpui-tag")"
+  fi
+  if [ "$installed_ui_tag" = "$ui_tag" ]; then
+    return 0
+  fi
+  if [ -n "$installed_ui_tag" ] && ! tag_is_newer "$ui_tag" "$installed_ui_tag"; then
+    return 0
+  fi
+  if ! has_file "$ui_tag" "$ui_asset"; then
+    return 0
+  fi
+  fetch "$ui_tag" "$ui_asset" || return 0
+  chmod 755 "$tmp_dir/$ui_asset"
+  if ! "$tmp_dir/$ui_asset" --version </dev/null >/dev/null 2>&1; then
+    return 0
+  fi
+  staged_ui="$current_dir/.tpui.$$.new"
+  cp "$tmp_dir/$ui_asset" "$staged_ui" && chmod 755 "$staged_ui" && mv -f "$staged_ui" "$current_dir/tpui" || {
+    rm -f "$staged_ui"
+    return 0
+  }
+  "$current_dir/tpui" desktop-files "$current_dir" </dev/null >/dev/null 2>&1 || true
+  printf '%s\n' "$ui_tag" > "$current_dir/.tp-tpui-tag"
+  if [ ! -e "$BIN_DIR/tpui" ] || [ -L "$BIN_DIR/tpui" ]; then
+    ln -sf "$current_dir/tpui" "$BIN_DIR/tpui"
+  fi
+  printf 'Installed TPUI %s\n' "$ui_tag"
+}
+
 if [ "$tp_tag" = "$latest" ]; then
   TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install </dev/null
 else
   # tp itself takes only the latest release or a file.
   fetch "$tp_tag" "paseo-$asset"
   TP_PREFIX="$PREFIX" "$BIN_DIR/tp" install "$tmp_dir/paseo-$asset" </dev/null
+fi
+
+if [ "$host" = "linux-x64" ]; then
+  install_newer_linux_ui
 fi
 
 case ":${PATH:-}:" in

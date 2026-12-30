@@ -5295,7 +5295,7 @@ dependencies = [
 
 [[package]]
 name = "tpui"
-version = "0.23.0"
+version = "1.0.0"
 dependencies = [
  "arboard",
  "base64",
@@ -5326,6 +5326,7 @@ dependencies = [
  "ring",
  "rusqlite",
  "ruzstd",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

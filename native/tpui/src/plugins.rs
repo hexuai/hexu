@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod inspection;
+
 use crate::processes::LongRunning;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -20,6 +22,16 @@ pub struct PluginListItem {
     #[serde(default)]
     pub path: String,
     #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub npm: serde_json::Value,
+    #[serde(flatten, default)]
+    pub metadata: Metadata,
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub required: Option<bool>,
@@ -35,12 +47,22 @@ pub struct PluginListItem {
 pub struct Installation {
     #[serde(default)]
     pub identity: SourceIdentity,
+    #[serde(default, rename = "currentRevision")]
+    pub current_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct SourceIdentity {
     #[serde(default)]
     pub registry: Option<RegistryIdentity>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub remote: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default, rename = "packageName")]
+    pub package_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -50,6 +72,10 @@ pub struct RegistryIdentity {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Listing {
+    #[serde(flatten, default)]
+    pub metadata: Metadata,
+    #[serde(default)]
+    pub artifact: serde_json::Value,
     pub id: String,
     pub name: String,
     #[serde(default)]
@@ -84,8 +110,33 @@ impl Listing {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Metadata {
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub available_version: Option<String>,
+    #[serde(default)]
+    pub media: Vec<String>,
+    #[serde(default)]
+    pub screenshots: serde_json::Value,
+    #[serde(default)]
+    pub tools: serde_json::Value,
+    #[serde(default)]
+    pub providers: serde_json::Value,
+    #[serde(default)]
+    pub screens: serde_json::Value,
+}
+
 #[derive(Default)]
 pub struct Gallery {
+    pub files: inspection::Files,
+    pub pictures: inspection::Pictures,
+    pub checking: bool,
+    pub updating: Option<String>,
+    pub previews: std::collections::HashMap<String, serde_json::Value>,
+    pub revision: inspection::Revision,
     pub listings: Option<Vec<Listing>>,
     pub loading: bool,
     pub installing: Option<String>,
@@ -102,6 +153,8 @@ pub struct PluginCatalogEntry {
     pub client_bundle: Option<String>,
     #[serde(default)]
     pub client_bundle_hash: Option<String>,
+    #[serde(flatten, default)]
+    pub metadata: Metadata,
 }
 
 /// Log line returned by `plugin.logs.get.response`.
@@ -133,6 +186,12 @@ pub struct UsageWindow {
     pub used_percent: f64,
     #[serde(default)]
     pub resets_at: Option<String>,
+    #[serde(default)]
+    pub minutes: Option<f64>,
+    #[serde(default)]
+    pub burn_per_hour: Option<f64>,
+    #[serde(default)]
+    pub runs_out_at: Option<String>,
 }
 
 /// Google writes "Gemini Models" beside "Claude and GPT models".
@@ -165,6 +224,36 @@ pub struct AccountUsage {
     pub error: Option<String>,
     #[serde(default)]
     pub resets: Option<UsageResets>,
+    #[serde(default)]
+    pub cached: bool,
+    #[serde(default)]
+    pub credits: Option<Credits>,
+    #[serde(default)]
+    pub extra_usage: Option<ExtraUsage>,
+    #[serde(default)]
+    pub agy_credits: Option<f64>,
+    #[serde(default)]
+    pub agy_credits_cached: bool,
+    #[serde(default)]
+    pub fable_resets: Option<u32>,
+    #[serde(default)]
+    pub check_resets_in_claude: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Credits {
+    pub balance: Option<f64>,
+    pub unlimited: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ExtraUsage {
+    pub enabled: bool,
+    pub spend: Option<f64>,
+    pub limit: Option<f64>,
+    pub currency: Option<String>,
 }
 
 /// Resets of the limits that the provider gave the account to use when it likes.
@@ -236,14 +325,71 @@ pub struct SubscriptionAccount {
     pub auth: String,
     #[serde(default)]
     pub spent: Option<f64>,
-    /// Settings of an account that pays through Amazon or Google.
     #[serde(default)]
-    pub bedrock: Option<serde::de::IgnoredAny>,
+    pub bedrock: Option<serde_json::Value>,
     #[serde(default)]
-    pub vertex: Option<serde::de::IgnoredAny>,
+    pub vertex: Option<serde_json::Value>,
+    #[serde(default)]
+    pub azure: Option<serde_json::Value>,
+    #[serde(default)]
+    pub api: Option<serde_json::Value>,
+    #[serde(default)]
+    pub api_editable: bool,
+    #[serde(default)]
+    pub api_error: Option<String>,
+    #[serde(default)]
+    pub organization: Option<String>,
+    #[serde(default)]
+    pub priority: Option<u8>,
+    #[serde(default)]
+    pub weight: Option<u8>,
+    #[serde(default)]
+    pub excluded_models: Vec<String>,
+    #[serde(default)]
+    pub quota_ceilings: BTreeMap<String, u8>,
+    #[serde(default)]
+    pub ceiling_hit: bool,
+    #[serde(default)]
+    pub proxy_editable: bool,
+    #[serde(default)]
+    pub proxy: Option<String>,
+    #[serde(default)]
+    pub sessions_shared: Option<bool>,
+    #[serde(default)]
+    pub external_home: bool,
+    #[serde(default)]
+    pub fallback_eligible: bool,
+    #[serde(default)]
+    pub plan_settings: Option<serde_json::Value>,
+    #[serde(default)]
+    pub billing: Option<serde_json::Value>,
+    #[serde(default)]
+    pub codex_fast_until: Option<String>,
+    #[serde(default)]
+    pub codex_fast_zone: Option<String>,
+    #[serde(default)]
+    pub pace: Option<serde_json::Value>,
+    #[serde(flatten)]
+    pub details: BTreeMap<String, serde_json::Value>,
+}
+
+fn show_pill() -> bool {
+    true
 }
 
 impl SubscriptionAccount {
+    pub fn paused(&self) -> bool {
+        self.disabled || self.status == "disabled"
+    }
+
+    pub fn selectable(&self, auto_switch: bool) -> bool {
+        !self.paused() && !self.ceiling_hit && self.status != "signed_out" && !(auto_switch && self.status == "limited")
+    }
+
+    pub fn ceiling(&self, window: &UsageWindow) -> f64 {
+        f64::from(*self.quota_ceilings.get(&window.id).unwrap_or(&100))
+    }
+
     pub fn can_sign_in(&self) -> bool {
         crate::accounts::SIGN_IN_FAMILIES.contains(&self.family.as_str())
             && !self.is_api() && self.bedrock.is_none() && self.vertex.is_none()
@@ -251,11 +397,18 @@ impl SubscriptionAccount {
 
     /// The banked resets, if one can be used now.
     pub fn usable_reset(&self) -> Option<&UsageResets> {
+        if self.status == "signed_out" || self.ceiling_hit {
+            return None;
+        }
         self.usage.as_ref()?.resets.as_ref().filter(|resets| resets.usable_now && resets.available > 0)
     }
 
     pub fn is_api(&self) -> bool {
-        self.auth == "api" || self.plan.as_deref() == Some("API key")
+        self.auth == "api"
+            || self.vertex.is_some()
+            || self.azure.is_some()
+            || self.bedrock.is_some()
+            || self.plan.as_deref() == Some("API key")
     }
 
     /// The plan by the name its provider sells it under. The provider reports some by an id.
@@ -268,7 +421,7 @@ impl SubscriptionAccount {
             "ent26" => "Enterprise",
             id if id.starts_with("self_serve_business") => "Business",
             id if id.starts_with("enterprise_cbp") => "Enterprise",
-            _ => return Some(crate::state::capitalize(plan)),
+            _ => return Some(crate::display::capitalize(plan)),
         };
         Some(known.to_owned())
     }
@@ -286,7 +439,13 @@ impl SubscriptionAccount {
 
     pub fn summary_windows(&self) -> impl Iterator<Item = &UsageWindow> {
         self.usage.iter().flat_map(|usage| &usage.windows).filter(|window| {
-            self.family != "antigravity" || window.id.starts_with("agy-gemini-")
+            if self.family == "antigravity" {
+                window.id.starts_with("agy-gemini-")
+            } else {
+                matches!(window.id.as_str(), "five_hour" | "seven_day" | "primary" | "secondary")
+                    || window.rank() <= 1
+                    || window.id.is_empty()
+            }
         })
     }
 
@@ -312,6 +471,12 @@ pub struct AgentRoute {
     pub pending_account_id: Option<String>,
     #[serde(default)]
     pub movable: bool,
+    #[serde(default)]
+    pub allow_limited: bool,
+    #[serde(default)]
+    pub waiting: Option<String>,
+    #[serde(default)]
+    pub selection_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -323,7 +488,7 @@ pub struct SubscriptionsStateView {
     pub agents: Vec<AgentRoute>,
     #[serde(default)]
     pub providers: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default = "show_pill")]
     pub show_composer_pill: bool,
     #[serde(default)]
     pub auto_switch: bool,
@@ -334,6 +499,24 @@ pub struct SubscriptionsStateView {
     /// The daemon's computer can open a browser.
     #[serde(default)]
     pub browser_sign_in: bool,
+    #[serde(default)]
+    pub auto_continue: bool,
+    #[serde(default)]
+    pub hide_cli_logins: bool,
+    #[serde(default)]
+    pub open_code_available: bool,
+    #[serde(default)]
+    pub paid_api_fallback: bool,
+    #[serde(default)]
+    pub balance_new_agents: bool,
+    #[serde(default)]
+    pub routing_strategy: String,
+    #[serde(default)]
+    pub next_account: BTreeMap<String, String>,
+    #[serde(default)]
+    pub paced_next: BTreeMap<String, String>,
+    #[serde(flatten)]
+    pub setup: BTreeMap<String, serde_json::Value>,
 }
 
 // ---------------------------------------------------------------------------
@@ -352,8 +535,8 @@ pub struct AliasesState {
     pub removing: Option<String>,
     /// What the plugin was asked to store, until it answers.
     pub saving: Option<AliasChange>,
-    /// The `/alias` message that started `saving`.
-    pub unsent: Option<String>,
+    /// The `(agent_id, command)` of the `/alias` message that started `saving`.
+    pub unsent: Option<(Option<String>, String)>,
     /// Why the stored aliases could not be read.
     pub load_error: Option<String>,
     /// Whether the text field takes the focus in the next frame.
@@ -583,6 +766,11 @@ impl DaybreakState<'_> {
         self.requested && self.blocked.is_none()
     }
 
+    /// True only when this session has a confirmed hardware-key sign-in and a supported model.
+    pub fn eligible(self) -> bool {
+        self.blocked.is_none()
+    }
+
     pub fn can_toggle(self) -> bool {
         self.requested || self.blocked.is_none()
     }
@@ -630,21 +818,27 @@ mod daybreak_tests {
     fn daybreak_requires_an_explicit_session_confirmation_even_for_saved_preferences() {
         let mut agent = AgentSnapshot::default();
         let state = daybreak_state(&agent);
+        assert!(!state.eligible());
         assert!(!state.enabled());
         assert!(!state.can_toggle());
 
         agent.metadata.insert(DAYBREAK_KEY.into(), json!(true));
+        agent.metadata.insert(DAYBREAK_PENDING_KEY.into(), json!(true));
+        agent.metadata.insert(DAYBREAK_ERROR_KEY.into(), json!("Sign in again"));
         for eligible in [json!(null), json!(false), json!("true"), json!(1)] {
             agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), eligible);
             let state = daybreak_state(&agent);
+            assert!(!state.eligible(), "ineligible sessions must stay blocked");
             assert!(!state.enabled());
             assert!(state.requested && state.can_toggle(), "off must remain available");
         }
         agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
         agent.metadata.remove(DAYBREAK_KEY);
+        assert!(daybreak_state(&agent).eligible());
         assert!(daybreak_state(&agent).enabled(), "eligible chats default to on");
         agent.metadata.insert(DAYBREAK_KEY.into(), json!(false));
         let state = daybreak_state(&agent);
+        assert!(state.eligible());
         assert!(!state.enabled());
         assert!(state.can_toggle());
     }
@@ -654,10 +848,13 @@ mod daybreak_tests {
         let mut agent = AgentSnapshot { model: Some("codex/model-a".into()), ..Default::default() };
         agent.metadata.insert(DAYBREAK_UNSUPPORTED_KEY.into(), json!(["MODEL-A"]));
         agent.metadata.insert(DAYBREAK_ELIGIBLE_KEY.into(), json!(true));
+        assert!(!daybreak_state(&agent).eligible());
         assert!(!daybreak_state(&agent).enabled());
         agent.model = Some("model-b".into());
+        assert!(daybreak_state(&agent).eligible());
         assert!(daybreak_state(&agent).enabled());
         agent.metadata.remove(DAYBREAK_ELIGIBLE_KEY);
+        assert!(!daybreak_state(&agent).eligible());
         assert!(!daybreak_state(&agent).can_toggle());
     }
 }

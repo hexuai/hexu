@@ -4,23 +4,25 @@ use crate::ask::{self, Ask};
 use crate::band::Band;
 use crate::daemon_socket::DaemonSocket;
 use crate::diff_stream::{DiffProgress, DiffRead};
+use crate::display::{error_text, parse_iso_secs};
 use crate::perf;
 use crate::plugins::{PluginCatalogEntry, PluginListItem, PluginLogEntry};
 use crate::protocol::{
-    AgentMetric, AgentPermissionRequest, AgentSnapshot, AttentionReason, BackgroundWorkItem,
-    BranchItem, CheckoutStatus, CreateAgentParams, CreateWorkspaceParams, DaemonConfig,
-    DaemonStatus, DiffCompare, DiffHunk, FileEntry, GithubRepoItem, LanDiscoveredPeer,
-    LanPairingIncoming, LanPairingResult, LanPairingStarted, LocalSpeechModel, ParsedDiffFile,
-    PermissionAnswer, PluginNotification, ProjectDescriptor, ProjectPlacement,
-    ProviderSnapshotEntry, ProviderSubagentDescriptor, ScheduleRun, ScheduleSummary, ServerInfo,
-    SwitchProviderParams, TerminalInfo, TimelineCursor, TimelineEntryPayload, TimelineItem,
-    WorkspaceDescriptor, build_access_policy_set_relay_auth, build_archive_agent,
-    build_archive_provider_subagents, build_branch_suggestions, build_browser_automation_response,
-    build_browser_host_register, build_cancel_agent, build_checkout_status, build_clear_attention,
-    build_create_agent, build_daemon_get_pairing_offer, build_daemon_get_status,
-    build_daemon_relay_set, build_delete_agent, build_dictation_stream_cancel,
-    build_dictation_stream_chunk, build_dictation_stream_finish, build_dictation_stream_start,
-    build_directory_suggestions, build_fetch_agents, build_fetch_archived_agents,
+    AgentFeature, AgentMetric, AgentOptionControl, AgentPermissionRequest, AgentSnapshot,
+    AttentionReason, BackgroundWorkItem, BranchItem, CheckoutStatus, CreateAgentParams,
+    CreateWorkspaceParams, DaemonConfig, DaemonStatus, DiffCompare, DiffHunk, FileEntry,
+    GithubRepoItem, LanDiscoveredPeer, LanPairingIncoming, LanPairingResult, LanPairingStarted,
+    LocalSpeechModel, ParsedDiffFile, PermissionAnswer, PluginNotification, ProjectDescriptor,
+    ProjectPlacement, ProviderControlsKey, ProviderSnapshotEntry, ProviderSubagentDescriptor,
+    ScheduleRun, ScheduleSummary, ServerInfo, SwitchProviderParams, TerminalInfo, TimelineCursor,
+    TimelineEntryPayload, TimelineItem, WorkspaceDescriptor, build_access_policy_set_relay_auth,
+    build_apply_agent_options_for_provider, build_archive_agent, build_archive_provider_subagents,
+    build_branch_suggestions, build_browser_automation_response, build_browser_host_register,
+    build_cancel_agent, build_checkout_status, build_clear_attention, build_create_agent,
+    build_daemon_get_pairing_offer, build_daemon_get_status, build_daemon_relay_set,
+    build_delete_agent, build_dictation_stream_cancel, build_dictation_stream_chunk,
+    build_dictation_stream_finish, build_dictation_stream_start, build_directory_suggestions,
+    build_fetch_agent, build_fetch_agents, build_fetch_archived_agents,
     build_fetch_provider_subagent_timeline, build_fetch_workspaces, build_file_explorer_list,
     build_file_explorer_read, build_file_explorer_read_image, build_get_daemon_config,
     build_get_providers_snapshot, build_github_search_repositories, build_hello_proof,
@@ -31,16 +33,16 @@ use crate::protocol::{
     build_plugin_logs_get, build_plugin_reload, build_plugin_remove, build_plugin_rpc_invoke,
     build_plugin_rpc_subscribe, build_project_add, build_project_create_directory,
     build_project_github_clone, build_project_icon_get, build_project_list,
-    build_release_subscription, build_resources_snapshot_request, build_schedule_delete,
-    build_schedule_list, build_schedule_logs, build_schedule_pause, build_schedule_resume,
-    build_schedule_run_once, build_schedule_save, build_send_message, build_session_ping,
-    build_set_daemon_config, build_set_event_subscriptions, build_set_mode, build_set_model,
-    build_set_thinking, build_set_workspace_pin, build_speech_local_models_delete,
+    build_provider_controls_list, build_release_subscription, build_resources_snapshot_request,
+    build_schedule_delete, build_schedule_list, build_schedule_logs, build_schedule_pause,
+    build_schedule_resume, build_schedule_run_once, build_schedule_save, build_send_message,
+    build_session_ping, build_set_agent_feature_for_provider, build_set_daemon_config,
+    build_set_event_subscriptions, build_set_mode_for_provider, build_set_model_for_provider,
+    build_set_thinking_for_provider, build_set_workspace_pin, build_speech_local_models_delete,
     build_speech_local_models_download, build_speech_local_models_list, build_subscribe_diff,
     build_subscribe_timeline, build_switch_provider, build_terminal_heartbeat, build_terminal_input,
-    build_unwatch_terminals, build_workspace_create,
+    build_unwatch_terminals, build_workspace_create, controls_from_features, options_from_features,
 };
-use crate::state::{error_text, parse_iso_secs};
 use crate::turbopaseo::{
     AgentFastDelta, AgentSnapshotOrDelta, TpC2sOp, TpInboundMessage, TpInboundRef, TpStreamEvent,
     TurbopaseoClientSession, WorkspaceFastDelta, WorkspaceOrDelta, agent_action, simple_req,
@@ -93,6 +95,55 @@ fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Maximum time without any inbound frame from a previously responsive daemon before
+/// treating the connection as blackholed (e.g. Wi-Fi <-> hotspot IP change) and reconnecting.
+const STALE_PEER_TIMEOUT: Duration = Duration::from_secs(6);
+/// After detecting a system sleep/wake clock jump, wait at most this long for the probe pong
+/// before tearing down the half-open socket and reconnecting immediately.
+const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Wall-clock vs monotonic-clock divergence or tick pause threshold indicating system suspend.
+const SLEEP_WAKE_JUMP_MS: u64 = 4_000;
+const SLEEP_WAKE_TICK_GAP: Duration = Duration::from_secs(5);
+
+/// Detects a system sleep/wake transition from either wall-clock advance relative to monotonic
+/// time (Linux `CLOCK_MONOTONIC` pauses during suspend) or a large monotonic gap between 1s ticks.
+fn detect_sleep_wake_jump(
+    last_mono: Instant,
+    now_mono: Instant,
+    last_wall_ms: u64,
+    now_wall_ms: u64,
+) -> bool {
+    let mono_elapsed = now_mono.saturating_duration_since(last_mono);
+    if mono_elapsed >= SLEEP_WAKE_TICK_GAP {
+        return true;
+    }
+    let wall_elapsed_ms = now_wall_ms.saturating_sub(last_wall_ms);
+    let mono_ms = mono_elapsed.as_millis().min(u128::from(u64::MAX)) as u64;
+    wall_elapsed_ms > mono_ms.saturating_add(SLEEP_WAKE_JUMP_MS)
+}
+
+/// Checks whether a previously responsive daemon socket has stalled (IP roam or sleep/wake).
+fn detect_connection_stall(
+    seen_pong: bool,
+    last_inbound_at: Instant,
+    wake_probe: Option<(Instant, Instant)>,
+    now: Instant,
+) -> Option<&'static str> {
+    if !seen_pong {
+        return None;
+    }
+    if let Some((wake_at, deadline)) = wake_probe
+        && now >= deadline
+        && last_inbound_at < wake_at
+    {
+        return Some("Connection lost after wake from sleep");
+    }
+    if now.saturating_duration_since(last_inbound_at) >= STALE_PEER_TIMEOUT {
+        return Some("Connection stalled (network changed or peer unreachable)");
+    }
+    None
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -212,16 +263,35 @@ pub enum UiCommand {
         request_id: String,
         agent_id: String,
         model_id: Option<String>,
+        expected_provider: Option<String>,
     },
     SetMode {
         request_id: String,
         agent_id: String,
         mode_id: String,
+        expected_provider: Option<String>,
     },
     SetThinking {
         request_id: String,
         agent_id: String,
         thinking_option_id: Option<String>,
+        expected_provider: Option<String>,
+    },
+    SetOption {
+        request_id: String,
+        agent_id: String,
+        key: String,
+        value: Value,
+        expected_provider: Option<String>,
+        use_config_apply: bool,
+    },
+    FetchAgent {
+        agent_id: String,
+    },
+    ListProviderControls {
+        key: ProviderControlsKey,
+        provider_options: serde_json::Map<String, Value>,
+        legacy: bool,
     },
     RespondPermission {
         agent_id: String,
@@ -265,7 +335,15 @@ pub enum UiCommand {
     },
     CloseTerminal { terminal_id: String },
     /// Follows a terminal in place of the one that the same dock followed before.
-    ObserveTerminal { slot: TerminalSlot, terminal_id: Option<String>, generation: u64, rows: u16, cols: u16 },
+    ObserveTerminal {
+        slot: TerminalSlot,
+        terminal_id: Option<String>,
+        generation: u64,
+        rows: u16,
+        cols: u16,
+        /// Optional `(stream_epoch, byte_offset)` cursor for zero-drop reconnect resume.
+        resume: Option<(String, u64)>,
+    },
     ResizeTerminal { terminal_id: String, rows: u16, cols: u16, claim: bool },
     ColorTerminal { terminal_id: String, colors: crate::protocol::TerminalColors, claim: bool },
     SendTerminalInput {
@@ -321,6 +399,7 @@ pub enum UiCommand {
     },
     WatchBoard(Option<(u64, String)>),
     WatchCua(Option<(u64, crate::cua::CuaWatchTarget)>),
+    WatchManager(Option<u64>),
     /// Changes the settings of the daemon that are in the patch.
     SetDaemonConfig(Value),
     ListLocalSpeechModels,
@@ -518,6 +597,7 @@ struct Requests {
     plugin_streams: HashMap<String, (String, u64)>,
     board: Option<BoardWatch>,
     cua: Option<BoardWatch>,
+    manager: Option<BoardWatch>,
     /// Agent by request.
     timelines: HashMap<String, String>,
     /// Agent by request, for the agent graph.
@@ -553,6 +633,8 @@ struct Requests {
     diff: Option<DiffRead>,
     /// At most one for the terminal tabs and one for the Quick Terminal.
     observed: Vec<TerminalObservation>,
+    /// True once the daemon answered at least one ping on this connection.
+    seen_pong: bool,
     terminals: Option<TerminalsWatch>,
     terminal_create: HashMap<String, (String, Option<crate::protocol::QuickTerminalTarget>)>,
     turbopaseo_version: u8,
@@ -581,12 +663,28 @@ struct Requests {
     browser_reply_tx: Option<mpsc::UnboundedSender<String>>,
     active_workspace_id: Option<String>,
     /// Messages without an answer, oldest first. They outlive the connection: the daemon delivers a
-    /// message ID once, so sending one again is safe.
+    /// message ID once, so sending one again is safe, ONLY after `server_info` confirms the same
+    /// `server_id` (never across a host switch or before handshake auth).
     messages: Vec<UnansweredMessage>,
     /// Promptless provider switches (`request_id` -> local id); failed on disconnect, never resent.
     immediate_switches: HashMap<String, String>,
-    /// In-flight agent control requests (`set_agent_model`/`mode`/`thinking`), failed on disconnect.
+    /// In-flight agent control requests (`set_agent_model`/`mode`/`thinking`/`feature`/`config.apply`), failed on disconnect.
     control_requests: HashSet<String>,
+    /// In-flight `provider.controls.list.request` / `list_provider_features_request` keyed by `requestId`.
+    provider_controls_requests: HashMap<String, ProviderControlsKey>,
+    /// In-flight permission responses (`permission_request_id` -> `agent_id`), failed on disconnect.
+    permission_responses: HashMap<String, String>,
+    /// In-flight workspace pin mutations (`request_id` -> `(workspace_id, pinned)`).
+    workspace_pins: HashMap<String, (String, bool)>,
+    /// In-flight agent cancel requests (`request_id` -> `agent_id`).
+    cancels: HashMap<String, String>,
+    /// In-flight `SetDaemonConfig` requests (`request_id`).
+    daemon_config_sets: HashSet<String>,
+    /// Server ID authenticated on the current/last connection.
+    connected_server_id: Option<String>,
+    /// Set when any optimistic/tracked mutation dropped during disconnect so reconnect fetches full lists
+    /// instead of relying solely on TP3 delta-resume.
+    needs_full_refresh_on_reconnect: bool,
 }
 
 struct UnansweredMessage {
@@ -594,6 +692,7 @@ struct UnansweredMessage {
     client_message_id: String,
     payload: String,
     is_switch: bool,
+    server_id: Option<String>,
 }
 
 struct BoardWatch {
@@ -710,6 +809,24 @@ impl Requests {
         messages
     }
 
+    fn watch_manager(&mut self, next: Option<u64>) -> Vec<String> {
+        let mut messages = Vec::new();
+        if let Some(id) = self.manager.take().and_then(|m| m.subscription_id) {
+            messages.push(build_release_subscription(&next_req_id("unsub"), &id));
+        }
+        if let Some(watch) = next {
+            let request_id = next_req_id("manager");
+            messages.push(build_plugin_rpc_subscribe(
+                &request_id,
+                crate::manager::PLUGIN,
+                "manager.ui.actions.watch",
+                json!({}),
+            ));
+            self.manager = Some(BoardWatch { watch, request_id, subscription_id: None });
+        }
+        messages
+    }
+
     /// The generation of the dock that takes the output in `slot`.
     fn terminal_in(&self, slot: u8) -> Option<u64> {
         let takes = |seen: &&TerminalObservation| seen.subscription.as_ref().is_some_and(|(own, _)| *own == slot);
@@ -719,6 +836,8 @@ impl Requests {
     fn forget_requests(&mut self) {
         *self = Self {
             messages: std::mem::take(&mut self.messages),
+            connected_server_id: self.connected_server_id.clone(),
+            needs_full_refresh_on_reconnect: self.needs_full_refresh_on_reconnect,
             no_alerts: self.no_alerts,
             band: self.band.take(),
             presence: std::mem::take(&mut self.presence),
@@ -742,7 +861,7 @@ impl Requests {
         self.had_agents_snapshot && self.had_workspaces_snapshot
     }
 
-    fn reset_for_host_switch(&mut self) {
+    fn reset_for_host_switch(&mut self, host_changed: bool) {
         self.resume_epoch = None;
         self.resume_seq = 0;
         self.had_agents_snapshot = false;
@@ -752,6 +871,12 @@ impl Requests {
         self.cached_workspaces.clear();
         self.project_icon_revisions.clear();
         self.pending_project_icon_revisions.clear();
+        if host_changed {
+            // Never resend Host A's unanswered prompts/images to Host B.
+            self.messages.clear();
+            self.connected_server_id = None;
+            self.needs_full_refresh_on_reconnect = false;
+        }
     }
 
     fn archive(&mut self, target: ArchiveTarget) -> String {
@@ -1258,6 +1383,12 @@ pub enum DaemonEvent {
     HostResourcesSnapshot(Value),
     HostResourcesUnsupported(String),
     ProvidersSnapshot(Vec<ProviderSnapshotEntry>),
+    ProviderControlsLoaded {
+        key: ProviderControlsKey,
+        controls: Vec<AgentOptionControl>,
+        options: serde_json::Map<String, Value>,
+        error: Option<String>,
+    },
     AgentsSnapshot(Vec<(AgentSnapshot, Option<ProjectPlacement>)>),
     AgentUpsert(AgentSnapshot, Option<ProjectPlacement>),
     AgentFastDelta(crate::turbopaseo::AgentFastDelta),
@@ -1397,6 +1528,11 @@ pub enum DaemonEvent {
     TerminalCreated { cwd: String, quick: Option<crate::protocol::QuickTerminalTarget>, result: Result<TerminalInfo, String> },
     TerminalClosed { terminal_id: String, success: bool },
     TerminalFrame { generation: u64, frame: crate::protocol::TerminalFrame },
+    TerminalResumed {
+        generation: u64,
+        stream_epoch: Option<String>,
+        stream_offset: Option<u64>,
+    },
     TerminalEnded { generation: u64, error: Option<String> },
     PluginsListed(Vec<PluginListItem>),
     PluginCatalogLoaded(Vec<PluginCatalogEntry>),
@@ -1426,6 +1562,10 @@ pub enum DaemonEvent {
         refresh_usage: bool,
         reason: String,
     },
+    CuaPicture {
+        call: u64,
+        result: Result<crate::cua::Picture, String>,
+    },
     PluginCallAnswered {
         plugin_id: String,
         method: String,
@@ -1445,12 +1585,36 @@ pub enum DaemonEvent {
         watch: u64,
         result: Result<crate::cua::CuaStatus, String>,
     },
+    ManagerEvent {
+        watch: u64,
+        result: Result<Value, String>,
+    },
     PluginSettingsChanged {
         plugin_id: String,
         settings_id: String,
     },
     PluginNotification(PluginNotification),
     DaemonConfigLoaded(DaemonConfig),
+    DaemonConfigSaveFailed {
+        error: String,
+    },
+    PermissionRespondFailed {
+        agent_id: String,
+        request_id: String,
+        error: String,
+    },
+    WorkspacePinFailed {
+        workspace_id: String,
+        pinned: bool,
+        error: String,
+    },
+    CancelAgentFailed {
+        agent_id: String,
+        error: String,
+    },
+    /// Emitted when TP3 delta-resume reconnects without a full agents/workspaces snapshot
+    /// so subsystems waiting for directory readiness (`Spydr`, `BugReports`) resume.
+    SessionResumed,
     LocalSpeechModelsLoaded(Result<Vec<LocalSpeechModel>, String>),
     LocalSpeechModelActionFailed(String),
     AgentSkillsReconciled { installed: usize },
@@ -2021,16 +2185,20 @@ async fn run_client_loop(
                 latency_interval.tick().await;
 
                 let mut reconnect_requested = false;
+                let mut disconnected_emitted = false;
                 requests.forget_requests();
                 requests.pinned_daemon_public_key_b64 = pinned_key;
-                for message in &requests.messages {
-                    // A failure shows up as the end of the stream below.
-                    let _ = socket.send_json(message.payload.clone()).await;
-                }
+                // Unanswered deduplicated messages are NOT sent here: they wait until
+                // `hello.challenge` pinned-key verification and `server_info` confirm the
+                // authenticated daemon matches their originating `server_id`.
 
                 let mut rx_scratch: Vec<u8> = Vec::with_capacity(16384);
                 let mut cmd_burst: Vec<UiCommand> = Vec::with_capacity(16);
                 let mut pending_ops: Vec<TpC2sOp> = Vec::with_capacity(16);
+                let mut last_inbound_at = Instant::now();
+                let mut last_tick_mono = Instant::now();
+                let mut last_tick_wall_ms = now_millis();
+                let mut wake_probe: Option<(Instant, Instant)> = None;
 
                 loop {
                     tokio::select! {
@@ -2107,9 +2275,10 @@ async fn run_client_loop(
                             }
                             match cmd {
                                 UiCommand::Reconnect { url: new_url, password: new_pw } => {
+                                    let host_changed = new_url != url;
                                     url = new_url;
                                     password = new_pw;
-                                    requests.reset_for_host_switch();
+                                    requests.reset_for_host_switch(host_changed);
                                     reconnect_requested = true;
                                     let _ = socket.close().await;
                                     send_failed = true;
@@ -2284,6 +2453,9 @@ async fn run_client_loop(
                                 UiCommand::WatchCua(next) => {
                                     pending_ops.extend(requests.watch_cua(next).into_iter().map(TpC2sOp::RawJson));
                                 }
+                                UiCommand::WatchManager(next) => {
+                                    pending_ops.extend(requests.watch_manager(next).into_iter().map(TpC2sOp::RawJson));
+                                }
                                 UiCommand::PluginRpc { plugin_id, method, input } => {
                                     let req_id = next_req_id("prpc");
                                     let refresh_usage =
@@ -2404,46 +2576,167 @@ async fn run_client_loop(
                                         agent_ids,
                                     });
                                 }
-                                UiCommand::SetModel { request_id, agent_id, model_id } => {
+                                UiCommand::SetModel {
+                                    request_id,
+                                    agent_id,
+                                    model_id,
+                                    expected_provider,
+                                } => {
                                     requests.control_requests.insert(request_id.clone());
-                                    pending_ops.push(TpC2sOp::SetAgentOpt {
-                                        kind: 0,
-                                        request_id,
-                                        agent_id,
-                                        value: model_id,
-                                    });
+                                    if expected_provider.is_some() {
+                                        pending_ops.push(TpC2sOp::RawJson(build_set_model_for_provider(
+                                            &request_id,
+                                            &agent_id,
+                                            model_id.as_deref(),
+                                            expected_provider.as_deref(),
+                                        )));
+                                    } else {
+                                        pending_ops.push(TpC2sOp::SetAgentOpt {
+                                            kind: 0,
+                                            request_id,
+                                            agent_id,
+                                            value: model_id,
+                                        });
+                                    }
                                 }
-                                UiCommand::SetMode { request_id, agent_id, mode_id } => {
+                                UiCommand::SetMode {
+                                    request_id,
+                                    agent_id,
+                                    mode_id,
+                                    expected_provider,
+                                } => {
                                     requests.control_requests.insert(request_id.clone());
-                                    pending_ops.push(TpC2sOp::SetAgentOpt {
-                                        kind: 1,
-                                        request_id,
-                                        agent_id,
-                                        value: Some(mode_id),
-                                    });
+                                    if expected_provider.is_some() {
+                                        pending_ops.push(TpC2sOp::RawJson(build_set_mode_for_provider(
+                                            &request_id,
+                                            &agent_id,
+                                            &mode_id,
+                                            expected_provider.as_deref(),
+                                        )));
+                                    } else {
+                                        pending_ops.push(TpC2sOp::SetAgentOpt {
+                                            kind: 1,
+                                            request_id,
+                                            agent_id,
+                                            value: Some(mode_id),
+                                        });
+                                    }
                                 }
-                                UiCommand::SetThinking { request_id, agent_id, thinking_option_id } => {
+                                UiCommand::SetThinking {
+                                    request_id,
+                                    agent_id,
+                                    thinking_option_id,
+                                    expected_provider,
+                                } => {
                                     requests.control_requests.insert(request_id.clone());
-                                    pending_ops.push(TpC2sOp::SetAgentOpt {
-                                        kind: 2,
-                                        request_id,
-                                        agent_id,
-                                        value: thinking_option_id,
-                                    });
+                                    if expected_provider.is_some() {
+                                        pending_ops.push(TpC2sOp::RawJson(build_set_thinking_for_provider(
+                                            &request_id,
+                                            &agent_id,
+                                            thinking_option_id.as_deref(),
+                                            expected_provider.as_deref(),
+                                        )));
+                                    } else {
+                                        pending_ops.push(TpC2sOp::SetAgentOpt {
+                                            kind: 2,
+                                            request_id,
+                                            agent_id,
+                                            value: thinking_option_id,
+                                        });
+                                    }
+                                }
+                                UiCommand::SetOption {
+                                    request_id,
+                                    agent_id,
+                                    key,
+                                    value,
+                                    expected_provider,
+                                    use_config_apply,
+                                } => {
+                                    requests.control_requests.insert(request_id.clone());
+                                    let msg = if use_config_apply {
+                                        build_apply_agent_options_for_provider(
+                                            &request_id,
+                                            &agent_id,
+                                            &key,
+                                            &value,
+                                            expected_provider.as_deref(),
+                                        )
+                                    } else {
+                                        build_set_agent_feature_for_provider(
+                                            &request_id,
+                                            &agent_id,
+                                            &key,
+                                            &value,
+                                            expected_provider.as_deref(),
+                                        )
+                                    };
+                                    pending_ops.push(TpC2sOp::RawJson(msg));
+                                }
+                                UiCommand::FetchAgent { agent_id } => {
+                                    let request_id = next_req_id("agent");
+                                    pending_ops.push(TpC2sOp::RawJson(build_fetch_agent(
+                                        &request_id,
+                                        &agent_id,
+                                    )));
+                                }
+                                UiCommand::ListProviderControls {
+                                    key,
+                                    provider_options,
+                                    legacy,
+                                } => {
+                                    let request_id = next_req_id("ctrls");
+                                    let msg = build_provider_controls_list(
+                                        &request_id,
+                                        &key,
+                                        &provider_options,
+                                        legacy,
+                                    );
+                                    requests.provider_controls_requests.insert(request_id, key);
+                                    pending_ops.push(TpC2sOp::RawJson(msg));
                                 }
                                 UiCommand::SetWorkspacePin { workspace_id, pinned } => {
+                                    let request_id = next_req_id("pin_ws");
+                                    requests.workspace_pins.insert(
+                                        request_id.clone(),
+                                        (workspace_id.clone(), pinned),
+                                    );
                                     pending_ops.push(TpC2sOp::WorkspaceAction {
                                         kind: if pinned { 1 } else { 2 },
-                                        request_id: next_req_id("pin_ws"),
+                                        request_id,
                                         workspace_id,
                                     });
                                 }
                                 UiCommand::CancelAgent { agent_id } => {
+                                    let request_id = next_req_id("cancel");
+                                    requests.cancels.insert(request_id.clone(), agent_id.clone());
                                     pending_ops.push(TpC2sOp::AgentAction {
                                         action: agent_action::CANCEL,
-                                        request_id: next_req_id("cancel"),
+                                        request_id,
                                         agent_id,
                                     });
+                                }
+                                UiCommand::RespondPermission {
+                                    agent_id,
+                                    request_id,
+                                    answer,
+                                } => {
+                                    requests
+                                        .permission_responses
+                                        .insert(request_id.clone(), agent_id.clone());
+                                    pending_ops.push(TpC2sOp::RawJson(build_permission_response(
+                                        &agent_id,
+                                        &request_id,
+                                        &answer,
+                                    )));
+                                }
+                                UiCommand::SetDaemonConfig(patch) => {
+                                    let request_id = next_req_id("dcfgset");
+                                    requests.daemon_config_sets.insert(request_id.clone());
+                                    pending_ops.push(TpC2sOp::RawJson(build_set_daemon_config(
+                                        &request_id,
+                                        &patch,
+                                    )));
                                 }
                                 UiCommand::DeleteAgent { agent_id } => {
                                     pending_ops.push(TpC2sOp::AgentAction {
@@ -2511,6 +2804,7 @@ async fn run_client_loop(
                                         client_message_id: client_message_id.clone(),
                                         payload,
                                         is_switch: false,
+                                        server_id: requests.connected_server_id.clone(),
                                     });
                                     let img_pairs = images
                                         .into_iter()
@@ -2543,15 +2837,19 @@ async fn run_client_loop(
                                     requests.branch_queries.insert(req_id, (cwd, query));
                                     pending_ops.push(TpC2sOp::RawJson(payload));
                                 }
-                                UiCommand::ObserveTerminal { slot, terminal_id, generation, rows, cols } => {
+                                UiCommand::ObserveTerminal { slot, terminal_id, generation, rows, cols, resume } => {
                                     let old = requests.observed.iter().position(|old| old.slot == slot);
                                     if let Some(release) = old.and_then(|at| requests.observed.swap_remove(at).release()) {
                                         pending_ops.push(TpC2sOp::RawJson(release));
                                     }
                                     if let Some(terminal_id) = terminal_id {
                                         let request_id = next_req_id("terminal");
-                                        let message = crate::protocol::build_subscribe_terminal(
-                                            &request_id, &terminal_id, rows, cols,
+                                        let message = crate::protocol::build_subscribe_terminal_with_resume(
+                                            &request_id,
+                                            &terminal_id,
+                                            rows,
+                                            cols,
+                                            resume.as_ref().map(|(e, o)| (e.as_str(), *o)),
                                         );
                                         requests.observed.push(TerminalObservation {
                                             slot, terminal_id, request_id, generation, subscription: None,
@@ -2601,6 +2899,7 @@ async fn run_client_loop(
                                                 client_message_id,
                                                 payload: payload.clone(),
                                                 is_switch,
+                                                server_id: requests.connected_server_id.clone(),
                                             });
                                         } else {
                                             requests.immediate_switches.insert(request_id, client_message_id);
@@ -2628,6 +2927,17 @@ async fn run_client_loop(
                         }
                         maybe_msg = socket.next_into(&mut rx_scratch) => {
                             use crate::daemon_socket::InboundMsg;
+                            if matches!(
+                                maybe_msg,
+                                Some(Ok(
+                                    InboundMsg::ScratchText
+                                        | InboundMsg::ScratchBinary
+                                        | InboundMsg::Ws(Message::Text(_) | Message::Binary(_) | Message::Ping(_) | Message::Pong(_))
+                                ))
+                            ) {
+                                last_inbound_at = Instant::now();
+                                wake_probe = None;
+                            }
                             match maybe_msg {
                                 Some(Ok(InboundMsg::ScratchText)) => {
                                     let Ok(text) = std::str::from_utf8(&rx_scratch) else {
@@ -2704,6 +3014,7 @@ async fn run_client_loop(
                                     deliver(&event_tx, &egui_ctx, batch);
                                     if let Some(err) = proto_err {
                                         log::warn!("turbopaseo decode failed: {err}");
+                                        disconnected_emitted = true;
                                         emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected {
                                             reason: format!("Turbopaseo protocol error: {err}"),
                                         });
@@ -2740,6 +3051,7 @@ async fn run_client_loop(
                                             }
                                             Err(err) => {
                                                 log::warn!("turbopaseo decode failed: {err}");
+                                                disconnected_emitted = true;
                                                 emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected {
                                                     reason: format!("Turbopaseo protocol error: {err}"),
                                                 });
@@ -2766,6 +3078,7 @@ async fn run_client_loop(
                                         .filter(|s| !s.is_empty())
                                         .unwrap_or_else(|| "Connection closed".into());
                                     log::warn!("daemon ws closed: {reason}");
+                                    disconnected_emitted = true;
                                     emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
                                     break;
                                 }
@@ -2773,11 +3086,13 @@ async fn run_client_loop(
                                 Some(Err(err)) => {
                                     let reason = error_text(&err);
                                     log::warn!("daemon ws error: {reason}");
+                                    disconnected_emitted = true;
                                     emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
                                     break;
                                 }
                                 None => {
                                     log::warn!("daemon ws stream ended");
+                                    disconnected_emitted = true;
                                     emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected {
                                         reason: "Daemon closed stream".into(),
                                     });
@@ -2786,9 +3101,28 @@ async fn run_client_loop(
                             }
                         }
                         _ = latency_interval.tick() => {
+                            let now_mono = Instant::now();
+                            let now_wall = now_millis();
+                            if detect_sleep_wake_jump(last_tick_mono, now_mono, last_tick_wall_ms, now_wall) {
+                                log::info!("detected system sleep/wake jump; probing daemon connection");
+                                wake_probe = Some((now_mono, now_mono + WAKE_PROBE_TIMEOUT));
+                            }
+                            last_tick_mono = now_mono;
+                            last_tick_wall_ms = now_wall;
+                            if let Some(reason) = detect_connection_stall(
+                                requests.seen_pong,
+                                last_inbound_at,
+                                wake_probe,
+                                now_mono,
+                            ) {
+                                log::warn!("daemon connection stalled: {reason}");
+                                backoff = Duration::from_millis(250);
+                                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason: reason.into() });
+                                break;
+                            }
                             let ping_req = next_req_id("ping");
-                            let sent_at = now_millis();
-                            requests.ping = Some((sent_at, Instant::now()));
+                            let sent_at = now_wall;
+                            requests.ping = Some((sent_at, now_mono));
                             let sent = if let Some(tp) = socket.tp_mut() {
                                 let bytes = tp.encode_ping(&ping_req, sent_at);
                                 socket.send(Message::Binary(bytes.into())).await
@@ -2798,6 +3132,7 @@ async fn run_client_loop(
                             if let Err(err) = sent {
                                 let reason = error_text(&err);
                                 log::warn!("daemon latency ping failed: {reason}");
+                                disconnected_emitted = true;
                                 emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
                                 break;
                             }
@@ -2850,6 +3185,7 @@ async fn run_client_loop(
                             if let Err(err) = ping_res {
                                 let reason = error_text(&err);
                                 log::warn!("daemon ws ping failed: {reason}");
+                                disconnected_emitted = true;
                                 emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
                                 break;
                             }
@@ -2857,19 +3193,124 @@ async fn run_client_loop(
                     }
                 }
 
+                if !disconnected_emitted && !reconnect_requested {
+                    emit(
+                        &event_tx,
+                        &egui_ctx,
+                        DaemonEvent::Disconnected {
+                            reason: CONNECTION_DROPPED.into(),
+                        },
+                    );
+                }
+
                 for (_, ask) in requests.asks.drain() {
                     if matches!(
                         ask,
+                        Ask::ArchiveWorkspace { .. }
+                            | Ask::UndoArchive { .. }
+                            | Ask::RemoveProject { .. }
+                    ) {
+                        requests.needs_full_refresh_on_reconnect = true;
+                    }
+                    if matches!(
+                        ask,
                         Ask::PluginRegistry
+                            | Ask::CheckPluginUpdates
+                            | Ask::UpdatePlugin { .. }
                             | Ask::InstallPlugin(_)
                             | Ask::Rename { .. }
                             | Ask::Daybreak { .. }
                             | Ask::CompactDaemonDatabase { .. }
+                            | Ask::ArchiveWorkspace { .. }
+                            | Ask::UndoArchive { .. }
+                            | Ask::InspectArchive { .. }
+                            | Ask::RemoveProject { .. }
+                            | Ask::RenameTerminal { .. }
+                            | Ask::WithdrawQueued { .. }
+                            | Ask::PromoteQueued { .. }
+                            | Ask::StopBackgroundWork { .. }
+                            | Ask::ImportSession { .. }
+                            | Ask::BugTriageAddProject { .. }
+                            | Ask::BugTriageRenameProject { .. }
+                            | Ask::BugTriageCreateWorkspace { .. }
+                            | Ask::BugTriageRenameWorkspace { .. }
                     ) {
                         emit(&event_tx, &egui_ctx, DaemonEvent::Answered {
                             ask, output: Err(CONNECTION_DROPPED.into()),
                         });
                     }
+                }
+                for (request_id, agent_id) in requests.permission_responses.drain() {
+                    requests.needs_full_refresh_on_reconnect = true;
+                    emit(
+                        &event_tx,
+                        &egui_ctx,
+                        DaemonEvent::PermissionRespondFailed {
+                            agent_id,
+                            request_id,
+                            error: CONNECTION_DROPPED.into(),
+                        },
+                    );
+                }
+                for (_, (workspace_id, pinned)) in requests.workspace_pins.drain() {
+                    requests.needs_full_refresh_on_reconnect = true;
+                    emit(
+                        &event_tx,
+                        &egui_ctx,
+                        DaemonEvent::WorkspacePinFailed {
+                            workspace_id,
+                            pinned,
+                            error: CONNECTION_DROPPED.into(),
+                        },
+                    );
+                }
+                for (_, agent_id) in requests.cancels.drain() {
+                    requests.needs_full_refresh_on_reconnect = true;
+                    emit(
+                        &event_tx,
+                        &egui_ctx,
+                        DaemonEvent::CancelAgentFailed {
+                            agent_id,
+                            error: CONNECTION_DROPPED.into(),
+                        },
+                    );
+                }
+                if !requests.daemon_config_sets.is_empty() {
+                    requests.needs_full_refresh_on_reconnect = true;
+                    requests.aux_bootstrap_done &= !(AUX_DAEMON_CONFIG | AUX_PROVIDERS);
+                    for _ in requests.daemon_config_sets.drain() {
+                        emit(
+                            &event_tx,
+                            &egui_ctx,
+                            DaemonEvent::DaemonConfigSaveFailed {
+                                error: CONNECTION_DROPPED.into(),
+                            },
+                        );
+                    }
+                }
+                for (_, req) in requests.plugin_rpcs.drain() {
+                    emit(
+                        &event_tx,
+                        &egui_ctx,
+                        DaemonEvent::PluginRpcFailed {
+                            plugin_id: req.plugin_id,
+                            method: req.method,
+                            refresh_usage: req.refresh_usage,
+                            reason: CONNECTION_DROPPED.into(),
+                        },
+                    );
+                }
+                for (_, (plugin_id, method, call)) in requests.plugin_calls.drain() {
+                    emit(
+                        &event_tx,
+                        &egui_ctx,
+                        DaemonEvent::PluginCallAnswered {
+                            plugin_id,
+                            method,
+                            call,
+                            output: Err(CONNECTION_DROPPED.into()),
+                        },
+                    );
                 }
                 for (_, (agent_id, _)) in requests.detaches.drain() {
                     emit(&event_tx, &egui_ctx, DaemonEvent::DetachAnswered {
@@ -2894,6 +3335,14 @@ async fn run_client_loop(
                         request_id,
                         error: Some(CONNECTION_DROPPED.into()),
                         notice: None,
+                    });
+                }
+                for (_, key) in requests.provider_controls_requests.drain() {
+                    emit(&event_tx, &egui_ctx, DaemonEvent::ProviderControlsLoaded {
+                        key,
+                        controls: Vec::new(),
+                        options: serde_json::Map::new(),
+                        error: Some(CONNECTION_DROPPED.into()),
                     });
                 }
                 for (_, request) in requests.schedules.drain() {
@@ -2924,52 +3373,61 @@ async fn run_client_loop(
                     continue;
                 }
             }
-            Err(reason) => {
-                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason });
+            Err(error) => {
+                emit(&event_tx, &egui_ctx, DaemonEvent::Disconnected { reason: error_text(&error) });
             }
         }
 
-        // Back off, waking immediately on user-requested reconnect.
-        tokio::select! {
-            _ = tokio::time::sleep(backoff) => {
-                backoff = (backoff * 2).min(Duration::from_secs(5));
-            }
-            maybe_cmd = cmd_rx.recv() => {
-                let Some(cmd) = maybe_cmd else { return; };
-                match cmd {
-                    UiCommand::Reconnect { url: new_url, password: new_pw } => {
-                        url = new_url;
-                        password = new_pw;
-                        requests.reset_for_host_switch();
-                        backoff = Duration::from_millis(250);
-                    }
-                    UiCommand::AddRelayToRemote {
-                        host_id,
-                        target_url,
-                        password: remote_pw,
-                        expected_server_id,
-                    } => {
-                        spawn_add_relay_to_remote(
+        // Back off, waking immediately only on timer expiry or user-requested reconnect.
+        // Non-reconnect commands (Presence, SetActiveWorkspace, refused commands) are processed
+        // without cutting the backoff timer short.
+        let sleep = tokio::time::sleep(backoff);
+        tokio::pin!(sleep);
+        loop {
+            tokio::select! {
+                () = &mut sleep => {
+                    backoff = (backoff * 2).min(Duration::from_secs(5));
+                    break;
+                }
+                maybe_cmd = cmd_rx.recv() => {
+                    let Some(cmd) = maybe_cmd else { return; };
+                    match cmd {
+                        UiCommand::Reconnect { url: new_url, password: new_pw } => {
+                            let host_changed = new_url != url;
+                            url = new_url;
+                            password = new_pw;
+                            requests.reset_for_host_switch(host_changed);
+                            backoff = Duration::from_millis(250);
+                            break;
+                        }
+                        UiCommand::AddRelayToRemote {
                             host_id,
                             target_url,
-                            remote_pw,
+                            password: remote_pw,
                             expected_server_id,
-                            event_tx.clone(),
-                            egui_ctx.clone(),
-                        );
-                    }
-                    // The next connection starts with these.
-                    UiCommand::SetAlerts(on) => requests.no_alerts = !on,
-                    UiCommand::PlayFor(band) => requests.band = band,
-                    UiCommand::Presence(presence) => requests.presence = presence,
-                    UiCommand::SetActiveWorkspace(ws_id) => requests.active_workspace_id = ws_id,
-                    UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
-                    UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
-                    UiCommand::PickFiles => crate::file_dialog::open(&event_tx, &egui_ctx),
-                                UiCommand::PickBoardAvatar => crate::file_dialog::open_avatar(&event_tx, &egui_ctx),
-                    other => {
-                        if let Some(answer) = refuse(other) {
-                            emit(&event_tx, &egui_ctx, answer);
+                        } => {
+                            spawn_add_relay_to_remote(
+                                host_id,
+                                target_url,
+                                remote_pw,
+                                expected_server_id,
+                                event_tx.clone(),
+                                egui_ctx.clone(),
+                            );
+                        }
+                        // The next connection starts with these.
+                        UiCommand::SetAlerts(on) => requests.no_alerts = !on,
+                        UiCommand::PlayFor(band) => requests.band = band,
+                        UiCommand::Presence(presence) => requests.presence = presence,
+                        UiCommand::SetActiveWorkspace(ws_id) => requests.active_workspace_id = ws_id,
+                        UiCommand::ShowAlert(alert) => alerts::show(alert, &event_tx, &egui_ctx),
+                        UiCommand::DismissAlert { agent_id } => alerts::dismiss(&agent_id),
+                        UiCommand::PickFiles => crate::file_dialog::open(&event_tx, &egui_ctx),
+                        UiCommand::PickBoardAvatar => crate::file_dialog::open_avatar(&event_tx, &egui_ctx),
+                        other => {
+                            if let Some(answer) = refuse(other) {
+                                emit(&event_tx, &egui_ctx, answer);
+                            }
                         }
                     }
                 }
@@ -2979,7 +3437,7 @@ async fn run_client_loop(
 }
 
 pub(crate) const NOT_CONNECTED: &str = "The daemon is not connected";
-const CONNECTION_DROPPED: &str = "Connection dropped before the daemon answered";
+pub(crate) const CONNECTION_DROPPED: &str = "Connection dropped before the daemon answered";
 
 /// The answer to a command that cannot be sent, because the daemon is not connected. The match has
 /// every command, so that a new one is not dropped by accident.
@@ -2994,6 +3452,8 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         UiCommand::WatchBoard(None) => return None,
         UiCommand::WatchCua(Some((watch, _))) => DaemonEvent::CuaStatus { watch, result: Err(error()) },
         UiCommand::WatchCua(None) => return None,
+        UiCommand::WatchManager(Some(watch)) => DaemonEvent::ManagerEvent { watch, result: Err(error()) },
+        UiCommand::WatchManager(None) => return None,
         UiCommand::Ask(ask) => DaemonEvent::Answered { ask, output: Err(error()) },
         UiCommand::SendMessage { client_message_id, .. } => {
             DaemonEvent::MessageAnswered { client_message_id, queued: false, error: Some(error()) }
@@ -3060,23 +3520,43 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         }
         UiCommand::SetModel { request_id, .. }
         | UiCommand::SetMode { request_id, .. }
-        | UiCommand::SetThinking { request_id, .. } => DaemonEvent::AgentControlAnswered {
+        | UiCommand::SetThinking { request_id, .. }
+        | UiCommand::SetOption { request_id, .. } => DaemonEvent::AgentControlAnswered {
             request_id,
             error: Some(error()),
             notice: None,
         },
+        UiCommand::ListProviderControls { key, .. } => DaemonEvent::ProviderControlsLoaded {
+            key,
+            controls: Vec::new(),
+            options: serde_json::Map::new(),
+            error: Some(error()),
+        },
+        UiCommand::CancelAgent { agent_id } => DaemonEvent::CancelAgentFailed {
+            agent_id,
+            error: error(),
+        },
+        UiCommand::SetWorkspacePin { workspace_id, pinned } => DaemonEvent::WorkspacePinFailed {
+            workspace_id,
+            pinned,
+            error: error(),
+        },
+        UiCommand::RespondPermission { agent_id, request_id, .. } => {
+            DaemonEvent::PermissionRespondFailed {
+                agent_id,
+                request_id,
+                error: error(),
+            }
+        }
+        UiCommand::SetDaemonConfig(_) => DaemonEvent::DaemonConfigSaveFailed { error: error() },
         // Nothing waits for these, but the user asked for them.
-        UiCommand::CancelAgent { .. }
-        | UiCommand::DeleteAgent { .. }
+        UiCommand::DeleteAgent { .. }
         | UiCommand::UpdateAgentMetadata { .. }
-        | UiCommand::SetWorkspacePin { .. }
-        | UiCommand::RespondPermission { .. }
         | UiCommand::PluginEnable { .. }
         | UiCommand::PluginDisable { .. }
         | UiCommand::PluginReload { .. }
         | UiCommand::PluginRemove { .. }
         | UiCommand::PluginLogsGet { .. }
-        | UiCommand::SetDaemonConfig(_)
         | UiCommand::DownloadLocalSpeechModel { .. }
         | UiCommand::DeleteLocalSpeechModel { .. }
         | UiCommand::ReconcileAgentSkills => DaemonEvent::ErrorBanner(error()),
@@ -3091,6 +3571,7 @@ fn command_error(cmd: UiCommand, reason: &str) -> Option<DaemonEvent> {
         | UiCommand::FetchHostResources { .. }
         | UiCommand::ListProviderSubagents { .. }
         | UiCommand::FetchProviderSubagentTimeline { .. }
+        | UiCommand::FetchAgent { .. }
         | UiCommand::ListFiles { .. }
         | UiCommand::FetchDiff { .. }
         | UiCommand::FetchCheckoutStatus { .. }
@@ -3194,22 +3675,73 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::PickBoardAvatar
         | UiCommand::DismissAlert { .. }
         | UiCommand::Presence(_) => None,
-        UiCommand::SetModel { request_id, agent_id, model_id } => Some(build_set_model(
+        UiCommand::SetModel {
+            request_id,
+            agent_id,
+            model_id,
+            expected_provider,
+        } => Some(build_set_model_for_provider(
             &request_id,
             &agent_id,
             model_id.as_deref(),
+            expected_provider.as_deref(),
         )),
-        UiCommand::SetMode { request_id, agent_id, mode_id } => {
-            Some(build_set_mode(&request_id, &agent_id, &mode_id))
-        }
+        UiCommand::SetMode {
+            request_id,
+            agent_id,
+            mode_id,
+            expected_provider,
+        } => Some(build_set_mode_for_provider(
+            &request_id,
+            &agent_id,
+            &mode_id,
+            expected_provider.as_deref(),
+        )),
         UiCommand::SetThinking {
             request_id,
             agent_id,
             thinking_option_id,
-        } => Some(build_set_thinking(
+            expected_provider,
+        } => Some(build_set_thinking_for_provider(
             &request_id,
             &agent_id,
             thinking_option_id.as_deref(),
+            expected_provider.as_deref(),
+        )),
+        UiCommand::SetOption {
+            request_id,
+            agent_id,
+            key,
+            value,
+            expected_provider,
+            use_config_apply,
+        } => Some(if use_config_apply {
+            build_apply_agent_options_for_provider(
+                &request_id,
+                &agent_id,
+                &key,
+                &value,
+                expected_provider.as_deref(),
+            )
+        } else {
+            build_set_agent_feature_for_provider(
+                &request_id,
+                &agent_id,
+                &key,
+                &value,
+                expected_provider.as_deref(),
+            )
+        }),
+        UiCommand::FetchAgent { agent_id } => Some(build_fetch_agent(&next_req_id("agent"), &agent_id)),
+        UiCommand::ListProviderControls {
+            key,
+            provider_options,
+            legacy,
+        } => Some(build_provider_controls_list(
+            &next_req_id("ctrls"),
+            &key,
+            &provider_options,
+            legacy,
         )),
         UiCommand::RespondPermission {
             agent_id,
@@ -3319,6 +3851,7 @@ fn encode_command(cmd: UiCommand, send_id: &str) -> Option<String> {
         | UiCommand::WatchTerminals(_)
         | UiCommand::WatchBoard(_)
         | UiCommand::WatchCua(_)
+        | UiCommand::WatchManager(_)
         | UiCommand::RefreshAll
         | UiCommand::Archive(_)
         | UiCommand::DetachAgent(_)
@@ -3388,6 +3921,7 @@ fn handle_inbound_tp_ref(
 ) -> Option<Vec<String>> {
     match msg {
         TpInboundRef::Pong { client_sent_at, .. } => {
+            requests.seen_pong = true;
             batch.push(DaemonEvent::Rtt(requests.round_trip(client_sent_at)));
             None
         }
@@ -3505,6 +4039,7 @@ fn handle_inbound_tp_message(
 ) -> Option<Vec<String>> {
     match msg {
         TpInboundMessage::Pong { client_sent_at, .. } => {
+            requests.seen_pong = true;
             emit(tx, ctx, DaemonEvent::Rtt(requests.round_trip(client_sent_at)));
             None
         }
@@ -4118,8 +4653,49 @@ fn handle_inbound_session_value(
                     }
                 }
                 let lan_pairing = info.features.lan_pairing;
+                let server_id = info.server_id.clone();
+                requests.connected_server_id = Some(server_id.clone());
+                let force_full = std::mem::take(&mut requests.needs_full_refresh_on_reconnect);
+                if force_full {
+                    delta_resumed = false;
+                }
+                // Resend daemon-deduplicated messages ONLY after `server_info` verifies
+                // authentication and matching `server_id`. Messages belonging to a different
+                // server are drained and failed rather than sent to the wrong host.
+                let mut resend_payloads = Vec::new();
+                let mut kept_messages = Vec::new();
+                for msg in std::mem::take(&mut requests.messages) {
+                    let matches_server = msg
+                        .server_id
+                        .as_deref()
+                        .is_none_or(|orig| orig.is_empty() || orig == server_id);
+                    if matches_server {
+                        resend_payloads.push(msg.payload.clone());
+                        kept_messages.push(msg);
+                    } else {
+                        let err = Some("Connected to a different daemon; message was not resent".to_owned());
+                        let event = if msg.is_switch {
+                            DaemonEvent::ProviderSwitchAnswered {
+                                client_message_id: msg.client_message_id,
+                                queued: false,
+                                committed: false,
+                                error: err,
+                            }
+                        } else {
+                            DaemonEvent::MessageAnswered {
+                                client_message_id: msg.client_message_id,
+                                queued: false,
+                                error: err,
+                            }
+                        };
+                        emit(tx, ctx, event);
+                    }
+                }
+                requests.messages = kept_messages;
+
                 emit(tx, ctx, DaemonEvent::Connected(info));
                 if delta_resumed {
+                    emit(tx, ctx, DaemonEvent::SessionResumed);
                     // The TP3 resume journal replays agent and workspace updates, not project
                     // metadata, custom project icons, or non-journaled initial snapshots.
                     let mut resume_reqs = vec![
@@ -4138,6 +4714,7 @@ fn handle_inbound_session_value(
                             &host.identity.instance_id,
                         ));
                     }
+                    resume_reqs.extend(resend_payloads);
                     return Some(resume_reqs);
                 }
                 let mut initial = vec![
@@ -4158,6 +4735,7 @@ fn handle_inbound_session_value(
                         &host.identity.instance_id,
                     ));
                 }
+                initial.extend(resend_payloads);
                 return Some(initial);
             } else if status_kind == "plugin_settings_changed" {
                 let plugin_id = payload
@@ -4194,12 +4772,61 @@ fn handle_inbound_session_value(
             if let Some(installed) = payload.get("installed").and_then(Value::as_array) {
                 emit(tx, ctx, DaemonEvent::AgentSkillsReconciled { installed: installed.len() });
             } else {
-                emit(tx, ctx, DaemonEvent::ErrorBanner("Invalid Paseo skills response".into()));
+                emit(tx, ctx, DaemonEvent::ErrorBanner("Invalid built-in skills response".into()));
             }
         }
         "get_daemon_config_response" | "set_daemon_config_response" => {
+            if let Some(req_id) = payload.get("requestId").and_then(Value::as_str) {
+                requests.daemon_config_sets.remove(req_id);
+            }
             requests.aux_bootstrap_done |= AUX_DAEMON_CONFIG;
             emit_daemon_config(payload, tx, ctx);
+        }
+        "cancel_agent_response" => {
+            let req_id = payload.get("requestId").and_then(Value::as_str);
+            let tracked = req_id.and_then(|id| requests.cancels.remove(id));
+            let err = payload
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let rejected = payload.get("accepted") == Some(&Value::Bool(false));
+            if err.is_some() || rejected {
+                let agent_id = tracked
+                    .or_else(|| payload.get("agentId").and_then(Value::as_str).map(str::to_owned))
+                    .unwrap_or_default();
+                if !agent_id.is_empty() {
+                    emit(
+                        tx,
+                        ctx,
+                        DaemonEvent::CancelAgentFailed {
+                            agent_id,
+                            error: err.unwrap_or("Daemon refused to cancel agent").to_owned(),
+                        },
+                    );
+                }
+            }
+        }
+        "set_workspace_pin_response" => {
+            let req_id = payload.get("requestId").and_then(Value::as_str);
+            let tracked = req_id.and_then(|id| requests.workspace_pins.remove(id));
+            let err = payload
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            let rejected = payload.get("accepted") == Some(&Value::Bool(false));
+            if (err.is_some() || rejected)
+                && let Some((workspace_id, pinned)) = tracked
+            {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::WorkspacePinFailed {
+                        workspace_id,
+                        pinned,
+                        error: err.unwrap_or("Daemon refused workspace pin change").to_owned(),
+                    },
+                );
+            }
         }
         "speech.local_models.list.response" => {
             if let Some(err) = payload
@@ -4363,7 +4990,16 @@ fn handle_inbound_session_value(
         "plugin.rpc.invoke.response" => {
             let req_id = payload.get("requestId").and_then(Value::as_str).unwrap_or("");
             if let Some((plugin_id, method, call)) = requests.plugin_calls.remove(req_id) {
-                let output = Ok(payload.get("output").cloned().unwrap_or(Value::Null));
+                let output = payload.get("output").cloned().unwrap_or(Value::Null);
+                if plugin_id == crate::cua::PLUGIN && call & crate::cua::PICTURE != 0 {
+                    let (tx, ctx) = (tx.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let result = crate::cua::read_picture(output);
+                        emit(&tx, &ctx, DaemonEvent::CuaPicture { call, result });
+                    });
+                    return None;
+                }
+                let output = Ok(output);
                 emit(
                     tx,
                     ctx,
@@ -4406,6 +5042,13 @@ fn handle_inbound_session_value(
             if request.starts_with("cua-") {
                 return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
             }
+            if let Some(manager) = requests.manager.as_mut().filter(|m| m.request_id == request) {
+                manager.subscription_id = Some(stream.to_owned());
+                return None;
+            }
+            if request.starts_with("manager-") {
+                return Some(vec![build_release_subscription(&next_req_id("unsub"), stream)]);
+            }
             match requests.plugin_subs.remove(request) {
                 Some(Some((plugin_id, sub))) => {
                     requests.plugin_streams.insert(stream.to_owned(), (plugin_id.clone(), sub));
@@ -4438,12 +5081,27 @@ fn handle_inbound_session_value(
         {
             let watch = requests.cua.as_ref()?.watch;
             let result = if let Some(event) = payload.get("event") {
-                crate::cua::CuaStatus::deserialize(event).map_err(|e| format!("Invalid CUA update: {e}"))
+                crate::cua::CuaStatus::deserialize(event).map_err(|e| format!("Invalid update: {e}"))
             } else {
                 requests.cua = None;
-                Err(payload.get("error").and_then(Value::as_str).unwrap_or("CUA watch closed").to_owned())
+                Err(payload.get("error").and_then(Value::as_str).unwrap_or("The daemon stopped sending updates.").to_owned())
             };
             emit(tx, ctx, DaemonEvent::CuaStatus { watch, result });
+        }
+        "plugin.rpc.event" | "plugin.rpc.closed"
+            if requests.manager.as_ref().is_some_and(|manager| {
+                manager.subscription_id.is_some()
+                    && manager.subscription_id.as_deref() == payload.get("subscriptionId").and_then(Value::as_str)
+            }) =>
+        {
+            let watch = requests.manager.as_ref()?.watch;
+            let result = if let Some(event) = payload.get("event") {
+                Ok(event.clone())
+            } else {
+                requests.manager = None;
+                Err(payload.get("error").and_then(Value::as_str).unwrap_or("Manager watch closed").to_owned())
+            };
+            emit(tx, ctx, DaemonEvent::ManagerEvent { watch, result });
         }
         "plugin.rpc.event" => {
             let stream = payload.get("subscriptionId").and_then(Value::as_str).unwrap_or("");
@@ -4465,6 +5123,7 @@ fn handle_inbound_session_value(
             }
         }
         "pong" => {
+            requests.seen_pong = true;
             if let Some(sent) = payload.get("clientSentAt").and_then(Value::as_u64) {
                 emit(tx, ctx, DaemonEvent::Rtt(requests.round_trip(sent)));
             }
@@ -4625,7 +5284,10 @@ fn handle_inbound_session_value(
             }
         }
         "fetch_agents_response" => {
-            if let Some(list) = directory_entries(payload) {
+            if let Some(mut list) = directory_entries(payload) {
+                for (agent, _) in &mut list {
+                    agent.normalize_option_controls();
+                }
                 requests.had_agents_snapshot = true;
                 if let Some(band) = &requests.band {
                     for (agent, _) in &list {
@@ -4635,6 +5297,76 @@ fn handle_inbound_session_value(
                 emit(tx, ctx, DaemonEvent::AgentsSnapshot(list));
             }
             return replace_subscription(&mut requests.agent_subscription, payload);
+        }
+        "fetch_agent_response" => {
+            if let Some(agent_val) = payload.get("agent").filter(|v| !v.is_null())
+                && let Ok(mut agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
+            {
+                agent.normalize_option_controls();
+                if agent.controls.is_none() {
+                    // Full JSON response from the daemon with no controls/features means 0 controls.
+                    agent.controls = Some(Vec::new());
+                }
+                let project = payload
+                    .get("project")
+                    .and_then(|p| serde_json::from_value::<ProjectPlacement>(p.clone()).ok());
+                emit(tx, ctx, DaemonEvent::AgentUpsert(agent, project));
+            }
+        }
+        "provider.controls.list.response" => {
+            let request_id = payload.get("requestId").and_then(Value::as_str);
+            if let Some(key) = request_id.and_then(|id| requests.provider_controls_requests.remove(id))
+            {
+                let controls = payload
+                    .get("controls")
+                    .and_then(readable::<AgentOptionControl>)
+                    .unwrap_or_default();
+                let options = payload
+                    .get("options")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                let error = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::ProviderControlsLoaded {
+                        key,
+                        controls,
+                        options,
+                        error,
+                    },
+                );
+            }
+        }
+        "list_provider_features_response" => {
+            let request_id = payload.get("requestId").and_then(Value::as_str);
+            if let Some(key) = request_id.and_then(|id| requests.provider_controls_requests.remove(id))
+            {
+                let features = payload
+                    .get("features")
+                    .and_then(readable::<AgentFeature>)
+                    .unwrap_or_default();
+                let controls = controls_from_features(&features);
+                let options = options_from_features(&features);
+                let error = payload
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::ProviderControlsLoaded {
+                        key,
+                        controls,
+                        options,
+                        error,
+                    },
+                );
+            }
         }
         "fetch_agent_history_response" => {
             let mut list = directory_entries(payload)?;
@@ -4657,8 +5389,9 @@ fn handle_inbound_session_value(
             let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
             if kind == "upsert" {
                 if let Some(agent_val) = payload.get("agent")
-                    && let Ok(agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
+                    && let Ok(mut agent) = serde_json::from_value::<AgentSnapshot>(agent_val.clone())
                 {
+                    agent.normalize_option_controls();
                     let project = payload
                         .get("project")
                         .and_then(|p| serde_json::from_value::<ProjectPlacement>(p.clone()).ok());
@@ -4682,14 +5415,19 @@ fn handle_inbound_session_value(
         }
         "agent_status" => {
             if let Some(info_val) = payload.get("info")
-                && let Ok(agent) = serde_json::from_value::<AgentSnapshot>(info_val.clone())
+                && let Ok(mut agent) = serde_json::from_value::<AgentSnapshot>(info_val.clone())
             {
+                agent.normalize_option_controls();
                 emit(tx, ctx, DaemonEvent::AgentUpsert(agent, None));
             }
         }
         "agent.create.response" => {
             let agent = payload.get("agent")
-                .and_then(|agent| AgentSnapshot::deserialize(agent).ok());
+                .and_then(|agent| AgentSnapshot::deserialize(agent).ok())
+                .map(|mut agent| {
+                    agent.normalize_option_controls();
+                    agent
+                });
             let error = payload.get("error").and_then(Value::as_str).map(ToOwned::to_owned);
             let req_id = payload.get("requestId").and_then(Value::as_str);
             if let Some(request_id) = req_id.filter(|id| id.starts_with("arena-")) {
@@ -4842,6 +5580,7 @@ fn handle_inbound_session_value(
                     }
                     "permission_resolved" => {
                         if let Some(req_id) = event.get("requestId").and_then(Value::as_str) {
+                            requests.permission_responses.remove(req_id);
                             emit(
                                 tx,
                                 ctx,
@@ -5128,6 +5867,7 @@ fn handle_inbound_session_value(
                 payload.get("agentId").and_then(Value::as_str),
                 payload.get("requestId").and_then(Value::as_str),
             ) {
+                requests.permission_responses.remove(req_id);
                 emit(
                     tx,
                     ctx,
@@ -5229,9 +5969,28 @@ fn handle_inbound_session_value(
             let id = payload.get("subscriptionId").and_then(Value::as_str);
             let request = payload.get("requestId").and_then(Value::as_str);
             let slot = payload.get("slot").and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok());
+            let resumed = payload.get("resumed").and_then(Value::as_bool).unwrap_or(false);
+            let stream_epoch = payload
+                .get("streamEpoch")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let stream_offset = payload.get("streamOffset").and_then(Value::as_u64);
             if let Some(at) = requests.observed.iter().position(|seen| request == Some(seen.request_id.as_str())) {
                 if let Some(slot) = slot {
+                    let generation = requests.observed[at].generation;
                     requests.observed[at].subscription = Some((slot, id.map(str::to_owned)));
+                    if resumed {
+                        emit(
+                            tx,
+                            ctx,
+                            DaemonEvent::TerminalResumed {
+                                generation,
+                                stream_epoch,
+                                stream_offset,
+                            },
+                        );
+                    }
                 } else {
                     let generation = requests.observed.swap_remove(at).generation;
                     let error = payload.get("error").and_then(Value::as_str)
@@ -5393,7 +6152,9 @@ fn handle_inbound_session_value(
         }
         "set_agent_model_response"
         | "set_agent_mode_response"
-        | "set_agent_thinking_response" => {
+        | "set_agent_thinking_response"
+        | "set_agent_feature_response"
+        | "agent.config.apply.response" => {
             let request_id = payload.get("requestId").and_then(Value::as_str);
             if let Some(request_id) = request_id
                 && requests.control_requests.remove(request_id)
@@ -5435,7 +6196,10 @@ fn handle_inbound_session_value(
                 .get("agent")
                 .filter(|v| !v.is_null())
                 .and_then(|v| serde_json::from_value::<AgentSnapshot>(v.clone()).ok())
-                .map(|snap| emit(tx, ctx, DaemonEvent::AgentUpsert(snap, None)))
+                .map(|mut snap| {
+                    snap.normalize_option_controls();
+                    emit(tx, ctx, DaemonEvent::AgentUpsert(snap, None));
+                })
                 .is_some();
             let request_id = payload.get("requestId").and_then(Value::as_str);
             if let Some((client_message_id, _)) = requests.answered(request_id) {
@@ -5490,6 +6254,17 @@ fn handle_inbound_session_value(
                         notice: None,
                     },
                 );
+            } else if let Some(key) = req_id.and_then(|id| requests.provider_controls_requests.remove(id)) {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::ProviderControlsLoaded {
+                        key,
+                        controls: Vec::new(),
+                        options: serde_json::Map::new(),
+                        error: Some(reason),
+                    },
+                );
             } else if let Some((client_message_id, is_switch)) = requests.answered(req_id) {
                 if is_switch {
                     emit(
@@ -5517,6 +6292,8 @@ fn handle_inbound_session_value(
                 emit(tx, ctx, DaemonEvent::BoardFeed { watch: board.watch, result: Err(reason) });
             } else if let Some(cua) = requests.cua.take_if(|c| Some(c.request_id.as_str()) == req_id) {
                 emit(tx, ctx, DaemonEvent::CuaStatus { watch: cua.watch, result: Err(reason) });
+            } else if let Some(manager) = requests.manager.take_if(|m| Some(m.request_id.as_str()) == req_id) {
+                emit(tx, ctx, DaemonEvent::ManagerEvent { watch: manager.watch, result: Err(reason) });
             } else if let Some((plugin_id, method, call)) =
                 req_id.and_then(|id| requests.plugin_calls.remove(id))
             {
@@ -5594,6 +6371,57 @@ fn handle_inbound_session_value(
                         ScheduleRequest::Save => DaemonEvent::ScheduleSaved(Err(reason)),
                     },
                 );
+            } else if let Some(agent_id) =
+                req_id.and_then(|id| requests.permission_responses.remove(id))
+            {
+                let req_id_str = req_id.unwrap_or_default().to_owned();
+                if permission_already_answered(&req_id_str, &reason) {
+                    emit(
+                        tx,
+                        ctx,
+                        DaemonEvent::PermissionResolved {
+                            agent_id,
+                            request_id: req_id_str,
+                        },
+                    );
+                } else {
+                    emit(
+                        tx,
+                        ctx,
+                        DaemonEvent::PermissionRespondFailed {
+                            agent_id,
+                            request_id: req_id_str,
+                            error: reason,
+                        },
+                    );
+                }
+            } else if let Some((workspace_id, pinned)) =
+                req_id.and_then(|id| requests.workspace_pins.remove(id))
+            {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::WorkspacePinFailed {
+                        workspace_id,
+                        pinned,
+                        error: reason,
+                    },
+                );
+            } else if let Some(agent_id) = req_id.and_then(|id| requests.cancels.remove(id)) {
+                emit(
+                    tx,
+                    ctx,
+                    DaemonEvent::CancelAgentFailed {
+                        agent_id,
+                        error: reason,
+                    },
+                );
+            } else if req_id.is_some_and(|id| requests.daemon_config_sets.remove(id)) {
+                emit(tx, ctx, DaemonEvent::DaemonConfigSaveFailed { error: reason });
+                return Some(vec![
+                    build_get_daemon_config(&next_req_id("dcfg")),
+                    build_get_providers_snapshot(&next_req_id("prov")),
+                ]);
             } else {
                 // The request ID prefix identifies the request type.
                 let asked = req_id.and_then(|id| id.split_once('-')).map(|(prefix, _)| prefix);
@@ -7078,6 +7906,7 @@ mod tests {
                 client_message_id: format!("m{n}"),
                 payload: String::new(),
                 is_switch: false,
+                server_id: None,
             });
         }
         for (kind, payload, expected) in [
@@ -7105,6 +7934,7 @@ mod tests {
                 client_message_id: format!("m{n}"),
                 payload: String::new(),
                 is_switch: true,
+                server_id: None,
             });
         }
 
@@ -7376,9 +8206,9 @@ mod tests {
                 DaemonEvent::MessageAnswered { client_message_id, queued: false, error: Some(_) },
                 DaemonEvent::ScheduleActionFailed { schedule_id, .. },
                 DaemonEvent::ScheduleSaved(Err(_)),
-                DaemonEvent::ErrorBanner(_),
+                DaemonEvent::CancelAgentFailed { agent_id, .. },
                 DaemonEvent::ProviderSwitchAnswered { client_message_id: switch, committed: false, error: Some(_), .. },
-            ] if client_message_id == "m" && schedule_id == "s" && switch == "switch"),
+            ] if client_message_id == "m" && schedule_id == "s" && agent_id == "a" && switch == "switch"),
             "{answers:?}",
         );
     }
@@ -7725,6 +8555,64 @@ mod tests {
     }
 
     #[test]
+    fn manager_watch_tracks_subscription_events_and_errors() {
+        let mut requests = Requests::default();
+        let msg: Value = serde_json::from_str(&requests.watch_manager(Some(1))[0]).unwrap();
+        assert_eq!(msg["message"]["pluginId"], crate::manager::PLUGIN);
+        assert_eq!(msg["message"]["method"], "manager.ui.actions.watch");
+        let req1 = msg["message"]["requestId"].as_str().unwrap().to_owned();
+
+        let msg2: Value = serde_json::from_str(&requests.watch_manager(Some(2))[0]).unwrap();
+        let req2 = msg2["message"]["requestId"].as_str().unwrap().to_owned();
+
+        let (_, release) = receive(
+            &mut requests,
+            &json!({"type": "plugin.rpc.subscribe.response", "payload": {"requestId": req1, "subscriptionId": "old-mgr"}}),
+        );
+        assert!(release[0].contains("old-mgr"));
+
+        assert!(
+            receive(
+                &mut requests,
+                &json!({"type": "plugin.rpc.subscribe.response", "payload": {"requestId": req2, "subscriptionId": "cur-mgr"}}),
+            )
+            .1
+            .is_empty()
+        );
+        let (events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "plugin.rpc.event",
+                "payload": {
+                    "subscriptionId": "cur-mgr",
+                    "event": { "type": "action", "action": { "id": "a1", "kind": "open_settings", "payload": { "section": "plugins" } } }
+                }
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::ManagerEvent { watch: 2, result: Ok(val) }]
+                if val["type"] == "action" && val["action"]["kind"] == "open_settings"
+        ));
+
+        assert!(requests.watch_manager(None)[0].contains("cur-mgr"));
+
+        let req3 = serde_json::from_str::<Value>(&requests.watch_manager(Some(3))[0]).unwrap()
+            ["message"]["requestId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (err_events, _) = receive(
+            &mut requests,
+            &json!({"type": "rpc_error", "payload": {"requestId": req3, "error": "Manager disabled"}}),
+        );
+        assert!(matches!(
+            err_events.as_slice(),
+            [DaemonEvent::ManagerEvent { watch: 3, result: Err(reason) }] if reason.contains("Manager disabled")
+        ));
+    }
+
+    #[test]
     fn plugin_rpc_tracks_usage_refresh_and_failures() {
         let mut requests = Requests::default();
         requests.plugin_rpcs.insert(
@@ -7906,6 +8794,7 @@ mod tests {
                 request_id: "model-ctrl-3".into(),
                 agent_id: "a1".into(),
                 model_id: Some("m2".into()),
+                expected_provider: None,
             },
             NOT_CONNECTED,
         );
@@ -7917,5 +8806,218 @@ mod tests {
                 notice: None,
             }) if request_id == "model-ctrl-3"
         ));
+    }
+
+    #[test]
+    fn subscribe_terminal_response_emits_terminal_resumed_and_detects_roaming_stalls() {
+        let mut requests = Requests::default();
+        requests.observed.push(TerminalObservation {
+            slot: TerminalSlot::Main,
+            terminal_id: "t-roam".into(),
+            request_id: "req-roam".into(),
+            generation: 42,
+            subscription: None,
+        });
+        let (events, _) = receive(
+            &mut requests,
+            &json!({
+                "type": "subscribe_terminal_response",
+                "payload": {
+                    "requestId": "req-roam",
+                    "terminalId": "t-roam",
+                    "slot": 2,
+                    "subscriptionId": "sub-2",
+                    "error": null,
+                    "resumed": true,
+                    "streamEpoch": "ep-42",
+                    "streamOffset": 1234
+                }
+            }),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [DaemonEvent::TerminalResumed {
+                generation: 42,
+                stream_epoch: Some(ep),
+                stream_offset: Some(1234),
+            }] if ep == "ep-42"
+        ));
+        assert_eq!(requests.terminal_in(2), Some(42));
+
+        // Sleep/wake detection: wall-clock jump vs monotonic clock and large monotonic tick gap.
+        let t0 = Instant::now();
+        assert!(!detect_sleep_wake_jump(t0, t0 + Duration::from_secs(1), 10_000, 11_000));
+        assert!(detect_sleep_wake_jump(t0, t0 + Duration::from_secs(1), 10_000, 20_000));
+        assert!(detect_sleep_wake_jump(t0, t0 + Duration::from_secs(6), 10_000, 16_000));
+
+        // Stall detection: inactive before first pong; triggers after STALE_PEER_TIMEOUT or wake probe expiry.
+        assert_eq!(detect_connection_stall(false, t0, None, t0 + Duration::from_secs(20)), None);
+        assert_eq!(detect_connection_stall(true, t0, None, t0 + Duration::from_secs(5)), None);
+        assert!(detect_connection_stall(true, t0, None, t0 + Duration::from_secs(6)).is_some());
+
+        let wake_at = t0 + Duration::from_secs(2);
+        let deadline = wake_at + WAKE_PROBE_TIMEOUT;
+        assert_eq!(detect_connection_stall(true, t0, Some((wake_at, deadline)), wake_at + Duration::from_secs(1)), None);
+        assert!(detect_connection_stall(true, t0, Some((wake_at, deadline)), deadline).is_some());
+        // Fresh inbound frame after wake clears stall.
+        assert_eq!(
+            detect_connection_stall(true, wake_at + Duration::from_millis(200), Some((wake_at, deadline)), deadline),
+            None
+        );
+    }
+
+    #[test]
+    fn host_switch_never_resends_unanswered_messages_and_server_info_verifies_server_id() {
+        let mut requests = Requests::default();
+        requests.connected_server_id = Some("srv-a".into());
+        requests.messages.push(UnansweredMessage {
+            request_id: "send-1".into(),
+            client_message_id: "msg-1".into(),
+            payload: r#"{"type":"send_message"}"#.into(),
+            is_switch: false,
+            server_id: Some("srv-a".into()),
+        });
+
+        // Switching to a different URL must clear pending messages immediately.
+        requests.reset_for_host_switch(true);
+        assert!(requests.messages.is_empty());
+        assert_eq!(requests.connected_server_id, None);
+
+        // Even if URL did not change, connecting to a DIFFERENT server_id must fail the message
+        // rather than resending it to the wrong daemon.
+        requests.messages.push(UnansweredMessage {
+            request_id: "send-2".into(),
+            client_message_id: "msg-2".into(),
+            payload: r#"{"type":"send_message","id":"2"}"#.into(),
+            is_switch: false,
+            server_id: Some("srv-a".into()),
+        });
+        let (events_b, follow_b) = receive(
+            &mut requests,
+            &json!({
+                "type": "status",
+                "payload": { "status": "server_info", "serverId": "srv-b", "hostname": "host-b" }
+            }),
+        );
+        assert!(requests.messages.is_empty());
+        assert!(
+            !follow_b.iter().any(|m| m.contains("send_message")),
+            "different server_id must not receive Host A's message"
+        );
+        assert!(events_b.iter().any(|e| matches!(
+            e,
+            DaemonEvent::MessageAnswered { client_message_id, error: Some(_), .. }
+                if client_message_id == "msg-2"
+        )));
+
+        // Reconnecting to the SAME server_id resends AFTER server_info confirms identity.
+        requests.messages.push(UnansweredMessage {
+            request_id: "send-3".into(),
+            client_message_id: "msg-3".into(),
+            payload: r#"{"type":"send_message","id":"3"}"#.into(),
+            is_switch: false,
+            server_id: Some("srv-b".into()),
+        });
+        let (_events_same, follow_same) = receive(
+            &mut requests,
+            &json!({
+                "type": "status",
+                "payload": { "status": "server_info", "serverId": "srv-b", "hostname": "host-b" }
+            }),
+        );
+        assert!(
+            follow_same.iter().any(|m| m.contains(r#""id":"3""#)),
+            "same server_id must resend deduplicated message after server_info"
+        );
+    }
+
+    #[test]
+    fn delta_resume_emits_session_resumed_and_forced_refresh_fetches_full_lists() {
+        let mut requests = Requests::default();
+        requests.had_agents_snapshot = true;
+        requests.had_workspaces_snapshot = true;
+
+        let (events_resumed, follow_resumed) = receive(
+            &mut requests,
+            &json!({
+                "type": "status",
+                "payload": {
+                    "status": "server_info",
+                    "serverId": "srv-1",
+                    "resume": { "resumed": true, "epoch": "e1", "seq": 10 }
+                }
+            }),
+        );
+        assert!(
+            events_resumed.iter().any(|e| matches!(e, DaemonEvent::SessionResumed)),
+            "delta-resume must emit SessionResumed so Spydr and BugReports unblock"
+        );
+        assert!(!follow_resumed.iter().any(|m| m.contains("fetch_agents_request")));
+
+        // When a tracked mutation dropped on disconnect, reconnect must override delta-resume
+        // and fetch full workspaces + agents snapshots.
+        requests.needs_full_refresh_on_reconnect = true;
+        let (_events_full, follow_full) = receive(
+            &mut requests,
+            &json!({
+                "type": "status",
+                "payload": {
+                    "status": "server_info",
+                    "serverId": "srv-1",
+                    "resume": { "resumed": true, "epoch": "e1", "seq": 11 }
+                }
+            }),
+        );
+        assert!(!requests.needs_full_refresh_on_reconnect);
+        assert!(follow_full.iter().any(|m| m.contains("fetch_workspaces_request")));
+        assert!(follow_full.iter().any(|m| m.contains("fetch_agents_request")));
+    }
+
+    #[test]
+    fn permission_pin_cancel_and_config_errors_emit_dedicated_rollback_events() {
+        let mut requests = Requests::default();
+        requests.permission_responses.insert("perm-1".into(), "a1".into());
+        requests.workspace_pins.insert("pin-1".into(), ("ws-1".into(), true));
+        requests.cancels.insert("cancel-1".into(), "a2".into());
+        requests.daemon_config_sets.insert("dcfgset-1".into());
+
+        let (ev1, _) = receive(
+            &mut requests,
+            &json!({ "type": "rpc_error", "payload": { "requestId": "perm-1", "error": "denied" } }),
+        );
+        assert!(matches!(
+            ev1.as_slice(),
+            [DaemonEvent::PermissionRespondFailed { agent_id, request_id, .. }]
+                if agent_id == "a1" && request_id == "perm-1"
+        ));
+
+        let (ev2, _) = receive(
+            &mut requests,
+            &json!({ "type": "rpc_error", "payload": { "requestId": "pin-1", "error": "boom" } }),
+        );
+        assert!(matches!(
+            ev2.as_slice(),
+            [DaemonEvent::WorkspacePinFailed { workspace_id, pinned: true, .. }]
+                if workspace_id == "ws-1"
+        ));
+
+        let (ev3, _) = receive(
+            &mut requests,
+            &json!({ "type": "cancel_agent_response", "payload": { "requestId": "cancel-1", "accepted": false, "error": "busy" } }),
+        );
+        assert!(matches!(
+            ev3.as_slice(),
+            [DaemonEvent::CancelAgentFailed { agent_id, .. }] if agent_id == "a2"
+        ));
+
+        let (ev4, follow4) = receive(
+            &mut requests,
+            &json!({ "type": "rpc_error", "payload": { "requestId": "dcfgset-1", "error": "invalid" } }),
+        );
+        assert!(matches!(
+            ev4.as_slice(),
+            [DaemonEvent::DaemonConfigSaveFailed { .. }]
+        ));
+        assert!(follow4.iter().any(|m| m.contains("get_daemon_config_request")));
     }
 }

@@ -7,10 +7,10 @@
 use crate::arena::{ModelChoice, finished_error};
 use crate::client::{ArchiveTarget, TimelinePage, UiCommand, next_req_id};
 use crate::diff_cache::{FNV_OFFSET, fnv_bytes};
+use crate::display::{plural, single_line_summary};
 use crate::protocol::{CreateAgentParams, PluginNotification, TimelineItem};
 use crate::session::{set_aside, write_private};
-use crate::state::{AgentEntry, AppState, ConnectionState, plural};
-use crate::ui::widgets::single_line_summary;
+use crate::state::{AgentEntry, AppState, ConnectionState};
 use crossbeam_channel::{Receiver, TryRecvError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -620,6 +620,16 @@ impl Spydr {
 
     fn drop_calls(&mut self, id: TaskId) {
         for call in self.saved.calls.extract_if(.., |call| call.task == id) {
+            let expected_create = format!("{CREATE}{}", call.key);
+            let expected_read = format!("{READ}{}", call.key);
+            self.outbox.retain(|cmd| match cmd {
+                UiCommand::ArenaCreate { request_id, .. } => request_id != &expected_create,
+                UiCommand::ArenaRead { request_id, .. } => request_id != &expected_read,
+                _ => true,
+            });
+            if matches!(call.stage, Stage::Queued { .. }) {
+                continue;
+            }
             let agent_id = call.agent_id().to_owned();
             if matches!(call.stage, Stage::Running { .. } | Stage::Reading { .. }) {
                 self.outbox.push(UiCommand::CancelAgent { agent_id: agent_id.clone() });
@@ -882,6 +892,7 @@ impl Spydr {
                     model: choice.model.clone(),
                     mode_id: None,
                     thinking_option_id: None,
+                    provider_options: serde_json::Map::new(),
                     subscription_account_id: None,
                     daybreak: None,
                     initial_prompt: Some(call.input.clone()),
@@ -1468,7 +1479,11 @@ fn file_name(url: &str, extension: &str) -> String {
 fn take_lock(dir: &Path, name: &str) -> Option<std::fs::File> {
     let open = || {
         std::fs::create_dir_all(dir)?;
-        std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(name))
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        opts.open(dir.join(name))
     };
     let file = open().inspect_err(|err| log::warn!("could not open {name}: {err}")).ok()?;
     file.try_lock().ok().map(|()| file)

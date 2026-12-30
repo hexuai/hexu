@@ -5,7 +5,7 @@ mod speech;
 use self::preview::{Feature, Scene};
 use super::settings::{row_rule, section_heading, setting_row, setting_row_with, theme_card};
 use super::widgets::{
-    ButtonKind, TextButton, Tone, badge, card, muted, neutral_fill, page_column, page_shifted,
+    ButtonKind, TextButton, card, muted, neutral_fill, page_column, page_shifted,
     paint_focus_ring, paint_icon, paint_truncated_text, segmented_control, toggle_switch,
     wrapped_galley,
 };
@@ -30,6 +30,7 @@ pub(super) enum QuickLaunch {
     VibeMode,
     Resources,
     Statistics,
+    Manager,
 }
 
 impl QuickLaunch {
@@ -44,6 +45,7 @@ impl QuickLaunch {
             Self::VibeMode => "Vibe mode",
             Self::Resources => "Resources",
             Self::Statistics => "Statistics",
+            Self::Manager => "Manager chat",
         }
     }
 
@@ -58,6 +60,7 @@ impl QuickLaunch {
             Self::VibeMode => Icon::Disc3,
             Self::Resources => Icon::Cpu,
             Self::Statistics => Icon::ChartColumn,
+            Self::Manager => Icon::Sparkles,
         }
     }
 
@@ -68,6 +71,7 @@ impl QuickLaunch {
             Self::Sortie | Self::Cua => Feature::ComputerUse,
             Self::VibeMode => Feature::VoiceVibe,
             Self::Resources | Self::Statistics => Feature::Observability,
+            Self::Manager => Feature::Manager,
         }
     }
 
@@ -82,6 +86,7 @@ impl QuickLaunch {
             Self::VibeMode => true,
             Self::Resources => state.config.builtin_plugin_uis.use_resources(),
             Self::Statistics => state.config.builtin_plugin_uis.use_statistics(),
+            Self::Manager => state.manager_available(),
         }
     }
 
@@ -106,17 +111,19 @@ impl QuickLaunch {
             }
             Self::Resources => state.open_view(ActiveView::Processes),
             Self::Statistics => state.open_view(ActiveView::Statistics),
+            Self::Manager => state.open_manager_chat(),
         }
     }
 }
 
-/// Standout themes showcased directly in the interactive theme switcher.
-const SHOWCASE_THEMES: [(ThemeKind, &str); 5] = [
-    (ThemeKind::VistaAero, "Vista Aero"),
-    (ThemeKind::LiquidGlass, "Liquid Glass"),
-    (ThemeKind::Windows2000, "Win2k"),
-    (ThemeKind::Light, "Light"),
-    (ThemeKind::PaseoDark, "Paseo Dark"),
+/// The themes to try in the tour.
+const TOUR_THEMES: [ThemeKind; 6] = [
+    ThemeKind::Light,
+    ThemeKind::VistaAero,
+    ThemeKind::WinXp,
+    ThemeKind::PaseoDark,
+    ThemeKind::LiquidGlass,
+    ThemeKind::Windows2000,
 ];
 
 const fn feature_launches(feature: Feature) -> &'static [QuickLaunch] {
@@ -127,6 +134,7 @@ const fn feature_launches(feature: Feature) -> &'static [QuickLaunch] {
         Feature::ComputerUse => &[QuickLaunch::Cua, QuickLaunch::Sortie],
         Feature::VoiceVibe => &[QuickLaunch::VibeMode],
         Feature::Observability => &[QuickLaunch::Resources, QuickLaunch::Statistics],
+        Feature::Manager => &[QuickLaunch::Manager],
     }
 }
 
@@ -196,11 +204,11 @@ impl Step {
             ),
             Self::Explore if tour_only => (
                 "Explore TurboPaseo",
-                "Preview standout capabilities, test signature themes live, or jump straight into any tool.",
+                "What the app can do. Try its themes or open one of its pages.",
             ),
             Self::Explore => (
                 "Explore TurboPaseo",
-                "See what you can do, try signature themes live, or continue straight to your workspace settings.",
+                "What the app can do. Try its themes, or continue with your settings.",
             ),
             Self::Daemon => {
                 let folder = daemon::data_folder();
@@ -259,12 +267,12 @@ fn beside(avail: f32) -> Option<Beside> {
 }
 
 /// Opens the wizard with the settings as they are.
-pub(super) fn open(state: &mut AppState) {
+pub(crate) fn open(state: &mut AppState) {
     state.setup = Some(Box::new(Wizard::new(&state.config)));
 }
 
 /// Opens the interactive feature tour directly at the Explore step.
-pub(super) fn open_tour(state: &mut AppState) {
+pub(crate) fn open_tour(state: &mut AppState) {
     state.setup = Some(Box::new(Wizard::new_tour(&state.config)));
 }
 
@@ -383,7 +391,15 @@ impl Wizard {
             } else if self.tour_only && i.key_pressed(Key::Escape) {
                 close = true;
             } else {
-                for (idx, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6]
+                for (idx, key) in [
+                    Key::Num1,
+                    Key::Num2,
+                    Key::Num3,
+                    Key::Num4,
+                    Key::Num5,
+                    Key::Num6,
+                    Key::Num7,
+                ]
                     .into_iter()
                     .enumerate()
                 {
@@ -536,13 +552,16 @@ impl Wizard {
         let mut close = false;
         let avail = ui.available_width();
         let cols: usize = if avail >= 440.0 { 2 } else { 1 };
-        let gap = 8.0;
-        let card_w = ((avail - gap * (cols - 1) as f32) / cols as f32).floor();
-
+        let gap = 6.0;
+        let left = |col: usize| ((avail + gap) * col as f32 / cols as f32).floor();
+        ui.spacing_mut().item_spacing.y = 0.0;
         for row in Feature::ALL.chunks(cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for &feature in row {
+                // A card alone in the last row is as wide as the row.
+                let span = if row.len() == 1 { cols } else { 1 };
+                for (col, &feature) in row.iter().enumerate() {
+                    let card_w = left(col + span) - left(col) - gap;
                     let selected = self.feature == feature;
                     let queued = self.launch_after.is_some_and(|l| l.feature() == feature);
                     if feature_card(ui, p, feature, selected, queued, card_w).clicked() {
@@ -553,7 +572,7 @@ impl Wizard {
             ui.add_space(gap);
         }
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let active = self.feature;
         card(ui, p, |ui| {
             ui.horizontal(|ui| {
@@ -565,12 +584,6 @@ impl Wizard {
                         .font(ui_font(Weight::SemiBold, 14.0))
                         .color(p.foreground),
                 );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(muted(p, format!("{} / {}", active.index() + 1, Feature::ALL.len())));
-                    if let Some(launch) = self.launch_after.filter(|l| l.feature() == active) {
-                        badge(ui, p, Tone::Accent, &format!("Opens {}", launch.label()));
-                    }
-                });
             });
             ui.add_space(6.0);
             let desc = wrapped_galley(
@@ -600,30 +613,13 @@ impl Wizard {
             }
 
             if active == Feature::Themes {
-                row_rule(ui, p);
-                ui.label(
-                    RichText::new("Try a signature theme live")
-                        .font(ui_font(Weight::Medium, 12.5))
-                        .color(p.foreground),
-                );
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                    for (kind, label) in SHOWCASE_THEMES {
-                        let selected = self.draft.active_plugin_theme.is_none() && self.draft.theme == kind;
-                        if theme_pill(ui, p, kind, label, selected).clicked() {
-                            self.draft.theme = kind;
-                            self.draft.active_plugin_theme = None;
-                        }
-                    }
-                });
-                ui.add_space(6.0);
-                let note = if self.tour_only {
-                    "Click any theme to inspect it in the preview. Done saves your pick."
-                } else {
-                    "Click any theme to inspect it in the preview. Your pick carries into Layout and saves on Finish."
-                };
-                ui.label(muted(p, note));
+                let current = self.draft.active_plugin_theme.is_none().then_some(self.draft.theme);
+                if let Some(kind) = super::settings::theme_grid(ui, p, &TOUR_THEMES, current) {
+                    self.draft.theme = kind;
+                    self.draft.active_plugin_theme = None;
+                }
+                let keep = if self.tour_only { "Done" } else { "Finish" };
+                ui.label(muted(p, format!("{keep} keeps the theme you pick. Settings → Appearance has more.")));
             } else {
                 let launches: Vec<QuickLaunch> = feature_launches(active)
                     .iter()
@@ -637,15 +633,14 @@ impl Wizard {
                         ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
                         for launch in launches {
                             let is_queued = self.launch_after == Some(launch);
-                            let label = if self.tour_only {
-                                format!("Open {}", launch.label())
+                            let (label, icon) = if self.tour_only {
+                                (format!("Open {}", launch.label()), launch.icon())
                             } else if is_queued {
-                                format!("Queued: {}", launch.label())
+                                (format!("{} opens after setup", launch.label()), Icon::Check)
                             } else {
-                                format!("Open {} after setup", launch.label())
+                                (format!("Open {} after setup", launch.label()), launch.icon())
                             };
-                            let kind = if is_queued { ButtonKind::Primary } else { ButtonKind::Secondary };
-                            let btn = TextButton::new(kind, &label).icon(launch.icon()).show(ui, p);
+                            let btn = TextButton::new(ButtonKind::Secondary, &label).icon(icon).show(ui, p);
                             if btn.clicked() {
                                 if self.tour_only {
                                     self.finish_tour(ui, state, Some(launch));
@@ -656,7 +651,7 @@ impl Wizard {
                             }
                         }
                         if has_voice_jump
-                            && TextButton::new(ButtonKind::Secondary, "Configure dictation")
+                            && TextButton::new(ButtonKind::Secondary, "Set up dictation")
                                 .icon(Icon::MicVocal)
                                 .show(ui, p)
                                 .clicked()
@@ -670,7 +665,7 @@ impl Wizard {
         ui.add_space(10.0);
         ui.label(muted(
             p,
-            "Tip: Use arrow keys or 1-6 to switch cards. Reopen anytime from Help, Settings, or Ctrl+K.",
+            "Arrow keys and 1 to 7 switch cards. Help and Settings open this tour again.",
         ));
         close
     }
@@ -681,7 +676,8 @@ impl Wizard {
         if self.tour_only {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if TextButton::new(ButtonKind::Primary, "Done").show(ui, p).clicked() {
+                let done = TextButton::new(ButtonKind::Primary, "Done").show(ui, p);
+                if done.clicked() || takes_enter(ui.ctx()) {
                     self.finish_tour(ui, state, None);
                     close = true;
                 }
@@ -721,7 +717,7 @@ impl Wizard {
             let is_secondary = self.step == Step::Daemon && self.daemon.has_offer();
             let kind = if is_secondary { ButtonKind::Secondary } else { ButtonKind::Primary };
             let resp = ui.add_enabled_ui(!last || can_close, |ui| TextButton::new(kind, next).show(ui, p));
-            if resp.inner.clicked() {
+            if resp.inner.clicked() || (resp.inner.enabled() && !is_secondary && takes_enter(ui.ctx())) {
                 if last {
                     self.finish(ui, state);
                     close = true;
@@ -850,7 +846,7 @@ impl Wizard {
                     Step::Messages,
                     "Messages",
                     format!(
-                        "{} to send · Auto-expand reasoning {} · Alerts {}",
+                        "{} to send · Expand reasoning {} · Alerts: {}",
                         d.send_shortcut.label(),
                         on_off(d.auto_expand_reasoning),
                         d.alert_mode().label()
@@ -916,6 +912,16 @@ impl Wizard {
     }
 }
 
+/// Whether Enter was pressed for the page itself, and not for a control, a menu or a question.
+fn takes_enter(ctx: &egui::Context) -> bool {
+    let is_free = ctx.memory(|m| m.focused().is_none() && m.top_modal_layer().is_none());
+    // A key held down must not go through every page.
+    let pressed = |e: &egui::Event| {
+        matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
+    };
+    is_free && !egui::Popup::is_any_open(ctx) && ctx.input(|i| i.events.iter().any(pressed))
+}
+
 fn feature_card(
     ui: &mut Ui,
     p: &Palette,
@@ -924,7 +930,7 @@ fn feature_card(
     queued: bool,
     width: f32,
 ) -> egui::Response {
-    let height = ui_row(66.0);
+    let height = ui_row(48.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     crate::render_cache::record_widget(&resp);
     let hot = resp.hovered() || resp.has_focus();
@@ -948,9 +954,9 @@ fn feature_card(
 
     let icon_box = Rect::from_center_size(
         Pos2::new(rect.left() + 24.0, rect.center().y),
-        Vec2::splat(ui_row(28.0)),
+        Vec2::splat(ui_row(26.0)),
     );
-    let icon_fill = if selected { p.accent.gamma_multiply(0.18) } else { neutral_fill(p) };
+    let icon_fill = if selected { p.accent_tint(0.18) } else { neutral_fill(p) };
     ui.painter().rect_filled(icon_box, 6, icon_fill);
     paint_icon(
         ui,
@@ -961,8 +967,12 @@ fn feature_card(
     );
 
     let text_left = icon_box.right() + 10.0;
-    let right_pad = if queued { 60.0 } else { 12.0 };
-    let text_w = (rect.right() - right_pad - text_left).max(20.0);
+    let mut right = rect.right() - 12.0;
+    if queued {
+        paint_icon(ui, Icon::Check, Pos2::new(right - 7.0, rect.center().y), 14.0, p.accent_text());
+        right -= 22.0;
+    }
+    let text_w = (right - text_left).max(20.0);
     paint_truncated_text(
         ui.painter(),
         text_left,
@@ -976,103 +986,18 @@ fn feature_card(
         ui.painter(),
         text_left,
         rect.center().y + ui_row(10.0),
-        (rect.right() - 12.0 - text_left).max(20.0),
+        text_w,
         feature.subtitle(),
-        ui_font(Weight::Regular, 11.5),
+        ui_font(Weight::Regular, 12.0),
         p.foreground_extra_muted,
     );
-    if queued {
-        let tag_r = Rect::from_min_size(
-            Pos2::new(rect.right() - 54.0, rect.top() + 8.0),
-            Vec2::new(46.0, ui_row(17.0)),
-        );
-        ui.painter().rect_filled(tag_r, 8, p.accent.gamma_multiply(0.18));
-        paint_truncated_text(
-            ui.painter(),
-            tag_r.left() + 6.0,
-            tag_r.center().y,
-            tag_r.width() - 10.0,
-            "Queued",
-            ui_font(Weight::Medium, 10.0),
-            p.accent_text(),
-        );
-    }
     resp.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Tab,
             ui.is_enabled(),
             selected,
-            format!("{}: {}", feature.title(), feature.subtitle()),
+            format!("{}: {}{}", feature.title(), feature.subtitle(), if queued { ", opens after setup" } else { "" }),
         )
-    });
-    resp
-}
-
-fn theme_pill(
-    ui: &mut Ui,
-    p: &Palette,
-    kind: ThemeKind,
-    label: &str,
-    selected: bool,
-) -> egui::Response {
-    let sample = Palette::for_theme(kind);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), ui_font(Weight::Medium, 12.5), p.foreground);
-    let check_w = if selected { 16.0 } else { 0.0 };
-    let size = Vec2::new((28.0 + galley.size().x + check_w + 12.0).ceil(), ui_row(30.0));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    crate::render_cache::record_widget(&resp);
-    let hot = resp.hovered() || resp.has_focus();
-    let glow = motion::hover(resp.id, hot);
-    let radius = CornerRadius::same(7);
-    let fill = if selected {
-        p.surface2
-    } else {
-        p.surface0.lerp_to_gamma(p.surface2, glow * 0.8)
-    };
-    ui.painter().rect_filled(rect, radius, fill);
-    let stroke = if selected {
-        Stroke::new(1.5, p.accent_bright)
-    } else if hot {
-        Stroke::new(1.0, p.border_focus)
-    } else {
-        Stroke::new(1.0, p.border)
-    };
-    ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
-    paint_focus_ring(ui, p, rect, &resp);
-
-    // Dual-tone theme swatch distinguishing dark aurora Vista Aero from luminous Liquid Glass and Win2k.
-    let swatch = Rect::from_center_size(Pos2::new(rect.left() + 14.0, rect.center().y), Vec2::splat(13.0));
-    let primary = if let Some(g) = sample.glass {
-        g.aurora_base
-    } else if sample.win2k {
-        crate::win2k::DESKTOP
-    } else {
-        sample.surface0
-    };
-    let secondary = if let Some(g) = sample.glass {
-        g.aurora_cyan
-    } else {
-        kind.swatch()
-    };
-    ui.painter().rect_filled(swatch, 3, primary);
-    let right_half = Rect::from_min_max(Pos2::new(swatch.center().x, swatch.top()), swatch.max);
-    ui.painter().rect_filled(right_half, CornerRadius { ne: 3, se: 3, nw: 0, sw: 0 }, secondary);
-    ui.painter().rect_stroke(swatch, 3, Stroke::new(1.0, p.border_accent), StrokeKind::Inside);
-
-    paint_truncated_text(
-        ui.painter(),
-        swatch.right() + 7.0,
-        rect.center().y,
-        galley.size().x + 2.0,
-        label,
-        ui_font(Weight::Medium, 12.5),
-        if selected { p.foreground } else { p.foreground_muted },
-    );
-    if selected {
-        paint_icon(ui, Icon::Check, Pos2::new(rect.right() - 12.0, rect.center().y), 12.0, p.accent_text());
-    }
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), selected, kind.name())
     });
     resp
 }
@@ -1279,6 +1204,28 @@ mod tests {
     }
 
     #[test]
+    fn enter_goes_to_the_next_page_unless_a_control_has_the_focus() {
+        let (ctx, mut state) = super::super::tests::test_ctx_and_state();
+        let mut wizard = Wizard::new(&state.config);
+        let steps = wizard.steps(&state);
+        let mut enter = |wizard: &mut Wizard, pressed: bool| {
+            let modifiers = egui::Modifiers::NONE;
+            let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers };
+            let input = egui::RawInput { events: vec![enter], ..Default::default() };
+            ctx.run_ui(input, |ui| _ = wizard.show(ui, &mut state)).textures_delta.clear();
+        };
+        enter(&mut wizard, true);
+        assert_eq!(wizard.step, steps[1]);
+        // Still down, which egui reports as a repeat.
+        enter(&mut wizard, true);
+        assert_eq!(wizard.step, steps[1]);
+        enter(&mut wizard, false);
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("field")));
+        enter(&mut wizard, true);
+        assert_eq!(wizard.step, steps[1]);
+    }
+
+    #[test]
     fn setup_wizard_renders_each_page_offline_without_saving() {
         let (ctx, mut state) = super::super::tests::test_ctx_and_state();
         let original = state.config.clone();
@@ -1370,7 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn feature_showcase_renders_all_cards_and_distinct_glass_previews() {
+    fn the_tour_draws_every_card_and_a_picture_for_it() {
         let (ctx, mut state) = super::super::tests::test_ctx_and_state();
         let mut wizard = Wizard::new_tour(&state.config);
         for feature in Feature::ALL {
@@ -1404,20 +1351,17 @@ mod tests {
                 })
                 .collect()
         };
-        let vista = preview_for(ThemeKind::VistaAero);
-        let liquid = preview_for(ThemeKind::LiquidGlass);
-        let win2k = preview_for(ThemeKind::Windows2000);
-        assert!(vista.iter().any(|t| t.contains("Windows Vista Aero")), "{vista:?}");
-        assert!(liquid.iter().any(|t| t.contains("macOS Liquid Glass")), "{liquid:?}");
-        assert!(win2k.iter().any(|t| t.contains("Windows 2000")), "{win2k:?}");
-        assert_ne!(vista, liquid, "Vista Aero and Liquid Glass previews must stay distinct");
+        // Windows XP has the title of the window, which the others leave to their real title bar.
+        assert!(preview_for(ThemeKind::WinXp).iter().any(|t| t == "TurboPaseo"));
+        assert!(!preview_for(ThemeKind::VistaAero).iter().any(|t| t == "TurboPaseo"));
 
         for (feature, needle) in [
-            (Feature::SplitPanes, "Terminal · zsh"),
-            (Feature::Orchestration, "Agent Graph · Live orbital topology"),
-            (Feature::ComputerUse, "sortie-vm-01 · Isolated desktop"),
-            (Feature::VoiceVibe, "Vibe Mode · Local Voice"),
-            (Feature::Observability, "src/render.rs · Syntax diff"),
+            (Feature::SplitPanes, "zsh"),
+            (Feature::Orchestration, "Agent graph"),
+            (Feature::ComputerUse, "Take over"),
+            (Feature::VoiceVibe, "On this computer"),
+            (Feature::Observability, "Cost per day"),
+            (Feature::Manager, "Terminal"),
         ] {
             let texts = preview_texts(|_| {}, Scene::Feature(feature));
             assert!(
@@ -1456,12 +1400,12 @@ mod tests {
 
         assert!(!send_key(&mut tour, &mut state, Key::ArrowRight));
         assert_eq!(tour.feature, Feature::SplitPanes);
-        assert!(!send_key(&mut tour, &mut state, Key::Num6));
-        assert_eq!(tour.feature, Feature::Observability);
+        assert!(!send_key(&mut tour, &mut state, Key::Num7));
+        assert_eq!(tour.feature, Feature::Manager);
         assert!(!send_key(&mut tour, &mut state, Key::ArrowRight));
         assert_eq!(tour.feature, Feature::Themes);
         assert!(!send_key(&mut tour, &mut state, Key::ArrowLeft));
-        assert_eq!(tour.feature, Feature::Observability);
+        assert_eq!(tour.feature, Feature::Manager);
 
         // Escape dismisses standalone tour mode without altering config.
         let before = state.config.clone();
@@ -1473,6 +1417,12 @@ mod tests {
         let mut full = Wizard::new(&state.config);
         full.step = Step::Explore;
         assert!(!send_key(&mut full, &mut state, Key::Escape));
+
+        // Enter is "Done", which keeps the theme.
+        let mut tour = Wizard::new_tour(&state.config);
+        tour.draft.theme = ThemeKind::VistaAero;
+        assert!(send_key(&mut tour, &mut state, Key::Enter));
+        assert_eq!(state.config.theme, ThemeKind::VistaAero);
     }
 
     #[test]

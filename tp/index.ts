@@ -18,19 +18,28 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { checkSetting, help, note, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
+import { checkSetting, help, note, outputFormat, parse, progress, REPO, report, result, schema, warn } from "./cli.ts";
 import type { Invocation } from "./cli.ts";
+import { computerUsePrerequisites, computerUseText } from "./computer-use.ts";
 import { daemonText, observeDaemon, reload, restart, start, stop } from "./daemon.ts";
 import type { Reply } from "./daemon.ts";
 import { daemonConfig, daemonHome, listenOwnership, logs, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
 import { streamEvents } from "./events.ts";
-import { flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
+import { acquireLockFile, flushDir, flushFile, flushTree, replaceFile, replaceLink } from "./files.ts";
+import type { LockHandle } from "./files.ts";
 import { defaultMigrateContext, emitMigrateReport, runMigrate } from "./migrate.ts";
-import { syncBundledPlugins } from "./plugins.ts";
+import { isUnmigratedExistingPaseoHome, syncBundledPlugins } from "./plugins.ts";
 import type { SyncBundledPluginsResult } from "./plugins.ts";
 import { CONFIG, DAEMON_SETTINGS, MOUNTS, normalizeDaemonSetting, saveSetting, savedConfig, SETTINGS, settingRow } from "./settings.ts";
 import type { DaemonSettingName } from "./settings.ts";
+import {
+  defaultSshContext,
+  formatSshConnectText,
+  formatSshListText,
+  parseSshConfig,
+  runSshConnect,
+} from "./ssh.ts";
 import {
   buildDaemonStatusDetail,
   detectServiceStatus,
@@ -44,20 +53,24 @@ import {
   detectInstalledUi,
   findMacDmgBundle,
   formatUpdateCheckText,
+  isNewerTag,
   legacyMacAppPath,
   MAC_APP_EXECUTABLE,
   macAppTarget,
+  normalizeUpdateTarget,
+  resolveReleaseTags,
   sha256File,
   uiAssetSpec,
   windowsShimText,
   windowsUiShimTarget,
 } from "./updates.ts";
-import type { InstalledUi, UiAssetSpec, UpdateTarget } from "./updates.ts";
+import type { GitHubRelease, InstalledUi, UiAssetSpec } from "./updates.ts";
 import { VERSION } from "./version.ts";
 
-// Not api.github.com, which allows 60 anonymous requests an hour per address. Overridable so a
-// mirror or a test server can stand in.
-const RELEASES = `${process.env.TP_GITHUB ?? "https://github.com"}/${REPO}/releases`;
+// Overridable via TP_GITHUB so a mirror or test server can stand in for GitHub and its API.
+const GITHUB_BASE = (process.env.TP_GITHUB ?? "https://github.com").replace(/\/+$/, "");
+const API_BASE = GITHUB_BASE === "https://github.com" ? "https://api.github.com" : GITHUB_BASE;
+const RELEASES = `${GITHUB_BASE}/${REPO}/releases`;
 const PREFIX = resolve(process.env.TP_PREFIX ?? join(homedir(), ".local"));
 /** Download idle timeout. */
 const STALL_MS = 30_000;
@@ -71,6 +84,7 @@ const OS_NAME = IS_WIN ? "windows" : process.platform;
 const HOST = `${OS_NAME}-${process.arch}`;
 /** The daemon and its command line, one file that unpacks itself. */
 const PASEO_FILE = `paseo-tp-${HOST}${EXE}`;
+const TP_FILE = `tp-${HOST}${EXE}`;
 const HOME_DIR = homedir();
 
 function resolveUiSpec(preferAppImage: boolean): UiAssetSpec | undefined {
@@ -134,6 +148,55 @@ async function latestTag(): Promise<string> {
   const tag = /\/releases\/tag\/([\w.-]+)$/.exec(response.headers.get("location") ?? "")?.[1];
   if (tag === undefined) fail("not_found", `${url}: no release found (HTTP ${response.status})`);
   return tag;
+}
+
+/** Best-effort fetch of recent releases from GitHub's API; returns undefined on error or rate limit. */
+async function tryFetchReleasesList(): Promise<GitHubRelease[] | undefined> {
+  const url = `${API_BASE}/repos/${REPO}/releases?per_page=20`;
+  try {
+    const response = await fetch(url, {
+      headers: { "user-agent": "tp", accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(STALL_MS),
+    });
+    if (!response.ok) return undefined;
+    const parsed = JSON.parse(await response.text());
+    return Array.isArray(parsed) ? (parsed as GitHubRelease[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolves the latest daemon release tag (`v*-tp-*`) and latest UI release tag (`tpui-v*` or `v*-tp-*`). */
+async function resolveLatestTags(opts: {
+  needDaemon: boolean;
+  needUi: boolean;
+  uiAsset?: string;
+}): Promise<{ daemonTag: string; uiTag: string }> {
+  let fallbackLatest: string | undefined;
+  let releasesList: GitHubRelease[] | undefined;
+
+  if (opts.needUi && opts.uiAsset !== undefined) {
+    releasesList = await tryFetchReleasesList();
+  }
+  if (opts.needDaemon || releasesList === undefined) {
+    fallbackLatest = await latestTag();
+  }
+  if (opts.needDaemon && fallbackLatest !== undefined && fallbackLatest.startsWith("tpui-v") && releasesList === undefined) {
+    releasesList = await tryFetchReleasesList();
+  }
+
+  const resolved = resolveReleaseTags({
+    releases: releasesList,
+    fallbackLatest,
+    uiAsset: opts.uiAsset,
+    daemonAssets: [PASEO_FILE, TP_FILE],
+  });
+  const daemonTag = resolved.daemonTag ?? fallbackLatest ?? resolved.uiTag;
+  const uiTag = resolved.uiTag ?? daemonTag;
+  if (daemonTag === undefined || uiTag === undefined) {
+    fail("not_found", `${RELEASES}/latest: no release found`);
+  }
+  return { daemonTag, uiTag };
 }
 
 function sha256(bytes: Uint8Array): string {
@@ -209,8 +272,22 @@ const ALIAS_LINK = join(BIN, IS_WIN ? "paseo.cmd" : "paseo");
 const WIN_SHIM_MARKER = "REM turbopaseo";
 
 const UI_LINK = join(BIN, IS_WIN ? "tpui.cmd" : "tpui");
-const UI_ENTRY = join(PREFIX, "share", "applications", "tpui.desktop");
+const UI_ENTRY = join(PREFIX, "share", "applications", "turbopaseo.desktop");
+const LEGACY_UI_ENTRY = join(PREFIX, "share", "applications", "tpui.desktop");
 const UI_MARKER = "X-Turbopaseo-Managed=true";
+
+/** Finds the desktop entry template in a release directory (preferring `turbopaseo.desktop`). */
+function releaseDesktopFile(dir: string): string | undefined {
+  for (const name of ["turbopaseo.desktop", "tpui.desktop"]) {
+    const file = join(dir, name);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
+}
+
+function isManagedDesktopEntry(path: string): boolean {
+  return existsSync(path) && readFileSync(path, "utf8").includes(UI_MARKER);
+}
 
 /** The tpui executable inside `dir` (`tpui.AppImage`, `tpui`, or `tpui.exe`). */
 function releaseUiBinary(dir: string): string | undefined {
@@ -271,7 +348,7 @@ function checkPaseoLink(): void {
   }
 }
 
-function linkPaseo(): boolean {
+function linkPaseo(opts?: { skipNewAlias?: boolean }): boolean {
   const binary = neededPaseo();
   let changed = false;
   for (const link of [PASEO_LINK, ALIAS_LINK]) {
@@ -279,6 +356,9 @@ function linkPaseo(): boolean {
     if (target === binary) continue;
     if (target === "") {
       warn(`left ${link}, not a turbopaseo link; the installed Paseo is ${PASEO_LINK}`);
+      continue;
+    }
+    if (link === ALIAS_LINK && target === undefined && opts?.skipNewAlias) {
       continue;
     }
     mkdirSync(BIN, { recursive: true });
@@ -310,23 +390,28 @@ function linkUi(): boolean {
     warn(`left ${UI_LINK}, not a turbopaseo link; the installed one is ${target}`);
     return false;
   }
-  const desktopFile = join(dir, "tpui.desktop");
-  const entry = existsSync(desktopFile)
+  const desktopFile = releaseDesktopFile(dir);
+  const entry = desktopFile !== undefined
     ? readFileSync(desktopFile, "utf8")
         .replace(/^Exec=.*$/m, () => `Exec="${UI_LINK.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%")}"`)
         .replace(/^Icon=.*$/m, () => `Icon=${join(dir, "tpui.png")}`)
         .replace(/\n*$/, `\n${UI_MARKER}\n`)
     : undefined;
   const old = existsSync(UI_ENTRY) ? readFileSync(UI_ENTRY, "utf8") : undefined;
-  const desktopUnchanged = entry === undefined || old === entry || (old !== undefined && !old.includes(UI_MARKER));
-  if (link === target && desktopUnchanged) return false;
+  const hasLegacyManaged = isManagedDesktopEntry(LEGACY_UI_ENTRY);
+  const canWriteEntry = entry !== undefined && (old === undefined || old.includes(UI_MARKER));
+  const desktopChanged = (canWriteEntry && old !== entry) || (entry !== undefined && hasLegacyManaged);
+  if (link === target && !desktopChanged) return false;
   if (link !== target) {
     mkdirSync(BIN, { recursive: true });
     replaceLink(target, UI_LINK);
   }
-  if (entry !== undefined && (old === undefined || old.includes(UI_MARKER))) {
+  if (canWriteEntry && old !== entry) {
     mkdirSync(dirname(UI_ENTRY), { recursive: true });
     replaceFile(UI_ENTRY, entry);
+  }
+  if (entry !== undefined && hasLegacyManaged) {
+    rmSync(LEGACY_UI_ENTRY, { force: true });
   }
   return true;
 }
@@ -344,13 +429,40 @@ function removeUi(): boolean {
   }
   const linked = readLink(UI_LINK)?.startsWith(OPT + "/") === true;
   if (linked) rmSync(UI_LINK);
-  const listed = existsSync(UI_ENTRY) && readFileSync(UI_ENTRY, "utf8").includes(UI_MARKER);
-  if (listed) rmSync(UI_ENTRY);
+  let listed = false;
+  for (const entryPath of [UI_ENTRY, LEGACY_UI_ENTRY]) {
+    if (isManagedDesktopEntry(entryPath)) {
+      rmSync(entryPath);
+      listed = true;
+    }
+  }
   return linked || listed;
 }
 
+/** Preserves an existing tp-managed UI binary inside `files` when updating only the daemon. */
+function carryOverInstalledUi(files: string): boolean {
+  const current = currentRelease();
+  if (current === undefined) return false;
+  const prevDir = join(OPT, current);
+  const existing = releaseUiBinary(prevDir);
+  if (existing === undefined) return false;
+  const name = basename(existing);
+  copyFileSync(existing, join(files, name));
+  if (!IS_WIN) chmodSync(join(files, name), 0o755);
+  for (const extra of [".tp-tpui-tag", "tpui.desktop", "tpui.png"]) {
+    const src = join(prevDir, extra);
+    if (existsSync(src)) copyFileSync(src, join(files, extra));
+  }
+  return true;
+}
+
 /** Makes a release from the files that `put` writes into the folder it is given, and makes it current. */
-async function unpack(tag: string, uiSpec: UiAssetSpec | undefined, put: (folder: string) => Promise<void>): Promise<boolean> {
+async function unpack(
+  tag: string,
+  uiSpec: UiAssetSpec | undefined,
+  put: (folder: string) => Promise<void>,
+  opts?: { uiTag?: string; preserveExistingUi?: boolean; skipNewAlias?: boolean },
+): Promise<boolean> {
   checkPaseoLink();
   const stage = join(OPT, ".stage");
   rmSync(stage, { recursive: true, force: true });
@@ -366,6 +478,8 @@ async function unpack(tag: string, uiSpec: UiAssetSpec | undefined, put: (folder
   let uiInstalled = false;
   if (uiSpec !== undefined && !uiSpec.isMacDmg && existsSync(join(stage, uiSpec.asset))) {
     uiInstalled = unpackUi(join(stage, uiSpec.asset), files, uiSpec);
+  } else if (opts?.preserveExistingUi) {
+    carryOverInstalledUi(files);
   }
   const { version } = JSON.parse(readFileSync(join(files, "package.json"), "utf8")) as { version: string };
   if (!/^[\w.-]+$/.test(version)) fail("parse", `${PASEO_FILE} has no usable version`);
@@ -375,11 +489,11 @@ async function unpack(tag: string, uiSpec: UiAssetSpec | undefined, put: (folder
   let release = name;
   for (let revision = 2; existsSync(join(OPT, release)); revision++) release = `${name}-${revision}`;
   writeFileSync(join(files, ".tp-tag"), `${tag}\n`);
-  if (uiInstalled) writeFileSync(join(files, ".tp-tpui-tag"), `${tag}\n`);
+  if (uiInstalled) writeFileSync(join(files, ".tp-tpui-tag"), `${opts?.uiTag ?? tag}\n`);
   flushTree(files);
   renameSync(files, join(OPT, release));
   rmSync(stage, { recursive: true, force: true });
-  activateRelease(release);
+  activateRelease(release, opts);
   return uiInstalled;
 }
 
@@ -443,38 +557,28 @@ function unpackUi(file: string, files: string, spec: UiAssetSpec): boolean {
   return false;
 }
 
-function activateRelease(release: string): void {
+function activateRelease(release: string, opts?: { skipNewAlias?: boolean }): void {
   checkPaseoLink();
   const previous = currentRelease();
   const previousTag = installedTag();
   if (previous && previousTag && !existsSync(join(OPT, previous, ".tp-tag"))) {
     replaceFile(join(OPT, previous, ".tp-tag"), `${previousTag}\n`);
   }
+  // Persist previous BEFORE flipping current so a crash right after the flip
+  // still leaves `tp rollback` knowing the prior release.
+  if (previous && previous !== release) replaceFile(join(OPT, "previous"), `${previous}\n`);
   if (IS_WIN) replaceFile(join(OPT, "current"), `${release}\n`);
   else replaceLink(release, join(OPT, "current"));
-  if (previous) replaceFile(join(OPT, "previous"), `${previous}\n`);
   const tag = readTag(join(OPT, release, ".tp-tag"));
   const record = join(OPT, "release");
   if (tag === undefined) rmSync(record, { force: true });
   else replaceFile(record, `${tag}\n`);
-  linkPaseo();
+  linkPaseo(opts);
   linkUi();
 }
 
-function acquireInstallLock(): string {
-  const lock = join(PREFIX, "opt", ".turbopaseo.lock");
-  mkdirSync(dirname(lock), { recursive: true });
-  for (let attempt = 0; ; attempt++) {
-    try {
-      writeFileSync(lock, String(process.pid), { flag: "wx" });
-      return lock;
-    } catch (error) {
-      if ((error as { code?: string }).code !== "EEXIST") throw error;
-      const owner = Number(readFileSync(lock, "utf8"));
-      if (attempt > 0 || !Number.isSafeInteger(owner) || owner <= 0 || isRunning(owner)) fail("locked", `another tp (PID ${owner}) is changing ${OPT}`, "try again when it is done");
-      rmSync(lock, { force: true }); // left by a tp that was killed
-    }
-  }
+function acquireInstallLock(): LockHandle {
+  return acquireLockFile(join(PREFIX, "opt", ".turbopaseo.lock"), { label: OPT });
 }
 
 function lockedSync<T>(change: () => T): T {
@@ -482,7 +586,7 @@ function lockedSync<T>(change: () => T): T {
   try {
     return change();
   } finally {
-    rmSync(lock, { force: true });
+    lock.release();
   }
 }
 
@@ -492,17 +596,7 @@ async function locked<T>(change: () => Promise<T>): Promise<T> {
   try {
     return await change();
   } finally {
-    rmSync(lock, { force: true });
-  }
-}
-
-function isRunning(pid: number): boolean {
-  if (!(pid > 0)) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as { code?: string }).code === "EPERM";
+    lock.release();
   }
 }
 
@@ -551,13 +645,29 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
   }
   const target = macAppTarget(HOME_DIR, existing);
   const legacy = legacyMacAppPath(target, existing);
+  const targetDir = dirname(target);
+  // Recover an interrupted macOS .app swap if a previous run was killed after moving target aside.
+  if (!existsSync(target) && existsSync(targetDir)) {
+    const oldPrefix = `.${basename(target)}.`;
+    const leftovers = readdirSync(targetDir)
+      .filter((name) => name.startsWith(oldPrefix) && name.endsWith(".old"))
+      .sort();
+    if (leftovers.length > 0) {
+      const recovery = join(targetDir, leftovers[leftovers.length - 1]!);
+      try {
+        renameSync(recovery, target);
+        flushDir(targetDir);
+      } catch {
+        // Proceed with fresh install if backup recovery fails.
+      }
+    }
+  }
   if (existing?.kind === "macos-app" && existing.sha256 === expected && existsSync(target) && legacy === undefined) {
     return false;
   }
-  const stage = join(OPT, ".tpui-macos-stage");
+  const stage = join(OPT, `.tpui-macos-stage.${process.pid}`);
   const disk = join(stage, "disk");
   const dmg = join(stage, "tpui-macos.dmg");
-  const targetDir = dirname(target);
   const staged = join(targetDir, `.${basename(target)}.${process.pid}.new`);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(disk, { recursive: true });
@@ -579,6 +689,7 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
     if (ditto.status !== 0) fail("io", `ditto could not copy ${basename(sourceBundle)}`);
     spawnSync("hdiutil", ["detach", "-quiet", "-force", disk], { stdio: "ignore" });
     mounted = false;
+    flushTree(staged);
     const probe = spawnSync(join(staged, "Contents", "MacOS", MAC_APP_EXECUTABLE), ["--version"], { stdio: "ignore" });
     if (probe.status !== 0) fail("io", `downloaded ${basename(sourceBundle)} did not start`);
     const backup = join(targetDir, `.${basename(target)}.${process.pid}.old`);
@@ -586,8 +697,16 @@ async function updateMacUi(tag: string, required: boolean): Promise<boolean> {
     if (existsSync(target)) renameSync(target, backup);
     try {
       renameSync(staged, target);
+      flushDir(targetDir);
     } catch (error) {
-      if (existsSync(backup) && !existsSync(target)) renameSync(backup, target);
+      if (existsSync(backup) && !existsSync(target)) {
+        try {
+          renameSync(backup, target);
+          flushDir(targetDir);
+        } catch {
+          // Keep the original error.
+        }
+      }
       throw error;
     }
     rmSync(backup, { recursive: true, force: true });
@@ -622,14 +741,17 @@ async function updateUiOnly(tag: string, appImageFlag: boolean): Promise<boolean
   if (existing?.kind === "standalone-appimage" && !appImageFlag) {
     if (existing.sha256 === expected) return false;
     const bytes = await download(tag, spec.asset, expected);
-    const staged = join(dirname(existing.path), `.${basename(existing.path)}.new`);
-    writeFileSync(staged, bytes);
-    chmodSync(staged, 0o755);
-    if (!runLinuxUiHelper(staged, ["--version"], true)) {
+    const staged = join(dirname(existing.path), `.${basename(existing.path)}.${process.pid}.new`);
+    try {
+      writeFileSync(staged, bytes);
+      chmodSync(staged, 0o755);
+      if (!runLinuxUiHelper(staged, ["--version"], true)) {
+        fail("io", `downloaded ${spec.asset} did not start`);
+      }
+      replaceExecutable(existing.path, staged);
+    } finally {
       rmSync(staged, { force: true });
-      fail("io", `downloaded ${spec.asset} did not start`);
     }
-    replaceExecutable(existing.path, staged);
     return true;
   }
 
@@ -644,52 +766,67 @@ async function updateUiOnly(tag: string, appImageFlag: boolean): Promise<boolean
   }
 
   const bytes = await download(tag, spec.asset, expected);
-  const staged = join(targetDir, `.${spec.storedName}.new`);
-  writeFileSync(staged, bytes);
-  if (spec.isWindowsExe) {
-    if (spawnSync(staged, ["--version"], { stdio: "ignore" }).status !== 0) {
-      rmSync(staged, { force: true });
-      fail("io", `downloaded ${spec.asset} did not start`);
+  const staged = join(targetDir, `.${spec.storedName}.${process.pid}.new`);
+  try {
+    writeFileSync(staged, bytes);
+    if (spec.isWindowsExe) {
+      if (spawnSync(staged, ["--version"], { stdio: "ignore" }).status !== 0) {
+        fail("io", `downloaded ${spec.asset} did not start`);
+      }
+    } else {
+      chmodSync(staged, 0o755);
+      if (!runLinuxUiHelper(staged, ["--version"], spec.isAppImage)) {
+        fail("io", `downloaded ${spec.asset} did not start (needs glibc 2.28 or newer)`);
+      }
     }
-  } else {
-    chmodSync(staged, 0o755);
-    if (!runLinuxUiHelper(staged, ["desktop-files", targetDir], spec.isAppImage)) {
-      rmSync(staged, { force: true });
-      fail("io", `downloaded ${spec.asset} did not start (needs glibc 2.28 or newer)`);
+    replaceExecutable(target, staged);
+    if (!spec.isWindowsExe) {
+      runLinuxUiHelper(target, ["desktop-files", targetDir], spec.isAppImage);
     }
+  } finally {
+    rmSync(staged, { force: true });
   }
-  replaceExecutable(target, staged);
-  // If switching between raw binary and AppImage inside the same dir, remove the previous flavor.
+  replaceFile(join(targetDir, ".tp-tpui-tag"), `${tag}\n`);
+  // Relink bin/tpui BEFORE removing the old flavor so bin/tpui never dangles.
+  linkUi();
   if (!IS_WIN) {
     const other = join(targetDir, spec.isAppImage ? "tpui" : "tpui.AppImage");
     if (existsSync(other)) rmSync(other, { force: true });
   }
-  replaceFile(join(targetDir, ".tp-tpui-tag"), `${tag}\n`);
-  linkUi();
   return true;
 }
 
-/** Installs a release. Returns `{ paseoChanged, tpuiChanged }`. */
-async function install(tag: string, opts?: { appImage?: boolean; includeUi?: boolean }): Promise<{ paseoChanged: boolean; tpuiChanged: boolean }> {
+/** Installs a release (with optional independent `uiTag`). Returns `{ paseoChanged, tpuiChanged }`. */
+async function install(
+  tag: string,
+  opts?: { appImage?: boolean; includeUi?: boolean; uiTag?: string; skipNewAlias?: boolean },
+): Promise<{ paseoChanged: boolean; tpuiChanged: boolean }> {
   checkPaseoLink();
   const includeUi = opts?.includeUi ?? true;
+  const effectiveUiTag = opts?.uiTag ?? tag;
   const useAppImage = includeUi && preferAppImage(opts?.appImage === true);
   const uiSpec = includeUi ? resolveUiSpec(useAppImage) : undefined;
   const current = currentRelease();
 
   if (installedTag() === tag && installedPaseo() !== undefined && current !== undefined) {
     await fetchTranscribe(join(OPT, current));
-    const linkedPaseo = linkPaseo();
+    const linkedPaseo = linkPaseo({ skipNewAlias: opts?.skipNewAlias });
     let tpuiChanged = false;
     if (includeUi && uiSpec !== undefined) {
       if (uiSpec.isMacDmg) {
-        tpuiChanged = await updateMacUi(tag, false);
+        tpuiChanged = await updateMacUi(effectiveUiTag, false);
       } else if (opts?.appImage === true && !existsSync(join(OPT, current, uiSpec.storedName))) {
-        tpuiChanged = await updateUiOnly(tag, true);
+        tpuiChanged = await updateUiOnly(effectiveUiTag, true);
       } else {
         const existing = installedUi();
         if (existing?.kind === "standalone-appimage") {
-          tpuiChanged = await updateUiOnly(tag, false);
+          tpuiChanged = await updateUiOnly(effectiveUiTag, false);
+        } else if (
+          existing !== undefined &&
+          existing.tag !== effectiveUiTag &&
+          !(existing.tag !== undefined && isNewerTag(existing.tag, effectiveUiTag))
+        ) {
+          tpuiChanged = await updateUiOnly(effectiveUiTag, false);
         }
       }
     }
@@ -698,32 +835,37 @@ async function install(tag: string, opts?: { appImage?: boolean; includeUi?: boo
   }
 
   let uiInstalled = false;
-  await unpack(tag, uiSpec, async (folder) => {
-    writeFileSync(join(folder, PASEO_FILE), await download(tag, PASEO_FILE));
-    if (uiSpec !== undefined && !uiSpec.isMacDmg) {
-      if (uiSpec.isWindowsExe) {
-        const sum = await tryFetchSha256(tag, uiSpec.asset);
-        if (sum === undefined) {
-          warn(`${uiSpec.asset} is not published for ${tag}; installed paseo-tp without tpui`);
+  await unpack(
+    tag,
+    uiSpec,
+    async (folder) => {
+      writeFileSync(join(folder, PASEO_FILE), await download(tag, PASEO_FILE));
+      if (uiSpec !== undefined && !uiSpec.isMacDmg) {
+        if (uiSpec.isWindowsExe) {
+          const sum = await tryFetchSha256(effectiveUiTag, uiSpec.asset);
+          if (sum === undefined) {
+            warn(`${uiSpec.asset} is not published for ${effectiveUiTag}; installed paseo-tp without tpui`);
+          } else {
+            writeFileSync(join(folder, uiSpec.asset), await download(effectiveUiTag, uiSpec.asset, sum));
+            uiInstalled = true;
+          }
         } else {
-          writeFileSync(join(folder, uiSpec.asset), await download(tag, uiSpec.asset, sum));
+          writeFileSync(join(folder, uiSpec.asset), await download(effectiveUiTag, uiSpec.asset));
           uiInstalled = true;
         }
-      } else {
-        writeFileSync(join(folder, uiSpec.asset), await download(tag, uiSpec.asset));
-        uiInstalled = true;
       }
-    }
-  });
+    },
+    { uiTag: effectiveUiTag, preserveExistingUi: !includeUi, skipNewAlias: opts?.skipNewAlias },
+  );
   let macChanged = false;
   if (includeUi && uiSpec?.isMacDmg) {
-    macChanged = await updateMacUi(tag, false);
+    macChanged = await updateMacUi(effectiveUiTag, false);
   }
   return { paseoChanged: true, tpuiChanged: uiInstalled || macChanged };
 }
 
 /** Installs the files of `make dist`: a paseo-tp, and the tpui beside it if there is one. Returns their tag. */
-async function installLocal(file: string, appImageFlag: boolean): Promise<string> {
+async function installLocal(file: string, appImageFlag: boolean, opts?: { skipNewAlias?: boolean }): Promise<string> {
   const uiSpec = resolveUiSpec(appImageFlag);
   const ui = uiSpec === undefined || uiSpec.isMacDmg ? undefined : join(dirname(file), uiSpec.asset);
   const files = ui !== undefined && existsSync(ui) ? [file, ui] : [file];
@@ -733,10 +875,15 @@ async function installLocal(file: string, appImageFlag: boolean): Promise<string
     if (sha256(readFileSync(path)) !== sum) fail("checksum", `checksum mismatch for ${path}`, "build it again: make dist");
   }
   const tag = `local:${basename(file)}`;
-  await unpack(tag, uiSpec, async (folder) => {
-    copyFileSync(file, join(folder, PASEO_FILE));
-    if (files.length > 1 && uiSpec !== undefined) copyFileSync(files[1], join(folder, uiSpec.asset));
-  });
+  await unpack(
+    tag,
+    uiSpec,
+    async (folder) => {
+      copyFileSync(file, join(folder, PASEO_FILE));
+      if (files.length > 1 && uiSpec !== undefined) copyFileSync(files[1], join(folder, uiSpec.asset));
+    },
+    opts,
+  );
   return tag;
 }
 
@@ -747,23 +894,29 @@ async function updateTp(tag: string): Promise<boolean> {
   const expected = await fetchSha256(tag, name);
   if (expected === sha256(readFileSync(self))) return false;
   const bytes = await download(tag, name, expected);
-  writeFileSync(`${self}.new`, bytes);
-  flushFile(`${self}.new`);
-  if (!IS_WIN) {
-    chmodSync(`${self}.new`, 0o755);
-    renameSync(`${self}.new`, self);
-    return true;
-  }
-  const old = `${self}.old`;
-  rmSync(old, { force: true });
-  renameSync(self, old);
+  const staged = `${self}.${process.pid}.new`;
   try {
-    renameSync(`${self}.new`, self);
-  } catch (error) {
-    renameSync(old, self);
-    throw error;
+    writeFileSync(staged, bytes);
+    flushFile(staged);
+    if (!IS_WIN) {
+      chmodSync(staged, 0o755);
+      renameSync(staged, self);
+      flushDir(dirname(self));
+      return true;
+    }
+    const old = `${self}.old`;
+    rmSync(old, { force: true });
+    renameSync(self, old);
+    try {
+      renameSync(staged, self);
+    } catch (error) {
+      if (existsSync(old) && !existsSync(self)) renameSync(old, self);
+      throw error;
+    }
+    return true;
+  } finally {
+    rmSync(staged, { force: true });
   }
-  return true;
 }
 
 /** Deletes the installation. Returns false if absent. */
@@ -870,7 +1023,7 @@ function doctor(home: string, flags: string[]): void {
     if (managedUi !== undefined && !existsSync(UI_LINK)) {
       issues.push(`desktop launcher missing or broken: ${UI_LINK}`);
     }
-    if (!IS_WIN && managedUi !== undefined && existsSync(join(managedUi.dir, "tpui.desktop")) && !existsSync(UI_ENTRY)) {
+    if (!IS_WIN && managedUi !== undefined && releaseDesktopFile(managedUi.dir) !== undefined && !existsSync(UI_ENTRY)) {
       issues.push(`desktop menu entry missing: ${UI_ENTRY}`);
     }
   }
@@ -905,12 +1058,13 @@ function doctor(home: string, flags: string[]): void {
     issues.push("workspace-sandbox is set to cgroup, but the running daemon has no delegated workspaces cgroup; run tp restart");
   }
   const tag = binary === undefined ? null : installedTag() ?? null;
-  result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, worker_executable, listener, issues }, [
+  const computerUse = computerUsePrerequisites();
+  result({ prefix: PREFIX, tag, home, endpoint, configured_endpoint: config.endpoint, daemon, executable, worker_executable, listener, issues, computer_use: computerUse }, [
     `prefix: ${PREFIX}`, `release: ${tag ?? currentRelease() ?? "none"}`, `home: ${home}`,
     `configured endpoint: ${config.endpoint}`, `target endpoint: ${endpoint}`,
     `listener ownership: ${listener}`, `daemon executable: ${executable ?? "unknown"}`,
     ...(worker_executable ? [`worker executable: ${worker_executable}`] : []),
-    ...(daemon ? [daemonText(daemon)] : []), ...issues,
+    ...(daemon ? [daemonText(daemon)] : []), ...issues, ...computerUseText(computerUse),
   ].join("\n"));
 }
 
@@ -1011,9 +1165,22 @@ function reportPluginSyncNotes(paseoHome: string, sync: SyncBundledPluginsResult
   if (parts.length > 0) note(`${parts.join(", ")} in ${join(paseoHome, "plugins")}`);
 }
 
+function reportUnmigratedHomeNotice(paseoHome: string): void {
+  note(
+    `existing Paseo installation detected in ${paseoHome}; left config.json and plugins untouched`,
+  );
+  note(
+    `run "tp migrate" when ready to migrate to the TurboPaseo daemon, or "tp plugins sync" to seed bundled plugins explicitly`,
+  );
+}
+
 function syncActiveReleasePlugins(paseoHome: string, tagOverride?: string): SyncBundledPluginsResult | undefined {
   const current = currentRelease();
   if (current === undefined) return undefined;
+  if (isUnmigratedExistingPaseoHome(paseoHome)) {
+    reportUnmigratedHomeNotice(paseoHome);
+    return undefined;
+  }
   const releaseDir = join(OPT, current);
   const tag = tagOverride ?? installedTag() ?? current;
   const sync = syncBundledPlugins({ releaseDir, paseoHome, tag });
@@ -1029,41 +1196,70 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       const { file } = args;
       const appImage = args.appimage === "true";
       if (appImage && HOST !== "linux-x64") fail("unsupported", "--appimage is supported on Linux x64 only");
-      const tag = file === undefined ? await latestTag() : `local:${basename(file)}`;
+      let tag: string;
+      let tpuiTag: string | null = null;
+      if (file !== undefined) {
+        tag = `local:${basename(file)}`;
+      } else {
+        const uiSpec = resolveUiSpec(preferAppImage(appImage));
+        const resolved = await resolveLatestTags({
+          needDaemon: true,
+          needUi: uiSpec !== undefined,
+          uiAsset: uiSpec?.asset,
+        });
+        tag = resolved.daemonTag;
+        tpuiTag = resolved.uiTag;
+      }
+      const preserveExistingHome = isUnmigratedExistingPaseoHome(directory);
       const changed = await locked(async () => {
         let installedChanged: boolean;
         if (file !== undefined) {
-          installedChanged = (await installLocal(file, appImage)) === tag;
+          installedChanged = (await installLocal(file, appImage, { skipNewAlias: preserveExistingHome })) === tag;
         } else {
-          const { paseoChanged, tpuiChanged } = await install(tag, { appImage });
+          const { paseoChanged, tpuiChanged } = await install(tag, {
+            appImage,
+            uiTag: tpuiTag ?? tag,
+            skipNewAlias: preserveExistingHome,
+          });
           installedChanged = paseoChanged || tpuiChanged;
         }
         const pluginsSync = syncActiveReleasePlugins(directory, tag);
         return installedChanged || pluginsSync?.changed === true;
       });
       const path = join(OPT, currentRelease() ?? "current");
-      result({ tag, path, changed }, changed ? `installed Paseo ${tag} in ${path}` : `Paseo ${tag} is installed already`);
+      const versionLabel = tpuiTag !== null && tpuiTag !== tag ? `${tag} (tpui ${tpuiTag})` : tag;
+      result(
+        { tag, tpui_tag: tpuiTag, path, changed },
+        changed ? `installed Paseo ${versionLabel} in ${path}` : `Paseo ${versionLabel} is installed already`,
+      );
       if (changed && managedUiBinary() !== undefined) note("open the desktop client: tpui");
-      if (changed) note("start the daemon with tp start, or switch a running daemon with tp restart");
+      if (changed && !preserveExistingHome) note("start the daemon with tp start, or switch a running daemon with tp restart");
       return;
     }
     case "update": {
-      const only = args.only as UpdateTarget | undefined;
+      const only = normalizeUpdateTarget(args.only);
       const appImage = args.appimage === "true";
       if (appImage && HOST !== "linux-x64") fail("unsupported", "--appimage is supported on Linux x64 only");
-      const tag = await latestTag();
+      const useAppImage = preferAppImage(appImage);
+      const uiSpec = resolveUiSpec(useAppImage);
+      const needDaemon = only !== "tpui";
+      const needUi = (only === undefined || only === "tpui") && uiSpec !== undefined;
+      const { daemonTag, uiTag } = await resolveLatestTags({
+        needDaemon,
+        needUi,
+        uiAsset: uiSpec?.asset,
+      });
 
       if (args.check === "true") {
-        const useAppImage = preferAppImage(appImage);
-        const uiSpec = resolveUiSpec(useAppImage);
         const selfSha = sha256File(SELF);
-        const remoteTpSha = only === undefined || only === "tp" ? await tryFetchSha256(tag, `tp-${HOST}${EXE}`) : undefined;
+        const remoteTpSha = only === undefined || only === "tp" ? await tryFetchSha256(daemonTag, TP_FILE) : undefined;
         const remoteUiSha =
           uiSpec !== undefined && (only === undefined || only === "tpui")
-            ? await tryFetchSha256(tag, uiSpec.asset)
+            ? await tryFetchSha256(uiTag, uiSpec.asset)
             : undefined;
         const checkReport = buildUpdateCheckReport({
-          latestTag: tag,
+          latestTag: daemonTag,
+          latestUiTag: uiTag,
           currentTag: installedTag(),
           tpVersion: VERSION,
           hasPaseo: installedPaseo() !== undefined,
@@ -1081,12 +1277,12 @@ async function run({ command, args, words }: Invocation): Promise<void> {
 
       if (only === undefined || only === "paseo-tp") checkPaseoLink();
       // The new tp installs its release, as this one may not know all of it.
-      let tpChanged = process.env.TP_UPDATED === tag;
-      if ((only === undefined || only === "tp") && !tpChanged && (await locked(() => updateTp(tag)))) {
+      let tpChanged = process.env.TP_UPDATED === daemonTag;
+      if ((only === undefined || only === "tp") && !tpChanged && (await locked(() => updateTp(daemonTag)))) {
         if (only === "tp") {
           tpChanged = true;
         } else {
-          const env = { ...process.env, TP_UPDATED: tag };
+          const env = { ...process.env, TP_UPDATED: daemonTag };
           const next = spawnSync(SELF, process.argv.slice(2), { stdio: "inherit", env });
           if (next.status === null) fail("io", `cannot run the new ${SELF}`, "run it again: tp update");
           process.exit(next.status);
@@ -1096,20 +1292,30 @@ async function run({ command, args, words }: Invocation): Promise<void> {
       let paseoChanged = false;
       let tpuiChanged = false;
       let pluginsChanged = false;
+      const preserveExistingHome = isUnmigratedExistingPaseoHome(directory);
       if (only === "tpui") {
-        tpuiChanged = await locked(() => updateUiOnly(tag, appImage));
+        tpuiChanged = await locked(() => updateUiOnly(uiTag, appImage));
       } else if (only === "paseo-tp") {
         const res = await locked(async () => {
-          const updated = await install(tag, { appImage: false, includeUi: false });
-          const pluginsSync = syncActiveReleasePlugins(directory, tag);
+          const updated = await install(daemonTag, {
+            appImage: false,
+            includeUi: false,
+            skipNewAlias: preserveExistingHome,
+          });
+          const pluginsSync = syncActiveReleasePlugins(directory, daemonTag);
           return { ...updated, pluginsChanged: pluginsSync?.changed === true };
         });
         paseoChanged = res.paseoChanged;
         pluginsChanged = res.pluginsChanged;
       } else if (only === undefined) {
         const res = await locked(async () => {
-          const updated = await install(tag, { appImage, includeUi: true });
-          const pluginsSync = syncActiveReleasePlugins(directory, tag);
+          const updated = await install(daemonTag, {
+            appImage,
+            includeUi: true,
+            uiTag,
+            skipNewAlias: preserveExistingHome,
+          });
+          const pluginsSync = syncActiveReleasePlugins(directory, daemonTag);
           return { ...updated, pluginsChanged: pluginsSync?.changed === true };
         });
         paseoChanged = res.paseoChanged;
@@ -1134,8 +1340,11 @@ async function run({ command, args, words }: Invocation): Promise<void> {
             }
             const optReal = existsSync(OPT) ? realpathSync(OPT) : null;
             const runningSupervisorRelease = exe && optReal ? executableRelease(exe, optReal) : undefined;
-            if (runningSupervisorRelease && runningSupervisorRelease !== currentRelease()) {
-              restart(binary, home, () => {});
+            const needsFullRestart =
+              (runningSupervisorRelease !== undefined && runningSupervisorRelease !== currentRelease()) ||
+              (paseoChanged && runningSupervisorRelease === undefined);
+            if (needsFullRestart) {
+              restart(binary, home, () => {}, { previousBinary: exe ?? undefined });
             } else {
               reload(binary, home, () => {});
             }
@@ -1144,15 +1353,17 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         }
       }
 
-      const line = (name: string, changed: boolean) => `${name} ${changed ? "updated to" : "is up to date:"} ${tag}`;
+      const line = (name: string, changed: boolean, targetTag: string) =>
+        `${name} ${changed ? "updated to" : "is up to date:"} ${targetTag}`;
       const lines: string[] = [];
-      if (only === undefined || only === "tp") lines.push(line("tp", tpChanged));
-      if (only === undefined || only === "paseo-tp") lines.push(line("Paseo", paseoChanged));
-      if (only === undefined || only === "tpui") lines.push(line("tpui", tpuiChanged));
+      if (only === undefined || only === "tp") lines.push(line("tp", tpChanged, daemonTag));
+      if (only === undefined || only === "paseo-tp") lines.push(line("Paseo", paseoChanged, daemonTag));
+      if (only === undefined || only === "tpui") lines.push(line("tpui", tpuiChanged, uiTag));
       if (daemonApplied) lines.push("daemon handed over to the updated release");
       result(
         {
-          tag,
+          tag: only === "tpui" ? uiTag : daemonTag,
+          tpui_tag: uiTag,
           tp_changed: tpChanged,
           paseo_changed: paseoChanged,
           tpui_changed: tpuiChanged,
@@ -1209,7 +1420,8 @@ async function run({ command, args, words }: Invocation): Promise<void> {
             items.find((release) => release.tag === args.tag);
         if (!item) fail("not_found", args.tag ? `no retained release matches ${args.tag}` : "no previous release", "see: tp releases");
         if (!item.active) {
-          activateRelease(item.directory);
+          activateRelease(item.directory, { skipNewAlias: isUnmigratedExistingPaseoHome(directory) });
+          syncActiveReleasePlugins(directory, item.tag ?? item.directory);
           note("switch a running daemon with tp restart");
         }
         return result({ ...item, active: true, rollback: false, changed: !item.active }, `active release: ${item.tag ?? item.directory}`);
@@ -1279,6 +1491,33 @@ async function run({ command, args, words }: Invocation): Promise<void> {
         endpoint = daemon.listen ?? endpoint;
         return result({ ...daemon, home: directory, endpoint, changed }, `home: ${directory}\nendpoint: ${endpoint}\n${daemonText(daemon)}`);
       });
+    case "ssh": {
+      if (args.list === "true") {
+        const listReport = parseSshConfig(args.config, HOME_DIR);
+        return result(listReport, formatSshListText(listReport));
+      }
+      if (!args.host) {
+        fail("usage", "missing <host>", "usage: tp ssh <host> [options] or tp ssh --list");
+      }
+      const ui = installedUi();
+      const interactive = outputFormat() === "text" && Boolean(process.stdout.isTTY);
+      const ctx = defaultSshContext({
+        paseoHome: directory,
+        sshConfigPath: args.config,
+        interactive,
+        tpuiPath: ui?.executable ?? null,
+        onNote: (msg) => note(msg),
+      });
+      const sshReport = await runSshConnect(ctx, {
+        host: args.host,
+        bootstrap: args.bootstrap === "true",
+        localPort: args.port !== undefined ? Number(args.port) : undefined,
+        remotePort: args["remote-port"] !== undefined ? Number(args["remote-port"]) : undefined,
+        noOpen: args["no-open"] === "true",
+        sshConfigPath: args.config,
+      });
+      return result(sshReport, formatSshConnectText(sshReport));
+    }
     case "config list": {
       const saved = savedConfig();
       const items = [...Object.keys(SETTINGS).map((name) => settingRow(name, saved)), ...Object.keys(DAEMON_SETTINGS).map((name) => daemonSetting(name as DaemonSettingName, directory))];

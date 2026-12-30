@@ -1,6 +1,8 @@
 # TPUI Performance: Frame Budgets, Scaling, and Flamegraphs
 
-Summary for `native/tpui`. Full logs: [performance.md](performance.md), [picker-performance.md](../research/picker-performance.md).
+Compare desktop startup and memory, then isolate frame costs and scaling bottlenecks in TPUI.
+
+[All documentation](../README.md) · [Measurement log](performance.md#measurement-log) · [Method](#methodology-and-invariants) · [Frames](#1-whole-frame-latency-retained-gpu-panels-paners) · [Scaling](#2-algorithmic-scaling-n--1-to-100000) · [Flamegraphs](#interactive-flamegraph-and-regression-index) · [Reproduction](#reproduction)
 
 ## Full-Stack Comparison: Electron UI vs TPUI (`sortie` VM)
 
@@ -45,6 +47,8 @@ Linux offloads upload/submit/present to a render thread. PGO @ load 9-13: UI CPU
 
 **Import page (`0e0081b`, visible rows only, re-sorts on filter change):** `10 / 1K / 10K` sessions (instructions, CPU): `frame.import` `1.37M (0.16ms) / 1.42M (0.16) / 1.48M (0.22)`; `import.type` `1.80M (0.27) / 2.05M (0.36) / 3.96M (0.87)`. Whole frames (600 sessions, 2419×1623, 320 agents, one 6-8 s run at load 67-118; missed 1 ms; calm unmeasured; repaints every frame unlike `pane.rs`, 2.4× idle ins vs chat; p50/p95 ms, import vs conversation): spinners `1.46/2.61` (3.35M) vs `0.93/1.71 ms` (1.41M); hover `1.99/2.97` (3.43M) vs `1.55/2.67` (1.79M); scroll `1.78/2.62` (3.60M) vs `1.76/2.59` (2.70M).
 
+The separate [scaling report](benchmarks/tpui-scale.html) ([JSON](benchmarks/tpui-scale.json)) covers text layout cache lookups, streaming Markdown and workspace index rebuilds. It distinguishes measurements (M) from projections (P).
+
 **Pickers, streaming & skills:** [Pickers/web turn timing](../research/picker-performance.md) ([report](benchmarks/tpui-pickers.html)): @ 10K empty split 381×, `@` 7.8×, `@task` 5.5×; `deriveStreamTurnTiming` 13.7×. Skills (`native/tpui/src/skills.rs`): `inotify`, reused `PathBuf`+`FileStamp`, lockstep dedup, lazy Hygiene, precomputed haystacks cut warm rescan `63.15→0.0293 ms` (2,155×; 158 skills, 38 dup groups).
 
 ![Measured speedups across TPUI, pickers, Find, streaming, and skills](../images/charts/perf-tpui-speedups.svg)
@@ -60,10 +64,11 @@ Sampled `instructions:u` on identical inputs/ops (width = baseline, blue = cut, 
 Baseline → candidate samples (10K unless noted):
 - `palette.idle` `558→13` ([HTML](benchmarks/tpui-palette-flamegraph.html), [JSON](benchmarks/tpui-palette-flamegraph.json)) · `frame.board` `799→21` ([HTML](benchmarks/tpui-frame-board-flamegraph.html), [JSON](benchmarks/tpui-frame-board-flamegraph.json)) · `find.type` `2,599→121` ([HTML](benchmarks/tpui-find-flamegraph.html), [JSON](benchmarks/tpui-find-flamegraph.json))
 - `update.workspace` `579→30` ([HTML](benchmarks/tpui-update-workspace-flamegraph.html), [JSON](benchmarks/tpui-update-workspace-flamegraph.json)) · `history.load` `948→142` ([HTML](benchmarks/tpui-history-flamegraph.html), [JSON](benchmarks/tpui-history-flamegraph.json)) · `stream.code` (100 KB) `10,853→1,801` ([HTML](benchmarks/tpui-stream-code-flamegraph.html), [JSON](benchmarks/tpui-stream-code-flamegraph.json)) · `frame.hover` `84→102` noise ([HTML](benchmarks/tpui-frame-hover-flamegraph.html), [JSON](benchmarks/tpui-frame-hover-flamegraph.json))
-- Pickers @ 10K: empty split `13,920→36` ([before](benchmarks/picker-profiles/split_empty-before.svg)/[after](benchmarks/picker-profiles/split_empty-after.svg)/[diff](benchmarks/picker-profiles/split_empty-diff-before.svg)), `@` `2,355→357` ([before](benchmarks/picker-profiles/mention-before.svg)/[after](benchmarks/picker-profiles/mention-after.svg)/[diff](benchmarks/picker-profiles/mention-diff-before.svg)), `@task` `2,209→703` ([before](benchmarks/picker-profiles/partial-before.svg)/[after](benchmarks/picker-profiles/partial-after.svg)/[diff](benchmarks/picker-profiles/partial-diff-before.svg))
-- 25-workload desktop check: 130 base / 98 final pts, max +4.4% noise ([HTML](benchmarks/tpui-desktop-check.html), [JSON](benchmarks/tpui-desktop-check.json))
+- [Picker profiles](../research/picker-performance.md#profiles) compare empty splits, `@` and `@task` at 10K. See the [desktop sweep](../research/picker-performance.md#verification-and-remaining-costs) for the 25-workload regression check.
 
 ## Reproduction
+
+Run from the repository root. Substitute TPUI binaries built with the `bench` feature for the placeholders. The profile script needs Linux `perf`.
 
 ```sh
 bun scripts/perf-charts.ts

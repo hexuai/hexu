@@ -208,7 +208,7 @@ fn show_starters(
         painter.rect_filled(
             Rect::from_center_size(icon_center, Vec2::splat(26.0)),
             CornerRadius::same(7),
-            p.accent.gamma_multiply(0.13 + 0.10 * glow),
+            p.accent_tint(0.13 + 0.10 * glow),
         );
         paint_icon_at(ui.ctx(), &painter, icon, icon_center, 14.0, p.accent_bright);
         painter.text(

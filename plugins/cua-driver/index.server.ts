@@ -1,15 +1,22 @@
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   capturePreview,
   controlCua,
   getStatus,
+  sendInput,
   setConfig,
   setTarget,
   watchCua,
   type CuaStatus,
+  type PreviewResult,
 } from "./shared/contracts";
+import { packageManagers, prerequisites } from "./shared/setup";
 import { CuaDriverManager } from "./server/driver";
-import { PrivateDesktopManager } from "./server/private-desktop";
+import { DesktopInput } from "./server/desktop-input";
+import { ImagePuller } from "./server/image-pull";
+import { containerNameFor, PrivateDesktopManager } from "./server/private-desktop";
 import {
   applySessionOpenCua,
   buildStatusHints,
@@ -40,11 +47,27 @@ async function resolveWorkspaceCwd(
   }
 }
 
+function findPackageManager(): string | null {
+  if (process.platform !== "linux") return null;
+  return (
+    packageManagers.find((name) => existsSync(`/usr/bin/${name}`) || existsSync(`/sbin/${name}`)) ??
+    null
+  );
+}
+
+function sessionDisplay(): string | null {
+  if (process.env.WAYLAND_DISPLAY) return "Wayland";
+  return process.env.DISPLAY ? "X11" : null;
+}
+
 export default function contribute(server: PluginServerContext) {
   const store = new CuaStore(server.dataDir);
   const driver = new CuaDriverManager(server.dataDir);
   const privateDesktop = new PrivateDesktopManager();
+  const desktopInput = new DesktopInput();
   const watchers = new Set<Watcher>();
+  const puller = new ImagePuller(() => void notifyWatchers(false));
+  const packageManager = findPackageManager();
 
   async function buildStatus(
     input: { workspaceId?: string; agentId?: string; refresh?: boolean },
@@ -79,14 +102,46 @@ export default function contribute(server: PluginServerContext) {
       config: state.config,
       resolution,
       local,
-      privateDesktop: desktop,
+      privateDesktop: { ...desktop, pull: puller.status(desktop.image) },
       takeover: state.takeover,
       hints,
+      prerequisites: prerequisites({
+        platform: process.platform,
+        packageManager,
+        driverVersion: local.version,
+        driverInstalled: local.available || local.usingCustomSocket,
+        displayServer: local.permissions.displayServer ?? sessionDisplay(),
+        permissions: local.available ? local.permissions : null,
+        runtime: desktop.runtime,
+        runtimeReady: desktop.runtimeReady,
+        runtimeError: desktop.error,
+        image: desktop.image,
+        imageReady: desktop.imageReady,
+      }),
       updatedAt: new Date().toISOString(),
     };
   }
 
+  // One round at a time: an older status must not arrive after a newer one.
+  let notifying = false;
+  let notifyAgain = false;
   async function notifyWatchers(refresh = false): Promise<void> {
+    if (notifying) {
+      notifyAgain = true;
+      return;
+    }
+    notifying = true;
+    try {
+      do {
+        notifyAgain = false;
+        await pushStatus(refresh);
+      } while (notifyAgain);
+    } finally {
+      notifying = false;
+    }
+  }
+
+  async function pushStatus(refresh: boolean): Promise<void> {
     const active = [...watchers].filter((w) => !w.signal.aborted);
     await Promise.allSettled(
       active.map(async (watcher) => {
@@ -142,8 +197,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(setConfig, async (input, { paseo }) => {
-    const before = await store.load();
-    const after = await store.setConfig(input.patch);
+    const { before, after } = await store.setConfigWithDiff(input.patch);
     const binaryOrSocketChanged =
       before.config.customBinaryPath !== after.config.customBinaryPath ||
       before.config.customSocketPath !== after.config.customSocketPath;
@@ -151,7 +205,12 @@ export default function contribute(server: PluginServerContext) {
       driver.invalidateCache();
     }
     if (before.config.localControlEnabled && !after.config.localControlEnabled) {
-      await driver.stopLocal(after.config).catch(() => {});
+      const stopRes = await driver.stopLocal(after.config);
+      if (!stopRes.ok) {
+        throw new Error(
+          stopRes.message ?? "Local control was disabled, but stopping the local driver failed.",
+        );
+      }
     }
     return buildStatus(
       {
@@ -172,6 +231,12 @@ export default function contribute(server: PluginServerContext) {
       workspaceCwd,
     };
 
+    const desktopName = containerNameFor(
+      state.config.privateDesktopIsolation,
+      input.workspaceId,
+      input.agentId,
+    );
+
     let result: { ok: boolean; message: string | null };
     switch (input.action) {
       case "start_local":
@@ -182,28 +247,45 @@ export default function contribute(server: PluginServerContext) {
         break;
       case "start_private":
         result = await privateDesktop.start(state.config, scope);
+        if (state.takeover.paused) await privateDesktop.setPaused(true);
         break;
       case "stop_private":
+        desktopInput.close(desktopName);
         result = await privateDesktop.stop(state.config, scope);
         break;
       case "reset_private":
+        desktopInput.close(desktopName);
         result = await privateDesktop.reset(state.config, scope);
         break;
-      case "take_control":
+      case "pull_image": {
+        const desktop = await privateDesktop.inspect(state.config, scope);
+        result =
+          desktop.runtime && desktop.runtimeReady
+            ? puller.start(desktop.runtime, desktop.image)
+            : { ok: false, message: desktop.setupHint ?? "No container runtime is running." };
+        break;
+      }
+      case "take_control": {
         await store.setTakeover(true, account.label || account.id);
-        await driver.revokeAllSessions(state.config);
-        result = {
-          ok: true,
-          message: "You have control. Agent screen actions are paused.",
-        };
+        const [failures, local] = await Promise.all([
+          privateDesktop.setPaused(true),
+          driver.revokeAllSessions(state.config),
+        ]);
+        if (local.error) failures.push(`This computer: ${local.error}`);
+        result = failures.length
+          ? { ok: false, message: `An agent may still act on a screen. ${failures.join("; ")}` }
+          : { ok: true, message: null };
         break;
-      case "release_control":
+      }
+      case "release_control": {
+        desktopInput.close();
         await store.setTakeover(false, null);
-        result = {
-          ok: true,
-          message: "Control handed back to agents.",
-        };
+        const failures = await privateDesktop.setPaused(false);
+        result = failures.length
+          ? { ok: false, message: `A desktop is still paused. ${failures.join("; ")}` }
+          : { ok: true, message: "The agent has control again." };
         break;
+      }
       case "refresh_diagnostics":
         driver.invalidateCache();
         result = { ok: true, message: "Diagnostics refreshed." };
@@ -226,13 +308,12 @@ export default function contribute(server: PluginServerContext) {
     };
   });
 
-  server.handle(capturePreview, async (input, { paseo }) => {
+  server.handle(capturePreview, async (input, { paseo }): Promise<PreviewResult> => {
     const state = await store.load();
-    const workspaceCwd = await resolveWorkspaceCwd(paseo, input.workspaceId);
     const scope = {
       workspaceId: input.workspaceId,
       agentId: input.agentId,
-      workspaceCwd,
+      workspaceCwd: await resolveWorkspaceCwd(paseo, input.workspaceId),
     };
     const [local, desktop] = await Promise.all([
       driver.inspect(state.config, false),
@@ -247,15 +328,8 @@ export default function contribute(server: PluginServerContext) {
     });
 
     const wanted = input.target ?? "auto";
-    const resolvedTarget =
-      wanted === "this-computer" || wanted === "private-desktop"
-        ? wanted
-        : resolution.effective === "this-computer" ||
-            resolution.effective === "private-desktop"
-          ? resolution.effective
-          : null;
-
-    if (!resolvedTarget) {
+    const target = wanted === "auto" ? resolution.effective : wanted;
+    if (target !== "this-computer" && target !== "private-desktop") {
       return {
         ok: false,
         target: null,
@@ -270,11 +344,55 @@ export default function contribute(server: PluginServerContext) {
       };
     }
 
-    const maxDim = input.maxDimension ?? 1280;
-    if (resolvedTarget === "private-desktop") {
-      return privateDesktop.capturePreview(state.config, scope, maxDim);
+    const { runtime, containerName } = desktop;
+    const take = async () =>
+      target === "private-desktop"
+        ? runtime && desktop.state === "running"
+          ? privateDesktop.capture(runtime, containerName, input.maxDimension)
+          : privateDesktop.capturePreview(state.config, scope, input.maxDimension)
+        : // Read again, as the user may turn local control off while this waits.
+          driver.captureLocalPreview((await store.load()).config, input.maxDimension);
+
+    const deadline = Date.now() + (input.waitMs ?? 0);
+    for (;;) {
+      const shot = await take();
+      if (!shot.ok || shot.base64 === null) return shot;
+      const hash = createHash("sha256").update(shot.base64).digest("hex");
+      if (hash !== input.knownHash) return { ...shot, hash };
+      const pause = input.intervalMs ?? 500;
+      if (Date.now() + pause >= deadline) {
+        return { ...shot, base64: null, hash, unchanged: true };
+      }
+      await new Promise((resolve) => setTimeout(resolve, pause));
     }
-    return driver.captureLocalPreview(state.config, maxDim);
+  });
+
+  // One after the other, so that events arrive in order and a desktop gets one connection.
+  let inputQueue: Promise<unknown> = Promise.resolve();
+  server.handle(sendInput, (input) => {
+    const sent = inputQueue.then(async () => {
+      const state = await store.load();
+      if (!state.takeover.paused) {
+        return { ok: false, error: "Take control before you use the agent's desktop." };
+      }
+      const name = containerNameFor(
+        state.config.privateDesktopIsolation,
+        input.workspaceId,
+        input.agentId,
+      );
+      if (!desktopInput.isOpen(name)) {
+        const desktop = await privateDesktop.inspect(state.config, input);
+        if (!desktop.runtime || desktop.state !== "running") {
+          return { ok: false, error: "Its own desktop is not running." };
+        }
+        const error = await desktopInput.open(desktop.runtime, name);
+        if (error !== null) return { ok: false, error: `The desktop takes no input: ${error}` };
+      }
+      const error = desktopInput.send(name, input.events);
+      return { ok: error === null, error };
+    });
+    inputQueue = sent.catch(() => {});
+    return sent;
   });
 
   const removeHook = server.addHook("agent.open.before", async ({ request }) => {
@@ -302,16 +420,34 @@ export default function contribute(server: PluginServerContext) {
       !local.running &&
       !local.usingCustomSocket
     ) {
-      const started = await driver.startLocal(state.config);
+      const started = await driver.startLocal(async () => (await store.load()).config);
       if (started.ok) {
-        local = await driver.inspect(state.config, true);
+        local = await driver.inspect((await store.load()).config, true);
       }
     }
 
+    if (resolution.ready && resolution.effective === "private-desktop" && desktop.runtime) {
+      const error = await privateDesktop.ensureDriver(
+        desktop.runtime,
+        desktop.containerName,
+        15_000,
+      );
+      if (error) console.error("Computer use:", error);
+    }
+
+    const latestState = await store.load();
+    const latestResolution = resolveTarget({
+      state: latestState,
+      agentId: request.agentId,
+      workspaceId: request.workspaceId,
+      local,
+      privateDesktop: desktop,
+    });
+
     return applySessionOpenCua({
       request,
-      state,
-      resolution,
+      state: latestState,
+      resolution: latestResolution,
       local,
       manifest: driver.getManifest(),
       privateDesktop: desktop,
@@ -322,6 +458,8 @@ export default function contribute(server: PluginServerContext) {
     removeHook();
     unsubscribeStore();
     watchers.clear();
+    desktopInput.close();
+    void puller.dispose();
     void driver.dispose();
   };
 }

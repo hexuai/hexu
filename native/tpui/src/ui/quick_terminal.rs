@@ -108,6 +108,8 @@ impl QuickTerminal {
         self.leave();
         self.dock.observing = None;
         self.dock.ready = false;
+        self.dock.reconnecting = false;
+        self.dock.pending_input.clear();
         self.pending.clear();
         self.known_ids.clear();
     }
@@ -115,7 +117,11 @@ impl QuickTerminal {
     pub fn closed(&mut self, id: &str) {
         self.known_ids.retain(|_, known| known != id);
         // The next one may have the same ID.
-        self.dock.shown.take_if(|shown| shown == id);
+        if self.dock.shown.take_if(|shown| shown == id).is_some() {
+            self.dock.stream_cursor = None;
+            self.dock.pending_input.clear();
+            self.dock.reconnecting = false;
+        }
         if self.open_id() == Some(id) {
             self.hide();
         }
@@ -180,6 +186,7 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
         state.quick_terminal.hide();
     }
     if !usable
+        || state.keybinding_recorder.is_some()
         || state.command_center.open
         || state.yolo_confirm_open
         || state.loss_question.is_some()
@@ -189,6 +196,10 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
     {
         return;
     }
+    let custom_binding = state
+        .config
+        .keybindings
+        .is_overridden(crate::keybindings::ShortcutAction::QuickTerminal);
     let is_open = state.quick_terminal.open.is_some();
     // A text field and the shell of a terminal tab keep plain backtick/tilde.
     let typing = ctx.text_edit_focused()
@@ -207,8 +218,9 @@ pub fn handle_shortcut(ctx: &egui::Context, state: &mut AppState) {
                     repeat,
                     modifiers,
                 } if is_backtick_key(*key, *physical_key) => {
-                    let chord = modifiers.command_only()
-                        || (modifiers.command && modifiers.shift && !modifiers.alt);
+                    let chord = !custom_binding
+                        && (modifiers.command_only()
+                            || (modifiers.command && modifiers.shift && !modifiers.alt));
                     // Plain ` toggles open/closed; Shift+` (~) opens when closed while staying
                     // available for paths like `cd ~` inside an open Quick Terminal.
                     let plain = !typing
@@ -574,7 +586,13 @@ mod tests {
         let mut window = Window::new();
         window.toggle();
         window.receive([
-            TerminalFrame::ReplayBegin { rows: 5, cols: 20 },
+            TerminalFrame::ReplayBegin {
+                rows: 5,
+                cols: 20,
+                stream_epoch: None,
+                stream_offset: None,
+                preamble_bytes: 0,
+            },
             TerminalFrame::ReplayData(b"hello".to_vec()),
             TerminalFrame::ReplayEnd,
         ]);
@@ -588,7 +606,13 @@ mod tests {
         assert!(window.state.quick_terminal.dock.observing.is_some());
         assert!(window.state.terminal_has_focus(&window.ctx));
         assert_eq!(window.text(), "hello");
-        window.receive([TerminalFrame::ReplayBegin { rows: 5, cols: 20 }]);
+        window.receive([TerminalFrame::ReplayBegin {
+            rows: 5,
+            cols: 20,
+            stream_epoch: None,
+            stream_offset: None,
+            preamble_bytes: 0,
+        }]);
         assert_eq!(window.text(), "hello", "until all of the new screen is here");
         window.receive([TerminalFrame::ReplayData(b"hello you".to_vec()), TerminalFrame::ReplayEnd]);
         assert_eq!(window.text(), "hello you");

@@ -1,10 +1,10 @@
+use crate::display::error_text;
 use crate::icons::Icon;
 use crate::markdown::{
     BlockKind, CachedMarkdown, InlineSpan, ListMarker, MdStyle, TableCell, code_area,
     highlighted_source,
 };
 use crate::session::{forget, recall, remember, remember_flag};
-use crate::state::error_text;
 use crate::theme::{Palette, ThemeKind, ui_font};
 use crate::ui::widgets::{
     IconButton, MenuRow, cached_no_wrap_galley, context_menu, copy_button, copy_icon, hover_fill,
@@ -1563,7 +1563,7 @@ pub fn show_inline_image(
         let caption = egui::RichText::new(alt)
             .font(ui_font(Weight::Regular, 12.0))
             .color(p.foreground_muted);
-        ui.add(egui::Label::new(caption).selectable(true));
+        ui.add(egui::Label::new(caption).selectable(false));
     }
 }
 
@@ -2685,12 +2685,15 @@ fn prepare_html_preview_file(html_source: &str, file_path: Option<&str>) -> Opti
         return Some(PathBuf::from(fp));
     }
     let hash = hash_bytes(html_source.as_bytes());
-    let tmp = std::env::temp_dir().join(format!("paseo-html-preview-{hash:016x}.html"));
-    if let Err(err) = std::fs::write(&tmp, html_source) {
+    let name = format!("paseo-html-preview-{hash:016x}.html");
+    let dir = crate::session::state_dir()
+        .map(|d| d.join("html-previews"))
+        .unwrap_or_else(std::env::temp_dir);
+    if let Err(err) = crate::session::write_private(&dir, &name, html_source.as_bytes()) {
         log::warn!("failed to write temporary HTML preview: {err}");
         return None;
     }
-    Some(tmp)
+    Some(dir.join(name))
 }
 
 fn open_html_in_browser(html_source: &str, file_path: Option<&str>) {

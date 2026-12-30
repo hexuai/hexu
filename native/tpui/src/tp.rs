@@ -80,7 +80,9 @@ impl Report {
 #[serde(default)]
 pub struct UpdateCheck {
     pub tag: String,
+    pub tpui_tag: Option<String>,
     pub current_tag: Option<String>,
+    pub current_tpui_tag: Option<String>,
     pub tp_version: Option<String>,
     pub tp_update_available: bool,
     pub paseo_update_available: bool,
@@ -88,11 +90,22 @@ pub struct UpdateCheck {
     pub update_available: bool,
 }
 
+impl UpdateCheck {
+    /// Release tag for `tpui`, falling back to `tag` for older `tp` binaries.
+    pub fn effective_tpui_tag(&self) -> &str {
+        self.tpui_tag
+            .as_deref()
+            .filter(|tag| !tag.is_empty())
+            .unwrap_or(&self.tag)
+    }
+}
+
 /// Result of running `tp update --json` or `tp install --json`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct UpdateOutcome {
     pub tag: String,
+    pub tpui_tag: Option<String>,
     pub tp_changed: bool,
     pub paseo_changed: bool,
     pub tpui_changed: bool,
@@ -777,7 +790,7 @@ impl TpCli {
         cpu_limit::run_within(&mut command, timeout).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound => Trouble::Missing,
             _ => {
-                let raw = crate::state::error_text(&error);
+                let raw = crate::display::error_text(&error);
                 let detail = error_detail(&raw);
                 Trouble::Failed(format!("tp {label} failed: {detail}"))
             }
@@ -965,7 +978,7 @@ pub fn check_updates(local: &Local) -> Result<UpdateCheck, String> {
     match cpu_limit::run_within(&mut command, CHECK) {
         Ok(text) => parse_update_check(&text),
         Err(error) => {
-            let text = crate::state::error_text(&error);
+            let text = crate::display::error_text(&error);
             if text.contains("unknown option --check") || text.contains("takes no --check") {
                 let latest = crate::releases::latest_tag(&crate::releases::github_base())?;
                 Ok(fallback_update_check(local, &latest))
@@ -992,7 +1005,9 @@ fn fallback_update_check(local: &Local, latest: &str) -> UpdateCheck {
         || current.as_deref().is_none_or(|tag| crate::releases::is_newer(latest, tag));
     UpdateCheck {
         tag: latest.to_owned(),
+        tpui_tag: None,
         current_tag: current,
+        current_tpui_tag: None,
         tp_version: None,
         tp_update_available: paseo_update,
         paseo_update_available: paseo_update,
@@ -1134,7 +1149,7 @@ pub fn reload_daemon(local: &Local) -> Result<(), String> {
     match cpu_limit::run_within(&mut command, CHANGE) {
         Ok(_) => wait_until_ready(Report::runs_turbopaseo),
         Err(error) => {
-            let text = crate::state::error_text(&error);
+            let text = crate::display::error_text(&error);
             if text.contains("unknown command") || text.contains("no command") {
                 return restart_daemon(local);
             }
@@ -1157,7 +1172,7 @@ pub fn restart_daemon(local: &Local) -> Result<(), String> {
     let words = ["restart", "--home", local.report.home.as_str(), "--json"];
     let mut command = in_shell(tp.as_os_str(), &folder, &words);
     cpu_limit::run_within(&mut command, CHANGE)
-        .map_err(|error| message_of(&crate::state::error_text(&error)))?;
+        .map_err(|error| message_of(&crate::display::error_text(&error)))?;
     wait_until_ready(Report::runs_turbopaseo)
 }
 
@@ -1170,34 +1185,58 @@ pub fn switch(local: &Local) -> Result<(), String> {
         let folder = format!("TP_PREFIX={}", local.report.prefix);
         let tp = Path::new(&local.report.prefix).join("bin").join(if cfg!(windows) { "tp.exe" } else { "tp" });
         let mut command = in_shell(tp.as_os_str(), &folder, words);
-        cpu_limit::run_within(&mut command, CHANGE).map_err(|error| message_of(&crate::state::error_text(&error)))?;
+        cpu_limit::run_within(&mut command, CHANGE).map_err(|error| message_of(&crate::display::error_text(&error)))?;
         return wait_until_ready(Report::runs_turbopaseo);
     };
     let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
     let paseo = service_cli(Path::new(&local.report.prefix))?;
     let text = service_override(&shell(), &paseo.to_string_lossy(), &local.report.home);
     let folder = file.parent().ok_or("There is no folder for the settings of the service")?;
-    std::fs::create_dir_all(folder)
-        .and_then(|()| std::fs::write(&file, text))
+    let previous = std::fs::read(&file).ok();
+    write_override_atomic(folder, &file, text.as_bytes())
         .map_err(|error| format!("Could not change {unit}: {error}"))?;
     let changed = restart_service(unit).and_then(|()| wait_until_ready(Report::runs_turbopaseo));
-    changed.map_err(|error| match go_back(unit) {
+    changed.map_err(|error| match restore_override(unit, previous.as_deref()) {
         Ok(()) => format!("{error}. The service runs its earlier daemon again"),
         Err(back) => format!("{error}. Going back failed too: {back}"),
     })
 }
 
-/// Has the service `unit` run the daemon that it had before [`switch`]. Returns once it answers.
-pub fn go_back(unit: &str) -> Result<(), String> {
+fn write_override_atomic(folder: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let temporary = crate::session::write_beside(file, bytes, 0o644)?;
+    std::fs::rename(&temporary, file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })?;
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(folder) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+fn restore_override(unit: &str, previous: Option<&[u8]>) -> Result<(), String> {
     let file = override_file(unit).ok_or("There is no folder for the settings of the service")?;
-    match std::fs::remove_file(&file) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("Could not change {unit}: {error}"));
+    match previous {
+        Some(bytes) => {
+            let folder = file.parent().ok_or("There is no folder for the settings of the service")?;
+            write_override_atomic(folder, &file, bytes)
+                .map_err(|error| format!("Could not restore {unit}: {error}"))?;
         }
-        _ => {}
+        None => match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("Could not change {unit}: {error}"));
+            }
+            _ => {}
+        },
     }
     restart_service(unit)?;
     wait_until_ready(|_| true)
+}
+
+/// Has the service `unit` run the daemon that it had before [`switch`]. Returns once it answers.
+pub fn go_back(unit: &str) -> Result<(), String> {
+    restore_override(unit, None)
 }
 
 fn restart_service(unit: &str) -> Result<(), String> {
@@ -1205,7 +1244,7 @@ fn restart_service(unit: &str) -> Result<(), String> {
         let mut command = host::command("systemctl", &[]);
         command.arg("--user").args(words);
         cpu_limit::run_within(&mut command, CHANGE)
-            .map_err(|error| format!("systemctl failed: {}", crate::state::error_text(&error)))?;
+            .map_err(|error| format!("systemctl failed: {}", crate::display::error_text(&error)))?;
     }
     Ok(())
 }

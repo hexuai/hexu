@@ -6,9 +6,10 @@ mod stage;
 
 use crate::arena::fight::{Activity, Bout, Corner, Doing, Fight, Ruling, audio};
 use crate::arena::{self, ModelChoice, Participant, ROLES, Round, Stage, Theme};
+use crate::display::{model_name, provider_name};
 use crate::protocol::{AgentStatus, ProviderSnapshotEntry};
 use crate::sound::effects::Effects;
-use crate::state::{ActiveView, AppState, model_name, provider_name};
+use crate::state::{ActiveView, AppState};
 
 use super::composer::{DISC, composer_frame, composer_text_well, fit_pills, send_disc, take_send_key};
 use super::new_workspace::{agent_pills, provider_menu};
@@ -65,12 +66,12 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             .round
             .as_ref()
             .is_some_and(Round::active),
+        command_status: Default::default(),
         pinned: true,
         close_label: "Close Agent arena",
         name: None,
         split_content: None,
         split_pane_id: None,
-        move_targets: Vec::new(),
     };
     match rail.show(ui, state, p, "workspace_arena_tab", (left, cy), std::iter::once(entry)) {
         Some((_, Action::Select)) => state.active_view = ActiveView::Arena,
@@ -86,7 +87,6 @@ pub fn show_rail(ui: &mut Ui, state: &mut AppState, p: &Palette, left: f32, rail
             _,
             Action::Rename(_)
             | Action::Split(_)
-            | Action::OpenInSplit
             | Action::MoveToPane(_)
             | Action::ShowOnlyPane
             | Action::CloseSplitPane(_),
@@ -166,7 +166,7 @@ fn fighter_names(providers: &[ProviderSnapshotEntry], choices: [&ModelChoice; 2]
     }
     match (&a.model, &b.model) {
         (Some(first), Some(second)) if first != second => {
-            [first, second].map(|id| model_name(providers, &a.provider, id).to_owned())
+            [first, second].map(|id| model_name(providers, &a.provider, id).into_owned())
         }
         _ => ["A", "B"].map(|letter| format!("{} {letter}", provider(a))),
     }
@@ -577,9 +577,11 @@ fn show_picker(ui: &mut Ui, p: &Palette, providers: &[ProviderSnapshotEntry], ch
         select(ui, p, "provider", text(0), style(0, 260.), |ui| {
             provider = provider_menu(ui, p, providers, &choice.provider);
         });
-        select(ui, p, "model", text(1), style(1, model_menu_width(ui, &choice.provider, models, true)), |ui| {
-            model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
-        });
+        if !choice.provider.is_empty() {
+            select(ui, p, "model", text(1), style(1, model_menu_width(ui, &choice.provider, models, true)), |ui| {
+                model = model_menu(ui, p, &choice.provider, models, choice.model.as_deref(), true, 0.0);
+            });
+        }
         let picked = provider.is_some() || model.is_some();
         if let Some(model) = model {
             choice.model = model;
@@ -663,27 +665,10 @@ fn show_setup(ui: &mut Ui, state: &mut AppState) {
 
 /// Where the round takes place, for an arena that belongs to no workspace.
 fn show_workspace_choice(ui: &mut Ui, state: &mut AppState, p: &Palette) {
-    let current = state.arena.session(None).workspace.clone();
-    let known = current.as_ref().and_then(|id| state.workspaces.get(id));
-    let text = known.map_or("Choose workspace", |workspace| workspace.title_across_projects());
-    let style = SelectStyle { icon: Some(Icon::Folder), tooltip: "Workspace", max_text_width: 240., menu_width: 260., ..Default::default() };
-    let mut picked = None;
-    select(ui, p, "arena-workspace", text, style, |ui| {
-        let workspaces = state.sorted_workspace_ids.iter().filter_map(|id| state.workspaces.get(id));
-        for workspace in workspaces.filter(|workspace| !workspace.directory().is_empty()) {
-            let row = MenuRow {
-                label: workspace.title_across_projects(),
-                detail: workspace.name_beside_title(),
-                selected: current.as_ref() == Some(&workspace.id),
-                ..Default::default()
-            };
-            if menu_row(ui, p, row).clicked() {
-                picked = Some(workspace.id.clone());
-            }
-        }
-    });
-    if picked.is_some() {
-        state.arena.session_mut(None).workspace = picked;
+    let mut current = state.arena.session(None).workspace.clone();
+    let width = ui.available_width().min(320.0);
+    if super::workspace_picker::show(ui, state, p, "arena-workspace", width, &mut current, None) {
+        state.arena.session_mut(None).workspace = current;
     }
 }
 

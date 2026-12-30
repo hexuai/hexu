@@ -1,0 +1,4034 @@
+use crate::ask::RenameTarget;
+use crate::client::UiCommand;
+use crate::config::{
+    ContentWidthPreset, DensityPreset, LinkOpenTarget, SendBehavior, SendShortcut, SettingsLevel,
+    SidebarSort, SidebarTrailing, TerminalTheme, TitlebarStyle, WorkspaceNames, clamp_max_fps,
+};
+use crate::pane::Pane;
+use crate::protocol::AgentStatus;
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, ExplorerTab};
+use crate::tabs_layout::{PaneContent, SplitAxis};
+use crate::theme::ThemeKind;
+use crate::ui::processes::ProcessView;
+use crate::ui::widgets::FxHasher;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::time::{Duration, Instant};
+
+pub const PLUGIN: &str = "paseo-manager";
+pub const DEFAULT_MANAGER_NAME: &str = "Manager";
+pub const MAX_MANAGER_NAME_CHARS: usize = 40;
+pub const MEMORY_CATEGORIES: [&str; 6] = [
+    "preference",
+    "workflow",
+    "sortie",
+    "project",
+    "setting",
+    "note",
+];
+const UI_STATE_DEBOUNCE: Duration = Duration::from_millis(250);
+const MAX_PENDING_ACTIONS: usize = 32;
+const MAX_REPORTED_TABS: usize = 32;
+
+/// Normalizes a custom Manager name: collapses whitespace, trims, caps at 40 chars,
+/// and falls back to `"Manager"` when blank.
+pub fn normalize_manager_name(raw: &str) -> String {
+    let mut out = String::new();
+    for word in raw.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    let truncated: String = out.chars().take(MAX_MANAGER_NAME_CHARS).collect();
+    let trimmed = truncated.trim();
+    if trimmed.is_empty() {
+        DEFAULT_MANAGER_NAME.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Normalizes a memory key to match the plugin store's key convention.
+pub fn normalize_memory_key(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in raw.trim().chars() {
+        if ch.is_whitespace() {
+            if !prev_space && !out.is_empty() {
+                out.push('_');
+            }
+            prev_space = true;
+            continue;
+        }
+        prev_space = false;
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() || matches!(lower, '.' | '_' | ':' | '/' | '-') {
+            out.push(lower);
+        }
+        if out.len() >= 160 {
+            break;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+pub fn parse_tags_csv(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let clean = part.trim().to_ascii_lowercase();
+        if clean.is_empty() || out.iter().any(|existing| existing == &clean) {
+            continue;
+        }
+        let capped: String = clean.chars().take(60).collect();
+        out.push(capped);
+        if out.len() >= 20 {
+            break;
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ManagerStatusReply {
+    pub name: Option<String>,
+    pub agent_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub pinned: Option<bool>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub memory_count: usize,
+    pub memory_revision: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ManagerEnsureReply {
+    pub name: Option<String>,
+    pub agent_id: String,
+    pub workspace_id: Option<String>,
+    pub created: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub pinned: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ManagerMemoryEntry {
+    pub key: String,
+    pub value: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub source: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ManagerMemoryListReply {
+    entries: Vec<ManagerMemoryEntry>,
+    total_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ManagerMemoryRememberReply {
+    entry: ManagerMemoryEntry,
+    total_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ManagerMemoryForgetReply {
+    removed: bool,
+    key: String,
+    total_count: usize,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ManagerSetNameReply {
+    name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManagerMemoryDraft {
+    pub key: String,
+    pub value: String,
+    pub category: String,
+    pub tags: String,
+}
+
+impl Default for ManagerMemoryDraft {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            value: String::new(),
+            category: "preference".into(),
+            tags: String::new(),
+        }
+    }
+}
+
+impl ManagerMemoryDraft {
+    pub fn from_entry(entry: &ManagerMemoryEntry) -> Self {
+        Self {
+            key: entry.key.clone(),
+            value: entry.value.clone(),
+            category: if MEMORY_CATEGORIES.contains(&entry.category.as_str()) {
+                entry.category.clone()
+            } else {
+                "preference".into()
+            },
+            tags: entry.tags.join(", "),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum PendingMemoryOp {
+    Save {
+        original_key: Option<String>,
+        prev_entries: Vec<ManagerMemoryEntry>,
+        draft: ManagerMemoryDraft,
+        was_adding: bool,
+    },
+    Delete {
+        prev_entries: Vec<ManagerMemoryEntry>,
+    },
+}
+
+#[derive(Default)]
+pub struct ManagerMemoryState {
+    pub entries: Vec<ManagerMemoryEntry>,
+    pub loaded: bool,
+    pub loading: bool,
+    list_call: Option<u64>,
+    pub error: Option<String>,
+    pub filter: String,
+    pub adding: bool,
+    pub add_draft: ManagerMemoryDraft,
+    pub editing_key: Option<String>,
+    pub edit_draft: ManagerMemoryDraft,
+    pub confirm_delete_key: Option<String>,
+    pending_ops: HashMap<u64, PendingMemoryOp>,
+    last_revision: u64,
+    pub ui_rev: u64,
+}
+
+impl ManagerMemoryState {
+    /// Returns `(entry_count, total_words, total_bytes)` across all saved facts.
+    pub fn stats(&self) -> (usize, usize, usize) {
+        let mut words = 0usize;
+        let mut bytes = 0usize;
+        for entry in &self.entries {
+            words += entry.key.split_whitespace().count();
+            words += entry.value.split_whitespace().count();
+            bytes += entry.key.len() + entry.value.len() + entry.category.len();
+            for tag in &entry.tags {
+                words += tag.split_whitespace().count();
+                bytes += tag.len();
+            }
+        }
+        (self.entries.len(), words, bytes)
+    }
+
+    pub fn has_pending_writes(&self) -> bool {
+        !self.pending_ops.is_empty()
+    }
+
+    fn rollback_op(&mut self, op: PendingMemoryOp, error: String) {
+        match op {
+            PendingMemoryOp::Save {
+                original_key,
+                prev_entries,
+                draft,
+                was_adding,
+            } => {
+                self.entries = prev_entries;
+                if was_adding {
+                    self.adding = true;
+                    self.add_draft = draft;
+                } else {
+                    self.editing_key = original_key.or_else(|| Some(draft.key.clone()));
+                    self.edit_draft = draft;
+                }
+            }
+            PendingMemoryOp::Delete { prev_entries } => {
+                self.entries = prev_entries;
+            }
+        }
+        self.error = Some(error);
+        self.ui_rev = self.ui_rev.wrapping_add(1);
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ManagerUiAction {
+    pub id: String,
+    pub kind: String,
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagerUiStateSnapshot {
+    pub active_view: &'static str,
+    pub selected_workspace_id: Option<String>,
+    pub selected_agent_id: Option<String>,
+    pub open_tabs: Vec<String>,
+    pub split_pane_count: usize,
+    pub theme: String,
+    pub density: &'static str,
+    pub terminal_font: String,
+    pub explorer_open: bool,
+    pub explorer_tab: &'static str,
+    pub sidebar_open: bool,
+    pub focus_mode: bool,
+    pub yolo_mode: bool,
+    pub vibe_mode: bool,
+    pub settings_level: &'static str,
+    pub manager_pinned: bool,
+    pub manager_name: String,
+    pub daemon_url: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ManagerDictationState {
+    pub open: bool,
+    pub text: String,
+    pub auto_send_on_final: bool,
+    pub pending_prompt: Option<String>,
+    pub focus_input: bool,
+}
+
+#[derive(Default)]
+pub struct ManagerState {
+    pub agent_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub memory_count: usize,
+    pub ensuring: bool,
+    pub open_on_ready: bool,
+    pub open_beside_on_ready: bool,
+    pub error: Option<String>,
+    pub watched: bool,
+    watch: u64,
+    call: u64,
+    ensure_call: Option<u64>,
+    last_ui_digest: Option<u64>,
+    last_ui_push: Option<Instant>,
+    pub pending_actions: VecDeque<ManagerUiAction>,
+    pub dictation: ManagerDictationState,
+    pub rename_open: bool,
+    pub rename_draft: String,
+    pub rename_focus: bool,
+    pub memory: ManagerMemoryState,
+}
+
+impl ManagerState {
+    #[cfg(test)]
+    pub const fn ensure_call(&self) -> Option<u64> {
+        self.ensure_call
+    }
+
+    pub fn disconnect(&mut self) {
+        self.watched = false;
+        self.last_ui_digest = None;
+        self.last_ui_push = None;
+        self.pending_actions.clear();
+        self.memory.loading = false;
+        self.memory.list_call = None;
+        if !self.memory.pending_ops.is_empty() {
+            let drained: Vec<PendingMemoryOp> = self.memory.pending_ops.drain().map(|(_, op)| op).collect();
+            for op in drained {
+                self.memory
+                    .rollback_op(op, "Connection dropped before memory change could be saved.".into());
+            }
+        }
+        if self.ensuring {
+            self.ensuring = false;
+            self.open_on_ready = false;
+            self.open_beside_on_ready = false;
+            self.ensure_call = None;
+            if let Some(prompt) = self.dictation.pending_prompt.take() {
+                self.dictation.text = prompt;
+                self.dictation.open = true;
+            }
+            self.error = Some("Connection dropped before Manager chat could open.".into());
+        }
+    }
+
+    pub fn reset_watch(&mut self) {
+        self.watched = false;
+        self.last_ui_digest = None;
+        self.last_ui_push = None;
+    }
+
+    fn next_watch(&mut self) -> u64 {
+        self.watch = self.watch.wrapping_add(1).max(1);
+        self.watch
+    }
+
+    fn next_call(&mut self) -> u64 {
+        self.call = self.call.wrapping_add(1).max(1);
+        self.call
+    }
+}
+
+pub const fn active_view_key(view: ActiveView) -> &'static str {
+    match view {
+        ActiveView::Conversation => "conversation",
+        ActiveView::NewWorkspace => "new_workspace",
+        ActiveView::BetterPaseoTasks => "tasks",
+        ActiveView::Schedules => "schedules",
+        ActiveView::Processes => "processes",
+        ActiveView::Skills => "skills",
+        ActiveView::Subscriptions => "subscriptions",
+        ActiveView::Aliases => "aliases",
+        ActiveView::Cleanup => "cleanup",
+        ActiveView::Yolo => "yolo",
+        ActiveView::AotPlugin => "plugin",
+        ActiveView::Settings => "settings",
+        ActiveView::AgentGraph => "agent_graph",
+        ActiveView::Arena => "arena",
+        ActiveView::Spydr => "spydr",
+        ActiveView::Terminal => "terminal",
+        ActiveView::Browser => "browser",
+        ActiveView::Statistics => "statistics",
+        ActiveView::Map => "map",
+        ActiveView::Sweep => "sweep",
+        ActiveView::ImportSessions => "import_sessions",
+        ActiveView::BugReports => "bug_reports",
+    }
+}
+
+fn parse_active_view(name: &str) -> Option<ActiveView> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "conversation" | "chat" => Some(ActiveView::Conversation),
+        "new_workspace" | "new-workspace" => Some(ActiveView::NewWorkspace),
+        "tasks" | "better_paseo_tasks" | "better-paseo" => Some(ActiveView::BetterPaseoTasks),
+        "schedules" | "schedule" | "cron" => Some(ActiveView::Schedules),
+        "processes" | "resources" => Some(ActiveView::Processes),
+        "skills" => Some(ActiveView::Skills),
+        "subscriptions" => Some(ActiveView::Subscriptions),
+        "aliases" => Some(ActiveView::Aliases),
+        "cleanup" => Some(ActiveView::Cleanup),
+        "yolo" => Some(ActiveView::Yolo),
+        "settings" => Some(ActiveView::Settings),
+        "agent_graph" | "agent-graph" | "graph" => Some(ActiveView::AgentGraph),
+        "arena" | "agent_arena" | "agent-arena" => Some(ActiveView::Arena),
+        "spydr" => Some(ActiveView::Spydr),
+        "terminal" => Some(ActiveView::Terminal),
+        "browser" => Some(ActiveView::Browser),
+        "statistics" | "stats" => Some(ActiveView::Statistics),
+        "map" | "workspace_map" | "workspace-map" => Some(ActiveView::Map),
+        "sweep" => Some(ActiveView::Sweep),
+        "import_sessions" | "import-sessions" | "import" => Some(ActiveView::ImportSessions),
+        "bug_reports" | "bug-reports" => Some(ActiveView::BugReports),
+        _ => None,
+    }
+}
+
+pub const fn explorer_tab_key(tab: ExplorerTab) -> &'static str {
+    match tab {
+        ExplorerTab::Files => "files",
+        ExplorerTab::Changes => "changes",
+        ExplorerTab::Disk => "disk",
+        ExplorerTab::Processes => "processes",
+        ExplorerTab::Subagents => "subagents",
+        ExplorerTab::Tasks => "tasks",
+        ExplorerTab::Board => "board",
+        ExplorerTab::Sortie => "sortie",
+        ExplorerTab::Cua => "cua",
+        ExplorerTab::Memory => "memory",
+    }
+}
+
+fn parse_explorer_tab(name: &str) -> Option<ExplorerTab> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "files" => Some(ExplorerTab::Files),
+        "changes" | "diff" => Some(ExplorerTab::Changes),
+        "disk" | "storage" => Some(ExplorerTab::Disk),
+        "processes" | "resources" => Some(ExplorerTab::Processes),
+        "subagents" => Some(ExplorerTab::Subagents),
+        "tasks" => Some(ExplorerTab::Tasks),
+        "board" | "workspace_board" | "workspace-board" => Some(ExplorerTab::Board),
+        "sortie" => Some(ExplorerTab::Sortie),
+        "cua" | "computer_use" | "computer-use" => Some(ExplorerTab::Cua),
+        "memory" | "memories" => Some(ExplorerTab::Memory),
+        _ => None,
+    }
+}
+
+fn parse_terminal_theme(raw: &str) -> Option<TerminalTheme> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "dark" | "white_on_black" | "white-on-black" | "default" => Some(TerminalTheme::Dark),
+        "classic" | "classic_console" | "classic-console" | "classicconsole" | "cmd" | "vga" => {
+            Some(TerminalTheme::ClassicConsole)
+        }
+        "match_app" | "match-app" | "matchapp" | "app" => Some(TerminalTheme::MatchApp),
+        "light" | "black_on_white" | "black-on-white" | "blackonwhite" => Some(TerminalTheme::Light),
+        "tokyo_night" | "tokyo-night" | "tokyonight" => Some(TerminalTheme::TokyoNight),
+        "gruvbox" | "gruvbox_dark" | "gruvbox-dark" | "gruvboxdark" => {
+            Some(TerminalTheme::GruvboxDark)
+        }
+        "solarized" | "solarized_dark" | "solarized-dark" | "solarizeddark" => {
+            Some(TerminalTheme::SolarizedDark)
+        }
+        "nord" => Some(TerminalTheme::Nord),
+        _ => None,
+    }
+}
+
+fn parse_density(raw: &str) -> Option<DensityPreset> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "compact" => Some(DensityPreset::Compact),
+        "default" | "normal" | "standard" => Some(DensityPreset::Default),
+        "comfortable" | "spacious" => Some(DensityPreset::Comfortable),
+        _ => None,
+    }
+}
+
+fn parse_content_width(raw: &str) -> Option<ContentWidthPreset> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "narrow" | "focus" => Some(ContentWidthPreset::Narrow),
+        "default" | "standard" => Some(ContentWidthPreset::Default),
+        "wide" => Some(ContentWidthPreset::Wide),
+        "full" => Some(ContentWidthPreset::Full),
+        _ => None,
+    }
+}
+
+fn parse_sidebar_sort(raw: &str) -> Option<SidebarSort> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "status" | "status_priority" | "statuspriority" => Some(SidebarSort::StatusPriority),
+        "recent" | "updated" | "updated_at" | "updatedat" => Some(SidebarSort::UpdatedAt),
+        "created" | "created_at" | "createdat" => Some(SidebarSort::CreatedAt),
+        "az" | "a-z" | "asc" | "alphabetical" | "alphabetical_asc" | "alphabeticalasc" => {
+            Some(SidebarSort::AlphabeticalAsc)
+        }
+        "za" | "z-a" | "desc" | "alphabetical_desc" | "alphabeticaldesc" => {
+            Some(SidebarSort::AlphabeticalDesc)
+        }
+        _ => None,
+    }
+}
+
+fn parse_sidebar_trailing(raw: &str) -> Option<SidebarTrailing> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "timestamp" | "time" => Some(SidebarTrailing::Timestamp),
+        "changes" | "diff" => Some(SidebarTrailing::Changes),
+        "provider" => Some(SidebarTrailing::Provider),
+        "none" | "off" => Some(SidebarTrailing::None),
+        _ => None,
+    }
+}
+
+fn parse_workspace_names(raw: &str) -> Option<WorkspaceNames> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "title" | "name" => Some(WorkspaceNames::Title),
+        "branch" => Some(WorkspaceNames::Branch),
+        _ => None,
+    }
+}
+
+fn parse_settings_level(raw: &str) -> Option<SettingsLevel> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "simple" => Some(SettingsLevel::Simple),
+        "standard" => Some(SettingsLevel::Standard),
+        "expert" => Some(SettingsLevel::Expert),
+        _ => None,
+    }
+}
+
+fn parse_send_shortcut(raw: &str) -> Option<SendShortcut> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "enter" => Some(SendShortcut::Enter),
+        "modenter" | "mod_enter" | "ctrlenter" | "ctrl_enter" | "ctrl+enter" | "cmd+enter" => {
+            Some(SendShortcut::ModEnter)
+        }
+        _ => None,
+    }
+}
+
+fn parse_send_behavior(raw: &str) -> Option<SendBehavior> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "steer" => Some(SendBehavior::Steer),
+        "queue" => Some(SendBehavior::Queue),
+        "interrupt" => Some(SendBehavior::Interrupt),
+        _ => None,
+    }
+}
+
+fn parse_link_open_target(raw: &str) -> Option<LinkOpenTarget> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "builtin" | "built_in" | "builtinbrowser" | "built_in_browser" | "paseo" => {
+            Some(LinkOpenTarget::BuiltInBrowser)
+        }
+        "external" | "system" | "externalbrowser" | "external_browser" => {
+            Some(LinkOpenTarget::ExternalBrowser)
+        }
+        _ => None,
+    }
+}
+
+/// Fast zero-allocation digest of the UI fields published to `paseo-manager`.
+pub fn ui_state_digest(state: &AppState) -> u64 {
+    let mut h = FxHasher::default();
+    (state.active_view as u8).hash(&mut h);
+    state.selected_workspace_id.as_deref().hash(&mut h);
+    state.selected_agent_id.as_deref().hash(&mut h);
+    state.open_tabs.len().min(MAX_REPORTED_TABS).hash(&mut h);
+    for tab in state.open_tabs.iter().take(MAX_REPORTED_TABS) {
+        tab.as_str().hash(&mut h);
+    }
+    state
+        .split_layout
+        .as_ref()
+        .map_or(0usize, |layout| layout.pane_ids().len())
+        .hash(&mut h);
+    (state.theme as u8).hash(&mut h);
+    state.config.active_plugin_theme.as_deref().hash(&mut h);
+    (state.config.density as u8).hash(&mut h);
+    state.config.mono_font.as_str().hash(&mut h);
+    state.show_right_explorer.hash(&mut h);
+    (state.explorer.active_tab as u8).hash(&mut h);
+    state.show_left_sidebar.hash(&mut h);
+    state.focus_mode.hash(&mut h);
+    state.yolo_mode.hash(&mut h);
+    (state.vibe.active || state.vibe.minimized).hash(&mut h);
+    (state.config.settings_level as u8).hash(&mut h);
+    state.config.manager_pinned.hash(&mut h);
+    state.config.manager_name.as_str().hash(&mut h);
+    state.daemon_url.as_str().hash(&mut h);
+    h.finish()
+}
+
+pub fn build_ui_state_snapshot(state: &AppState) -> ManagerUiStateSnapshot {
+    let theme = state
+        .config
+        .active_plugin_theme
+        .clone()
+        .unwrap_or_else(|| state.theme.name().to_owned());
+    let density = match state.config.density {
+        crate::config::DensityPreset::Compact => "compact",
+        crate::config::DensityPreset::Default => "default",
+        crate::config::DensityPreset::Comfortable => "comfortable",
+    };
+    let settings_level = match state.config.settings_level {
+        crate::config::SettingsLevel::Simple => "simple",
+        crate::config::SettingsLevel::Standard => "standard",
+        crate::config::SettingsLevel::Expert => "expert",
+        crate::config::SettingsLevel::Experimental => "experimental",
+    };
+    ManagerUiStateSnapshot {
+        active_view: active_view_key(state.active_view),
+        selected_workspace_id: state.selected_workspace_id.clone(),
+        selected_agent_id: state.selected_agent_id.clone(),
+        open_tabs: state.open_tabs.iter().take(MAX_REPORTED_TABS).cloned().collect(),
+        split_pane_count: state
+            .split_layout
+            .as_ref()
+            .map_or(0, |layout| layout.pane_ids().len()),
+        theme,
+        density,
+        terminal_font: state.config.mono_font.clone(),
+        explorer_open: state.show_right_explorer,
+        explorer_tab: explorer_tab_key(state.explorer.active_tab),
+        sidebar_open: state.show_left_sidebar,
+        focus_mode: state.focus_mode,
+        yolo_mode: state.yolo_mode,
+        vibe_mode: state.vibe.active || state.vibe.minimized,
+        settings_level,
+        manager_pinned: state.config.manager_pinned,
+        manager_name: state.manager_display_name().to_owned(),
+        daemon_url: state.daemon_url.clone(),
+    }
+}
+
+impl AppState {
+    pub(crate) fn manager_display_name(&self) -> &str {
+        self.config.manager_display_name()
+    }
+
+    pub(crate) fn open_manager_rename(&mut self) {
+        self.manager.rename_draft = self.manager_display_name().to_owned();
+        self.manager.rename_open = true;
+        self.manager.rename_focus = true;
+    }
+
+    /// Updates the Manager assistant's custom display name, persists config, syncs the live
+    /// Manager agent title, and optionally notifies the `paseo-manager` plugin.
+    pub(crate) fn set_manager_name(&mut self, raw: &str, notify_plugin: bool) {
+        let normalized = normalize_manager_name(raw);
+        let stored = if normalized == DEFAULT_MANAGER_NAME {
+            String::new()
+        } else {
+            normalized.clone()
+        };
+        if self.config.manager_name != stored {
+            self.config.manager_name = stored;
+            self.config.save();
+        }
+        if let Some(agent_id) = self.manager.agent_id.clone() {
+            let needs_rename = self
+                .agents
+                .get(&agent_id)
+                .is_some_and(|entry| entry.snapshot.title.as_deref() != Some(normalized.as_str()));
+            if let Some(entry) = self.agents.get_mut(&agent_id) {
+                entry.snapshot.title = Some(normalized.clone());
+            }
+            if needs_rename {
+                self.rename(RenameTarget::Agent(agent_id), normalized.clone());
+            }
+        }
+        self.changes.pane(Pane::Sidebar);
+        self.changes.pane(Pane::Tabs);
+        self.changes.pane(Pane::Explorer);
+        if notify_plugin && self.manager_available() {
+            let call = self.manager.next_call();
+            self.send_cmd(UiCommand::PluginCall {
+                plugin_id: PLUGIN.into(),
+                method: "manager.set_name".into(),
+                input: json!({ "name": normalized }),
+                call,
+            });
+        }
+    }
+
+    /// Auto-focuses the right-side Memory viewer when selecting the Manager chat and switches
+    /// back to normal workspace Explorer syncing when leaving it.
+    pub(crate) fn sync_explorer_after_agent_selection(&mut self) {
+        if self.is_manager_chat_selected() {
+            if !self.focus_mode {
+                self.show_right_explorer = true;
+            }
+            self.explorer.active_tab = ExplorerTab::Memory;
+            self.ensure_manager_memories_loaded();
+            self.changes.pane(Pane::Explorer);
+        } else {
+            if self.explorer.active_tab == ExplorerTab::Memory {
+                self.explorer.active_tab = ExplorerTab::Files;
+            }
+            if self.show_right_explorer {
+                self.sync_explorer_for_selected();
+            }
+        }
+    }
+
+    pub(crate) fn ensure_manager_memories_loaded(&mut self) {
+        if !self.manager.memory.loaded && !self.manager.memory.loading {
+            self.refresh_manager_memories();
+        }
+    }
+
+    /// Requests the full persisted memory list from `paseo-manager`.
+    pub(crate) fn refresh_manager_memories(&mut self) {
+        if !self.manager_available() {
+            return;
+        }
+        let call = self.manager.next_call();
+        self.manager.memory.loading = true;
+        self.manager.memory.list_call = Some(call);
+        self.send_cmd(UiCommand::PluginCall {
+            plugin_id: PLUGIN.into(),
+            method: "manager.memory.list".into(),
+            input: json!({ "limit": 200 }),
+            call,
+        });
+        self.changes.pane(Pane::Explorer);
+    }
+
+    /// Optimistically saves an edited or newly added memory fact and persists it via
+    /// `manager.memory.remember`. Reverts and restores the draft on failure.
+    pub(crate) fn save_manager_memory(
+        &mut self,
+        original_key: Option<String>,
+        draft: ManagerMemoryDraft,
+        was_adding: bool,
+    ) {
+        let key = normalize_memory_key(&draft.key);
+        let value = draft.value.trim().to_owned();
+        if key.is_empty() {
+            self.manager.memory.error = Some("Key must include at least one letter or digit.".into());
+            self.changes.pane(Pane::Explorer);
+            return;
+        }
+        if value.is_empty() {
+            self.manager.memory.error = Some("Fact value cannot be empty.".into());
+            self.changes.pane(Pane::Explorer);
+            return;
+        }
+        if !self.manager_available() {
+            self.manager.memory.error = Some("Manager plugin is not connected.".into());
+            self.changes.pane(Pane::Explorer);
+            return;
+        }
+        let category = if MEMORY_CATEGORIES.contains(&draft.category.as_str()) {
+            draft.category.clone()
+        } else {
+            "preference".to_owned()
+        };
+        let tags = parse_tags_csv(&draft.tags);
+        let prev_entries = self.manager.memory.entries.clone();
+        let now_iso = jiff::Timestamp::now().to_string();
+        let created_at = prev_entries
+            .iter()
+            .find(|e| e.key == key || original_key.as_deref() == Some(e.key.as_str()))
+            .map(|e| e.created_at.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| now_iso.clone());
+
+        let next_entry = ManagerMemoryEntry {
+            key: key.clone(),
+            value: value.clone(),
+            category: category.clone(),
+            tags: tags.clone(),
+            source: Some("user-edit".into()),
+            created_at,
+            updated_at: now_iso,
+        };
+
+        self.manager.memory.entries.retain(|e| {
+            e.key != key && original_key.as_deref() != Some(e.key.as_str())
+        });
+        self.manager.memory.entries.insert(0, next_entry);
+        self.manager.memory_count = self.manager.memory.entries.len();
+        self.manager.memory.error = None;
+        self.manager.memory.ui_rev = self.manager.memory.ui_rev.wrapping_add(1);
+        if was_adding {
+            self.manager.memory.adding = false;
+            self.manager.memory.add_draft = ManagerMemoryDraft::default();
+        } else {
+            self.manager.memory.editing_key = None;
+        }
+
+        let call = self.manager.next_call();
+        self.manager.memory.pending_ops.insert(
+            call,
+            PendingMemoryOp::Save {
+                original_key: original_key.clone(),
+                prev_entries,
+                draft,
+                was_adding,
+            },
+        );
+        self.send_cmd(UiCommand::PluginCall {
+            plugin_id: PLUGIN.into(),
+            method: "manager.memory.remember".into(),
+            input: json!({
+                "key": key,
+                "value": value,
+                "category": category,
+                "tags": tags,
+                "source": "user-edit",
+            }),
+            call,
+        });
+        if let Some(old_key) = original_key
+            && old_key != key
+        {
+            let forget_call = self.manager.next_call();
+            self.send_cmd(UiCommand::PluginCall {
+                plugin_id: PLUGIN.into(),
+                method: "manager.memory.forget".into(),
+                input: json!({ "key": old_key }),
+                call: forget_call,
+            });
+        }
+        self.changes.pane(Pane::Explorer);
+        self.changes.pane(Pane::Sidebar);
+    }
+
+    /// Optimistically deletes a memory fact via `manager.memory.forget`, rolling back on failure.
+    pub(crate) fn delete_manager_memory(&mut self, key: String) {
+        if !self.manager_available() {
+            self.manager.memory.error = Some("Manager plugin is not connected.".into());
+            self.changes.pane(Pane::Explorer);
+            return;
+        }
+        let prev_entries = self.manager.memory.entries.clone();
+        self.manager.memory.entries.retain(|e| e.key != key);
+        self.manager.memory_count = self.manager.memory.entries.len();
+        self.manager.memory.error = None;
+        if self.manager.memory.editing_key.as_deref() == Some(key.as_str()) {
+            self.manager.memory.editing_key = None;
+        }
+        if self.manager.memory.confirm_delete_key.as_deref() == Some(key.as_str()) {
+            self.manager.memory.confirm_delete_key = None;
+        }
+        self.manager.memory.ui_rev = self.manager.memory.ui_rev.wrapping_add(1);
+
+        let call = self.manager.next_call();
+        self.manager
+            .memory
+            .pending_ops
+            .insert(call, PendingMemoryOp::Delete { prev_entries });
+        self.send_cmd(UiCommand::PluginCall {
+            plugin_id: PLUGIN.into(),
+            method: "manager.memory.forget".into(),
+            input: json!({ "key": key }),
+            call,
+        });
+        self.changes.pane(Pane::Explorer);
+        self.changes.pane(Pane::Sidebar);
+    }
+
+    /// Sends a prompt straight to the Manager chat instructing it to compress all saved memories
+    /// without losing semantic meaning and persist the compressed entries back.
+    pub(crate) fn compress_manager_memories(&mut self, ctx: &egui::Context) {
+        let prompt = "Review all currently saved memory facts using manager_memory_list. Compress every entry by cutting every word that can be cut without losing any semantic meaning, or rephrasing with shorter words, while preserving all technical details, keys, categories, and tags. Save every compressed entry back via manager_memory_remember (and remove any redundant duplicate keys with manager_memory_forget), then reply with a concise before/after word count summary.";
+        self.send_prompt_to_manager(ctx, prompt.to_owned());
+    }
+
+    pub(crate) fn manager_available(&self) -> bool {
+        matches!(self.connection, ConnectionState::Connected(_)) && self.has_plugin(PLUGIN)
+    }
+
+    pub(crate) fn manager_row_visible(&self) -> bool {
+        self.manager_available() && self.config.manager_pinned
+    }
+
+    pub(crate) fn is_manager_chat_selected(&self) -> bool {
+        self.active_view == ActiveView::Conversation
+            && self.manager.agent_id.is_some()
+            && self.selected_agent_id == self.manager.agent_id
+    }
+
+    pub(crate) fn manager_agent_status(&self) -> Option<AgentStatus> {
+        let id = self.manager.agent_id.as_deref()?;
+        self.agents.contains_key(id).then(|| self.agent_status(id))
+    }
+
+    pub(crate) fn set_manager_pinned(&mut self, pinned: bool) {
+        if self.config.manager_pinned == pinned {
+            return;
+        }
+        self.config.manager_pinned = pinned;
+        self.config.save();
+        self.changes.pane(Pane::Sidebar);
+        if self.manager_available() {
+            let call = self.manager.next_call();
+            self.send_cmd(UiCommand::PluginCall {
+                plugin_id: PLUGIN.into(),
+                method: "manager.set_pinned".into(),
+                input: json!({ "pinned": pinned }),
+                call,
+            });
+        }
+    }
+
+    /// Opens the centered Manager Dictation overlay and starts voice dictation if connected.
+    pub(crate) fn open_manager_dictation(&mut self, ctx: &egui::Context) {
+        if !self.manager_available() {
+            self.show_toast("Manager plugin is not enabled or connected.");
+            return;
+        }
+        self.manager.dictation.open = true;
+        self.manager.dictation.text.clear();
+        self.manager.dictation.auto_send_on_final = false;
+        self.manager.dictation.focus_input = true;
+        if !self.dictation.is_recording() && !self.dictation.is_transcribing() {
+            self.toggle_dictation(ctx);
+        }
+        self.changes.everything();
+    }
+
+    /// Handles releasing the Manager dictation shortcut (`Cmd+Space` / `Alt+Space`).
+    /// When held long enough (`held_to_talk`), finalizes dictation and auto-sends to Manager.
+    pub(crate) fn release_manager_dictation_hold(&mut self, ctx: &egui::Context, held_to_talk: bool) {
+        if !self.manager.dictation.open {
+            return;
+        }
+        if held_to_talk {
+            if self.dictation.is_recording() {
+                self.manager.dictation.auto_send_on_final = true;
+                self.finish_dictation(ctx);
+            } else if !self.manager.dictation.text.trim().is_empty() {
+                self.submit_manager_dictation(ctx);
+            }
+        } else {
+            self.manager.dictation.focus_input = true;
+        }
+        self.changes.everything();
+    }
+
+    /// Receives finalized voice transcript while the Manager Dictation overlay is open.
+    pub(crate) fn handle_manager_dictation_final(&mut self, ctx: &egui::Context, text: String) {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            if !self.manager.dictation.text.is_empty()
+                && !self.manager.dictation.text.ends_with(char::is_whitespace)
+            {
+                self.manager.dictation.text.push(' ');
+            }
+            self.manager.dictation.text.push_str(trimmed);
+        }
+        if std::mem::take(&mut self.manager.dictation.auto_send_on_final)
+            && !self.manager.dictation.text.trim().is_empty()
+        {
+            self.submit_manager_dictation(ctx);
+        } else {
+            self.manager.dictation.focus_input = true;
+        }
+    }
+
+    /// Cancels and closes the centered Manager Dictation prompt overlay cleanly.
+    pub(crate) fn cancel_manager_dictation(&mut self, ctx: &egui::Context) {
+        if self.dictation.is_active() {
+            self.cancel_dictation(ctx);
+        }
+        self.manager.dictation.open = false;
+        self.manager.dictation.text.clear();
+        self.manager.dictation.auto_send_on_final = false;
+        self.manager.dictation.focus_input = false;
+        self.changes.everything();
+    }
+
+    /// Submits the current Manager Dictation transcript directly to the persistent Manager agent.
+    pub(crate) fn submit_manager_dictation(&mut self, ctx: &egui::Context) -> bool {
+        let prompt = self.manager.dictation.text.trim().to_owned();
+        if prompt.is_empty() {
+            return false;
+        }
+        if self.dictation.is_active() {
+            self.cancel_dictation(ctx);
+        }
+        self.manager.dictation.open = false;
+        self.manager.dictation.text.clear();
+        self.manager.dictation.auto_send_on_final = false;
+        self.manager.dictation.focus_input = false;
+        self.send_prompt_to_manager(ctx, prompt);
+        true
+    }
+
+    /// Sends `prompt` straight to the Manager agent, ensuring the agent exists first if needed.
+    pub(crate) fn send_prompt_to_manager(&mut self, ctx: &egui::Context, prompt: String) {
+        if !self.manager_available() {
+            self.manager.dictation.text = prompt;
+            self.manager.dictation.open = true;
+            self.show_toast("Could not send to Manager: plugin is not connected.");
+            return;
+        }
+        if let Some(agent_id) = self.manager.agent_id.clone() {
+            self.dispatch_manager_message(ctx, agent_id, prompt);
+            return;
+        }
+        self.manager.dictation.pending_prompt = Some(prompt);
+        if !self.manager.ensuring {
+            let call = self.manager.next_call();
+            self.manager.ensuring = true;
+            self.manager.ensure_call = Some(call);
+            let mut input = serde_json::Map::new();
+            if let Some(ws_id) = self.selected_workspace_id.as_deref() {
+                input.insert("workspaceId".into(), Value::String(ws_id.to_owned()));
+            }
+            self.send_cmd(UiCommand::PluginCall {
+                plugin_id: PLUGIN.into(),
+                method: "manager.ensure_agent".into(),
+                input: Value::Object(input),
+                call,
+            });
+        }
+    }
+
+    fn dispatch_manager_message(&mut self, ctx: &egui::Context, agent_id: String, text: String) {
+        let active_turn_behavior = match self.config.send_behavior {
+            crate::config::SendBehavior::Steer => "steer",
+            crate::config::SendBehavior::Queue => "queue",
+            crate::config::SendBehavior::Interrupt => "interrupt",
+        }
+        .to_owned();
+        let seq = self.manager.next_call();
+        let client_message_id = format!(
+            "tpui-mgr-{}-{seq}",
+            jiff::Timestamp::now().as_millisecond().unsigned_abs()
+        );
+        self.send_cmd(UiCommand::SendMessage {
+            agent_id,
+            text,
+            client_message_id,
+            active_turn_behavior,
+            images: Vec::new(),
+        });
+        let display_name = self.manager_display_name().to_owned();
+        self.show_toast(format!("Sent to {display_name}"));
+        crate::ui::ping::trigger_subtle(ctx, "sidebar.manager", None);
+        self.changes.pane(Pane::Sidebar);
+    }
+
+    pub(crate) fn open_manager_chat(&mut self) {
+        self.open_manager_internal(false);
+    }
+
+    pub(crate) fn open_manager_beside(&mut self) {
+        self.open_manager_internal(true);
+    }
+
+    fn open_manager_internal(&mut self, beside: bool) {
+        self.manager.error = None;
+        if let Some(agent_id) = self.manager.agent_id.clone()
+            && self.agents.contains_key(&agent_id)
+        {
+            self.active_view = ActiveView::Conversation;
+            if beside && self.selected_agent_id.is_some() {
+                self.split_active(SplitAxis::Horizontal, Some(agent_id));
+            } else {
+                self.select_agent(agent_id);
+            }
+            self.changes.pane(Pane::Sidebar);
+            return;
+        }
+        if !self.manager_available() {
+            let msg = "Manager plugin is not connected.";
+            self.manager.error = Some(msg.to_owned());
+            self.show_toast(msg);
+            return;
+        }
+        if self.manager.ensuring {
+            self.manager.open_on_ready = true;
+            self.manager.open_beside_on_ready |= beside;
+            return;
+        }
+        let call = self.manager.next_call();
+        self.manager.ensuring = true;
+        self.manager.open_on_ready = true;
+        self.manager.open_beside_on_ready = beside;
+        self.manager.ensure_call = Some(call);
+        let mut input = serde_json::Map::new();
+        if let Some(ws_id) = self.selected_workspace_id.as_deref() {
+            input.insert("workspaceId".into(), Value::String(ws_id.to_owned()));
+        }
+        self.send_cmd(UiCommand::PluginCall {
+            plugin_id: PLUGIN.into(),
+            method: "manager.ensure_agent".into(),
+            input: Value::Object(input),
+            call,
+        });
+        self.changes.pane(Pane::Sidebar);
+    }
+
+    /// Keeps the `paseo-manager` subscription alive, publishes UI state diffs (debounced, zero
+    /// hot-path allocations when unchanged), and dispatches queued UI actions.
+    pub(crate) fn sync_manager(&mut self, ctx: &egui::Context) {
+        if !self.manager_available() {
+            if self.manager.watched {
+                self.manager.reset_watch();
+                self.send_cmd(UiCommand::WatchManager(None));
+            }
+            return;
+        }
+
+        if !self.manager.watched {
+            let watch = self.manager.next_watch();
+            self.manager.watched = true;
+            self.send_cmd(UiCommand::WatchManager(Some(watch)));
+            let call = self.manager.next_call();
+            self.send_cmd(UiCommand::PluginCall {
+                plugin_id: PLUGIN.into(),
+                method: "manager.status".into(),
+                input: json!({}),
+                call,
+            });
+        }
+
+        let digest = ui_state_digest(self);
+        if self.manager.last_ui_digest != Some(digest) {
+            let ready = self
+                .manager
+                .last_ui_push
+                .is_none_or(|prev| prev.elapsed() >= UI_STATE_DEBOUNCE);
+            if ready {
+                self.manager.last_ui_digest = Some(digest);
+                self.manager.last_ui_push = Some(Instant::now());
+                if let Ok(input) = serde_json::to_value(build_ui_state_snapshot(self)) {
+                    self.send_cmd(UiCommand::PluginRpc {
+                        plugin_id: PLUGIN.into(),
+                        method: "manager.ui_state.update".into(),
+                        input,
+                    });
+                }
+            }
+        }
+
+        while let Some(action) = self.manager.pending_actions.pop_front() {
+            if self.apply_manager_action(ctx, &action) {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub(crate) fn handle_manager_event(&mut self, watch: u64, result: Result<Value, String>) {
+        if watch != self.manager.watch || !self.manager.watched {
+            return;
+        }
+        match result {
+            Err(reason) => {
+                self.manager.watched = false;
+                self.manager.error = Some(reason);
+            }
+            Ok(event) => {
+                self.manager.error = None;
+                let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+                if kind == "status"
+                    && let Some(status_val) = event.get("status")
+                    && let Ok(status) = serde_json::from_value::<ManagerStatusReply>(status_val.clone())
+                {
+                    self.apply_manager_status(status);
+                } else if kind == "action"
+                    && let Some(action_val) = event.get("action")
+                    && let Ok(action) = serde_json::from_value::<ManagerUiAction>(action_val.clone())
+                {
+                    if self.manager.pending_actions.len() >= MAX_PENDING_ACTIONS {
+                        self.manager.pending_actions.pop_front();
+                    }
+                    self.manager.pending_actions.push_back(action);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn handle_manager_call_answered(
+        &mut self,
+        ctx: &egui::Context,
+        method: &str,
+        call: u64,
+        output: Result<Value, String>,
+    ) {
+        match method {
+            "manager.status" => {
+                if let Ok(val) = output
+                    && let Ok(status) = serde_json::from_value::<ManagerStatusReply>(val)
+                {
+                    self.apply_manager_status(status);
+                }
+            }
+            "manager.ensure_agent" => {
+                if self.manager.ensure_call == Some(call) {
+                    self.manager.ensure_call = None;
+                    self.manager.ensuring = false;
+                }
+                let open = std::mem::take(&mut self.manager.open_on_ready);
+                let beside = std::mem::take(&mut self.manager.open_beside_on_ready);
+                let pending_prompt = self.manager.dictation.pending_prompt.take();
+                match output {
+                    Ok(val) => match serde_json::from_value::<ManagerEnsureReply>(val) {
+                        Ok(reply) if !reply.agent_id.is_empty() => {
+                            self.manager.error = None;
+                            self.manager.agent_id = Some(reply.agent_id.clone());
+                            self.manager.workspace_id = reply.workspace_id;
+                            self.manager.provider = reply.provider;
+                            self.manager.model = reply.model;
+                            if let Some(name) = reply.name {
+                                self.set_manager_name(&name, false);
+                            }
+                            self.changes.pane(Pane::Sidebar);
+                            if let Some(prompt) = pending_prompt {
+                                self.dispatch_manager_message(ctx, reply.agent_id.clone(), prompt);
+                            }
+                            if open {
+                                self.active_view = ActiveView::Conversation;
+                                if beside && self.selected_agent_id.is_some() {
+                                    self.split_active(SplitAxis::Horizontal, Some(reply.agent_id));
+                                } else {
+                                    self.select_agent(reply.agent_id);
+                                }
+                            }
+                        }
+                        Ok(_) => {
+                            let msg = "Manager plugin returned an empty agent ID.";
+                            self.manager.error = Some(msg.to_owned());
+                            if let Some(prompt) = pending_prompt {
+                                self.manager.dictation.text = prompt;
+                                self.manager.dictation.open = true;
+                            }
+                            if open || self.manager.dictation.open {
+                                self.show_toast(msg);
+                            }
+                        }
+                        Err(err) => {
+                            let msg = format!("Invalid Manager reply: {err}");
+                            self.manager.error = Some(msg.clone());
+                            if let Some(prompt) = pending_prompt {
+                                self.manager.dictation.text = prompt;
+                                self.manager.dictation.open = true;
+                            }
+                            if open || self.manager.dictation.open {
+                                self.show_toast(msg);
+                            }
+                        }
+                    },
+                    Err(reason) => {
+                        let msg = format!("Could not open Manager chat: {reason}");
+                        self.manager.error = Some(msg.clone());
+                        if let Some(prompt) = pending_prompt {
+                            self.manager.dictation.text = prompt;
+                            self.manager.dictation.open = true;
+                        }
+                        if open || self.manager.dictation.open {
+                            self.show_toast(msg);
+                        }
+                    }
+                }
+                self.changes.pane(Pane::Sidebar);
+            }
+            "manager.set_pinned" => {
+                if let Err(reason) = output {
+                    self.manager.error = Some(reason);
+                }
+            }
+            "manager.set_name" => match output {
+                Ok(val) => {
+                    if let Ok(reply) = serde_json::from_value::<ManagerSetNameReply>(val) {
+                        self.set_manager_name(&reply.name, false);
+                    }
+                }
+                Err(reason) => {
+                    self.manager.error = Some(reason.clone());
+                    self.show_toast(format!("Could not rename Manager: {reason}"));
+                }
+            },
+            "manager.memory.list" => {
+                if self.manager.memory.list_call == Some(call) {
+                    self.manager.memory.list_call = None;
+                    self.manager.memory.loading = false;
+                }
+                match output {
+                    Ok(val) => match serde_json::from_value::<ManagerMemoryListReply>(val) {
+                        Ok(reply) => {
+                            if !self.manager.memory.has_pending_writes() {
+                                self.manager.memory.entries = reply.entries;
+                                self.manager.memory_count = reply.total_count;
+                                self.manager.memory.loaded = true;
+                                self.manager.memory.error = None;
+                                self.manager.memory.ui_rev =
+                                    self.manager.memory.ui_rev.wrapping_add(1);
+                            }
+                        }
+                        Err(err) => {
+                            self.manager.memory.error =
+                                Some(format!("Could not parse saved memories: {err}"));
+                        }
+                    },
+                    Err(reason) => {
+                        self.manager.memory.error =
+                            Some(format!("Could not load saved memories: {reason}"));
+                    }
+                }
+                self.changes.pane(Pane::Explorer);
+                self.changes.pane(Pane::Sidebar);
+            }
+            "manager.memory.remember" => {
+                let pending = self.manager.memory.pending_ops.remove(&call);
+                match output {
+                    Ok(val) => {
+                        if let Ok(reply) = serde_json::from_value::<ManagerMemoryRememberReply>(val)
+                        {
+                            self.manager
+                                .memory
+                                .entries
+                                .retain(|e| e.key != reply.entry.key);
+                            self.manager.memory.entries.insert(0, reply.entry);
+                            self.manager.memory_count = reply.total_count;
+                            self.manager.memory.loaded = true;
+                            self.manager.memory.error = None;
+                            self.manager.memory.ui_rev =
+                                self.manager.memory.ui_rev.wrapping_add(1);
+                        }
+                    }
+                    Err(reason) => {
+                        let msg = format!("Could not save memory: {reason}");
+                        if let Some(op) = pending {
+                            self.manager.memory.rollback_op(op, msg.clone());
+                        } else {
+                            self.manager.memory.error = Some(msg.clone());
+                        }
+                        self.show_toast(msg);
+                    }
+                }
+                self.changes.pane(Pane::Explorer);
+                self.changes.pane(Pane::Sidebar);
+            }
+            "manager.memory.forget" => {
+                let pending = self.manager.memory.pending_ops.remove(&call);
+                match output {
+                    Ok(val) => {
+                        if let Ok(reply) = serde_json::from_value::<ManagerMemoryForgetReply>(val) {
+                            if reply.removed {
+                                self.manager.memory.entries.retain(|e| e.key != reply.key);
+                            }
+                            self.manager.memory_count = reply.total_count;
+                            self.manager.memory.error = None;
+                            self.manager.memory.ui_rev =
+                                self.manager.memory.ui_rev.wrapping_add(1);
+                        }
+                    }
+                    Err(reason) => {
+                        let msg = format!("Could not delete memory: {reason}");
+                        if let Some(op) = pending {
+                            self.manager.memory.rollback_op(op, msg.clone());
+                        } else {
+                            self.manager.memory.error = Some(msg.clone());
+                        }
+                        self.show_toast(msg);
+                    }
+                }
+                self.changes.pane(Pane::Explorer);
+                self.changes.pane(Pane::Sidebar);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_manager_status(&mut self, status: ManagerStatusReply) {
+        self.manager.agent_id = status.agent_id;
+        self.manager.workspace_id = status.workspace_id;
+        self.manager.provider = status.provider;
+        self.manager.model = status.model;
+        let count_changed = self.manager.memory_count != status.memory_count;
+        let rev_changed = self.manager.memory.last_revision != status.memory_revision;
+        self.manager.memory_count = status.memory_count;
+        self.manager.memory.last_revision = status.memory_revision;
+        if let Some(name) = status.name {
+            self.set_manager_name(&name, false);
+        }
+        if (rev_changed || count_changed)
+            && !self.manager.memory.has_pending_writes()
+            && (self.manager.memory.loaded
+                || self.explorer.active_tab == ExplorerTab::Memory
+                || self.is_manager_chat_selected())
+        {
+            self.refresh_manager_memories();
+        }
+        self.changes.pane(Pane::Sidebar);
+        self.changes.pane(Pane::Explorer);
+    }
+
+    pub(crate) fn apply_manager_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: &ManagerUiAction,
+    ) -> bool {
+        let payload = &action.payload;
+        match action.kind.as_str() {
+            "open_settings" => {
+                let target = payload.get("target").and_then(Value::as_str);
+                let label = payload
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let mut opened_by_target = false;
+                if let Some(target_id) = target {
+                    let prev_level = self.config.settings_level;
+                    opened_by_target = crate::ui::settings::open_section_for_target(
+                        target_id,
+                        &mut self.config.settings_level,
+                    );
+                    if self.config.settings_level != prev_level {
+                        self.config.save();
+                    }
+                    crate::ui::ping::trigger(ctx, target_id, label);
+                }
+                if !opened_by_target
+                    && let Some(section) = payload.get("section").and_then(Value::as_str)
+                {
+                    let prev_level = self.config.settings_level;
+                    crate::ui::settings::open_section_by_name(
+                        section,
+                        &mut self.config.settings_level,
+                    );
+                    if self.config.settings_level != prev_level {
+                        self.config.save();
+                    }
+                }
+                self.open_view(ActiveView::Settings);
+                true
+            }
+            "ping_target" => {
+                let Some(target) = payload.get("target").and_then(Value::as_str) else {
+                    return false;
+                };
+                let label = payload
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                if target.starts_with("settings.") {
+                    let prev_level = self.config.settings_level;
+                    if crate::ui::settings::open_section_for_target(
+                        target,
+                        &mut self.config.settings_level,
+                    ) {
+                        if self.config.settings_level != prev_level {
+                            self.config.save();
+                        }
+                        self.open_view(ActiveView::Settings);
+                    }
+                }
+                crate::ui::ping::trigger(ctx, target, label);
+                true
+            }
+            "open_command_center" => {
+                let scope = match payload
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("all")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "workspaces" => CommandScope::Workspaces,
+                    "conversations" | "chats" => CommandScope::Conversations,
+                    _ => CommandScope::All,
+                };
+                self.command_center.open_with_scope(scope);
+                if let Some(query) = payload.get("query").and_then(Value::as_str) {
+                    self.command_center.query = query.trim().to_owned();
+                }
+                true
+            }
+            "open_view" => {
+                let Some(view_name) = payload.get("view").and_then(Value::as_str) else {
+                    return false;
+                };
+                let lower = view_name.trim().to_ascii_lowercase();
+                match lower.as_str() {
+                    "storage" | "disk" | "disk_space" => {
+                        self.process_page.set_view(ProcessView::Folders);
+                        self.open_view(ActiveView::Processes);
+                        return true;
+                    }
+                    "cua" | "computer_use" | "computer-use" => {
+                        self.focus_mode = false;
+                        self.show_right_explorer = true;
+                        self.explorer.active_tab = ExplorerTab::Cua;
+                        self.changes.pane(Pane::Explorer);
+                        return true;
+                    }
+                    "board" | "workspace_board" | "workspace-board" => {
+                        self.focus_mode = false;
+                        self.show_right_explorer = true;
+                        self.explorer.active_tab = ExplorerTab::Board;
+                        self.changes.pane(Pane::Explorer);
+                        return true;
+                    }
+                    "sortie" => {
+                        self.focus_mode = false;
+                        self.show_right_explorer = true;
+                        self.explorer.active_tab = ExplorerTab::Sortie;
+                        self.changes.pane(Pane::Explorer);
+                        return true;
+                    }
+                    "memory" | "memories" => {
+                        self.focus_mode = false;
+                        self.show_right_explorer = true;
+                        self.explorer.active_tab = ExplorerTab::Memory;
+                        self.ensure_manager_memories_loaded();
+                        self.changes.pane(Pane::Explorer);
+                        return true;
+                    }
+                    "browser" => {
+                        self.open_browser_view();
+                        return true;
+                    }
+                    "terminal" => {
+                        self.open_terminal_tabs();
+                        return true;
+                    }
+                    _ => {}
+                }
+                let Some(view) = parse_active_view(view_name) else {
+                    return false;
+                };
+                self.open_view(view);
+                true
+            }
+            "select_workspace" => {
+                let Some(ws_id) = self.resolve_workspace_id_from_payload(payload) else {
+                    return false;
+                };
+                self.select_workspace(ws_id.clone());
+                if payload.get("ping").and_then(Value::as_bool) == Some(true) {
+                    crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws_id}"), None);
+                }
+                true
+            }
+            "select_agent" => {
+                let Some(agent_id) = payload.get("agentId").and_then(Value::as_str) else {
+                    return false;
+                };
+                if !self.agents.contains_key(agent_id) {
+                    return false;
+                }
+                self.active_view = ActiveView::Conversation;
+                self.select_agent(agent_id.to_owned());
+                if payload.get("ping").and_then(Value::as_bool) == Some(true) {
+                    let label = payload
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    crate::ui::ping::trigger(ctx, format!("agent.{agent_id}"), label);
+                }
+                true
+            }
+            "open_explorer_tab" => {
+                let Some(tab_name) = payload.get("tab").and_then(Value::as_str) else {
+                    return false;
+                };
+                let Some(tab) = parse_explorer_tab(tab_name) else {
+                    return false;
+                };
+                self.focus_mode = false;
+                self.show_right_explorer = true;
+                self.explorer.active_tab = tab;
+                if tab == ExplorerTab::Memory {
+                    self.ensure_manager_memories_loaded();
+                }
+                self.changes.pane(Pane::Explorer);
+                true
+            }
+            "set_theme" => {
+                let Some(theme_name) = payload.get("theme").and_then(Value::as_str) else {
+                    return false;
+                };
+                if let Some(kind) = ThemeKind::from_name(theme_name) {
+                    self.set_theme(ctx, kind);
+                    crate::ui::ping::trigger_subtle(ctx, "settings.theme", None);
+                    true
+                } else {
+                    let trimmed = theme_name.trim();
+                    let matches_plugin_theme = !trimmed.is_empty()
+                        && self.aot_plugins.loaded_outputs().any(|(_, out)| {
+                            out.themes.iter().any(|t| {
+                                t.id.eq_ignore_ascii_case(trimmed)
+                                    || t.name.eq_ignore_ascii_case(trimmed)
+                            })
+                        });
+                    if matches_plugin_theme {
+                        let resolved_id = self
+                            .aot_plugins
+                            .loaded_outputs()
+                            .flat_map(|(_, out)| out.themes.iter())
+                            .find(|t| {
+                                t.id.eq_ignore_ascii_case(trimmed)
+                                    || t.name.eq_ignore_ascii_case(trimmed)
+                            })
+                            .map(|t| t.id.clone())
+                            .unwrap_or_else(|| trimmed.to_owned());
+                        self.set_plugin_theme(ctx, resolved_id);
+                        crate::ui::ping::trigger_subtle(ctx, "settings.theme", None);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            "pin_workspace" => {
+                let Some(ws_id) = self.resolve_workspace_id_from_payload(payload) else {
+                    return false;
+                };
+                let already_executed = payload
+                    .get("alreadyExecuted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !already_executed {
+                    let currently_pinned = self.workspace_is_pinned(&ws_id);
+                    let desired = payload
+                        .get("pinned")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(!currently_pinned);
+                    if desired != currently_pinned {
+                        self.toggle_workspace_pin(ws_id.clone());
+                        self.sidebar_tree.mark_dirty();
+                        self.changes.pane(Pane::Sidebar);
+                    }
+                }
+                crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws_id}"), None);
+                true
+            }
+            "rename_workspace" => {
+                let Some(ws_id) = self.resolve_workspace_id_from_payload(payload) else {
+                    return false;
+                };
+                let Some(name) = payload
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return false;
+                };
+                self.rename(RenameTarget::Workspace(ws_id.clone()), name.to_owned());
+                crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws_id}"), None);
+                true
+            }
+            "archive_workspace" => {
+                if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
+                    self.show_toast("Archiving a workspace requires confirmation.");
+                    return false;
+                }
+                let Some(ws_id) = self.resolve_workspace_id_from_payload(payload) else {
+                    return false;
+                };
+                let hosts_manager = self.manager.workspace_id.as_deref() == Some(ws_id.as_str())
+                    || self.agents.iter().any(|(id, entry)| {
+                        entry.snapshot.workspace_id.as_deref() == Some(ws_id.as_str())
+                            && self.is_manager_agent_id(id)
+                    });
+                if hosts_manager {
+                    self.show_toast("Cannot archive the workspace hosting the Manager agent.");
+                    return false;
+                }
+                let force = payload
+                    .get("force")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.archive_workspace(ws_id, force);
+                true
+            }
+            "open_new_workspace" => {
+                if let Some(ws_id) = payload
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .filter(|id| self.workspaces.contains_key(*id))
+                {
+                    self.open_new_agent_in_workspace(Some(ws_id.to_owned()));
+                    return true;
+                }
+                let project_id = payload
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let directory = payload
+                    .get("directory")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                if let Some(dir) = directory {
+                    if project_id.is_some() {
+                        self.open_new_workspace_for_project(project_id, dir);
+                    } else {
+                        self.open_new_workspace_in_dir(dir);
+                    }
+                } else {
+                    self.open_new_agent_in_workspace(None);
+                }
+                true
+            }
+            "rename_agent" => {
+                let Some(agent_id) = payload.get("agentId").and_then(Value::as_str) else {
+                    return false;
+                };
+                let Some(title) = payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return false;
+                };
+                if !self.agents.contains_key(agent_id) {
+                    return false;
+                }
+                if self.is_manager_agent_id(agent_id) {
+                    self.set_manager_name(title, false);
+                    crate::ui::ping::trigger_subtle(ctx, "sidebar.manager", None);
+                    return true;
+                }
+                self.rename(RenameTarget::Agent(agent_id.to_owned()), title.to_owned());
+                crate::ui::ping::trigger_subtle(ctx, format!("agent.{agent_id}"), None);
+                true
+            }
+            "detach_subagents" => {
+                let already_executed = payload
+                    .get("alreadyExecuted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let ws_id = payload
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let ids: Vec<String> = payload
+                    .get("agentIds")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if already_executed {
+                    if let Some(summary) = payload
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.show_toast(summary.to_owned());
+                    }
+                    if let Some(ws) = ws_id {
+                        crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
+                    } else if let Some(first) = ids.first() {
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{first}"), None);
+                    }
+                    return true;
+                }
+
+                if !self.features().agent_detach {
+                    self.show_toast("Could not detach subagents: daemon does not support agent detach.");
+                    return false;
+                }
+
+                let mut dispatched = 0usize;
+                for id in &ids {
+                    if self.is_manager_agent_id(id) {
+                        continue;
+                    }
+                    if self.can_detach_subagent(id) {
+                        self.detach_subagent(id.clone());
+                        dispatched += 1;
+                    }
+                }
+                if dispatched > 0 {
+                    let noun = if dispatched == 1 { "subagent" } else { "subagents" };
+                    self.show_toast(format!("Detaching {dispatched} {noun}"));
+                    if let Some(ws) = ws_id {
+                        crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
+                    } else if let Some(first) = ids.first() {
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{first}"), None);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            "archive_agents" => {
+                let already_executed = payload
+                    .get("alreadyExecuted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let ws_id = payload
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let ids: Vec<String> = payload
+                    .get("agentIds")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if already_executed {
+                    if let Some(summary) = payload
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.show_toast(summary.to_owned());
+                    }
+                    if let Some(ws) = ws_id {
+                        crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
+                    } else if let Some(first) = ids.first() {
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{first}"), None);
+                    }
+                    return true;
+                }
+
+                let include_running = payload
+                    .get("includeRunning")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut archived = 0usize;
+                for id in &ids {
+                    if self.is_manager_agent_id(id) || !self.agents.contains_key(id) {
+                        continue;
+                    }
+                    if !include_running && self.agent_is_actively_working(id) {
+                        continue;
+                    }
+                    self.archive_agent(id.clone());
+                    archived += 1;
+                }
+                if archived > 0 {
+                    if let Some(ws) = ws_id {
+                        crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
+                    } else if let Some(first) = ids.first() {
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{first}"), None);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            "cancel_agents" => {
+                let already_executed = payload
+                    .get("alreadyExecuted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let ws_id = payload
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let ids: Vec<String> = payload
+                    .get("agentIds")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if already_executed {
+                    if let Some(summary) = payload
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.show_toast(summary.to_owned());
+                    }
+                    if let Some(ws) = ws_id {
+                        crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
+                    } else if let Some(first) = ids.first() {
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{first}"), None);
+                    }
+                    return true;
+                }
+
+                let mut cancelled = 0usize;
+                for id in &ids {
+                    if self.is_manager_agent_id(id) || !self.agents.contains_key(id) {
+                        continue;
+                    }
+                    self.stop_agent(id.clone());
+                    cancelled += 1;
+                }
+                if cancelled > 0 {
+                    let noun = if cancelled == 1 { "agent" } else { "agents" };
+                    self.show_toast(format!("Stopping {cancelled} {noun}"));
+                    if let Some(ws) = ws_id {
+                        crate::ui::ping::trigger_subtle(ctx, format!("workspace.{ws}"), None);
+                    } else if let Some(first) = ids.first() {
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{first}"), None);
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            "set_sidebar_section" => {
+                let Some(raw) = payload.get("section").and_then(Value::as_str) else {
+                    return false;
+                };
+                let section = raw.trim().to_ascii_lowercase();
+                let desired_expanded = payload
+                    .get("expanded")
+                    .and_then(Value::as_bool)
+                    .or_else(|| payload.get("collapsed").and_then(Value::as_bool).map(|c| !c));
+                let target_id = match section.as_str() {
+                    "tools" => {
+                        self.tools_open = desired_expanded.unwrap_or(!self.tools_open);
+                        "sidebar.fold.tools".to_owned()
+                    }
+                    "inbox" | "finished" => {
+                        self.inbox_open = desired_expanded.unwrap_or(!self.inbox_open);
+                        "sidebar.fold.inbox".to_owned()
+                    }
+                    "working" => {
+                        self.working_open = desired_expanded.unwrap_or(!self.working_open);
+                        "sidebar.fold.working".to_owned()
+                    }
+                    "work" | "tasks" | "tasks_and_runs" | "tasks & runs" => {
+                        let key = "tools/work/closed";
+                        let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
+                        let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
+                        crate::session::remember_flag(key, closed);
+                        format!("sidebar.section.{key}")
+                    }
+                    "setup" | "skills_and_shortcuts" | "skills & shortcuts" => {
+                        let key = "tools/setup/closed";
+                        let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
+                        let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
+                        crate::session::remember_flag(key, closed);
+                        format!("sidebar.section.{key}")
+                    }
+                    "monitor" | "monitoring" => {
+                        let key = "tools/monitor/closed";
+                        let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
+                        let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
+                        crate::session::remember_flag(key, closed);
+                        format!("sidebar.section.{key}")
+                    }
+                    "maintenance" | "agent_controls" | "agent controls" => {
+                        let key = "tools/maintenance/closed";
+                        let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
+                        let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
+                        crate::session::remember_flag(key, closed);
+                        format!("sidebar.section.{key}")
+                    }
+                    "plugins" => {
+                        let key = "tools/plugins/closed";
+                        let was_closed = crate::session::recall::<bool>(key).unwrap_or(false);
+                        let closed = desired_expanded.map_or(!was_closed, |exp| !exp);
+                        crate::session::remember_flag(key, closed);
+                        format!("sidebar.section.{key}")
+                    }
+                    _ => return false,
+                };
+                self.changes.pane(Pane::Sidebar);
+                crate::ui::ping::trigger_subtle(ctx, target_id, None);
+                true
+            }
+            "toggle_zen_mode" => {
+                let next = payload
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!self.config.zen_mode);
+                self.config.zen_mode = next;
+                self.config.save();
+                self.changes.everything();
+                crate::ui::ping::trigger_subtle(ctx, "settings.zen_mode", None);
+                true
+            }
+            "toggle_yolo_mode" => {
+                let next = payload
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!self.yolo_mode);
+                if next {
+                    let minutes = payload
+                        .get("minutes")
+                        .and_then(Value::as_u64)
+                        .and_then(|m| u32::try_from(m).ok());
+                    self.enable_yolo_mode_for(minutes);
+                } else {
+                    self.disable_yolo_mode();
+                }
+                true
+            }
+            "toggle_vibe_mode" => {
+                let next = payload
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!self.vibe.active);
+                if next != self.vibe.active {
+                    self.toggle_vibe_mode(ctx);
+                }
+                true
+            }
+            "set_titlebar_style" => {
+                let Some(style_str) = payload.get("style").and_then(Value::as_str) else {
+                    return false;
+                };
+                let Some(style) = TitlebarStyle::from_name(style_str) else {
+                    return false;
+                };
+                self.config.titlebar_style = style;
+                self.commit_manager_config_change(ctx);
+                crate::ui::ping::trigger_subtle(ctx, "settings.window_titlebar", None);
+                true
+            }
+            "set_terminal_font_size" => {
+                let Some(size) = payload.get("size").and_then(Value::as_f64) else {
+                    return false;
+                };
+                self.config.terminal_font_size = size as f32;
+                self.commit_manager_config_change(ctx);
+                crate::ui::ping::trigger_subtle(ctx, "settings.terminal_font_size", None);
+                true
+            }
+            "set_terminal_font" => {
+                let Some(font) = payload.get("font").and_then(Value::as_str) else {
+                    return false;
+                };
+                let trimmed = font.trim();
+                if trimmed.is_empty() {
+                    return false;
+                }
+                self.config.mono_font = trimmed.to_owned();
+                self.commit_manager_config_change(ctx);
+                crate::ui::ping::trigger_subtle(ctx, "settings.mono_font", None);
+                true
+            }
+            "set_setting" => {
+                let mut changed_any = false;
+                let mut last_ping: Option<&'static str> = None;
+                if let Some(settings) = payload.get("settings").and_then(Value::as_object) {
+                    for (k, v) in settings {
+                        if let Some(ping) = self.apply_manager_setting(ctx, k, v) {
+                            changed_any = true;
+                            if !ping.is_empty() {
+                                last_ping = Some(ping);
+                            }
+                        }
+                    }
+                } else if let Some(key) = payload.get("key").and_then(Value::as_str)
+                    && let Some(val) = payload.get("value")
+                    && let Some(ping) = self.apply_manager_setting(ctx, key, val)
+                {
+                    changed_any = true;
+                    if !ping.is_empty() {
+                        last_ping = Some(ping);
+                    }
+                }
+                if changed_any {
+                    self.commit_manager_config_change(ctx);
+                    if let Some(target) = last_ping {
+                        crate::ui::ping::trigger_subtle(ctx, target, None);
+                    }
+                }
+                changed_any
+            }
+            "toggle_focus_mode" => {
+                let next = payload
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!self.focus_mode);
+                self.focus_mode = next;
+                self.changes.pane(Pane::Sidebar);
+                self.changes.pane(Pane::Explorer);
+                true
+            }
+            "toggle_sidebar" => {
+                let next = payload
+                    .get("visible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!self.show_left_sidebar);
+                self.show_left_sidebar = next;
+                self.changes.pane(Pane::Sidebar);
+                true
+            }
+            "toggle_explorer" => {
+                let next = payload
+                    .get("visible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!self.show_right_explorer);
+                self.show_right_explorer = next;
+                self.changes.pane(Pane::Explorer);
+                true
+            }
+            "toggle_tabs_position" => {
+                let next = payload
+                    .get("onLeft")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(!self.config.tabs_on_left);
+                self.config.tabs_on_left = next;
+                self.commit_manager_config_change(ctx);
+                crate::ui::ping::trigger_subtle(ctx, "settings.sidebar", None);
+                true
+            }
+            "toggle_quick_terminal" => {
+                let desired = payload.get("open").and_then(Value::as_bool);
+                let is_open = self.quick_terminal.open_id().is_some();
+                if desired.is_none_or(|want| want != is_open) {
+                    crate::ui::quick_terminal::toggle(ctx, self);
+                    self.changes.everything();
+                }
+                true
+            }
+            "open_terminal_tab" => {
+                if let Some(ws_id) = self.resolve_workspace_id_from_payload(payload) {
+                    self.select_workspace(ws_id);
+                }
+                let create_new = payload
+                    .get("createNew")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if create_new {
+                    self.create_terminal_tab();
+                } else {
+                    self.open_terminal_tabs();
+                }
+                true
+            }
+            "open_browser_url" => {
+                let raw_url = payload
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let external = payload
+                    .get("external")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match raw_url {
+                    Some(url) if external => match crate::browser::open_external_url(url) {
+                        Ok(()) => true,
+                        Err(err) => {
+                            self.show_toast(err);
+                            false
+                        }
+                    },
+                    Some(url) => match crate::browser::open_link_in_built_in_browser(ctx, url) {
+                        Ok(()) => {
+                            self.open_browser_view();
+                            true
+                        }
+                        Err(err) => {
+                            self.show_toast(err);
+                            false
+                        }
+                    },
+                    None => {
+                        self.open_browser_view();
+                        true
+                    }
+                }
+            }
+            "split_pane" => {
+                let axis = match payload
+                    .get("axis")
+                    .and_then(Value::as_str)
+                    .unwrap_or("horizontal")
+                {
+                    "vertical" => SplitAxis::Vertical,
+                    _ => SplitAxis::Horizontal,
+                };
+                let kind = payload
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase());
+                match kind.as_deref() {
+                    Some("terminal") => {
+                        let ws_id = self.selected_workspace_id.clone();
+                        self.split_active_content(axis, Some(PaneContent::terminal(None, ws_id)));
+                    }
+                    Some("browser") => {
+                        self.split_active_content(axis, Some(PaneContent::browser(None)));
+                    }
+                    Some("cua") => {
+                        let ws_id = self.selected_workspace_id.clone();
+                        self.split_active_content(axis, Some(PaneContent::cua(ws_id)));
+                    }
+                    _ => {
+                        let target = payload
+                            .get("agentId")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        self.split_active(axis, target);
+                    }
+                }
+                true
+            }
+            "close_split" => {
+                if let Some(pane_id) = payload.get("paneId").and_then(Value::as_u64) {
+                    self.close_split_pane(pane_id);
+                } else {
+                    self.unsplit_all(self.selected_agent_id.clone());
+                }
+                true
+            }
+            "swap_split_panes" => {
+                let Some(layout) = &mut self.split_layout else {
+                    return false;
+                };
+                let pane_id = payload
+                    .get("paneId")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(layout.active_pane);
+                let ids = layout.pane_ids();
+                if let Some(pos) = ids.iter().position(|&id| id == pane_id)
+                    && ids.len() > 1
+                {
+                    let next_id = ids[(pos + 1) % ids.len()];
+                    layout.move_pane(pane_id, next_id, crate::tabs_layout::SplitDropZone::Center);
+                }
+                self.changes.everything();
+                true
+            }
+            "focus_split_pane" => {
+                if self.split_layout.is_none() {
+                    return false;
+                }
+                if let Some(pane_id) = payload.get("paneId").and_then(Value::as_u64) {
+                    self.focus_split_pane(pane_id);
+                } else {
+                    let delta = payload
+                        .get("delta")
+                        .and_then(Value::as_i64)
+                        .and_then(|d| isize::try_from(d).ok())
+                        .unwrap_or(1);
+                    self.focus_next_split_pane(delta);
+                }
+                true
+            }
+            "equalize_splits" => {
+                if self.split_layout.is_none() {
+                    return false;
+                }
+                self.equalize_splits();
+                true
+            }
+            "close_tab" => {
+                let target = payload
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .or_else(|| self.selected_agent_id.clone());
+                let Some(id) = target else {
+                    return false;
+                };
+                self.close_tab(&id);
+                true
+            }
+            "reopen_tabs" => {
+                let ws_id = self
+                    .resolve_workspace_id_from_payload(payload)
+                    .or_else(|| self.selected_workspace_id.clone());
+                let Some(ws_id) = ws_id else {
+                    return false;
+                };
+                self.reopen_tabs(ws_id);
+                true
+            }
+            "port_forward" => {
+                let Some(action) = payload.get("action").and_then(Value::as_str) else {
+                    return false;
+                };
+                match action.trim().to_ascii_lowercase().as_str() {
+                    "forward" | "start" => {
+                        let Some(remote_port) = payload
+                            .get("remotePort")
+                            .and_then(Value::as_u64)
+                            .and_then(|p| u16::try_from(p).ok())
+                            .filter(|&p| p > 0)
+                        else {
+                            return false;
+                        };
+                        let open_in_browser = payload
+                            .get("openInBrowser")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let label = payload
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        self.start_forward_port(ctx, remote_port, open_in_browser, label);
+                        true
+                    }
+                    "reverse" => {
+                        let Some(local_port) = payload
+                            .get("localPort")
+                            .and_then(Value::as_u64)
+                            .and_then(|p| u16::try_from(p).ok())
+                            .filter(|&p| p > 0)
+                        else {
+                            return false;
+                        };
+                        let Some(remote_port) = payload
+                            .get("remotePort")
+                            .and_then(Value::as_u64)
+                            .and_then(|p| u16::try_from(p).ok())
+                            .filter(|&p| p > 0)
+                        else {
+                            return false;
+                        };
+                        let label = payload
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        self.start_reverse_port(ctx, local_port, remote_port, label);
+                        true
+                    }
+                    "stop" => {
+                        let Some(id) = payload.get("id").and_then(Value::as_u64) else {
+                            return false;
+                        };
+                        self.stop_port_forward(id);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "cua_action" => {
+                let Some(action) = payload.get("action").and_then(Value::as_str) else {
+                    return false;
+                };
+                if let Some(ws_id) = self.resolve_workspace_id_from_payload(payload) {
+                    self.select_workspace(ws_id);
+                }
+                match action.trim().to_ascii_lowercase().as_str() {
+                    "open" => {
+                        self.focus_mode = false;
+                        self.show_right_explorer = true;
+                        self.explorer.active_tab = ExplorerTab::Cua;
+                        self.changes.pane(Pane::Explorer);
+                        true
+                    }
+                    "start" | "stop" | "take_control" | "release_control" | "restart" => {
+                        let cmd = self.cua.control(action.trim());
+                        self.send_cmd(cmd);
+                        self.changes.pane(Pane::Explorer);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "schedule_action" => {
+                let Some(action) = payload.get("action").and_then(Value::as_str) else {
+                    return false;
+                };
+                match action.trim().to_ascii_lowercase().as_str() {
+                    "open" => {
+                        self.open_view(ActiveView::Schedules);
+                        true
+                    }
+                    "refresh" => {
+                        self.refresh_schedules();
+                        true
+                    }
+                    "pause" => {
+                        let Some(id) = payload.get("scheduleId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        self.pause_schedule(id.to_owned());
+                        true
+                    }
+                    "resume" => {
+                        let Some(id) = payload.get("scheduleId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        self.resume_schedule(id.to_owned());
+                        true
+                    }
+                    "run_once" | "run" => {
+                        let Some(id) = payload.get("scheduleId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        self.run_schedule_once(id.to_owned());
+                        true
+                    }
+                    "delete" => {
+                        if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
+                            self.show_toast("Deleting a schedule requires confirmation.");
+                            return false;
+                        }
+                        let Some(id) = payload.get("scheduleId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        self.delete_schedule(id.to_owned());
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "inbox_action" => {
+                let Some(action) = payload.get("action").and_then(Value::as_str) else {
+                    return false;
+                };
+                let already_executed = payload
+                    .get("alreadyExecuted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match action.trim().to_ascii_lowercase().as_str() {
+                    "open_inbox" | "expand_inbox" => {
+                        self.show_left_sidebar = true;
+                        self.inbox_open = true;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                        true
+                    }
+                    "collapse_inbox" => {
+                        self.inbox_open = false;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                        true
+                    }
+                    "expand_working" => {
+                        self.show_left_sidebar = true;
+                        self.working_open = true;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.working", None);
+                        true
+                    }
+                    "collapse_working" => {
+                        self.working_open = false;
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.working", None);
+                        true
+                    }
+                    "next_attention" => {
+                        if payload.get("expandInbox").and_then(Value::as_bool) != Some(false) {
+                            self.show_left_sidebar = true;
+                            self.inbox_open = true;
+                        }
+                        let before = self.selected_agent_id.clone();
+                        crate::ui::sidebar::next_attention(self);
+                        self.changes.pane(Pane::Sidebar);
+                        if self.selected_agent_id != before
+                            && let Some(id) = self.selected_agent_id.as_deref()
+                        {
+                            crate::ui::ping::trigger_subtle(ctx, format!("agent.{id}"), None);
+                        } else {
+                            crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                        }
+                        true
+                    }
+                    "open_item" => {
+                        let Some(agent_id) = payload.get("agentId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        if !self.agents.contains_key(agent_id) {
+                            return false;
+                        }
+                        if payload.get("expandInbox").and_then(Value::as_bool) == Some(true) {
+                            self.show_left_sidebar = true;
+                            self.inbox_open = true;
+                        }
+                        if payload.get("openBeside").and_then(Value::as_bool) == Some(true)
+                            && self.selected_agent_id.is_some()
+                        {
+                            self.active_view = ActiveView::Conversation;
+                            self.split_active(SplitAxis::Horizontal, Some(agent_id.to_owned()));
+                        } else {
+                            self.active_view = ActiveView::Conversation;
+                            self.select_agent(agent_id.to_owned());
+                        }
+                        self.changes.pane(Pane::Sidebar);
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{agent_id}"), None);
+                        true
+                    }
+                    "mark_read" => {
+                        let ids: Vec<String> = payload
+                            .get("agentIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if already_executed {
+                            if let Some(summary) = payload
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                self.show_toast(summary.to_owned());
+                            }
+                            let target = if ids.len() == 1 {
+                                format!("agent.{}", ids[0])
+                            } else {
+                                "sidebar.fold.inbox".to_owned()
+                            };
+                            crate::ui::ping::trigger_subtle(ctx, target, None);
+                            return true;
+                        }
+                        let mut cleared = 0usize;
+                        for id in &ids {
+                            if self.is_manager_agent_id(id) || !self.agents.contains_key(id) {
+                                continue;
+                            }
+                            if let Some(entry) = self.agents.get_mut(id) {
+                                entry.snapshot.requires_attention = Some(false);
+                                entry.snapshot.attention_reason = None;
+                            }
+                            self.send_cmd(UiCommand::ClearAttention {
+                                agent_id: id.clone(),
+                            });
+                            cleared += 1;
+                        }
+                        if cleared > 0 {
+                            self.rebuild_sorted_agents();
+                            self.rebuild_sorted_workspaces();
+                            self.sidebar_tree.mark_dirty();
+                            self.changes.pane(Pane::Sidebar);
+                            let noun = if cleared == 1 { "item" } else { "items" };
+                            self.show_toast(format!("Marked {cleared} inbox {noun} as read"));
+                            let target = if cleared == 1 && ids.len() == 1 {
+                                format!("agent.{}", ids[0])
+                            } else {
+                                "sidebar.fold.inbox".to_owned()
+                            };
+                            crate::ui::ping::trigger_subtle(ctx, target, None);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "archive_finished" => {
+                        let ws_id = payload
+                            .get("workspaceId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty());
+                        let ids: Vec<String> = payload
+                            .get("agentIds")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(ToOwned::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if already_executed {
+                            if let Some(summary) = payload
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                self.show_toast(summary.to_owned());
+                            }
+                            crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                            return true;
+                        }
+                        let candidates: Vec<String> = if !ids.is_empty() {
+                            ids
+                        } else {
+                            self.agents
+                                .iter()
+                                .filter(|(id, entry)| {
+                                    !self.is_manager_agent_id(id)
+                                        && self.agent_status(id) == AgentStatus::Unread
+                                        && ws_id.is_none_or(|ws| {
+                                            entry.snapshot.workspace_id.as_deref() == Some(ws)
+                                        })
+                                })
+                                .map(|(id, _)| id.clone())
+                                .collect()
+                        };
+                        let mut archived = 0usize;
+                        for id in candidates {
+                            if self.is_manager_agent_id(&id)
+                                || !self.agents.contains_key(&id)
+                                || self.agent_is_actively_working(&id)
+                            {
+                                continue;
+                            }
+                            self.archive_agent(id);
+                            archived += 1;
+                        }
+                        if archived > 0 {
+                            crate::ui::ping::trigger_subtle(ctx, "sidebar.fold.inbox", None);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "respond_permission" | "answer_question" => {
+                        let agent_id = payload.get("agentId").and_then(Value::as_str);
+                        if already_executed {
+                            if let Some(summary) = payload
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                self.show_toast(summary.to_owned());
+                            }
+                            let target = agent_id.map_or_else(
+                                || "sidebar.fold.inbox".to_owned(),
+                                |id| format!("agent.{id}"),
+                            );
+                            crate::ui::ping::trigger_subtle(ctx, target, None);
+                            return true;
+                        }
+                        let Some(agent_id) = agent_id else {
+                            return false;
+                        };
+                        let Some(request_id) = payload.get("requestId").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        let Some(behavior) = payload.get("behavior").and_then(Value::as_str) else {
+                            return false;
+                        };
+                        if !self.agents.contains_key(agent_id) {
+                            return false;
+                        }
+                        let action_id = payload
+                            .get("selectedActionId")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        let answer = if behavior == "allow" {
+                            crate::protocol::PermissionAnswer::Allow {
+                                action_id,
+                                updated_input: payload.get("updatedInput").cloned(),
+                            }
+                        } else if behavior == "deny" {
+                            crate::protocol::PermissionAnswer::Deny {
+                                action_id,
+                                message: payload
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned),
+                            }
+                        } else {
+                            return false;
+                        };
+                        self.respond_permission(agent_id, request_id, answer);
+                        crate::ui::ping::trigger_subtle(ctx, format!("agent.{agent_id}"), None);
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            "open_feature_tour" => {
+                crate::ui::setup::open_tour(self);
+                true
+            }
+            "open_setup_wizard" => {
+                crate::ui::setup::open(self);
+                true
+            }
+            "set_plugin_enabled" => {
+                let Some(plugin_id) = payload.get("pluginId").and_then(Value::as_str) else {
+                    return false;
+                };
+                let Some(enabled) = payload.get("enabled").and_then(Value::as_bool) else {
+                    return false;
+                };
+                if enabled {
+                    self.send_cmd(UiCommand::PluginEnable {
+                        plugin_id: plugin_id.to_owned(),
+                    });
+                } else {
+                    self.send_cmd(UiCommand::PluginDisable {
+                        plugin_id: plugin_id.to_owned(),
+                    });
+                }
+                crate::ui::ping::trigger_subtle(ctx, format!("settings.plugin.{plugin_id}"), None);
+                true
+            }
+            "set_manager_pinned" => {
+                let Some(pinned) = payload.get("pinned").and_then(Value::as_bool) else {
+                    return false;
+                };
+                self.set_manager_pinned(pinned);
+                if pinned {
+                    crate::ui::ping::trigger_subtle(ctx, "sidebar.manager", None);
+                }
+                true
+            }
+            "set_manager_name" => {
+                let Some(name) = payload.get("name").and_then(Value::as_str) else {
+                    return false;
+                };
+                self.set_manager_name(name, false);
+                crate::ui::ping::trigger_subtle(ctx, "sidebar.manager", None);
+                true
+            }
+            "show_toast" => {
+                let Some(message) = payload.get("message").and_then(Value::as_str) else {
+                    return false;
+                };
+                if !message.trim().is_empty() {
+                    self.show_toast(message.trim().to_owned());
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn is_manager_agent_id(&self, agent_id: &str) -> bool {
+        if self.manager.agent_id.as_deref() == Some(agent_id) {
+            return true;
+        }
+        self.agents.get(agent_id).is_some_and(|entry| {
+            entry
+                .snapshot
+                .labels
+                .as_ref()
+                .and_then(|labels| labels.get("role"))
+                .is_some_and(|role| role == PLUGIN)
+                || entry
+                    .snapshot
+                    .metadata
+                    .get(PLUGIN)
+                    .and_then(|meta| meta.get("role"))
+                    .and_then(Value::as_str)
+                    == Some("manager")
+        })
+    }
+
+    fn resolve_workspace_id_from_payload(&self, payload: &Value) -> Option<String> {
+        payload
+            .get("workspaceId")
+            .and_then(Value::as_str)
+            .filter(|id| self.workspaces.contains_key(*id))
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                let query = payload
+                    .get("query")
+                    .or_else(|| payload.get("workspace"))
+                    .and_then(Value::as_str)?
+                    .trim()
+                    .to_ascii_lowercase();
+                if query.is_empty() {
+                    return None;
+                }
+                let exact = self.workspaces.values().find(|ws| {
+                    ws.display_name().to_ascii_lowercase() == query
+                        || ws.name.to_ascii_lowercase() == query
+                        || ws.branch.as_deref().is_some_and(|b| b.to_ascii_lowercase() == query)
+                });
+                if let Some(ws) = exact {
+                    return Some(ws.id.clone());
+                }
+                let mut matches = self.workspaces.values().filter(|ws| {
+                    ws.display_name().to_ascii_lowercase().contains(&query)
+                        || ws.effective_project_name().to_ascii_lowercase().contains(&query)
+                        || ws.branch.as_deref().is_some_and(|b| b.to_ascii_lowercase().contains(&query))
+                });
+                let first = matches.next()?;
+                if matches.next().is_some() {
+                    // Ambiguous match: refuse to guess silently.
+                    return None;
+                }
+                Some(first.id.clone())
+            })
+    }
+
+    fn commit_manager_config_change(&mut self, ctx: &egui::Context) {
+        self.config.clamp();
+        self.sync_theme(ctx);
+        self.frame_stats.show_hud = self.config.show_fps_hud;
+        self.rebuild_sorted_agents();
+        self.rebuild_sorted_workspaces();
+        self.sidebar_tree.mark_dirty();
+        self.config.save();
+        self.changes.everything();
+    }
+
+    fn apply_manager_setting(
+        &mut self,
+        ctx: &egui::Context,
+        key: &str,
+        value: &Value,
+    ) -> Option<&'static str> {
+        let norm = key.trim().to_ascii_lowercase();
+        match norm.as_str() {
+            "theme" => {
+                let name = value.as_str()?;
+                if let Some(kind) = ThemeKind::from_name(name) {
+                    self.set_theme(ctx, kind);
+                    return Some("settings.theme");
+                }
+                let trimmed = name.trim();
+                let resolved_id = self
+                    .aot_plugins
+                    .loaded_outputs()
+                    .flat_map(|(_, out)| out.themes.iter())
+                    .find(|t| {
+                        t.id.eq_ignore_ascii_case(trimmed)
+                            || t.name.eq_ignore_ascii_case(trimmed)
+                    })
+                    .map(|t| t.id.clone())?;
+                self.set_plugin_theme(ctx, resolved_id);
+                Some("settings.theme")
+            }
+            "terminaltheme" | "terminal_theme" | "terminalstyle" | "terminal_style" => {
+                let theme = parse_terminal_theme(value.as_str()?)?;
+                self.config.terminal_theme = theme;
+                Some("settings.terminal_style")
+            }
+            "titlebarstyle" | "titlebar_style" | "windowtitlebar" | "window_titlebar" => {
+                let style = TitlebarStyle::from_name(value.as_str()?)?;
+                self.config.titlebar_style = style;
+                Some("settings.window_titlebar")
+            }
+            "uifontsize" | "ui_font_size" => {
+                self.config.ui_font_size = value.as_f64()? as f32;
+                Some("settings.ui_font_size")
+            }
+            "contentfontsize" | "content_font_size" => {
+                self.config.content_font_size = value.as_f64()? as f32;
+                Some("settings.content_font_size")
+            }
+            "codefontsize" | "code_font_size" => {
+                self.config.code_font_size = value.as_f64()? as f32;
+                Some("settings.code_font_size")
+            }
+            "terminalfontsize" | "terminal_font_size" => {
+                self.config.terminal_font_size = value.as_f64()? as f32;
+                Some("settings.terminal_font_size")
+            }
+            "monofont" | "mono_font" | "terminalfont" | "terminal_font" => {
+                let font = value.as_str()?.trim();
+                if font.is_empty() {
+                    return None;
+                }
+                self.config.mono_font = font.to_owned();
+                Some("settings.mono_font")
+            }
+            "contentwidth" | "content_width" => {
+                self.config.content_width = parse_content_width(value.as_str()?)?;
+                Some("settings.content_width")
+            }
+            "density" => {
+                self.config.density = parse_density(value.as_str()?)?;
+                Some("settings.density")
+            }
+            "sidebarsort" | "sidebar_sort" => {
+                self.config.sidebar_sort = parse_sidebar_sort(value.as_str()?)?;
+                Some("settings.sidebar")
+            }
+            "workspacenames" | "workspace_names" => {
+                self.config.workspace_names = parse_workspace_names(value.as_str()?)?;
+                Some("settings.sidebar")
+            }
+            "sidebartrailing" | "sidebar_trailing" => {
+                self.config.sidebar_trailing = parse_sidebar_trailing(value.as_str()?)?;
+                Some("settings.sidebar")
+            }
+            "sidebarshowagents" | "sidebar_show_agents" => {
+                self.config.sidebar_show_agents = value.as_bool()?;
+                Some("settings.sidebar")
+            }
+            "listsubagents" | "list_subagents" => {
+                self.config.list_subagents = value.as_bool()?;
+                Some("settings.sidebar")
+            }
+            "bundleworkspaces" | "bundle_workspaces" => {
+                self.config.bundle_workspaces = value.as_bool()?;
+                Some("settings.sidebar")
+            }
+            "nestedworkspaces" | "nested_workspaces" => {
+                self.config.nested_workspaces = value.as_bool()?;
+                Some("settings.sidebar")
+            }
+            "tabsonleft" | "tabs_on_left" => {
+                self.config.tabs_on_left = value.as_bool()?;
+                Some("settings.sidebar")
+            }
+            "showoverview" | "show_overview" => {
+                self.config.show_overview = value.as_bool()?;
+                Some("settings.chat")
+            }
+            "showfpshud" | "show_fps_hud" => {
+                self.config.show_fps_hud = value.as_bool()?;
+                Some("settings.vsync")
+            }
+            "animateinterface" | "animate_interface" | "motion" => {
+                self.config.animate_interface = value.as_bool()?;
+                Some("settings.motion")
+            }
+            "animatehome" | "animate_home" => {
+                self.config.animate_home = value.as_bool()?;
+                Some("settings.motion")
+            }
+            "zenmode" | "zen_mode" => {
+                self.config.zen_mode = value.as_bool()?;
+                Some("settings.zen_mode")
+            }
+            "vsync" => {
+                self.config.vsync = value.as_bool()?;
+                Some("settings.vsync")
+            }
+            "maxfps" | "max_fps" => {
+                if value.is_null() {
+                    self.config.max_fps = None;
+                } else {
+                    let fps = value.as_u64().and_then(|v| u32::try_from(v).ok())?;
+                    self.config.max_fps = if fps == 0 {
+                        None
+                    } else {
+                        Some(clamp_max_fps(fps))
+                    };
+                }
+                Some("settings.max_fps")
+            }
+            "settingslevel" | "settings_level" => {
+                self.config.settings_level = parse_settings_level(value.as_str()?)?;
+                Some("")
+            }
+            "sendshortcut" | "send_shortcut" => {
+                self.config.send_shortcut = parse_send_shortcut(value.as_str()?)?;
+                Some("settings.send_shortcut")
+            }
+            "sendbehavior" | "send_behavior" => {
+                self.config.send_behavior = parse_send_behavior(value.as_str()?)?;
+                Some("settings.chat")
+            }
+            "linkopentarget" | "link_open_target" => {
+                self.config.link_open_target = parse_link_open_target(value.as_str()?)?;
+                Some("settings.chat")
+            }
+            "desktopalerts" | "desktop_alerts" => {
+                self.config.desktop_alerts = value.as_bool()?;
+                Some("settings.notifications")
+            }
+            "hidewhitespace" | "hide_whitespace" => {
+                self.config.hide_whitespace = value.as_bool()?;
+                Some("settings.git")
+            }
+            "autoexpandreasoning" | "auto_expand_reasoning" => {
+                self.config.auto_expand_reasoning = value.as_bool()?;
+                Some("settings.chat")
+            }
+            "managerpinned" | "manager_pinned" => {
+                self.set_manager_pinned(value.as_bool()?);
+                Some("settings.manager_pinned")
+            }
+            "managername" | "manager_name" => {
+                self.set_manager_name(value.as_str()?, false);
+                Some("settings.manager_name")
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::DaemonClientHandle;
+    use crate::plugins::PluginListItem;
+    use crate::protocol::AgentSnapshot;
+
+    fn connected_state_with_manager() -> (AppState, tokio::sync::mpsc::UnboundedReceiver<UiCommand>) {
+        let mut state = AppState::new(
+            crate::config::DEFAULT_DAEMON_URL.into(),
+            None,
+            ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            Default::default(),
+        );
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_ev_tx, ev_rx) = crossbeam_channel::unbounded();
+        state.client = Some(DaemonClientHandle {
+            cmd_tx: tx,
+            event_rx: ev_rx,
+        });
+        state.connection = ConnectionState::Connected(Default::default());
+        state.plugins.push(PluginListItem {
+            id: PLUGIN.into(),
+            name: Some("Paseo Manager".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        (state, rx)
+    }
+
+    #[test]
+    fn ui_state_digest_changes_only_when_relevant_ui_state_changes() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+
+        let d0 = ui_state_digest(&state);
+        assert_eq!(d0, ui_state_digest(&state));
+
+        state.sync_manager(&ctx);
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(cmds.iter().any(|c| matches!(c, UiCommand::WatchManager(Some(_)))));
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::PluginRpc { plugin_id, method, .. }
+                if plugin_id == PLUGIN && method == "manager.ui_state.update"
+        )));
+
+        // Calling sync_manager again with unchanged state emits zero commands.
+        state.sync_manager(&ctx);
+        assert!(rx.try_recv().is_err());
+
+        // Mutating explorer tab changes the digest.
+        state.explorer.active_tab = ExplorerTab::Sortie;
+        state.show_right_explorer = true;
+        let d1 = ui_state_digest(&state);
+        assert_ne!(d0, d1);
+
+        // Expire debounce and verify a single update RPC is sent.
+        state.manager.last_ui_push = Some(Instant::now() - Duration::from_secs(1));
+        state.sync_manager(&ctx);
+        let sent = rx.try_recv().expect("expected ui_state update after change");
+        assert!(matches!(
+            sent,
+            UiCommand::PluginRpc { plugin_id, method, input }
+                if plugin_id == PLUGIN
+                    && method == "manager.ui_state.update"
+                    && input["explorerTab"] == "sortie"
+                    && input["explorerOpen"] == true
+        ));
+    }
+
+    #[test]
+    fn pin_and_unpin_manager_updates_visibility_and_notifies_plugin() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        assert!(state.manager_row_visible());
+
+        state.set_manager_pinned(false);
+        assert!(!state.config.manager_pinned);
+        assert!(!state.manager_row_visible());
+        let cmd = rx.try_recv().expect("expected set_pinned call");
+        assert!(matches!(
+            cmd,
+            UiCommand::PluginCall { plugin_id, method, input, .. }
+                if plugin_id == PLUGIN && method == "manager.set_pinned" && input["pinned"] == false
+        ));
+
+        state.set_manager_pinned(true);
+        assert!(state.config.manager_pinned);
+        assert!(state.manager_row_visible());
+    }
+
+    #[test]
+    fn open_manager_chat_ensures_and_selects_agent_and_recovers_on_error() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        state.open_manager_chat();
+        assert!(state.manager.ensuring);
+        let call = state.manager.ensure_call().expect("ensure call tracked");
+        let cmd = rx.try_recv().expect("expected ensure_agent call");
+        assert!(matches!(
+            cmd,
+            UiCommand::PluginCall { plugin_id, method, .. }
+                if plugin_id == PLUGIN && method == "manager.ensure_agent"
+        ));
+
+        // Failure resets ensuring flag and records error cleanly.
+        let ctx = egui::Context::default();
+        state.handle_manager_call_answered(&ctx, "manager.ensure_agent", call, Err("no provider".into()));
+        assert!(!state.manager.ensuring);
+        assert!(state.manager.error.as_deref().unwrap_or("").contains("no provider"));
+
+        // Retry and succeed: selects the returned persistent agent.
+        let mut snap = AgentSnapshot::default();
+        snap.id = "mgr-agent-1".into();
+        snap.title = Some("Manager".into());
+        state.agents.insert(
+            "mgr-agent-1".into(),
+            crate::state::AgentEntry::from_snapshot(snap, None),
+        );
+
+        state.open_manager_chat();
+        let call2 = state.manager.ensure_call().expect("second ensure call");
+        state.handle_manager_call_answered(
+            &ctx,
+            "manager.ensure_agent",
+            call2,
+            Ok(json!({
+                "agentId": "mgr-agent-1",
+                "workspaceId": "ws-1",
+                "created": true,
+                "provider": "claude",
+                "pinned": true
+            })),
+        );
+        assert!(!state.manager.ensuring);
+        assert_eq!(state.selected_agent_id.as_deref(), Some("mgr-agent-1"));
+        assert!(state.is_manager_chat_selected());
+    }
+
+    #[test]
+    fn apply_manager_actions_dispatches_navigation_theme_toggles_and_plugins() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "1".into(),
+                kind: "open_settings".into(),
+                payload: json!({ "section": "plugins" }),
+            }
+        ));
+        assert_eq!(state.active_view, ActiveView::Settings);
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "2".into(),
+                kind: "open_explorer_tab".into(),
+                payload: json!({ "tab": "sortie" }),
+            }
+        ));
+        assert!(state.show_right_explorer);
+        assert_eq!(state.explorer.active_tab, ExplorerTab::Sortie);
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "3".into(),
+                kind: "set_theme".into(),
+                payload: json!({ "theme": "afterburner" }),
+            }
+        ));
+        assert_eq!(state.theme, ThemeKind::Afterburner);
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "4".into(),
+                kind: "toggle_focus_mode".into(),
+                payload: json!({ "enabled": true }),
+            }
+        ));
+        assert!(state.focus_mode);
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "5".into(),
+                kind: "set_plugin_enabled".into(),
+                payload: json!({ "pluginId": "paseo-yolo", "enabled": true }),
+            }
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::PluginEnable { plugin_id }) if plugin_id == "paseo-yolo"
+        ));
+
+        // Unknown actions are safely ignored without panic.
+        assert!(!state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "6".into(),
+                kind: "future_unknown_action".into(),
+                payload: json!({}),
+            }
+        ));
+
+        // open_settings with target automatically raises settings level if needed and triggers ping.
+        state.config.settings_level = crate::config::SettingsLevel::Simple;
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "7".into(),
+                kind: "open_settings".into(),
+                payload: json!({
+                    "target": "settings.plugin.sortie",
+                    "label": "Sortie plugin"
+                }),
+            }
+        ));
+        assert_eq!(state.active_view, ActiveView::Settings);
+        assert!(state.config.settings_level >= crate::config::SettingsLevel::Standard);
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("settings.plugin.sortie")
+        );
+
+        // open_command_center sets query and scope.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "8".into(),
+                kind: "open_command_center".into(),
+                payload: json!({ "scope": "conversations", "query": "sortie cargo" }),
+            }
+        ));
+        assert!(state.command_center.open);
+        assert_eq!(state.command_center.query, "sortie cargo");
+
+        // open_manager_beside splits the active pane with the Manager agent.
+        let mut a1 = AgentSnapshot::default();
+        a1.id = "existing-1".into();
+        state.agents.insert("existing-1".into(), crate::state::AgentEntry::from_snapshot(a1, None));
+        let mut mgr = AgentSnapshot::default();
+        mgr.id = "mgr-1".into();
+        state.agents.insert("mgr-1".into(), crate::state::AgentEntry::from_snapshot(mgr, None));
+        state.selected_agent_id = Some("existing-1".into());
+        state.manager.agent_id = Some("mgr-1".into());
+        state.open_manager_beside();
+        assert!(state.split_layout.is_some());
+        assert!(state.split_visible_agents().iter().any(|id| id == "mgr-1"));
+
+        // pin_workspace matches by name query, pins workspace, and triggers subtle viewport ping.
+        let mut ws = crate::protocol::WorkspaceDescriptor::default();
+        ws.id = "ws-xyz".into();
+        ws.name = "xyz-feature".into();
+        state.workspaces.insert("ws-xyz".into(), ws);
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "9".into(),
+                kind: "pin_workspace".into(),
+                payload: json!({ "query": "xyz", "pinned": true }),
+            }
+        ));
+        assert!(state.workspace_is_pinned("ws-xyz"));
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("workspace.ws-xyz")
+        );
+
+        // set_sidebar_section collapses Monitoring tools and triggers subtle ping on its header.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "10".into(),
+                kind: "set_sidebar_section".into(),
+                payload: json!({ "section": "monitoring", "collapsed": true }),
+            }
+        ));
+        assert!(crate::session::recall::<bool>("tools/monitor/closed").unwrap_or(false));
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("sidebar.section.tools/monitor/closed")
+        );
+
+        // set_terminal_font_size updates clamped config and triggers subtle ping.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "11".into(),
+                kind: "set_terminal_font_size".into(),
+                payload: json!({ "size": 15.0 }),
+            }
+        ));
+        assert_eq!(state.config.terminal_font_size, 15.0);
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("settings.terminal_font_size")
+        );
+    }
+
+    #[test]
+    fn custom_manager_name_persists_syncs_and_falls_back_to_default() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        assert_eq!(state.manager_display_name(), "Manager");
+
+        let mut mgr = AgentSnapshot::default();
+        mgr.id = "mgr-1".into();
+        mgr.title = Some("Manager".into());
+        state
+            .agents
+            .insert("mgr-1".into(), crate::state::AgentEntry::from_snapshot(mgr, None));
+        state.manager.agent_id = Some("mgr-1".into());
+
+        // Setting a custom name trims whitespace, updates config + agent title, and notifies plugin.
+        state.set_manager_name("  Jarvis  ", true);
+        assert_eq!(state.manager_display_name(), "Jarvis");
+        assert_eq!(state.config.manager_name, "Jarvis");
+        assert_eq!(
+            state.agents.get("mgr-1").and_then(|a| a.snapshot.title.as_deref()),
+            Some("Jarvis")
+        );
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::PluginCall { plugin_id, method, input, .. }
+                if plugin_id == PLUGIN
+                    && method == "manager.set_name"
+                    && input.get("name").and_then(Value::as_str) == Some("Jarvis")
+        )));
+
+        // Action from plugin ("Call yourself Alfred") syncs locally and emits subtle ping.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "rename-1".into(),
+                kind: "set_manager_name".into(),
+                payload: json!({ "name": "Alfred" }),
+            }
+        ));
+        assert_eq!(state.manager_display_name(), "Alfred");
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("sidebar.manager")
+        );
+
+        // Blank name falls back cleanly to default "Manager".
+        state.set_manager_name("   ", false);
+        assert_eq!(state.manager_display_name(), "Manager");
+        assert!(state.config.manager_name.is_empty());
+    }
+
+    #[test]
+    fn memory_viewer_edit_delete_rollback_and_compress_prompt() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+        let mut mgr = AgentSnapshot::default();
+        mgr.id = "mgr-1".into();
+        state
+            .agents
+            .insert("mgr-1".into(), crate::state::AgentEntry::from_snapshot(mgr, None));
+        state.manager.agent_id = Some("mgr-1".into());
+
+        // Selecting Manager auto-focuses Explorer Memory tab and triggers memory list fetch.
+        state.select_agent("mgr-1".into());
+        assert!(state.show_right_explorer);
+        assert_eq!(state.explorer.active_tab, ExplorerTab::Memory);
+        let list_call = {
+            let mut found = None;
+            while let Ok(cmd) = rx.try_recv() {
+                if let UiCommand::PluginCall { method, call, .. } = cmd
+                    && method == "manager.memory.list"
+                {
+                    found = Some(call);
+                }
+            }
+            found.expect("expected manager.memory.list call")
+        };
+
+        // Deliver initial memories.
+        state.handle_manager_call_answered(
+            &ctx,
+            "manager.memory.list",
+            list_call,
+            Ok(json!({
+                "entries": [{
+                    "key": "sortie_profile",
+                    "value": "Always use the grok shell profile for heavy Rust compilation builds",
+                    "category": "sortie",
+                    "tags": ["sortie", "rust"],
+                    "createdAt": "2026-12-30T00:00:00Z",
+                    "updatedAt": "2026-12-30T00:00:00Z"
+                }],
+                "totalCount": 1
+            })),
+        );
+        assert!(state.manager.memory.loaded);
+        assert_eq!(state.manager.memory.entries.len(), 1);
+        let (count, words, bytes) = state.manager.memory.stats();
+        assert_eq!(count, 1);
+        assert!(words >= 10);
+        assert!(bytes > 50);
+
+        // Optimistic edit that FAILS on RPC rolls back and restores the user's draft + error.
+        let bad_draft = ManagerMemoryDraft {
+            key: "sortie_profile".into(),
+            value: "Use grok shell for Rust builds".into(),
+            category: "sortie".into(),
+            tags: "sortie, rust".into(),
+        };
+        state.save_manager_memory(Some("sortie_profile".into()), bad_draft.clone(), false);
+        assert_eq!(state.manager.memory.entries[0].value, "Use grok shell for Rust builds");
+        let save_call = match rx.try_recv().unwrap() {
+            UiCommand::PluginCall { method, call, .. } => {
+                assert_eq!(method, "manager.memory.remember");
+                call
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        };
+        state.handle_manager_call_answered(
+            &ctx,
+            "manager.memory.remember",
+            save_call,
+            Err("disk full".into()),
+        );
+        assert_eq!(
+            state.manager.memory.entries[0].value,
+            "Always use the grok shell profile for heavy Rust compilation builds"
+        );
+        assert_eq!(
+            state.manager.memory.editing_key.as_deref(),
+            Some("sortie_profile")
+        );
+        assert_eq!(state.manager.memory.edit_draft, bad_draft);
+        assert!(state.manager.memory.error.as_deref().unwrap_or("").contains("disk full"));
+
+        // Compress button sends a compression prompt straight to the Manager agent.
+        state.compress_manager_memories(&ctx);
+        let mut sent_prompt = None;
+        while let Ok(cmd) = rx.try_recv() {
+            if let UiCommand::SendMessage { agent_id, text, .. } = cmd
+                && agent_id == "mgr-1"
+            {
+                sent_prompt = Some(text);
+            }
+        }
+        let prompt = sent_prompt.expect("expected SendMessage to Manager");
+        assert!(prompt.contains("manager_memory_list"));
+        assert!(prompt.contains("without losing any semantic meaning"));
+        assert!(prompt.contains("manager_memory_remember"));
+
+        // Delete failure rolls back the removed entry cleanly.
+        state.delete_manager_memory("sortie_profile".into());
+        assert!(state.manager.memory.entries.is_empty());
+        let del_call = match rx.try_recv().unwrap() {
+            UiCommand::PluginCall { method, call, .. } => {
+                assert_eq!(method, "manager.memory.forget");
+                call
+            }
+            other => panic!("unexpected cmd: {other:?}"),
+        };
+        state.handle_manager_call_answered(
+            &ctx,
+            "manager.memory.forget",
+            del_call,
+            Err("permission denied".into()),
+        );
+        assert_eq!(state.manager.memory.entries.len(), 1);
+    }
+
+    #[test]
+    fn bulk_subagent_detach_archive_cancel_and_manager_self_protection() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+
+        // Enable agent_detach feature on the connected daemon.
+        if let ConnectionState::Connected(info) = &mut state.connection {
+            info.features.agent_detach = true;
+        }
+
+        let mut ws = crate::protocol::WorkspaceDescriptor::default();
+        ws.id = "ws-xyz".into();
+        ws.name = "xyz".into();
+        state.workspaces.insert("ws-xyz".into(), ws);
+
+        let mut parent = AgentSnapshot::default();
+        parent.id = "parent-1".into();
+        parent.workspace_id = Some("ws-xyz".into());
+        parent.status = "running".into();
+        state
+            .agents
+            .insert("parent-1".into(), crate::state::AgentEntry::from_snapshot(parent, None));
+
+        let mut child = AgentSnapshot::default();
+        child.id = "child-1".into();
+        child.workspace_id = Some("ws-xyz".into());
+        child.status = "idle".into();
+        child.labels = Some(
+            [("paseo.parent-agent-id".to_owned(), "parent-1".to_owned())]
+                .into_iter()
+                .collect(),
+        );
+        state
+            .agents
+            .insert("child-1".into(), crate::state::AgentEntry::from_snapshot(child, None));
+
+        let mut mgr = AgentSnapshot::default();
+        mgr.id = "mgr-1".into();
+        mgr.workspace_id = Some("ws-xyz".into());
+        mgr.status = "idle".into();
+        mgr.labels = Some(
+            [
+                ("role".to_owned(), PLUGIN.to_owned()),
+                ("paseo.parent-agent-id".to_owned(), "parent-1".to_owned()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        state
+            .agents
+            .insert("mgr-1".into(), crate::state::AgentEntry::from_snapshot(mgr, None));
+        state.manager.agent_id = Some("mgr-1".into());
+        state.manager.workspace_id = Some("ws-xyz".into());
+        state.rebuild_sorted_agents();
+
+        // detach_subagents sends DetachAgent for child-1, skips mgr-1, and pings workspace.ws-xyz.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "det-1".into(),
+                kind: "detach_subagents".into(),
+                payload: json!({
+                    "agentIds": ["child-1", "mgr-1"],
+                    "workspaceId": "ws-xyz"
+                }),
+            }
+        ));
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(cmds.iter().any(|c| matches!(c, UiCommand::DetachAgent(id) if id == "child-1")));
+        assert!(!cmds.iter().any(|c| matches!(c, UiCommand::DetachAgent(id) if id == "mgr-1")));
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("workspace.ws-xyz")
+        );
+
+        // alreadyExecuted: true shows feedback and pings without re-sending DetachAgent.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "det-2".into(),
+                kind: "detach_subagents".into(),
+                payload: json!({
+                    "agentIds": ["child-1"],
+                    "workspaceId": "ws-xyz",
+                    "alreadyExecuted": true,
+                    "summary": "Detached 1 subagent in xyz"
+                }),
+            }
+        ));
+        assert!(rx.try_recv().is_err());
+
+        // archive_agents refuses running parent-1 (when includeRunning is false) and skips mgr-1,
+        // archiving only idle child-1.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "arch-1".into(),
+                kind: "archive_agents".into(),
+                payload: json!({
+                    "agentIds": ["parent-1", "child-1", "mgr-1"],
+                    "workspaceId": "ws-xyz"
+                }),
+            }
+        ));
+        let mut arch_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            arch_cmds.push(cmd);
+        }
+        assert!(arch_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::Archive(crate::client::ArchiveTarget::Agent(id)) if id == "child-1"
+        )));
+        assert!(!arch_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::Archive(crate::client::ArchiveTarget::Agent(id))
+                if id == "parent-1" || id == "mgr-1"
+        )));
+
+        // cancel_agents stops parent-1 and skips mgr-1.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "cancel-1".into(),
+                kind: "cancel_agents".into(),
+                payload: json!({
+                    "agentIds": ["parent-1", "mgr-1"],
+                    "workspaceId": "ws-xyz"
+                }),
+            }
+        ));
+        let mut cancel_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cancel_cmds.push(cmd);
+        }
+        assert!(cancel_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::CancelAgent { agent_id } if agent_id == "parent-1"
+        )));
+        assert!(!cancel_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::CancelAgent { agent_id } if agent_id == "mgr-1"
+        )));
+
+        // archive_workspace refuses without confirm and refuses Manager's own workspace.
+        assert!(!state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "ws-arch-1".into(),
+                kind: "archive_workspace".into(),
+                payload: json!({ "workspaceId": "ws-xyz" }),
+            }
+        ));
+        assert!(!state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "ws-arch-2".into(),
+                kind: "archive_workspace".into(),
+                payload: json!({ "workspaceId": "ws-xyz", "confirm": true }),
+            }
+        ));
+    }
+
+    #[test]
+    fn full_ui_actions_cover_views_splits_browser_settings_cua_and_schedules() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+
+        // Storage, CUA, and Board views route cleanly.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "v-storage".into(),
+                kind: "open_view".into(),
+                payload: json!({ "view": "storage" }),
+            }
+        ));
+        assert_eq!(state.active_view, ActiveView::Processes);
+        assert_eq!(state.process_page.view(), ProcessView::Folders);
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "v-cua".into(),
+                kind: "open_view".into(),
+                payload: json!({ "view": "computer_use" }),
+            }
+        ));
+        assert!(state.show_right_explorer);
+        assert_eq!(state.explorer.active_tab, ExplorerTab::Cua);
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "v-board".into(),
+                kind: "open_view".into(),
+                payload: json!({ "view": "workspace_board" }),
+            }
+        ));
+        assert_eq!(state.explorer.active_tab, ExplorerTab::Board);
+
+        // set_setting updates multiple AppConfig fields safely and emits subtle ping.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "cfg-1".into(),
+                kind: "set_setting".into(),
+                payload: json!({
+                    "settings": {
+                        "terminalTheme": "tokyo-night",
+                        "titlebarStyle": "system",
+                        "uiFontSize": 16.0,
+                        "contentFontSize": 17.0,
+                        "codeFontSize": 13.0,
+                        "terminalFontSize": 14.0,
+                        "motion": false,
+                        "sidebarSort": "az",
+                        "workspaceNames": "branch",
+                        "vsync": false,
+                        "maxFps": 120,
+                        "density": "comfortable",
+                        "contentWidth": "wide",
+                        "sendBehavior": "queue",
+                        "linkOpenTarget": "builtin"
+                    }
+                }),
+            }
+        ));
+        assert_eq!(state.config.terminal_theme, TerminalTheme::TokyoNight);
+        assert_eq!(state.config.titlebar_style, TitlebarStyle::System);
+        assert_eq!(state.config.ui_font_size, 16.0);
+        assert_eq!(state.config.content_font_size, 17.0);
+        assert_eq!(state.config.code_font_size, 13.0);
+        assert_eq!(state.config.terminal_font_size, 14.0);
+        assert!(!state.config.animate_interface);
+        assert_eq!(state.config.sidebar_sort, SidebarSort::AlphabeticalAsc);
+        assert_eq!(state.config.workspace_names, WorkspaceNames::Branch);
+        assert!(!state.config.vsync);
+        assert_eq!(state.config.max_fps, Some(120));
+        assert_eq!(state.config.density, DensityPreset::Comfortable);
+        assert_eq!(state.config.content_width, ContentWidthPreset::Wide);
+        assert_eq!(state.config.send_behavior, SendBehavior::Queue);
+        assert_eq!(state.config.link_open_target, LinkOpenTarget::BuiltInBrowser);
+
+        // Built-in browser URL opens scheme-checked https URLs and rejects javascript:.
+        assert!(!state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "url-bad".into(),
+                kind: "open_browser_url".into(),
+                payload: json!({ "url": "javascript:alert(1)" }),
+            }
+        ));
+        assert_eq!(crate::browser::take_pending_open_in_paseo_browser(&ctx), None);
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "url-ok".into(),
+                kind: "open_browser_url".into(),
+                payload: json!({ "url": "https://example.com" }),
+            }
+        ));
+        assert_eq!(state.active_view, ActiveView::Browser);
+        assert_eq!(
+            crate::browser::take_pending_open_in_paseo_browser(&ctx).as_deref(),
+            Some("https://example.com")
+        );
+
+        // Split pane, focus, swap, equalize, and close_split.
+        let mut a1 = AgentSnapshot::default();
+        a1.id = "a-1".into();
+        state.agents.insert("a-1".into(), crate::state::AgentEntry::from_snapshot(a1, None));
+        let mut a2 = AgentSnapshot::default();
+        a2.id = "a-2".into();
+        state.agents.insert("a-2".into(), crate::state::AgentEntry::from_snapshot(a2, None));
+        state.selected_agent_id = Some("a-1".into());
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "sp-1".into(),
+                kind: "split_pane".into(),
+                payload: json!({ "axis": "horizontal", "agentId": "a-2" }),
+            }
+        ));
+        assert!(state.is_split());
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "sp-focus".into(),
+                kind: "focus_split_pane".into(),
+                payload: json!({ "delta": 1 }),
+            }
+        ));
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "sp-swap".into(),
+                kind: "swap_split_panes".into(),
+                payload: json!({}),
+            }
+        ));
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "sp-eq".into(),
+                kind: "equalize_splits".into(),
+                payload: json!({}),
+            }
+        ));
+
+        // toggle_tabs_position toggles tabs_on_left.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "tabs-pos".into(),
+                kind: "toggle_tabs_position".into(),
+                payload: json!({ "onLeft": true }),
+            }
+        ));
+        assert!(state.config.tabs_on_left);
+
+        // schedule_action guards delete with confirm: true and dispatches pause cleanly.
+        assert!(!state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "sched-del-no".into(),
+                kind: "schedule_action".into(),
+                payload: json!({ "action": "delete", "scheduleId": "s-1" }),
+            }
+        ));
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "sched-pause".into(),
+                kind: "schedule_action".into(),
+                payload: json!({ "action": "pause", "scheduleId": "s-1" }),
+            }
+        ));
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::PauseSchedule { schedule_id } if schedule_id == "s-1"
+        )));
+    }
+
+    #[test]
+    fn inbox_actions_triage_expand_mark_read_archive_finished_and_respond_permissions() {
+        let (mut state, mut rx) = connected_state_with_manager();
+        let ctx = egui::Context::default();
+
+        let mut ws = crate::protocol::WorkspaceDescriptor::default();
+        ws.id = "ws-inbox".into();
+        ws.name = "inbox-ws".into();
+        state.workspaces.insert("ws-inbox".into(), ws);
+
+        let mut mgr = AgentSnapshot::default();
+        mgr.id = "mgr-1".into();
+        mgr.workspace_id = Some("ws-inbox".into());
+        mgr.status = "idle".into();
+        mgr.requires_attention = Some(true);
+        mgr.attention_reason = Some("finished".into());
+        mgr.labels = Some([("role".to_owned(), PLUGIN.to_owned())].into_iter().collect());
+        state
+            .agents
+            .insert("mgr-1".into(), crate::state::AgentEntry::from_snapshot(mgr, None));
+        state.manager.agent_id = Some("mgr-1".into());
+
+        let mut perm_agent = AgentSnapshot::default();
+        perm_agent.id = "a-perm".into();
+        perm_agent.workspace_id = Some("ws-inbox".into());
+        perm_agent.status = "idle".into();
+        perm_agent.requires_attention = Some(true);
+        perm_agent.attention_reason = Some("permission".into());
+        perm_agent.pending_permissions = Some(vec![crate::protocol::AgentPermissionRequest {
+            id: "req-1".into(),
+            kind: "tool".into(),
+            name: "bash".into(),
+            title: Some("Run tests".into()),
+            ..Default::default()
+        }]);
+        state
+            .agents
+            .insert("a-perm".into(), crate::state::AgentEntry::from_snapshot(perm_agent, None));
+
+        let mut done_agent = AgentSnapshot::default();
+        done_agent.id = "a-done".into();
+        done_agent.workspace_id = Some("ws-inbox".into());
+        done_agent.status = "idle".into();
+        done_agent.requires_attention = Some(true);
+        done_agent.attention_reason = Some("finished".into());
+        state
+            .agents
+            .insert("a-done".into(), crate::state::AgentEntry::from_snapshot(done_agent, None));
+
+        let mut run_agent = AgentSnapshot::default();
+        run_agent.id = "a-run".into();
+        run_agent.workspace_id = Some("ws-inbox".into());
+        run_agent.status = "running".into();
+        state
+            .agents
+            .insert("a-run".into(), crate::state::AgentEntry::from_snapshot(run_agent, None));
+
+        state.rebuild_sorted_agents();
+
+        // Expand/collapse Inbox & Working emit subtle pings on the sidebar fold targets.
+        state.inbox_open = false;
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-1".into(),
+                kind: "inbox_action".into(),
+                payload: json!({ "action": "open_inbox" }),
+            }
+        ));
+        assert!(state.inbox_open);
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("sidebar.fold.inbox")
+        );
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-2".into(),
+                kind: "inbox_action".into(),
+                payload: json!({ "action": "collapse_working" }),
+            }
+        ));
+        assert!(!state.working_open);
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("sidebar.fold.working")
+        );
+
+        // next_attention selects highest-priority item (a-perm) and pings agent.a-perm.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-next".into(),
+                kind: "inbox_action".into(),
+                payload: json!({ "action": "next_attention" }),
+            }
+        ));
+        assert_eq!(state.selected_agent_id.as_deref(), Some("a-perm"));
+        assert_eq!(
+            crate::ui::ping::active_target(&ctx).as_deref(),
+            Some("agent.a-perm")
+        );
+
+        // Drain commands from selection.
+        while rx.try_recv().is_ok() {}
+
+        // respond_permission dispatches RespondPermission and pings agent.a-perm.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-perm".into(),
+                kind: "inbox_action".into(),
+                payload: json!({
+                    "action": "respond_permission",
+                    "agentId": "a-perm",
+                    "requestId": "req-1",
+                    "behavior": "allow"
+                }),
+            }
+        ));
+        let mut perm_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            perm_cmds.push(cmd);
+        }
+        assert!(perm_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::RespondPermission { agent_id, request_id, .. }
+                if agent_id == "a-perm" && request_id == "req-1"
+        )));
+
+        // mark_read clears attention on a-done, skips mgr-1, and sends ClearAttention.
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-read".into(),
+                kind: "inbox_action".into(),
+                payload: json!({
+                    "action": "mark_read",
+                    "agentIds": ["a-done", "mgr-1"]
+                }),
+            }
+        ));
+        assert_eq!(
+            state
+                .agents
+                .get("a-done")
+                .and_then(|a| a.snapshot.requires_attention),
+            Some(false)
+        );
+        let mut read_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            read_cmds.push(cmd);
+        }
+        assert!(read_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::ClearAttention { agent_id } if agent_id == "a-done"
+        )));
+        assert!(!read_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::ClearAttention { agent_id } if agent_id == "mgr-1"
+        )));
+
+        // Re-mark a-done unread and verify archive_finished archives a-done only (never mgr-1 or a-run).
+        if let Some(entry) = state.agents.get_mut("a-done") {
+            entry.snapshot.requires_attention = Some(true);
+            entry.snapshot.attention_reason = Some("finished".into());
+        }
+        state.rebuild_sorted_agents();
+
+        assert!(state.apply_manager_action(
+            &ctx,
+            &ManagerUiAction {
+                id: "inb-arch".into(),
+                kind: "inbox_action".into(),
+                payload: json!({
+                    "action": "archive_finished",
+                    "workspaceId": "ws-inbox"
+                }),
+            }
+        ));
+        let mut arch_cmds = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            arch_cmds.push(cmd);
+        }
+        assert!(arch_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::Archive(crate::client::ArchiveTarget::Agent(id)) if id == "a-done"
+        )));
+        assert!(!arch_cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::Archive(crate::client::ArchiveTarget::Agent(id))
+                if id == "mgr-1" || id == "a-run"
+        )));
+    }
+}

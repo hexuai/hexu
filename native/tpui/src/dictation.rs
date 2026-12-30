@@ -36,6 +36,411 @@ const MAX_UTTERANCE_SECS: f32 = 45.0;
 const FINALIZE_TIMEOUT_SECS: f32 = 15.0;
 
 static NEXT_DICTATION_SEQ: AtomicU64 = AtomicU64::new(1);
+static NEXT_MUTE_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+/// Low-level platform audio mute operations used by [`MuteStateMachine`].
+pub trait SystemAudioMuteBackend: Send + 'static {
+    fn is_muted(&mut self) -> Result<bool, String>;
+    fn set_muted(&mut self, muted: bool) -> Result<(), String>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveMute {
+    token: u64,
+    did_mute: bool,
+}
+
+/// Deterministic state machine ensuring we only mute unmuted speakers and always restore
+/// the exact previous state without unmuting speakers that were already muted.
+pub struct MuteStateMachine<B: SystemAudioMuteBackend> {
+    backend: B,
+    active: Option<ActiveMute>,
+}
+
+impl<B: SystemAudioMuteBackend> MuteStateMachine<B> {
+    pub fn new(backend: B) -> Self {
+        Self {
+            backend,
+            active: None,
+        }
+    }
+
+    pub fn acquire(&mut self, token: u64) {
+        if let Some(active) = self.active.as_mut() {
+            active.token = token;
+            return;
+        }
+        match self.backend.is_muted() {
+            Ok(true) => {
+                // Already muted before dictation started: do not mute again and never unmute later.
+                self.active = Some(ActiveMute {
+                    token,
+                    did_mute: false,
+                });
+            }
+            Ok(false) => match self.backend.set_muted(true) {
+                Ok(()) => {
+                    self.active = Some(ActiveMute {
+                        token,
+                        did_mute: true,
+                    });
+                }
+                Err(err) => {
+                    log::warn!("failed to mute system audio output for dictation: {err}");
+                }
+            },
+            Err(err) => {
+                log::warn!("failed to query system audio mute state for dictation: {err}");
+            }
+        }
+    }
+
+    pub fn release(&mut self, token: u64) {
+        if self.active.as_ref().is_some_and(|active| active.token == token) {
+            let active = self.active.take().expect("checked above");
+            if active.did_mute
+                && let Err(err) = self.backend.set_muted(false)
+            {
+                log::warn!("failed to restore system audio output mute state: {err}");
+            }
+        }
+    }
+}
+
+/// Asynchronous or mockable driver invoked by [`OutputMuteGuard`].
+pub trait OutputMuteDriver: Send + Sync {
+    fn acquire(&self, token: u64);
+    fn release(&self, token: u64);
+}
+
+/// RAII guard that mutes system output while alive and always restores the previous state on drop.
+pub struct OutputMuteGuard {
+    token: u64,
+    driver: Arc<dyn OutputMuteDriver>,
+    released: bool,
+}
+
+impl OutputMuteGuard {
+    pub fn acquire(driver: Arc<dyn OutputMuteDriver>) -> Self {
+        let token = NEXT_MUTE_TOKEN.fetch_add(1, Ordering::Relaxed);
+        driver.acquire(token);
+        Self {
+            token,
+            driver,
+            released: false,
+        }
+    }
+}
+
+impl Drop for OutputMuteGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            self.released = true;
+            self.driver.release(self.token);
+        }
+    }
+}
+
+enum MuteWorkerCmd {
+    Acquire(u64),
+    Release(u64),
+    Flush(crossbeam_channel::Sender<()>),
+}
+
+static MUTE_WORKER: std::sync::OnceLock<Option<crossbeam_channel::Sender<MuteWorkerCmd>>> =
+    std::sync::OnceLock::new();
+
+fn mute_worker() -> Option<&'static crossbeam_channel::Sender<MuteWorkerCmd>> {
+    if cfg!(test) {
+        return None;
+    }
+    MUTE_WORKER
+        .get_or_init(|| {
+            let (tx, rx) = crossbeam_channel::unbounded::<MuteWorkerCmd>();
+            let spawned = std::thread::Builder::new()
+                .name("tpui-audio-mute".into())
+                .spawn(move || {
+                    let mut machine = MuteStateMachine::new(OsAudioMuteBackend::default());
+                    while let Ok(cmd) = rx.recv() {
+                        match cmd {
+                            MuteWorkerCmd::Acquire(token) => machine.acquire(token),
+                            MuteWorkerCmd::Release(token) => machine.release(token),
+                            MuteWorkerCmd::Flush(ack) => {
+                                let _ = ack.send(());
+                            }
+                        }
+                    }
+                });
+            match spawned {
+                Ok(_) => Some(tx),
+                Err(err) => {
+                    log::warn!("failed to start audio mute worker thread: {err}");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// Waits briefly for any queued output-mute restore command to finish before app exit.
+pub fn flush_output_mute() {
+    if cfg!(test) {
+        return;
+    }
+    let Some(Some(tx)) = MUTE_WORKER.get() else {
+        return;
+    };
+    let (ack_tx, ack_rx) = bounded(1);
+    if tx.send(MuteWorkerCmd::Flush(ack_tx)).is_ok() {
+        let _ = ack_rx.recv_timeout(std::time::Duration::from_millis(500));
+    }
+}
+
+struct OsOutputMuteDriver;
+
+impl OutputMuteDriver for OsOutputMuteDriver {
+    fn acquire(&self, token: u64) {
+        if cfg!(test) {
+            return;
+        }
+        if let Some(tx) = mute_worker() {
+            let _ = tx.send(MuteWorkerCmd::Acquire(token));
+        }
+    }
+
+    fn release(&self, token: u64) {
+        if cfg!(test) {
+            return;
+        }
+        if let Some(tx) = mute_worker() {
+            let _ = tx.send(MuteWorkerCmd::Release(token));
+        }
+    }
+}
+
+fn default_output_mute_driver() -> Arc<dyn OutputMuteDriver> {
+    Arc::new(OsOutputMuteDriver)
+}
+
+#[cfg_attr(all(not(test), not(target_os = "linux")), expect(dead_code, reason = "used by Linux mute backend and tests"))]
+pub(crate) fn parse_wpctl_muted(stdout: &str) -> Option<bool> {
+    stdout.contains("Volume:").then(|| stdout.contains("[MUTED]"))
+}
+
+#[cfg_attr(all(not(test), not(target_os = "linux")), expect(dead_code, reason = "used by Linux mute backend and tests"))]
+pub(crate) fn parse_pactl_muted(stdout: &str) -> Option<bool> {
+    let lower = stdout.to_ascii_lowercase();
+    let value = lower.split_once("mute:").map_or(lower.as_str(), |(_, rhs)| rhs).trim();
+    match value {
+        "yes" | "true" | "1" => Some(true),
+        "no" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg_attr(all(not(test), not(target_os = "macos")), expect(dead_code, reason = "used by macOS mute backend and tests"))]
+pub(crate) fn parse_macos_muted(stdout: &str) -> Option<bool> {
+    match stdout.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinuxMuteTool {
+    Wpctl,
+    Pactl,
+}
+
+#[derive(Default)]
+struct OsAudioMuteBackend {
+    #[cfg(target_os = "linux")]
+    tool: Option<LinuxMuteTool>,
+}
+
+#[cfg(target_os = "linux")]
+impl SystemAudioMuteBackend for OsAudioMuteBackend {
+    fn is_muted(&mut self) -> Result<bool, String> {
+        if cfg!(test) {
+            return Err("disabled in tests".into());
+        }
+        let try_wpctl = || -> Result<bool, String> {
+            let output = crate::host::command("wpctl", &[("LC_ALL", "C")])
+                .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .map_err(|err| format!("wpctl: {err}"))?;
+            if !output.status.success() {
+                return Err(format!("wpctl exited with {}", output.status));
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            parse_wpctl_muted(&stdout).ok_or_else(|| format!("unexpected wpctl output: {}", stdout.trim()))
+        };
+        let try_pactl = || -> Result<bool, String> {
+            let output = crate::host::command("pactl", &[("LC_ALL", "C")])
+                .args(["get-sink-mute", "@DEFAULT_SINK@"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .map_err(|err| format!("pactl: {err}"))?;
+            if !output.status.success() {
+                return Err(format!("pactl exited with {}", output.status));
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            parse_pactl_muted(&stdout).ok_or_else(|| format!("unexpected pactl output: {}", stdout.trim()))
+        };
+        match self.tool {
+            Some(LinuxMuteTool::Wpctl) => try_wpctl(),
+            Some(LinuxMuteTool::Pactl) => try_pactl(),
+            None => match try_wpctl() {
+                Ok(muted) => {
+                    self.tool = Some(LinuxMuteTool::Wpctl);
+                    Ok(muted)
+                }
+                Err(wpctl_err) => match try_pactl() {
+                    Ok(muted) => {
+                        self.tool = Some(LinuxMuteTool::Pactl);
+                        Ok(muted)
+                    }
+                    Err(pactl_err) => Err(format!("{wpctl_err}; {pactl_err}")),
+                },
+            },
+        }
+    }
+
+    fn set_muted(&mut self, muted: bool) -> Result<(), String> {
+        if cfg!(test) {
+            return Ok(());
+        }
+        let arg = if muted { "1" } else { "0" };
+        let run_wpctl = || -> Result<(), String> {
+            let status = crate::host::command("wpctl", &[("LC_ALL", "C")])
+                .args(["set-mute", "@DEFAULT_AUDIO_SINK@", arg])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map_err(|err| format!("wpctl: {err}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("wpctl set-mute exited with {status}"))
+            }
+        };
+        let run_pactl = || -> Result<(), String> {
+            let status = crate::host::command("pactl", &[("LC_ALL", "C")])
+                .args(["set-sink-mute", "@DEFAULT_SINK@", arg])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map_err(|err| format!("pactl: {err}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("pactl set-sink-mute exited with {status}"))
+            }
+        };
+        match self.tool {
+            Some(LinuxMuteTool::Wpctl) => run_wpctl(),
+            Some(LinuxMuteTool::Pactl) => run_pactl(),
+            None => run_wpctl().or_else(|_| run_pactl()),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl SystemAudioMuteBackend for OsAudioMuteBackend {
+    fn is_muted(&mut self) -> Result<bool, String> {
+        if cfg!(test) {
+            return Err("disabled in tests".into());
+        }
+        let output = std::process::Command::new("osascript")
+            .args(["-e", "output muted of (get volume settings)"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_err(|err| format!("osascript: {err}"))?;
+        if !output.status.success() {
+            return Err(format!("osascript exited with {}", output.status));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_macos_muted(&stdout)
+            .ok_or_else(|| format!("unexpected osascript mute output: {}", stdout.trim()))
+    }
+
+    fn set_muted(&mut self, muted: bool) -> Result<(), String> {
+        if cfg!(test) {
+            return Ok(());
+        }
+        let script = if muted {
+            "set volume with output muted"
+        } else {
+            "set volume without output muted"
+        };
+        let status = std::process::Command::new("osascript")
+            .args(["-e", script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|err| format!("osascript: {err}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("osascript set volume exited with {status}"))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_mute_ffi {
+    unsafe extern "C" {
+        pub fn tpui_windows_get_output_muted() -> i32;
+        pub fn tpui_windows_set_output_muted(muted: i32) -> i32;
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl SystemAudioMuteBackend for OsAudioMuteBackend {
+    fn is_muted(&mut self) -> Result<bool, String> {
+        if cfg!(test) {
+            return Err("disabled in tests".into());
+        }
+        // SAFETY: self-contained COM helper that queries default audio render endpoint mute state.
+        match unsafe { win_mute_ffi::tpui_windows_get_output_muted() } {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err("Windows CoreAudio GetMute failed".into()),
+        }
+    }
+
+    fn set_muted(&mut self, muted: bool) -> Result<(), String> {
+        if cfg!(test) {
+            return Ok(());
+        }
+        // SAFETY: self-contained COM helper that sets default audio render endpoint mute state.
+        if unsafe { win_mute_ffi::tpui_windows_set_output_muted(i32::from(muted)) } == 0 {
+            Ok(())
+        } else {
+            Err("Windows CoreAudio SetMute failed".into())
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+impl SystemAudioMuteBackend for OsAudioMuteBackend {
+    fn is_muted(&mut self) -> Result<bool, String> {
+        Err("system audio mute unsupported on this platform".into())
+    }
+
+    fn set_muted(&mut self, _muted: bool) -> Result<(), String> {
+        Ok(())
+    }
+}
 
 fn next_dictation_id() -> String {
     let n = NEXT_DICTATION_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -124,6 +529,36 @@ fn candidate_backends() -> &'static [BackendSpec] {
     {
         &[]
     }
+}
+
+/// Measures three seconds of local input without opening a dictation stream.
+pub fn test_microphone(ctx: egui::Context) -> Arc<std::sync::OnceLock<Result<f32, String>>> {
+    let result = Arc::new(std::sync::OnceLock::new());
+    if cfg!(test) {
+        let _ = result.set(Err("Microphone capture is disabled in tests.".into()));
+        return result;
+    }
+    let reply = result.clone();
+    let worker = std::thread::Builder::new().name("mic-check".into()).spawn(move || {
+        let mic = MicCapture::start(None);
+        let end = Instant::now() + std::time::Duration::from_secs(3);
+        let mut peak: Option<f32> = None;
+        let measured = loop {
+            match mic.rx.recv_deadline(end) {
+                Ok(MicEvent::Frame(frame)) => peak = Some(peak.unwrap_or(0.0).max(frame.rms)),
+                Ok(MicEvent::BackendReady(_)) => {}
+                Ok(MicEvent::Unavailable(reason)) => break Err(reason),
+                Err(_) => break peak.ok_or_else(|| "No audio received. Check the input device and permissions.".to_owned()),
+            }
+        };
+        drop(mic);
+        let _ = reply.set(measured);
+        ctx.request_repaint();
+    });
+    if let Err(err) = worker {
+        let _ = result.set(Err(err.to_string()));
+    }
+    result
 }
 
 /// The thread that reads the microphone.
@@ -434,6 +869,10 @@ pub struct DictationController {
     pre_roll: VecDeque<Vec<u8>>,
     stream: Option<ActiveStream>,
     last_poll: Option<Instant>,
+    /// Whether to mute system audio output while actively recording dictation.
+    mute_output_while_dictating: bool,
+    output_mute_driver: Arc<dyn OutputMuteDriver>,
+    output_mute_guard: Option<OutputMuteGuard>,
 }
 
 impl Default for DictationController {
@@ -444,6 +883,10 @@ impl Default for DictationController {
 
 impl DictationController {
     pub fn new() -> Self {
+        Self::with_mute_output(true)
+    }
+
+    pub fn with_mute_output(mute_output_while_dictating: bool) -> Self {
         Self {
             capture: None,
             listen_mode: ListenMode::TapToTalk,
@@ -459,7 +902,38 @@ impl DictationController {
             pre_roll: VecDeque::with_capacity(PRE_ROLL_FRAMES),
             stream: None,
             last_poll: None,
+            mute_output_while_dictating,
+            output_mute_driver: default_output_mute_driver(),
+            output_mute_guard: None,
         }
+    }
+
+    /// Updates whether system audio output is muted during recording. Turning it off while
+    /// recording immediately releases the guard and restores audio output.
+    pub fn set_mute_output_while_dictating(&mut self, enabled: bool) {
+        self.mute_output_while_dictating = enabled;
+        if !enabled {
+            self.release_output_mute();
+        } else if self.phase == DictationPhase::Recording {
+            self.acquire_output_mute_if_enabled();
+        }
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "used in tests"))]
+    pub fn mute_output_while_dictating(&self) -> bool {
+        self.mute_output_while_dictating
+    }
+
+    fn acquire_output_mute_if_enabled(&mut self) {
+        if self.mute_output_while_dictating && self.output_mute_guard.is_none() {
+            self.output_mute_guard = Some(OutputMuteGuard::acquire(Arc::clone(
+                &self.output_mute_driver,
+            )));
+        }
+    }
+
+    fn release_output_mute(&mut self) {
+        self.output_mute_guard = None;
     }
 
     /// Whether the microphone or a dictation stream is currently active.
@@ -524,6 +998,7 @@ impl DictationController {
     /// Stops microphone capture and cancels any active dictation stream.
     pub fn stop_all(&mut self) -> Vec<DictationAction> {
         self.keep_mic_warm = false;
+        self.release_output_mute();
         let mut actions = Vec::new();
         if let Some(stream) = self.stream.take() {
             actions.push(DictationAction::SendCommand(
@@ -546,6 +1021,7 @@ impl DictationController {
 
     /// Releases mic unless `keep_mic_warm`.
     fn finish_session_state(&mut self) {
+        self.release_output_mute();
         if self.keep_mic_warm && self.capture.is_some() {
             self.phase = DictationPhase::Listening;
         } else {
@@ -590,6 +1066,7 @@ impl DictationController {
     }
 
     pub fn mute(&mut self) -> Vec<DictationAction> {
+        self.release_output_mute();
         let mut actions = self.cancel_current();
         if let Some(cap) = self.capture.take() {
             cap.shutdown();
@@ -601,6 +1078,7 @@ impl DictationController {
     }
 
     pub fn cancel_current(&mut self) -> Vec<DictationAction> {
+        self.release_output_mute();
         let mut actions = Vec::new();
         if let Some(stream) = self.stream.take() {
             actions.push(DictationAction::SendCommand(
@@ -618,12 +1096,14 @@ impl DictationController {
 
     pub fn finish_recording(&mut self) -> Vec<DictationAction> {
         let mut actions = Vec::new();
+        if self.phase != DictationPhase::Recording || self.stream.is_none() {
+            return actions;
+        }
+        // Recording has stopped; restore speaker output immediately while transcribing.
+        self.release_output_mute();
         let Some(stream) = self.stream.as_mut() else {
             return actions;
         };
-        if self.phase != DictationPhase::Recording {
-            return actions;
-        }
         // Flush remaining PCM as the final chunk before finishing.
         if !stream.pending_pcm.is_empty() {
             let chunk_bytes = std::mem::take(&mut stream.pending_pcm);
@@ -686,6 +1166,7 @@ impl DictationController {
         self.partial_text.clear();
         self.messages += 1;
         self.phase = DictationPhase::Recording;
+        self.acquire_output_mute_if_enabled();
         self.stream = Some(ActiveStream {
             id: id.clone(),
             acked: false,
@@ -954,6 +1435,7 @@ impl DictationController {
         }
         self.stream = None;
         self.partial_text.clear();
+        self.release_output_mute();
         if retryable && self.keep_mic_warm && self.capture.is_some() && self.listen_mode == ListenMode::HandsFree {
             // Brief retryable glitch (e.g., empty audio segment): return to listening quietly.
             self.phase = DictationPhase::Listening;
@@ -1195,5 +1677,218 @@ mod tests {
         ));
         assert!(!ctrl.is_active());
         assert_eq!(ctrl.phase, DictationPhase::Muted);
+    }
+
+    #[derive(Clone, Default)]
+    struct MockMuteState {
+        muted: bool,
+        query_count: usize,
+        set_calls: Vec<bool>,
+        fail_query: bool,
+        fail_mute: bool,
+    }
+
+    struct MockMuteBackend {
+        state: Arc<Mutex<MockMuteState>>,
+    }
+
+    impl SystemAudioMuteBackend for MockMuteBackend {
+        fn is_muted(&mut self) -> Result<bool, String> {
+            let mut s = self.state.lock().unwrap();
+            s.query_count += 1;
+            if s.fail_query {
+                return Err("mock query failure".into());
+            }
+            Ok(s.muted)
+        }
+
+        fn set_muted(&mut self, muted: bool) -> Result<(), String> {
+            let mut s = self.state.lock().unwrap();
+            s.set_calls.push(muted);
+            if muted && s.fail_mute {
+                return Err("mock mute failure".into());
+            }
+            s.muted = muted;
+            Ok(())
+        }
+    }
+
+    struct SyncMockMuteDriver {
+        machine: Mutex<MuteStateMachine<MockMuteBackend>>,
+    }
+
+    impl SyncMockMuteDriver {
+        fn new(state: Arc<Mutex<MockMuteState>>) -> Arc<Self> {
+            Arc::new(Self {
+                machine: Mutex::new(MuteStateMachine::new(MockMuteBackend { state })),
+            })
+        }
+    }
+
+    impl OutputMuteDriver for SyncMockMuteDriver {
+        fn acquire(&self, token: u64) {
+            self.machine.lock().unwrap().acquire(token);
+        }
+
+        fn release(&self, token: u64) {
+            self.machine.lock().unwrap().release(token);
+        }
+    }
+
+    fn controller_with_mock_mute(
+        enabled: bool,
+        initial_muted: bool,
+    ) -> (DictationController, Arc<Mutex<MockMuteState>>) {
+        let mock_state = Arc::new(Mutex::new(MockMuteState {
+            muted: initial_muted,
+            ..Default::default()
+        }));
+        let mut ctrl = DictationController::with_mute_output(enabled);
+        ctrl.output_mute_driver = SyncMockMuteDriver::new(Arc::clone(&mock_state));
+        (ctrl, mock_state)
+    }
+
+    #[test]
+    fn output_mute_mutes_unmuted_speakers_and_restores_on_finish_cancel_error_and_drop() {
+        let (mut ctrl, mock) = controller_with_mock_mute(true, false);
+
+        // 1. Finish recording restores speakers immediately when entering Transcribing.
+        let start = ctrl.begin_recording(true);
+        let id = match start.first() {
+            Some(DictationAction::SendCommand(UiCommand::DictationStreamStart {
+                dictation_id,
+                ..
+            })) => dictation_id.clone(),
+            other => panic!("expected start, got {other:?}"),
+        };
+        assert!(mock.lock().unwrap().muted);
+        assert_eq!(mock.lock().unwrap().set_calls, vec![true]);
+
+        let _ = ctrl.on_ack(&id, -1);
+        let _ = ctrl.ingest_frame(synthetic_frame(0.3, 440.0), true);
+        let _ = ctrl.finish_recording();
+        assert!(ctrl.is_transcribing());
+        assert!(!mock.lock().unwrap().muted, "speakers must unmute when recording stops");
+        assert_eq!(mock.lock().unwrap().set_calls, vec![true, false]);
+        let _ = ctrl.on_final(&id, "done".into());
+
+        // 2. Cancel restores speakers.
+        let _ = ctrl.begin_recording(true);
+        assert!(mock.lock().unwrap().muted);
+        let _ = ctrl.cancel_current();
+        assert!(!mock.lock().unwrap().muted);
+
+        // 3. Error (retryable and fatal) restores speakers.
+        for retryable in [true, false] {
+            let start = ctrl.begin_recording(true);
+            let err_id = match start.first() {
+                Some(DictationAction::SendCommand(UiCommand::DictationStreamStart {
+                    dictation_id,
+                    ..
+                })) => dictation_id.clone(),
+                other => panic!("expected start, got {other:?}"),
+            };
+            assert!(mock.lock().unwrap().muted);
+            ctrl.on_error(&err_id, "failed".into(), retryable);
+            assert!(!mock.lock().unwrap().muted);
+        }
+
+        // 4. RAII Drop while recording ALWAYS restores speakers.
+        let _ = ctrl.begin_recording(true);
+        assert!(mock.lock().unwrap().muted);
+        drop(ctrl);
+        assert!(!mock.lock().unwrap().muted, "drop must restore unmuted state");
+    }
+
+    #[test]
+    fn output_mute_never_unmutes_speakers_that_were_already_muted() {
+        let (mut ctrl, mock) = controller_with_mock_mute(true, true);
+
+        let _ = ctrl.begin_recording(true);
+        assert_eq!(mock.lock().unwrap().query_count, 1);
+        assert!(mock.lock().unwrap().set_calls.is_empty(), "must not mute already muted speakers");
+        assert!(mock.lock().unwrap().muted);
+
+        let _ = ctrl.cancel_current();
+        assert!(mock.lock().unwrap().set_calls.is_empty(), "must not unmute speakers that were already muted");
+        assert!(mock.lock().unwrap().muted);
+
+        let _ = ctrl.begin_recording(true);
+        drop(ctrl);
+        assert!(mock.lock().unwrap().set_calls.is_empty());
+        assert!(mock.lock().unwrap().muted);
+    }
+
+    #[test]
+    fn toggling_mute_output_while_dictating_off_skips_output_muting_completely() {
+        let (mut ctrl, mock) = controller_with_mock_mute(false, false);
+        assert!(!ctrl.mute_output_while_dictating());
+
+        let start = ctrl.begin_recording(true);
+        let id = match start.first() {
+            Some(DictationAction::SendCommand(UiCommand::DictationStreamStart {
+                dictation_id,
+                ..
+            })) => dictation_id.clone(),
+            other => panic!("expected start, got {other:?}"),
+        };
+        let _ = ctrl.on_ack(&id, -1);
+        let _ = ctrl.ingest_frame(synthetic_frame(0.3, 440.0), true);
+        let _ = ctrl.finish_recording();
+        let _ = ctrl.on_final(&id, "hello".into());
+        let _ = ctrl.stop_all();
+        drop(ctrl);
+
+        let state = mock.lock().unwrap();
+        assert_eq!(state.query_count, 0, "must not query OS audio when disabled");
+        assert!(state.set_calls.is_empty(), "must not call set_muted when disabled");
+        assert!(!state.muted);
+    }
+
+    #[test]
+    fn toggling_mute_output_off_mid_recording_restores_speakers_immediately() {
+        let (mut ctrl, mock) = controller_with_mock_mute(true, false);
+
+        let _ = ctrl.begin_recording(true);
+        assert!(mock.lock().unwrap().muted);
+        assert_eq!(mock.lock().unwrap().set_calls, vec![true]);
+
+        ctrl.set_mute_output_while_dictating(false);
+        assert!(!mock.lock().unwrap().muted, "turning off setting must restore speakers immediately");
+        assert_eq!(mock.lock().unwrap().set_calls, vec![true, false]);
+
+        // Finishing recording afterwards must not emit a duplicate unmute call.
+        let _ = ctrl.cancel_current();
+        assert_eq!(mock.lock().unwrap().set_calls, vec![true, false]);
+    }
+
+    #[test]
+    fn output_mute_backend_errors_do_not_leave_stale_restore_state() {
+        let (mut ctrl, mock) = controller_with_mock_mute(true, false);
+        mock.lock().unwrap().fail_query = true;
+        let _ = ctrl.begin_recording(true);
+        let _ = ctrl.cancel_current();
+        assert!(mock.lock().unwrap().set_calls.is_empty());
+
+        mock.lock().unwrap().fail_query = false;
+        mock.lock().unwrap().fail_mute = true;
+        let _ = ctrl.begin_recording(true);
+        let _ = ctrl.cancel_current();
+        assert_eq!(mock.lock().unwrap().set_calls, vec![true]);
+    }
+
+    #[test]
+    fn output_mute_parsers_handle_wpctl_pactl_and_macos_outputs() {
+        assert_eq!(parse_wpctl_muted("Volume: 0.65\n"), Some(false));
+        assert_eq!(parse_wpctl_muted("Volume: 0.65 [MUTED]\n"), Some(true));
+        assert_eq!(parse_wpctl_muted("error"), None);
+
+        assert_eq!(parse_pactl_muted("Mute: no\n"), Some(false));
+        assert_eq!(parse_pactl_muted("Mute: yes\n"), Some(true));
+        assert_eq!(parse_pactl_muted("invalid"), None);
+
+        assert_eq!(parse_macos_muted("true\n"), Some(true));
+        assert_eq!(parse_macos_muted("false\n"), Some(false));
+        assert_eq!(parse_macos_muted("missing value"), None);
     }
 }

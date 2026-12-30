@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -12,6 +13,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
 } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -20,6 +22,12 @@ import { observeDaemon, restart } from "./daemon.ts";
 import { daemonConfig, listenOwnership, processExecutable } from "./diagnostics.ts";
 import { fail } from "./errors.ts";
 import { replaceFile, replaceLink } from "./files.ts";
+import {
+  detectSortieBinary,
+  hasBundledPlugins,
+  isUnmigratedExistingPaseoHome,
+  syncBundledPlugins,
+} from "./plugins.ts";
 import { CONFIG, read } from "./settings.ts";
 
 export type Severity = "blocker" | "warning" | "info";
@@ -1293,20 +1301,35 @@ function linkBinary(linkPath: string, targetBinary: string, ctx: MigrateContext)
   }
 }
 
+function backupPathEntry(srcPath: string, backupPath: string): void {
+  const stat = safeLstat(srcPath);
+  if (!stat) return;
+  if (stat.isSymbolicLink()) {
+    symlinkSync(readlinkSync(srcPath), backupPath);
+  } else {
+    copyFileSync(srcPath, backupPath);
+  }
+}
+
 function backupAndReplaceLink(linkPath: string, targetBinary: string, ctx: MigrateContext): string {
   const backupPath = nextBackupPath(linkPath);
-  renameSync(linkPath, backupPath);
+  // Create backup first and swap via replaceLink/replaceFile so the launcher is never absent.
+  backupPathEntry(linkPath, backupPath);
   try {
     linkBinary(linkPath, targetBinary, ctx);
   } catch (error) {
-    try {
-      renameSync(backupPath, linkPath);
-    } catch {
-      // Keep original error.
-    }
+    rmSync(backupPath, { force: true });
     throw error;
   }
   return backupPath;
+}
+
+function releaseDesktopFile(dir: string): string | undefined {
+  for (const name of ["turbopaseo.desktop", "tpui.desktop"]) {
+    const file = join(dir, name);
+    if (existsSync(file)) return file;
+  }
+  return undefined;
 }
 
 function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): string | null {
@@ -1315,13 +1338,14 @@ function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): strin
   const appImageTarget = join(opt, "current", "tpui.AppImage");
   const uiTarget = existsSync(appImageTarget) ? appImageTarget : join(opt, "current", "tpui");
   const uiLink = join(bin, "tpui");
-  const uiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
+  const uiEntry = join(ctx.prefix, "share", "applications", "turbopaseo.desktop");
+  const legacyUiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
   if (!existsSync(uiTarget)) return null;
   mkdirSync(bin, { recursive: true });
   replaceLink(uiTarget, uiLink);
   let backupPath: string | null = null;
-  const desktopSrc = join(opt, "current", "tpui.desktop");
-  if (existsSync(desktopSrc)) {
+  const desktopSrc = releaseDesktopFile(join(opt, "current"));
+  if (desktopSrc !== undefined) {
     const entry = readFileSync(desktopSrc, "utf8")
       .replace(/^Exec=.*$/m, () => `Exec="${uiLink.replace(/["\\`$]/g, "\\$&").replace(/%/g, "%%")}"`)
       .replace(/^Icon=.*$/m, () => `Icon=${join(opt, "current", "tpui.png")}`)
@@ -1334,6 +1358,10 @@ function linkUiFiles(ctx: MigrateContext, backupUnmanagedDesktop = false): strin
       backupPath = nextBackupPath(uiEntry);
       replaceFile(backupPath, existing);
       replaceFile(uiEntry, entry);
+    }
+    const legacy = read(legacyUiEntry);
+    if (legacy !== undefined && legacy.includes(UI_MARKER)) {
+      rmSync(legacyUiEntry, { force: true });
     }
   }
   return backupPath;
@@ -1365,7 +1393,8 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
   const paseoLink = join(bin, win ? "paseo-tp.cmd" : "paseo-tp");
   const aliasLink = join(bin, win ? "paseo.cmd" : "paseo");
   const uiLink = join(bin, "tpui");
-  const uiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
+  const uiEntry = join(ctx.prefix, "share", "applications", "turbopaseo.desktop");
+  const legacyUiEntry = join(ctx.prefix, "share", "applications", "tpui.desktop");
   const installedBinary = installedPaseoIn(ctx);
 
   const addManual = (cmd: string | null) => {
@@ -1816,12 +1845,15 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     const uiTarget = safeReadlink(uiLink);
     const uiInfo = safeLstat(uiLink);
     const uiForeign = uiInfo !== undefined && (uiTarget === undefined || !uiTarget.startsWith(opt + "/"));
-    const desktopMissing = existsSync(join(opt, "current", "tpui.desktop")) && !existsSync(uiEntry);
+    const hasDesktopTemplate = releaseDesktopFile(join(opt, "current")) !== undefined;
+    const desktopMissing = hasDesktopTemplate && !existsSync(uiEntry);
     const existingDesktop = read(uiEntry);
     const desktopStale =
-      existsSync(join(opt, "current", "tpui.desktop")) &&
+      hasDesktopTemplate &&
       existingDesktop !== undefined &&
       !desktopExecMatches(existingDesktop, uiLink);
+    const legacyDesktop = read(legacyUiEntry);
+    const legacyManagedDesktop = hasDesktopTemplate && legacyDesktop !== undefined && legacyDesktop.includes(UI_MARKER);
     if (uiForeign) {
       const writable = isUserWritablePath(uiLink, ctx);
       const actionId = "links.backup_and_link_tpui";
@@ -1851,15 +1883,23 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               reversible: true,
               apply: () => {
                 const backupPath = nextBackupPath(uiLink);
-                renameSync(uiLink, backupPath);
-                linkUiFiles(ctx);
+                backupPathEntry(uiLink, backupPath);
+                try {
+                  linkUiFiles(ctx);
+                } catch (error) {
+                  rmSync(backupPath, { force: true });
+                  throw error;
+                }
                 return { backupPath, detail: `backed up to ${backupPath} and linked tpui` };
               },
             }
           : undefined,
       );
-    } else if (uiTarget !== expectedUi || desktopMissing || desktopStale) {
-      const writable = isUserWritablePath(uiLink, ctx) && isUserWritablePath(uiEntry, ctx);
+    } else if (uiTarget !== expectedUi || desktopMissing || desktopStale || legacyManagedDesktop) {
+      const writable =
+        isUserWritablePath(uiLink, ctx) &&
+        isUserWritablePath(uiEntry, ctx) &&
+        (!legacyManagedDesktop || isUserWritablePath(legacyUiEntry, ctx));
       const actionId = "links.relink_tpui";
       const needsDesktopBackup = desktopStale && existingDesktop !== undefined && !existingDesktop.includes(UI_MARKER);
       const desktopBackupPreview = needsDesktopBackup ? nextBackupPath(uiEntry) : null;
@@ -1873,9 +1913,11 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
               ? `${uiLink} is missing or stale`
               : desktopMissing
                 ? `Desktop menu entry missing: ${uiEntry}`
-                : `Desktop menu entry ${uiEntry} points outside ${uiLink}`,
-          detail: "Relinking tpui updates bin/tpui and share/applications/tpui.desktop to the active release.",
-          path: uiTarget !== expectedUi ? uiLink : uiEntry,
+                : desktopStale
+                  ? `Desktop menu entry ${uiEntry} points outside ${uiLink}`
+                  : `Legacy managed desktop menu entry still present: ${legacyUiEntry}`,
+          detail: "Relinking tpui updates bin/tpui and share/applications/turbopaseo.desktop to the active release.",
+          path: uiTarget !== expectedUi ? uiLink : desktopMissing || desktopStale ? uiEntry : legacyUiEntry,
           source: "tp",
           fixable: writable,
           action_id: writable ? actionId : null,
@@ -2510,6 +2552,19 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                 interrupts_daemon: false,
                 reversible: false,
                 apply: () => {
+                  // Re-verify inside the lock that no daemon started between plan and apply.
+                  if (installedBinary) {
+                    try {
+                      const live = ctx.observeDaemonFn(installedBinary, ["--home", ctx.paseoHome]);
+                      if (live.daemon.running && live.daemon.pid !== null) {
+                        fail("conflict", `refusing to remove socket ${full}: daemon PID ${live.daemon.pid} is now running`);
+                      }
+                    } catch (error) {
+                      if (error && typeof error === "object" && "code" in error && (error as { code?: unknown }).code === "conflict") {
+                        throw error;
+                      }
+                    }
+                  }
                   rmSync(full, { force: true });
                   return { backupPath: null, detail: `removed stale socket ${full}` };
                 },
@@ -3091,10 +3146,13 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
                   replaceFile(newUnitPath, renderNewSystemdUserUnit(ctx));
                   const reload = ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
                   if (reload.status !== 0) {
+                    rmSync(newUnitPath, { force: true });
                     fail("io", `systemctl --user daemon-reload failed: ${reload.stderr.trim()}`);
                   }
                   const enable = ctx.runCommand("systemctl", ["--user", "enable", "paseo.service"]);
                   if (enable.status !== 0) {
+                    rmSync(newUnitPath, { force: true });
+                    ctx.runCommand("systemctl", ["--user", "daemon-reload"]);
                     fail("io", `systemctl --user enable paseo.service failed: ${enable.stderr.trim()}`);
                   }
                   return {
@@ -3170,7 +3228,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
     if (existsSync(userAutostartDir)) {
       for (const entry of safeReaddir(userAutostartDir).sort()) {
         const lower = entry.toLowerCase();
-        if (!lower.includes("paseo") || lower.includes("tpui") || !lower.endsWith(".desktop")) continue;
+        if (!lower.includes("paseo") || lower.includes("tpui") || lower.includes("turbopaseo") || !lower.endsWith(".desktop")) continue;
         const full = join(userAutostartDir, entry);
         const content = read(full);
         if (content === undefined) continue;
@@ -3220,7 +3278,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       if (!existsSync(sysAutoDir)) continue;
       for (const entry of safeReaddir(sysAutoDir).sort()) {
         const lower = entry.toLowerCase();
-        if (!lower.includes("paseo") || lower.includes("tpui") || !lower.endsWith(".desktop")) continue;
+        if (!lower.includes("paseo") || lower.includes("tpui") || lower.includes("turbopaseo") || !lower.endsWith(".desktop")) continue;
         if (hiddenAutostarts.has(entry)) continue;
         const full = join(sysAutoDir, entry);
         addFinding({
@@ -3468,7 +3526,7 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
         category: "home",
         severity: "info",
         summary: "Deprecated daemon.serviceProxy key present in config.json",
-        detail: "daemon.serviceProxy is ignored by Paseo 0.23.0-tp and will be removed in a future release.",
+        detail: "Paseo ignores daemon.serviceProxy.",
         path: configPath,
         source: "paseo-home",
         fixable: false,
@@ -3631,6 +3689,57 @@ function inspectAndPlan(ctx: MigrateContext, options: MigrateOptions): {
       action_id: null,
       manual_command: null,
     });
+  }
+
+  // Bundled plugins left unseeded on an unmigrated existing Paseo home
+  if (activeRelease) {
+    const releaseDir = join(opt, activeRelease);
+    if (hasBundledPlugins(releaseDir) && isUnmigratedExistingPaseoHome(ctx.paseoHome)) {
+      const tag = readTagFile(join(releaseDir, ".tp-tag")) ?? activeRelease;
+      const pluginsDir = join(ctx.paseoHome, "plugins");
+      const writable = isUserWritablePath(ctx.paseoHome, ctx);
+      const actionId = "plugins.sync_bundled";
+      addFinding({
+        id: "plugins.bundled_unseeded",
+        category: "plugins",
+        severity: "info",
+        summary: `TurboPaseo bundled plugins have not been seeded into ${pluginsDir} yet`,
+        detail: "tp install leaves existing Paseo homes untouched until migration. Syncing copies bundled plugins into <home>/plugins and registers new ones in config.json without overwriting user-installed plugins.",
+        path: pluginsDir,
+        source: "plugins",
+        fixable: writable,
+        action_id: writable ? actionId : null,
+        manual_command: writable ? null : "tp plugins sync",
+      });
+      if (writable) {
+        actions.push({
+          id: actionId,
+          finding_id: "plugins.bundled_unseeded",
+          kind: "sync_bundled_plugins",
+          summary: `Seed TurboPaseo bundled plugins into ${pluginsDir}`,
+          path: pluginsDir,
+          backup_path: null,
+          interrupts_daemon: false,
+          reversible: true,
+          apply: () => {
+            const sync = syncBundledPlugins({
+              releaseDir,
+              paseoHome: ctx.paseoHome,
+              tag,
+              hasSortieBinary: () => detectSortieBinary(ctx.env, ctx.homeDir, ctx.platform),
+            });
+            const parts: string[] = [];
+            if (sync.seeded.length > 0) parts.push(`seeded ${sync.seeded.join(", ")}`);
+            if (sync.updated.length > 0) parts.push(`updated ${sync.updated.join(", ")}`);
+            if (sync.skippedUser.length > 0) parts.push(`preserved user-installed ${sync.skippedUser.join(", ")}`);
+            return {
+              backupPath: null,
+              detail: parts.length > 0 ? parts.join("; ") : "bundled plugins up to date",
+            };
+          },
+        });
+      }
+    }
   }
 
   // External plugins needing clang on native daemon

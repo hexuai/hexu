@@ -2,11 +2,11 @@
 
 use crate::ask::Ask;
 use crate::client::UiCommand;
+use crate::display::{plural, single_line_summary};
 use crate::icons::Icon;
 use crate::processes::terminal_is_idle;
 use crate::protocol::BackgroundWorkItem;
-use crate::state::{AppState, ConnectionState, plural};
-use crate::ui::widgets::single_line_summary;
+use crate::state::{AppState, ConnectionState};
 use crossbeam_channel::{Receiver, TryRecvError};
 use serde_json::Value;
 use std::path::Path;
@@ -471,6 +471,9 @@ impl AppState {
             Removal::Tab(agent_id) => self.stop_work_and_close_tab(agent_id),
             Removal::Workspace(workspace_id) => self.archive_workspace(workspace_id, true),
             Removal::Project(project_id) => {
+                if !self.pending_project_removals.insert(project_id.clone()) {
+                    return;
+                }
                 self.show_toast(format!("Removing {}", question.name));
                 self.ask(Ask::RemoveProject { project_id, force: true });
             }

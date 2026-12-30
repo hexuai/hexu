@@ -1,4 +1,7 @@
 use crate::config::{AgentStepsLevel, ChatDisplay, ContentWidthPreset};
+use crate::display::{
+    SUMMARY_LENGTH, format_duration_secs, home_relative, model_name, plural, single_line_summary,
+};
 use crate::flow;
 use crate::motion;
 use crate::pane::{self, Pane, Part};
@@ -10,9 +13,9 @@ use crate::protocol::{
 };
 use crate::session::{forget, kept_scroll, recall, recall_turn_open, remember, remember_flag};
 use crate::state::{
-    ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, QUIET_WORKING_THRESHOLD_SECS,
-    Reading, RemoteImageState, TimelineRow, TimelineRowKind, UserImage, format_duration_secs,
-    home_relative, model_name, open_key, plural, reading_key,
+    ActiveView, AgentEntry, AppState, ApprovalKey, ConnectionState, FOREGROUND_WAIT_WARNING_SECS,
+    QUIET_WORKING_THRESHOLD_SECS, Reading, RemoteImageState, TimelineRow, TimelineRowKind,
+    UserImage, is_shell_tool_call, is_tool_running_status, open_key, reading_key,
 };
 use crate::theme::{Palette, ui_font, ui_row};
 use crate::ui::better_paseo::{
@@ -25,13 +28,14 @@ use crate::ui::find;
 use crate::ui::fit;
 use crate::ui::question::{short_title, show_question};
 use crate::ui::settings;
+use crate::ui::subagents::state_color;
 use crate::ui::widgets::paint_shimmer_text;
 use crate::ui::widgets::{
-    CONTROL_HEIGHT, ButtonKind, IconButton, MenuRow, SUMMARY_LENGTH, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
+    CONTROL_HEIGHT, ButtonKind, IconButton, MenuRow, ScrollKey, TextButton, Tone, cached_no_wrap_galley,
     confirm_removal, context_menu, copy_button, diff_sign_width, empty_state, hairline, has_open_menu, hover_fill, label_at,
     menu_row, muted, notice, paint_cached_text, paint_file_icon, paint_hairline, paint_hover, paint_icon,
     paint_spinner, paint_status_indicator, paint_text_fades, paint_truncated_text, painted_fill, pointer_in,
-    row_galley_top, scroll_with_key, single_line_summary, tooltip, wrapped_galley, paint_pulsing_text,
+    row_galley_top, scroll_with_key, tooltip, wrapped_galley, paint_pulsing_text,
     menu_caption, menu_separator, truncated_galley,
 };
 use egui::{
@@ -129,6 +133,23 @@ impl AssistantQuote {
         }
     }
 
+    fn set_markdown_selection(ui: &Ui, row: egui::Id, text: Arc<str>) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let id = Self::id(ui.ctx());
+        ui.data_mut(|data| {
+            let selection = data.get_temp_mut_or_default::<Self>(id);
+            if selection.quote_held {
+                return;
+            }
+            selection.row = Some(row);
+            selection.text = Some(text);
+            selection.made_selection = true;
+            selection.row_rendered = true;
+        });
+    }
+
     fn show_button(
         ui: &mut Ui,
         p: &Palette,
@@ -218,7 +239,8 @@ impl egui::Plugin for AssistantQuoteSelection {
             .with_plugin(|state: &mut egui::text_selection::LabelSelectionState| {
                 state.has_selection()
             })
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || crate::markdown::has_active_selection(ctx);
         // The label selection plugin runs first and publishes the rendered selection here.
         let settled = if has_selection {
             ctx.output(|output| {
@@ -306,6 +328,8 @@ pub(super) struct RowContext<'a> {
     usage: Option<&'a AgentUsage>,
     session_metrics: &'a [AgentMetric],
     anim_time: f64,
+    /// Cached wall-clock Unix seconds for the current frame.
+    now_secs: i64,
     opts: TimelineOpts,
     /// Last turn still active (working or awaiting reply).
     live: bool,
@@ -566,23 +590,35 @@ fn show_no_selection(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                 }
             }
         }
-        _ => show_unconnected(ui, state, p),
+        _ => {
+            show_unconnected(ui, state, p);
+        }
     }
 }
 
-/// Placeholder before daemon data arrives.
-pub fn show_unconnected(ui: &mut Ui, state: &mut AppState, p: &Palette) {
-    match &state.connection {
-        ConnectionState::Connected(_) => {}
-        ConnectionState::Connecting(url) => {
-            empty_state(ui, p, Icon::Plug, "Connecting", url, None);
-        }
+/// Placeholder before daemon data arrives. Returns false, and shows nothing, while connected.
+pub fn show_unconnected(ui: &mut Ui, state: &mut AppState, p: &Palette) -> bool {
+    let clicked = unconnected_note(ui, p, &state.connection);
+    if clicked == Some(true) {
+        open_connection_settings(state);
+    }
+    clicked.is_some()
+}
+
+pub fn open_connection_settings(state: &mut AppState) {
+    settings::open_connection_section();
+    state.active_view = ActiveView::Settings;
+}
+
+/// Says that there is no connection, and why. Returns whether its button was clicked, or `None`
+/// while connected.
+pub fn unconnected_note(ui: &mut Ui, p: &Palette, connection: &ConnectionState) -> Option<bool> {
+    match connection {
+        ConnectionState::Connected(_) => None,
+        ConnectionState::Connecting(url) => Some(empty_state(ui, p, Icon::Plug, "Connecting", url, None)),
         ConnectionState::Disconnected(reason) => {
             let settings = TextButton::new(ButtonKind::Secondary, "Connection settings");
-            if empty_state(ui, p, Icon::Plug, "Not connected", reason, Some(settings)) {
-                settings::open_connection_section();
-                state.active_view = ActiveView::Settings;
-            }
+            Some(empty_state(ui, p, Icon::Plug, "Not connected", reason, Some(settings)))
         }
     }
 }
@@ -621,6 +657,7 @@ pub fn show_timeline_for(
     }
     let p = state.palette;
     let anim_time = state.anim_time();
+    let now_secs = state.frame_now_secs;
     find::prepare(state, &agent_id);
     let agent = state.agents.get(&agent_id).map(|a| &a.snapshot);
     let permissions = agent
@@ -670,6 +707,24 @@ pub fn show_timeline_for(
     let selected_execution_row = ui.data(|data| data.get_temp(profile_id));
     let execution_selection = Cell::new(selected_execution_row);
     let execution_jump = Cell::new(None);
+    let pending_jump = is_active_pane
+        .then(|| {
+            state
+                .pending_timeline_jump
+                .take_if(|(aid, _)| aid == &agent_id)
+                .map(|(_, row_id)| row_id)
+        })
+        .flatten();
+    if let Some(row_id) = pending_jump {
+        execution_selection.set(Some(row_id));
+        execution_jump.set(Some(row_id));
+        toggled.set(true);
+        if let Some(idx) = tl.rows.iter().position(|r| r.id == row_id)
+            && let Some(user_idx) = tl.last_user_index(idx)
+        {
+            remember(&turn_key(tl.rows[user_idx].id), true);
+        }
+    }
     let timeline_action = RefCell::new(None);
     let remote_image_requests = RefCell::new(Vec::new());
     let provider_subagents = state
@@ -685,12 +740,13 @@ pub fn show_timeline_for(
         providers: &state.providers,
         provider: agent.map(|a| a.provider.as_str()),
         model: agent.and_then(|a| {
-            Some(model_name(&state.providers, &a.provider, a.model.as_deref()?).to_owned())
+            Some(model_name(&state.providers, &a.provider, a.model.as_deref()?).into_owned())
         }),
         thinking: agent.and_then(|a| thinking_name(&state.providers, a)),
         usage: agent.and_then(|a| a.last_usage.as_ref()),
         session_metrics: agent.map_or(&[], |a| &a.session_metrics),
         anim_time,
+        now_secs,
         opts,
         live: running || !permissions.is_empty(),
         quiet_secs,
@@ -742,6 +798,10 @@ pub fn show_timeline_for(
     } else {
         (tl.stick_to_bottom, tl.to_end_seq, std::mem::take(&mut tl.to_end))
     };
+    if pending_jump.is_some() {
+        pane_stick = false;
+        jump_to_end = false;
+    }
 
     let was_visible = flow::stays(list.with("visible"));
     let estimated_rows_id = list.with("estimated_rows");
@@ -1064,7 +1124,7 @@ fn show_provider_subagent_timeline(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|id| format!("{} subagent", crate::state::provider_label_cow(id)))
+            .map(|id| format!("{} subagent", crate::display::provider_label_cow(id)))
             .unwrap_or_else(|| "Internal subagent".to_owned())
     };
     let about = if desc.as_ref().is_some_and(ProviderSubagentDescriptor::is_swarm) {
@@ -1150,6 +1210,7 @@ fn show_provider_subagent_timeline(
         usage: None,
         session_metrics: &[],
         anim_time,
+        now_secs: state.frame_now_secs,
         opts,
         live: running,
         quiet_secs: None,
@@ -1357,7 +1418,7 @@ fn scroll_to_bottom_button(
     painter.rect_filled(rect.shrink(1.0), radius, hover_fill(p).gamma_multiply(glow));
     let arrow = Pos2::new(rect.left() + 17.0, center.y);
     let progress = (1.0 - below / scroll_range.max(1.0)).clamp(0.0, 1.0);
-    let ring = if unseen { tint } else { p.accent };
+    let ring = if unseen { tint } else { p.accent_text() };
     // The Windows 2000 theme has a scroll bar that says the same.
     if !p.win2k {
         painter.circle_stroke(arrow, 9.5, Stroke::new(1.5, ring.gamma_multiply(0.22)));
@@ -2016,7 +2077,7 @@ fn show_next_row(
             let active = end.is_none() && ctx.live;
             let folds = ctx.opts.display == ChatDisplay::CollapseTurns && folded_until(rows, i + 1, ctx.live).is_some();
             let above = ui.cursor().top();
-            match execution_timeline::show(ui, ctx.p, &rows[i], turn_rows, active) {
+            match execution_timeline::show(ui, ctx.p, &rows[i], turn_rows, active, ctx.opts.tool_icons) {
                 execution_timeline::Action::Jump(row) => {
                     remember(&turn_key(rows[i].id), true);
                     ctx.execution_selection.set(Some(row));
@@ -2082,6 +2143,7 @@ fn show_turn_header(
         is_path: false,
         diff_stats: (0, 0),
         running: false,
+        running_badge: None,
         failed: false,
         interrupted: false,
     };
@@ -2093,8 +2155,12 @@ fn show_turn_header(
     open
 }
 
-fn is_tool_running_status(status: &str) -> bool {
-    matches!(status, "running" | "in_progress" | "pending")
+/// Formats the live elapsed badge for an in-progress shell tool call card.
+pub(crate) fn format_running_tool_badge(elapsed_secs: Option<i64>) -> String {
+    match elapsed_secs.filter(|&s| s > 0) {
+        Some(secs) => format!("Running · {}", format_duration_secs(secs)),
+        None => "Running".to_owned(),
+    }
 }
 
 /// Running/unfinished/failed counts for a tool group (empty when all done).
@@ -2141,7 +2207,7 @@ fn show_working(
     let cy = rect.center().y;
     let icon_pos = Pos2::new(rect.left() + ICON_X, cy);
     if is_quiet {
-        paint_icon(ui, Icon::CircleAlert, icon_pos, 15.0, p.status_warning);
+        paint_icon(ui, Icon::TriangleAlert, icon_pos, 15.0, p.status_warning);
     } else {
         paint_spinner(ui.painter(), icon_pos, 5.5, p.dot_running, ctx.anim_time);
     }
@@ -2225,7 +2291,11 @@ fn show_row(
             find::enter_row(None);
             if ctx.opts.quote_actions {
                 let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
-                AssistantQuote::observe_row(ui, AssistantQuote::row_id(ui, ctx.agent_id, row.id), body);
+                let row_quote = AssistantQuote::row_id(ui, ctx.agent_id, row.id);
+                AssistantQuote::observe_row(ui, row_quote, body);
+                if let Some(selected) = md.active_selection_text(ui) {
+                    AssistantQuote::set_markdown_selection(ui, row_quote, selected);
+                }
             }
             if with_footer {
                 ui.add_space(6.0);
@@ -2490,9 +2560,10 @@ fn show_user_message(
     let mut parsed = parsed
         .as_ref()
         .map(|parsed| parsed.lock().unwrap_or_else(PoisonError::into_inner));
+    let text_palette = p.on_card();
     let paragraph = parsed
         .as_mut()
-        .and_then(|md| md.single_paragraph_galley(ui, p, style.font_size, max_text));
+        .and_then(|md| md.single_paragraph_galley(ui, &text_palette, style.font_size, max_text));
     let galley = (!markdown && !text.is_empty()).then(|| {
         let body = Weight::Regular.font_id(ctx.opts.content_font_size);
         wrapped_galley(ui, text, body, p.foreground, max_text)
@@ -2545,9 +2616,9 @@ fn show_user_message(
         let mut has_above = false;
         if let Some(md) = parsed.as_mut() {
             if let Some(galley) = paragraph {
-                md.render_single_paragraph(ui, p, galley, ctx.cwd);
+                md.render_single_paragraph(ui, &text_palette, galley, ctx.cwd);
             } else {
-                md.render(ui, p, style, ctx.cwd);
+                md.render(ui, &text_palette, style, ctx.cwd);
             }
             has_above = true;
         } else if let Some(galley) = galley {
@@ -2718,13 +2789,15 @@ fn show_message_footer(
         parts.push((None, format!("{} reported", format_cost(cost))));
     }
     let color = p.foreground_extra_muted;
+    // The icons of Windows 2000 have 16 pixels.
+    let mark = if p.win2k { 16.0 } else { 12.0 };
     let mut x = child.cursor().left();
     let line = Rect::from_x_y_ranges(x..=row.right(), row.y_range());
     for (i, (icon, text)) in parts.into_iter().enumerate() {
         let font = ui_font(Weight::Regular, 12.0);
         let dot = if i > 0 { 12.0 } else { 0.0 };
         let galley = cached_no_wrap_galley(ui.painter(), &text, font, color);
-        let icon_w = if icon.is_some() { 18.0 } else { 0.0 };
+        let icon_w = if icon.is_some() { mark + 6.0 } else { 0.0 };
         if x + dot + icon_w + galley.size().x > row.right() {
             break;
         }
@@ -2733,7 +2806,7 @@ fn show_message_footer(
             x += dot - 2.0;
         }
         if let Some(icon) = icon {
-            paint_icon(ui, icon, Pos2::new(x + 7.0, row.center().y), 12.0, color);
+            paint_icon(ui, icon, Pos2::new(x + 1.0 + mark / 2.0, row.center().y), mark, color);
             x += icon_w;
         }
         let at = Pos2::new(x, row_galley_top(ui.painter(), row.center().y, &galley));
@@ -2767,7 +2840,7 @@ fn summary_metrics<'a>(
         .filter_map(|label| {
             let metric = metrics.iter().find(|m| m.label.eq_ignore_ascii_case(label))?;
             let value = metric_value(ctx.providers, ctx.provider, metric);
-            Some((None, if label == "Cache" { format!("{value} cached") } else { value.to_owned() }))
+            Some((None, if label == "Cache" { format!("{value} cached") } else { value.into_owned() }))
         })
 }
 
@@ -2776,11 +2849,11 @@ fn metric_value<'a>(
     providers: &'a [ProviderSnapshotEntry],
     provider: Option<&str>,
     metric: &'a AgentMetric,
-) -> &'a str {
+) -> std::borrow::Cow<'a, str> {
     if metric.label.eq_ignore_ascii_case("Model") {
         model_name(providers, provider.unwrap_or_default(), &metric.value)
     } else {
-        &metric.value
+        metric.value.as_str().into()
     }
 }
 
@@ -2828,7 +2901,7 @@ fn show_metric_table(ui: &mut Ui, ctx: &RowContext<'_>, metrics: &[AgentMetric])
             _ => None,
         };
         let value = metric_value(ctx.providers, ctx.provider, metric);
-        show_metric(ui, ctx.p, &metric.label, value, tone);
+        show_metric(ui, ctx.p, &metric.label, &value, tone);
     }
 }
 
@@ -2901,7 +2974,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
     let p = ctx.p;
     let id = group[0].id;
     let row_ids: Vec<u64> = group.iter().map(|row| row.id).collect();
-    let (mut running, mut failed, mut unfinished) = (None, 0, 0);
+    let (mut running, mut running_shell_badge, mut failed, mut unfinished) = (None, None, 0, 0);
     let mut files: BTreeMap<String, EditedFile> = BTreeMap::new();
     for row in &*group {
         let TimelineRowKind::ToolCall {
@@ -2910,6 +2983,7 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
             summary,
             detail,
             error,
+            timing,
             diff_stats,
             ..
         } = &row.kind
@@ -2920,6 +2994,23 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
             if ctx.live {
                 let (target, _) = tool_target(summary, detail.as_ref(), ctx.cwd);
                 running = Some(format!("{name}  {target}"));
+                if is_shell_tool_call(name, detail.as_ref()) {
+                    let started_secs = timing
+                        .start_ms
+                        .map(|ms| ms.div_euclid(1000))
+                        .or(row.ts_secs);
+                    let last_output_secs = timing
+                        .last_update_ms
+                        .map(|ms| ms.div_euclid(1000))
+                        .or(started_secs);
+                    let elapsed = started_secs
+                        .map(|s| ctx.now_secs.saturating_sub(s).max(0));
+                    let quiet = last_output_secs
+                        .map(|s| ctx.now_secs.saturating_sub(s).max(0))
+                        .or(elapsed);
+                    let warn = quiet.is_some_and(|s| s >= FOREGROUND_WAIT_WARNING_SECS);
+                    running_shell_badge = Some((format_running_tool_badge(elapsed), warn));
+                }
             } else {
                 unfinished += 1;
             }
@@ -3003,6 +3094,22 @@ fn show_work_card(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>) 
         if !inline {
             tooltip(resp, p, "Show failed calls", None);
         }
+    }
+    if let Some((badge_text, warn)) = &running_shell_badge {
+        pane::changes_in(1);
+        let tone = if *warn { Tone::Warning } else { Tone::Info };
+        let font = ui_font(Weight::Medium, 11.0);
+        let text = cached_no_wrap_galley(ui.painter(), badge_text, font, tone.color(p));
+        let size = Vec2::new((text.size().x + 12.0).ceil(), ui_row(18.0));
+        let badge = Rect::from_min_size(Pos2::new(right - size.x, cy - size.y * 0.5), size);
+        ui.painter()
+            .rect_filled(badge, CornerRadius::same(5), tone.badge_fill(p));
+        let at = Pos2::new(
+            badge.center().x - text.size().x * 0.5,
+            row_galley_top(ui.painter(), badge.center().y, &text),
+        );
+        ui.painter().galley(at, text, tone.color(p));
+        right = badge.left() - 10.0;
     }
     if unfinished > 0 && running.is_none() {
         let font = ui_font(Weight::Medium, 11.0);
@@ -3268,6 +3375,8 @@ pub(super) struct RowHeader<'a> {
     pub(super) note: &'a str,
     pub(super) diff_stats: (usize, usize),
     pub(super) running: bool,
+    /// Live right-aligned elapsed badge `(text, warning)` for running shell tool calls.
+    pub(super) running_badge: Option<(String, bool)>,
     pub(super) failed: bool,
     pub(super) interrupted: bool,
 }
@@ -3492,6 +3601,20 @@ fn paint_row_header(
         )
             .width()
             + 12.0;
+    } else if let Some((badge_text, warn)) = &header.running_badge {
+        let tone = if *warn { Tone::Warning } else { Tone::Info };
+        let font = ui_font(Weight::Medium, 11.0);
+        let text = cached_no_wrap_galley(ui.painter(), badge_text, font, tone.color(p));
+        let size = Vec2::new((text.size().x + 12.0).ceil(), ui_row(18.0));
+        let badge = Rect::from_min_size(Pos2::new(right - size.x, cy - size.y * 0.5), size);
+        ui.painter()
+            .rect_filled(badge, CornerRadius::same(5), tone.badge_fill(p));
+        let at = Pos2::new(
+            badge.center().x - text.size().x * 0.5,
+            row_galley_top(ui.painter(), badge.center().y, &text),
+        );
+        ui.painter().galley(at, text, tone.color(p));
+        right = badge.left() - 10.0;
     } else {
         right -= paint_diff_stats(ui, p, right, cy, header.diff_stats);
     }
@@ -3569,6 +3692,7 @@ fn show_tool_group(ui: &mut Ui, group: &mut [TimelineRow], ctx: &RowContext<'_>)
         is_path: false,
         diff_stats: (0, 0),
         running: running > 0,
+        running_badge: None,
         failed: false,
         interrupted: false,
     };
@@ -3604,6 +3728,7 @@ fn show_reasoning(
         is_path: false,
         diff_stats: (0, 0),
         running: false,
+        running_badge: None,
         failed: false,
         interrupted: false,
     };
@@ -3618,7 +3743,7 @@ fn show_reasoning(
             };
             egui::Frame::new()
                 .inner_margin(Margin::symmetric(12, 10))
-                .show(ui, |ui| md.render(ui, ctx.p, style, ctx.cwd));
+                .show(ui, |ui| md.render(ui, &ctx.p.on_card(), style, ctx.cwd));
         });
     });
     if clicked {
@@ -3939,12 +4064,7 @@ pub(super) fn show_linked_subagents(
                                 Some(model) => format!("{} · {}", desc.state_label(), model),
                                 None => desc.state_label().to_owned(),
                             };
-                            let meta_color = match desc.agent_status() {
-                                AgentStatus::Running => p.dot_running,
-                                AgentStatus::Failed => p.dot_danger,
-                                AgentStatus::RateLimited => p.dot_rate_limit,
-                                _ => p.foreground_muted,
-                            };
+                            let meta_color = state_color(p, desc.agent_status(), p.surface1);
                             ui.label(
                                 egui::RichText::new(meta)
                                     .font(ui_font(Weight::Regular, 12.0))
@@ -3972,9 +4092,9 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
         summary,
         detail,
         error,
+        timing,
         diff_stats,
         expanded,
-        ..
     } = &mut row.kind
     else {
         return;
@@ -4034,6 +4154,25 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
     let icon = tool_row_icon(effective_label, detail.as_ref(), ctx.opts.tool_icons);
     let is_running = ctx.live && is_tool_running_status(status);
     let interrupted = !ctx.live && is_tool_running_status(status);
+    let running_badge = if is_running && is_shell_tool_call(name, detail.as_ref()) {
+        pane::changes_in(1);
+        let started_secs = timing
+            .start_ms
+            .map(|ms| ms.div_euclid(1000))
+            .or(row.ts_secs);
+        let last_output_secs = timing
+            .last_update_ms
+            .map(|ms| ms.div_euclid(1000))
+            .or(started_secs);
+        let elapsed = started_secs.map(|s| ctx.now_secs.saturating_sub(s).max(0));
+        let quiet = last_output_secs
+            .map(|s| ctx.now_secs.saturating_sub(s).max(0))
+            .or(elapsed);
+        let warn = quiet.is_some_and(|s| s >= FOREGROUND_WAIT_WARNING_SECS);
+        Some((format_running_tool_badge(elapsed), warn))
+    } else {
+        None
+    };
     let header = RowHeader {
         icon,
         label: effective_label,
@@ -4042,6 +4181,7 @@ fn show_tool_call(ui: &mut Ui, row: &mut TimelineRow, ctx: &RowContext<'_>) {
         is_path,
         diff_stats: *diff_stats,
         running: is_running,
+        running_badge,
         failed,
         interrupted,
     };
@@ -4288,7 +4428,17 @@ pub(super) fn show_known_detail(
             if drew.replace(true) {
                 show_rule(ui, style);
             }
-            show_diff(ui, d, style);
+            if p.win2k && style.wrap {
+                // A sunken field, like the code in the other parts of the card.
+                egui::Frame::new()
+                    .outer_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 })
+                    .fill(p.on_card().surface2)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(Margin::same(1))
+                    .show(ui, |ui| show_diff(ui, d, style));
+            } else {
+                show_diff(ui, d, style);
+            }
         }
         if let Some(body) = detail_body(d).filter(|s| !s.trim().is_empty()) {
             let allow_md = !is_code_or_shell_tool(d);
@@ -4794,7 +4944,7 @@ mod tests {
         }]))
         .expect("providers");
         let metric = |label: &str, value: &str| AgentMetric { label: label.into(), value: value.into(), tone: None };
-        let told = |metric: &AgentMetric| metric_value(&providers, Some("codex"), metric).to_owned();
+        let told = |metric: &AgentMetric| metric_value(&providers, Some("codex"), metric).into_owned();
         assert_eq!(told(&metric("Model", "gpt-9-sol")), "GPT-9 Sol");
         assert_eq!(told(&metric("Model", "older-model")), "older-model");
         assert_eq!(told(&metric("Tokens", "gpt-9-sol")), "gpt-9-sol");
@@ -4898,6 +5048,81 @@ mod tests {
             frame(vec![button(first_quote, false)]).4.as_deref(),
             Some("First **selected** tail")
         );
+    }
+
+    #[test]
+    fn assistant_quote_uses_cross_block_markdown_selection() {
+        let ctx = egui::Context::default();
+        ctx.add_plugin(AssistantQuoteSelection);
+        let palette = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = MdStyle {
+            font_size: 14.0,
+            code_font_size: 13.0,
+            muted: false,
+        };
+        let mut md = CachedMarkdown::from_text("First block alpha.\n\nSecond block beta.\n".into());
+        let mut time = 0.0;
+        let find_edge = |out: &egui::FullOutput, needle: &str, at_end: bool| -> Option<Pos2> {
+            fn in_shape(shape: &Shape, needle: &str, at_end: bool) -> Option<Pos2> {
+                match shape {
+                    Shape::Text(text) => {
+                        let full = text.galley.text();
+                        let byte_idx = full.find(needle)?;
+                        let target = if at_end { byte_idx + needle.len() } else { byte_idx };
+                        let char_idx = full[..target].chars().count();
+                        let pos = text
+                            .galley
+                            .pos_from_cursor(egui::text::CCursor::new(char_idx));
+                        Some(text.pos + pos.center().to_vec2())
+                    }
+                    Shape::Vec(shapes) => shapes.iter().find_map(|s| in_shape(s, needle, at_end)),
+                    _ => None,
+                }
+            }
+            out.shapes.iter().find_map(|c| in_shape(&c.shape, needle, at_end))
+        };
+        let mut frame = |events| {
+            time += 0.05;
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            let mut quote_btn = Pos2::ZERO;
+            let mut quoted = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                let top = ui.cursor().left_top();
+                let width = ui.available_width();
+                md.render(ui, &palette, style, None);
+                let body = Rect::from_min_max(top, Pos2::new(top.x + width, ui.cursor().top()));
+                let row = AssistantQuote::row_id(ui, "md_quote_test", 1);
+                AssistantQuote::observe_row(ui, row, body);
+                if let Some(selected) = md.active_selection_text(ui) {
+                    AssistantQuote::set_markdown_selection(ui, row, selected);
+                }
+                let (button, text) = AssistantQuote::show_button(ui, &palette, row, &md.source);
+                quote_btn = button.rect.center();
+                quoted = text;
+            });
+            out.textures_delta.clear();
+            (out, quote_btn, quoted)
+        };
+        let btn = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (out, quote_btn, _) = frame(vec![]);
+        let start = find_edge(&out, "alpha.", false).expect("alpha");
+        let end = find_edge(&out, "Second", true).expect("Second");
+        frame(vec![egui::Event::PointerMoved(start), btn(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![egui::Event::PointerMoved(end), btn(end, false)]);
+        frame(vec![egui::Event::PointerMoved(quote_btn), btn(quote_btn, true)]);
+        let (_, _, quoted) = frame(vec![egui::Event::PointerMoved(quote_btn), btn(quote_btn, false)]);
+        assert_eq!(quoted.as_deref(), Some("alpha.\nSecond"));
     }
 
     #[test]
@@ -5428,6 +5653,9 @@ mod tests {
         assert_eq!(tool_icon("SendMessage", None), Icon::MessageSquare);
         assert_eq!(tool_icon("send_input", None), Icon::MessageSquare);
         assert_eq!(tool_icon("send_message", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("post_message", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("Board post", None), Icon::MessageSquare);
+        assert_eq!(tool_icon("Read board", None), Icon::MessageSquare);
         assert_eq!(tool_icon("wait_agent", None), Icon::Clock);
         assert_eq!(tool_icon("close_agent", None), Icon::CircleStop);
         assert_eq!(tool_icon("TaskStop", None), Icon::CircleStop);
@@ -5522,6 +5750,7 @@ mod tests {
                     usage: None,
                     session_metrics: &[],
                     anim_time: 0.0,
+                    now_secs: 0,
                     opts,
                     live: false,
                     quiet_secs: None,
@@ -5777,6 +6006,7 @@ mod tests {
                     usage: None,
                     session_metrics: &[],
                     anim_time: 0.0,
+                    now_secs: 0,
                     opts,
                     live: false,
                     quiet_secs: None,
@@ -5982,6 +6212,7 @@ mod tests {
                     usage: None,
                     session_metrics: &[],
                     anim_time: 0.0,
+                    now_secs: 0,
                     opts,
                     live,
                     quiet_secs: None,
@@ -6028,5 +6259,212 @@ mod tests {
             !live_texts.iter().any(|t| t.contains("unfinished")),
             "live work card must not mark active tool unfinished, got: {live_texts:?}"
         );
+    }
+
+    #[test]
+    fn running_shell_tool_card_displays_live_elapsed_badge_and_hides_when_completed() {
+        assert_eq!(format_running_tool_badge(None), "Running");
+        assert_eq!(format_running_tool_badge(Some(0)), "Running");
+        assert_eq!(format_running_tool_badge(Some(42)), "Running · 42s");
+        assert_eq!(format_running_tool_badge(Some(125)), "Running · 2m 5s");
+
+        let ctx = egui::Context::default();
+        let p = crate::theme::Palette::for_theme(crate::theme::ThemeKind::PaseoDark);
+        let opts = TimelineOpts {
+            content_width: ContentWidthPreset::default(),
+            user_bubble_percent: 82,
+            content_font_size: 14.0,
+            code_font_size: 13.0,
+            auto_expand_reasoning: false,
+            display: ChatDisplay::Full,
+            message_gap: 16.0,
+            tool_gap: 4.0,
+            agent_steps: Some(AgentStepsLevel::Detailed),
+            tool_icons: true,
+            open_failed_calls: false,
+            block_details_panel: false,
+            rich_turn_footer: false,
+            quote_actions: false,
+        };
+        let agents = HashMap::new();
+        let remote_images = HashMap::new();
+
+        let render_row = |row: &mut TimelineRow, live: bool, now_secs: i64| -> Vec<(String, Option<Color32>)> {
+            let toggled = Cell::new(false);
+            let wanted_top = Cell::new(None);
+            let first = Cell::new(None);
+            let action = RefCell::new(None);
+            let remote_image_requests = RefCell::new(Vec::new());
+            let exec_sel = Cell::new(None);
+            let exec_jump = Cell::new(None);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let anchor = Anchor::of(ui, egui::Id::unique(("shell_badge_test", live, now_secs)));
+                    let row_ctx = RowContext {
+                        p: &p,
+                        agent_id: "agent-shell",
+                        agents: &agents,
+                        provider_subagents: &[],
+                        cwd: Some("/repo"),
+                        providers: &[],
+                        provider: None,
+                        model: None,
+                        thinking: None,
+                        usage: None,
+                        session_metrics: &[],
+                        anim_time: 0.0,
+                        now_secs,
+                        opts,
+                        live,
+                        quiet_secs: None,
+                        toggled: &toggled,
+                        wanted: None,
+                        wanted_top: &wanted_top,
+                        first: &first,
+                        anchor: &anchor,
+                        action: &action,
+                        remote_images: &remote_images,
+                        remote_image_requests: &remote_image_requests,
+                        find_active: false,
+                        execution_selection: &exec_sel,
+                        execution_jump: &exec_jump,
+                    };
+                    show_tool_call(ui, row, &row_ctx);
+                },
+            );
+            out.textures_delta.clear();
+            out.shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.galley.job.sections.first().map(|s| s.format.color),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let mut row = TimelineRow {
+            id: 42,
+            time: "10:00".into(),
+            ts_secs: Some(1_000),
+            last_height: 0.0,
+            kind: TimelineRowKind::ToolCall {
+                call_id: "sh-1".into(),
+                name: "Shell".into(),
+                status: "running".into(),
+                summary: "cargo test --locked".into(),
+                detail: Some(ToolCallDetail {
+                    kind: "shell".into(),
+                    command: Some("cargo test --locked".into()),
+                    ..Default::default()
+                }),
+                error: None,
+                timing: crate::state::ToolTiming {
+                    start_ms: Some(1_000_000),
+                    last_update_ms: Some(1_000_000),
+                    finish_ms: None,
+                },
+                diff_stats: (0, 0),
+                expanded: false,
+            },
+            turn_id: None,
+            turn_metrics: Vec::new(),
+        };
+
+        // 18s live -> Running · 18s in Tone::Info color.
+        let at_18s = render_row(&mut row, true, 1_018);
+        assert!(
+            at_18s.iter().any(|(t, c)| t == "Running · 18s" && *c == Some(Tone::Info.color(&p))),
+            "expected info-tinted Running · 18s badge, got {at_18s:?}"
+        );
+
+        // 42s live -> Running · 42s in Tone::Warning color.
+        let at_42s = render_row(&mut row, true, 1_042);
+        assert!(
+            at_42s.iter().any(|(t, c)| t == "Running · 42s" && *c == Some(Tone::Warning.color(&p))),
+            "expected warning-tinted Running · 42s badge, got {at_42s:?}"
+        );
+
+        // Not live -> shows Unfinished, not Running badge.
+        let idle = render_row(&mut row, false, 1_042);
+        assert!(idle.iter().any(|(t, _)| t == "Unfinished"));
+        assert!(!idle.iter().any(|(t, _)| t.starts_with("Running")));
+
+        // Completed -> no Running badge.
+        if let TimelineRowKind::ToolCall { status, .. } = &mut row.kind {
+            *status = "completed".into();
+        }
+        let completed = render_row(&mut row, true, 1_045);
+        assert!(!completed.iter().any(|(t, _)| t.starts_with("Running")));
+    }
+
+    #[test]
+    fn pending_timeline_jump_consumes_request_and_expands_running_tool_row() {
+        let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
+        state.connection = ConnectionState::Connected(Default::default());
+        state.agents.get_mut("agent-0").unwrap().snapshot.status = "running".into();
+        let mut tl = crate::state::AgentTimeline::new("agent-0");
+        tl.loaded = true;
+        tl.push_item(
+            crate::protocol::TimelineItem::ToolCall {
+                call_id: "jump-sh-1".into(),
+                name: "Bash".into(),
+                mcp: None,
+                status: "running".into(),
+                error: None,
+                detail: Some(ToolCallDetail {
+                    kind: "shell".into(),
+                    command: Some("cargo test --locked".into()),
+                    ..Default::default()
+                }),
+                metadata: None,
+            },
+            "2026-12-30T10:00:00Z",
+            Some(1),
+        );
+        let row_id = tl.rows[0].id;
+        state.timelines.insert("agent-0".into(), tl);
+        state.pending_timeline_jump = Some(("agent-0".into(), row_id));
+
+        let opts = TimelineOpts {
+            content_width: ContentWidthPreset::default(),
+            user_bubble_percent: 82,
+            content_font_size: 14.0,
+            code_font_size: 13.0,
+            auto_expand_reasoning: false,
+            display: ChatDisplay::Full,
+            message_gap: 16.0,
+            tool_gap: 4.0,
+            agent_steps: Some(AgentStepsLevel::Detailed),
+            tool_icons: true,
+            open_failed_calls: false,
+            block_details_panel: false,
+            rich_turn_footer: false,
+            quote_actions: false,
+        };
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 500.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_timeline_for(ui, &mut state, opts, "agent-0".into(), None, true);
+            },
+        );
+        out.textures_delta.clear();
+        assert!(
+            state.pending_timeline_jump.is_none(),
+            "show_timeline_for must consume pending_timeline_jump"
+        );
+        assert!(matches!(
+            state.timelines["agent-0"].rows[0].kind,
+            TimelineRowKind::ToolCall { expanded: true, .. }
+        ));
     }
 }

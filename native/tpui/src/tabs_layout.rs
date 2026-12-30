@@ -483,6 +483,19 @@ impl PaneContent {
             other => Some(other),
         }
     }
+
+    /// Returns whether `self` and `other` represent the same logical target tab or view.
+    pub fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Agent { id: a }, Self::Agent { id: b }) => a == b,
+            (Self::Terminal { id: Some(a), .. }, Self::Terminal { id: Some(b), .. }) => a == b,
+            (Self::Terminal { id: None, .. }, Self::Terminal { id: None, .. }) => true,
+            (Self::Browser { id: Some(a) }, Self::Browser { id: Some(b) }) => a == b,
+            (Self::Browser { id: None }, Self::Browser { id: None }) => true,
+            (Self::Cua { .. }, Self::Cua { .. }) => true,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -906,6 +919,9 @@ pub struct SplitLayout {
     pub root: SplitNode,
     pub active_pane: u64,
     pub next_pane_id: u64,
+    /// Temporarily maximized pane ID; preserves `root` and all split ratios while active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximized_pane: Option<u64>,
 }
 
 impl SplitLayout {
@@ -929,6 +945,7 @@ impl SplitLayout {
             },
             active_pane: 2,
             next_pane_id: 3,
+            maximized_pane: None,
         }
     }
 
@@ -984,6 +1001,7 @@ impl SplitLayout {
             root,
             active_pane: 1,
             next_pane_id: next_id,
+            maximized_pane: None,
         })
     }
 
@@ -1079,6 +1097,45 @@ impl SplitLayout {
         self.agent_of_pane(self.active_pane)
     }
 
+    /// Returns the currently maximized pane ID if it still exists in the split tree.
+    pub fn maximized_pane(&self) -> Option<u64> {
+        let id = self.maximized_pane?;
+        self.pane_ids().contains(&id).then_some(id)
+    }
+
+    /// Returns whether a split pane is currently zoomed non-destructively.
+    pub fn is_maximized(&self) -> bool {
+        self.maximized_pane().is_some()
+    }
+
+    /// Toggles non-destructive maximize for `pane_id` (or `active_pane` when `None`).
+    /// Preserves the exact split tree and all ratios. Returns `true` if a pane is now maximized.
+    pub fn toggle_maximize(&mut self, pane_id: Option<u64>) -> bool {
+        let ids = self.pane_ids();
+        if let Some(target) = pane_id {
+            if self.maximized_pane == Some(target) {
+                self.maximized_pane = None;
+                false
+            } else if ids.contains(&target) {
+                self.active_pane = target;
+                self.maximized_pane = Some(target);
+                true
+            } else {
+                self.maximized_pane = None;
+                false
+            }
+        } else if self.maximized_pane().is_some() {
+            self.maximized_pane = None;
+            false
+        } else if ids.contains(&self.active_pane) {
+            self.maximized_pane = Some(self.active_pane);
+            true
+        } else {
+            self.maximized_pane = None;
+            false
+        }
+    }
+
     pub fn split_pane_content(
         &mut self,
         target_pane: u64,
@@ -1092,6 +1149,7 @@ impl SplitLayout {
         {
             self.next_pane_id += 1;
             self.active_pane = new_id;
+            self.maximized_pane = None;
             Some(new_id)
         } else {
             None
@@ -1129,6 +1187,7 @@ impl SplitLayout {
         {
             self.next_pane_id += 1;
             self.active_pane = new_id;
+            self.maximized_pane = None;
             Some(new_id)
         } else {
             None
@@ -1183,6 +1242,7 @@ impl SplitLayout {
         }
         self.root = remaining;
         self.active_pane = source_pane;
+        self.maximized_pane = None;
         true
     }
 
@@ -1201,7 +1261,11 @@ impl SplitLayout {
             return Some(None);
         };
         self.root = new_root;
+        if self.maximized_pane == Some(target_pane) {
+            self.maximized_pane = None;
+        }
         if self.root.leaf_count() < 2 {
+            self.maximized_pane = None;
             let remaining = match &self.root {
                 SplitNode::Leaf { content, .. } => content.clone(),
                 SplitNode::Split { .. } => None,
@@ -1209,6 +1273,12 @@ impl SplitLayout {
             return Some(remaining);
         }
         let remaining_ids = self.pane_ids();
+        if self
+            .maximized_pane
+            .is_some_and(|id| !remaining_ids.contains(&id))
+        {
+            self.maximized_pane = None;
+        }
         if !remaining_ids.contains(&self.active_pane) {
             let idx = old_pos
                 .unwrap_or(0)
@@ -1234,6 +1304,12 @@ impl SplitLayout {
 
     /// Moves focus off an empty pane while another pane has content.
     pub fn settle_focus(&mut self, selected: Option<&str>) {
+        if self
+            .maximized_pane
+            .is_some_and(|id| !self.pane_ids().contains(&id))
+        {
+            self.maximized_pane = None;
+        }
         if self.active_content().is_some() {
             return;
         }
@@ -1339,6 +1415,7 @@ impl SplitLayout {
                     },
                     active_pane: 1,
                     next_pane_id: next_id,
+                    maximized_pane: None,
                 })
             }
             SplitPreset::Grid2x2 => {
@@ -1359,6 +1436,7 @@ impl SplitLayout {
                     },
                     active_pane: 1,
                     next_pane_id: next_id,
+                    maximized_pane: None,
                 })
             }
         }
@@ -1370,17 +1448,6 @@ impl SplitLayout {
         Self::from_preset_contents(&contents, preset)
     }
 
-    pub fn swap_with_next(&mut self, pane_id: u64) {
-        let ids = self.pane_ids();
-        if ids.len() < 2 {
-            return;
-        }
-        if let Some(pos) = ids.iter().position(|&id| id == pane_id) {
-            let other = ids[(pos + 1) % ids.len()];
-            self.root.swap_panes(pane_id, other);
-        }
-    }
-
     pub fn focus_step_content(&mut self, delta: isize) -> Option<PaneContent> {
         let ids = self.pane_ids();
         if ids.is_empty() {
@@ -1389,6 +1456,9 @@ impl SplitLayout {
         let cur = ids.iter().position(|&id| id == self.active_pane).unwrap_or(0);
         let next = (cur as isize + delta).rem_euclid(ids.len() as isize) as usize;
         self.active_pane = ids[next];
+        if self.maximized_pane.is_some() {
+            self.maximized_pane = Some(self.active_pane);
+        }
         self.active_content().cloned()
     }
 
@@ -1411,6 +1481,9 @@ impl SplitLayout {
                 let ids = self.pane_ids();
                 if !ids.contains(&self.active_pane) {
                     self.active_pane = ids[0];
+                }
+                if self.maximized_pane.is_some_and(|id| !ids.contains(&id)) {
+                    self.maximized_pane = None;
                 }
                 true
             }
@@ -1877,5 +1950,44 @@ mod tests {
         assert!(layout.close_pane_content(p4).is_none());
         assert!(layout.close_pane_content(p3).is_none());
         assert_eq!(layout.close_pane_content(1), Some(Some(term)));
+    }
+
+    #[test]
+    fn non_destructive_maximize_preserves_exact_split_tree_and_clears_on_close() {
+        let mut layout =
+            SplitLayout::new_split(Some("a".into()), Some("b".into()), SplitAxis::Horizontal);
+        let p3 = layout
+            .split_pane(2, SplitAxis::Vertical, Some("c".into()))
+            .unwrap();
+        layout.set_ratio_at_path(&[], 0.32);
+        layout.set_ratio_at_path(&[true], 0.67);
+        let snapshot_root = layout.root.clone();
+
+        // Maximize pane 2 ("b").
+        assert!(layout.toggle_maximize(Some(2)));
+        assert_eq!(layout.maximized_pane(), Some(2));
+        assert!(layout.is_maximized());
+        assert_eq!(layout.active_pane, 2);
+        // The underlying split tree and all ratios remain completely untouched.
+        assert_eq!(layout.root, snapshot_root);
+
+        // Toggle back restores the exact split tree.
+        assert!(!layout.toggle_maximize(None));
+        assert_eq!(layout.maximized_pane(), None);
+        assert!(!layout.is_maximized());
+        assert_eq!(layout.root, snapshot_root);
+
+        // Maximize active pane (2) without explicit ID, then close it -> clears maximize.
+        assert!(layout.toggle_maximize(None));
+        assert_eq!(layout.maximized_pane(), Some(2));
+        assert!(layout.close_pane_content(2).is_none());
+        assert_eq!(layout.maximized_pane(), None);
+        assert_eq!(layout.pane_ids(), vec![1, p3]);
+
+        // Maximize pane 1, then close pane p3 (collapsing to 1 pane) -> clears maximize.
+        assert!(layout.toggle_maximize(Some(1)));
+        assert_eq!(layout.maximized_pane(), Some(1));
+        assert!(layout.close_pane_content(p3).is_some());
+        assert_eq!(layout.maximized_pane(), None);
     }
 }

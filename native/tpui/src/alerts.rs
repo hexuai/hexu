@@ -2,9 +2,18 @@
 
 use crate::client::DaemonEvent;
 use crossbeam_channel::Sender;
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use sha2::{Digest, Sha256};
 
 /// Whether this build can show notifications.
-pub const SUPPORTED: bool = cfg!(target_os = "linux");
+pub const SUPPORTED: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "windows"
+));
+
+const MAX_TITLE_CHARS: usize = 160;
+const MAX_BODY_CHARS: usize = 512;
 
 /// What a click on a notification opens. All of them bring the window to the front.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,6 +23,8 @@ pub enum AlertTarget {
     Workspace(String),
     /// A case of Bug reports.
     BugReport(String),
+    /// A terminal tab whose command completed.
+    Terminal(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,18 +40,117 @@ pub struct Alert {
 
 /// Shows an alert. A click on it comes back as [`DaemonEvent::AlertOpened`].
 pub fn show(alert: Alert, tx: &Sender<DaemonEvent>, ctx: &egui::Context) {
+    if cfg!(test) {
+        return;
+    }
     imp::show(alert, tx.clone(), ctx.clone());
 }
 
 /// Takes the alert with this ID away again, if it is still there.
 pub fn dismiss(id: &str) {
+    if cfg!(test) {
+        return;
+    }
     imp::dismiss(id.to_owned());
 }
 
 /// The body with the characters that notification markup gives a meaning.
-#[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "only the Linux part uses it"))]
+#[cfg_attr(all(not(test), not(target_os = "linux")), expect(dead_code, reason = "Linux D-Bus markup uses this"))]
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Strips NUL and non-whitespace ASCII control characters and caps length for OS notification APIs.
+#[cfg_attr(all(not(test), not(any(target_os = "macos", target_os = "windows"))), expect(dead_code, reason = "used by macOS/Windows and tests"))]
+pub(crate) fn sanitize_notification_text(text: &str, max_chars: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || (!c.is_control() && c != '\0'))
+        .collect();
+    let trimmed = cleaned.trim();
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut chars = trimmed.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let keep = max_chars.saturating_sub(3);
+        let mut out: String = prefix.chars().take(keep).collect();
+        out.push_str("...");
+        out
+    } else {
+        prefix
+    }
+}
+
+/// Escapes text for XML 1.0 elements and attributes (removing illegal XML control chars).
+#[cfg_attr(all(not(test), not(target_os = "windows")), expect(dead_code, reason = "used by Windows toasts and tests"))]
+pub(crate) fn escape_xml(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            c if c.is_control() || c == '\0' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Encodes an [`AlertTarget`] as a safe `paseo://` deep link for OS notification click routing.
+#[cfg_attr(all(not(test), not(target_os = "windows")), expect(dead_code, reason = "used by Windows toasts and tests"))]
+pub(crate) fn format_alert_target_url(target: &AlertTarget) -> String {
+    let encode = |id: &str| utf8_percent_encode(id, NON_ALPHANUMERIC).to_string();
+    match target {
+        AlertTarget::Window => "paseo://focus".to_owned(),
+        AlertTarget::Agent(id) => format!("paseo://agent/{}", encode(id)),
+        AlertTarget::Workspace(id) => format!("paseo://workspace/{}", encode(id)),
+        AlertTarget::BugReport(id) => format!("paseo://bug-report/{}", encode(id)),
+        AlertTarget::Terminal(id) => format!("paseo://terminal/{}", encode(id)),
+    }
+}
+
+/// Deterministic 16-character hex tag for Windows `ToastNotification.Tag` (16-char limit on older builds).
+#[cfg_attr(all(not(test), not(target_os = "windows")), expect(dead_code, reason = "used by Windows toasts and tests"))]
+pub(crate) fn windows_toast_tag(alert_id: &str) -> String {
+    let digest = Sha256::digest(alert_id.as_bytes());
+    let mut out = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Builds the WinRT Toast XML payload for an [`Alert`].
+#[cfg_attr(all(not(test), not(target_os = "windows")), expect(dead_code, reason = "used by Windows toasts and tests"))]
+pub(crate) fn format_windows_toast_xml(alert: &Alert) -> String {
+    let launch = escape_xml(&format_alert_target_url(&alert.target));
+    let title = escape_xml(&sanitize_notification_text(&alert.title, MAX_TITLE_CHARS));
+    let body = escape_xml(&sanitize_notification_text(&alert.body, MAX_BODY_CHARS));
+    let audio = if alert.sound {
+        ""
+    } else {
+        "<audio silent=\"true\"/>"
+    };
+    format!(
+        "<toast activationType=\"protocol\" launch=\"{launch}\"><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text></binding></visual>{audio}</toast>"
+    )
+}
+
+/// Positional `argv` arguments passed to macOS `osascript` fallback notification script.
+#[cfg_attr(all(not(test), not(target_os = "macos")), expect(dead_code, reason = "used by macOS fallback and tests"))]
+pub(crate) fn macos_osascript_args(alert: &Alert) -> [String; 3] {
+    [
+        sanitize_notification_text(&alert.title, MAX_TITLE_CHARS),
+        sanitize_notification_text(&alert.body, MAX_BODY_CHARS),
+        if alert.sound { "1".to_owned() } else { "0".to_owned() },
+    ]
 }
 
 #[cfg(target_os = "linux")]
@@ -191,7 +301,239 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::{
+        Alert, AlertTarget, MAX_BODY_CHARS, MAX_TITLE_CHARS, macos_osascript_args,
+        sanitize_notification_text,
+    };
+    use crate::client::DaemonEvent;
+    use crossbeam_channel::Sender;
+    use std::collections::HashMap;
+    use std::ffi::{CStr, CString, c_char};
+    use std::process::{Command, Stdio};
+    use std::sync::{Mutex, OnceLock, PoisonError};
+
+    const MAX_TRACKED_ALERTS: usize = 256;
+
+    const OSASCRIPT_NOTIFY: &str = concat!(
+        "on run argv\n",
+        "  set t to item 1 of argv\n",
+        "  set b to item 2 of argv\n",
+        "  set s to item 3 of argv\n",
+        "  if s is \"1\" then\n",
+        "    display notification b with title t sound name \"default\"\n",
+        "  else\n",
+        "    display notification b with title t\n",
+        "  end if\n",
+        "end run",
+    );
+
+    unsafe extern "C" {
+        fn tpui_macos_notify_native(
+            alert_id: *const c_char,
+            title: *const c_char,
+            body: *const c_char,
+            play_sound: bool,
+        ) -> bool;
+        fn tpui_macos_dismiss_native(alert_id: *const c_char);
+    }
+
+    #[derive(Default)]
+    struct MacAlertRouter {
+        tx: Option<Sender<DaemonEvent>>,
+        ctx: Option<egui::Context>,
+        shown: HashMap<String, AlertTarget>,
+    }
+
+    static ROUTER: OnceLock<Mutex<MacAlertRouter>> = OnceLock::new();
+
+    fn router() -> &'static Mutex<MacAlertRouter> {
+        ROUTER.get_or_init(Mutex::default)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tpui_macos_alert_clicked(alert_id: *const c_char) {
+        if alert_id.is_null() {
+            return;
+        }
+        // SAFETY: Objective-C passes a valid NUL-terminated UTF-8 string for the duration of this call.
+        let Ok(id) = unsafe { CStr::from_ptr(alert_id) }.to_str() else {
+            return;
+        };
+        let mut guard = router().lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(target) = guard.shown.remove(id) else {
+            return;
+        };
+        if let Some(tx) = &guard.tx {
+            let _ = tx.send(DaemonEvent::AlertOpened {
+                target,
+                token: None,
+            });
+        }
+        if let Some(ctx) = &guard.ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn show(alert: Alert, tx: Sender<DaemonEvent>, ctx: egui::Context) {
+        {
+            let mut guard = router().lock().unwrap_or_else(PoisonError::into_inner);
+            guard.tx = Some(tx);
+            guard.ctx = Some(ctx);
+            if guard.shown.len() >= MAX_TRACKED_ALERTS && !guard.shown.contains_key(&alert.id) {
+                guard.shown.clear();
+            }
+            guard.shown.insert(alert.id.clone(), alert.target.clone());
+        }
+        in_background(move || {
+            let id = sanitize_notification_text(&alert.id, 128);
+            let title = sanitize_notification_text(&alert.title, MAX_TITLE_CHARS);
+            let body = sanitize_notification_text(&alert.body, MAX_BODY_CHARS);
+            let native_sent = match (CString::new(id), CString::new(title), CString::new(body)) {
+                (Ok(id_c), Ok(title_c), Ok(body_c)) => unsafe {
+                    tpui_macos_notify_native(
+                        id_c.as_ptr(),
+                        title_c.as_ptr(),
+                        body_c.as_ptr(),
+                        alert.sound,
+                    )
+                },
+                _ => false,
+            };
+            if !native_sent {
+                let args = macos_osascript_args(&alert);
+                let status = Command::new("osascript")
+                    .args(["-e", OSASCRIPT_NOTIFY, "--"])
+                    .args(&args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                if let Err(err) = status {
+                    log::warn!("macOS notification fallback failed: {err}");
+                }
+            }
+        });
+    }
+
+    pub fn dismiss(alert_id: String) {
+        if let Some(mutex) = ROUTER.get() {
+            mutex
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .shown
+                .remove(&alert_id);
+        }
+        in_background(move || {
+            if let Ok(id_c) = CString::new(sanitize_notification_text(&alert_id, 128)) {
+                unsafe {
+                    tpui_macos_dismiss_native(id_c.as_ptr());
+                }
+            }
+        });
+    }
+
+    fn in_background(work: impl FnOnce() + Send + 'static) {
+        let spawned = std::thread::Builder::new().name("alerts".into()).spawn(work);
+        if let Err(err) = spawned {
+            log::warn!("no thread for notifications: {err}");
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use super::{Alert, format_windows_toast_xml, windows_toast_tag};
+    use crate::client::DaemonEvent;
+    use crossbeam_channel::Sender;
+    use std::process::{Command, Stdio};
+
+    const WINDOWS_APP_ID: &str = "sh.paseo.tpui";
+
+    const SHOW_TOAST_SCRIPT: &str = concat!(
+        "$ErrorActionPreference = 'Stop';",
+        "$appId = $env:TPUI_TOAST_APP_ID;",
+        "$regPath = 'HKCU:\\Software\\Classes\\AppUserModelId\\' + $appId;",
+        "if (-not (Test-Path $regPath)) {",
+        "  New-Item -Path $regPath -Force | Out-Null;",
+        "  New-ItemProperty -Path $regPath -Name 'DisplayName' -Value 'TurboPaseo' -PropertyType String -Force | Out-Null;",
+        "}",
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;",
+        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;",
+        "$xml = New-Object Windows.Data.Xml.Dom.XmlDocument;",
+        "$xml.LoadXml($env:TPUI_TOAST_XML);",
+        "$toast = New-Object Windows.UI.Notifications.ToastNotification $xml;",
+        "if ($env:TPUI_TOAST_TAG) { $toast.Tag = $env:TPUI_TOAST_TAG; $toast.Group = 'tpui'; }",
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast);",
+    );
+
+    const DISMISS_TOAST_SCRIPT: &str = concat!(
+        "$ErrorActionPreference = 'SilentlyContinue';",
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;",
+        "[Windows.UI.Notifications.ToastNotificationManager]::History.Remove($env:TPUI_TOAST_TAG, 'tpui', $env:TPUI_TOAST_APP_ID);",
+    );
+
+    pub fn show(alert: Alert, _tx: Sender<DaemonEvent>, _ctx: egui::Context) {
+        let xml = format_windows_toast_xml(&alert);
+        let tag = windows_toast_tag(&alert.id);
+        in_background(move || {
+            let mut cmd = Command::new("powershell.exe");
+            crate::host::without_console(&mut cmd);
+            let status = cmd
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    SHOW_TOAST_SCRIPT,
+                ])
+                .env("TPUI_TOAST_APP_ID", WINDOWS_APP_ID)
+                .env("TPUI_TOAST_XML", xml)
+                .env("TPUI_TOAST_TAG", tag)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if let Err(err) = status {
+                log::warn!("Windows notification failed: {err}");
+            }
+        });
+    }
+
+    pub fn dismiss(alert_id: String) {
+        let tag = windows_toast_tag(&alert_id);
+        in_background(move || {
+            let mut cmd = Command::new("powershell.exe");
+            crate::host::without_console(&mut cmd);
+            let _ = cmd
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    DISMISS_TOAST_SCRIPT,
+                ])
+                .env("TPUI_TOAST_APP_ID", WINDOWS_APP_ID)
+                .env("TPUI_TOAST_TAG", tag)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
+    }
+
+    fn in_background(work: impl FnOnce() + Send + 'static) {
+        let spawned = std::thread::Builder::new().name("alerts".into()).spawn(work);
+        if let Err(err) = spawned {
+            log::warn!("no thread for notifications: {err}");
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod imp {
     use super::Alert;
     use crate::client::DaemonEvent;
@@ -209,5 +551,108 @@ mod tests {
     #[test]
     fn markup_in_a_reply_stays_text() {
         assert_eq!(escape("a < b && <b>c</b>"), "a &lt; b &amp;&amp; &lt;b&gt;c&lt;/b&gt;");
+    }
+
+    #[test]
+    fn xml_escaping_handles_quotes_entities_and_control_chars() {
+        assert_eq!(
+            escape_xml("A & B <\"C\"> 'D'\0\x07\nE"),
+            "A &amp; B &lt;&quot;C&quot;&gt; &apos;D&apos;\nE"
+        );
+    }
+
+    #[test]
+    fn notification_text_sanitization_trims_strips_controls_and_truncates() {
+        assert_eq!(sanitize_notification_text("  hello\0\x08 world  ", 32), "hello world");
+        assert_eq!(sanitize_notification_text("abcdefghij", 7), "abcd...");
+        assert_eq!(sanitize_notification_text("short", 10), "short");
+    }
+
+    #[test]
+    fn alert_target_urls_encode_all_variants() {
+        assert_eq!(format_alert_target_url(&AlertTarget::Window), "paseo://focus");
+        assert_eq!(
+            format_alert_target_url(&AlertTarget::Agent("ag/1 2".into())),
+            "paseo://agent/ag%2F1%202"
+        );
+        assert_eq!(
+            format_alert_target_url(&AlertTarget::Workspace("ws-42".into())),
+            "paseo://workspace/ws%2D42"
+        );
+        assert_eq!(
+            format_alert_target_url(&AlertTarget::BugReport("bug 9".into())),
+            "paseo://bug-report/bug%209"
+        );
+        assert_eq!(
+            format_alert_target_url(&AlertTarget::Terminal("term:1".into())),
+            "paseo://terminal/term%3A1"
+        );
+    }
+
+    #[test]
+    fn windows_toast_xml_formats_launch_escaping_and_sound() {
+        let silent = Alert {
+            id: "agent-123".into(),
+            target: AlertTarget::Agent("agent-123".into()),
+            title: "Build <failed> & \"stopped\"".into(),
+            body: "Check 'logs'\0now".into(),
+            sound: false,
+        };
+        let xml = format_windows_toast_xml(&silent);
+        assert!(xml.contains("activationType=\"protocol\""));
+        assert!(xml.contains("launch=\"paseo://agent/agent%2D123\""));
+        assert!(xml.contains("<text>Build &lt;failed&gt; &amp; &quot;stopped&quot;</text>"));
+        assert!(xml.contains("<text>Check &apos;logs&apos;now</text>"));
+        assert!(xml.contains("<audio silent=\"true\"/>"));
+
+        let audible = Alert { sound: true, ..silent };
+        let audible_xml = format_windows_toast_xml(&audible);
+        assert!(!audible_xml.contains("<audio silent=\"true\"/>"));
+    }
+
+    #[test]
+    fn windows_toast_tag_is_deterministic_and_fits_length_limit() {
+        let tag_a = windows_toast_tag("very-long-agent-identifier-that-exceeds-16-characters");
+        let tag_b = windows_toast_tag("very-long-agent-identifier-that-exceeds-16-characters");
+        let tag_c = windows_toast_tag("different-agent");
+        assert_eq!(tag_a, tag_b);
+        assert_ne!(tag_a, tag_c);
+        assert_eq!(tag_a.len(), 16);
+        assert!(tag_a.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn macos_osascript_args_sanitize_and_flag_sound() {
+        let alert = Alert {
+            id: "a1".into(),
+            target: AlertTarget::Window,
+            title: "  \"Agent\" done\0 ".into(),
+            body: "Line 1\nLine 2".into(),
+            sound: true,
+        };
+        assert_eq!(
+            macos_osascript_args(&alert),
+            ["\"Agent\" done".to_owned(), "Line 1\nLine 2".to_owned(), "1".to_owned()]
+        );
+        let silent = Alert { sound: false, ..alert };
+        assert_eq!(macos_osascript_args(&silent)[2], "0");
+    }
+
+    #[test]
+    fn show_and_dismiss_are_suppressed_under_cfg_test() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let ctx = egui::Context::default();
+        show(
+            Alert {
+                id: "test-alert".into(),
+                target: AlertTarget::Window,
+                title: "Test".into(),
+                body: "Body".into(),
+                sound: true,
+            },
+            &tx,
+            &ctx,
+        );
+        dismiss("test-alert");
     }
 }

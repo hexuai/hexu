@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 use fight::{Activity, Bout, Corner, Fight, Ruling};
 
 use crate::client::{TimelinePage, UiCommand, next_req_id};
+use crate::display::single_line_summary;
 use crate::protocol::{
     AgentSnapshot, AgentStatus, CreateAgentParams, ProviderSnapshotEntry, TimelineItem,
 };
 use crate::state::{AppState, ConnectionState, tool_label};
-use crate::ui::widgets::single_line_summary;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_TEXT_BYTES: usize = 32 * 1024;
@@ -544,6 +544,7 @@ fn launch(round: &mut Round, index: usize, now: Instant) -> UiCommand {
             model: role.choice.model.clone(),
             mode_id: None,
             thinking_option_id: None,
+            provider_options: serde_json::Map::new(),
             subscription_account_id: None,
             daybreak: None,
             initial_prompt: Some(role.input.clone()),

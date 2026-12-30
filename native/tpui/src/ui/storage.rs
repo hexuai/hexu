@@ -1,9 +1,10 @@
 use crate::ask::DatabaseCompactMode;
 use crate::clipboard::write_clipboard_text;
+use crate::display::{format_duration_secs, home_relative, plural, relative_time};
 use crate::fs_stats::format_duration_ms;
 use crate::icons::Icon;
 use crate::processes::PERF_HISTORY_LEN;
-use crate::state::{AppState, ConnectionState, home_relative, plural, relative_time};
+use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::timeline_cache::{MAX_CACHED_TIMELINES, ReadStats};
 use crate::ui::fs_stats::{
@@ -12,9 +13,9 @@ use crate::ui::fs_stats::{
 use crate::ui::plugins::list_card;
 use crate::ui::processes::{ResourceMode, format_memory};
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, confirm_dialog, copy_icon,
-    fold_icon, hairline, mark_copied, muted, neutral_fill, paint_meter, paint_spinner,
-    paint_truncated_text, segmented_control, text_tooltip, tooltip, tooltip_text,
+    ButtonKind, CONTROL_HEIGHT, IconButton, TextButton, Tone, badge, cached_no_wrap_galley, confirm_dialog, copy_icon,
+    fold_icon, hairline, mark_copied, muted, neutral_fill, notice, paint_meter, paint_spinner,
+    paint_truncated_text, row_galley_top, segmented_control, text_tooltip, tooltip, tooltip_text,
     truncated_galley,
 };
 use crossbeam_channel::{Receiver, bounded};
@@ -137,7 +138,6 @@ struct Snapshot {
 enum CompactResult {
     Ok {
         target: &'static str,
-        mode: &'static str,
         wal_truncated: bool,
         before_bytes: u64,
         after_bytes: u64,
@@ -713,10 +713,22 @@ fn compact_cache(path: &Path) -> rusqlite::Result<bool> {
     {
         let live: std::collections::HashSet<String> = rows.flatten().collect();
         let blobs_dir = crate::timeline_cache::cache_blobs_dir(path);
+        let now = std::time::SystemTime::now();
         if let Ok(entries) = std::fs::read_dir(&blobs_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if !live.contains(&name) {
+                // Skip in-flight temp files and recently written blobs whose SQLite
+                // row may still be committing in another writer.
+                if name.ends_with(".tmp") || live.contains(&name) {
+                    continue;
+                }
+                let is_recent = entry
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|mtime| now.duration_since(mtime).ok())
+                    .is_some_and(|age| age < Duration::from_secs(60));
+                if !is_recent {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -733,7 +745,7 @@ fn collect_groups(server: Option<String>) -> Vec<StorageGroup> {
     if let (Some(server), Some(root)) = (server, crate::places::paseo_home())
         && std::fs::read_to_string(root.join("server-id")).is_ok_and(|id| id.trim() == server)
     {
-        groups.push(group("Paseo daemon", root, "paseo.db", false));
+        groups.push(group("Daemon", root, "paseo.db", false));
     }
     groups
 }
@@ -833,7 +845,6 @@ impl StoragePage {
                                 let (after_bytes, wal_after_bytes) = db_file_footprint(&path);
                                 CompactResult::Ok {
                                     target: "timeline cache",
-                                    mode: "vacuum",
                                     wal_truncated,
                                     before_bytes,
                                     after_bytes,
@@ -926,12 +937,7 @@ impl StoragePage {
             if let Some(result) = &state.daemon_db_compact.last_result {
                 let maintenance = match result {
                     Ok(reply) => CompactResult::Ok {
-                        target: "Paseo daemon database",
-                        mode: if reply.mode == "vacuum" {
-                            "vacuum"
-                        } else {
-                            "checkpoint"
-                        },
+                        target: "Daemon database",
                         wal_truncated: reply.wal_truncated,
                         before_bytes: reply.before_bytes,
                         after_bytes: reply.after_bytes,
@@ -940,7 +946,7 @@ impl StoragePage {
                         duration_ms: Some(reply.duration_ms),
                     },
                     Err(error) => CompactResult::Err {
-                        target: "Paseo daemon database",
+                        target: "Daemon database",
                         error: error.clone(),
                     },
                 };
@@ -1101,19 +1107,13 @@ impl StoragePage {
         let foot_text = match (self.daemon_group(), self.cache_group()) {
             (Some(d), Some(c)) => {
                 format!(
-                    "Paseo {} · cache {}",
+                    "Daemon {} · cache {}",
                     format_memory(d.total_db_bytes()),
                     format_memory(c.total_db_bytes()),
                 )
             }
-            (None, Some(c)) => {
-                if let Some(entries) = cache_entries {
-                    format!("cache {} · {entries}/{MAX_CACHED_TIMELINES}", format_memory(c.total_db_bytes()))
-                } else {
-                    format!("cache {}", format_memory(c.total_db_bytes()))
-                }
-            }
-            (Some(d), None) => format!("Paseo {}", format_memory(d.total_db_bytes())),
+            (None, Some(_)) => "cache on this computer".to_owned(),
+            (Some(d), None) => format!("Daemon {}", format_memory(d.total_db_bytes())),
             (None, None) => "Waiting for DB metadata".to_owned(),
         };
 
@@ -1209,7 +1209,7 @@ impl StoragePage {
                         tooltip(
                             resp,
                             p,
-                            "Database bloat detected on paseo.db, but this daemon version does not support remote database compaction.",
+                            "paseo.db takes more space than its data needs. This daemon is too old to compact it.",
                             None,
                         );
                     } else if self.snapshot.is_some() {
@@ -1253,15 +1253,15 @@ impl StoragePage {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
                         paint_spinner(ui.painter(), r.center(), 5.0, p.accent_bright, state.anim_time());
                         ui.ctx().request_repaint();
-                        ui.label(muted(p, "Compacting timeline cache"));
+                        ui.label(muted(p, "Compacting the timeline cache"));
                     });
                     ui.add_space(8.0);
                 } else if self.daemon_compacting {
                     let msg = match self.daemon_compact_mode {
                         Some(DatabaseCompactMode::Vacuum) => {
-                            "Running full VACUUM on Paseo daemon database"
+                            "Rewriting the daemon database"
                         }
-                        _ => "Compacting Paseo daemon database",
+                        _ => "Compacting the daemon database",
                     };
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
@@ -1340,7 +1340,7 @@ impl StoragePage {
                 if !snapshot.groups.iter().any(|g| !g.writable_cache) {
                     ui.label(muted(
                         p,
-                        "Paseo daemon database details require the connected daemon’s local data directory.",
+                        "Daemon database details require the connected daemon’s local data directory.",
                     ));
                     ui.add_space(10.0);
                 }
@@ -1355,17 +1355,17 @@ impl StoragePage {
                     before_bytes,
                     wal_before_bytes,
                 } => {
-                    let confirm = TextButton::new(ButtonKind::Danger, "Compact cache");
+                    let confirm = TextButton::new(ButtonKind::Primary, "Compact cache");
                     if let Some(answer) = confirm_dialog(
                         ui.ctx(),
                         p,
                         "storage_compact_cache_confirm",
                         420.0,
-                        "Compact timeline cache?",
+                        "Compact the timeline cache?",
                         |ui| {
                             ui.label(
                                 egui::RichText::new(
-                                    "VACUUM rewrites timeline-cache.db, sweeps orphaned cache blobs, and truncates the WAL. Cache writes may wait briefly while it runs.",
+                                    "This rewrites timeline-cache.db with VACUUM, removes parts that nothing uses and empties its write-ahead log. Writes to the cache may wait a moment.",
                                 )
                                 .font(ui_font(Weight::Regular, 13.0))
                                 .color(p.foreground_muted),
@@ -1385,7 +1385,7 @@ impl StoragePage {
                     free_bytes,
                     free_pct_tenths,
                 } => {
-                    let confirm = TextButton::new(ButtonKind::Danger, "Run full VACUUM");
+                    let confirm = TextButton::new(ButtonKind::Danger, "Rewrite database");
                     let pct = free_pct_tenths as f32 / 10.0;
                     let total_label = format_memory(total_bytes);
                     let free_label = format_memory(free_bytes);
@@ -1394,11 +1394,11 @@ impl StoragePage {
                         p,
                         "storage_compact_daemon_confirm",
                         440.0,
-                        "Run full VACUUM on Paseo daemon?",
+                        "Rewrite the daemon database?",
                         |ui| {
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "paseo.db is {total_label} with {free_label} ({pct:.1}%) reclaimable free pages. Full VACUUM rewrites the entire database inside the daemon, requires temporary free disk space, and pauses daemon requests while it runs."
+                                    "paseo.db has {total_label}, and {free_label} ({pct:.1}%) of that is free. VACUUM rewrites the whole database in the daemon. It needs free disk space for a copy, and requests to the daemon wait while it runs."
                                 ))
                                 .font(ui_font(Weight::Regular, 13.0))
                                 .color(p.foreground_muted),
@@ -1698,7 +1698,7 @@ impl StoragePage {
             };
             paint_read_source_header(ui, p);
             for (label, row) in [
-                ("Paseo SQLite", stats.daemon),
+                ("Daemon SQLite", stats.daemon),
                 ("Timeline disk cache", stats.disk),
                 ("Combined", combined),
             ] {
@@ -1792,7 +1792,7 @@ impl StoragePage {
                         .color(p.foreground_muted),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(10.0);
+                    ui.add_space(16.0);
                     let opts = [
                         (QuerySort::Max, "Max"),
                         (QuerySort::Avg, "Avg"),
@@ -1867,13 +1867,13 @@ impl StoragePage {
                 };
                 let pill_w = paint_mini_badge(ui.painter(), p, left, top_y, src_tone, source);
                 let metrics_text = format!(
-                    "{} calls · avg {avg_ms:.2} ms · max {max_ms:.2} ms · total {total_ms:.1} ms",
-                    timing.calls,
+                    "{} · avg {avg_ms:.2} ms · max {max_ms:.2} ms · total {total_ms:.1} ms",
+                    plural(timing.calls as usize, "call"),
                 );
                 let m_galley = ui.painter().layout_no_wrap(metrics_text, ui_mono(11.0), p.foreground);
                 let m_x = (right - m_galley.size().x - 24.0).max(left + pill_w + 10.0);
                 ui.painter().galley(
-                    Pos2::new(m_x, top_y - m_galley.size().y * 0.5),
+                    Pos2::new(m_x, row_galley_top(ui.painter(), top_y, &m_galley)),
                     m_galley,
                     p.foreground,
                 );
@@ -2001,7 +2001,7 @@ fn show_group_card(
                 ui.add_space(6.0);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(12.0);
+                ui.add_space(16.0);
                 if matches!(group.sqlite, Some(Ok(_))) {
                     if group.writable_cache {
                         if idle
@@ -2020,17 +2020,17 @@ fn show_group_card(
                             })
                             .inner;
                         resp.on_disabled_hover_ui(|ui| {
-                            tooltip_text(ui, p, "Daemon database compaction is in progress.", None);
+                            tooltip_text(ui, p, "The daemon is compacting its database", None);
                         });
                     } else if daemon_compact_supported {
                         if idle {
                             let mode = group.daemon_compact_mode();
                             let tip = match mode {
                                 DatabaseCompactMode::Vacuum => {
-                                    "Run full VACUUM, PRAGMA optimize, and WAL checkpoint/truncate inside the daemon"
+                                    "Rewrite the whole database in the daemon with VACUUM. Asks first."
                                 }
                                 DatabaseCompactMode::Checkpoint => {
-                                    "Run safe daemon maintenance (incremental vacuum, PRAGMA optimize, and WAL checkpoint/truncate)"
+                                    "Give free pages back and empty the write-ahead log"
                                 }
                             };
                             let resp = TextButton::new(ButtonKind::Secondary, "Compact").show(ui, p);
@@ -2048,7 +2048,7 @@ fn show_group_card(
                             tooltip_text(
                                 ui,
                                 p,
-                                "Database compaction requires a newer Paseo daemon.",
+                                "This needs a newer daemon",
                                 None,
                             );
                         });
@@ -2095,16 +2095,11 @@ fn show_group_card(
                 "Disk footprint",
                 &format_memory(total),
                 &[
-                    (db_f, Tone::Info.fill(p)),
-                    (wal_f, Tone::Warning.fill(p)),
-                    (shm_f, p.foreground_muted),
+                    (db_f, Tone::Info.fill(p), &format!("Main {}", format_memory(group.db_bytes))),
+                    (wal_f, Tone::Warning.fill(p), &format!("WAL {}", format_memory(group.wal_bytes))),
+                    (shm_f, p.foreground_muted, &format!("SHM {}", format_memory(group.shm_bytes))),
                 ],
-                &format!(
-                    "Main {} · WAL {} · SHM {}",
-                    format_memory(group.db_bytes),
-                    format_memory(group.wal_bytes),
-                    format_memory(group.shm_bytes),
-                ),
+                "",
             );
         }
 
@@ -2133,15 +2128,10 @@ fn show_group_card(
                     "Page allocation",
                     &format!("{used_pct:.1}% live"),
                     &[
-                        (live_f, Tone::Success.fill(p)),
-                        (free_f, Tone::Warning.fill(p)),
+                        (live_f, Tone::Success.fill(p), &format!("{live_pages} live ({})", format_memory(live_bytes))),
+                        (free_f, Tone::Warning.fill(p), &format!("{free_pages} free ({})", format_memory(free_bytes))),
                     ],
-                    &format!(
-                        "{live_pages} live ({}) · {free_pages} free ({}) · {} pages",
-                        format_memory(live_bytes),
-                        format_memory(free_bytes),
-                        format_memory(page_bytes),
-                    ),
+                    &format!("{} pages", format_memory(page_bytes)),
                 );
 
                 // Engine & schema KPIs (2 rows)
@@ -2366,7 +2356,7 @@ fn show_cache_db_details(ui: &mut Ui, p: &Palette, now_secs: i64, cache: &CacheD
         p,
         "LRU cache capacity",
         &format!("{} / {MAX_CACHED_TIMELINES}", cache.entries),
-        &[(fill_frac, fill_color)],
+        &[(fill_frac, fill_color, "")],
         &format!(
             "{} · {} compressed payload · avg {} · max {}",
             plural(cache.hosts.max(0) as usize, "namespace"),
@@ -2382,7 +2372,7 @@ fn show_cache_db_details(ui: &mut Ui, p: &Palette, now_secs: i64, cache: &CacheD
         let avg_s = format_memory(cache.avg_bytes.max(0) as u64);
         let max_s = format_memory(cache.max_bytes.max(0) as u64);
         let span_s = if cache.oldest_ms > 0 && cache.newest_ms >= cache.oldest_ms {
-            format_duration_ms((cache.newest_ms - cache.oldest_ms) as u64)
+            format_duration_secs((cache.newest_ms - cache.oldest_ms) / 1000)
         } else {
             "—".to_owned()
         };
@@ -2587,104 +2577,82 @@ fn show_table_scan(ui: &mut Ui, p: &Palette, scan: &Result<TableScan, String>) {
 }
 
 fn show_maintenance_banner(ui: &mut Ui, p: &Palette, result: &CompactResult) {
-    let (tone, text) = match result {
+    let (tone, text) = maintenance_text(result);
+    let icon = match tone {
+        Tone::Danger => Icon::CircleAlert,
+        Tone::Warning => Icon::TriangleAlert,
+        _ => Icon::CircleCheck,
+    };
+    notice(ui, p, icon, tone, &text);
+}
+
+/// What came of compacting a database, in a sentence or three.
+fn maintenance_text(result: &CompactResult) -> (Tone, String) {
+    let (target, wal_truncated, sizes, wal_sizes, duration_ms) = match result {
         CompactResult::Ok {
             target,
-            mode,
             wal_truncated,
             before_bytes,
             after_bytes,
             wal_before_bytes,
             wal_after_bytes,
             duration_ms,
-        } => {
-            let saved = before_bytes.saturating_sub(*after_bytes);
-            let wal_note = if *wal_truncated {
-                format!(
-                    "WAL {} -> {}.",
-                    format_memory(*wal_before_bytes),
-                    format_memory(*wal_after_bytes),
-                )
-            } else {
-                "WAL checkpoint was busy (active reader); try again.".to_owned()
-            };
-            let timing = duration_ms
-                .map(|ms| format!(" in {}", format_duration_ms(ms)))
-                .unwrap_or_default();
-            let tone = if *wal_truncated {
-                Tone::Success
-            } else {
-                Tone::Warning
-            };
-            (
-                tone,
-                format!(
-                    "Compacted {target} ({mode}){timing}: reclaimed {} ({} -> {}). {wal_note}",
-                    format_memory(saved),
-                    format_memory(*before_bytes),
-                    format_memory(*after_bytes),
-                ),
-            )
+        } => (target, *wal_truncated, (*before_bytes, *after_bytes), (*wal_before_bytes, *wal_after_bytes), duration_ms),
+        CompactResult::Err { target, error } => {
+            return (Tone::Danger, format!("Could not compact the {target}: {error}"));
         }
-        CompactResult::Err { target, error } => (
-            Tone::Danger,
-            format!("Failed to compact {target}: {error}"),
-        ),
     };
-    egui::Frame::new()
-        .fill(tone.fill(p).linear_multiply(0.12))
-        .stroke(Stroke::new(1.0, tone.fill(p).linear_multiply(0.45)))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(12, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                egui::RichText::new(text)
-                    .font(ui_font(Weight::Medium, 12.0))
-                    .color(tone.color(p)),
-            );
-        });
+    let time = duration_ms.map(|ms| format!(" in {}", format_duration_ms(ms))).unwrap_or_default();
+    let change = |(before, after): (u64, u64)| {
+        let after_text = format_memory(after);
+        if after < before {
+            format!("went from {} to {after_text}", format_memory(before))
+        } else {
+            format!("has {after_text}")
+        }
+    };
+    let text = format!("Compacted the {target}{time}. It {}", change(sizes));
+    if wal_truncated {
+        (Tone::Success, format!("{text}, and its write-ahead log {}.", change(wal_sizes)))
+    } else {
+        (Tone::Warning, format!("{text}. Something still read its write-ahead log, so that was not emptied."))
+    }
 }
 
+/// A labelled bar of `segments`, each a share, its colour and its name. The names stand below the bar
+/// beside a dot of their colour, before the `note`.
 fn paint_segmented_bar(
     ui: &mut Ui,
     p: &Palette,
     label: &str,
     right_label: &str,
-    segments: &[(f32, Color32)],
-    subtitle: &str,
+    segments: &[(f32, Color32, &str)],
+    note: &str,
 ) {
     let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(56.0)), Sense::hover());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ui_row(62.0)), Sense::hover());
     let x = rect.left() + 16.0;
     let right = rect.right() - 16.0;
-    let y1 = rect.top() + ui_row(15.0);
-    let r_galley = ui
-        .painter()
-        .layout_no_wrap(right_label.to_owned(), ui_mono(11.5), p.foreground);
+    let y1 = rect.top() + ui_row(17.0);
+    let painter = ui.painter();
+    let taken = right_text(painter, right, y1, right_label, ui_mono(11.5), p.foreground);
     paint_truncated_text(
-        ui.painter(),
+        painter,
         x,
         y1,
-        (right - x - r_galley.size().x - 12.0).max(0.0),
+        (right - x - taken - 12.0).max(0.0),
         label,
         ui_font(Weight::Medium, 12.0),
         p.foreground,
     );
-    ui.painter().galley(
-        Pos2::new(right - r_galley.size().x, y1 - r_galley.size().y * 0.5),
-        r_galley,
-        p.foreground,
-    );
 
     let bar = Rect::from_min_max(
-        Pos2::new(x, rect.top() + ui_row(26.0)),
-        Pos2::new(right, rect.top() + ui_row(33.0)),
+        Pos2::new(x, rect.top() + ui_row(29.0)),
+        Pos2::new(right, rect.top() + ui_row(35.0)),
     );
-    let painter = ui.painter();
     painter.rect_filled(bar, CornerRadius::same(3), neutral_fill(p));
     let mut cursor = bar.left();
-    for &(frac, color) in segments {
+    for &(frac, color, _) in segments {
         let w = (bar.width() * frac.clamp(0.0, 1.0)).round();
         if w >= 1.0 && cursor < bar.right() {
             let seg = Rect::from_min_max(
@@ -2696,15 +2664,26 @@ fn paint_segmented_bar(
         }
     }
 
-    paint_truncated_text(
-        painter,
-        x,
-        rect.top() + ui_row(45.0),
-        (right - x).max(0.0),
-        subtitle,
-        ui_mono(10.5),
-        p.foreground_muted,
-    );
+    let y2 = rect.top() + ui_row(48.0);
+    let mut left = x;
+    let text = |left: f32, text: &str| {
+        let room = (right - left).max(0.0);
+        paint_truncated_text(painter, left, y2, room, text, ui_mono(10.5), p.foreground_muted)
+    };
+    for &(_, color, name) in segments.iter().filter(|(.., name)| !name.is_empty()) {
+        painter.circle_filled(Pos2::new(left + 3.0, y2), 3.0, color);
+        left += 11.0;
+        left += text(left, name) + 14.0;
+    }
+    text(left, note);
+}
+
+/// Paints `text` in a row around `cy` so that it ends at `right`. Returns its width.
+fn right_text(painter: &egui::Painter, right: f32, cy: f32, text: &str, font: egui::FontId, color: Color32) -> f32 {
+    let galley = cached_no_wrap_galley(painter, text, font, color);
+    let width = galley.size().x;
+    painter.galley(Pos2::new(right - width, row_galley_top(painter, cy, &galley)), galley, color);
+    width
 }
 
 fn paint_read_source_header(ui: &mut Ui, p: &Palette) {
@@ -2723,13 +2702,7 @@ fn paint_read_source_header(ui: &mut Ui, p: &Palette) {
         (206.0, "Hits"),
         (274.0, "Hit rate"),
     ] {
-        painter.text(
-            Pos2::new(right - offset, cy),
-            Align2::RIGHT_CENTER,
-            label,
-            font.clone(),
-            p.foreground_muted,
-        );
+        right_text(painter, right - offset, cy, label, font.clone(), p.foreground_muted);
     }
 }
 
@@ -2794,45 +2767,12 @@ fn paint_read_source_row(
         );
     }
 
-    painter.text(
-        Pos2::new(right - 274.0, cy),
-        Align2::RIGHT_CENTER,
-        &rate_str,
-        num_font.clone(),
-        rate_color,
-    );
-    painter.text(
-        Pos2::new(right - 206.0, cy),
-        Align2::RIGHT_CENTER,
-        row.hits.to_string(),
-        num_font.clone(),
-        p.foreground,
-    );
-    painter.text(
-        Pos2::new(right - 142.0, cy),
-        Align2::RIGHT_CENTER,
-        row.misses.to_string(),
-        num_font.clone(),
-        p.foreground_muted,
-    );
-    painter.text(
-        Pos2::new(right - 80.0, cy),
-        Align2::RIGHT_CENTER,
-        row.errors.to_string(),
-        num_font.clone(),
-        if row.errors > 0 {
-            Tone::Danger.color(p)
-        } else {
-            p.foreground_muted
-        },
-    );
-    painter.text(
-        Pos2::new(right, cy),
-        Align2::RIGHT_CENTER,
-        row.unavailable.to_string(),
-        num_font,
-        p.foreground_muted,
-    );
+    right_text(painter, right - 274.0, cy, &rate_str, num_font.clone(), rate_color);
+    right_text(painter, right - 206.0, cy, &row.hits.to_string(), num_font.clone(), p.foreground);
+    right_text(painter, right - 142.0, cy, &row.misses.to_string(), num_font.clone(), p.foreground_muted);
+    let errors = if row.errors > 0 { Tone::Danger.color(p) } else { p.foreground_muted };
+    right_text(painter, right - 80.0, cy, &row.errors.to_string(), num_font.clone(), errors);
+    right_text(painter, right, cy, &row.unavailable.to_string(), num_font, p.foreground_muted);
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -2912,7 +2852,8 @@ fn paint_mini_badge(
     let h = 16.0;
     let rect = Rect::from_min_size(Pos2::new(x, cy - h * 0.5), Vec2::new(w, h));
     painter.rect_filled(rect, CornerRadius::same(4), fill);
-    painter.galley(rect.center() - galley.size() * 0.5, galley, color);
+    let top = row_galley_top(painter, cy, &galley);
+    painter.galley(Pos2::new(rect.center().x - galley.size().x * 0.5, top), galley, color);
     w
 }
 
@@ -3006,7 +2947,7 @@ mod tests {
         auto_vacuum: i64,
     ) -> StorageGroup {
         StorageGroup {
-            title: if writable_cache { "TurboPaseo client" } else { "Paseo daemon" },
+            title: if writable_cache { "TurboPaseo client" } else { "Daemon" },
             root: PathBuf::from("/tmp"),
             files: Ok(Vec::new()),
             database: PathBuf::from(if writable_cache {
@@ -3119,5 +3060,28 @@ mod tests {
         assert!(!wal_only.can_compact(false));
         assert!(wal_only.can_compact(true));
         assert!(real_frag.can_compact(false));
+    }
+
+    #[test]
+    fn the_result_of_compacting_is_told_in_sentences() {
+        const MB: u64 = 1024 * 1024;
+        let done = |after_bytes, wal_truncated| CompactResult::Ok {
+            target: "timeline cache",
+            wal_truncated,
+            before_bytes: 12 * MB,
+            after_bytes,
+            wal_before_bytes: 4 * MB,
+            wal_after_bytes: 0,
+            duration_ms: Some(1200),
+        };
+        let (tone, text) = maintenance_text(&done(8 * MB, true));
+        assert!(matches!(tone, Tone::Success));
+        assert_eq!(
+            text,
+            "Compacted the timeline cache in 1.20s. It went from 12 MB to 8 MB, and its write-ahead log went from 4 MB to 0 KB."
+        );
+        let (tone, text) = maintenance_text(&done(12 * MB, false));
+        assert!(matches!(tone, Tone::Warning));
+        assert!(text.contains("It has 12 MB. Something still read"), "{text}");
     }
 }

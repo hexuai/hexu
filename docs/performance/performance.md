@@ -1,6 +1,12 @@
 # Performance
 
+Start with a [benchmark report](#performance-document-set) for comparisons and raw data. Use the [measurement log](#measurement-log) to find individual changes, test conditions and rejected alternatives.
+
+[All documentation](../README.md) · [Desktop](performance-tpui.md) · [Daemon](performance-runtime.md) · [Benchmark files](benchmarks/)
+
 ## Performance Document Set
+
+Open an HTML file locally for the interactive report. The JSON files contain the underlying data.
 
 - [TPUI frame budgets, scaling, flamegraphs](performance-tpui.md): retained GPU panels, `N=1..100K`, Find, Markdown, skills ([report](benchmarks/tpui-perf.html), [JSON](benchmarks/tpui-perf.json), [flamegraphs](performance-tpui.md#interactive-flamegraph-and-regression-index))
 - [Native Porffor runtime & subsystems](performance-runtime.md): vs Node, patches 24-26, PTY, `node:sqlite`, `native/xterm` ([flamegraph](benchmarks/porffor-flamegraph.html), [primitive sweep](benchmarks/porffor-primitive-sweep.html), [PTY JSON](benchmarks/porffor-pty-bench.json))
@@ -10,7 +16,35 @@
 
 `bun scripts/perf-charts.ts` redraws SVGs from JSON: [frame time](../images/charts/perf-tpui-frametime.svg), [TPUI scaling](../images/charts/perf-tpui-scaling.svg), [TPUI speedups](../images/charts/perf-tpui-speedups.svg), [runtime](../images/charts/perf-runtime-comparison.svg), [TPUI flamegraphs](../images/charts/perf-flamegraph-tpui.svg), [Porffor flamegraph](../images/charts/perf-flamegraph-porffor.svg), [speech & storage](../images/charts/perf-speech-and-storage.svg); README charts ([light](../images/charts/perf-readme-light.svg), [dark](../images/charts/perf-readme-dark.svg)) use [performance-tpui.md](performance-tpui.md) medians.
 
+## Measurement log
+
+Use the links in each row to compare changes to the same part of the system.
+
+| Area | Measurements |
+| --- | --- |
+| Frame costs | [Sampling](#frame-statistics-sampling) · [VSync](#drawing-without-vsync) · [Partial redraws](#drawing-only-what-changed) · [120 Hz motion](#motion-and-interactions-at-120-hz) · [Render thread](#tpui-frame-time-with-a-thread-that-draws) · [Retained panels](#tpui-frame-time-after-64fff24) |
+| Navigation | [Sidebar](#sidebar-with-one-row-projects-and-bundles) · [Tab switching](#tpui-tab-switches-on-a-loaded-host) · [Closing browser tabs](#closing-a-browser-tab) · [Find and streaming](#tpui-find-and-streamed-markdown) · [Plugin list](#settings-plugin-list) |
+| Diagnostics | [Process sampler](#process-sampler) · [Disk tab](#disk-tab-of-the-explorer) · [Statistics](#favorites-in-the-statistics) · [Crash logs](#crash-logs-and-bug-reports) |
+| Ambient views | [Graph labels](#agent-graph-label-placement) · [Graph drawing](#agent-graph-drawing) · [Vibe sky](#sky-of-vibe-mode) · [Spoken words](#spoken-words-in-vibe-mode) |
+| Terminal | [Painting](#painting-a-full-terminal) · [Readiness](#native-terminal-readiness) · [Wire codec](#porffor-patches-2426-and-the-terminal-codec) |
+| Runtime and builds | [Large heaps](#daemon-latency-with-a-large-heap) · [Static Linux binaries](#static-linux-programs) · [Profile-guided build](#profile-guided-build) · [TP3 and PGO](#turbopaseo-binary-wire-v3-tp3--2-stage-pgo-tpui--tp3_nativenode) · [Repository-wide changes](#full-repository-optimization-pass-8dd4e99--b4a6358) |
+| Earlier comparisons | [v0.22.4-8](#paseo-v0224-8) · [Alpha 28](#paseo-v0224-on-porffor-alpha-28) · [v0.20.0](#paseo-v0200) · [Paseo Bun](#paseo-bun-performance-port) |
+
 Default host (2026-12-28..30): shared Ryzen 9 9950X (16C/32T, Linux `7.4.0-6-cachyos`), Radeon RX 7900; "load" = host load avg; `M` = million instructions.
+
+## Workspace picker
+
+The [picker](../../native/tpui/src/ui/workspace_picker.rs) groups workspaces when the menu opens or the query, project data, workspace data or nesting changes. Scrolling visits the visible rows plus one extra row. The schedule trigger remembers the workspace for its current folder until the folder or workspace revision changes.
+
+On a four-core Linux Sortie VM, the original Spydr menu laid out 128 choices per pass in about 1.05 ms in a warm debug build. The work-count test bounds layout to 11 rows in a 640 × 520 window with 154 workspaces.
+
+With 128 project roots and 63 icons, ten icon misses took 43 to 48 µs scanning the roots and 1.79 to 1.86 µs checking ancestors from the closest first. Each of three alternating runs averaged 10,000 batches in an isolated Rust 1.101.0 probe compiled with `-O`. Neither measurement covers release frame time.
+
+## Settings plugin list
+
+The expanded card separates two fixed-height runs. Only cards intersecting the viewport and the expanded card register controls. The index rebuilds when the query, filter or plugin data changes.
+
+On a four-core Linux Sortie VM, the previous list built 63 named controls for 16 daemon plugins and 1,055 for 512 on each Settings pass (700 × 1,600 AccessKit harness, ten debug passes averaging 2.52 and 32.97 ms). These timings cover the debug harness only. The [visible-card test](../../native/tpui/src/ui/plugin_settings.rs) bounds work with 512 plugins. The screenshot cache holds six textures of at most 1,600 × 1,000 pixels, with up to two decodes in flight.
 
 ## Daemon latency with a large heap
 
@@ -34,6 +68,33 @@ Client-loop pings include harness delay; dedicated probe thread on a VM losing 1
 - **`FS_NOCOW_FL` WAL on btrfs:** max commit `72-874` vs `31-657 ms`.
 - **Skip clean cards 64 at a time:** `932` vs `955 ms` (noise).
 - **Huge pages merged post-GC:** 512 MB fork `6.4→0.3 ms` (Linux 7.4), 1 merge `13 ms`; Linux 6.12 >=47% merges failed (max `44 ms`).
+
+## Frame statistics sampling
+
+On 2026-12-30, sampling process CPU time and wire counters once per second reduced CPU clock reads from 240 to 2 in a two-second test at 120 frames/s. Moving the clock read back before the sampling check produced 240 reads and failed the test. The Linux clock call alone cost 0.32/0.39/0.45 µs including timing overhead (100,000 calls). The window runs show no consistent speedup.
+
+Sortie built A (`ee9ba9a`) and B (`9bff97b`) with Rust 1.101.0 and `cargo build --locked --profile bench-fast --features bench`. All 1,345 `--bench-digest` hashes matched. An earlier comparison across different Settings revisions differed on 10 frames and was discarded.
+
+Linux X11, Mesa 26.3.3, Radeon RX 7900 XTX or Mesa software rendering, VSync off, disconnected window, `TPUI_SCRIPT=warm=1,hover=4`, `--size 1280x820`. FPS counts redraws during hover. Instructions and cycles are UI thread medians. Times are p50/p95/p99 in µs. UI time excludes display waits. Vulkan drawing time includes render thread waits. Gaps measure consecutive input hooks under 100 ms. Neither measures GPU execution directly.
+
+| Renderer | Build | Frames | FPS | Instructions | Cycles | UI | Drawing | Gaps |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Vulkan GPU | A | 21637 | 5409 | 402936 | 271840 | 127/253/466 | 50/103/144 | 156/318/703 |
+| Vulkan GPU | B | 23373 | 5843 | 400991 | 233004 | 112/234/535 | 48/100/148 | 136/313/732 |
+| Vulkan GPU | A | 21968 | 5492 | 401364 | 255222 | 120/259/522 | 50/108/162 | 148/330/730 |
+| Vulkan GPU | B | 21043 | 5261 | 401046 | 259349 | 122/301/601 | 51/117/198 | 150/387/747 |
+| Vulkan CPU | A | 6783 | 1696 | 395477 | 422371 | 434/984/1386 | 60/330/542 | 505/1201/1739 |
+| Vulkan CPU | B | 6461 | 1615 | 395896 | 469349 | 442/1090/1595 | 67/339/485 | 524/1280/1932 |
+| Vulkan CPU | A | 4928 | 1232 | 395398 | 604961 | 569/1472/2202 | 77/401/715 | 677/1782/2751 |
+| Vulkan CPU | B | 5912 | 1478 | 398350 | 533402 | 474/1199/1764 | 68/365/592 | 572/1428/2184 |
+| GL GPU | A | 10719 | 2680 | 923370 | 612182 | 219/513/911 | n/a | 311/723/1200 |
+| GL GPU | B | 11847 | 2962 | 920019 | 571148 | 209/386/830 | n/a | 297/546/1115 |
+| GL GPU | A | 9613 | 2403 | 922981 | 698383 | 242/638/1172 | n/a | 344/871/1459 |
+| GL GPU | B | 10784 | 2696 | 920686 | 591271 | 232/410/806 | n/a | 329/581/1102 |
+| GL CPU | A | 1705 | 426 | 4367201 | 3884950 | 875/1557/2137 | n/a | 2190/3673/4488 |
+| GL CPU | B | 1729 | 432 | 4373508 | 3809290 | 850/1607/2388 | n/a | 2112/3623/5132 |
+| GL CPU | A | 1680 | 420 | 4370762 | 3869526 | 879/1668/2251 | n/a | 2172/3822/4985 |
+| GL CPU | B | 2014 | 503 | 4371771 | 3177749 | 708/1228/1692 | n/a | 1848/2913/3713 |
 
 ## Drawing without VSync
 
@@ -96,6 +157,10 @@ Changes: palette-only paint on typing/non-theme arrows; `tracked.rs` dirty count
 ## Crash logs and bug reports
 
 2026-12-29, VM `bench-fast`, `main` vs `cf691e0`, 3 alternating `--bench-scale` (µs, noise): `message.agent` `5.6-6.6→5.6`, `switch.seen` `1,727-1,807→1,754-1,806`, `frame.hover` `1,038-1,060→1,027-1,049`, `frame.scroll` `1,168-1,192→1,161-1,190`, `frame.sidebar` `228-230→228-230`. Setup 0.18 ms; 1st frame `102.1→103.5 ms` (12 Xvfb runs); `--bench-digest` 15/1,345 diffs (`palette.All`/`Commands`, `view.Settings`, deterministic); `strip="debuginfo"` keeps ~14.5 MB symbols in 120.4 MB binary.
+
+## Interface review
+
+2026-12-30, 4-core Xeon VM (no counters, clock switches between two speeds), `bench-fast`, `main` vs `09d327b`, 10 alternating `--bench-scale` (median µs, noise ±1%): `frame.scroll=100` `592→592`, `frame.sidebar=100` `346→344`, `frame.hover=1000` `1,034→1,030`, `frame.board=100` `628→636`, `switch.new=100` `3,265→3,235`, `switch.seen=100` `1,530→1,546`, `compose.type=1000` `874→868`, `palette.type=1000` `2,227→2,295` (stricter title matching), `find.type=10` `954→984`.
 
 ## Favorites in the statistics
 
@@ -199,7 +264,7 @@ Load-independent UI work (before → now; p50 `(p95)` ins, p50 misses, p50 alloc
 ### Native, Porffor, xterm, and CLI improvements
 
 - PTY (`4367359`, `native/pty/pty.c`, `native/porffor/pty.mjs`): 1 MB `415.8→115.4 ms` / `12.88→8.27 ms` CPU / `33→24` events; 10 MB `3,888.9→1,758.8` / `104.4→80.8 ms`; idle `0.067→0.034 ms/s`.
-- `node:sqlite` (`29b99e4`, `patches/porffor/31-runtime-node-sqlite-cache-prepared-statements.patch`): 5K `.run()` `25.2→10.9`, `.get()` `28.3→13.0`, 50K `.all()` `48.0→36.5 ms`.
+- `node:sqlite` (`29b99e4`, `patches/porffor/06-runtime-node-add-node-sqlite-through-node-ffi.patch`, originally patch `31`): 5K `.run()` `25.2→10.9`, `.get()` `28.3→13.0`, 50K `.all()` `48.0→36.5 ms`.
 - `SerializeAddon` (`dcd5cb4`, `native/xterm`, identical hash): 2K `233.8→74.8`, 5K `612.4→179.9 ms`.
 - `tp/{daemon,index}.ts` (`ad67d4c`): dropped redundant `daemon status`, `Buffer.concat` copies, unchanged downloads (`.sha256` pre-check).
 

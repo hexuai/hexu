@@ -1,20 +1,22 @@
 //! Explorer Processes tab: agent-grouped, coalesced, filterable workspace process manager.
 
-use super::{MARGIN, sub_bar, sub_bar_height, tab_scroll, view_id};
+use super::{MARGIN, show_waiting, sub_bar, sub_bar_height, tab_scroll, view_id};
 use crate::clipboard::write_clipboard_text;
 use crate::diff_cache::{
     ProcessConfirmTarget, ProcessFoldMode, ProcessGroupMode, ProcessQuickFilter, ProcessSort,
     with_explorer_state,
 };
+use crate::display::{error_text, home_relative, plural};
 use crate::flow;
 use crate::icons::Icon;
 use crate::pane::Pane;
 use crate::processes::{Owner, ProcessInfo};
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, error_text, home_relative, plural};
+use crate::state::{ActiveView, AppState};
 use crate::theme::{Palette, ui_font, ui_mono, ui_row};
 use crate::ui::processes::{
-    command_line, cpu_tone, format_cpu, format_memory, format_uptime, paint_ports,
+    PortPillAction, apply_port_pill_action, command_line, cpu_tone, format_cpu, format_memory,
+    format_uptime, paint_interactive_ports, show_port_forwards_card,
     show_process_details_with_parent,
 };
 use crate::ui::widgets::{
@@ -1728,6 +1730,7 @@ enum ProcessRowAction {
         label: String,
     },
     CopyToast(String, String),
+    Port(PortPillAction),
     OpenResources,
     ClearFilters,
 }
@@ -1758,12 +1761,12 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         return;
     }
     if !state.has_resources_view() {
-        let hint = state
-            .remote_resources
-            .unsupported
-            .as_deref()
-            .unwrap_or("Process inspection is not available for this daemon.");
-        empty_state(ui, &p, Icon::Cpu, "Processes unavailable", hint, None);
+        match state.no_resources_text() {
+            Some(text) => {
+                empty_state(ui, &p, Icon::Cpu, "Processes not available", &text, None);
+            }
+            None => show_waiting(ui, &p, &state.connection, "Loading processes"),
+        }
         return;
     }
     let has_sample = if state.sees_processes() {
@@ -1837,6 +1840,21 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
     });
 
     if spawned_count == 0 {
+        if !state.port_forwards.forwards.is_empty() || !state.is_local_host() {
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(MARGIN as i8, 0))
+                .show(ui, |ui| {
+                    if let Some(pa) =
+                        show_port_forwards_card(ui, state, &p, "explorer_port_forwards_empty", true)
+                    {
+                        action = Some(ProcessRowAction::Port(pa));
+                    }
+                });
+            if let Some(ProcessRowAction::Port(pa)) = action {
+                apply_port_pill_action(ui, state, pa);
+            }
+        }
         empty_state(
             ui,
             &p,
@@ -1916,6 +1934,22 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         action = Some(ProcessRowAction::OpenResources);
     }
     hairline(ui, &p);
+
+    if !state.port_forwards.forwards.is_empty()
+        || (!state.is_local_host() && quick_filter == ProcessQuickFilter::Ports)
+    {
+        ui.add_space(6.0);
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(MARGIN as i8, 0))
+            .show(ui, |ui| {
+                if let Some(pa) =
+                    show_port_forwards_card(ui, state, &p, "explorer_port_forwards", true)
+                {
+                    action = Some(ProcessRowAction::Port(pa));
+                }
+            });
+        ui.add_space(4.0);
+    }
 
     if is_empty {
         let clear = is_filtered.then(|| TextButton::new(ButtonKind::Secondary, "Clear filters"));
@@ -2060,6 +2094,9 @@ pub(super) fn show(ui: &mut Ui, state: &mut AppState) {
         Some(ProcessRowAction::CopyToast(text, msg)) => {
             write_clipboard_text(ui.ctx(), &text);
             state.show_toast(msg);
+        }
+        Some(ProcessRowAction::Port(pa)) => {
+            apply_port_pill_action(ui, state, pa);
         }
         Some(ProcessRowAction::OpenResources) => {
             state.active_view = ActiveView::Processes;
@@ -2319,7 +2356,7 @@ fn show_workspace_row(
         ui.painter().rect_stroke(
             rect,
             radius,
-            Stroke::new(1.5, p.accent),
+            Stroke::new(1.0, p.border_focus),
             egui::StrokeKind::Inside,
         );
     }
@@ -2438,8 +2475,30 @@ fn show_workspace_row(
     }
 
     let summary_ports = !matches!(row.kind, WorkspaceProcessRowKind::Process { .. });
+    let mut pointer_in_ports = false;
     if !asked && right - left >= 104.0 {
-        right -= paint_row_ports(ui, p, shown_ports, summary_ports, left + 56.0..=right, cy);
+        let label = match &row.kind {
+            WorkspaceProcessRowKind::Process { info, .. } => Some(info.name.as_str()),
+            _ => None,
+        };
+        let mut port_action = None;
+        let (used, hit) = paint_row_ports(
+            ui,
+            p,
+            state,
+            id.with("ports"),
+            shown_ports,
+            label,
+            summary_ports,
+            left + 56.0..=right,
+            cy,
+            &mut port_action,
+        );
+        right -= used;
+        pointer_in_ports = hit;
+        if let Some(pa) = port_action {
+            action = Some(ProcessRowAction::Port(pa));
+        }
     }
 
     // Paint row content according to kind.
@@ -2478,7 +2537,7 @@ fn show_workspace_row(
             if text_x + badge_w <= right {
                 paint_count_pill(ui, p, text_x, cy, &badge_text, false);
             }
-            if action.is_none() && resp.clicked() && !pointer_in_confirm {
+            if action.is_none() && resp.clicked() && !pointer_in_confirm && !pointer_in_ports {
                 action = Some(ProcessRowAction::ToggleCollapse(row.key.clone()));
             }
             resp.widget_info(|| {
@@ -2551,7 +2610,7 @@ fn show_workspace_row(
                     p.foreground_extra_muted,
                 );
             }
-            if action.is_none() && resp.clicked() && !pointer_in_confirm {
+            if action.is_none() && resp.clicked() && !pointer_in_confirm && !pointer_in_ports {
                 action = Some(ProcessRowAction::ToggleCollapse(row.key.clone()));
             }
             resp.widget_info(|| {
@@ -2635,7 +2694,7 @@ fn show_workspace_row(
                     p.foreground_extra_muted,
                 );
             }
-            if action.is_none() && resp.clicked() && !pointer_in_confirm {
+            if action.is_none() && resp.clicked() && !pointer_in_confirm && !pointer_in_ports {
                 action = Some(ProcessRowAction::ToggleInspect(row.key.clone()));
             }
             resp.widget_info(|| {
@@ -2757,8 +2816,8 @@ fn measure_count_pill(ui: &Ui, p: &Palette, text: &str) -> f32 {
 
 fn paint_count_pill(ui: &Ui, p: &Palette, left: f32, cy: f32, text: &str, emphasized: bool) {
     let (fill, color) = if emphasized {
-        let fill = p.accent.gamma_multiply(if p.dark { 0.22 } else { 0.14 });
-        let color = p.status_text(p.accent, p.surface_sidebar.blend(fill));
+        let fill = p.accent_tint(if p.dark { 0.22 } else { 0.14 });
+        let color = p.status_text(p.accent_text(), p.surface_sidebar.blend(fill));
         (fill, color)
     } else {
         (neutral_fill(p), p.foreground_muted)
@@ -2772,16 +2831,21 @@ fn paint_count_pill(ui: &Ui, p: &Palette, left: f32, cy: f32, text: &str, emphas
         .galley(pill.center() - galley.size() * 0.5, galley, color);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_row_ports(
     ui: &Ui,
     p: &Palette,
+    state: &AppState,
+    id_salt: Id,
     ports: &[u16],
+    process_label: Option<&str>,
     summarize_many: bool,
     room: std::ops::RangeInclusive<f32>,
     cy: f32,
-) -> f32 {
+    action: &mut Option<PortPillAction>,
+) -> (f32, bool) {
     if ports.is_empty() {
-        return 0.0;
+        return (0.0, false);
     }
     if summarize_many && ports.len() >= 3 {
         let text = plural(ports.len(), "port");
@@ -2791,16 +2855,16 @@ fn paint_row_ports(
         let width = (galley.size().x + 10.0).ceil();
         let left = room.end() - width;
         if left - 8.0 <= *room.start() {
-            return 0.0;
+            return (0.0, false);
         }
         let top = (cy - 8.0).round_to_pixels(ui.pixels_per_point());
         let pill = Rect::from_min_size(Pos2::new(left, top), Vec2::new(width, 16.0));
         ui.painter().rect_filled(pill, CornerRadius::same(4), fill);
         ui.painter()
             .galley(pill.center() - galley.size() * 0.5, galley, color);
-        return width + 8.0;
+        return (width + 8.0, false);
     }
-    paint_ports(ui, p, ports, room, cy)
+    paint_interactive_ports(ui, p, state, id_salt, ports, process_label, room, cy, action)
 }
 
 fn format_ports_tooltip(ports: &[u16]) -> String {
@@ -3296,6 +3360,25 @@ mod tests {
         state.selected_workspace_id = Some("ws-1".into());
         state.processes.snapshot.cores = 8;
         state
+    }
+
+    #[test]
+    fn the_tab_says_why_it_shows_no_processes() {
+        let ctx = egui::Context::default();
+        let mut state = test_state();
+        state.show_right_explorer = true;
+        state.explorer.active_tab = ExplorerTab::Processes;
+        state.remote_resources.unsupported = Some("not on this daemon".into());
+        let mut shows = |connection: ConnectionState, wanted: &str| {
+            state.connection = connection;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show_right_explorer(ui, &mut state));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == wanted))
+        };
+        let elsewhere = serde_json::from_value(serde_json::json!({ "hostname": "elsewhere" })).unwrap();
+        assert!(shows(ConnectionState::Connected(elsewhere), "Processes not available"));
+        assert!(shows(ConnectionState::Disconnected("gone".into()), "Not connected"));
+        assert!(shows(ConnectionState::Connecting(String::new()), "Loading processes"));
     }
 
     #[test]
@@ -3838,7 +3921,7 @@ mod tests {
                 descendant_count: 0,
             },
         };
-        let mut worst = |inspected: bool, under: Color32| {
+        let worst = |inspected: bool, under: Color32| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 show_workspace_row(ui, &state, &p, &row, &[], inspected, None, true, 8);
             });

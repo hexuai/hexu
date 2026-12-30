@@ -289,15 +289,15 @@ impl LinkOpenTarget {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::BuiltInBrowser => "Built-in Browser",
-            Self::ExternalBrowser => "External Browser",
+            Self::BuiltInBrowser => "Built-in browser",
+            Self::ExternalBrowser => "External browser",
         }
     }
 
     pub const fn description(self) -> &'static str {
         match self {
-            Self::BuiltInBrowser => "Open web links in a Paseo Browser tab.",
-            Self::ExternalBrowser => "Open web links in your system browser.",
+            Self::BuiltInBrowser => "Web links open in a browser tab of this window.",
+            Self::ExternalBrowser => "Web links open in the browser of your system.",
         }
     }
 }
@@ -532,7 +532,7 @@ impl ChatDisplay {
     pub const fn hint(self, steps: Option<AgentStepsLevel>) -> &'static str {
         match (self, steps) {
             (Self::Full | Self::CollapseToolCalls, Some(AgentStepsLevel::Simple | AgentStepsLevel::Standard)) => {
-                "Better Paseo's agent steps decide how tool calls show."
+                "Better Paseo’s agent steps decide how tool calls show."
             }
             _ => self.description(),
         }
@@ -957,12 +957,48 @@ fn default_daemon_url() -> String {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "SettingsLevelWire")]
 pub enum SettingsLevel {
     Simple,
     #[default]
     Standard,
     Expert,
+    Experimental,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum SettingsLevelWire {
+    Simple,
+    Expert,
+    #[serde(alias = "labs", alias = "preview")]
+    Experimental,
+    #[serde(other)]
+    Standard,
+}
+
+impl From<SettingsLevelWire> for SettingsLevel {
+    fn from(wire: SettingsLevelWire) -> Self {
+        match wire {
+            SettingsLevelWire::Simple => Self::Simple,
+            SettingsLevelWire::Standard => Self::Standard,
+            SettingsLevelWire::Expert => Self::Expert,
+            SettingsLevelWire::Experimental => Self::Experimental,
+        }
+    }
+}
+
+impl SettingsLevel {
+    pub const ALL: [Self; 4] = [Self::Simple, Self::Standard, Self::Expert, Self::Experimental];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Simple => "Simple",
+            Self::Standard => "Standard",
+            Self::Expert => "Expert",
+            Self::Experimental => "Experimental",
+        }
+    }
 }
 
 /// How the window titlebar and frame decorations are drawn.
@@ -1052,6 +1088,12 @@ pub struct AppConfig {
     /// Lists agents under each workspace in the sidebar.
     #[serde(default)]
     pub sidebar_show_agents: bool,
+    /// Pins the persistent Manager chat row at the very top of the left sidebar.
+    #[serde(default = "default_true")]
+    pub manager_pinned: bool,
+    /// Optional custom display name for the persistent Manager assistant (empty falls back to "Manager").
+    #[serde(default)]
+    pub manager_name: String,
     /// Shows workspaces with one kind of name, such as "Films: Shore", as one row.
     #[serde(default = "default_true")]
     pub bundle_workspaces: bool,
@@ -1091,6 +1133,10 @@ pub struct AppConfig {
     /// How long Space must be held in an empty message box before dictation starts, in milliseconds.
     #[serde(default = "default_space_hold_dictation_delay_ms")]
     pub space_hold_dictation_delay_ms: u32,
+    /// Temporarily mutes system audio output while dictation is recording and restores the prior
+    /// mute state when recording ends.
+    #[serde(default = "default_true")]
+    pub mute_output_while_dictating: bool,
     pub auto_expand_reasoning: bool,
     #[serde(default)]
     pub better_paseo: BetterPaseoConfig,
@@ -1143,6 +1189,9 @@ pub struct AppConfig {
     /// Owner's avatar preference for the Workspace Board (default JRPG, custom seed, or image).
     #[serde(default)]
     pub owner_avatar: OwnerAvatarConfig,
+    /// User-customized keyboard shortcuts and multi-key chords.
+    #[serde(default)]
+    pub keybindings: crate::keybindings::KeybindingsConfig,
 }
 
 /// Persisted Owner avatar configuration for the Workspace Board.
@@ -1235,6 +1284,8 @@ impl Default for AppConfig {
             hide_whitespace: false,
             explorer_files_view: FilesViewMode::Tree,
             sidebar_show_agents: false,
+            manager_pinned: true,
+            manager_name: String::new(),
             bundle_workspaces: true,
             focus_sets: Vec::new(),
             tabs_on_left: false,
@@ -1252,6 +1303,7 @@ impl Default for AppConfig {
             bug_reports: crate::bug_reports::Settings::default(),
             chat_display: ChatDisplay::Full,
             space_hold_dictation_delay_ms: DEFAULT_SPACE_HOLD_DICTATION_DELAY_MS,
+            mute_output_while_dictating: true,
             auto_expand_reasoning: false,
             better_paseo: BetterPaseoConfig::default(),
             builtin_plugin_uis: BuiltinPluginUisConfig::default(),
@@ -1281,6 +1333,7 @@ impl Default for AppConfig {
                 status: "local".into(),
             }],
             owner_avatar: OwnerAvatarConfig::Default,
+            keybindings: crate::keybindings::KeybindingsConfig::default(),
         }
     }
 }
@@ -1342,6 +1395,16 @@ impl AppConfig {
 
     pub const fn effective_nested_workspaces(&self) -> bool {
         self.builtin_plugin_uis.use_nested_workspaces() && self.nested_workspaces
+    }
+
+    /// Display name for the persistent Manager assistant, falling back to `"Manager"` when unset.
+    pub fn manager_display_name(&self) -> &str {
+        let trimmed = self.manager_name.trim();
+        if trimmed.is_empty() {
+            "Manager"
+        } else {
+            trimmed
+        }
     }
 
     /// Whether `plugin_id`'s compiled client UI components should load and render.
@@ -1527,6 +1590,11 @@ impl AppConfig {
         }
         cfg.join_hosts();
         cfg.clamp();
+        if Self::save_path().is_some()
+            && let Ok(serde_json::Value::Object(map)) = serde_json::to_value(&cfg)
+        {
+            *LAST_CONFIG_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
+        }
         cfg
     }
 
@@ -1960,13 +2028,70 @@ impl ConfigWriter {
     }
 }
 
+static LAST_CONFIG_BASE: std::sync::Mutex<Option<serde_json::Map<String, serde_json::Value>>> =
+    std::sync::Mutex::new(None);
+
+/// Merges fields changed relative to `base` into the current on-disk `config.json`
+/// under an exclusive lock so two concurrent TPUI windows do not overwrite each other's
+/// unrelated settings or saved hosts.
+pub(crate) fn save_config_merged(
+    path: &std::path::Path,
+    json: &str,
+    base: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "config path has no parent")
+    })?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let _lock = crate::session::lock_private(parent, ".config.lock")?;
+    let new_obj = match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => {
+            crate::session::write_private(parent, name, json.as_bytes())?;
+            return Ok(serde_json::Map::new());
+        }
+    };
+    let merged = if let Some(base_obj) = base
+        && let Ok(disk_bytes) = std::fs::read(path)
+        && let Ok(serde_json::Value::Object(mut disk_obj)) = serde_json::from_slice(&disk_bytes)
+    {
+        for (key, value) in &new_obj {
+            if base_obj.get(key) != Some(value) {
+                disk_obj.insert(key.clone(), value.clone());
+            }
+        }
+        for key in base_obj.keys() {
+            if !new_obj.contains_key(key) {
+                disk_obj.remove(key);
+            }
+        }
+        disk_obj
+    } else {
+        new_obj
+    };
+    let out = serde_json::to_string_pretty(&merged)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    crate::session::write_private(parent, name, out.as_bytes())?;
+    Ok(merged)
+}
+
 /// Readable by the user only, since a saved host can have a password.
 fn write_config_atomic(path: &std::path::Path, json: &str) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if let Err(err) = crate::session::write_private(parent, "config.json", json.as_bytes()) {
-        log::warn!("could not save settings to {}: {err}", path.display());
+    let base = LAST_CONFIG_BASE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    match save_config_merged(path, json, base.as_ref()) {
+        Ok(written) if !written.is_empty() => {
+            *LAST_CONFIG_BASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(written);
+        }
+        Ok(_) => {}
+        Err(err) => {
+            log::warn!("could not save settings to {}: {err}", path.display());
+        }
     }
 }
 
@@ -2445,6 +2570,38 @@ mod tests {
     }
 
     #[test]
+    fn settings_level_orders_and_roundtrips_with_aliases_and_fallback() {
+        assert!(SettingsLevel::Simple < SettingsLevel::Standard);
+        assert!(SettingsLevel::Standard < SettingsLevel::Expert);
+        assert!(SettingsLevel::Expert < SettingsLevel::Experimental);
+        assert_eq!(SettingsLevel::default(), SettingsLevel::Standard);
+
+        for level in SettingsLevel::ALL {
+            let cfg = AppConfig {
+                settings_level: level,
+                ..AppConfig::default()
+            };
+            let encoded = serde_json::to_string(&cfg).expect("serialize settings_level");
+            let decoded: AppConfig = serde_json::from_str(&encoded).expect("deserialize settings_level");
+            assert_eq!(decoded.settings_level, level, "{level:?}");
+        }
+
+        for (raw, expected) in [
+            ("simple", SettingsLevel::Simple),
+            ("standard", SettingsLevel::Standard),
+            ("expert", SettingsLevel::Expert),
+            ("experimental", SettingsLevel::Experimental),
+            ("labs", SettingsLevel::Experimental),
+            ("preview", SettingsLevel::Experimental),
+            ("futureUnknownLevel", SettingsLevel::Standard),
+        ] {
+            let json = format!(r#"{{"settingsLevel":"{raw}"}}"#);
+            let cfg: AppConfig = serde_json::from_str(&json).expect(raw);
+            assert_eq!(cfg.settings_level, expected, "{raw}");
+        }
+    }
+
+    #[test]
     fn link_open_target_defaults_to_external_and_roundtrips() {
         let legacy: AppConfig = serde_json::from_str("{}").expect("legacy config");
         assert_eq!(legacy.link_open_target, LinkOpenTarget::ExternalBrowser);
@@ -2558,5 +2715,57 @@ mod tests {
             resolve_config_path_with(false, None, None, None, None),
             None
         );
+    }
+
+    #[test]
+    fn two_windows_saving_config_merge_non_overlapping_changes_in_both_orders() {
+        let dir = std::env::temp_dir().join(format!(
+            "tpui-config-merge-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+
+        let base_cfg = AppConfig::default();
+        let base_json = serde_json::to_string_pretty(&base_cfg).unwrap();
+        let base_map = save_config_merged(&path, &base_json, None).unwrap();
+
+        // Window 1 changes theme; Window 2 changes show_fps_hud from the same base.
+        let mut w1 = base_cfg.clone();
+        w1.theme = ThemeKind::Light;
+        let mut w2 = base_cfg.clone();
+        w2.show_fps_hud = !base_cfg.show_fps_hud;
+
+        save_config_merged(&path, &serde_json::to_string_pretty(&w1).unwrap(), Some(&base_map))
+            .unwrap();
+        save_config_merged(&path, &serde_json::to_string_pretty(&w2).unwrap(), Some(&base_map))
+            .unwrap();
+
+        let final_cfg: AppConfig =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(final_cfg.theme, ThemeKind::Light, "window 1 theme change must survive");
+        assert_eq!(
+            final_cfg.show_fps_hud,
+            !base_cfg.show_fps_hud,
+            "window 2 show_fps_hud change must survive"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mute_output_while_dictating_defaults_true_and_persists_false() {
+        let from_empty: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(from_empty.mute_output_while_dictating);
+
+        let mut cfg = AppConfig::default();
+        assert!(cfg.mute_output_while_dictating);
+        cfg.mute_output_while_dictating = false;
+
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains("\"muteOutputWhileDictating\":false"));
+        let reloaded: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(!reloaded.mute_output_while_dictating);
     }
 }

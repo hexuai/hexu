@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -11,8 +11,11 @@ import {
   type TakeoverState,
   type TargetScope,
 } from "../shared/contracts";
+import { DESKTOP_IMAGE } from "../shared/setup";
 
-export const DEFAULT_PRIVATE_DESKTOP_IMAGE = "ghcr.io/trycua/cua-ubuntu:latest";
+export const DEFAULT_PRIVATE_DESKTOP_IMAGE = DESKTOP_IMAGE;
+/** Earlier default, saved by older versions. Its registry refuses downloads. */
+const REFUSED_IMAGE = "ghcr.io/trycua/cua-ubuntu:latest";
 
 export function defaultConfig(): CuaConfig {
   return {
@@ -158,7 +161,28 @@ export class CuaStore {
       }
       throw error;
     }
-    const parsed = persistedStateSchema.parse(JSON.parse(raw));
+    let parsed: z.infer<typeof persistedStateSchema>;
+    try {
+      parsed = persistedStateSchema.parse(JSON.parse(raw));
+    } catch (error) {
+      const broken = `${this.filePath}.broken.${Date.now()}`;
+      try {
+        await rename(this.filePath, broken);
+        if (process.platform !== "win32") {
+          await chmod(broken, 0o600).catch(() => {});
+        }
+      } catch {
+        // Ignore quarantine errors; fall back to defaults.
+      }
+      console.warn(
+        `CUA store could not parse ${this.filePath}; preserved at ${broken} and fell back to defaults:`,
+        error,
+      );
+      return defaultPersistedState();
+    }
+    if (parsed.config.privateDesktopImage === REFUSED_IMAGE) {
+      delete parsed.config.privateDesktopImage;
+    }
     return {
       version: 1,
       config: normalizeConfigPatch(defaultConfig(), parsed.config),
@@ -176,8 +200,27 @@ export class CuaStore {
     const temp = `${this.filePath}.${randomUUID()}.tmp`;
     const body = `${JSON.stringify(state, null, 2)}\n`;
     try {
-      await writeFile(temp, body, { flag: "wx", mode: 0o600 });
+      const handle = await open(temp, "wx", 0o600);
+      try {
+        await handle.writeFile(body, "utf8");
+        if (process.platform !== "win32") {
+          await handle.chmod(0o600).catch(() => {});
+        }
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await rename(temp, this.filePath);
+      if (process.platform !== "win32") {
+        const dirHandle = await open(this.dataDir, "r").catch(() => null);
+        if (dirHandle) {
+          try {
+            await dirHandle.sync().catch(() => {});
+          } finally {
+            await dirHandle.close().catch(() => {});
+          }
+        }
+      }
     } catch (error) {
       await unlink(temp).catch(() => {});
       throw error;
@@ -237,6 +280,25 @@ export class CuaStore {
     return this.update((draft) => {
       draft.config = normalizeConfigPatch(draft.config, patch);
       return draft;
+    });
+  }
+
+  setConfigWithDiff(
+    patch: Partial<CuaConfig>,
+  ): Promise<{ before: PersistedCuaState; after: PersistedCuaState }> {
+    return this.ordered(async () => {
+      const current = this.cached
+        ? structuredClone(this.cached)
+        : await this.readFromDisk();
+      const before = structuredClone(current);
+      const updated: PersistedCuaState = {
+        ...current,
+        config: normalizeConfigPatch(current.config, patch),
+      };
+      await this.writeToDisk(updated);
+      this.cached = updated;
+      this.emit(updated);
+      return { before, after: structuredClone(updated) };
     });
   }
 

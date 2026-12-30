@@ -28,7 +28,7 @@ for arch in ${TPUI_ARCHS:-$(uname -m)}; do
         -framework CoreText -framework OpenGL -framework ApplicationServices \
         -framework CoreVideo -framework Carbon -framework QuartzCore -framework Metal \
         -framework AudioToolbox -framework AVFoundation -framework IOKit \
-        -framework CoreFoundation -liconv
+        -framework CoreFoundation -framework Foundation -framework UserNotifications -liconv
     slices+=("$out/TPUI-$arch")
 done
 lipo -create "${slices[@]}" -output "$bundle/Contents/MacOS/TPUI"

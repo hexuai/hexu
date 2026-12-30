@@ -199,8 +199,8 @@ export function saveSetting(name: string, value: string | undefined): boolean {
     config[name] = clean;
   }
   if (config[name] === before) return false;
-  mkdirSync(dirname(CONFIG), { recursive: true });
-  replaceFile(CONFIG, `${JSON.stringify(config, null, 2)}\n`);
+  mkdirSync(dirname(CONFIG), { recursive: true, mode: 0o700 });
+  replaceFile(CONFIG, `${JSON.stringify(config, null, 2)}\n`, 0o600);
   return true;
 }
 

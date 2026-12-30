@@ -196,6 +196,11 @@ impl ThemeKind {
         }
     }
 
+    /// Whether the interface is set in the font of old Windows versions, see [`fonts_of`].
+    pub const fn has_classic_font(self) -> bool {
+        matches!(self, Self::Windows2000 | Self::WinXp)
+    }
+
     /// Swatch color, matching `theme.ts` for Paseo themes.
     pub const fn swatch(self) -> Color32 {
         match self {
@@ -440,6 +445,22 @@ impl Palette {
         }
     }
 
+    /// Translucent selection highlight fill for document text.
+    pub fn text_selection_fill(&self) -> Color32 {
+        if self.win2k || self.winxp {
+            let c = self.surface_selected;
+            return Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 88);
+        }
+        // An accent as bright as the text needs a fainter tint behind it.
+        let accent = self.accent_tint(1.0);
+        let tint = match (self.dark, contrast(accent, self.foreground) < 2.0) {
+            (true, true) => 48,
+            (true, false) => 105,
+            (false, _) => 64,
+        };
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), tint)
+    }
+
     /// Terminal text selection highlight fill.
     pub fn terminal_selection(&self) -> Color32 {
         if self.win2k {
@@ -598,6 +619,17 @@ impl Palette {
         }
     }
 
+    /// The palette for Markdown and code on a card. In Windows 2000 the card is as gray as the fill
+    /// behind code, so that fill is white there.
+    pub const fn on_card(self) -> Self {
+        if self.win2k { Self { surface2: win2k::WINDOW, ..self } } else { self }
+    }
+
+    /// What a block of code or a diagram is drawn on.
+    pub const fn block_fill(&self) -> Color32 {
+        if self.win2k { win2k::WINDOW } else { self.surface1 }
+    }
+
     /// Builds a full `Palette` from a plugin-contributed theme (such as `win2k-theme`).
     pub fn from_plugin_theme(theme: &crate::plugin_aot::AotPluginTheme) -> Self {
         let dark = !theme.appearance.eq_ignore_ascii_case("light");
@@ -707,6 +739,24 @@ impl Palette {
         } else {
             self.accent_bright
         }
+    }
+
+    /// Whether the interface is set in the font of old Windows versions, see [`fonts_of`].
+    pub const fn has_classic_font(&self) -> bool {
+        self.win2k || self.winxp
+    }
+
+    /// Whether buttons and thin marks have different hues, as the amber and blue of Afterburner.
+    pub const fn has_two_accents(&self) -> bool {
+        let [r, _, b, _] = self.accent.to_array();
+        let [bright_r, _, bright_b, _] = self.accent_bright.to_array();
+        (r > b) != (bright_r > bright_b)
+    }
+
+    /// A faint fill of the accent, in the hue of the marks drawn on it.
+    pub fn accent_tint(&self, share: f32) -> Color32 {
+        let ink = if self.has_two_accents() { self.accent_bright } else { self.accent };
+        ink.gamma_multiply(share)
     }
 
     /// Link/text accent (bright accent is too pale on white).
@@ -1357,9 +1407,9 @@ pub fn apply_theme_resolved(
     apply_palette(ctx, kind.name(), p, text_rendering);
 }
 
-/// The interface fonts of the Windows 2000 theme or of the others.
-pub fn fonts_of(win2k: bool) -> egui::FontDefinitions {
-    if win2k { win2k::fonts() } else { fastframe_fonts::FontSetup::default().definitions() }
+/// The interface fonts of the Windows 2000 and Windows XP themes or of the others.
+pub fn fonts_of(is_classic: bool) -> egui::FontDefinitions {
+    if is_classic { win2k::fonts() } else { fastframe_fonts::FontSetup::default().definitions() }
 }
 
 /// Applies an arbitrary resolved `Palette` (built-in or plugin-contributed) to the egui context.
@@ -1370,7 +1420,7 @@ pub fn apply_palette(
     text_rendering: &fastframe_text::TextRendering,
 ) {
     let rendering =
-        if p.win2k { win2k::text_rendering(text_rendering) } else { *text_rendering };
+        if p.has_classic_font() { win2k::text_rendering(text_rendering) } else { *text_rendering };
     // Sync fastframe-ui look + theme appearance.
     let ff_theme = fastframe_ui::Theme::new(
         name,
@@ -1454,14 +1504,7 @@ pub fn apply_palette(
         v.widgets.active.fg_stroke = Stroke::new(1.0, p.foreground);
         v.widgets.active.corner_radius = CornerRadius::same(6);
 
-        // An accent as bright as the text needs a fainter tint behind it.
-        let tint = match (p.dark, contrast(p.accent, p.foreground) < 2.0) {
-            (true, true) => 48,
-            (true, false) => 105,
-            (false, _) => 64,
-        };
-        v.selection.bg_fill =
-            Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), tint);
+        v.selection.bg_fill = p.text_selection_fill();
         // The colour of selected text.
         v.selection.stroke = Stroke::new(1.0, p.foreground);
         v.text_cursor.stroke = Stroke::new(1.0, p.foreground);
@@ -1810,6 +1853,16 @@ mod tests {
             .filter(|kind| Palette::for_theme(*kind).underlines_links())
             .collect();
         assert_eq!(underlined, [ThemeKind::Zinc, ThemeKind::Nikus, ThemeKind::Windows2000]);
+    }
+
+    #[test]
+    fn faint_accents_have_the_hue_of_the_marks_on_them() {
+        for theme in ThemeKind::ALL {
+            let p = Palette::for_theme(theme);
+            assert_eq!(p.has_two_accents(), theme == ThemeKind::Afterburner, "{theme:?}");
+            let is_warm = |color: Color32| color.r() > color.b();
+            assert_eq!(is_warm(p.accent_tint(1.0)), is_warm(p.accent_bright), "{theme:?}");
+        }
     }
 
     #[test]

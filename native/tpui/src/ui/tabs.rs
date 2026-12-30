@@ -5,17 +5,15 @@
 
 use crate::ask::RenameTarget;
 use crate::compaction;
+use crate::display::{format_compact_count, model_name, plural, provider_name, relative_time};
 use crate::flow;
 use crate::icons::Icon;
 use crate::markdown::{CachedMarkdown, InlineSpan, preview_job};
 use crate::motion::{self, Pill};
 use crate::protocol::{AgentStatus, AgentUsage, WorkspaceDescriptor};
 use crate::session::{kept_scroll, recall, remember};
-use crate::state::{
-    ActiveView, AgentEntry, AppState, TimelineRowKind, format_compact_count, model_name,
-    plural, provider_name, relative_time,
-};
-use crate::tabs_layout::{SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
+use crate::state::{AgentEntry, AppState, TimelineRowKind};
+use crate::tabs_layout::{PaneContent, SplitAxis, SplitPreset, StripEntry, TabGroup, TabGroupColor};
 use crate::theme::{Palette, ui_font, ui_px, ui_row};
 use crate::ui::composer::{latest_todos, usage_tone};
 use crate::ui::fit::{self, FitPanel};
@@ -75,6 +73,8 @@ enum Action {
     Archive(String),
     CopyDirectory(String),
     SplitWith(String, SplitAxis),
+    OpenInSplit(String),
+    MoveToPane(String, u64),
     CloseSplitPane(u64),
     ShowOnly(String),
     ToggleBroadcast(String),
@@ -320,15 +320,26 @@ pub fn show_left_tabs(ui: &mut Ui, state: &mut AppState) {
             let entries = state.tab_groups.ordered_strip(&raw_tabs);
             let visual_tabs = state.tab_groups.visual_tabs(&raw_tabs);
             let split_visible: HashSet<_> = state.split_visible_agents().into_iter().collect();
-            let selected = state
-                .selected_agent_id
-                .as_deref()
-                .filter(|_| state.active_view == ActiveView::Conversation);
-
             let density = state.config.density;
             ui.spacing_mut().item_spacing.y = 0.0;
             show_left_header(ui, state, &p, raw_tabs.len());
             ui.add_space(density.sidebar_section_gap());
+            if state.manager_row_visible() {
+                let row_width = (ui.available_width() - LEFT_TABS_MARGIN).max(40.0);
+                let mut mgr_action = None;
+                ui.allocate_ui(Vec2::new(row_width, 0.0), |ui| {
+                    mgr_action = super::sidebar::show_pinned_manager_row(ui, state, &p, None, 0.0);
+                });
+                match mgr_action {
+                    Some(super::sidebar::PinnedManagerAction::Unpin) => state.set_manager_pinned(false),
+                    Some(super::sidebar::PinnedManagerAction::Rename) => state.open_manager_rename(),
+                    Some(super::sidebar::PinnedManagerAction::OpenBeside) => state.open_manager_beside(),
+                    Some(super::sidebar::PinnedManagerAction::Open) => state.open_manager_chat(),
+                    None => {}
+                }
+                ui.add_space(density.sidebar_section_gap());
+            }
+            let selected = state.selected_agent_tab();
             if entries.is_empty() {
                 let label = if state.tab_filter_query().is_some() && !state.workspace_tabs().is_empty() {
                     "No matching tabs"
@@ -655,9 +666,7 @@ pub fn show_tabs(
     if raw_tabs.is_empty() || right - left < 40.0 {
         return left;
     }
-    let selected = (state.active_view == ActiveView::Conversation)
-        .then(|| state.selected_agent_id.clone())
-        .flatten();
+    let selected = state.selected_agent_tab().map(str::to_owned);
     let split_visible: HashSet<String> = state.split_visible_agents().into_iter().collect();
 
     let entries = state.tab_groups.ordered_strip(&raw_tabs);
@@ -1834,7 +1843,7 @@ fn paint_tab_preview_card(
         .filter(|&secs| secs >= crate::state::QUIET_WORKING_THRESHOLD_SECS);
     let status_badge = if let Some(secs) = quiet_secs {
         Some((
-            format!("Quiet {}", crate::state::format_duration_secs((secs / 60) * 60)),
+            format!("Quiet {}", crate::display::format_duration_secs((secs / 60) * 60)),
             p.dot_warning,
         ))
     } else {
@@ -1879,7 +1888,7 @@ fn paint_tab_preview_card(
     {
         let m = model_name(&state.providers, &entry.snapshot.provider, model_id);
         if !m.is_empty() {
-            meta_parts.push(m.to_owned());
+            meta_parts.push(m.into_owned());
         }
     }
     if !entry.snapshot.cwd.is_empty()
@@ -1896,7 +1905,7 @@ fn paint_tab_preview_card(
         extra_tags.push((
             format!(
                 "No activity for {} · inspect or Stop",
-                crate::state::format_duration_secs((secs / 60) * 60)
+                crate::display::format_duration_secs((secs / 60) * 60)
             ),
             p.dot_warning,
         ));
@@ -2217,11 +2226,13 @@ fn apply_action(ui: &Ui, state: &mut AppState, action: Option<Action>) {
             state.show_toast("Copied directory");
         }
         Some(Action::SplitWith(id, axis)) => {
-            if state.selected_agent_id.as_deref() == Some(id.as_str()) {
-                state.split_active(axis, None);
-            } else {
-                state.split_active(axis, Some(id));
-            }
+            state.split_content_tab(PaneContent::agent(id), axis);
+        }
+        Some(Action::OpenInSplit(id)) => {
+            state.open_content_in_split(PaneContent::agent(id), SplitAxis::Horizontal);
+        }
+        Some(Action::MoveToPane(id, pane_id)) => {
+            state.set_split_pane_content(pane_id, PaneContent::agent(id));
         }
         Some(Action::CloseSplitPane(pane_id)) => {
             state.close_split_pane(pane_id);
@@ -2406,7 +2417,7 @@ fn show_group_chip(
             } else {
                 group.name.trim()
             },
-            crate::state::plural(visible_members.len(), "tab")
+            crate::display::plural(visible_members.len(), "tab")
         );
         tooltip(resp, p, &tip, None);
     }
@@ -2479,7 +2490,7 @@ fn paint_group_hover_card(
         p.foreground,
     );
     let most_urgent = super::subagents::busy_parts(&statuses).into_iter().next();
-    let summary = most_urgent.map_or_else(|| crate::state::plural(members.len(), "tab"), |(_, text)| text);
+    let summary = most_urgent.map_or_else(|| crate::display::plural(members.len(), "tab"), |(_, text)| text);
     let summary_color = p.foreground_muted;
     let sum_g = cached_no_wrap_galley(&painter, &summary, ui_font(Weight::Medium, 11.0), summary_color);
     painter.galley(
@@ -2823,6 +2834,25 @@ fn show_tab(
             action = Some(Action::Select(id.to_owned()));
         }
         ui.data_mut(|data| data.insert_temp(selected_by_press(), selects.then(|| id.to_owned())));
+    } else if resp.drag_started_by(egui::PointerButton::Primary)
+        && !tab_drag::is_tracking(ui.ctx())
+        && let Some(origin) = ui.input(|i| {
+            i.pointer
+                .press_origin()
+                .or_else(|| i.pointer.interact_pos())
+        })
+        && !close_rect.contains(origin)
+    {
+        tab_drag::begin_tab_press(
+            ui.ctx(),
+            state,
+            id.to_owned(),
+            origin,
+            Vec2::new(
+                (origin.x - rect.left()).clamp(0.0, tab.width),
+                (origin.y - rect.top()).clamp(0.0, tab.height),
+            ),
+        );
     }
     let reveal_pin = ui.data_mut(|data| {
         let key = Id::unique("reveal_pinned_tab");
@@ -2842,7 +2872,7 @@ fn show_tab(
     let classic = (p.win2k || p.winxp) && !tab.vertical;
     let bare = !active || (!classic && pill.select(ui, Id::unique(("tab", id)), rect));
     let marked = if tab.in_broadcast {
-        p.accent.gamma_multiply(0.14)
+        p.accent_tint(0.14)
     } else {
         tab.group_color.map_or(Color32::TRANSPARENT, |gc| gc.gamma_multiply(if p.dark { 0.07 } else { 0.06 }))
     };
@@ -2876,7 +2906,7 @@ fn show_tab(
             Stroke::new(1.0, p.accent_bright.gamma_multiply(0.75)),
             StrokeKind::Inside,
         );
-    } else if tab.in_split && !active {
+    } else if tab.in_split && !active && !p.win2k {
         ui.painter().rect_stroke(
             rect,
             CornerRadius::same(6),
@@ -2974,7 +3004,7 @@ fn show_tab(
         if tab.in_broadcast {
             tip.push_str("\nGets multi-send messages. Ctrl+Click takes it out.");
         } else if tab.in_split {
-            tip.push_str("\nOpen in another pane");
+            tip.push_str("\nShown in the split view");
         }
         tooltip(resp, p, &tip, None);
     }
@@ -3016,11 +3046,32 @@ fn show_tab_menu(ui: &mut Ui, state: &AppState, p: &Palette, tab: &Tab<'_>) -> O
     if row(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\"), false) {
         action = Some(Action::SplitWith(id.clone(), SplitAxis::Vertical));
     }
-    if let Some(pane_id) = state
-        .split_layout
-        .as_ref()
-        .and_then(|l| l.pane_for_agent(&id))
+    let split_visible = state.is_split_visible();
+    let pane_id = if split_visible {
+        state
+            .split_layout
+            .as_ref()
+            .and_then(|l| l.pane_for_agent(&id))
+    } else {
+        None
+    };
+    if pane_id.is_none() && row(ui, Icon::LayoutGrid, "Open in split", "", false) {
+        action = Some(Action::OpenInSplit(id.clone()));
+    }
+    if split_visible
+        && let Some(layout) = &state.split_layout
     {
+        for (i, pid) in layout.pane_ids().into_iter().enumerate() {
+            if Some(pid) == pane_id {
+                continue;
+            }
+            let label = format!("Move to pane {}", i + 1);
+            if row(ui, Icon::ArrowLeftRight, &label, "", false) {
+                action = Some(Action::MoveToPane(id.clone(), pid));
+            }
+        }
+    }
+    if let Some(pane_id) = pane_id {
         if row(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\"), false) {
             action = Some(Action::ShowOnly(id.clone()));
         }
@@ -3276,7 +3327,7 @@ mod tests {
     use super::*;
     use crate::config::DensityPreset;
     use crate::protocol::{AgentSnapshot, TimelineItem};
-    use crate::state::AgentTimeline;
+    use crate::state::{ActiveView, AgentTimeline};
 
     /// Two workspaces of a project with `count` agents each, all with an open tab.
     fn state_with_workspaces(count: usize) -> (egui::Context, AppState) {
@@ -3641,5 +3692,45 @@ mod tests {
         let running_snippet = latest_tab_snippet(&state, id).expect("running tool snippet");
         assert_eq!(running_snippet.tone, SnippetTone::Running);
         assert_eq!(running_snippet.prefix.as_deref(), Some("Running Shell"));
+    }
+
+    #[test]
+    fn left_tabs_rail_pins_manager_at_top_outside_scroll_even_with_zero_tabs() {
+        let (ctx, mut state) = state_with_workspaces(0);
+        state.connection = crate::state::ConnectionState::Connected(Default::default());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            name: Some("Paseo Manager".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        assert!(state.manager_row_visible());
+
+        for view in [ActiveView::Conversation, ActiveView::Settings, ActiveView::Processes] {
+            state.active_view = view;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    show_left_tabs(ui, &mut state);
+                },
+            );
+            out.textures_delta.clear();
+            let texts: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                texts.iter().any(|t| t == "Manager"),
+                "side-tab view must render pinned Manager row in {view:?}: {texts:?}"
+            );
+        }
     }
 }

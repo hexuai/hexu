@@ -5,6 +5,7 @@ use super::command_center::Page;
 use crate::ask::RenameTarget;
 use crate::config::{AlertMode, DensityPreset, SavedHost, SidebarSort, SidebarTrailing};
 use crate::diff_cache::format_file_size;
+use crate::display::{home_relative, relative_time};
 use crate::flow;
 use crate::frame_stats::{FrameStats, TRAFFIC_PREVIEW_SECONDS};
 use crate::fs_stats::format_compact_count;
@@ -15,7 +16,7 @@ use crate::icons::Icon;
 use crate::session::{kept_scroll, list_id, recall, remember};
 use crate::sidebar_tree::{SidebarRow, SidebarRowKind, SidebarTree, identity_initial};
 use crate::protocol::AgentStatus;
-use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping, home_relative, relative_time};
+use crate::state::{ActiveView, AppState, CommandScope, ConnectionState, SidebarGrouping};
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::composer::DraggedSession;
 use crate::ui::fit::{self, FitPanel};
@@ -23,9 +24,10 @@ use crate::ui::help;
 use crate::ui::processes::paint_cpu_use;
 use crate::ui::pull_request::{is_web_link, paint_sidebar_mark};
 use crate::ui::settings;
+use crate::ui::subagents::state_color;
 use crate::ui::timeline::paint_diff_stats;
 use crate::ui::widgets::{
-    ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, cached_no_wrap_galley, context_menu,
+    ButtonKind, CONTROL_HEIGHT, FxHasher, IconButton, MenuRow, SelectStyle, TextButton, Tone, cached_no_wrap_galley, context_menu,
     hairline,
     has_open_menu, hover_fill, lines_tooltip, menu_row, menu_separator, muted, paint_cached_text, paint_hover, paint_icon, paint_project_icon,
     paint_status_badge, paint_status_indicator, paint_truncated_text, paint_vertical_rule, paint_waiting_ring, pointer_in, search_field,
@@ -112,6 +114,27 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
             });
         }
         ui.add_space(section_gap);
+        if state.manager_row_visible() {
+            let selected = state.is_manager_chat_selected();
+            let status = state.manager_agent_status();
+            let live = selected
+                || state.manager.ensuring
+                || matches!(status, Some(AgentStatus::Running));
+            let key = manager_row_key(state);
+            let mut mgr_action = None;
+            pane::row(ui, Part { key, live, ..part("pinned_manager") }, |ui| {
+                mgr_action = show_pinned_manager_row(ui, state, &p, Some(&pill), ROW_INSET_X);
+                0.0
+            });
+            match mgr_action {
+                Some(PinnedManagerAction::Unpin) => state.set_manager_pinned(false),
+                Some(PinnedManagerAction::Rename) => state.open_manager_rename(),
+                Some(PinnedManagerAction::OpenBeside) => state.open_manager_beside(),
+                Some(PinnedManagerAction::Open) => state.open_manager_chat(),
+                None => {}
+            }
+            ui.add_space(section_gap);
+        }
         if state.config.use_better_paseo_sidebar_tasks_card() {
             pane::row(ui, part("tasks_card"), |ui| {
                 inset(ui, |ui| {
@@ -163,8 +186,7 @@ pub fn show_sidebar(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, f
 
         tree.ensure_fresh(state, state.use_builtin_nested_workspaces());
         let footer_width = ui.max_rect().width();
-        let vibe_extra = if state.vibe.shows_dock_orb() { 26.0 } else { 0.0 };
-        let separate_status = footer_width < 188.0 + ui_row(185.0) + vibe_extra;
+        let separate_status = footer_width < 240.0 + ui_row(185.0);
         let footer_height = ui_row(28.0)
             + FOOTER_CONTROLS_HEIGHT
             + if separate_status { ui_row(22.0) } else { 0.0 };
@@ -505,6 +527,214 @@ pub(super) fn resolve_header_identity(state: &AppState) -> HeaderIdentity<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PinnedManagerAction {
+    Open,
+    OpenBeside,
+    Rename,
+    Unpin,
+}
+
+fn manager_row_key(state: &AppState) -> u64 {
+    let mut hasher = FxHasher::default();
+    state.is_manager_chat_selected().hash(&mut hasher);
+    state.manager_display_name().hash(&mut hasher);
+    state.manager.ensuring.hash(&mut hasher);
+    state.manager.error.is_some().hash(&mut hasher);
+    state.manager.memory_count.hash(&mut hasher);
+    state.manager.agent_id.as_deref().hash(&mut hasher);
+    (state.manager_agent_status().map(|s| s as u8)).hash(&mut hasher);
+    (state.config.density as u8).hash(&mut hasher);
+    state.config.ui_font_size.to_bits().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Renders the sticky pinned Manager assistant chat row at the very top of the left sidebar or
+/// side-tab rail (outside any scroll area so it stays visible in all views unless disabled/unpinned).
+pub(super) fn show_pinned_manager_row(
+    ui: &mut Ui,
+    state: &AppState,
+    p: &Palette,
+    pill: Option<&Pill>,
+    inset_x: f32,
+) -> Option<PinnedManagerAction> {
+    let density = state.config.density;
+    let compact = density == DensityPreset::Compact;
+    let height = ui_row(if compact { 26.0 } else { 32.0 }).round();
+    let (slot, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    crate::render_cache::record_widget(&resp);
+
+    let selected = state.is_manager_chat_selected();
+    let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
+    let row_palette = &p.in_row(selected);
+    let rect = slot.shrink2(Vec2::new(inset_x, 0.0));
+    let radius = CornerRadius::same(if compact { 5 } else { 6 });
+    if let Some(pill) = pill {
+        paint_row_fill(ui, row_palette, pill, resp.id, slot, selected, hot, compact);
+    } else if selected {
+        ui.painter()
+            .rect_filled(rect, radius, p.surface_sidebar_selected);
+    } else {
+        paint_hover(ui, row_palette, resp.id, rect, radius, hot);
+    }
+    if !selected && !hot && !p.win2k {
+        ui.painter()
+            .rect_filled(rect, radius, p.accent_bright.gamma_multiply(0.08));
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, p.border_focus),
+            StrokeKind::Inside,
+        );
+    }
+    super::ping::mark(ui, "sidebar.manager", rect);
+
+    let status = state.manager_agent_status();
+    let cy = slot.center().y.round();
+    let icon_offset = if inset_x > 0.0 { ICON_COLUMN_X } else { 16.0 };
+    let text_offset = if inset_x > 0.0 { TEXT_COLUMN_X } else { 30.0 };
+    let trailing_pad = if inset_x > 0.0 { TRAILING_X } else { 10.0 };
+    let icon_pos = Pos2::new((slot.left() + icon_offset).round(), cy);
+    let icon_size = if compact { 14.0 } else { 15.0 };
+    if let Some(st @ (AgentStatus::Running | AgentStatus::NeedsInput | AgentStatus::Failed)) = status {
+        paint_status_indicator(ui.painter(), icon_pos, st, row_palette, state.anim_time());
+    } else {
+        paint_icon(
+            ui,
+            Icon::Sparkles,
+            icon_pos,
+            icon_size,
+            if selected || hot { row_palette.accent_bright } else { p.accent_bright },
+        );
+    }
+
+    let pin_x = (slot.right() - trailing_pad - 5.0).round();
+    paint_icon(
+        ui,
+        Icon::Pin,
+        Pos2::new(pin_x, cy),
+        11.0,
+        if selected || hot { row_palette.foreground_muted } else { p.foreground_extra_muted },
+    );
+
+    let mut right = pin_x - 12.0;
+    let status_meta: Option<(&str, egui::Color32)> = if state.manager.ensuring {
+        Some(("Opening...", row_palette.foreground_muted))
+    } else if state.manager.error.is_some() {
+        Some(("Error", row_palette.dot_danger))
+    } else {
+        match status {
+            Some(AgentStatus::Running) => Some(("Working", row_palette.dot_running)),
+            Some(AgentStatus::NeedsInput) => Some(("Reply", row_palette.dot_warning)),
+            Some(AgentStatus::Failed) => Some(("Failed", row_palette.dot_danger)),
+            Some(AgentStatus::Unread) => Some(("Done", row_palette.dot_success)),
+            _ => None,
+        }
+    };
+    if let Some((badge_text, badge_color)) = status_meta {
+        let on_selection = selected || !p.win2k;
+        let fill = if on_selection {
+            super::widgets::selected_fill(row_palette)
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        let text_color = row_palette.status_text(badge_color, p.surface_sidebar.blend(fill));
+        let painted = paint_cached_text(
+            ui.painter(),
+            Pos2::new(right, cy),
+            Align2::RIGHT_CENTER,
+            badge_text,
+            ui_font(Weight::Medium, 11.0),
+            text_color,
+        );
+        right = painted.left() - 8.0;
+    }
+
+    let display_name = state.manager_display_name();
+    let text_left = (slot.left() + text_offset).round();
+    let label_color = if selected || hot { row_palette.foreground } else { p.foreground };
+    fit::paint_text(
+        ui.painter(),
+        text_left,
+        cy,
+        (right - text_left).max(0.0),
+        display_name,
+        ui_font(Weight::SemiBold, 13.0),
+        label_color,
+    );
+
+    let accessible = match status_meta {
+        Some((status_text, _)) => format!("{display_name}, pinned assistant, {status_text}"),
+        None => format!("{display_name}, pinned assistant"),
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, accessible.as_str())
+    });
+
+    let mut action = None;
+    let open_label = format!("Open {display_name} chat");
+    context_menu(&resp, |ui| {
+        let open_row = MenuRow {
+            icon: Some(Icon::MessageSquare),
+            label: open_label.as_str(),
+            ..Default::default()
+        };
+        if menu_row(ui, p, open_row).clicked() {
+            action = Some(PinnedManagerAction::Open);
+        }
+        let split_row = MenuRow {
+            icon: Some(Icon::Columns2),
+            label: "Open beside in split pane",
+            ..Default::default()
+        };
+        if menu_row(ui, p, split_row).clicked() {
+            action = Some(PinnedManagerAction::OpenBeside);
+        }
+        let rename_row = MenuRow {
+            icon: Some(Icon::Pencil),
+            label: "Rename...",
+            ..Default::default()
+        };
+        if menu_row(ui, p, rename_row).clicked() {
+            action = Some(PinnedManagerAction::Rename);
+        }
+        menu_separator(ui, p);
+        let unpin_row = MenuRow {
+            icon: Some(Icon::PinOff),
+            label: "Unpin from top",
+            ..Default::default()
+        };
+        if menu_row(ui, p, unpin_row).clicked() {
+            action = Some(PinnedManagerAction::Unpin);
+        }
+    });
+
+    let shortcut = super::manager_dictation::shortcut_label();
+    let tooltip_text = if let Some(err) = state.manager.error.as_deref() {
+        format!("{display_name} assistant (pinned)\n{err}\nHold {shortcut} anywhere to ask · Shift-click for split pane · Right-click to rename or unpin")
+    } else if state.manager.memory_count > 0 {
+        format!(
+            "{display_name} assistant (pinned)\n{} saved {}\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename",
+            state.manager.memory_count,
+            if state.manager.memory_count == 1 { "memory" } else { "memories" }
+        )
+    } else {
+        format!("{display_name} assistant (pinned)\nHold {shortcut} anywhere to ask · Click to open · Shift-click for split pane · Right-click to rename")
+    };
+    let shift = ui.input(|i| i.modifiers.shift);
+    if super::widgets::side_tooltip(resp, p, &tooltip_text).clicked() && action.is_none() {
+        action = Some(if shift {
+            PinnedManagerAction::OpenBeside
+        } else {
+            PinnedManagerAction::Open
+        });
+    }
+
+    action
+}
+
 fn header_part_key(state: &AppState) -> u64 {
     let header = resolve_header_identity(state);
     let mut hasher = FxHasher::default();
@@ -599,7 +829,9 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
                         ui_font(Weight::SemiBold, 12.5),
                         p.foreground,
                     );
-                    let (sub_left, sub_room) = if header.is_worktree && text_room > 44.0 {
+                    // The icons of Windows 2000 are taller than this line and would touch the title.
+                    let has_icon = header.is_worktree && text_room > 44.0 && !p.win2k;
+                    let (sub_left, sub_room) = if has_icon {
                         paint_icon(
                             ui,
                             Icon::GitBranch,
@@ -675,8 +907,12 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
         }
     }
 
+    let new_ws_key = state
+        .config
+        .keybindings
+        .display_for(crate::keybindings::ShortcutAction::NewWorkspace);
     let new = IconButton::new(Icon::SquarePen, "New workspace")
-        .shortcut("Ctrl+N")
+        .shortcut(&new_ws_key)
         .active(state.active_view == ActiveView::NewWorkspace && state.starts_agent_in().is_none());
     if new
         .show_at(ui, p, Pos2::new(right, cy), id.with("new"))
@@ -684,8 +920,9 @@ fn show_header(ui: &mut Ui, state: &mut AppState, p: &Palette) {
     {
         state.open_new_agent_in_workspace(None);
     }
+    let palette_key = super::palette_keys(state);
     let search = IconButton::new(Icon::Search, "Command palette")
-        .shortcut(super::palette_keys(state))
+        .shortcut(&palette_key)
         .active(state.command_center.open);
     if search
         .show_at(ui, p, Pos2::new(search_center_x, cy), id.with("search"))
@@ -699,7 +936,7 @@ fn priority(status: AgentStatus) -> u8 {
     AppState::attention_priority(status)
 }
 
-pub(super) fn next_attention(state: &mut AppState) {
+pub(crate) fn next_attention(state: &mut AppState) {
     let fallback;
     let rows: &[(String, AgentStatus)] = if state.attention_rows_fresh() {
         &state.attention_rows
@@ -759,6 +996,11 @@ fn attention_row(
     let p = &p.when_selected(selected);
     let hot = resp.hovered() || resp.has_focus();
     paint_row_fill(ui, p, pill, resp.id, slot, selected, hot, compact);
+    super::ping::mark_viewport(
+        ui,
+        &format!("agent.{id}"),
+        slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+    );
     let tasks = super::composer::latest_todos(state, id).unwrap_or_default();
     let agent_progress = agent.progress();
     let running = status == AgentStatus::Running;
@@ -778,7 +1020,7 @@ fn attention_row(
         .map(|secs| {
             format!(
                 "Quiet {}",
-                crate::state::format_duration_secs((secs / 60) * 60)
+                crate::display::format_duration_secs((secs / 60) * 60)
             )
         });
     let (label, color, detail) = match status {
@@ -864,7 +1106,7 @@ fn attention_row(
             .map(|secs| {
                 format!(
                     "\nNo activity for {} — click to inspect or Stop",
-                    crate::state::format_duration_secs((secs / 60) * 60)
+                    crate::display::format_duration_secs((secs / 60) * 60)
                 )
             })
             .unwrap_or_default();
@@ -1095,12 +1337,7 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
         } else {
             state.active_view == page.view()
         };
-        let label = match page {
-            Page::Map => "Map",
-            Page::Sweep => "Sweep",
-            _ => page.label(),
-        };
-        let row = NavRow { icon: page.icon(), label, figure, active, hint, indent: TOOL_INDENT };
+        let row = NavRow { icon: page.icon(), label: page.label(), figure, active, hint, indent: TOOL_INDENT };
         if row.show(ui, p, pill, density, tasks_card, &mut toggle_tasks_card) {
             if let Some((id, _, screen)) = compiled {
                 open_aot = Some((id.to_owned(), screen.id.clone()));
@@ -1122,7 +1359,10 @@ fn show_nav(ui: &mut Ui, state: &mut AppState, p: &Palette, pill: &Pill) {
             })
             .filter_map(|(plugin_id, out)| {
                 let screen = out.screens.first()?;
-                let label = if screen.title.is_empty() {
+                let label = if plugin_id == crate::cua::PLUGIN {
+                    // The app draws this page, so the title in the compiled library may be an older one.
+                    "Computer Use".to_owned()
+                } else if screen.title.is_empty() {
                     state.plugin_name(plugin_id).to_owned()
                 } else {
                     screen.title.clone()
@@ -1225,6 +1465,14 @@ impl<'a> NavRow<'a> {
         let hot = resp.hovered() || resp.has_focus() || has_open_menu(ui, &resp);
         let p = &p.in_row(active);
         paint_row_fill(ui, p, pill, resp.id, slot, active, hot, compact);
+        if indent == 0.0 {
+            let fold_rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
+            let lower = label.to_ascii_lowercase();
+            super::ping::mark(ui, &format!("sidebar.fold.{lower}"), fold_rect);
+            if lower == "finished" {
+                super::ping::mark(ui, "sidebar.fold.inbox", fold_rect);
+            }
+        }
         let tint = if active || hot { p.foreground } else { p.foreground_muted };
         let cy = slot.center().y;
         let icon_size = if compact { 14.0 } else { 16.0 };
@@ -1273,6 +1521,7 @@ fn paint_row_fill(
     let rect = slot.shrink2(Vec2::new(ROW_INSET_X, 0.0));
     if (p.win2k || p.winxp) && selected {
         // The list well covers the pill drawn beneath the rows.
+        pill.select_unpainted(rect);
         let radius = if p.winxp { CornerRadius::same(2) } else { CornerRadius::ZERO };
         ui.painter().rect_filled(rect, radius, p.surface_sidebar_selected);
         if p.win2k && hovered {
@@ -1309,6 +1558,7 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
     let compact = density == DensityPreset::Compact;
     let size = Vec2::new(ui.available_width(), ui_row(density.sidebar_nav_row_height()));
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    super::ping::mark(ui, "sidebar.workspaces", rect.shrink2(Vec2::new(ROW_INSET_X, 0.0)));
     let cy = rect.center().y;
     let left = rect.left() + 16.0;
     let total = if !state.workspaces.is_empty() {
@@ -1466,6 +1716,18 @@ fn show_list_header(ui: &mut Ui, state: &mut AppState, tree: &mut SidebarTree, p
                 };
                 if menu_row(ui, p, tasks_card_row).clicked() {
                     toggle_sidebar_tasks_card(ui.ctx(), state);
+                }
+            }
+            if state.manager_available() {
+                let pin_label = format!("Pin {} chat", state.manager_display_name());
+                let pin_manager_row = MenuRow {
+                    icon: Some(Icon::Sparkles),
+                    label: pin_label.as_str(),
+                    selected: state.config.manager_pinned,
+                    ..Default::default()
+                };
+                if menu_row(ui, p, pin_manager_row).clicked() {
+                    state.set_manager_pinned(!state.config.manager_pinned);
                 }
             }
         });
@@ -1703,6 +1965,9 @@ fn show_list(
 
     let group_busy = (!state.busy_workspaces.is_empty() || !state.busy_agents.is_empty())
         .then(|| tree.compute_group_busy(state));
+    if let Some(wait) = state.jump_hints.remaining(ui.input(|i| i.time)) {
+        crate::pane::changes_in_duration(std::time::Duration::from_secs_f64(wait));
+    }
     let jumps: Vec<String> = if state.jump_hints.shown {
         tree.jump_targets().map(ToOwned::to_owned).collect()
     } else {
@@ -1801,14 +2066,17 @@ fn show_list(
     }
 }
 
-/// The number that opens the row with Ctrl, in the place of its age. Returns its width.
+/// The 1-9 workspace jump badge shown while Cmd/Ctrl is held. Returns its width.
 fn paint_jump_number(ui: &Ui, p: &Palette, slot: Rect, cy: f32, number: usize) -> f32 {
     let size = ui_row(18.0);
     let center = Pos2::new(slot.right() - TRAILING_X - size * 0.5, cy);
     let cap = Rect::from_center_size(center, Vec2::splat(size));
-    ui.painter().rect(cap, CornerRadius::same(5), p.surface1, Stroke::new(1.0, p.border_accent), egui::StrokeKind::Inside);
-    let font = ui_font(Weight::Medium, 11.0);
-    paint_cached_text(ui.painter(), center, Align2::CENTER_CENTER, number.to_string(), font, p.foreground);
+    let fill = p.surface_sidebar.blend(Tone::Accent.badge_fill(p));
+    let stroke = p.accent.gamma_multiply(0.55);
+    let text_color = p.status_text(p.accent_bright, fill);
+    ui.painter().rect(cap, CornerRadius::same(5), fill, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    let font = ui_font(Weight::SemiBold, 11.0);
+    paint_cached_text(ui.painter(), center, Align2::CENTER_CENTER, number.to_string(), font, text_color);
     size
 }
 
@@ -2294,8 +2562,16 @@ fn draw_workspace_row(
         paint_status_badge(ui.painter(), dot + shake, status, p, behind, anim_time);
     }
 
+    super::ping::mark_viewport(
+        ui,
+        &format!("workspace.{workspace_id}"),
+        slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+    );
+
     let mut right = slot.right() - TRAILING_X;
-    if hovered {
+    if let Some(number) = jump {
+        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
+    } else if hovered {
         let step = if compact { 20.0 } else { 24.0 };
         let edge = if compact { 11.0 } else { 14.0 };
         right = slot.right() - ROW_INSET_X - if compact { 4.0 } else { 6.0 } - 3.0 * step;
@@ -2319,8 +2595,6 @@ fn draw_workspace_row(
         {
             actions.archive_workspace = Some(workspace_id.clone());
         }
-    } else if let Some(number) = jump {
-        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
     } else if let Some(cpu) = state.busy_workspaces.get(workspace_id) {
         let cores = state.processes.snapshot.cores;
         right -= paint_cpu_use(ui, p, right, title_y, *cpu, cores) + 8.0;
@@ -2364,7 +2638,8 @@ fn draw_workspace_row(
                 ui_font(Weight::Regular, 11.0),
                 p.foreground_extra_muted,
             );
-            let icon_at = Pos2::new(count.left() - 9.0, title_y);
+            // The classic drawing is 16 px wide.
+            let icon_at = Pos2::new(count.left() - if p.win2k { 11.0 } else { 9.0 }, title_y);
             paint_icon(ui, Icon::Bot, icon_at, 12.0, p.foreground_extra_muted);
             right = icon_at.x - 14.0;
         }
@@ -2593,8 +2868,15 @@ fn draw_agent_row(
     }
 
     let fallback_mode = state.workspaces.is_empty();
+    super::ping::mark_viewport(
+        ui,
+        &format!("agent.{agent_id}"),
+        slot.shrink2(Vec2::new(ROW_INSET_X, 0.0)),
+    );
     let mut right = slot.right() - TRAILING_X;
-    if hovered {
+    if let Some(number) = jump {
+        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
+    } else if hovered {
         let btn_count = if fallback_mode { 2.0 } else { 1.0 };
         let step = if compact { 20.0 } else { 24.0 };
         let edge = if compact { 11.0 } else { 14.0 };
@@ -2622,8 +2904,6 @@ fn draw_agent_row(
         {
             actions.archive_agent = Some(agent_id.clone());
         }
-    } else if let Some(number) = jump {
-        right -= paint_jump_number(ui, p, slot, title_y, number) + 8.0;
     } else if let Some(cpu) = state.busy_agents.get(agent_id) {
         let cores = state.processes.snapshot.cores;
         right -= paint_cpu_use(ui, p, right, title_y, *cpu, cores) + 8.0;
@@ -2820,6 +3100,7 @@ fn draw_provider_subagent_row(
         && state.viewing_provider_subagent.as_ref().is_some_and(|(parent, sub)| {
             parent == parent_agent_id && sub == subagent_id
         });
+    let under = if selected { p.surface_sidebar_selected } else { p.surface_sidebar };
     let p = &p.in_row(selected);
     let density = state.config.density;
     let compact = density == DensityPreset::Compact;
@@ -2853,19 +3134,13 @@ fn draw_provider_subagent_row(
             archived = true;
         }
     } else if !two_line {
-        let state_color = match status {
-            AgentStatus::Running => p.dot_running,
-            AgentStatus::Failed => p.dot_danger,
-            AgentStatus::RateLimited => p.dot_rate_limit,
-            _ => p.foreground_extra_muted,
-        };
         let painted = paint_cached_text(
             ui.painter(),
             Pos2::new(right, title_y),
             Align2::RIGHT_CENTER,
             state_label,
             ui_font(Weight::Regular, 11.0),
-            state_color,
+            state_color(p, status, under),
         );
         right -= painted.width() + 8.0;
     }
@@ -2886,12 +3161,6 @@ fn draw_provider_subagent_row(
         title_color,
     );
     if two_line {
-        let meta_color = match status {
-            AgentStatus::Running => p.dot_running,
-            AgentStatus::Failed => p.dot_danger,
-            AgentStatus::RateLimited => p.dot_rate_limit,
-            _ => p.foreground_extra_muted,
-        };
         fit::paint_text(
             ui.painter(),
             left,
@@ -2899,7 +3168,7 @@ fn draw_provider_subagent_row(
             (slot.right() - TRAILING_X - left).max(0.0),
             meta,
             ui_font(Weight::Regular, 11.0),
-            meta_color,
+            state_color(p, status, under),
         );
     }
     resp.widget_info(|| {
@@ -2955,11 +3224,15 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
     // The buttons end level with the page card.
     let cy = bar.bottom() - 22.0;
     let id = ui.scope_id();
-    let mut x = bar.right() - ROW_INSET_X - 14.0;
-    let button_step = 26.0;
+    let has_yolo = state.config.builtin_plugin_uis.use_yolo();
+    let compact_row = has_yolo && bar.width() < 233.0;
+    let button_step = if compact_row { 24.0 } else { 26.0 };
+    let util_pad = if compact_row { 13.0 } else { 14.0 };
+    let mut extra_gap = if compact_row { 4.0 } else { 7.0 };
+    let mut x = bar.right() - ROW_INSET_X - util_pad;
     let utility_group = Rect::from_min_max(
-        Pos2::new(x - 3.0 * button_step - 14.0, cy - 14.0),
-        Pos2::new(x + 14.0, cy + 14.0),
+        Pos2::new(x - 3.0 * button_step - util_pad, cy - 14.0),
+        Pos2::new(x + util_pad, cy + 14.0),
     );
     ui.painter().rect(
         utility_group,
@@ -3014,9 +3287,8 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
         .accent(state.update_ready)
         .show_at(ui, p, Pos2::new(x, cy), id.with("restart"))
         .clicked();
-    let mut extra_gap = 7.0;
-    if state.config.builtin_plugin_uis.use_yolo() {
-        x -= button_step + 7.0;
+    if has_yolo {
+        x -= button_step + extra_gap;
         extra_gap = 0.0;
         let left = state.yolo_until.map(|until| (until - state.frame_now_secs).max(0) / 60 + 1);
         let yolo_tip = if let Some(minutes) = left.filter(|_| state.yolo_mode) {
@@ -3044,22 +3316,45 @@ fn show_footer(ui: &mut Ui, state: &mut AppState, p: &Palette, separate_status: 
             state.request_toggle_yolo_mode();
         }
     }
-    let first_icon = bar.left() + ROW_INSET_X + 12.0 + button_step;
+    x -= button_step + extra_gap;
     if state.vibe.shows_dock_orb() {
-        x = (x - button_step - extra_gap).max(first_icon);
-        extra_gap = 0.0;
-        super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe_dock"));
+        super::vibe::show_dock_orb(ui, state, p, Pos2::new(x, cy), id.with("vibe"));
+    } else {
+        let vibe_resp = IconButton::new(Icon::Disc3, "Vibe mode. Play music.")
+            .small()
+            .shortcut("Ctrl+Shift+J")
+            .active(state.vibe.is_running())
+            .show_at(ui, p, Pos2::new(x, cy), id.with("vibe"));
+        state.vibe.set_dock_rect(vibe_resp.rect);
+        if vibe_resp.clicked() {
+            let ctx = ui.ctx().clone();
+            state.toggle_vibe_mode(&ctx);
+        }
     }
+    x -= button_step;
+    let zen = if state.config.zen_mode {
+        IconButton::new(Icon::Leaf, "Leave Zen mode").small().active(true)
+    } else {
+        IconButton::new(Icon::Leaf, "Zen mode. Shades of grey, no animations.").small()
+    };
+    if zen
+        .shortcut("Ctrl+Shift+H")
+        .show_at(ui, p, Pos2::new(x, cy), id.with("zen"))
+        .clicked()
+    {
+        let ctx = ui.ctx().clone();
+        state.toggle_zen_mode(&ctx);
+    }
+    let first_icon = bar.left() + ROW_INSET_X + 12.0 + button_step;
     let mut plugin_event = None;
     if state.config.experimental_aot_plugins {
-        let mut gap = extra_gap;
         let plugins = state.aot_plugins.loaded_outputs().filter(|(plugin_id, _)| state.lists_compiled(plugin_id));
         for (plugin_id, item) in plugins.flat_map(|(id, out)| out.footer_icons.iter().map(move |item| (id, item))) {
-            let next = x - button_step - gap;
+            let next = x - button_step;
             if next < first_icon {
                 break;
             }
-            (x, gap) = (next, 0.0);
+            x = next;
             let id = id.with((plugin_id, &item.id));
             if let Some(event) = plugin_aot::show_footer_icon(ui, p, item, Pos2::new(x, cy), id) {
                 plugin_event = Some((plugin_id.to_owned(), event));
@@ -3159,7 +3454,7 @@ fn show_footer_status(ui: &Ui, state: &AppState, p: &Palette, rect: Rect) {
             ui.painter(),
             Pos2::new(x, cy),
             Align2::LEFT_CENTER,
-            crate::state::format_latency(rtt),
+            crate::display::format_latency(rtt),
             font.clone(),
             p.foreground_muted,
         );
@@ -3244,7 +3539,7 @@ fn paint_traffic_preview(ui: &Ui, p: &Palette, rect: Rect, stats: &FrameStats) {
                 Pos2::new(right - step + 1.0, rect.bottom() - height),
                 Pos2::new(right, rect.bottom()),
             );
-            painter.rect_filled(bar, CornerRadius::same(1), p.accent_bright);
+            painter.rect_filled(bar, CornerRadius::same(1), p.meter());
         }
     }
 }
@@ -3280,7 +3575,7 @@ fn show_host_select(ui: &mut Ui, state: &mut AppState, p: &Palette, max_width: f
             };
             let mut tip = format!("Connected to {host}");
             if let Some(rtt) = state.rtt {
-                tip.push_str(&format!(", {}", crate::state::format_latency(rtt)));
+                tip.push_str(&format!(", {}", crate::display::format_latency(rtt)));
             }
             (host.to_owned(), tip)
         }
@@ -3505,12 +3800,16 @@ mod tests {
             let texts = (0..60).map(|_| frame(state, height, Vec::new())).last().expect("frames");
             texts.iter().any(|(text, rect, clip)| text == name && clip.contains_rect(*rect))
         };
-        assert!(!is_shown(&mut state, 600.0, "YOLO mode"), "the list is long enough to hide its last row");
-        state.open_view(ActiveView::Yolo);
-        assert!(is_shown(&mut state, 600.0, "YOLO mode"));
+        for theme in [crate::theme::ThemeKind::Windows2000, crate::theme::ThemeKind::PaseoDark] {
+            state.palette = Palette::for_theme(theme);
+            ctx.data_mut(|data| data.clear());
+            assert!(!is_shown(&mut state, 600.0, "YOLO mode"), "the list is long enough to hide its last row");
+            state.open_view(ActiveView::Yolo);
+            assert!(is_shown(&mut state, 600.0, "YOLO mode"), "{theme:?}");
+            state.open_view(ActiveView::Conversation);
+        }
 
         // A click on a row that the edge of the list cuts.
-        state.open_view(ActiveView::Conversation);
         let cut = |(text, rect, clip): &(String, Rect, Rect)| {
             let is_page = ["Statistics", "Map", "Sweep", "Resources", "Bug reports"].contains(&text.as_str());
             (is_page && rect.top() + 3.0 < clip.bottom() && clip.bottom() < rect.bottom() - 1.0)
@@ -4208,5 +4507,70 @@ mod tests {
         let (clear_images, clear_letter_t) = render_icon(&ctx, &state);
         assert_eq!(clear_images, 0);
         assert!(clear_letter_t);
+    }
+
+    #[test]
+    fn pinned_manager_row_renders_at_top_and_updates_key_on_state_change() {
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(
+            crate::config::DEFAULT_DAEMON_URL.into(),
+            None,
+            crate::theme::ThemeKind::PaseoDark,
+            fastframe_text::detect(),
+            None,
+            Default::default(),
+        );
+        state.connection = ConnectionState::Connected(Default::default());
+        state.plugins.push(crate::plugins::PluginListItem {
+            id: crate::manager::PLUGIN.into(),
+            name: Some("Paseo Manager".into()),
+            enabled: true,
+            status: "running".into(),
+            ..Default::default()
+        });
+        assert!(state.manager_row_visible());
+
+        let key_initial = manager_row_key(&state);
+        state.manager.ensuring = true;
+        assert_ne!(key_initial, manager_row_key(&state));
+        state.manager.ensuring = false;
+        state.config.manager_name = "Jarvis".into();
+        let key_jarvis = manager_row_key(&state);
+        assert_ne!(key_initial, key_jarvis);
+
+        let mut row_top = f32::INFINITY;
+        let mut header_bottom = 0.0_f32;
+        let mut tree = SidebarTree::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let p = state.palette;
+            let pill = Pill::new(ui, egui::Id::unique("test_mgr_pill"));
+            header_bottom = ui.cursor().top() + BAR_HEIGHT;
+            let before = ui.cursor().top();
+            let act = show_pinned_manager_row(ui, &state, &p, Some(&pill), ROW_INSET_X);
+            row_top = before;
+            assert!(act.is_none());
+            show_sidebar(ui, &mut state, &mut tree, true);
+        });
+        out.textures_delta.clear();
+        assert!(row_top < header_bottom);
+
+        // Stays visible across every ActiveView when enabled and pinned, outside any scroll area.
+        for view in ActiveView::ALL {
+            state.active_view = view;
+            assert!(
+                state.manager_row_visible(),
+                "Manager row must stay visible in view {view:?}"
+            );
+        }
+
+        // Unpinning hides the top row.
+        state.set_manager_pinned(false);
+        assert!(!state.manager_row_visible());
+
+        // Re-pinning and disabling the plugin hides it too.
+        state.set_manager_pinned(true);
+        assert!(state.manager_row_visible());
+        state.plugins[0].enabled = false;
+        assert!(!state.manager_row_visible());
     }
 }

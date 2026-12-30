@@ -124,13 +124,20 @@ fn load(library: &[u8]) -> std::io::Result<std::fs::File> {
 /// Writes what a desktop's menu needs, and the licenses, into `folder`. `tp` installs with it.
 #[cfg(target_os = "linux")]
 pub fn write_desktop_files(folder: &Path) -> std::io::Result<()> {
-    std::fs::write(folder.join("tpui.desktop"), include_bytes!("../assets/tpui.desktop"))?;
-    std::fs::write(folder.join("tpui.png"), include_bytes!("../assets/icons/512x512/tpui.png"))?;
+    let write_atomic = |name: &str, bytes: &[u8]| -> std::io::Result<()> {
+        let target = folder.join(name);
+        let temporary = crate::session::write_beside(&target, bytes, 0o644)?;
+        std::fs::rename(&temporary, &target).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })
+    };
+    write_atomic("turbopaseo.desktop", include_bytes!("../assets/turbopaseo.desktop"))?;
+    write_atomic("tpui.png", include_bytes!("../assets/icons/512x512/tpui.png"))?;
     let licenses = include_str!(concat!(env!("OUT_DIR"), "/licenses.txt"));
     if licenses.is_empty() {
         return Ok(()); // not a release build
     }
-    std::fs::write(folder.join("tpui-licenses.txt"), licenses)
+    write_atomic("tpui-licenses.txt", licenses.as_bytes())
 }
 
 /// `program` of the computer, with `envs` set for it. They show up in its process list.
@@ -344,5 +351,24 @@ mod tests {
             envs.get(OsStr::new("APPIMAGE_EXTRACT_AND_RUN")),
             Some(&Some(OsStr::new("1")))
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_desktop_files_writes_turbopaseo_desktop_with_capitalized_name() {
+        let root = std::env::temp_dir().join(format!("tpui-host-desktop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        write_desktop_files(&root).unwrap();
+
+        let desktop = root.join("turbopaseo.desktop");
+        assert!(desktop.is_file(), "turbopaseo.desktop must be written");
+        assert!(!root.join("tpui.desktop").exists(), "legacy tpui.desktop must not be written");
+        assert!(root.join("tpui.png").is_file(), "tpui.png must be written");
+        let text = std::fs::read_to_string(&desktop).unwrap();
+        assert!(text.lines().any(|line| line == "Name=TurboPaseo"), "expected Name=TurboPaseo in:\n{text}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -9,10 +9,11 @@ mod skybox;
 use crate::agent_graph::{
     AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, MOST_LINES, NameSide, System, Vec3, chance, radius_of,
 };
+use crate::display::{format_compact_count, plural, relative_time};
 use crate::icons::Icon;
 use crate::motion;
 use crate::protocol::AgentStatus;
-use crate::state::{AppState, ConnectionState, format_compact_count, plural, relative_time};
+use crate::state::{AppState, ConnectionState};
 use crate::theme::{Palette, ThemeKind, ui_font, ui_row};
 use crate::ui::frame_stats::STRIP;
 use crate::ui::widgets::{
@@ -647,8 +648,12 @@ impl Scene<'_> {
             discs.push((usize::MAX, sun.at, (25.5 * sun.scale + 4.0).powi(2)));
         }
         let discs = NameDiscs::new(self.view, discs);
-        is_fading |= self.place_names(&painter, &mut shown, selected, fade, &discs);
-        let system = self.draw_names(ui, &painter, &shown, selected, hovered, &discs);
+        // Names alone in the dark would be all there is until the first picture is ready.
+        let mut system = None;
+        if texture.is_some() {
+            is_fading |= self.place_names(&painter, &mut shown, selected, fade, &discs);
+            system = self.draw_names(ui, &painter, &shown, selected, hovered, &discs);
+        }
         if let Some(shown) = shown.iter().find(|shown| Some(shown.body) == lit && lit != selected) {
             let mut painter = painter.clone();
             painter.multiply_opacity(self.graph.galaxy.bodies[shown.body].lit);
@@ -2867,6 +2872,12 @@ mod tests {
     fn the_filter_shows_one_project_and_all_of_them_again() {
         let mut app = App::new();
         app.state.open_view(ActiveView::AgentGraph);
+        // Names come with the picture. Its thread takes over 10 s in a debug build that has the processor alone.
+        let give_up = std::time::Instant::now() + Duration::from_secs(120);
+        while app.state.graph.view.texture(&app.ctx).is_none() {
+            assert!(std::time::Instant::now() < give_up, "the picture is never drawn");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         app.key(Key::Num2);
         app.settle();
         app.click(app.place("a"));

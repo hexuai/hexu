@@ -3,13 +3,16 @@ use super::tabs::{
 };
 use crate::ask::RenameTarget;
 use crate::icons::Icon;
+use crate::motion;
 use crate::state::AppState;
 use crate::tabs_layout::{PaneContent, SplitAxis};
-use crate::theme::{Palette, ui_font, ui_row};
-use crate::ui::tab_drag;
+use crate::terminal_osc::TerminalCommandStatus;
+use crate::theme::{Palette, ui_font, ui_mono, ui_row};
+use crate::ui::{split, tab_drag};
 use crate::ui::widgets::{
-    FieldStyle, IconButton, MenuRow, cached_no_wrap_galley, context_menu, has_open_menu, hover_fill, menu_row,
-    menu_separator, paint_icon, paint_spinner, paint_truncated_text, pointer_in, text_field, tooltip,
+    FieldStyle, IconButton, MenuRow, Tone, cached_no_wrap_galley, context_menu, has_open_menu,
+    hover_fill, menu_row, menu_separator, paint_icon, paint_spinner, paint_truncated_text,
+    paint_waiting_ring, pointer_in, text_field, tooltip,
 };
 use egui::{
     Align, Color32, CornerRadius, Id, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
@@ -24,7 +27,7 @@ pub enum Action {
     Close,
     Rename(String),
     Split(SplitAxis),
-    OpenInSplit,
+    /// Shows the tab in place of what the pane has.
     MoveToPane(u64),
     ShowOnlyPane,
     CloseSplitPane(u64),
@@ -38,6 +41,7 @@ pub struct Tab<'a> {
     pub icon: Icon,
     pub selected: bool,
     pub loading: bool,
+    pub command_status: TerminalCommandStatus,
     pub pinned: bool,
     pub close_label: &'a str,
     /// The name the menu offers to change.
@@ -46,8 +50,6 @@ pub struct Tab<'a> {
     pub split_content: Option<PaneContent>,
     /// Split pane currently hosting this tab, if any.
     pub split_pane_id: Option<u64>,
-    /// Other existing split panes `(pane_id, label)` for "Move to pane".
-    pub move_targets: Vec<(u64, String)>,
 }
 
 /// The room that a strip of tabs takes in the tab bar.
@@ -70,10 +72,23 @@ impl Rail {
         available: f32,
         others: impl FnOnce() -> f32,
     ) -> Self {
+        Self::new_with_extras(ui, titles.map(|t| (t, 0.0)), pinned, available, others)
+    }
+
+    /// Sizes tabs to their titles plus any per-tab badge width (such as a failed exit-code pill).
+    pub fn new_with_extras<T: AsRef<str>>(
+        ui: &Ui,
+        items: impl Iterator<Item = (T, f32)>,
+        pinned: bool,
+        available: f32,
+        others: impl FnOnce() -> f32,
+    ) -> Self {
         let around = MARK_W + CLOSE_W + if pinned { PIN_W } else { 0.0 };
-        let mut tabs: Vec<f32> = titles
-            .map(|title| {
-                (around + title_width(ui, title.as_ref())).ceil().min(ui_row(WIDEST))
+        let mut tabs: Vec<f32> = items
+            .map(|(title, extra)| {
+                (around + title_width(ui, title.as_ref()) + extra)
+                    .ceil()
+                    .min(ui_row(WIDEST))
             })
             .collect();
         let mut most = available * 0.5;
@@ -123,6 +138,7 @@ impl Rail {
         row.spacing_mut().scroll.fade.strength = 0.0;
         let shown = egui::ScrollArea::horizontal()
             .id_salt(id_salt)
+            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut row, |ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
@@ -199,6 +215,82 @@ fn title_width(ui: &Ui, title: &str) -> f32 {
     cached_no_wrap_galley(ui.painter(), title, title_font(), Color32::PLACEHOLDER).size().x
 }
 
+/// Width required for a terminal command status badge (non-zero only for `Failed(code)`).
+pub(crate) fn terminal_status_badge_width(ui: &Ui, status: TerminalCommandStatus) -> f32 {
+    let Some(text) = status.failed_badge_text() else {
+        return 0.0;
+    };
+    let galley = cached_no_wrap_galley(ui.painter(), &text, ui_mono(10.0), Color32::PLACEHOLDER);
+    // Left gap (6) + icon (10) + inner gap (3) + text + horizontal padding (8)
+    (6.0 + 10.0 + 3.0 + galley.size().x + 8.0).ceil()
+}
+
+/// Paints the leading mark for a terminal tab or pane header reflecting OSC 133/633 status.
+pub(crate) fn paint_terminal_status_mark(
+    ui: &Ui,
+    palette: &Palette,
+    center: Pos2,
+    status: TerminalCommandStatus,
+    default_icon: Icon,
+    default_color: Color32,
+) {
+    match status {
+        TerminalCommandStatus::Working => {
+            if motion::is_on() {
+                paint_spinner(
+                    ui.painter(),
+                    center,
+                    5.5,
+                    palette.accent_bright,
+                    ui.input(|i| i.time),
+                );
+            } else {
+                paint_waiting_ring(ui.painter(), center, 5.5, palette.accent_bright);
+            }
+        }
+        TerminalCommandStatus::Done => {
+            paint_icon(ui, Icon::CircleCheck, center, 14.0, palette.status_success);
+        }
+        TerminalCommandStatus::Failed(_) => {
+            paint_icon(ui, Icon::CircleAlert, center, 14.0, palette.status_danger);
+        }
+        TerminalCommandStatus::Idle => {
+            paint_icon(ui, default_icon, center, 14.0, default_color);
+        }
+    }
+}
+
+/// Paints the `exit N` error pill for failed terminal commands at `right_edge` (aligned right).
+/// Returns the horizontal space consumed including leading gap.
+pub(crate) fn paint_failed_exit_badge(
+    ui: &Ui,
+    palette: &Palette,
+    status: TerminalCommandStatus,
+    right_edge: f32,
+    cy: f32,
+    bg_surface: Color32,
+) -> f32 {
+    let Some(text) = status.failed_badge_text() else {
+        return 0.0;
+    };
+    let fill = Tone::Danger.badge_fill(palette);
+    let fg = palette.status_text(Tone::Danger.color(palette), bg_surface.blend(fill));
+    let galley = cached_no_wrap_galley(ui.painter(), &text, ui_mono(10.0), fg);
+    let pill_w = (10.0 + 3.0 + galley.size().x + 8.0).ceil();
+    let pill_h = 16.0;
+    let left = (right_edge - pill_w).floor();
+    let top = (cy - pill_h * 0.5).round();
+    let pill = Rect::from_min_size(Pos2::new(left, top), Vec2::new(pill_w, pill_h));
+    ui.painter().rect_filled(pill, CornerRadius::same(4), fill);
+    paint_icon(ui, Icon::CircleAlert, Pos2::new(pill.left() + 8.0, cy), 10.0, fg);
+    ui.painter().galley(
+        Pos2::new(pill.left() + 15.0, cy - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    pill_w + 6.0
+}
+
 impl Tab<'_> {
     fn show(&self, ui: &mut Ui, state: &AppState, palette: &Palette, width: f32) -> Option<Action> {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ui_row(HEIGHT)), Sense::hover());
@@ -209,15 +301,40 @@ impl Tab<'_> {
             Sense::click()
         };
         let tab = ui.interact(rect, id, sense);
-        if let Some(content) = &self.split_content
-            && tab.is_pointer_button_down_on()
-            && ui.input(|i| i.pointer.primary_pressed())
-            && let Some(pos) = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
-        {
-            tab_drag::begin_content_press(ui.ctx(), state, content.clone(), pos, pos - rect.min);
+        let close_rect =
+            Rect::from_center_size(Pos2::new(rect.right() - 14.0, rect.center().y), Vec2::splat(20.0));
+        if let Some(content) = &self.split_content {
+            if tab.is_pointer_button_down_on()
+                && ui.input(|i| i.pointer.primary_pressed())
+                && let Some(pos) =
+                    ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+                && !close_rect.contains(pos)
+            {
+                tab_drag::begin_content_press(ui.ctx(), state, content.clone(), pos, pos - rect.min);
+            } else if tab.drag_started_by(egui::PointerButton::Primary)
+                && !tab_drag::is_tracking(ui.ctx())
+                && let Some(origin) = ui.input(|i| {
+                    i.pointer
+                        .press_origin()
+                        .or_else(|| i.pointer.interact_pos())
+                })
+                && !close_rect.contains(origin)
+            {
+                tab_drag::begin_content_press(
+                    ui.ctx(),
+                    state,
+                    content.clone(),
+                    origin,
+                    origin - rect.min,
+                );
+            }
         }
         tab.widget_info(|| {
-            WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), self.selected, self.title)
+            let spoken = match self.command_status.spoken_label() {
+                Some(status) => format!("{}, {status}", self.title),
+                None => self.title.to_owned(),
+            };
+            WidgetInfo::selected(egui::Role::RadioButton, ui.is_enabled(), self.selected, spoken)
         });
         crate::render_cache::record_widget(&tab);
         let radius = CornerRadius::same(6);
@@ -247,30 +364,47 @@ impl Tab<'_> {
             }
         }
 
-        let color = if hot { palette.foreground } else { palette.foreground_muted };
+        let in_split = self.split_pane_id.is_some();
+        let color = if hot || in_split { palette.foreground } else { palette.foreground_muted };
         let cy = rect.center().y;
         let mark = Pos2::new(rect.left() + 16.0, cy);
         if self.loading {
-            paint_spinner(ui.painter(), mark, 6.0, color, ui.input(|input| input.time));
+            if motion::is_on() {
+                paint_spinner(ui.painter(), mark, 6.0, color, ui.input(|input| input.time));
+            } else {
+                paint_waiting_ring(ui.painter(), mark, 6.0, color);
+            }
+        } else if self.command_status != TerminalCommandStatus::Idle {
+            paint_terminal_status_mark(ui, palette, mark, self.command_status, self.icon, color);
         } else {
             paint_icon(ui, self.icon, mark, 14.0, color);
         }
         let trailing = CLOSE_W + if self.pinned { PIN_W } else { 0.0 };
         let left = rect.left() + MARK_W;
-        let cut = title_width(ui, self.title) > rect.right() - trailing + 1.0 - left;
-        let tail = title_tail(cut && !self.pinned, trailing);
+        let badge_w = if self.command_status.failed_badge_text().is_some()
+            && rect.right() - trailing - left > 48.0
+        {
+            paint_failed_exit_badge(
+                ui,
+                palette,
+                self.command_status,
+                rect.right() - trailing + 2.0,
+                cy,
+                if hot { palette.surface_sidebar.blend(fill) } else { palette.surface_sidebar },
+            )
+        } else {
+            0.0
+        };
+        let cut = title_width(ui, self.title) > rect.right() - trailing - badge_w + 1.0 - left;
+        let tail = title_tail(cut && !self.pinned && badge_w == 0.0, trailing + badge_w);
         let room = (rect.right() - tail + 1.0 - left).max(0.0);
         paint_truncated_text(ui.painter(), left, cy, room, self.title, title_font(), color);
-        if hot && tail < trailing {
+        if hot && tail < trailing + badge_w {
             cover_title_end(ui, rect, palette.surface_sidebar.blend(fill));
         }
-        if self.split_pane_id.is_some() && !self.selected {
-            let bar = Rect::from_min_max(
-                Pos2::new(rect.left() + 8.0, rect.bottom() - 2.0),
-                Pos2::new(rect.right() - 8.0, rect.bottom()),
-            );
-            ui.painter()
-                .rect_filled(bar, CornerRadius::ZERO, palette.accent.gamma_multiply(0.75));
+        if in_split && !self.selected && !palette.win2k {
+            let stroke = Stroke::new(1.0, palette.border_accent);
+            ui.painter().rect_stroke(rect, radius, stroke, StrokeKind::Inside);
         }
         if tab.has_focus() {
             let stroke = Stroke::new(1.0, palette.border_focus);
@@ -294,7 +428,7 @@ impl Tab<'_> {
         }
         context_menu(&tab, |ui| {
             if let Some(name) = self.name {
-                ui.set_width(218.0);
+                ui.set_width(260.0);
                 if let Some(name) = name_field(ui, palette, &tab, name, None) {
                     action = Some(Action::Rename(name));
                 }
@@ -320,16 +454,8 @@ impl Tab<'_> {
                 if item(ui, Icon::Rows2, "Split down", key("Ctrl+Shift+\\")) {
                     action = Some(Action::Split(SplitAxis::Vertical));
                 }
-                if self.split_pane_id.is_none()
-                    && item(ui, Icon::LayoutGrid, "Open in split", "")
-                {
-                    action = Some(Action::OpenInSplit);
-                }
-                for (pane_id, pane_label) in &self.move_targets {
-                    let label = format!("Move to {pane_label}");
-                    if item(ui, Icon::ArrowLeftRight, &label, "") {
-                        action = Some(Action::MoveToPane(*pane_id));
-                    }
+                if let Some(pane_id) = split::replace_rows(ui, state, palette, self.split_pane_id) {
+                    action = Some(Action::MoveToPane(pane_id));
                 }
                 if let Some(pane_id) = self.split_pane_id {
                     if item(ui, Icon::SquareMinus, "Show only this pane", key("Ctrl+Alt+\\")) {
@@ -349,10 +475,10 @@ impl Tab<'_> {
         if self.selected {
             reveal_selection(ui, ui.scope_id().with("revealed_tab"), self.id, rect);
         }
-        if self.tooltip != self.title || cut || self.split_pane_id.is_some() {
+        if self.tooltip != self.title || cut || in_split {
             let mut tip = self.tooltip.to_owned();
-            if self.split_pane_id.is_some() {
-                tip.push_str("\nOpen in a split pane");
+            if in_split {
+                tip.push_str("\nShown in the split view");
             }
             tooltip(tab, palette, &tip, None);
         }

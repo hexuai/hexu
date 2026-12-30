@@ -1,11 +1,13 @@
 //! Goes through the workspaces that were quiet for a week, one card at a time.
 
+use crate::display::plural;
 use crate::icons::Icon;
 use crate::navigate::{DAY, WEEK};
-use crate::state::{AppState, plural};
+use crate::state::AppState;
 use crate::theme::{Palette, identity_color, ui_font, ui_row};
 use crate::ui::plugins::PAGE_WIDTH;
 use crate::ui::switcher::paint_last_message;
+use crate::ui::timeline::show_unconnected;
 use crate::ui::widgets::{
     ButtonKind, TextButton, card, empty_state, key_cap, muted, page, page_header, paint_project_icon,
     paint_truncated_text,
@@ -18,9 +20,9 @@ const KEEP: i64 = 90 * DAY;
 
 #[derive(Default)]
 pub struct Sweep {
-    /// The versions of agents and workspaces, the minute and the count of put off workspaces that
+    /// The versions of agents and workspaces, the minute and the sweep mutation version that
     /// `queue` was made for.
-    key: Option<(u64, u64, i64, usize)>,
+    key: Option<(u64, u64, i64, u64)>,
     queue: Vec<(String, Option<i64>)>,
     /// The workspace whose conversation was asked for.
     loaded: Option<String>,
@@ -43,7 +45,7 @@ const VERDICTS: [(Verdict, Key, &str); 4] = [
 
 pub fn show(ui: &mut Ui, state: &mut AppState) {
     let p = state.palette;
-    let key = (state.agents_version, state.workspaces_version, state.frame_now_secs / 60, state.sweep_later.len());
+    let key = (state.agents_version, state.workspaces_version, state.frame_now_secs / 60, state.sweep_version);
     if state.sweep.key != Some(key) {
         state.sweep.queue = state.quiet_workspaces();
         state.sweep.key = Some(key);
@@ -66,7 +68,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
         };
         page_header(ui, &p, "Sweep", &subtitle, |_| {});
         let Some((id, touched)) = &next else {
-            empty_state(ui, &p, Icon::Check, "Nothing to sweep", "Pinned workspaces never come here.", None);
+            if !show_unconnected(ui, state, &p) {
+                empty_state(ui, &p, Icon::CircleCheck, "Nothing to sweep", "Pinned workspaces never come here.", None);
+            }
             return;
         };
         card(ui, &p, |ui| show_workspace(ui, state, &p, id, *touched));
@@ -75,7 +79,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
             ui.spacing_mut().item_spacing.x = 6.0;
             for (choice, key, label) in VERDICTS {
                 let kind = if choice == Verdict::Keep { ButtonKind::Primary } else { ButtonKind::Secondary };
-                if TextButton::new(kind, label).show(ui, &p).clicked() {
+                let btn = TextButton::new(kind, label).show(ui, &p);
+                // Ignore the second half of a double click so it cannot judge the next workspace.
+                if btn.clicked() && !btn.double_clicked() {
                     verdict = Some(choice);
                 }
                 key_cap(ui, &p, key.name());

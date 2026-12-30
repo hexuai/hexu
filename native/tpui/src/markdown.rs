@@ -1,27 +1,35 @@
+use crate::clipboard::write_clipboard_text;
+use crate::display::{error_text, home_relative};
 use crate::highlight::{LineHighlighter, Tokens, append_line, is_ready, prepare, tokens};
 use crate::icons::{FileIcon, Icon};
 use crate::session::kept_scroll;
-use crate::state::{error_text, home_relative};
 use crate::theme::{Palette, ui_font};
 use crate::ui::explorer::{sub_bar, sub_bar_height};
 use crate::ui::find;
 use crate::ui::widgets::{
-    IconButton, ScrollKey, Tone, copy_button, dialog_backdrop, empty_state, hairline, hover_fill, notice, paint_edge_fade,
-    paint_file_icon, paint_icon, paint_truncated_text, scroll_with_key, segmented_control, titled_block,
+    IconButton, MenuRow, ScrollKey, Tone, copy_button, dialog_backdrop, empty_state, hairline,
+    hover_fill, menu_row, notice, paint_edge_fade, paint_file_icon, paint_icon,
+    paint_truncated_text, scroll_with_key, segmented_control, titled_block,
 };
+use crate::win2k;
+use crate::winxp;
 use egui::emath::GuiRounding as _;
+use egui::layers::ShapeIdx;
 use egui::{
-    Align, Color32, CornerRadius, FontFamily, FontId, Galley, Layout, Margin, Rect, Response, Sense,
-    Stroke, StrokeKind, TextFormat, Ui, UiBuilder, Vec2, pos2,
+    Align, Color32, CornerRadius, FontFamily, FontId, Galley, Id, Layout, Margin, PointerButton,
+    Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextFormat, Ui, UiBuilder, Vec2,
+    ViewportId, pos2,
     text::{ByteIndex, LayoutJob, LayoutSection},
     vec2,
 };
-use crate::win2k;
 use fastframe_fonts::Weight;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The finished lines of a code block shaped incrementally as `PlacedRow`s.
 /// While a code block streams, only newly completed lines and the trailing line are highlighted
@@ -180,6 +188,7 @@ fn highlight_code_job(code: &str, lang: &str, p: &Palette, font_size: f32) -> La
 struct LayoutCacheKey {
     dark: bool,
     surface0: Color32,
+    code_fill: Color32,
     foreground: Color32,
     accent: Color32,
     font_size_bits: u32,
@@ -190,6 +199,7 @@ impl LayoutCacheKey {
         Self {
             dark: p.dark,
             surface0: p.surface0,
+            code_fill: p.surface2,
             foreground: p.foreground,
             accent: p.accent_bright,
             font_size_bits: font_size.to_bits(),
@@ -316,9 +326,6 @@ impl CachedJob {
         job.wrap.break_anywhere = false;
 
         let mut galley = ui.painter().layout_job(job);
-        if let Some(job) = without_fill_at_wraps(&galley) {
-            galley = ui.painter().layout_job(job);
-        }
         align_filled_rows(&mut galley);
         self.galley_key = Some(gkey);
         self.galley = Some(Arc::clone(&galley));
@@ -656,7 +663,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
         let document = match &mut document {
             Ok(document) => document,
             Err(error) => {
-                empty_state(ui, p, Icon::CircleAlert, "Cannot show this file", error, None);
+                empty_state(ui, p, Icon::CircleAlert, "No preview", error, None);
                 return;
             }
         };
@@ -670,7 +677,7 @@ pub(crate) fn show_file_preview(ctx: &egui::Context, p: &Palette, style: MdStyle
                 let gutter = ((ui.available_width() - 680.0) / 2.0).clamp(16.0, 120.0);
                 egui::Frame::new().inner_margin(Margin::symmetric(gutter.round() as i8, 20)).show(ui, |ui| {
                     let cwd = path.parent().and_then(|parent| parent.to_str());
-                    document.render(ui, p, style, cwd);
+                    document.render(ui, &p.on_card(), style, cwd);
                 });
             }
         });
@@ -722,6 +729,9 @@ fn read_file_preview(path: &std::path::Path) -> Result<String, String> {
     use std::io::Read as _;
     const MAX_BYTES: u64 = 2 * 1024 * 1024;
     let metadata = std::fs::metadata(path).map_err(|err| error_text(&err))?;
+    if metadata.is_dir() {
+        return Err("It is a folder. The button at the top right opens it".into());
+    }
     if !metadata.is_file() {
         return Err("The link does not lead to a file".into());
     }
@@ -761,14 +771,1152 @@ fn first_lines(text: &str, max: usize) -> &str {
     head.rfind('\n').map_or(head, |end| &head[..end])
 }
 
+/// Emitted when a user toggles an interactive task list checkbox in rendered Markdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskToggle {
+    /// 0-based index of this task item among all task items in the document.
+    pub task_index: usize,
+    /// Checked state after toggling.
+    pub checked: bool,
+    /// Plain text of the task item.
+    pub text: String,
+}
+
+static NEXT_DOC_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_doc_id() -> u64 {
+    NEXT_DOC_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Logical offset length of an atomic image block (0 = before, 1 = inside, 2 = after).
+const IMAGE_ATOM_LEN: usize = 2;
+
+const MULTI_CLICK_DELAY_SECS: f64 = 0.5;
+const MULTI_CLICK_DIST_PX: f32 = 6.0;
+const SELECTION_MENU_MIN_WIDTH: f32 = 150.0;
+
+/// Identifies one selectable text unit or atomic image inside a [`CachedMarkdown`] document.
+/// Derived `Ord` follows top-to-bottom, left-to-right document reading order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct DocBlockKey {
+    block: usize,
+    row: usize,
+    col: usize,
+}
+
+/// A place in a [`CachedMarkdown`] document: selectable block key plus byte offset
+/// (or `0..=IMAGE_ATOM_LEN` for atomic image blocks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TextPos {
+    key: DocBlockKey,
+    offset: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectUnit {
+    Character,
+    Word,
+    Block,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SelectGesture {
+    unit: SelectUnit,
+    origin: (TextPos, TextPos),
+}
+
+#[derive(Clone, Debug)]
+struct ActiveDocSelection {
+    doc_id: Id,
+    content_rev: u64,
+    anchor: TextPos,
+    focus: TextPos,
+    gesture: Option<SelectGesture>,
+    /// True once a press moved, shifted, or multi-clicked (suppresses link open on release).
+    dragged: bool,
+    /// Cached plain text of the current non-empty selection.
+    cached_text: Option<Arc<str>>,
+    /// True until `TextSelectionSettled` is emitted after pointer release or shortcut.
+    dirty_settled: bool,
+}
+
+impl ActiveDocSelection {
+    fn ordered(&self) -> (TextPos, TextPos) {
+        if self.anchor <= self.focus {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+
+    fn is_non_empty(&self) -> bool {
+        self.anchor != self.focus
+    }
+
+    fn is_dragging(&self) -> bool {
+        self.gesture.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveMdContextMenu {
+    doc_id: Id,
+    popup_id: Id,
+    anchor: Pos2,
+}
+
+#[derive(Default)]
+struct ViewportMdSelection {
+    active: Option<ActiveDocSelection>,
+    menu: Option<ActiveMdContextMenu>,
+    last_press: Option<(f64, Pos2, u8)>,
+    claimed_press: bool,
+    claimed_secondary: bool,
+}
+
+impl ViewportMdSelection {
+    fn next_click_count(&mut self, time: f64, pos: Pos2) -> u8 {
+        let count = match self.last_press {
+            Some((prev_time, prev_pos, prev_count))
+                if (time - prev_time) < MULTI_CLICK_DELAY_SECS
+                    && prev_pos.distance_sq(pos) < MULTI_CLICK_DIST_PX * MULTI_CLICK_DIST_PX =>
+            {
+                match prev_count {
+                    1 => 2,
+                    2 => 3,
+                    _ => 1,
+                }
+            }
+            _ => 1,
+        };
+        self.last_press = Some((time, pos, count));
+        count
+    }
+}
+
+#[derive(Default)]
+struct MdSelectionPlugin {
+    viewports: HashMap<ViewportId, ViewportMdSelection>,
+}
+
+impl egui::Plugin for MdSelectionPlugin {
+    fn debug_name(&self) -> &'static str {
+        "MdSelectionPlugin"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut Ui) {
+        let vp = self.viewports.entry(ui.ctx().viewport_id()).or_default();
+        vp.claimed_press = false;
+        vp.claimed_secondary = false;
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx();
+        let viewport_id = ctx.viewport_id();
+        let Some(vp) = self.viewports.get_mut(&viewport_id) else {
+            return;
+        };
+
+        let (escape, primary_pressed, primary_released) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.pointer.button_pressed(PointerButton::Primary),
+                i.pointer.button_released(PointerButton::Primary),
+            )
+        });
+
+        if escape {
+            vp.active = None;
+            if let Some(menu) = vp.menu.take() {
+                egui::Popup::close_id(ctx, menu.popup_id);
+            }
+        } else if primary_pressed && !vp.claimed_press && !egui::Popup::is_any_open(ctx) {
+            vp.active = None;
+        }
+
+        if primary_released
+            && let Some(active) = &mut vp.active
+        {
+            active.gesture = None;
+        }
+
+        if vp.active.as_ref().is_some_and(ActiveDocSelection::is_dragging) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+
+        if let Some(menu) = vp.menu
+            && !egui::Popup::is_id_open(ctx, menu.popup_id)
+        {
+            vp.menu = None;
+        }
+
+        if vp.active.is_none() && vp.menu.is_none() && vp.last_press.is_none() {
+            self.viewports.remove(&viewport_id);
+        }
+    }
+}
+
+/// True when any rendered Markdown document in the active viewport has a non-empty selection or is
+/// currently drag-selecting.
+pub(crate) fn has_active_selection(ctx: &egui::Context) -> bool {
+    let Some(plugin) = ctx.plugin_opt::<MdSelectionPlugin>() else {
+        return false;
+    };
+    let guard = plugin.lock();
+    guard.viewports.get(&ctx.viewport_id()).is_some_and(|vp| {
+        vp.active
+            .as_ref()
+            .is_some_and(|a| a.is_non_empty() || a.is_dragging())
+    })
+}
+
+struct DocSelectionInput {
+    time: f64,
+    pointer_pos: Option<Pos2>,
+    primary_pressed: bool,
+    primary_down: bool,
+    secondary_clicked: bool,
+    shift: bool,
+    copy_pressed: bool,
+    select_all_pressed: bool,
+    holds_selection: bool,
+    selection_dragged: bool,
+    tracking: bool,
+}
+
+impl DocSelectionInput {
+    fn read(ui: &Ui, doc_id: Id, content_rev: u64) -> Self {
+        let ctx = ui.ctx();
+        let text_edit_focused = ctx.text_edit_focused();
+        let (
+            time,
+            pointer_pos,
+            primary_pressed,
+            primary_down,
+            secondary_clicked,
+            shift,
+            copy_pressed,
+            select_all_pressed,
+        ) = ui.input(|i| {
+            let copy = !text_edit_focused
+                && i.events.iter().any(|ev| {
+                    matches!(ev, egui::Event::Copy)
+                        || matches!(
+                            ev,
+                            egui::Event::Key {
+                                key: egui::Key::C,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } if modifiers.command && !modifiers.shift && !modifiers.alt
+                        )
+                });
+            let select_all = !text_edit_focused
+                && i.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        egui::Event::Key {
+                            key: egui::Key::A,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.command && !modifiers.shift && !modifiers.alt
+                    )
+                });
+            let shift = i.modifiers.shift
+                || i.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        egui::Event::PointerButton {
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.shift
+                    )
+                });
+            (
+                i.time,
+                i.pointer.interact_pos(),
+                i.pointer.button_pressed(PointerButton::Primary),
+                i.pointer.primary_down(),
+                i.pointer.button_clicked(PointerButton::Secondary),
+                shift,
+                copy,
+                select_all,
+            )
+        });
+
+        let plugin = ctx.plugin_or_default::<MdSelectionPlugin>();
+        let mut guard = plugin.lock();
+        let vp = guard.viewports.entry(ctx.viewport_id()).or_default();
+        if vp
+            .active
+            .as_ref()
+            .is_some_and(|a| a.doc_id == doc_id && a.content_rev != content_rev)
+        {
+            vp.active = None;
+        }
+        let holds_selection = vp
+            .active
+            .as_ref()
+            .is_some_and(|a| a.doc_id == doc_id && a.content_rev == content_rev);
+        let selection_dragged = holds_selection
+            && vp.active.as_ref().is_some_and(|a| a.dragged);
+        let menu_open_here = vp
+            .menu
+            .is_some_and(|m| m.doc_id == doc_id && egui::Popup::is_id_open(ctx, m.popup_id));
+        let tracking = holds_selection || primary_pressed || secondary_clicked || menu_open_here;
+
+        Self {
+            time,
+            pointer_pos,
+            primary_pressed,
+            primary_down,
+            secondary_clicked,
+            shift,
+            copy_pressed,
+            select_all_pressed,
+            holds_selection,
+            selection_dragged,
+            tracking,
+        }
+    }
+}
+
+fn spans_plain_text(spans: &[InlineSpan]) -> String {
+    let mut out = String::new();
+    for span in spans {
+        out.push_str(span.text());
+    }
+    out
+}
+
+fn spans_cow(spans: &[InlineSpan]) -> Cow<'_, str> {
+    match spans {
+        [] => Cow::Borrowed(""),
+        [one] => Cow::Borrowed(one.text()),
+        _ => Cow::Owned(spans_plain_text(spans)),
+    }
+}
+
+fn image_label(alt: &str) -> &str {
+    if alt.is_empty() { "[image]" } else { alt }
+}
+
+fn floor_char_boundary_str(text: &str, mut offset: usize) -> usize {
+    offset = offset.min(text.len());
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+fn byte_offset_from_char_index(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map_or(text.len(), |(byte_idx, _)| byte_idx)
+}
+
+fn char_index_from_byte_offset(text: &str, byte_offset: usize) -> usize {
+    let clamped = floor_char_boundary_str(text, byte_offset);
+    text[..clamped].chars().count()
+}
+
+fn block_plain_text(blocks: &[MdBlock], key: DocBlockKey) -> Option<Cow<'_, str>> {
+    let block = blocks.get(key.block)?;
+    match &block.kind {
+        BlockKind::Heading { spans, .. }
+        | BlockKind::Paragraph { spans }
+        | BlockKind::ListItem { spans, .. } => Some(spans_cow(spans)),
+        BlockKind::CodeBlock { lang, code } if !is_drawn(lang) => Some(Cow::Borrowed(code.as_str())),
+        BlockKind::Table { rows, .. } => rows.get(key.row)?.get(key.col).map(|c| spans_cow(&c.spans)),
+        BlockKind::Image { .. } | BlockKind::CodeBlock { .. } | BlockKind::Rule => None,
+    }
+}
+
+fn block_selection_len(blocks: &[MdBlock], key: DocBlockKey) -> Option<usize> {
+    let block = blocks.get(key.block)?;
+    match &block.kind {
+        BlockKind::Heading { spans, .. }
+        | BlockKind::Paragraph { spans }
+        | BlockKind::ListItem { spans, .. } => Some(spans.iter().map(|s| s.text().len()).sum()),
+        BlockKind::CodeBlock { lang, code } if !is_drawn(lang) => Some(code.len()),
+        BlockKind::Image { .. } => Some(IMAGE_ATOM_LEN),
+        BlockKind::Table { rows, .. } => rows
+            .get(key.row)?
+            .get(key.col)
+            .map(|c| c.spans.iter().map(|s| s.text().len()).sum()),
+        BlockKind::CodeBlock { .. } | BlockKind::Rule => None,
+    }
+}
+
+fn first_selectable_pos(blocks: &[MdBlock]) -> Option<TextPos> {
+    for (idx, block) in blocks.iter().enumerate() {
+        match &block.kind {
+            BlockKind::Heading { .. }
+            | BlockKind::Paragraph { .. }
+            | BlockKind::ListItem { .. }
+            | BlockKind::Image { .. } => {
+                return Some(TextPos {
+                    key: DocBlockKey { block: idx, row: 0, col: 0 },
+                    offset: 0,
+                });
+            }
+            BlockKind::CodeBlock { lang, .. } if !is_drawn(lang) => {
+                return Some(TextPos {
+                    key: DocBlockKey { block: idx, row: 0, col: 0 },
+                    offset: 0,
+                });
+            }
+            BlockKind::Table { rows, .. } => {
+                for (r, row) in rows.iter().enumerate() {
+                    if !row.is_empty() {
+                        return Some(TextPos {
+                            key: DocBlockKey { block: idx, row: r, col: 0 },
+                            offset: 0,
+                        });
+                    }
+                }
+            }
+            BlockKind::CodeBlock { .. } | BlockKind::Rule => {}
+        }
+    }
+    None
+}
+
+fn last_selectable_pos(blocks: &[MdBlock]) -> Option<TextPos> {
+    for (idx, block) in blocks.iter().enumerate().rev() {
+        match &block.kind {
+            BlockKind::Heading { spans, .. }
+            | BlockKind::Paragraph { spans }
+            | BlockKind::ListItem { spans, .. } => {
+                let offset = spans.iter().map(|s| s.text().len()).sum();
+                return Some(TextPos {
+                    key: DocBlockKey { block: idx, row: 0, col: 0 },
+                    offset,
+                });
+            }
+            BlockKind::CodeBlock { lang, code } if !is_drawn(lang) => {
+                return Some(TextPos {
+                    key: DocBlockKey { block: idx, row: 0, col: 0 },
+                    offset: code.len(),
+                });
+            }
+            BlockKind::Image { .. } => {
+                return Some(TextPos {
+                    key: DocBlockKey { block: idx, row: 0, col: 0 },
+                    offset: IMAGE_ATOM_LEN,
+                });
+            }
+            BlockKind::Table { rows, .. } => {
+                for (r, row) in rows.iter().enumerate().rev() {
+                    if let Some(last_col) = row.len().checked_sub(1) {
+                        let offset = row[last_col].spans.iter().map(|s| s.text().len()).sum();
+                        return Some(TextPos {
+                            key: DocBlockKey { block: idx, row: r, col: last_col },
+                            offset,
+                        });
+                    }
+                }
+            }
+            BlockKind::CodeBlock { .. } | BlockKind::Rule => {}
+        }
+    }
+    None
+}
+
+fn snap_pos_for_atoms(blocks: &[MdBlock], mut start: TextPos, mut end: TextPos) -> (TextPos, TextPos) {
+    if let Some(block) = blocks.get(start.key.block)
+        && matches!(block.kind, BlockKind::Image { .. })
+        && start.offset > 0
+        && start.offset < IMAGE_ATOM_LEN
+    {
+        start.offset = 0;
+    }
+    if let Some(block) = blocks.get(end.key.block)
+        && matches!(block.kind, BlockKind::Image { .. })
+        && end.offset > 0
+        && end.offset < IMAGE_ATOM_LEN
+    {
+        end.offset = IMAGE_ATOM_LEN;
+    }
+    (start, end)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelectCharClass {
+    Word,
+    Space,
+    Other,
+}
+
+fn select_char_class(ch: char) -> SelectCharClass {
+    if ch.is_alphanumeric() || ch == '_' {
+        SelectCharClass::Word
+    } else if ch.is_whitespace() {
+        SelectCharClass::Space
+    } else {
+        SelectCharClass::Other
+    }
+}
+
+/// Returns the word (run of word chars, whitespace, or punctuation) around byte `offset` in `text`.
+fn word_around(text: &str, offset: usize) -> Range<usize> {
+    let offset = floor_char_boundary_str(text, offset);
+    let next = text[offset..].chars().next();
+    let prev = text[..offset].chars().next_back();
+    let anchor = match (next, prev) {
+        (Some(n), _) if select_char_class(n) != SelectCharClass::Space => Some((offset, n)),
+        (_, Some(p)) if select_char_class(p) != SelectCharClass::Space => {
+            Some((offset - p.len_utf8(), p))
+        }
+        (Some(n), _) => Some((offset, n)),
+        (None, Some(p)) => Some((offset - p.len_utf8(), p)),
+        (None, None) => None,
+    };
+    let Some((at, ch)) = anchor else {
+        return offset..offset;
+    };
+    let class = select_char_class(ch);
+    let start = text[..at]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| select_char_class(c) == class)
+        .last()
+        .map_or(at, |(pos, _)| pos);
+    let end = text[at..]
+        .char_indices()
+        .take_while(|&(_, c)| select_char_class(c) == class)
+        .last()
+        .map_or(at, |(pos, c)| at + pos + c.len_utf8());
+    start..end
+}
+
+fn unit_range_in_doc(blocks: &[MdBlock], pos: TextPos, unit: SelectUnit) -> (TextPos, TextPos) {
+    let Some(len) = block_selection_len(blocks, pos.key) else {
+        return (pos, pos);
+    };
+    match unit {
+        SelectUnit::Character => (pos, pos),
+        SelectUnit::Block => (
+            TextPos { key: pos.key, offset: 0 },
+            TextPos { key: pos.key, offset: len },
+        ),
+        SelectUnit::Word => {
+            if blocks
+                .get(pos.key.block)
+                .is_some_and(|b| matches!(b.kind, BlockKind::Image { .. }))
+            {
+                return (
+                    TextPos { key: pos.key, offset: 0 },
+                    TextPos { key: pos.key, offset: IMAGE_ATOM_LEN },
+                );
+            }
+            let Some(text) = block_plain_text(blocks, pos.key) else {
+                return (pos, pos);
+            };
+            let range = word_around(&text, pos.offset);
+            (
+                TextPos { key: pos.key, offset: range.start },
+                TextPos { key: pos.key, offset: range.end },
+            )
+        }
+    }
+}
+
+fn locate_in_visible(visible: &[VisibleBlock], point: Pos2) -> Option<TextPos> {
+    let first = visible.first()?;
+    let last = visible.last()?;
+    let top = visible.iter().map(|b| b.hit_rect.top()).fold(f32::INFINITY, f32::min);
+    let bottom = visible
+        .iter()
+        .map(|b| b.hit_rect.bottom())
+        .fold(f32::NEG_INFINITY, f32::max);
+    if point.y < top {
+        return Some(TextPos { key: first.key, offset: 0 });
+    }
+    if point.y >= bottom {
+        return Some(TextPos { key: last.key, offset: last.len() });
+    }
+    let nearest = visible
+        .iter()
+        .map(|vb| (vb, vb.distance_sq(point)))
+        .fold(None::<(&VisibleBlock, f32)>, |best, cand| match best {
+            Some(best) if best.1 <= cand.1 => Some(best),
+            _ => Some(cand),
+        })
+        .map(|(vb, _)| vb)?;
+
+    let offset = match &nearest.content {
+        VisibleContent::Image { rect } => {
+            if point.y < rect.top() {
+                0
+            } else if point.y >= rect.bottom() {
+                IMAGE_ATOM_LEN
+            } else if point.x <= rect.left() + 2.0 {
+                0
+            } else if point.x >= rect.right() - 2.0 {
+                IMAGE_ATOM_LEN
+            } else {
+                1
+            }
+        }
+        VisibleContent::Text { galley, origin } => {
+            let local = point - *origin;
+            if local.y < 0.0 {
+                0
+            } else if local.y >= galley.size().y {
+                galley.text().len()
+            } else {
+                let ccursor = galley.cursor_from_pos(local);
+                byte_offset_from_char_index(galley.text(), ccursor.index.0)
+            }
+        }
+    };
+    Some(TextPos { key: nearest.key, offset })
+}
+
+fn extract_selected_text(blocks: &[MdBlock], start: TextPos, end: TextPos) -> String {
+    if start >= end || blocks.is_empty() {
+        return String::new();
+    }
+    let (start, end) = snap_pos_for_atoms(blocks, start, end);
+    let mut out = String::new();
+    let mut wrote_any = false;
+    let first_block = start.key.block.min(blocks.len().saturating_sub(1));
+    let last_block = end.key.block.min(blocks.len().saturating_sub(1));
+
+    let mut push_piece = |key: DocBlockKey, piece: &str, block_len: usize, sep: &str| {
+        let is_edge = key == start.key || key == end.key;
+        if start.key != end.key && is_edge && piece.is_empty() && block_len > 0 {
+            return;
+        }
+        if wrote_any {
+            out.push_str(sep);
+        }
+        out.push_str(piece);
+        wrote_any = true;
+    };
+
+    for idx in first_block..=last_block {
+        let block = &blocks[idx];
+        match &block.kind {
+            BlockKind::Heading { spans, .. }
+            | BlockKind::Paragraph { spans }
+            | BlockKind::ListItem { spans, .. } => {
+                let key = DocBlockKey { block: idx, row: 0, col: 0 };
+                let text = spans_cow(spans);
+                let from = if key == start.key {
+                    floor_char_boundary_str(&text, start.offset)
+                } else {
+                    0
+                };
+                let to = if key == end.key {
+                    floor_char_boundary_str(&text, end.offset)
+                } else {
+                    text.len()
+                };
+                if from <= to {
+                    push_piece(key, &text[from..to], text.len(), "\n");
+                }
+            }
+            BlockKind::CodeBlock { lang, code } if !is_drawn(lang) => {
+                let key = DocBlockKey { block: idx, row: 0, col: 0 };
+                let from = if key == start.key {
+                    floor_char_boundary_str(code, start.offset)
+                } else {
+                    0
+                };
+                let to = if key == end.key {
+                    floor_char_boundary_str(code, end.offset)
+                } else {
+                    code.len()
+                };
+                if from <= to {
+                    push_piece(key, &code[from..to], code.len(), "\n");
+                }
+            }
+            BlockKind::Image { alt, .. } => {
+                let key = DocBlockKey { block: idx, row: 0, col: 0 };
+                let from = if key == start.key { start.offset } else { 0 };
+                let to = if key == end.key { end.offset } else { IMAGE_ATOM_LEN };
+                let piece = if from < to { image_label(alt) } else { "" };
+                push_piece(key, piece, IMAGE_ATOM_LEN, "\n");
+            }
+            BlockKind::Table { rows, .. } => {
+                for (r, row) in rows.iter().enumerate() {
+                    for (c, cell) in row.iter().enumerate() {
+                        let key = DocBlockKey { block: idx, row: r, col: c };
+                        if key < start.key || key > end.key {
+                            continue;
+                        }
+                        let text = spans_cow(&cell.spans);
+                        let from = if key == start.key {
+                            floor_char_boundary_str(&text, start.offset)
+                        } else {
+                            0
+                        };
+                        let to = if key == end.key {
+                            floor_char_boundary_str(&text, end.offset)
+                        } else {
+                            text.len()
+                        };
+                        if from <= to {
+                            let sep = if c == 0 { "\n" } else { "\t" };
+                            push_piece(key, &text[from..to], text.len(), sep);
+                        }
+                    }
+                }
+            }
+            BlockKind::CodeBlock { .. } | BlockKind::Rule => {}
+        }
+    }
+    out
+}
+
+fn selection_rects_for_galley(galley: &Galley, origin: Pos2, byte_range: Range<usize>) -> Vec<Rect> {
+    if byte_range.start >= byte_range.end {
+        return Vec::new();
+    }
+    let text = galley.text();
+    let from_char = char_index_from_byte_offset(text, byte_range.start);
+    let to_char = char_index_from_byte_offset(text, byte_range.end);
+    if from_char >= to_char {
+        return Vec::new();
+    }
+
+    let mut rects = Vec::new();
+    let mut row_start = 0;
+    for row in &galley.rows {
+        let row_len = row.glyphs.len();
+        let row_end = row_start + row_len + usize::from(row.ends_with_newline);
+        if to_char > row_start && from_char < row_end {
+            let local_from = from_char.saturating_sub(row_start).min(row_len);
+            let local_to = to_char.saturating_sub(row_start).min(row_len);
+            let includes_newline = row.ends_with_newline && to_char >= row_end;
+            let min_x = row.pos.x + row.x_offset(egui::text::CharIndex(local_from));
+            let mut max_x = row.pos.x + row.x_offset(egui::text::CharIndex(local_to));
+            if includes_newline {
+                max_x = max_x.max(row.pos.x + row.size.x + 6.0);
+            }
+            if max_x > min_x {
+                rects.push(Rect::from_min_max(
+                    pos2(origin.x + min_x, origin.y + row.min_y()),
+                    pos2(origin.x + max_x, origin.y + row.max_y()),
+                ));
+            }
+        }
+        row_start = row_end;
+    }
+    rects
+}
+
+fn select_all_in_doc(vp: &mut ViewportMdSelection, doc_id: Id, content_rev: u64, blocks: &[MdBlock]) {
+    let (Some(start), Some(end)) = (first_selectable_pos(blocks), last_selectable_pos(blocks)) else {
+        vp.active = None;
+        return;
+    };
+    vp.active = Some(ActiveDocSelection {
+        doc_id,
+        content_rev,
+        anchor: start,
+        focus: end,
+        gesture: None,
+        dragged: false,
+        cached_text: None,
+        dirty_settled: true,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_doc_selection(
+    ui: &mut Ui,
+    p: &Palette,
+    doc_id: Id,
+    content_rev: u64,
+    blocks: &[MdBlock],
+    doc_rect: Rect,
+    input: &DocSelectionInput,
+    doc_ctx: &DocRenderCtx<'_>,
+) {
+    let ctx = ui.ctx();
+    let viewport_id = ctx.viewport_id();
+    let plugin = ctx.plugin_or_default::<MdSelectionPlugin>();
+
+    let pointer_in_doc = input.pointer_pos.is_some_and(|pos| {
+        doc_rect.intersect(ui.clip_rect()).contains(pos)
+            && ctx.layer_id_at(pos).is_none_or(|layer| layer == ui.layer_id())
+    });
+
+    if input.primary_pressed && pointer_in_doc {
+        let in_image = input.pointer_pos.is_some_and(|pos| {
+            doc_ctx.visible.iter().any(|vb| {
+                matches!(vb.content, VisibleContent::Image { rect } if rect.contains(pos))
+            })
+        });
+        let other_widget_pressed = doc_ctx.task_checkbox_pressed
+            || (!in_image
+                && ctx.interaction_snapshot(|s| {
+                    let is_ours = |id: Id| doc_ctx.visible.iter().any(|vb| vb.widget_id == Some(id));
+                    s.clicked.is_some_and(|id| !is_ours(id))
+                        || s.dragged.is_some_and(|id| !is_ours(id))
+                }));
+
+        if !other_widget_pressed
+            && let Some(pointer_pos) = input.pointer_pos
+            && let Some(pos) = locate_in_visible(&doc_ctx.visible, pointer_pos)
+        {
+            let mut guard = plugin.lock();
+            let vp = guard.viewports.entry(viewport_id).or_default();
+            vp.claimed_press = true;
+            if let Some(menu) = vp.menu.take() {
+                egui::Popup::close_id(ctx, menu.popup_id);
+            }
+            let click_count = vp.next_click_count(input.time, pointer_pos);
+            let unit = match click_count {
+                0 | 1 => SelectUnit::Character,
+                2 => SelectUnit::Word,
+                _ => SelectUnit::Block,
+            };
+            if input.shift
+                && let Some(active) = vp
+                    .active
+                    .as_mut()
+                    .filter(|a| a.doc_id == doc_id && a.content_rev == content_rev)
+            {
+                let anchor = active.anchor;
+                let reached = unit_range_in_doc(blocks, pos, unit);
+                let focus = if reached.0 < anchor { reached.0 } else { reached.1 };
+                active.focus = focus;
+                active.gesture = Some(SelectGesture {
+                    unit,
+                    origin: (anchor, anchor),
+                });
+                active.dragged = true;
+                active.cached_text = None;
+                active.dirty_settled = true;
+            } else {
+                let origin = unit_range_in_doc(blocks, pos, unit);
+                vp.active = Some(ActiveDocSelection {
+                    doc_id,
+                    content_rev,
+                    anchor: origin.0,
+                    focus: origin.1,
+                    gesture: Some(SelectGesture { unit, origin }),
+                    dragged: unit != SelectUnit::Character,
+                    cached_text: None,
+                    dirty_settled: unit != SelectUnit::Character,
+                });
+            }
+        }
+    } else if input.primary_down
+        && let Some(pointer_pos) = input.pointer_pos
+    {
+        let mut guard = plugin.lock();
+        if let Some(vp) = guard.viewports.get_mut(&viewport_id)
+            && let Some(active) = vp
+                .active
+                .as_mut()
+                .filter(|a| a.doc_id == doc_id && a.content_rev == content_rev)
+            && let Some(gesture) = active.gesture
+            && let Some(pos) = locate_in_visible(&doc_ctx.visible, pointer_pos)
+        {
+            let reached = unit_range_in_doc(blocks, pos, gesture.unit);
+            let (new_anchor, new_focus) = if reached.0 < gesture.origin.0 {
+                (gesture.origin.1, reached.0)
+            } else if reached.1 > gesture.origin.1 {
+                (gesture.origin.0, reached.1)
+            } else {
+                (gesture.origin.0, gesture.origin.1)
+            };
+            if (new_anchor, new_focus) != (active.anchor, active.focus) {
+                active.anchor = new_anchor;
+                active.focus = new_focus;
+                active.dragged = true;
+                active.cached_text = None;
+                active.dirty_settled = true;
+            }
+        }
+    }
+
+    if input.select_all_pressed && input.holds_selection {
+        let consumed = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A));
+        if consumed {
+            let mut guard = plugin.lock();
+            let vp = guard.viewports.entry(viewport_id).or_default();
+            select_all_in_doc(vp, doc_id, content_rev, blocks);
+        }
+    }
+
+    // Right-click Copy / Select All menu (preserving link_menu.rs when right-clicking a link).
+    let mut menu_copy = false;
+    let mut menu_select_all = false;
+    if doc_ctx.link_menu_active {
+        let mut guard = plugin.lock();
+        if let Some(vp) = guard.viewports.get_mut(&viewport_id)
+            && vp.menu.is_some_and(|m| m.doc_id == doc_id)
+            && let Some(menu) = vp.menu.take()
+        {
+            egui::Popup::close_id(ctx, menu.popup_id);
+        }
+    } else {
+        let (open_menu, menu_state, has_selection) = {
+            let mut guard = plugin.lock();
+            let vp = guard.viewports.entry(viewport_id).or_default();
+            let open_now = input.secondary_clicked
+                && pointer_in_doc
+                && !doc_ctx.task_checkbox_pressed
+                && !vp.claimed_secondary;
+            let popup_id = doc_id.with("md_sel_ctx_menu");
+            if open_now {
+                vp.claimed_secondary = true;
+                if let Some(prev) = vp.menu.take()
+                    && prev.popup_id != popup_id
+                {
+                    egui::Popup::close_id(ctx, prev.popup_id);
+                }
+                let anchor = input.pointer_pos.unwrap_or_else(|| doc_rect.center());
+                vp.menu = Some(ActiveMdContextMenu { doc_id, popup_id, anchor });
+            }
+            let menu_state = vp.menu.filter(|m| m.doc_id == doc_id);
+            let has_selection = vp.active.as_ref().is_some_and(|a| {
+                a.doc_id == doc_id && a.content_rev == content_rev && a.is_non_empty()
+            });
+            (open_now, menu_state, has_selection)
+        };
+
+        if let Some(menu) = menu_state
+            && (open_menu || egui::Popup::is_id_open(ctx, menu.popup_id))
+        {
+            let doc_has_content = first_selectable_pos(blocks).is_some();
+            let anchor_resp = ui.interact(doc_rect, doc_id.with("md_menu_anchor"), Sense::hover());
+            egui::Popup::menu(&anchor_resp)
+                .id(menu.popup_id)
+                .open_memory(if open_menu {
+                    Some(egui::SetOpenCommand::Bool(true))
+                } else {
+                    None
+                })
+                .at_position(menu.anchor)
+                .show(|ui| {
+                    ui.set_min_width(SELECTION_MENU_MIN_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let copy = MenuRow {
+                        icon: Some(Icon::Copy),
+                        label: "Copy",
+                        shortcut: "Ctrl+C",
+                        ..Default::default()
+                    };
+                    if ui
+                        .add_enabled_ui(has_selection, |ui| menu_row(ui, p, copy))
+                        .inner
+                        .clicked()
+                    {
+                        menu_copy = true;
+                    }
+                    let select_all = MenuRow {
+                        icon: Some(Icon::ListChecks),
+                        label: "Select All",
+                        shortcut: "Ctrl+A",
+                        ..Default::default()
+                    };
+                    if ui
+                        .add_enabled_ui(doc_has_content, |ui| menu_row(ui, p, select_all))
+                        .inner
+                        .clicked()
+                    {
+                        menu_select_all = true;
+                    }
+                });
+        }
+    }
+
+    if menu_select_all {
+        let mut guard = plugin.lock();
+        let vp = guard.viewports.entry(viewport_id).or_default();
+        select_all_in_doc(vp, doc_id, content_rev, blocks);
+    }
+
+    // Extract text once when dirty, handle Copy / TextSelectionSettled, and read range to paint.
+    let mut text_to_copy: Option<Arc<str>> = None;
+    let mut settled_to_emit: Option<String> = None;
+    let paint_range = {
+        let mut guard = plugin.lock();
+        if let Some(vp) = guard.viewports.get_mut(&viewport_id)
+            && let Some(active) = vp
+                .active
+                .as_mut()
+                .filter(|a| a.doc_id == doc_id && a.content_rev == content_rev)
+            && active.is_non_empty()
+        {
+            let (start, end) = active.ordered();
+            let (snapped_start, snapped_end) = snap_pos_for_atoms(blocks, start, end);
+            if active.cached_text.is_none() {
+                let text = extract_selected_text(blocks, snapped_start, snapped_end);
+                active.cached_text = Some(Arc::<str>::from(text.as_str()));
+            }
+            if (input.copy_pressed || menu_copy)
+                && let Some(text) = active.cached_text.clone()
+                && !text.is_empty()
+            {
+                text_to_copy = Some(text);
+            }
+            if active.dirty_settled && !input.primary_down {
+                active.dirty_settled = false;
+                if let Some(text) = active.cached_text.as_deref()
+                    && !text.is_empty()
+                {
+                    settled_to_emit = Some(text.to_owned());
+                }
+            }
+            Some((snapped_start, snapped_end))
+        } else {
+            None
+        }
+    };
+
+    if let Some(text) = text_to_copy {
+        write_clipboard_text(ctx, &text);
+    }
+    if let Some(text) = settled_to_emit {
+        ctx.send_cmd(egui::OutputCommand::TextSelectionSettled(text));
+    }
+
+    if let Some((start, end)) = paint_range {
+        paint_doc_highlights(p, &doc_ctx.visible, start, end);
+    }
+}
+
+fn paint_doc_highlights(p: &Palette, visible: &[VisibleBlock], start: TextPos, end: TextPos) {
+    let fill = p.text_selection_fill();
+    for vb in visible {
+        if vb.key < start.key || vb.key > end.key {
+            continue;
+        }
+        let from = if vb.key == start.key { start.offset } else { 0 };
+        let to = if vb.key == end.key { end.offset } else { vb.len() };
+        if from >= to {
+            continue;
+        }
+        match &vb.content {
+            VisibleContent::Image { rect } => {
+                if let Some(slot) = vb.overlay_slot {
+                    let shapes = vec![
+                        Shape::rect_filled(*rect, CornerRadius::same(6), fill),
+                        Shape::rect_stroke(
+                            *rect,
+                            CornerRadius::same(6),
+                            Stroke::new(1.5, p.accent_bright),
+                            StrokeKind::Inside,
+                        ),
+                    ];
+                    vb.painter.set(slot, Shape::Vec(shapes));
+                }
+            }
+            VisibleContent::Text { galley, origin } => {
+                if let Some(slot) = vb.highlight_slot {
+                    let rects = selection_rects_for_galley(galley, *origin, from..to);
+                    if !rects.is_empty() {
+                        let shapes = rects
+                            .into_iter()
+                            .map(|r| Shape::rect_filled(r, CornerRadius::same(2), fill))
+                            .collect();
+                        vb.painter.set(slot, Shape::Vec(shapes));
+                    }
+                }
+                if let Some(slot) = vb.overlay_slot {
+                    let mut overlays = Vec::new();
+                    for section in &galley.job.sections {
+                        if section.format.background == Color32::TRANSPARENT {
+                            continue;
+                        }
+                        let sub_from = from.max(section.byte_range.start.0);
+                        let sub_to = to.min(section.byte_range.end.0);
+                        if sub_from < sub_to {
+                            for r in selection_rects_for_galley(galley, *origin, sub_from..sub_to) {
+                                overlays.push(Shape::rect_filled(r, CornerRadius::same(2), fill));
+                            }
+                        }
+                    }
+                    if !overlays.is_empty() {
+                        vb.painter.set(slot, Shape::Vec(overlays));
+                    }
+                }
+            }
+        }
+    }
+}
+
+enum VisibleContent {
+    Text { galley: Arc<Galley>, origin: Pos2 },
+    Image { rect: Rect },
+}
+
+struct VisibleBlock {
+    key: DocBlockKey,
+    hit_rect: Rect,
+    content: VisibleContent,
+    highlight_slot: Option<ShapeIdx>,
+    overlay_slot: Option<ShapeIdx>,
+    painter: egui::Painter,
+    widget_id: Option<Id>,
+}
+
+impl VisibleBlock {
+    fn len(&self) -> usize {
+        match &self.content {
+            VisibleContent::Text { galley, .. } => galley.text().len(),
+            VisibleContent::Image { .. } => IMAGE_ATOM_LEN,
+        }
+    }
+
+    fn distance_sq(&self, point: Pos2) -> f32 {
+        let outside = |v: f32, min: f32, max: f32| (min - v).max(v - max).max(0.0);
+        let dx = outside(point.x, self.hit_rect.left(), self.hit_rect.right());
+        let dy = outside(point.y, self.hit_rect.top(), self.hit_rect.bottom());
+        dx * dx + dy * dy
+    }
+}
+
+struct DocRenderCtx<'a> {
+    doc_id: Id,
+    tracking: bool,
+    selection_dragged: bool,
+    visible: Vec<VisibleBlock>,
+    link_menu_active: bool,
+    task_checkbox_pressed: bool,
+    task_counter: usize,
+    on_task_toggle: Option<&'a mut dyn FnMut(TaskToggle)>,
+    toggled_tasks: Vec<(usize, bool)>,
+}
+
 /// Pre-parsed markdown with per-block `LayoutJob` and `Galley` caching and height culling.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CachedMarkdown {
     pub source: String,
     blocks: Vec<MdBlock>,
     parsed_len: usize,
     settled: Settled,
     open_fence: Option<OpenFence>,
+    doc_id: u64,
+    content_rev: u64,
+    task_overrides: HashMap<usize, bool>,
+}
+
+impl Default for CachedMarkdown {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            blocks: Vec::new(),
+            parsed_len: 0,
+            settled: Settled::default(),
+            open_fence: None,
+            doc_id: next_doc_id(),
+            content_rev: 0,
+            task_overrides: HashMap::new(),
+        }
+    }
 }
 
 /// Byte and block counts for a prefix that survives appends.
@@ -785,7 +1933,16 @@ struct Settled {
 impl CachedMarkdown {
     pub fn from_text(text: String) -> Self {
         let Parsed { blocks, settled, open_fence, .. } = parse_markdown(&text);
-        Self { blocks, parsed_len: text.len(), source: text, settled, open_fence }
+        Self {
+            blocks,
+            parsed_len: text.len(),
+            source: text,
+            settled,
+            open_fence,
+            doc_id: next_doc_id(),
+            content_rev: 0,
+            task_overrides: HashMap::new(),
+        }
     }
 
     pub fn append(&mut self, delta: &str) {
@@ -826,6 +1983,51 @@ impl CachedMarkdown {
             0.0
         };
         self.blocks.push(MdBlock::new(kind, indent, quoted));
+        self.content_rev = self.content_rev.wrapping_add(1);
+    }
+
+    /// Returns the checked state of the `task_index`-th task list item, if present.
+    pub fn task_checked(&self, task_index: usize) -> Option<bool> {
+        let mut seen = 0;
+        for block in &self.blocks {
+            if let BlockKind::ListItem { marker: ListMarker::Task(done), .. } = block.kind {
+                if seen == task_index {
+                    return Some(done);
+                }
+                seen += 1;
+            }
+        }
+        None
+    }
+
+    /// Returns the active selected plain text if this document holds a non-empty selection in `ui`.
+    pub(crate) fn active_selection_text(&self, ui: &Ui) -> Option<Arc<str>> {
+        let doc_id = ui.scope_id().with(("md_doc", self.doc_id));
+        let plugin = ui.ctx().plugin_opt::<MdSelectionPlugin>()?;
+        let guard = plugin.lock();
+        let active = guard.viewports.get(&ui.ctx().viewport_id())?.active.as_ref()?;
+        (active.doc_id == doc_id && active.content_rev == self.content_rev && active.is_non_empty())
+            .then(|| active.cached_text.clone())
+            .flatten()
+    }
+
+    fn apply_task_overrides(&mut self) {
+        if self.task_overrides.is_empty() {
+            return;
+        }
+        let mut task_idx = 0;
+        for block in &mut self.blocks {
+            if let BlockKind::ListItem { marker: ListMarker::Task(done), .. } = &mut block.kind {
+                if let Some(&override_done) = self.task_overrides.get(&task_idx)
+                    && *done != override_done
+                {
+                    *done = override_done;
+                    block.cache.job = None;
+                    block.cache.galley = None;
+                }
+                task_idx += 1;
+            }
+        }
     }
 
     /// The prose at the start without its markup, code, tables and images, cut at `max_chars`.
@@ -996,6 +2198,7 @@ impl CachedMarkdown {
                 last_block.cache.grows = true;
                 self.open_fence = Some(fence);
                 self.parsed_len = self.source.len();
+                self.content_rev = self.content_rev.wrapping_add(1);
                 return;
             }
             let mut kept = self.settled;
@@ -1043,6 +2246,8 @@ impl CachedMarkdown {
                 len: kept.len + parsed.settled.len,
                 blocks: kept.blocks + parsed.settled.blocks,
             };
+            self.content_rev = self.content_rev.wrapping_add(1);
+            self.apply_task_overrides();
         }
     }
 
@@ -1069,23 +2274,76 @@ impl CachedMarkdown {
     }
 
     pub(crate) fn render_single_paragraph(
-        &self,
+        &mut self,
         ui: &mut Ui,
         p: &Palette,
         galley: Arc<Galley>,
         cwd: Option<&str>,
     ) {
+        if !matches!(self.blocks.as_slice(), [MdBlock { kind: BlockKind::Paragraph { .. }, .. }]) {
+            return;
+        }
+        ui.ctx().plugin_or_default::<MdSelectionPlugin>();
+        let doc_id = ui.scope_id().with(("md_doc", self.doc_id));
+        let doc_top = ui.cursor().top();
+        let origin_x = ui.cursor().left();
+        let width = ui.available_width();
+        let input = DocSelectionInput::read(ui, doc_id, self.content_rev);
+        let mut doc_ctx = DocRenderCtx {
+            doc_id,
+            tracking: input.tracking,
+            selection_dragged: input.selection_dragged,
+            visible: Vec::new(),
+            link_menu_active: false,
+            task_checkbox_pressed: false,
+            task_counter: 0,
+            on_task_toggle: None,
+            toggled_tasks: Vec::new(),
+        };
         if let [MdBlock { kind: BlockKind::Paragraph { spans }, .. }] = self.blocks.as_slice() {
-            inline_text(ui, p, galley, spans, cwd);
+            let key = DocBlockKey { block: 0, row: 0, col: 0 };
+            doc_inline_text(ui, p, galley, spans, cwd, &mut doc_ctx, key, Some(width));
+        }
+        if doc_ctx.tracking {
+            let doc_rect = Rect::from_min_max(pos2(origin_x, doc_top), pos2(origin_x + width, ui.cursor().top()));
+            finish_doc_selection(ui, p, doc_id, self.content_rev, &self.blocks, doc_rect, &input, &doc_ctx);
         }
     }
 
     pub fn render(&mut self, ui: &mut Ui, p: &Palette, style: MdStyle, cwd: Option<&str>) {
+        self.render_with_task_toggle(ui, p, style, cwd, None);
+    }
+
+    /// Renders Markdown with document-level cross-block selection and interactive task checkboxes.
+    /// When provided, `on_task_toggle` is invoked each time a task checkbox is clicked.
+    pub fn render_with_task_toggle(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        style: MdStyle,
+        cwd: Option<&str>,
+        on_task_toggle: Option<&mut dyn FnMut(TaskToggle)>,
+    ) {
         const QUOTE_INSET: f32 = 16.0;
         self.ensure_parsed();
+        ui.ctx().plugin_or_default::<MdSelectionPlugin>();
         ui.spacing_mut().item_spacing.y = 0.0;
+        let doc_id = ui.scope_id().with(("md_doc", self.doc_id));
+        let input = DocSelectionInput::read(ui, doc_id, self.content_rev);
+        let mut doc_ctx = DocRenderCtx {
+            doc_id,
+            tracking: input.tracking,
+            selection_dragged: input.selection_dragged,
+            visible: Vec::new(),
+            link_menu_active: false,
+            task_checkbox_pressed: false,
+            task_counter: 0,
+            on_task_toggle,
+            toggled_tasks: Vec::new(),
+        };
         let clip = ui.clip_rect();
         let origin_x = ui.cursor().left();
+        let doc_top = ui.cursor().top();
         let width = ui.available_width();
         // Quote blocks share one left bar, drawn at the end of the quote.
         let mut quote_top: Option<f32> = None;
@@ -1110,6 +2368,9 @@ impl CachedMarkdown {
             if block.height > 0.0
                 && (top + block.height < clip.top() - 240.0 || top > clip.bottom() + 240.0)
             {
+                if matches!(block.kind, BlockKind::ListItem { marker: ListMarker::Task(_), .. }) {
+                    doc_ctx.task_counter += 1;
+                }
                 let area = Rect::from_min_size(pos2(origin_x, top), vec2(width, block.height));
                 find::skip(area, |needle| block.count_matches(needle));
                 skipped_space += block.height;
@@ -1135,10 +2396,10 @@ impl CachedMarkdown {
                     UiBuilder::new()
                         .max_rect(rect)
                         .layout(Layout::top_down(Align::Min)),
-                    |ui| block.render(ui, p, idx, block_style, cwd),
+                    |ui| block.render(ui, p, idx, block_style, cwd, &mut doc_ctx),
                 );
             } else {
-                block.render(ui, p, idx, block_style, cwd);
+                block.render(ui, p, idx, block_style, cwd, &mut doc_ctx);
             }
             block.height = (ui.cursor().top() - top).max(1.0);
         }
@@ -1147,6 +2408,13 @@ impl CachedMarkdown {
         }
         if let Some(top) = quote_top {
             paint_quote_bar(ui, p, origin_x, top, ui.cursor().top());
+        }
+        for (task_idx, checked) in &doc_ctx.toggled_tasks {
+            self.task_overrides.insert(*task_idx, *checked);
+        }
+        if doc_ctx.tracking {
+            let doc_rect = Rect::from_min_max(pos2(origin_x, doc_top), pos2(origin_x + width, ui.cursor().top()));
+            finish_doc_selection(ui, p, doc_id, self.content_rev, &self.blocks, doc_rect, &input, &doc_ctx);
         }
     }
 }
@@ -1228,7 +2496,15 @@ impl MdBlock {
         }
     }
 
-    fn render(&mut self, ui: &mut Ui, p: &Palette, idx: usize, style: MdStyle, cwd: Option<&str>) {
+    fn render(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        idx: usize,
+        style: MdStyle,
+        cwd: Option<&str>,
+        doc_ctx: &mut DocRenderCtx<'_>,
+    ) {
         let cache = &mut self.cache;
         let size = style.font_size;
         let color = if style.muted {
@@ -1236,6 +2512,7 @@ impl MdBlock {
         } else {
             p.foreground
         };
+        let key = DocBlockKey { block: idx, row: 0, col: 0 };
         match &mut self.kind {
             BlockKind::Heading { level, spans } => {
                 let scale = [1.6, 1.4, 1.2, 1.1, 1.0, 1.0][usize::from(level.saturating_sub(1).min(5))];
@@ -1249,18 +2526,33 @@ impl MdBlock {
                 let galley = cache.get_or_build_galley(ui, p, size, width, || {
                     build_inline_job(spans, p, size, Weight::SemiBold, color)
                 });
-                inline_text(ui, p, galley, spans, cwd);
+                doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width));
             }
             BlockKind::Paragraph { spans } => {
                 let width = ui.available_width();
                 let galley = cache.get_or_build_galley(ui, p, size, width, || {
                     build_inline_job(spans, p, size, Weight::Regular, color)
                 });
-                inline_text(ui, p, galley, spans, cwd);
+                doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width));
             }
             BlockKind::Image { alt, src } => {
+                let top = ui.cursor().left_top();
                 let width = ui.available_width();
                 crate::media::show_inline_image(ui, alt, src, cwd, p, width);
+                let bottom = ui.cursor().top();
+                if bottom > top.y && doc_ctx.tracking {
+                    let rect = Rect::from_min_max(top, pos2(top.x + width, bottom));
+                    let overlay_slot = ui.painter().add(Shape::Noop);
+                    doc_ctx.visible.push(VisibleBlock {
+                        key,
+                        hit_rect: rect.intersect(ui.clip_rect()),
+                        content: VisibleContent::Image { rect },
+                        highlight_slot: None,
+                        overlay_slot: Some(overlay_slot),
+                        painter: ui.painter().clone(),
+                        widget_id: None,
+                    });
+                }
             }
             BlockKind::CodeBlock { lang, code } if lang.eq_ignore_ascii_case("svg") => {
                 crate::media::show_inline_svg(ui, ("md_svg", idx), code, p, style.code_font_size);
@@ -1299,7 +2591,7 @@ impl MdBlock {
                     |ui| {
                         let size = style.code_font_size;
                         let galley = cache.code_galley(ui, p, size, lang, code);
-                        code_area(ui, ("code_block", idx), galley);
+                        doc_code_area(ui, ("code_block", idx), galley, p, doc_ctx, key);
                     },
                 );
             }
@@ -1309,19 +2601,56 @@ impl MdBlock {
                 spans,
                 ..
             } => {
-                let color = if *marker == ListMarker::Task(true) {
-                    p.foreground_muted
-                } else {
-                    color
-                };
                 let width = ui.available_width();
-                let galley = cache.get_or_build_galley(ui, p, size, width, || {
-                    build_inline_job(spans, p, size, Weight::Regular, color)
-                });
-                let first_row = galley.rows.first().map_or(size, |row| row.size.y);
                 let pos = ui.cursor().left_top();
-                paint_list_marker(ui, p, *marker, *depth, pos, first_row, size);
-                inline_text(ui, p, galley, spans, cwd);
+                if let ListMarker::Task(done) = marker {
+                    let task_index = doc_ctx.task_counter;
+                    doc_ctx.task_counter += 1;
+                    let row_height = cache
+                        .galley
+                        .as_ref()
+                        .and_then(|g| g.rows.first())
+                        .map_or_else(|| line_height(size, 1.4), |row| row.size.y);
+                    let (toggled, pressed_or_down) = paint_interactive_task_checkbox(
+                        ui,
+                        p,
+                        doc_ctx.doc_id,
+                        idx,
+                        *done,
+                        pos,
+                        row_height,
+                        spans,
+                    );
+                    if pressed_or_down {
+                        doc_ctx.task_checkbox_pressed = true;
+                    }
+                    if toggled {
+                        *done = !*done;
+                        cache.job = None;
+                        cache.galley = None;
+                        doc_ctx.toggled_tasks.push((task_index, *done));
+                        if let Some(cb) = doc_ctx.on_task_toggle.as_deref_mut() {
+                            cb(TaskToggle {
+                                task_index,
+                                checked: *done,
+                                text: spans_plain_text(spans),
+                            });
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    let color = if *done { p.foreground_muted } else { color };
+                    let galley = cache.get_or_build_galley(ui, p, size, width, || {
+                        build_inline_job(spans, p, size, Weight::Regular, color)
+                    });
+                    doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width));
+                } else {
+                    let galley = cache.get_or_build_galley(ui, p, size, width, || {
+                        build_inline_job(spans, p, size, Weight::Regular, color)
+                    });
+                    let first_row = galley.rows.first().map_or(size, |row| row.size.y);
+                    paint_list_marker(ui, p, *marker, *depth, pos, first_row, size);
+                    doc_inline_text(ui, p, galley, spans, cwd, doc_ctx, key, Some(width));
+                }
             }
             BlockKind::Table {
                 alignments,
@@ -1330,7 +2659,7 @@ impl MdBlock {
             } => {
                 let size = style.font_size - 1.0;
                 let tc = self.table_cache.get_or_insert_with(Default::default);
-                render_table(ui, idx, alignments, *has_header, rows, tc, p, size, color, cwd);
+                render_table(ui, idx, alignments, *has_header, rows, tc, p, size, color, cwd, doc_ctx);
             }
             BlockKind::Rule => hairline(ui, p),
         }
@@ -1340,6 +2669,90 @@ impl MdBlock {
 /// Whether code in this language shows as a picture or a page.
 fn is_drawn(lang: &str) -> bool {
     ["svg", "mermaid", "mmd", "html", "htm"].iter().any(|drawn| lang.eq_ignore_ascii_case(drawn))
+}
+
+/// Paints an interactive task checkbox left of the item's first row and returns
+/// `(toggled, pressed_or_down)`.
+#[allow(clippy::too_many_arguments)]
+fn paint_interactive_task_checkbox(
+    ui: &Ui,
+    p: &Palette,
+    doc_id: Id,
+    block_idx: usize,
+    done: bool,
+    pos: Pos2,
+    row_height: f32,
+    spans: &[InlineSpan],
+) -> (bool, bool) {
+    let side = 14.0;
+    let min = pos2(pos.x - side - 7.0, pos.y + (row_height - side) * 0.5);
+    let rect = Rect::from_min_size(min.round(), vec2(side, side));
+    let hit_rect = Rect::from_min_max(
+        pos2(rect.left() - 2.0, rect.top() - 3.0),
+        pos2((rect.right() + 3.0).min(pos.x - 1.0), rect.bottom() + 3.0),
+    );
+    let id = doc_id.with(("md_task_checkbox", block_idx));
+    let resp = ui
+        .interact(hit_rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let toggled = resp.clicked();
+    let visual_done = if toggled { !done } else { done };
+    let hovered = resp.hovered();
+    let focused = resp.has_focus();
+    let down = resp.is_pointer_button_down_on();
+    let painter = ui.painter();
+
+    if p.win2k {
+        let box_rect = Rect::from_min_size(rect.min, vec2(13.0, 13.0));
+        let fill = if down { win2k::FACE } else { win2k::WINDOW };
+        win2k::paint_bevel(painter, box_rect, fill, win2k::Edge::Sunken);
+        if visual_done {
+            win2k::paint_glyph(painter, win2k::Glyph::Tick, box_rect.center(), Color32::BLACK);
+        }
+        if focused {
+            win2k::paint_focus(painter, box_rect.expand(2.0), Color32::BLACK);
+        }
+    } else if p.winxp {
+        winxp::paint_checkbox(painter, rect.center(), visual_done, hovered || focused, down);
+    } else {
+        if visual_done {
+            painter.rect_filled(rect, CornerRadius::same(3), p.accent);
+            paint_icon(ui, Icon::Check, rect.center(), 12.0, p.on_accent(p.accent));
+            if hovered {
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, p.border_focus),
+                    StrokeKind::Inside,
+                );
+            }
+        } else {
+            if hovered || focused {
+                painter.rect_filled(rect, CornerRadius::same(3), hover_fill(p));
+            }
+            let border = if hovered || focused {
+                p.border_focus
+            } else {
+                p.foreground_extra_muted
+            };
+            painter.rect_stroke(rect, CornerRadius::same(3), Stroke::new(1.0, border), StrokeKind::Inside);
+        }
+        if focused {
+            painter.rect_stroke(
+                rect.expand(2.0),
+                CornerRadius::same(5),
+                Stroke::new(1.5, p.border_focus),
+                StrokeKind::Outside,
+            );
+        }
+    }
+
+    resp.widget_info(|| {
+        let label = spans_plain_text(spans);
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), visual_done, label)
+    });
+
+    (toggled, toggled || down)
 }
 
 /// Paints list marker left of item's first row at `pos`.
@@ -1381,46 +2794,78 @@ fn paint_list_marker(
             let x = pos.x - (size * 0.4).round() - galley.size().x;
             painter.galley(pos2(x, pos.y), galley, p.foreground_muted);
         }
-        ListMarker::Task(done) => {
-            let side = 14.0;
-            let min = pos2(pos.x - side - 7.0, pos.y + (row_height - side) * 0.5);
-            let rect = Rect::from_min_size(min.round(), vec2(side, side));
-            if p.win2k {
-                let rect = Rect::from_min_size(rect.min, vec2(13.0, 13.0));
-                win2k::paint_bevel(painter, rect, win2k::WINDOW, win2k::Edge::Sunken);
-                if done {
-                    win2k::paint_glyph(painter, win2k::Glyph::Tick, rect.center(), Color32::BLACK);
-                }
-            } else if done {
-                painter.rect_filled(rect, CornerRadius::same(3), p.accent);
-                paint_icon(ui, Icon::Check, rect.center(), 12.0, p.on_accent(p.accent));
-            } else {
-                painter.rect_stroke(
-                    rect,
-                    CornerRadius::same(3),
-                    Stroke::new(1.0, p.foreground_extra_muted),
-                    StrokeKind::Inside,
-                );
-            }
-        }
+        ListMarker::Task(_) => {}
     }
 }
 
-/// Shows selectable text with clickable links and previews on hover.
+fn select_sense(ui: &Ui) -> Sense {
+    let mut sense = if ui.input(|i| !i.has_touch_screen()) {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    sense -= Sense::FOCUSABLE;
+    sense
+}
+
+/// Shows text participating in document-level selection, with clickable links and previews.
 /// Links to files are relative to `cwd`.
-fn inline_text(
+#[allow(clippy::too_many_arguments)]
+fn doc_inline_text(
     ui: &mut Ui,
     p: &Palette,
     galley: Arc<Galley>,
     spans: &[InlineSpan],
     cwd: Option<&str>,
+    doc_ctx: &mut DocRenderCtx<'_>,
+    key: DocBlockKey,
+    column_width: Option<f32>,
 ) {
-    let slot = find::slot(ui);
-    let resp = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
-    find::mark(ui, slot, resp.rect.min, &galley);
+    let highlight_slot = doc_ctx.tracking.then(|| ui.painter().add(Shape::Noop));
+    let find_slot = find::slot(ui);
+    let sense = select_sense(ui);
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text()));
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, Arc::clone(&galley), p.foreground);
+    }
+    let has_code_bg = galley
+        .job
+        .sections
+        .iter()
+        .any(|s| s.format.background != Color32::TRANSPARENT);
+    let overlay_slot = (doc_ctx.tracking && has_code_bg).then(|| ui.painter().add(Shape::Noop));
+    find::mark(ui, find_slot, rect.min, &galley);
+
+    if doc_ctx.tracking {
+        let hit_rect = match column_width {
+            Some(col_w) => Rect::from_min_max(
+                rect.min,
+                pos2((rect.min.x + col_w).max(rect.max.x), rect.max.y),
+            ),
+            None => rect,
+        }
+        .intersect(ui.clip_rect());
+        doc_ctx.visible.push(VisibleBlock {
+            key,
+            hit_rect,
+            content: VisibleContent::Text {
+                galley: Arc::clone(&galley),
+                origin: rect.min,
+            },
+            highlight_slot,
+            overlay_slot,
+            painter: ui.painter().clone(),
+            widget_id: Some(resp.id),
+        });
+    }
+
     let has_lines =
         |s: &InlineSpan| matches!(s, InlineSpan::Link { .. } | InlineSpan::Strikethrough(_));
     if !spans.iter().any(has_lines) {
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
         return;
     }
     crate::pane::scrub(resp.interact_rect);
@@ -1450,7 +2895,7 @@ fn inline_text(
                 }
             }
             InlineSpan::Link { url, .. } => {
-                let hot = hit.is_some_and(|hit| range.contains(&hit));
+                let hot = !doc_ctx.selection_dragged && hit.is_some_and(|hit| range.contains(&hit));
                 let color = if hot {
                     p.accent_bright
                 } else if p.underlines_links() {
@@ -1476,14 +2921,20 @@ fn inline_text(
         target.map(|(span_idx, _, url)| (span_idx, url)),
         cwd,
     );
+    if menu_active {
+        doc_ctx.link_menu_active = true;
+    }
     let Some((_, part, url)) = target else {
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
         return;
     };
     if menu_active {
         return;
     }
     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    if resp.clicked() {
+    if resp.clicked() && !doc_ctx.selection_dragged {
         let external = ui.input(|input| input.modifiers.ctrl || input.modifiers.mac_cmd);
         if let Err(err) = crate::browser::open_link(ui.ctx(), url, cwd, external) {
             log::warn!("failed to open markdown link {url}: {err}");
@@ -1601,6 +3052,70 @@ pub fn highlighted_source(
     job
 }
 
+/// Code block inside a [`CachedMarkdown`] document that participates in cross-block selection.
+fn doc_code_area(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    galley: Arc<Galley>,
+    p: &Palette,
+    doc_ctx: &mut DocRenderCtx<'_>,
+    key: DocBlockKey,
+) {
+    const CORNER: f32 = 8.0;
+    let corner = if win2k::is_active() { 0.0 } else { CORNER };
+    let scroll_key = format!("code/{:016x}", ui.make_persistent_id(id_salt).value());
+    let bar = ui.available_rect_before_wrap().shrink2(vec2(corner, 0.0));
+    let area = egui::ScrollArea::horizontal().auto_shrink([false, true]).scroll_bar_rect(bar);
+    let mut tracked: Option<(Pos2, Option<ShapeIdx>, egui::Painter, Id)> = None;
+    ui.scope(|ui| {
+        let fade = std::mem::take(&mut ui.spacing_mut().scroll.fade.strength);
+        let output = kept_scroll(ui, &scroll_key, area, |ui, area| {
+            area.show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        let highlight_slot = doc_ctx.tracking.then(|| ui.painter().add(Shape::Noop));
+                        let find_slot = find::slot(ui);
+                        let sense = select_sense(ui);
+                        let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), galley.text())
+                        });
+                        if ui.is_rect_visible(rect) {
+                            ui.painter().galley(rect.min, Arc::clone(&galley), p.foreground);
+                        }
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                        }
+                        find::mark(ui, find_slot, rect.min, &galley);
+                        if doc_ctx.tracking {
+                            tracked = Some((rect.min, highlight_slot, ui.painter().clone(), resp.id));
+                        }
+                    });
+            })
+        });
+        ui.spacing_mut().scroll.fade.strength = fade;
+        let mut view = output.inner_rect.intersect(ui.min_rect());
+        if let Some((origin, highlight_slot, painter, widget_id)) = tracked {
+            doc_ctx.visible.push(VisibleBlock {
+                key,
+                hit_rect: view.intersect(ui.clip_rect()),
+                content: VisibleContent::Text { galley, origin },
+                highlight_slot,
+                overlay_slot: None,
+                painter,
+                widget_id: Some(widget_id),
+            });
+        }
+        view.max.y -= corner;
+        let left = output.state.clamped_offset().x;
+        let right = output.content_size.x - view.width() - left;
+        let fill = ui.stack().bg_color();
+        paint_edge_fade(ui, view, egui::Direction::LeftToRight, left, fill);
+        paint_edge_fade(ui, view, egui::Direction::RightToLeft, right, fill);
+    });
+}
+
 /// Code that scrolls sideways inside a [`titled_block`].
 pub fn code_area(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, text: impl Into<egui::WidgetText>) {
     let text = text.into();
@@ -1679,6 +3194,7 @@ fn render_table(
     font_size: f32,
     color: Color32,
     cwd: Option<&str>,
+    doc_ctx: &mut DocRenderCtx<'_>,
 ) {
     const PAD_X: f32 = 12.0;
     const PAD_Y: f32 = 7.0;
@@ -1687,6 +3203,8 @@ fn render_table(
     if columns == 0 {
         return;
     }
+    let header = p.on_card();
+    let palette_of = |row: usize| if row == 0 && has_header { &header } else { p };
     let weight_of = |row: usize| {
         if row == 0 && has_header {
             Weight::SemiBold
@@ -1710,7 +3228,7 @@ fn render_table(
             let width = match cell.natural_width {
                 Some((k, width)) if k == measure_key => width,
                 _ => {
-                    let mut job = build_inline_job(&cell.spans, p, font_size, weight_of(r), color);
+                    let mut job = build_inline_job(&cell.spans, palette_of(r), font_size, weight_of(r), color);
                     // Keep the built job on `cell.cache` for the layout pass.
                     if cell.cache.job_key != Some(key) || cell.cache.job.is_none() {
                         cell.cache.job = Some(Arc::new(job.clone()));
@@ -1785,7 +3303,7 @@ fn render_table(
                                 p,
                                 font_size,
                                 width - 2.0 * PAD_X,
-                                || build_inline_job(spans, p, font_size, weight_of(r), color),
+                                || build_inline_job(spans, palette_of(r), font_size, weight_of(r), color),
                             )
                         })
                         .collect();
@@ -1831,13 +3349,29 @@ fn render_table(
                             _ => 0.0,
                         };
                         let min = pos2((x + PAD_X + shift).round(), rect.top() + PAD_Y);
+                        let cell_box = Rect::from_min_size(pos2(x, rect.top()), vec2(*width, height));
                         let mut cell_ui = ui.new_child(
                             UiBuilder::new()
                                 .id_salt((r, c))
                                 .max_rect(Rect::from_min_size(min, galley.size()))
                                 .layout(Layout::top_down(Align::Min)),
                         );
-                        inline_text(&mut cell_ui, p, galley, &row[c].spans, cwd);
+                        let cell_key = DocBlockKey { block: idx, row: r, col: c };
+                        let before_len = doc_ctx.visible.len();
+                        doc_inline_text(
+                            &mut cell_ui,
+                            p,
+                            galley,
+                            &row[c].spans,
+                            cwd,
+                            doc_ctx,
+                            cell_key,
+                            None,
+                        );
+                        if doc_ctx.visible.len() > before_len {
+                            let vb = doc_ctx.visible.last_mut().expect("pushed cell");
+                            vb.hit_rect = cell_box.intersect(cell_ui.clip_rect());
+                        }
                         x += width;
                     }
                     let is_header = r == 0 && has_header;
@@ -1920,54 +3454,6 @@ fn align_filled_rows(galley: &mut Arc<Galley>) {
     }
 }
 
-/// The job of `galley` with no fill behind the space that a row of inline code wraps at, or `None`
-/// when there is no such space.
-fn without_fill_at_wraps(galley: &Galley) -> Option<LayoutJob> {
-    let filled = |format: &TextFormat| format.background != Color32::TRANSPARENT;
-    if !galley.job.sections.iter().any(|s| filled(&s.format)) {
-        return None;
-    }
-    let mut job: Option<LayoutJob> = None;
-    let mut bytes = galley.job.text.char_indices().map(|(at, _)| ByteIndex(at));
-    let (_, rows) = galley.rows.split_last()?;
-    for row in rows {
-        let last = row.char_count_including_newline().0.checked_sub(1);
-        let Some(at) = last.and_then(|last| bytes.nth(last)) else {
-            continue;
-        };
-        if row.glyphs.last().is_none_or(|glyph| glyph.chr != ' ') {
-            continue;
-        }
-        let job = job.get_or_insert_with(|| (*galley.job).clone());
-        let Some(i) = job.sections.iter().position(|s| s.byte_range.contains(&at)) else {
-            continue;
-        };
-        let code = job.sections[i].clone();
-        if !filled(&code.format) {
-            continue;
-        }
-        let after = ByteIndex(at.0 + 1);
-        let part = |range: Range<ByteIndex>, format: TextFormat| LayoutSection {
-            byte_range: range,
-            format,
-            ..code.clone()
-        };
-        let space = TextFormat {
-            background: Color32::TRANSPARENT,
-            background_margin: Margin::ZERO,
-            ..code.format.clone()
-        };
-        let parts = [
-            part(code.byte_range.start..at, code.format.clone()),
-            part(at..after, space),
-            part(after..code.byte_range.end, code.format.clone()),
-        ];
-        let parts = parts.into_iter().filter(|s| !s.byte_range.is_empty());
-        job.sections.splice(i..=i, parts);
-    }
-    job
-}
-
 /// The font of inline code in text of `size`.
 fn inline_code_font(size: f32) -> FontId {
     FontId::monospace((size * 0.86 * 2.0).round() * 0.5)
@@ -2024,6 +3510,39 @@ fn build_inline_job(
         job.append(span.text(), 0.0, format);
     }
     job
+}
+
+/// `text` with what stands between backticks as code. Any other mark stays as written.
+pub fn code_spans(text: &str) -> Vec<InlineSpan> {
+    let parts: Vec<&str> = text.split('`').collect();
+    let codes = parts.iter().skip(1).step_by(2);
+    if parts.len() % 2 == 0 || codes.clone().any(|code| code.trim().is_empty() || code.contains('\n')) {
+        return vec![InlineSpan::Text(text.to_owned())];
+    }
+    let span = |(i, part): (usize, &&str)| match i % 2 {
+        0 => InlineSpan::Text((*part).to_owned()),
+        _ => InlineSpan::Code((*part).to_owned()),
+    };
+    parts.iter().enumerate().filter(|(_, part)| !part.is_empty()).map(span).collect()
+}
+
+/// `spans` in lines of at most `width`, for text that is part of a control.
+pub fn inline_galley(
+    ui: &Ui,
+    spans: &[InlineSpan],
+    p: &Palette,
+    (weight, size): (Weight, f32),
+    color: Color32,
+    width: f32,
+) -> Arc<Galley> {
+    let mut job = build_inline_job(spans, p, size, weight, color);
+    for section in &mut job.sections {
+        section.format.line_height = Some(line_height(size, 1.4));
+    }
+    job.wrap.max_width = width;
+    let mut galley = ui.painter().layout_job(job);
+    align_filled_rows(&mut galley);
+    galley
 }
 
 /// `spans` for a small preview that cannot be clicked: in one color, with no fill behind code.
@@ -2840,21 +4359,49 @@ mod tests {
     #[test]
     fn inline_code_has_no_fill_behind_the_space_it_wraps_at() {
         let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::fonts_of(false));
         let output = ctx.run_ui(Default::default(), |ui| {
-            let spans = [InlineSpan::Code("aaaa bbbb cccc".to_owned())];
+            let spans = [
+                InlineSpan::Text("See ".to_owned()),
+                InlineSpan::Code("bun run bench --filter renderer --iterations 200 -v".to_owned()),
+                InlineSpan::Text(" now.".to_owned()),
+            ];
             let p = Palette::for_theme(crate::theme::ThemeKind::Light);
-            let mut job = build_inline_job(&spans, &p, 14.0, Weight::Regular, p.foreground);
-            job.wrap.max_width = 70.0;
-            let wrapped = ui.painter().layout_job(job);
-            let job = without_fill_at_wraps(&wrapped).unwrap();
-            let galley = ui.painter().layout_job(job);
-            let texts = |galley: &Galley| galley.rows.iter().map(|row| row.text()).collect::<Vec<_>>();
-            assert_eq!(texts(&wrapped), texts(&galley));
-            assert!(galley.rows.len() > 1);
-            for (before, row) in wrapped.rows.iter().zip(&galley.rows).take(1) {
-                assert!(row.visuals.mesh_bounds.right() < before.visuals.mesh_bounds.right());
+            let plain = build_inline_job(&spans, &p, 14.0, Weight::Regular, p.foreground);
+            let margin = plain.sections[1].format.background_margin.rightf();
+            assert!(margin > 0.0);
+            let mut wraps = 0;
+            for width in 60..=400 {
+                let mut job = plain.clone();
+                job.wrap.max_width = width as f32;
+                let galley = ui.painter().layout_job(job);
+                let (last, rows) = galley.rows.split_last().expect("rows");
+                assert!(last.text().ends_with("now."));
+                for row in rows.iter().filter(|row| row.glyphs.len() > 1 && row.text() != "See " && row.text().ends_with(' ')) {
+                    let shown = &row.glyphs[row.glyphs.len() - 2];
+                    let end = row.visuals.mesh_bounds.right();
+                    assert!((end - shown.max_x() - margin).abs() <= 1.0, "{width}: {:?} ends at {end}", row.text());
+                    wraps += 1;
+                }
             }
-            assert!(without_fill_at_wraps(&galley).is_none_or(|job| job == *galley.job));
+            assert!(wraps > 100, "{wraps}");
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn inline_code_stands_out_on_a_gray_card() {
+        let p = Palette::for_theme(crate::theme::ThemeKind::Windows2000);
+        let mut md = CachedMarkdown::from_text("Run `cargo test` now".to_owned());
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let mut fill = |p: &Palette| {
+                let galley = md.single_paragraph_galley(ui, p, 14.0, 400.0).unwrap();
+                galley.job.sections.iter().map(|section| section.format.background).find(|c| *c != Color32::TRANSPARENT)
+            };
+            assert_eq!(fill(&p), Some(p.surface2));
+            assert_ne!(fill(&p.on_card()), Some(p.surface1), "one document is shown on a page and on a card");
+            assert_eq!(fill(&p), Some(p.surface2));
         });
         output.drop_without_applying_deltas();
     }
@@ -3054,5 +4601,669 @@ mod tests {
     fn line_heights_are_even() {
         assert_eq!(line_height(15.0, 1.4), 22.0);
         assert_eq!(line_height(12.0, 1.45), 18.0);
+    }
+
+    fn run_md_frame(
+        ctx: &egui::Context,
+        time: &mut f64,
+        step: f64,
+        events: Vec<egui::Event>,
+        mut body: impl FnMut(&mut Ui),
+    ) -> egui::FullOutput {
+        *time += step;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(720.0, 640.0))),
+            time: Some(*time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                body(ui);
+            });
+        });
+        out.textures_delta.clear();
+        out
+    }
+
+    fn find_substring_edge(out: &egui::FullOutput, needle: &str, at_end: bool) -> Option<Pos2> {
+        fn in_shape(shape: &Shape, needle: &str, at_end: bool) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) => {
+                    let full = text.galley.text();
+                    let byte_idx = full.find(needle)?;
+                    let target_byte = if at_end { byte_idx + needle.len() } else { byte_idx };
+                    let char_idx = full[..target_byte].chars().count();
+                    let pos = text
+                        .galley
+                        .pos_from_cursor(egui::text::CCursor::new(char_idx));
+                    Some(text.pos + pos.center().to_vec2())
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|s| in_shape(s, needle, at_end)),
+                _ => None,
+            }
+        }
+        out.shapes.iter().find_map(|c| in_shape(&c.shape, needle, at_end))
+    }
+
+    fn find_substring_center(out: &egui::FullOutput, needle: &str) -> Option<Pos2> {
+        let start = find_substring_edge(out, needle, false)?;
+        let end = find_substring_edge(out, needle, true)?;
+        Some(pos2((start.x + end.x) * 0.5, (start.y + end.y) * 0.5))
+    }
+
+    fn find_exact_label(out: &egui::FullOutput, label: &str) -> Option<Pos2> {
+        fn in_shape(shape: &Shape, label: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|s| in_shape(s, label)),
+                _ => None,
+            }
+        }
+        out.shapes.iter().find_map(|c| in_shape(&c.shape, label))
+    }
+
+    fn has_selection_highlight_fill(out: &egui::FullOutput, fill: Color32) -> bool {
+        fn in_shape(shape: &Shape, fill: Color32) -> bool {
+            match shape {
+                Shape::Rect(rect) => rect.fill == fill,
+                Shape::Vec(shapes) => shapes.iter().any(|s| in_shape(s, fill)),
+                _ => false,
+            }
+        }
+        out.shapes.iter().any(|c| in_shape(&c.shape, fill))
+    }
+
+    fn copied_texts(out: &egui::FullOutput) -> Vec<String> {
+        out.platform_output
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn primary_btn(pos: Pos2, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        }
+    }
+
+    fn secondary_btn(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn test_md_style() -> MdStyle {
+        MdStyle {
+            font_size: 14.0,
+            code_font_size: 13.0,
+            muted: false,
+        }
+    }
+
+    #[test]
+    fn cross_block_drag_selection_extracts_paragraphs_code_and_list() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = test_md_style();
+        let mut md = CachedMarkdown::from_text(
+            "Intro paragraph alpha.\n\n```text\nlet answer = 42;\n```\n\n- First list item\n- Second list item\n"
+                .into(),
+        );
+        let mut time = 0.0;
+
+        // Run two layout frames so nested horizontal ScrollAreas settle their height.
+        run_md_frame(&ctx, &mut time, 0.05, vec![], |ui| {
+            md.render(ui, &p, style, None);
+        });
+        let out = run_md_frame(&ctx, &mut time, 0.05, vec![], |ui| {
+            md.render(ui, &p, style, None);
+        });
+        let start = find_substring_edge(&out, "alpha.", false).expect("paragraph start");
+        let end = find_substring_edge(&out, "First", true).expect("list end");
+
+        // Drag from inside paragraph across code block into list item.
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(start),
+                primary_btn(start, true, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        let out = run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![egui::Event::PointerMoved(end)],
+            |ui| md.render(ui, &p, style, None),
+        );
+        assert!(
+            has_selection_highlight_fill(&out, p.text_selection_fill()),
+            "selection highlight should paint with Palette::text_selection_fill()"
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(end),
+                primary_btn(end, false, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        assert!(has_active_selection(&ctx));
+
+        // Cmd/Ctrl+C copies clean plain text across paragraph, code block, and list item.
+        let out = run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![egui::Event::Key {
+                key: egui::Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            |ui| md.render(ui, &p, style, None),
+        );
+        assert_eq!(
+            copied_texts(&out),
+            vec!["alpha.\nlet answer = 42;\nFirst".to_owned()]
+        );
+
+        // Escape clears the active selection.
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            |ui| md.render(ui, &p, style, None),
+        );
+        assert!(!has_active_selection(&ctx));
+    }
+
+    #[test]
+    fn double_click_word_triple_click_block_and_shift_click_selection() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = test_md_style();
+        let mut md = CachedMarkdown::from_text(
+            "Hello wonderful world here.\n\nSecond paragraph content.\n".into(),
+        );
+        let mut time = 0.0;
+
+        let out = run_md_frame(&ctx, &mut time, 0.05, vec![], |ui| {
+            md.render(ui, &p, style, None);
+        });
+        let word_pos = find_substring_center(&out, "wonderful").expect("word pos");
+        let second_end = find_substring_edge(&out, "Second", true).expect("second paragraph");
+
+        // Double-click selects the word "wonderful".
+        for _ in 0..2 {
+            run_md_frame(
+                &ctx,
+                &mut time,
+                0.05,
+                vec![
+                    egui::Event::PointerMoved(word_pos),
+                    primary_btn(word_pos, true, egui::Modifiers::NONE),
+                ],
+                |ui| md.render(ui, &p, style, None),
+            );
+            run_md_frame(
+                &ctx,
+                &mut time,
+                0.05,
+                vec![
+                    egui::Event::PointerMoved(word_pos),
+                    primary_btn(word_pos, false, egui::Modifiers::NONE),
+                ],
+                |ui| md.render(ui, &p, style, None),
+            );
+        }
+        let out = run_md_frame(&ctx, &mut time, 0.05, vec![egui::Event::Copy], |ui| {
+            md.render(ui, &p, style, None);
+        });
+        assert_eq!(copied_texts(&out), vec!["wonderful".to_owned()]);
+
+        // Third click within multi-click delay selects the entire paragraph block.
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(word_pos),
+                primary_btn(word_pos, true, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(word_pos),
+                primary_btn(word_pos, false, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        let out = run_md_frame(&ctx, &mut time, 0.05, vec![egui::Event::Copy], |ui| {
+            md.render(ui, &p, style, None);
+        });
+        assert_eq!(
+            copied_texts(&out),
+            vec!["Hello wonderful world here.".to_owned()]
+        );
+
+        // Wait past multi-click window, click at start of "wonderful", then Shift+click into block 2.
+        let word_start = find_substring_edge(&out, "wonderful", false).expect("word start");
+        run_md_frame(
+            &ctx,
+            &mut time,
+            1.0,
+            vec![
+                egui::Event::PointerMoved(word_start),
+                primary_btn(word_start, true, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(word_start),
+                primary_btn(word_start, false, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(second_end),
+                primary_btn(second_end, true, egui::Modifiers::SHIFT),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(second_end),
+                primary_btn(second_end, false, egui::Modifiers::SHIFT),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        let out = run_md_frame(&ctx, &mut time, 0.05, vec![egui::Event::Copy], |ui| {
+            md.render(ui, &p, style, None);
+        });
+        assert_eq!(
+            copied_texts(&out),
+            vec!["wonderful world here.\nSecond".to_owned()]
+        );
+    }
+
+    #[test]
+    fn context_menu_select_all_and_copy_includes_tables_and_headings() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = test_md_style();
+        let mut md = CachedMarkdown::from_text(
+            "# Report\n\n> Quoted line\n\n| Key | Value |\n|---|---|\n| cpu | fast |\n".into(),
+        );
+        let mut time = 0.0;
+
+        let out = run_md_frame(&ctx, &mut time, 0.05, vec![], |ui| {
+            md.render(ui, &p, style, None);
+        });
+        let heading_pos = find_substring_center(&out, "Report").expect("heading pos");
+
+        // Right-click opens selection context menu with Copy and Select All.
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(heading_pos),
+                secondary_btn(heading_pos, true),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(heading_pos),
+                secondary_btn(heading_pos, false),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        let out = run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![egui::Event::PointerMoved(heading_pos)],
+            |ui| md.render(ui, &p, style, None),
+        );
+        let select_all_pos = find_exact_label(&out, "Select All").expect("Select All menu row");
+        assert!(find_exact_label(&out, "Copy").is_some());
+
+        // Click Select All.
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(select_all_pos),
+                primary_btn(select_all_pos, true, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(select_all_pos),
+                primary_btn(select_all_pos, false, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        assert!(has_active_selection(&ctx));
+
+        // Right-click again and click Copy -> preserves selection and copies entire document.
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(heading_pos),
+                secondary_btn(heading_pos, true),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(heading_pos),
+                secondary_btn(heading_pos, false),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        let out = run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![egui::Event::PointerMoved(heading_pos)],
+            |ui| md.render(ui, &p, style, None),
+        );
+        let copy_pos = find_exact_label(&out, "Copy").expect("Copy menu row");
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(copy_pos),
+                primary_btn(copy_pos, true, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        let out = run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(copy_pos),
+                primary_btn(copy_pos, false, egui::Modifiers::NONE),
+            ],
+            |ui| md.render(ui, &p, style, None),
+        );
+        assert_eq!(
+            copied_texts(&out),
+            vec!["Report\nQuoted line\nKey\tValue\ncpu\tfast".to_owned()]
+        );
+    }
+
+    #[test]
+    fn inline_image_alt_text_is_atomic_on_copy() {
+        let md = CachedMarkdown::from_text(
+            "Before image.\n\n![Architecture diagram](arch.png)\n\n![](empty.png)\n\nAfter image."
+                .into(),
+        );
+        assert_eq!(md.blocks.len(), 4);
+
+        // Full range across paragraphs and both images preserves alt text and "[image]" fallback.
+        let start = first_selectable_pos(&md.blocks).expect("first");
+        let end = last_selectable_pos(&md.blocks).expect("last");
+        assert_eq!(
+            extract_selected_text(&md.blocks, start, end),
+            "Before image.\nArchitecture diagram\n[image]\nAfter image."
+        );
+
+        // Ending at an interior offset inside the image atom snaps to the whole image atom.
+        let into_image = TextPos {
+            key: DocBlockKey { block: 1, row: 0, col: 0 },
+            offset: 1,
+        };
+        assert_eq!(
+            extract_selected_text(&md.blocks, start, into_image),
+            "Before image.\nArchitecture diagram"
+        );
+
+        // Starting at an interior offset inside the image atom also keeps the whole image atom.
+        assert_eq!(
+            extract_selected_text(&md.blocks, into_image, end),
+            "Architecture diagram\n[image]\nAfter image."
+        );
+
+        // Word and block selection on an image atom selects the entire image atom.
+        let (w_start, w_end) = unit_range_in_doc(&md.blocks, into_image, SelectUnit::Word);
+        assert_eq!(
+            extract_selected_text(&md.blocks, w_start, w_end),
+            "Architecture diagram"
+        );
+
+        // Interactive drag across rendered paragraph -> image -> paragraph extracts alt text.
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = test_md_style();
+        let mut rendered = CachedMarkdown::from_text(
+            "Lead text\n\n![System diagram](https://example.com/sys.png)\n\nTail text".into(),
+        );
+        let mut time = 0.0;
+        let out = run_md_frame(&ctx, &mut time, 0.05, vec![], |ui| {
+            rendered.render(ui, &p, style, None);
+        });
+        let drag_start = find_substring_edge(&out, "Lead", false).expect("lead");
+        let drag_end = find_substring_edge(&out, "Tail", true).expect("tail");
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(drag_start),
+                primary_btn(drag_start, true, egui::Modifiers::NONE),
+            ],
+            |ui| rendered.render(ui, &p, style, None),
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![egui::Event::PointerMoved(drag_end)],
+            |ui| rendered.render(ui, &p, style, None),
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(drag_end),
+                primary_btn(drag_end, false, egui::Modifiers::NONE),
+            ],
+            |ui| rendered.render(ui, &p, style, None),
+        );
+        let out = run_md_frame(&ctx, &mut time, 0.05, vec![egui::Event::Copy], |ui| {
+            rendered.render(ui, &p, style, None);
+        });
+        assert_eq!(
+            copied_texts(&out),
+            vec!["Lead text\nSystem diagram\nTail".to_owned()]
+        );
+    }
+
+    #[test]
+    fn interactive_task_checkboxes_toggle_locally_invoke_callback_and_survive_append() {
+        let ctx = egui::Context::default();
+        let p = Palette::for_theme(crate::theme::ThemeKind::Light);
+        let style = test_md_style();
+        let mut md = CachedMarkdown::from_text("- [ ] Ship selection\n- [x] Verify tests\n".into());
+        assert_eq!(md.task_checked(0), Some(false));
+        assert_eq!(md.task_checked(1), Some(true));
+
+        let mut time = 0.0;
+        let mut events_seen: Vec<TaskToggle> = Vec::new();
+        let out = run_md_frame(&ctx, &mut time, 0.05, vec![], |ui| {
+            let mut cb = |ev| events_seen.push(ev);
+            md.render_with_task_toggle(ui, &p, style, None, Some(&mut cb));
+        });
+
+        let first_text = find_substring_edge(&out, "Ship selection", false).expect("first task");
+        let second_text = find_substring_edge(&out, "Verify tests", false).expect("second task");
+        // Checkbox sits centered 14px left of the task item text (side=14, gap=7).
+        let first_checkbox = pos2(first_text.x - 14.0, first_text.y);
+        let second_checkbox = pos2(second_text.x - 14.0, second_text.y);
+
+        // Click first checkbox -> false becomes true, callback fires, no text selection starts.
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![egui::Event::PointerMoved(first_checkbox)],
+            |ui| {
+                let mut cb = |ev| events_seen.push(ev);
+                md.render_with_task_toggle(ui, &p, style, None, Some(&mut cb));
+            },
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(first_checkbox),
+                primary_btn(first_checkbox, true, egui::Modifiers::NONE),
+            ],
+            |ui| {
+                let mut cb = |ev| events_seen.push(ev);
+                md.render_with_task_toggle(ui, &p, style, None, Some(&mut cb));
+            },
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(first_checkbox),
+                primary_btn(first_checkbox, false, egui::Modifiers::NONE),
+            ],
+            |ui| {
+                let mut cb = |ev| events_seen.push(ev);
+                md.render_with_task_toggle(ui, &p, style, None, Some(&mut cb));
+            },
+        );
+        assert_eq!(md.task_checked(0), Some(true));
+        assert_eq!(md.task_checked(1), Some(true));
+        assert!(!has_active_selection(&ctx));
+        assert_eq!(
+            events_seen,
+            vec![TaskToggle {
+                task_index: 0,
+                checked: true,
+                text: "Ship selection".to_owned(),
+            }]
+        );
+
+        // Click second checkbox -> true becomes false.
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![egui::Event::PointerMoved(second_checkbox)],
+            |ui| {
+                let mut cb = |ev| events_seen.push(ev);
+                md.render_with_task_toggle(ui, &p, style, None, Some(&mut cb));
+            },
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(second_checkbox),
+                primary_btn(second_checkbox, true, egui::Modifiers::NONE),
+            ],
+            |ui| {
+                let mut cb = |ev| events_seen.push(ev);
+                md.render_with_task_toggle(ui, &p, style, None, Some(&mut cb));
+            },
+        );
+        run_md_frame(
+            &ctx,
+            &mut time,
+            0.05,
+            vec![
+                egui::Event::PointerMoved(second_checkbox),
+                primary_btn(second_checkbox, false, egui::Modifiers::NONE),
+            ],
+            |ui| {
+                let mut cb = |ev| events_seen.push(ev);
+                md.render_with_task_toggle(ui, &p, style, None, Some(&mut cb));
+            },
+        );
+        assert_eq!(md.task_checked(1), Some(false));
+        assert_eq!(events_seen.len(), 2);
+        assert_eq!(
+            events_seen[1],
+            TaskToggle {
+                task_index: 1,
+                checked: false,
+                text: "Verify tests".to_owned(),
+            }
+        );
+
+        // Streaming append re-parses markdown but preserves local checkbox toggle overrides.
+        md.append("- [ ] Third item\n");
+        md.ensure_parsed();
+        assert_eq!(md.task_checked(0), Some(true));
+        assert_eq!(md.task_checked(1), Some(false));
+        assert_eq!(md.task_checked(2), Some(false));
     }
 }
