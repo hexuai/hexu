@@ -2,11 +2,10 @@
 
 use super::*;
 use crate::accounts::Editor;
-use crate::icons::BrandIcon;
 use crate::plugins::SubscriptionsStateView;
 use crate::display::calendar_date;
 use crate::ui::widgets::{
-    MenuRow, menu_caption, menu_row, menu_separator, paint_brand_icon, paint_meter_mark,
+    MenuRow, menu_caption, menu_row, menu_separator, paint_meter_mark, paint_provider,
 };
 use serde_json::Value;
 
@@ -420,9 +419,10 @@ impl Dashboard {
                     count += 1;
                 }
             }
+            let is_folded = self.display.folded.iter().any(|f| f == family);
             self.row(
                 ui_row(47.0),
-                12.0,
+                if is_folded { GROUP_GAP } else { 12.0 },
                 Content::Provider {
                     family: family.into(),
                     count: indices.len(),
@@ -430,7 +430,7 @@ impl Dashboard {
                     next: one_time.unwrap_or(next),
                 },
             );
-            if self.display.folded.iter().any(|f| f == family) {
+            if is_folded {
                 continue;
             }
             let table = self.display.table;
@@ -451,8 +451,8 @@ impl Dashboard {
                 self.row(height, if table { 6.0 } else { 12.0 }, Content::Cards(chunk.to_vec()));
             }
             if let Some(last) = self.rows.last_mut() {
-                last.height += 18.0 - last.gap;
-                last.gap = 18.0;
+                last.height += GROUP_GAP - last.gap;
+                last.gap = GROUP_GAP;
             }
         }
         true
@@ -555,6 +555,8 @@ fn meter(ui: &mut Ui, p: &Palette, a: &SubscriptionAccount, w: &UsageWindow, now
 
 /// The height of the row below the line of a card.
 const FOOTER: f32 = 44.0;
+/// The room between the providers.
+const GROUP_GAP: f32 = 18.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
@@ -983,12 +985,8 @@ pub fn show_subscriptions_screen(ui: &mut Ui, state: &mut AppState) {
                         {
                             fold = Some(family.clone());
                         }
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(21.0), Sense::hover());
-                        if let Some(brand) = BrandIcon::for_provider(family) {
-                            paint_brand_icon(ui, brand, r.center(), 20.0);
-                        } else {
-                            paint_icon(ui, Icon::for_provider(family), r.center(), 18.0, p.foreground);
-                        }
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                        paint_provider(ui, &p, family, r.center(), 18.0);
                         let title =
                             if family == "codex" && wide { "ChatGPT (Codex)".into() } else { name.clone() };
                         ui.label(RichText::new(title).font(ui_font(Weight::SemiBold, 15.0)).color(p.foreground));

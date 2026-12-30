@@ -221,6 +221,9 @@ fn question(dialog: &AccountDialog) -> (String, ButtonKind, &'static str, bool) 
                         ("Save", !typed.is_empty() && !typed.contains("•••"))
                     }
                 }
+                Editor::Backups if dialog.form.result["backups"].as_array().is_some_and(Vec::is_empty) => {
+                    ("Close", true)
+                }
                 Editor::Backups => ("Restore", !dialog.form.choice.is_empty()),
                 Editor::Family => ("Apply", !dialog.form.choice.is_empty()),
                 Editor::Ceiling => ("Save", dialog.form.values["windowId"].is_string()),
@@ -243,7 +246,7 @@ fn question(dialog: &AccountDialog) -> (String, ButtonKind, &'static str, bool) 
                 format!("{} · {target}", kind.title())
             };
             let look = match kind {
-                Editor::Backups => ButtonKind::Danger,
+                Editor::Backups if button == "Restore" => ButtonKind::Danger,
                 // The ways to add an account are what this dialog is for.
                 Editor::Add => ButtonKind::Secondary,
                 _ => ButtonKind::Primary,
@@ -778,6 +781,16 @@ mod tests {
                 dialog.form.values[field] = json!("filled");
             }
             assert!(question(&dialog).3, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_backup_can_be_restored_only_where_there_is_one() {
+        for (backups, button) in [(json!([]), "Close"), (json!([{"name":"b"}]), "Restore")] {
+            let (_, mut state) = page();
+            state.open_account_dialog(AccountTask::Edit(Editor::Backups), String::new(), None);
+            state.account_answered("subscriptions.backups.list", Ok(&json!({"backups":backups})));
+            assert_eq!(question(state.account_dialog.as_ref().unwrap()).2, button);
         }
     }
 

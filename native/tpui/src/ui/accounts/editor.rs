@@ -130,8 +130,8 @@ fn stepper(ui: &mut Ui, p: &Palette, v: &mut Value, label: &str, min: usize, max
     let before = v.as_u64().map_or(min, |n| n as usize).clamp(min, max);
     let mut n = before;
     let step = if max >= 100 { 5 } else { 1 };
-    let width = if words(min).len().max(words(max).len()) > 5 { 84.0 } else { 40.0 };
-    stepper_in_words(ui, p, label, &mut n, min..=max, step, width, words);
+    // One width for all, as they stand in a column.
+    stepper_in_words(ui, p, label, &mut n, min..=max, step, 72.0, words);
     if n != before {
         *v = json!(n);
     }
@@ -628,8 +628,8 @@ pub(super) fn editor(
                     ui.push_id(&a.id, |ui| {
                         row(ui, p, &a.label, |ui| {
                             for (icon, name, can, to) in [
-                                (Icon::ArrowDown, "down", i + 1 < ids.len(), i + 1),
-                                (Icon::ArrowUp, "up", i > 0, i.saturating_sub(1)),
+                                (Icon::ChevronDown, "down", i + 1 < ids.len(), i + 1),
+                                (Icon::ChevronUp, "up", i > 0, i.saturating_sub(1)),
                             ] {
                                 let tip = format!("Move {} {name}", a.label);
                                 let button = IconButton::new(icon, &tip).small();
