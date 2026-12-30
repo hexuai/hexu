@@ -503,7 +503,7 @@ mod tests {
     fn multi_send_picker_has_an_accessible_button_name_with_or_without_targets() {
         let (ctx, mut state) = crate::ui::tests::test_ctx_and_state();
         ctx.enable_accesskit();
-        let id = egui::Id::new("multi_send_test");
+        let id = egui::Id::unique("multi_send_test");
         for (count, label) in [(0, "Multi-send"), (2, "Multi-send to 2 tabs")] {
             state.broadcast.active = count > 0;
             let mut out = ctx.run_ui(Default::default(), |ui| {

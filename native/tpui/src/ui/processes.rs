@@ -5685,7 +5685,8 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 960.0))),
                 ..Default::default()
             };
-            let out = ctx.run_ui(input, |ui| show_processes_screen(ui, &mut state));
+            let mut out = ctx.run_ui(input, |ui| show_processes_screen(ui, &mut state));
+            out.textures_delta.clear();
             out.shapes.into_iter().filter_map(|item| match item.shape {
                 egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect().center())),
                 _ => None,

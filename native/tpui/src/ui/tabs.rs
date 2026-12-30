@@ -2694,7 +2694,8 @@ fn show_group_menu(
         ui.close();
         return None;
     }
-    let entered = edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let was_editing = ui.memory(|m| m.had_focus_last_frame(edit_resp.id));
+    let entered = was_editing && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let rename = MenuRow { icon: Some(Icon::Pencil), label: "Rename", shortcut: "Enter", ..Default::default() };
     let changed = draft.trim() != group.name;
     let clicked = ui.add_enabled_ui(changed, |ui| menu_row(ui, p, rename).clicked()).inner;
@@ -3674,18 +3675,23 @@ mod tests {
         click(&mut state, name, egui::PointerButton::Primary);
         let edited = left_tabs_after(&ctx, &mut state, vec![egui::Event::Text(" Review".into())]);
         assert!(texts(&edited).contains(&"Collapse group"));
+        assert!(texts(&edited).iter().any(|text| text.contains("Review")));
         assert_eq!(state.tab_groups.get(&group).unwrap().name, "Shipping");
 
         let cancelled = left_tabs_after(&ctx, &mut state, crate::ui::tests::key_press(egui::Key::Escape));
         assert!(!texts(&cancelled).contains(&"Collapse group"));
+        assert!(!egui::Popup::is_any_open(&ctx));
         assert_eq!(state.tab_groups.get(&group).unwrap().name, "Shipping");
 
+        let chip = text_positions(&left_tabs(&ctx, &mut state, away))[0];
         click(&mut state, chip, egui::PointerButton::Secondary);
         let open = left_tabs(&ctx, &mut state, chip);
-        click(&mut state, *text_positions(&open).last().unwrap(), egui::PointerButton::Primary);
-        left_tabs_after(&ctx, &mut state, vec![egui::Event::Text(" Reviewed".into())]);
+        assert!(texts(&open).contains(&"Collapse group"), "{:?}", texts(&open));
+        assert!(ctx.text_edit_focused(), "reopening the group menu focuses the name");
+        let edited = left_tabs_after(&ctx, &mut state, vec![egui::Event::Text("Reviewed".into())]);
+        assert!(texts(&edited).contains(&"Reviewed"), "{:?}", texts(&edited));
         left_tabs_after(&ctx, &mut state, crate::ui::tests::key_press(egui::Key::Enter));
-        assert!(state.tab_groups.get(&group).unwrap().name.contains("Reviewed"));
+        assert_eq!(state.tab_groups.get(&group).unwrap().name, "Reviewed");
         assert!(!texts(&left_tabs(&ctx, &mut state, chip)).contains(&"Collapse group"));
     }
 
