@@ -1276,6 +1276,72 @@ describe("Context snapshot, settings guide, plugin toggling, and Sortie guardrai
     expect(offline.isError).toBe(true);
   });
 
+  test("MicroVM agent tool requires live TPUI and follows a task with a bounded untrusted tail", async () => {
+    const bridge = new UiBridge();
+    const { paseo } = createFakePaseo({
+      workspaces: [{ id: "ws", name: "test", workspaceDirectory: "/repo" }],
+    });
+    const context = { paseo } as never;
+    const tool = buildManagerAgentTools({
+      host: { id: "local", label: "Local" }, store: new ManagerStore(makeTempDir()), bridge,
+    }).find((item) => item.name === "manager_microvm_action")!;
+    const call = (request: unknown) => tool.execute(tool.input.parse(request), context);
+    expect(tool.description).toContain("open TPUI window");
+    expect((await call({ action: "inspect" })).isError).toBe(true);
+    const taskId = "ea0f1133-0bea-430e-9bf8-c89314674dcd";
+    const storedCommand = "sudo pacman -S smolvm";
+    let status = "starting";
+    let output = "guest status\n[Redacted]\n";
+    let untrusted = true;
+    const unsubscribe = bridge.subscribe({
+      signal: new AbortController().signal, replies: true,
+      async push(event) {
+        if (event.type !== "action") return;
+        const { id, payload } = event.action;
+        expect(payload.domain).toBe("microvm");
+        if (payload.action === "install") {
+          expect(payload.dryRun).toBe(true);
+          bridge.requests.reply(id, { ok: true, dryRun: true, requiresConfirmation: true, message: "Preview",
+            data: { plan: { command: storedCommand, shell: "sh" } } });
+          return;
+        }
+        if (payload.action === "run_task") {
+          expect(payload).toMatchObject({ workspaceId: "ws", prompt: "check", persistent: false });
+          status = "running";
+        } else {
+          expect(payload.taskId).toBe(taskId);
+        }
+        if (payload.action === "cancel_task" && !payload.dryRun) status = "cancelling";
+        const data = payload.action === "task_output" ? { taskId, status, output, untrusted } : { taskId, status };
+        bridge.requests.reply(id, { ok: true, message: "ok", data,
+          ...(payload.dryRun === true ? { dryRun: true } : {}) });
+      },
+    });
+    try {
+      expect((await call({ action: "install", dryRun: true })).structuredContent).toMatchObject({
+        dryRun: true, requiresConfirmation: true, data: { plan: { command: storedCommand } },
+      });
+      expect((await call({ action: "run_task", workspaceId: "ws", prompt: "check", persistent: false })).structuredContent)
+        .toMatchObject({ ok: true, data: { taskId } });
+      expect((await call({ action: "task_status", taskId })).structuredContent).toMatchObject({ data: { status: "running" } });
+      expect((await call({ action: "task_output", taskId })).structuredContent).toMatchObject({
+        data: { output: "guest status\n[Redacted]\n", untrusted: true },
+      });
+      output = "界".repeat(3000);
+      expect((await call({ action: "task_output", taskId })).isError).toBe(true);
+      untrusted = false;
+      output = "Authorization: Bearer example";
+      const refused = await call({ action: "task_output", taskId });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).not.toContain(output);
+      expect((await call({ action: "cancel_task", taskId, dryRun: true })).structuredContent)
+        .toMatchObject({ dryRun: true, data: { status: "running" } });
+      expect((await call({ action: "cancel_task", taskId })).structuredContent).toMatchObject({ data: { status: "cancelling" } });
+    } finally {
+      unsubscribe();
+    }
+  });
+
   test("registers all RPCs, subscription, and agent.open.before hook via index.server.ts", async () => {
     const { default: contribute } = await import("../index.server");
     const dir = makeTempDir();

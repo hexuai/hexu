@@ -60,6 +60,8 @@ export async function terminals(
     };
   const terminal = entries.find((t) => t.id === terminalId && (!ws || t.workspaceId === ws.id));
   if (!terminal) throw new Error("Specify an existing terminalId in the target workspace.");
+  if (terminal.name === "Install smolvm" && ["capture", "send", "run", "close"].includes(action))
+    return { ok: false, message: "Use the visible TPUI terminal to interact with the smolvm installer." };
   if ((action === "run" && !input.command) || (action === "send" && !input.input))
     throw new Error("run requires command and send requires input.");
   const check = preview(

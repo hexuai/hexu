@@ -29,7 +29,7 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | `manager.subscriptions.action` / `manager_subscriptions_action` | `list`, `usage`, `routing`, `open`, `switch` (`accountId` = family default, or add agent to route one chat; excludes creds/raw responses). | `switch` |
 | `manager.statistics.query` / `manager_statistics` | Read-only query of local `statistics.db` (respects `XDG_STATE_HOME`; works without a TPUI window). Group by `project`, `model`, `effort`, `agent`, `provider`, or `day` (UTC); filter by `range` (`24h`/`7d`/`30d`/`90d`/`all`), `since`/`until`, `project`, `model`, `provider`, `effort`, `agent`; page with `limit`/`offset`. Reads only `usage`, `contexts`, `agents`, and `projects`; returns `"unavailable"` when data or price tables are missing. | |
 | `manager_model_benchmarks` | Lists available models with benchmark scores, measured task cost, quota, harness, effort, source, and date. Reads TPUI’s benchmark cache and can fetch models.dev into memory without a TPUI window. Score and cost sorting require a benchmark and version. | |
-| `manager.microvm.action` / `manager_microvm_action` | `inspect` ([system checks and suggested installation](../../docs/research/agent-microvms.md#set-up-smolvm), settings, workspace machine); `configure` (partial `settings`); `suspend`/`resume`/`destroy` (workspace). | `destroy` |
+| `manager.microvm.action` / `manager_microvm_action` | Setup, images, workspace machines, and guest tasks. See [MicroVMs](#microvms). | See [access and confirmations](#access-and-confirmations). |
 | `manager.system.action` / `manager_system_action` | `diagnostics`, `hosts`, `switch_host` (saved `hostId`), `plugins` and `skills` (optional query), and read-only `tp_*` diagnostics. | `switch_host` |
 | `manager.resources.action` / `manager_resource_action` | `summary` (concise overview: totals, top consumers/agents/workspaces/suggestions, counts, `sampledAt`/`dataAt`, `availability`) and `inspect` (same or targeted `section`: `overview`, `processes`, `agents`, `workspaces`, `folders`, `filesystems`, `kernel`, `worktrees`, `units`, `scratch`, `agent_data`, `suggestions`, `ports`, `port_forwards`, `gpus`, `cgroups`). Supports `query`, `agentId`, `workspaceId`, `sortBy` (`cpu`, `memory`, `gpu`, `disk`, `network`, `agent`, `workspace`, `name`), `sortOrder` (`asc`/`desc`), `limit` (max 50), `offset`/`cursor`. Returns `null` with `availability` markers for unavailable metrics (never `0`). Process suggestions include `pid`, `started`, `startTime`, `startedAt`, `cwd`, `owningAgentId`, and `owningArchivedAgent`; raw CLI `args` and prompt text are omitted. Also `refresh`; [QoS](../../docs/guides/tpui.md#resources-and-cleanup): `qos_log` (optional lowercase `outcome`, default 15 rows, maximum 50), `qos_restore` (raises `agentId` to High), `set_auto_optimize` (`enabled`) and `set_agent_priority` (`agentId`, `priority`). | All writes |
 | (same) | `history` ([recent peaks and samples](#resource-history)). | |
@@ -47,8 +47,6 @@ See [website coverage](../../docs/reference/manager-website-parity.md) for actio
 | `manager.plugins.summaries` / `manager_plugin_summaries` | `list` or `read` (optional `pluginId`, `timeoutMs`) read-only, sanitized, untrusted plugin summaries. See [contract](../../docs/reference/plugin-summaries.md). | |
 | `manager_sortie_sessions`, `manager_sortie_action` | List fleet state by workspace or branch, or act on a session. | Launch, attach, resume, stop, release |
 
-MicroVM defaults: `enabled`, `persistent`, `image`, `mount` (`read-only`/`read-write`), `network` (`offline`/`allow`), `cpus`, `memoryMiB`, `diskGiB` (see [limits/lifecycle](../../docs/research/agent-microvms.md#set-smolvm-limits)). Requires local TPUI; enable MicroVMs before changing state.
-
 Schedules: `prompt`, `cron`, `timezone?`; existing agent = heartbeat, workspace + provider = fresh runs. Updates keep omitted fields (workspace changes cwd for fresh runs; heartbeats keep agent); `maxRuns`/`expiresAt: null` clears limit.
 
 ### Resource history
@@ -60,6 +58,27 @@ After a slowdown, use `manager_resource_action` with `{"action":"history","windo
 CPU uses percent of one core. Memory uses resident bytes. Both cover Paseo-tracked processes, as does disk I/O in bytes per second (Windows also counts non-disk I/O). GPU reports peak device utilization and summed device VRAM when available, with tracked process readings as fallbacks. Frame timings use milliseconds of TPUI UI-thread time as reported by the frame monitor. Frame percentiles use 16 buckets per power of two. Maximum frame time is exact for the frames recorded in the interval.
 
 Missing readings and peaks are `null`. Availability is reported per metric for the requested window. Each peak identifies the highest-usage tracked process in the same sample if one has a positive reading. Frame-time peaks identify TPUI. Process labels come from a fixed list, with `process` for unrecognized names. Owner IDs appear when available in the sampler.
+
+### MicroVMs
+
+Use `manager_microvm_action` to set up smolvm, manage machines, and run guest tasks. Every action needs one open TPUI window connected to the local daemon. Installing also needs a visible window with the integrated terminal and a selected local workspace.
+
+| Action | Inputs and result |
+|---|---|
+| `inspect`, `recheck` | Run fresh host checks. `inspect` also returns settings and the machine for an optional workspace. Without a workspace selector, it uses the selected workspace. |
+| `install` | First use `dryRun: true` and read the exact OS-specific `data.plan.command` and `data.plan.shell`. After approval, send `confirm: true` within 10 minutes in the same window. TPUI opens the installer terminal. The user enters any sudo password there. Manager terminal tools reject capture, input, execution, and close requests for that terminal. Use `recheck` to verify setup. |
+| `configure` | Set any of `settings.enabled`, `persistent`, `image`, `guestCommand`, `mount`, `network`, `cpus`, `memoryMiB`, or `diskGiB`. `guestCommand` is a guest argv array such as `["opencode","run","--"]`. A task appends its prompt as a single argument. Inspect and preview report whether a command is configured. |
+| `image_pull`, `image_build`, `image_reset` | Pull the configured registry image or build the shipped optional Dockerfile. Pull and build need a working Docker CLI and engine. Each saves a private archive and selects it for future machines. Reset selects the pinned default and retains existing archives. |
+| `list` | List local smolvm machines, including leftover TPUI machines and machines created outside TPUI. Rows include the workspace folder and ID when known, state, limits, image, and allocated bytes for local storage and overlay files when available. A leftover TPUI machine is marked `orphaned` and may need manual cleanup in smolvm. |
+| `create`, `start`, `suspend`, `resume`, `destroy` | Select a workspace. Create provisions and starts a persistent machine. Start boots a stopped machine. Suspend and resume use saved RAM when supported. Destroy deletes the workspace machine and guest disks, including when MicroVMs are disabled. |
+| `run_task` | Select a workspace and supply `prompt`. Optional `persistent`, `mount`, and `network` override task defaults within the configured access. Persistent tasks need a running machine with matching image and access. One-shot tasks boot and remove a separate machine whose image needs `/bin/sleep infinity`. The reply returns `taskId`. |
+| `task_status`, `task_output`, `cancel_task` | Use `taskId`. Status includes the exit code when available. Output is an `untrusted: true` tail of up to 8 KiB, with terminal controls removed and recognized credentials and PEM data redacted. `truncated` indicates omitted output. Cancel requests termination and reports `cancelling` until it settles. Persistent task cancellation preserves the machine. |
+
+Use `workspaceId` or `workspace` for workspace-scoped actions. Enable MicroVMs to launch or resume a machine. TPUI runs one Manager MicroVM task at a time and retains the latest 32 task records in the originating window.
+
+#### Access and confirmations
+
+Every mutation accepts `dryRun: true`, which previews the operation without executing it. Pass `confirm: true` after explicit approval for install, destroy, raising default access to `read-write` or `allow`, and launching or resuming work with those permissions. Network values are `offline` and `allow`. An individual task cannot increase the configured access, even with confirmation. If a persistent machine's access differs from the requested policy, the task fails. See [smolvm setup and limits](../../docs/research/agent-microvms.md#set-up-smolvm).
 
 ### Organize the interface
 

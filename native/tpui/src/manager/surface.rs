@@ -53,6 +53,19 @@ impl AppState {
         self.send_surface_reply(id, result);
     }
 
+    pub(super) fn microvm_preview_reply(&self, id: &str, result: Result<Value, &str>) {
+        match result {
+            Ok(mut data) => {
+                let required = data.as_object_mut().and_then(|obj| obj.remove("requiresConfirmation")).unwrap_or(json!(false));
+                self.send_surface_reply(id, json!({
+                    "ok": true, "dryRun": true, "requiresConfirmation": required,
+                    "message": "TPUI previewed the MicroVM request.", "data": data,
+                }));
+            }
+            Err(reason) => self.surface_reply(id, Err(reason)),
+        }
+    }
+
     fn send_surface_reply(&self, id: &str, result: Value) {
         self.send_cmd(UiCommand::PluginRpc {
             plugin_id: PLUGIN.into(),
@@ -77,8 +90,7 @@ impl AppState {
         }
         let guarded = matches!(
             (domain, action),
-            ("microvm", "destroy")
-                | ("resources", "stop_process" | "clean_scratch" | "compact_database" | "qos_restore"
+            ("resources", "stop_process" | "clean_scratch" | "compact_database" | "qos_restore"
                     | "set_auto_optimize" | "set_agent_priority" | "set_cpu_limit" | "set_disk_limit")
                 | ("layout", "close_tab")
                 | ("browser", "close")
@@ -89,7 +101,7 @@ impl AppState {
         );
         let dry_run = p["dryRun"] == true;
         let organize = domain == "layout" && organization::supports(action);
-        let result = if (dry_run && !organize) || (guarded && p["confirm"] != true)
+        let result = if (dry_run && !organize && domain != "microvm") || (guarded && p["confirm"] != true)
             || ((guarded || domain == "resources") && p.get("dryRun").is_some_and(|v| v != false))
         {
             Err("Execution requires confirmation and dryRun off.")
@@ -116,7 +128,7 @@ impl AppState {
             }
         };
         let applied = result.is_ok();
-        if applied && !dry_run && domain != "settings"
+        if applied && !dry_run && !matches!(domain, "settings" | "microvm")
             && !matches!(
                 action,
                 "list"
@@ -153,7 +165,11 @@ impl AppState {
             return true;
         }
         if !matches!(&result, Ok(Value::Null)) {
-            self.surface_reply(&request.id, result);
+            if dry_run && domain == "microvm" {
+                self.microvm_preview_reply(&request.id, result);
+            } else {
+                self.surface_reply(&request.id, result);
+            }
         }
         applied
     }
