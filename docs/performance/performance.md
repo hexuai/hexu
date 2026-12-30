@@ -734,6 +734,34 @@ Ins +1-2%, frame >1 ms & noisy. Rotation test: immediate hide 40 blinks → last
 
 2026-12-29 (`b3b9a09`): UI writes 64 B/primitive; [`graph.wgsl`](../../native/tpui/src/ui/agent_graph/graph.wgsl) emits triangles. Times in [second pass](#second-pass-b3b9a09) (320 agents, 3840×2160); draw thread p50 `0.74→0.30 ms` (GPU unmeasured); OpenGL/fading stay CPU. Software 6-view test: mean diff `0.0003-0.0012`/255, <=93/4.2M >3; fails on +7% link width or ±4% glow; notes missing Vulkan.
 
+### Live graph views
+
+Guild Hall, Platinum, Sortie and Spydr keep the visible page in `Pane::Page`. The family index changes on a graph rebuild, workspace or agent revision, or filter change. Labels are built on first display. The cache test fails with the history invalidation skipped. A floating tooltip kept the page live for 1,143 of 1,150 Guild Hall frames under a stationary pointer (20 agents, Xvfb). The footer shows the same details on hover.
+
+2026-12-30, Linux, headless KWin, 1280×840, 320 agents, 48 history entries each. Two alternating `bench-fast` pairs compare floating tooltips and animated dots with the footer and GPU activity rings. Each cell lists both runs of the 3 s hover sweep after 4 s on the graph and 3 s idle. Instruction and cycle counts cover the UI thread. The draw thread and GPU run separately. Peak process RSS across views was 138 to 143 MiB before and 137 to 144 MiB after.
+
+| View | Whole frame p50/p95/p99 µs, before | After | p50 instructions k, before to after | p50 cycles k, before to after |
+| --- | --- | --- | --- | --- |
+| Guild Hall | 396/967/1186, 742/1226/1906 | 478/861/1501, 708/1024/2484 | 299,298 to 278,279 | 2228,4261 to 2531,3971 |
+| Platinum | 815/1402/1789, 526/768/1499 | 604/927/1956, 786/984/2336 | 339,339 to 286,284 | 4493,2928 to 3459,4361 |
+| Sortie | 623/1027/1293, 588/958/1472 | 474/849/1616, 696/1038/2513 | 299,299 to 280,280 | 3578,3221 to 2833,3882 |
+| Spydr | 465/2647/6775, 703/950/1049 | 618/857/1010, 591/771/888 | 341,340 to 280,280 | 2708,3828 to 3618,3183 |
+
+Cycle counts vary in both directions. Frames that rebuild the graph during history reads can exceed 1 ms. Guild Hall rebuilt its page 37 times in one 3 s idle sample (2,690 µs p95) and zero times in the other (861 µs p95).
+
+The release run allows 12 s for histories, then measures 4 s idle and 4 s hover. Timings are p50/p95/p99 in µs. Layout is part of the UI frame. Draw includes the render thread’s waits through presentation. GPU time was unmeasured. These pointer-only measurements use the build from before the keyboard routing fix.
+
+| View | Frames | Whole UI frame | Layout | Draw | p50 ins k | p50 cycles k | Peak MiB |
+| --- | ---: | --- | --- | --- | ---: | ---: | ---: |
+| Guild Hall idle | 202 | 600/835/926 | 324/499/554 | 710/934/1057 | 265 | 3336 | 155 |
+| Guild Hall hover | 230 | 615/936/1712 | 325/556/1456 | 740/1039/1116 | 275 | 3447 | 155 |
+| Platinum idle | 237 | 616/818/952 | 335/472/581 | 763/970/1107 | 271 | 3327 | 152 |
+| Platinum hover | 237 | 614/795/1815 | 322/469/1618 | 749/960/1102 | 282 | 3385 | 152 |
+| Sortie idle | 234 | 531/741/927 | 291/420/536 | 636/820/955 | 264 | 3080 | 145 |
+| Sortie hover | 237 | 558/869/1782 | 295/467/1502 | 626/881/1048 | 275 | 3161 | 145 |
+| Spydr idle | 225 | 431/589/692 | 235/339/413 | 528/684/717 | 265 | 2402 | 144 |
+| Spydr hover | 234 | 446/676/770 | 231/377/446 | 523/663/937 | 277 | 2444 | 144 |
+
 ## Sky of Vibe Mode
 
 2026-12-29 (`c03a6e3`), load 7-14, `release --features bench`, 3840×2160 @ 120 Hz headless KWin, 320 agents, 2×ABBA (4×9 s min-max, before → after): UI `0.35-0.42→0.11-0.16` p50, `0.45-0.70→0.16-0.42` p95, `0.59-1.13→0.18-0.53 ms` p99, ins `3.85/4.36/4.38 → 0.95/1.13/1.13M`, cyc p50 `1.65-2.29→0.49-0.83M`, p95 `2.46-3.85→0.76-2.28M`, allocs `394→404`; draw thread `0.15-0.31/0.22-0.48/0.46-0.82 → 0.09-0.15/0.13-0.33/0.16-0.45 ms`; process GPU `fdinfo` `0.70-0.76 → 0.62-0.65 ms`/refresh.

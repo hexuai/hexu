@@ -5,6 +5,9 @@
 pub(in crate::ui) mod atlas;
 pub(in crate::ui) mod gpu;
 mod skybox;
+mod views;
+
+use crate::config::GraphMode;
 
 use crate::agent_graph::{
     AgentGraph, BUCKETS, Body, Galaxy, Link, LinkKind, MOST_LINES, NameSide, System, Vec3, chance, radius_of,
@@ -290,6 +293,20 @@ fn waiting_icon() -> Icon {
     if crate::win2k::is_active() { Icon::MessageCircleQuestionMark } else { Icon::CircleAlert }
 }
 
+fn body_status(p: Palette, body: &Body, muted: Color32) -> (Icon, Color32, &'static str) {
+    if body.archived {
+        return (Icon::Archive, muted, "Archived");
+    }
+    match body.status {
+        AgentStatus::NeedsInput => (waiting_icon(), p.dot_warning, "Waiting for you"),
+        AgentStatus::Running => (Icon::Zap, p.dot_running, "Working"),
+        AgentStatus::Failed => (Icon::CircleX, p.dot_danger, "Failed"),
+        AgentStatus::RateLimited => (Icon::Gauge, p.dot_rate_limit, "Rate limited"),
+        AgentStatus::Unread => (Icon::CircleCheck, p.dot_success, "Finished"),
+        AgentStatus::Idle => (Icon::Circle, muted, "Idle"),
+    }
+}
+
 fn focal(view: Rect) -> f32 {
     view.height().max(view.width() * 0.6)
 }
@@ -340,6 +357,7 @@ pub struct View {
     /// How the surface lies on each planet, by body.
     wraps: Vec<Wrap>,
     bars: Bars,
+    roster: views::Roster,
 }
 
 impl Default for View {
@@ -371,6 +389,7 @@ impl Default for View {
             mesh: Arc::default(),
             wraps: Vec::new(),
             bars: Bars::default(),
+            roster: views::Roster::default(),
         }
     }
 }
@@ -505,14 +524,18 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
             || (input.pointer.hover_pos().is_some_and(|at| view.contains(at))
                 && (input.smooth_scroll_delta.y != 0.0 || input.zoom_delta() != 1.0))
     });
-    if graph.galaxy.bodies.is_empty() || !steering {
-        graph.sync_when_due_with_subagents(&state.agents, &state.provider_subagents, |entry| {
+    if state.config.agent_graph_mode != GraphMode::Classic || graph.galaxy.bodies.is_empty() || !steering {
+        let wait = graph.sync_when_due_with_subagents(&state.agents, &state.provider_subagents, |entry| {
             state.project_icon_color_for_cwd(&entry.snapshot.cwd).unwrap_or_else(|| entry.identity().0)
         });
+        if let Some(delay) = wait {
+            ui.ctx().request_repaint_after(delay);
+        }
     }
     let dark = Palette::for_theme(ThemeKind::PaseoDark);
     let p = if state.palette.dark { state.palette } else { dark };
     let mut open = None;
+    let mut mode = state.config.agent_graph_mode;
     ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| {
         ui.set_clip_rect(ui.clip_rect().intersect(view));
         if !state.palette.dark {
@@ -520,8 +543,21 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
             ui.visuals_mut().override_text_color = Some(INK);
         }
         let lens = graph.view.now.lens(view);
-        open = Scene { state, graph: &mut graph, p, view, lens }.show(ui);
+        let mut scene = Scene { state, graph: &mut graph, p, view, lens, mode: &mut mode };
+        open = if *scene.mode == GraphMode::Classic {
+            scene.show(ui)
+        } else {
+            scene.show_roster(ui)
+        };
     });
+    if mode != state.config.agent_graph_mode {
+        state.config.agent_graph_mode = mode;
+        state.config.save();
+        graph.view.playing = false;
+        graph.view.time = None;
+        state.changes.pane(crate::pane::Pane::Page);
+        ui.ctx().request_repaint();
+    }
     state.graph = graph;
     if let Some(id) = open {
         let provider_target = state.graph.galaxy.find(&id).and_then(|idx| {
@@ -539,6 +575,7 @@ pub fn show_agent_graph(ui: &mut Ui, state: &mut AppState) {
 struct Scene<'a> {
     state: &'a AppState,
     graph: &'a mut AgentGraph,
+    mode: &'a mut GraphMode,
     p: Palette,
     view: Rect,
     lens: Lens,
@@ -1406,17 +1443,7 @@ impl Scene<'_> {
     }
 
     fn status(&self, body: &Body) -> (Icon, Color32, &'static str) {
-        if body.archived {
-            return (Icon::Archive, SOFT_INK, "Archived");
-        }
-        match body.status {
-            AgentStatus::NeedsInput => (waiting_icon(), self.p.dot_warning, "Waiting for you"),
-            AgentStatus::Running => (Icon::Zap, self.p.dot_running, "Working"),
-            AgentStatus::Failed => (Icon::CircleX, self.p.dot_danger, "Failed"),
-            AgentStatus::RateLimited => (Icon::Gauge, self.p.dot_rate_limit, "Rate limited"),
-            AgentStatus::Unread => (Icon::CircleCheck, self.p.dot_success, "Finished"),
-            AgentStatus::Idle => (Icon::Circle, SOFT_INK, "Idle"),
-        }
+        body_status(self.p, body, SOFT_INK)
     }
 
     /// Who the body under the pointer is.
@@ -1460,7 +1487,10 @@ impl Scene<'_> {
         let galaxy = &self.graph.galaxy;
         let at = self.view.min + Vec2::new(MARGIN + 4.0, MARGIN);
         // The controls are to the right of it.
-        let room = (self.view.width() - 282.0).max(60.0);
+        let room = (self.view.width() - 316.0).max(0.0);
+        if room < 12.0 {
+            return;
+        }
         let only = galaxy.only().map(|only| format!("Agent graph · {}", galaxy.systems[only].name));
         let title = only.as_deref().unwrap_or("Agent graph");
         let title = truncated_galley(painter, title, ui_font(Weight::SemiBold, 17.0), INK, room);
@@ -1489,7 +1519,7 @@ impl Scene<'_> {
     fn show_controls(&mut self, ui: &mut Ui, now: f64) {
         let (p, tips) = (self.p, &self.state.palette);
         let room = Rect::from_min_max(
-            Pos2::new(self.view.right() - 272.0, self.view.top() + MARGIN),
+            Pos2::new(self.view.right() - 304.0, self.view.top() + MARGIN),
             Pos2::new(self.view.right() - MARGIN, self.view.top() + MARGIN + 32.0),
         );
         let background = ui.painter().add(Shape::Noop);
@@ -1523,6 +1553,7 @@ impl Scene<'_> {
                     look.legend = !look.legend;
                 }
                 self.show_project_atlas(ui, now);
+                self.mode_menu(ui);
             })
             .response
             .rect
@@ -1605,6 +1636,7 @@ impl Scene<'_> {
         });
         if let Some(only) = choice {
             self.show_only(only, now);
+            ui.ctx().request_repaint();
         }
     }
 
@@ -2557,6 +2589,105 @@ mod tests {
 
     fn find(texts: &[(String, Pos2)], text: &str) -> Option<Pos2> {
         texts.iter().find(|(t, _)| t == text).map(|(_, at)| *at)
+    }
+
+    const LIVE_VIEWS: [GraphMode; 4] = [GraphMode::Guild, GraphMode::Platinum, GraphMode::Sortie, GraphMode::Spydr];
+
+    #[test]
+    fn graph_mode_round_trips_and_unknown_views_keep_other_settings() {
+        let load = |json: &str| serde_json::from_str::<AppConfig>(json).unwrap();
+        assert_eq!(load("{}").agent_graph_mode, GraphMode::Classic);
+        let later = load(r#"{"agentGraphMode":"future","zenMode":true}"#);
+        assert_eq!(later.agent_graph_mode, GraphMode::Classic);
+        assert!(later.zen_mode);
+        for mode in LIVE_VIEWS.into_iter().chain([GraphMode::Classic]) {
+            let config = AppConfig { agent_graph_mode: mode, ..AppConfig::default() };
+            let json = serde_json::to_string(&config).unwrap();
+            assert_eq!(load(&json).agent_graph_mode, mode);
+        }
+    }
+
+    #[test]
+    fn graph_menu_keeps_selection_and_returns_to_classic() {
+        let mut app = App::new();
+        app.state.open_view(ActiveView::AgentGraph);
+        app.state.graph.view.selected = Some("b".into());
+        app.settle();
+        for (label, mode) in [
+            ("Guild Hall", GraphMode::Guild), ("Platinum", GraphMode::Platinum),
+            ("Sortie", GraphMode::Sortie), ("Spydr", GraphMode::Spydr), ("Classic", GraphMode::Classic),
+        ] {
+            let rect = app.state.graph.view.rect;
+            let classic = app.state.config.agent_graph_mode == GraphMode::Classic;
+            let button = rect.right_top() + if classic { Vec2::new(-272.0, 30.0) } else { Vec2::new(-23.0, 28.0) };
+            app.click(button);
+            let menu = app.settle();
+            let row = menu.iter().rev().find(|(s, _)| s == label).unwrap_or_else(|| panic!("{label}: {menu:?}"));
+            app.click(row.1);
+            assert_eq!(app.state.config.agent_graph_mode, mode, "{label} at {:?}: {menu:?}", row.1);
+            assert_eq!(app.state.graph.view.selected.as_deref(), Some("b"));
+        }
+    }
+
+    #[test]
+    fn live_views_render_direct_family_and_open_the_hit_agent() {
+        for mode in LIVE_VIEWS {
+            let mut app = App::new();
+            app.state.config.agent_graph_mode = mode;
+            app.state.show_left_sidebar = false;
+            app.state.open_view(ActiveView::AgentGraph);
+            let texts = app.settle();
+            assert!(texts.iter().any(|(s, _)| s.contains("From Agent a")), "{mode:?}: {texts:?}");
+            app.click(find(&texts, "Agent b").unwrap());
+            assert_eq!(app.state.graph.view.selected.as_deref(), Some("b"), "{mode:?}");
+            let texts = app.frame(Vec::new());
+            app.click(find(&texts, "Open agent").unwrap());
+            assert_eq!(app.state.active_view, ActiveView::Conversation);
+            assert_eq!(app.state.selected_agent_id.as_deref(), Some("b"));
+        }
+    }
+
+    #[test]
+    fn live_views_page_by_keyboard_and_filter_the_current_family() {
+        for mode in LIVE_VIEWS {
+            let mut app = App::new();
+            app.state.show_left_sidebar = false;
+            app.size = Vec2::new(390.0, 420.0);
+            app.state.config.agent_graph_mode = mode;
+            app.state.open_view(ActiveView::AgentGraph);
+            app.settle();
+            let page = app.key(Key::PageDown);
+            assert!(matches!(app.state.graph.view.selected.as_deref(), Some("b" | "c")), "{mode:?}: {page:?}");
+            app.key(Key::End);
+            assert_eq!(app.state.graph.view.selected.as_deref(), Some("c"), "{mode:?}");
+            let system = app.state.graph.galaxy.bodies[0].system;
+            app.state.graph.galaxy.show_only(Some(system));
+            let texts = app.frame(Vec::new());
+            assert!(find(&texts, "Agent a").is_some() && find(&texts, "Agent c").is_none(), "{mode:?}: {texts:?}");
+            app.key(Key::ArrowRight);
+            assert_eq!(app.state.graph.view.selected.as_deref(), Some("b"));
+        }
+    }
+
+    #[test]
+    fn roster_reuses_unchanged_families_and_tracks_new_history() {
+        let mut app = App::new();
+        app.state.config.agent_graph_mode = GraphMode::Guild;
+        app.state.open_view(ActiveView::AgentGraph);
+        app.settle();
+        let version = app.state.graph.view.roster.version;
+        for _ in 0..3 {
+            app.frame(Vec::new());
+        }
+        assert_eq!(app.state.graph.view.roster.version, version);
+        app.state.graph.view.selected = Some("b".into());
+        app.state.graph.learn("b".into(), Some(HistoryRead { entries: 321, ..Default::default() }));
+        let changed = app.settle();
+        assert!(changed.iter().any(|(text, _)| text.contains("321 entries")));
+        assert_eq!(app.state.graph.view.roster.version, version + 1);
+        app.state.graph.view.invalidate_roster();
+        let fresh = app.frame(Vec::new());
+        assert_eq!(fresh, changed);
     }
 
     #[test]
