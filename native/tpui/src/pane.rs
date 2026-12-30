@@ -383,6 +383,15 @@ pub fn changes_every_second() {
     }
 }
 
+/// Paints ordinary shapes so the caller can apply a transition to the whole region.
+pub fn paint_direct<R>(paint: impl FnOnce() -> R) -> R {
+    let before = FRAME.get();
+    FRAME.set(Frame { plain: true, ..before });
+    let result = paint();
+    FRAME.set(before);
+    result
+}
+
 /// The part looks different in the next frame.
 pub fn stays_live() {
     if OWNER.get().is_some() {

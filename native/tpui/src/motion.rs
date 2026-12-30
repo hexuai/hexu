@@ -1,8 +1,8 @@
 //! Motion for the interface.
 //!
 //! A change is laid out, painted and clickable at its final place in the frame that makes it.
-//! Motion only offsets or tints what is painted on top of that, and dies out within a third of a
-//! second, or two thirds for sparks. Nothing waits for it, and at rest it asks for no frames.
+//! Motion offsets or tints the painted result. Zen fades outlast ordinary effects, and motion
+//! asks for no frames at rest.
 
 use crate::flow::{self, Slack};
 use crate::protocol::AgentStatus;
@@ -36,6 +36,7 @@ const SENT_TRAVEL: f32 = 64.0;
 
 thread_local! {
     static MOTION: RefCell<Motion> = RefCell::default();
+    static ZEN_MOTION: Cell<bool> = const { Cell::new(false) };
     static CALM: Cell<bool> = const { Cell::new(false) };
     /// True if last full frame still animates.
     static MOVING: Cell<bool> = const { Cell::new(false) };
@@ -327,10 +328,50 @@ pub fn set_calm(calm: bool) -> bool {
     CALM.replace(calm) != calm
 }
 
-/// Whether Zen mode is on. Then [`is_on`] is false, and what moves without it (spinners,
-/// pulses, scrolling, the text cursor) stands still too.
+/// Whether Zen mode is on. General interface motion, spinners, pulses,
+/// scrolling animations and the text cursor stand still in Zen mode.
 pub fn is_calm() -> bool {
     CALM.get()
+}
+
+/// Enables the panel and incoming text fades while other Zen effects stay still.
+pub fn set_zen_motion(enabled: bool) {
+    ZEN_MOTION.set(enabled);
+}
+
+pub fn zen_motion() -> bool {
+    is_calm() && ZEN_MOTION.get()
+}
+
+#[derive(Default)]
+pub struct ZenPanels {
+    last: Option<(f64, f32)>,
+}
+
+impl ZenPanels {
+    pub fn update(&mut self, now: f64, zen: bool, enabled: bool) -> f32 {
+        let target = if zen { 0.0 } else { 1.0 };
+        let opacity = match self.last {
+            Some((last, opacity)) if enabled && opacity != target => {
+                let dt = (now - last).clamp(0.0, LONGEST_STEP);
+                let next = opacity + (target - opacity) * (1.0 - (-6.0 * dt).exp()) as f32;
+                if (target - next).abs() <= 0.01 { target } else { next }
+            }
+            _ => target,
+        };
+        self.last = Some((now, opacity));
+        opacity
+    }
+}
+
+pub(crate) const ZEN_TEXT_FADE: f64 = 0.9;
+
+pub(crate) fn incoming_text_opacity(age: f64, animate: bool, zen: bool) -> f32 {
+    if !animate || !zen {
+        return 1.0;
+    }
+    let progress = (age / ZEN_TEXT_FADE).clamp(0.0, 1.0) as f32;
+    progress * progress * (3.0 - 2.0 * progress)
 }
 
 /// Sets the clock of a frame, before anything reports to it.
@@ -795,6 +836,53 @@ fn paint_sparks(painter: &Painter, p: &Palette, center: Pos2, part: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zen_motion_panels_fade_in_both_directions_and_snap_at_rest() {
+        let mut panels = ZenPanels::default();
+        assert_eq!(panels.update(0.0, false, true), 1.0);
+        for (zen, target, first_frame) in [(true, 0.0, 1), (false, 1.0, 61)] {
+            let mut last = 1.0 - target;
+            let mut settled_at = None;
+            for step in 0..60 {
+                let opacity = panels.update(f64::from(first_frame + step) / 60.0, zen, true);
+                assert!((opacity - target).abs() <= (last - target).abs());
+                if step < 36 {
+                    assert_ne!(opacity, target);
+                    assert_ne!(last, opacity);
+                }
+                if opacity == target {
+                    settled_at.get_or_insert(step);
+                }
+                last = opacity;
+            }
+            assert!((36..=54).contains(&settled_at.expect("panels settle")));
+            assert_eq!(last, target);
+        }
+    }
+
+    #[test]
+    fn zen_motion_panels_clamp_stalls_and_honor_motion_off() {
+        let mut stalled = ZenPanels::default();
+        let mut capped = ZenPanels::default();
+        stalled.update(0.0, false, true);
+        capped.update(0.0, false, true);
+        assert_eq!(stalled.update(20.0, true, true), capped.update(LONGEST_STEP, true, true));
+        assert_eq!(stalled.update(20.01, true, false), 0.0);
+        assert_eq!(stalled.update(20.02, false, false), 1.0);
+        assert_eq!(ZenPanels::default().update(0.0, true, true), 0.0);
+    }
+
+    #[test]
+    fn zen_motion_incoming_text_gently_fades_from_clear_to_opaque() {
+        let opacity = |age| incoming_text_opacity(age, true, true);
+        assert_eq!(opacity(0.0), 0.0);
+        assert!(opacity(0.1) > 0.0 && opacity(0.1) < 0.1);
+        assert!(opacity(0.6) > opacity(0.1) && opacity(0.6) < 1.0);
+        assert_eq!(opacity(ZEN_TEXT_FADE), 1.0);
+        assert_eq!(incoming_text_opacity(0.1, true, false), 1.0);
+        assert_eq!(incoming_text_opacity(0.1, false, true), 1.0);
+    }
 
     const A: Rect = Rect { min: Pos2::new(0.0, 0.0), max: Pos2::new(100.0, 28.0) };
     const B: Rect = Rect { min: Pos2::new(200.0, 0.0), max: Pos2::new(320.0, 28.0) };

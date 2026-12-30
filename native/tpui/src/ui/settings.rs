@@ -1207,7 +1207,7 @@ fn show_appearance_section(
     section_heading(ui, p, "Calm", "For fewer distractions.");
     card(ui, p, |ui| {
         let title = "Zen mode";
-        let detail = "Shades of grey, no animations and no effects. Your theme and motion settings return when you turn it off.";
+        let detail = "Shades of grey with side panels tucked away. With motion enabled, panels and incoming replies fade gently.";
         ping_row(ui, "settings.zen_mode", |ui| {
             setting_row(ui, p, title, detail, |ui| {
                 action.config_changed |= toggle_switch(ui, p, &mut config.zen_mode, title);
@@ -1215,15 +1215,9 @@ fn show_appearance_section(
         });
     });
     section_gap(ui);
-    let calm = config.zen_mode;
-    let detail =
-        if calm { "Off in Zen mode." } else { "Choose which parts of the interface animate." };
-    group_heading(ui, p, Icon::Play, "Motion", detail);
+    group_heading(ui, p, Icon::Play, "Motion", "Choose whether transitions animate.");
     card(ui, p, |ui| {
-        if calm {
-            ui.disable();
-        }
-        let (icon, summary) = if !calm && config.animate_interface {
+        let (icon, summary) = if config.animate_interface {
             (Icon::CirclePlay, "Transitions on")
         } else {
             (Icon::CirclePause, "Transitions off")

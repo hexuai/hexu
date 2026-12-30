@@ -449,6 +449,7 @@ pub struct AppState {
     pub overview_over: bool,
     pub right_explorer_width: f32,
     pub focus_mode: bool,
+    pub zen_panels: crate::motion::ZenPanels,
 
     pub explorer: ExplorerState,
     /// Latest daemon git checkout status keyed by workspace `cwd`.
@@ -823,6 +824,7 @@ impl AppState {
             overview_over: false,
             right_explorer_width: 340.0,
             focus_mode: false,
+            zen_panels: Default::default(),
             explorer: ExplorerState::default(),
             checkout_statuses: HashMap::new(),
             checkout_status_requested: HashSet::new(),
