@@ -208,11 +208,40 @@ pub fn ancestor(id: u32) -> bool {
     false
 }
 pub fn release_of(p: &Paths, exe: &Path) -> Option<String> {
+    // Windows process paths may omit the verbatim prefix returned by canonicalize.
+    #[cfg(windows)]
+    let executable = exe.canonicalize().ok()?;
+    #[cfg(windows)]
+    let exe = executable.as_path();
     let rest = exe.strip_prefix(p.opt.canonicalize().ok()?).ok()?;
     let mut it = rest.iter();
     let dir = it.next()?.to_str()?;
     it.next()?;
     Some(dir.into())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn release_of_accepts_a_normal_windows_process_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let paths = Paths {
+        prefix: root.into(),
+        opt: root.join("opt").join("turbopaseo"),
+        bin: root.join("bin"),
+        home: root.join("Paseo Home"),
+    };
+    let release = paths.opt.join("release with spaces");
+    fs::create_dir_all(&release).unwrap();
+    let daemon = release.join("paseo-daemon.exe");
+    let outside = root.join("other-daemon.exe");
+    fs::write(&daemon, []).unwrap();
+    fs::write(&outside, []).unwrap();
+    assert_eq!(
+        release_of(&paths, &daemon).as_deref(),
+        Some("release with spaces")
+    );
+    assert_eq!(release_of(&paths, &outside), None);
 }
 fn stop_keep(c: &Cli, p: &Paths, bin: &Path) -> Result {
     if !cfg!(windows) {
