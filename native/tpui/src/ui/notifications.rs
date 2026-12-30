@@ -28,8 +28,10 @@ pub(super) fn show_toast(ctx: &egui::Context, state: &mut AppState, anchor: Pos2
     }
     let p = state.palette;
     let mut undo = false;
+    // An open menu is in use, so the toast stays behind it.
+    let order = if egui::Popup::is_any_open(ctx) { egui::Order::Middle } else { egui::Order::Tooltip };
     egui::Area::new(egui::Id::unique("paseo_toast"))
-        .order(egui::Order::Tooltip)
+        .order(order)
         .interactable(state.toast_undo.is_some())
         .pivot(Align2::CENTER_BOTTOM)
         .fixed_pos(anchor)
