@@ -293,11 +293,11 @@ UI-thread frame, and p50 of the instructions:
 | Pointer over rows | 0.19 / 0.60 / 0.84 ms, 0.6 M | 0.13 / 0.27 / 0.44 ms, 0.6 M |
 | Scroll the sidebar | 0.26 / 0.55 / 0.73 ms, 1.4 M | 0.21 / 0.37 / 0.45 ms, 1.4 M |
 | Scroll a conversation | 0.30 / 1.00 / 1.21 ms, 1.4 M | 0.29 / 0.69 / 1.01 ms, 1.4 M |
-| Type a message | 0.31 / 1.87 / 2.32 ms, 1.0 M | 0.28 / 1.65 / 1.97 ms, 0.6 M |
 | Task board with spinners | 0.51 / 1.46 / 1.95 ms, 4.2 M | 0.44 / 0.84 / 1.25 ms, 4.1 M |
 | Agent graph turning | 2.15 / 3.56 / 5.10 ms, 18.4 M | 0.68 / 1.56 / 2.15 ms, 4.9 M |
 
-All p50 meet the 1 ms budget; p95 of typing and the agent graph does not. After the warm-up
+Typing is left out: the message box had no focus, so the keys went nowhere. The [third pass](#third-pass-9f5876d)
+has it. All p50 meet the 1 ms budget; p95 of the agent graph does not. After the warm-up
 no refresh of 11,377 lacked a new frame (before: 9 of 11,368). A run took 2.4 s of CPU time instead
 of 3.5 s (median). Peak memory in the runs above was 260–273 MiB (before: 274–282).
 
@@ -331,6 +331,80 @@ Checks:
   apart, on `main` too.
 - GPU window pictures differ from `main` by more than 2% in at most 241 of 2.25 million
   pixels, where something moves.
+
+### Third pass (`9f5876d`)
+
+2026-12-30, same machine and window, alternating `release` builds, load 4 to 15. The stand-in daemon has the
+sizes of a busy host: 320 active and 433 archived agents in 48 projects, the largest with 290. The passes above
+had 320 agents in 20 projects of one size and none archived, which hid what the agent graph costs.
+
+In 18 runs of each build, 7 of 48,301 refreshes after the warm-up had no new frame (before: 28 of 48,296). Frames
+that took longer than a refresh, 8.33 ms: 1 (before: 21, of them 16 in the agent graph). It took 11.1 ms, of
+which the thread ran for 7.7.
+
+First opening, median of three runs of the slowest frame. The pages that are not listed went from 6.5–14.6 M to
+5.4–12.7 M and took at most 4.2 ms:
+
+| First opening | Before | After |
+| --- | ---: | ---: |
+| Agent graph | 102.2 M, 11.3 ms | 49.8 M, 5.9 ms |
+| Task board | 34.2 M, 4.0 ms | 27.9 M, 3.8 ms |
+| Vibe Mode | 33.1 M, 3.1 ms | 25.2 M, 3.3 ms |
+| Settings | 26.1 M, 3.6 ms | 18.7 M, 4.1 ms |
+| YOLO mode | 18.5 M, 3.5 ms | 13.8 M, 3.0 ms |
+
+Letters in the command palette, four runs with two each. The frame that previews a theme, 140 ms after a letter that
+finds one, paints the window as before (17 M):
+
+| Letter | Instructions | Median, ms | Slowest of all, ms |
+| --- | ---: | ---: | ---: |
+| First | 17.2 → 7.7 M | 2.6 → 1.3 | 3.7 → 1.8 |
+| Second | 14.1 → 6.2 M | 2.6 → 1.3 | 3.9 → 2.0 |
+| Third | 12.1 → 4.1 M | 2.3 → 1.0 | 4.1 → 1.4 |
+
+Continuous activity, twelve pairs. Medians of p50 / p95 / p99 of the whole UI-thread frame, and p50 of the
+instructions:
+
+| Part | Before | After |
+| --- | ---: | ---: |
+| Pointer over rows | 0.13 / 0.44 / 0.61 ms, 0.8 M | 0.15 / 0.48 / 0.62 ms, 0.5 M |
+| Scroll the sidebar | 0.28 / 0.77 / 1.01 ms, 0.9 M | 0.14 / 0.60 / 0.74 ms, 0.6 M |
+| Scroll a conversation | 0.37 / 0.95 / 1.10 ms, 1.5 M | 0.27 / 0.63 / 0.83 ms, 1.2 M |
+| Type a message | 0.31 / 0.73 / 1.31 ms, 1.4 M | 0.23 / 0.65 / 1.17 ms, 1.1 M |
+| Task board, first 2 s | 0.74 / 1.25 / 1.73 ms, 4.3 M | 0.60 / 1.13 / 1.45 ms, 4.1 M |
+| Agent graph, first 2 s | 1.25 / 2.99 / 3.79 ms, 12.7 M | 1.26 / 2.89 / 3.59 ms, 9.2 M |
+
+Typing and scrolling meet the 1 ms budget at p95. The first two seconds of the task board and the agent graph do
+not: the graph still reads histories and moves its agents to their places then. The p50 of a part differs by up to
+five times between runs of one build, so small differences in time prove nothing. Peak memory stayed at
+261–283 MiB (before: 262–282).
+
+What changed:
+
+- Letters in the palette's field, and arrow keys while no themes are listed, paint only the palette.
+- The graph reads the agents, archived agents and provider subagents again only after one of them may have changed
+  (`tracked.rs` counts each mutable use).
+- The graph lays out a name only if the smallest possible one has room. Of 400 agents in one project fewer than
+  100 are laid out, before all of them. A grid finds the discs near a name.
+- [`epaint`](../../native/tpui/vendor/README.md) measures a font for the auto-hinter once for all sizes, and hints a
+  glyph once for all its positions within a pixel.
+
+What remains of the first frame of the graph: a quarter is the layout, which catches up on 100 ms at once. To start
+it at zero would change the first pictures.
+
+Rejected:
+
+- Scanning eight neighbors at a time in the graph's layout: 1.8 → 1.2 M per step for 320 agents in one project, but
+  0.1 ms at most, and slower for 20 agents.
+- Laying out the graph's names over several frames: names would come later.
+- Having arrow keys among themes paint only the palette: the preview then came a refresh later.
+
+Checks:
+
+- 1,811 tests passed, and those of `epaint` for fonts. Faults planted behind the new ones made them fail.
+- `--bench-digest`: none of 1,345 frames differs.
+- Hinted outlines are equal to those of a hinter made anew, for every seventh glyph of all shipped fonts in seven
+  pairs of size and weight.
 
 ## Painting a full terminal
 

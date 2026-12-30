@@ -1034,7 +1034,10 @@ mod tests {
                     let (new, places) = note(&jobs, &old);
                     let areas = damage::between(&old, &new, true).areas;
                     let again = draw(&render, &kept, &jobs, scale, Some((&places, &areas)));
+                    // Another test may turn Zen mode on meanwhile.
+                    crate::motion::set_calm(true);
                     let all = draw(&render, &fresh, &jobs, scale, None);
+                    crate::motion::set_calm(false);
                     assert!(again == all, "{scale}: {before:?} to {after:?} drew {areas:?}");
                     assert!(areas.is_empty() || !std::ptr::eq(before, after), "{scale}: {before:?} drew {areas:?}");
                     assert!(damage::covered(&areas) < whole * 6 / 10, "{scale}: {before:?} to {after:?} drew {areas:?}");
