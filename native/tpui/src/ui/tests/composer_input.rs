@@ -1,0 +1,568 @@
+use super::{key_press, press_with, raw_input, run_pass, test_ctx_and_state, tops_until_rest};
+use crate::client::UiCommand;
+use crate::protocol::AgentSnapshot;
+use crate::state::{ActiveView, AgentEntry, AppState, ConnectionState};
+use crate::ui::input::{can_paste_image_to_chat, handle_clipboard_events_with};
+use crate::ui::{SpaceHold, better_paseo, composer, new_workspace, render_app};
+use egui::{Key, Modifiers, Pos2, Rect, Vec2};
+
+#[test]
+fn space_hold_requires_an_empty_draft_and_continuous_press() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.focus_composer = true;
+    run_pass(&ctx, &mut state, vec![]);
+    let space = |pressed| egui::Event::Key {
+        key: Key::Space,
+        physical_key: Some(Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let frame = |now, events, state: &mut AppState| {
+        let mut input = raw_input(events);
+        input.time = Some(now);
+        ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
+    };
+    frame(1.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(1.2, vec![space(false)], &mut state);
+    assert_eq!(state.composer_text, " ");
+    frame(2.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(4.1, vec![], &mut state);
+    assert_eq!(state.composer_text, "  ");
+    frame(4.2, vec![space(false)], &mut state);
+    state.composer_text.clear();
+    frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(6.99, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    assert_eq!(state.composer_text, "  ");
+    state.connection = ConnectionState::Connected(Default::default());
+    frame(7.0, vec![], &mut state);
+    assert!(state.composer_text.is_empty());
+    assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
+    frame(7.1, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    assert!(state.composer_text.is_empty());
+    assert!(state.dictation.is_recording());
+    frame(7.2, vec![space(false)], &mut state);
+    assert!(!state.dictation.is_recording());
+    assert!(state.space_hold.is_none());
+}
+
+#[test]
+fn space_hold_uses_the_configured_delay() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.connection = ConnectionState::Connected(Default::default());
+    state.focus_composer = true;
+    run_pass(&ctx, &mut state, vec![]);
+    let space = |pressed| egui::Event::Key {
+        key: Key::Space,
+        physical_key: Some(Key::Space),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let frame = |now, events, state: &mut AppState| {
+        let mut input = raw_input(events);
+        input.time = Some(now);
+        ctx.run_ui(input, |ui| render_app(ui, state)).textures_delta.clear();
+    };
+
+    // Shorter configured delay (0.5 s).
+    state.config.space_hold_dictation_delay_ms = 500;
+    frame(1.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(1.49, vec![], &mut state);
+    assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+    assert!(!state.dictation.is_recording());
+    frame(1.5, vec![], &mut state);
+    assert!(state.composer_text.is_empty());
+    assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
+    assert!(state.dictation.is_recording());
+    frame(1.6, vec![space(false)], &mut state);
+    assert!(!state.dictation.is_recording());
+    assert!(state.space_hold.is_none());
+
+    // Longer configured delay (3.5 s).
+    state.composer_text.clear();
+    state.config.space_hold_dictation_delay_ms = 3500;
+    frame(5.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(7.5, vec![], &mut state);
+    assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+    assert!(!state.dictation.is_recording());
+    frame(8.49, vec![], &mut state);
+    assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+    frame(8.5, vec![], &mut state);
+    assert!(state.composer_text.is_empty());
+    assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
+    assert!(state.dictation.is_recording());
+    frame(8.6, vec![space(false)], &mut state);
+    assert!(!state.dictation.is_recording());
+    assert!(state.space_hold.is_none());
+
+    // Out-of-range configured delay (0 ms) clamps to the 0.2 s minimum.
+    state.composer_text.clear();
+    state.config.space_hold_dictation_delay_ms = 0;
+    frame(12.0, vec![space(true), egui::Event::Text(" ".into())], &mut state);
+    frame(12.19, vec![], &mut state);
+    assert!(matches!(state.space_hold, Some(SpaceHold::Waiting { .. })));
+    frame(12.2, vec![], &mut state);
+    assert!(matches!(state.space_hold, Some(SpaceHold::Held { .. })));
+    frame(12.3, vec![space(false)], &mut state);
+    assert!(state.space_hold.is_none());
+}
+
+#[test]
+fn composer_keeps_focus_across_idle_passes_while_agent_runs() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.focus_composer = true;
+    run_pass(&ctx, &mut state, Vec::new());
+    let focused = ctx.memory(|m| m.focused());
+    assert!(focused.is_some(), "composer should gain focus");
+
+    // Three idle passes with no input events while an agent is running.
+    for _ in 0..3 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        focused,
+        "composer must retain focus across idle passes"
+    );
+}
+
+#[test]
+fn dragging_a_sidebar_session_appends_its_reference_to_the_composer() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.config.sidebar_show_agents = true;
+    state.sidebar_grouping = crate::state::SidebarGrouping::Flat;
+    let source = AgentSnapshot {
+        id: "sidebar-source".into(),
+        provider: "claude".into(),
+        cwd: "/tmp/repo".into(),
+        status: "idle".into(),
+        title: Some("Source session".into()),
+        ..Default::default()
+    };
+    state.agents.insert(source.id.clone(), AgentEntry::from_snapshot(source, None));
+    state.rebuild_sorted_agents();
+    state.sidebar_tree.mark_dirty();
+    let row_top = tops_until_rest(&ctx, &mut state, "Source session")[0];
+    let from = Pos2::new(80.0, row_top + 6.0);
+    let to = ctx.read_response(composer::composer_id()).unwrap().rect.center();
+    state.composer_text = "Compare with this".into();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for event in [
+        egui::Event::PointerMoved(from),
+        button(from, true),
+        egui::Event::PointerMoved(to),
+    ] {
+        run_pass(&ctx, &mut state, vec![event]);
+    }
+    assert!(egui::DragAndDrop::has_payload_of_type::<composer::DraggedSession>(&ctx));
+    assert_eq!(state.composer_text, "Compare with this");
+    run_pass(&ctx, &mut state, vec![button(to, false)]);
+    run_pass(&ctx, &mut state, Vec::new());
+    assert_eq!(state.selected_agent_id.as_deref(), Some("agent-0"));
+    assert_eq!(
+        state.composer_text,
+        "Compare with this Paseo session \"Source session\" (agent ID: sidebar-source) "
+    );
+    assert!(ctx.memory(|m| m.has_focus(composer::composer_id())));
+
+    for event in [
+        egui::Event::PointerMoved(from),
+        button(from, true),
+        button(from, false),
+    ] {
+        run_pass(&ctx, &mut state, vec![event]);
+    }
+    assert_eq!(state.selected_agent_id.as_deref(), Some("sidebar-source"));
+}
+
+#[test]
+fn a_click_that_opens_the_new_agent_page_leaves_the_focus_in_its_message() {
+    let (ctx, mut state) = test_ctx_and_state();
+    for _ in 0..4 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let button = |pressed| {
+        vec![egui::Event::PointerButton {
+            pos: Pos2::new(700.0, 300.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+    run_pass(&ctx, &mut state, button(true));
+    state.active_view = ActiveView::NewWorkspace;
+    run_pass(&ctx, &mut state, button(false));
+    run_pass(&ctx, &mut state, vec![egui::Event::Text("Fix it".into())]);
+    assert_eq!(state.new_workspace.prompt, "Fix it");
+}
+
+#[test]
+fn the_keys_pick_an_alias_from_the_list() {
+    let (ctx, mut state) = test_ctx_and_state();
+    for name in ["fix", "fmt", "ship"] {
+        state.aliases.aliases.insert(name.into(), "Do it".into());
+    }
+    state.active_view = ActiveView::NewWorkspace;
+    state.focus_composer = true;
+    for _ in 0..4 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    run_pass(&ctx, &mut state, vec![egui::Event::Text("/f".into())]);
+    run_pass(&ctx, &mut state, key_press(Key::ArrowDown));
+    run_pass(&ctx, &mut state, key_press(Key::Enter));
+    run_pass(&ctx, &mut state, vec![egui::Event::Text("it".into())]);
+    assert_eq!(state.new_workspace.prompt, "/fmt it");
+    assert_eq!(state.active_view, ActiveView::NewWorkspace);
+}
+
+#[test]
+fn typing_after_a_starter_goes_on_behind_its_text() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.active_view = ActiveView::NewWorkspace;
+    state.focus_composer = true;
+    for _ in 0..4 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    let mut out = ctx.run_ui(raw_input(Vec::new()), |ui| render_app(ui, &mut state));
+    out.textures_delta.clear();
+    let starter = out.shapes.iter().find_map(|clipped| match &clipped.shape {
+        egui::Shape::Text(text) if text.galley.text() == "Review my changes" => {
+            Some(text.visual_bounding_rect().center())
+        }
+        _ => None,
+    });
+    let pos = starter.expect("the page offers starters");
+    for pressed in [true, false] {
+        let click = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run_pass(&ctx, &mut state, vec![egui::Event::PointerMoved(pos), click]);
+    }
+    run_pass(&ctx, &mut state, Vec::new());
+    run_pass(&ctx, &mut state, vec![egui::Event::Text(" Thanks".into())]);
+    let prompt = &state.new_workspace.prompt;
+    assert!(prompt.starts_with("Review my") && prompt.ends_with(" Thanks"), "{prompt}");
+}
+
+#[test]
+fn typing_after_a_quote_goes_on_behind_it() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.focus_composer = true;
+    for _ in 0..3 {
+        run_pass(&ctx, &mut state, Vec::new());
+    }
+    better_paseo::insert_quote_into_composer(&mut state, "One line");
+    run_pass(&ctx, &mut state, Vec::new());
+    run_pass(&ctx, &mut state, vec![egui::Event::Text("Why?".into())]);
+    assert_eq!(state.composer_text, "> One line\n\nWhy?");
+}
+
+#[test]
+fn ctrl_v_and_paste_image_attach_to_chat_and_focus_composer() {
+    let (ctx, mut state) = test_ctx_and_state();
+    run_pass(&ctx, &mut state, Vec::new());
+    assert!(state.pasted_images.is_empty());
+
+    // 1. Event::PasteImage attaches even when the composer is not focused and focuses it.
+    let color_img = std::sync::Arc::new(egui::ColorImage::new(
+        [2, 2],
+        vec![egui::Color32::from_rgb(10, 20, 30); 4],
+    ));
+    run_pass(&ctx, &mut state, vec![egui::Event::PasteImage(color_img)]);
+    assert_eq!(state.pasted_images.len(), 1);
+    assert_eq!((state.pasted_images[0].width, state.pasted_images[0].height), (2, 2));
+    assert!(ctx.memory(|m| m.has_focus(composer::composer_id())));
+
+    // 2. Ctrl+V key press attaches clipboard image via handle_clipboard_events_with.
+    let ctrl_v = egui::Event::Key {
+        key: Key::V,
+        physical_key: Some(Key::V),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+        events: vec![ctrl_v],
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw, |ui| {
+        handle_clipboard_events_with(
+            ui.ctx(),
+            &mut state,
+            |id| {
+                let img = egui::ColorImage::new([3, 2], vec![egui::Color32::RED; 6]);
+                let pasted = crate::clipboard::pasted_image_from_color_image(id, &img)?;
+                Some(crate::clipboard::ClipboardPaste::Images(vec![pasted]))
+            },
+            || None,
+        );
+        // Event::Key(V) was consumed and did not leak into events.
+        assert!(ui.input(|i| i.events.is_empty()));
+    });
+    out.textures_delta.clear();
+    assert_eq!(state.pasted_images.len(), 2);
+    assert_eq!((state.pasted_images[1].width, state.pasted_images[1].height), (3, 2));
+
+    // 3. When Command Center is open, Ctrl+V routes to text paste rather than chat image attach.
+    state.command_center.open = true;
+    let ctrl_v = egui::Event::Key {
+        key: Key::V,
+        physical_key: Some(Key::V),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+        events: vec![ctrl_v],
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw, |ui| {
+        handle_clipboard_events_with(
+            ui.ctx(),
+            &mut state,
+            |_| panic!("should not call chat image reader while command center is open"),
+            || Some("query".to_owned()),
+        );
+        assert!(ui.input(|i| {
+            i.events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::Paste(s) if s == "query"))
+        }));
+    });
+    out.textures_delta.clear();
+    assert_eq!(state.pasted_images.len(), 2);
+}
+
+#[test]
+fn new_agent_paste_keeps_images_out_of_the_previous_chat() {
+    let (ctx, mut state) = test_ctx_and_state();
+    state.open_new_agent_in_workspace(None);
+    state.focus_composer = true;
+    run_pass(&ctx, &mut state, Vec::new());
+    assert!(ctx.memory(|m| m.has_focus(new_workspace::prompt_id())));
+    let image = egui::ColorImage::new([2, 1], vec![egui::Color32::RED; 2]);
+    let input = raw_input(press_with(Key::V, Modifiers::COMMAND));
+    let _ = ctx.run_ui(input, |ui| {
+        handle_clipboard_events_with(
+            ui.ctx(),
+            &mut state,
+            |id| {
+                let img = crate::clipboard::pasted_image_from_color_image(id, &image)?;
+                Some(crate::clipboard::ClipboardPaste::Images(vec![img]))
+            },
+            || panic!("expected a message paste"),
+        );
+    });
+    assert_eq!(state.new_workspace_images.len(), 1);
+    state.selected_agent_id = None;
+    run_pass(&ctx, &mut state, vec![egui::Event::PasteImage(image.into())]);
+    assert_eq!(state.new_workspace_images.len(), 2);
+    assert_ne!(state.new_workspace_images[0].id, state.new_workspace_images[1].id);
+    assert!(state.pasted_images.is_empty());
+    assert!(ctx.memory(|m| m.has_focus(new_workspace::prompt_id())));
+    state.creating = true;
+    assert!(!can_paste_image_to_chat(&ctx, &state));
+}
+
+#[test]
+fn ctrl_c_and_ctrl_x_translate_to_copy_and_cut_events() {
+    let (ctx, mut state) = test_ctx_and_state();
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 820.0))),
+        events: vec![
+            egui::Event::Key {
+                key: Key::C,
+                physical_key: Some(Key::C),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            },
+            egui::Event::Key {
+                key: Key::X,
+                physical_key: Some(Key::X),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            },
+        ],
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(raw, |ui| {
+        handle_clipboard_events_with(ui.ctx(), &mut state, |_| None, || None);
+        ui.input(|i| {
+            assert!(matches!(
+                i.events.as_slice(),
+                [egui::Event::Copy, egui::Event::Cut]
+            ));
+        });
+    });
+    out.textures_delta.clear();
+}
+
+#[test]
+fn manager_dictation_shortcut_opens_anywhere_leaves_bare_space_alone_and_submits_or_cancels() {
+    let (ctx, mut state) = test_ctx_and_state();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_ev_tx, ev_rx) = crossbeam_channel::unbounded();
+    state.client = Some(crate::client::DaemonClientHandle {
+        cmd_tx: tx,
+        event_rx: ev_rx,
+    });
+    state.connection = ConnectionState::Connected(Default::default());
+    state.plugins.push(crate::plugins::PluginListItem {
+        id: crate::manager::PLUGIN.into(),
+        name: Some("Paseo Manager".into()),
+        enabled: true,
+        status: "running".into(),
+        ..Default::default()
+    });
+    state.manager.agent_id = Some("mgr-agent-1".into());
+    state.composer_text = "draft text".into();
+    state.focus_composer = true;
+    run_pass(&ctx, &mut state, vec![]);
+
+    let shortcut_mod = if cfg!(target_os = "macos") {
+        Modifiers::MAC_CMD
+    } else {
+        Modifiers::ALT
+    };
+
+    let run_frame = |now: f64, events: Vec<egui::Event>, state: &mut AppState| {
+        let mut input = raw_input(events);
+        input.time = Some(now);
+        input.focused = true;
+        ctx.run_ui(input, |ui| render_app(ui, state))
+            .textures_delta
+            .clear();
+    };
+
+    // 1. Bare Space does NOT trigger Manager dictation and keeps normal typing intact.
+    run_frame(
+        1.0,
+        vec![
+            egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::Text(" ".into()),
+        ],
+        &mut state,
+    );
+    run_frame(
+        1.1,
+        vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        &mut state,
+    );
+    assert!(!state.manager.dictation.open);
+    assert_eq!(state.composer_text, "draft text ");
+
+    // 2. Platform shortcut (Cmd+Space on macOS, Alt+Space on Linux/Windows) opens the
+    //    centered Manager dictation overlay even while focused in a non-empty composer,
+    //    without inserting a space into the composer.
+    run_frame(
+        2.0,
+        vec![
+            egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: true,
+                repeat: false,
+                modifiers: shortcut_mod,
+            },
+            egui::Event::Text(" ".into()),
+        ],
+        &mut state,
+    );
+    assert!(state.manager.dictation.open);
+    assert!(matches!(state.space_hold, Some(SpaceHold::ManagerHeld { .. })));
+    assert_eq!(state.composer_text, "draft text ");
+
+    // 3. Releasing after hold threshold finalizes dictation and auto-sends to Manager agent.
+    run_frame(
+        2.35,
+        vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: false,
+            repeat: false,
+            modifiers: shortcut_mod,
+        }],
+        &mut state,
+    );
+    assert!(state.manager.dictation.auto_send_on_final);
+    state.handle_manager_dictation_final(&ctx, "pin workspace api to top".into());
+    assert!(!state.manager.dictation.open);
+    let mut cmds = Vec::new();
+    while let Ok(cmd) = rx.try_recv() {
+        cmds.push(cmd);
+    }
+    assert!(
+        cmds.iter().any(|c| matches!(
+            c,
+            UiCommand::SendMessage { agent_id, text, .. }
+                if agent_id == "mgr-agent-1" && text == "pin workspace api to top"
+        )),
+        "expected SendMessage directly to Manager agent, got {cmds:?}"
+    );
+
+    // 4. Re-opening and pressing Escape cancels cleanly without sending.
+    run_frame(
+        3.0,
+        vec![egui::Event::Key {
+            key: Key::Space,
+            physical_key: Some(Key::Space),
+            pressed: true,
+            repeat: false,
+            modifiers: shortcut_mod,
+        }],
+        &mut state,
+    );
+    assert!(state.manager.dictation.open);
+    run_frame(
+        3.05,
+        vec![
+            egui::Event::Key {
+                key: Key::Space,
+                physical_key: Some(Key::Space),
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        &mut state,
+    );
+    assert!(!state.manager.dictation.open);
+    while let Ok(cmd) = rx.try_recv() {
+        assert!(
+            !matches!(cmd, UiCommand::SendMessage { .. }),
+            "Escape cancel must not send a message: {cmd:?}"
+        );
+    }
+}
