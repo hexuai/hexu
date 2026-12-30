@@ -23,7 +23,7 @@ Use the [desktop guide](guides/tpui.md) for setup and shortcuts, or [search Sett
 - [Launch profiles](guides/tpui.md#agent-profiles), [accounts](guides/tpui.md#subscriptions), [import sessions](guides/tpui.md#importing-sessions)
 - [Find workspaces](guides/tpui.md#finding-a-workspace), [review turns](guides/tpui.md#agents-and-changes), [Sweep](guides/tpui.md#sweep)
 - [Split/maximize panes](guides/tpui.md#terminals-and-browser-tabs), [terminal search](guides/tpui.md#terminal-controls), [ports and uploads](guides/tpui.md#remote-terminals)
-- [Manager](guides/tpui.md#manager) ([website coverage](reference/manager-website-parity.md)), [schedules](guides/tpui.md#schedules), [workspace board](guides/tpui.md#workspace-board)
+- [Manager](guides/tpui.md#manager), [schedules](guides/tpui.md#schedules), [workspace board](guides/tpui.md#workspace-board)
 - [Agent arena](guides/tpui.md#agent-arena), [Spydr](guides/tpui.md#spydr)
 - [Model/reasoning usage](guides/model-usage.md): prices, effort hints, [recorded usage](guides/tpui.md#statistics), [budgets](guides/tpui.md#budgets-and-voice)
 - [Processes/cleanup](guides/tpui.md#resources-and-cleanup), [crash reports](guides/tpui.md#bug-reports)
@@ -44,7 +44,7 @@ Manage the native service with `tp` ([daemon guide](guides/daemon.md)) or from [
 Configure [bundled plugins](guides/daemon.md#bundled-plugins) on the daemon or [discovery/updates](guides/tpui.md#plugins-and-yolo-mode) and [Daybreak/YOLO](guides/tpui.md#plugin-controls) in TPUI.
 
 - [Computer Use](../plugins/cua-driver/README.md): local/container desktop
-- [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences
+- [Manager](../plugins/paseo-manager/README.md): pinned assistant, voice, preferences, [website feature coverage](reference/manager-website-parity.md)
 - [Sortie](../plugins/sortie/README.md): VM sessions, logs, live resources
 - [MCP proxy](../scripts/mcp-on-demand/README.md): on-demand Blender/SolidCraft (Linux)
 - [Skills](guides/tpui.md#skills) · [plugin UI guide](../native/tpui/skills/tpui-plugin/SKILL.md)

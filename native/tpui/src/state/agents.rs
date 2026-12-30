@@ -1079,7 +1079,7 @@ impl AppState {
         if !self
             .timelines
             .get(&agent_id)
-            .is_some_and(|tl| tl.is_actively_fetching() || (tl.loaded && tl.current))
+            .is_some_and(|tl| tl.has_tail_or_fetching())
         {
             self.fetch_timeline(&agent_id);
         }

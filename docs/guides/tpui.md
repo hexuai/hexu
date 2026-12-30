@@ -455,7 +455,7 @@ Sidebar palette: hover previews, click saves, `Esc` cancels (same in **Settings 
 
 | Look | Flag |
 | --- | --- |
-| Light / Paseo Dark | `tpui --theme light` / `tpui --theme dark` |
+| Light / Dark | `tpui --theme light` / `tpui --theme dark` |
 | Afterburner (navy/amber) | `tpui --theme afterburner` |
 | [Mac OS 9 (Platinum)](../images/screenshots/tpui-macos9.webp) | `tpui --theme macos9` |
 | Windows 2000 (bevels, [win2kcss](https://github.com/maci0/win2kcss) icons) | `tpui --theme win2k` |

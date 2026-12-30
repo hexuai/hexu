@@ -249,6 +249,18 @@ impl AppState {
 
     /// Loads history tail back to user's saved reading position.
     pub fn fetch_timeline(&mut self, agent_id: &str) {
+        self.fetch_timeline_tail(agent_id, Self::timeline_fetch_limit(agent_id), false);
+    }
+
+    pub(super) fn fetch_hover_timeline(&mut self, agent_id: &str) {
+        self.fetch_timeline_tail(agent_id, TIMELINE_PAGE, true);
+    }
+
+    pub(super) fn hover_timeline_needs_restore(agent_id: &str) -> bool {
+        Self::timeline_fetch_limit(agent_id) > TIMELINE_PAGE
+    }
+
+    fn fetch_timeline_tail(&mut self, agent_id: &str, limit: u32, hover: bool) {
         let tl = self
             .timelines
             .entry(agent_id.to_owned())
@@ -260,7 +272,8 @@ impl AppState {
         self.send_cmd(UiCommand::FetchTimeline {
             agent_id: agent_id.to_owned(),
             before: None,
-            limit: Self::timeline_fetch_limit(agent_id),
+            limit,
+            hover,
         });
     }
 
@@ -276,6 +289,7 @@ impl AppState {
                 agent_id: agent_id.to_owned(),
                 before: Some(before),
                 limit: TIMELINE_PAGE,
+                hover: false,
             });
         }
     }

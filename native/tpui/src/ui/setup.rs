@@ -1428,9 +1428,9 @@ mod tests {
             };
             out.shapes.iter().filter_map(name).collect::<Vec<_>>()
         };
-        assert_eq!(cards(ThemeKind::Light, None), ["Auto", "Light", "Paseo Dark"]);
-        assert_eq!(cards(ThemeKind::PureBlack, None), ["Auto", "Light", "Paseo Dark", "Pure Black"]);
-        assert_eq!(cards(ThemeKind::Light, Some("mine")), ["Auto", "Light", "Paseo Dark", "Plugin theme"]);
+        assert_eq!(cards(ThemeKind::Light, None), ["Auto", "Light", "Dark"]);
+        assert_eq!(cards(ThemeKind::PureBlack, None), ["Auto", "Light", "Dark", "Pure Black"]);
+        assert_eq!(cards(ThemeKind::Light, Some("mine")), ["Auto", "Light", "Dark", "Plugin theme"]);
     }
 
     /// The texts of the preview with `change` applied to the default settings.
